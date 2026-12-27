@@ -481,6 +481,92 @@ class ProfessionalTest(unittest.TestCase):
                          ["patient_professional.link", "patient_professional.link",
                           "patient_professional.end", "patient_professional.link"])
 
+    def _register_two_sources(self):
+        self.post(1, name="合成 旧主室名")
+        self.publish()
+        key = self.save(self.read()["items"][0])["professional_id"]
+        self.post(2, 22, name="合成 旧追加名")
+        self.post(3, name="合成 主室変更")
+        self.publish()
+        item, = [r for r in self.read("team", extra=f"&actor={self.actor}")["items"] if r["kind"] == "source"]
+        self._review(item, "link_source")
+        return key
+
+    def _review(self, item, action):
+        return chat.answer(self.server, "POST", "patient-professional.review",
+                           body={"actor": self.actor, "patient": self.patient, "revision": item["revision"],
+                                 "action": action})
+
+    def test_termination_and_update_require_all_active_sources_and_audit_their_rooms(self):
+        key = self._register_two_sources()
+        self.server.allowed = {11}
+        item, = self.read("team", extra=f"&actor={self.actor}")["items"]
+        for action in ("end", "update"):
+            with self.subTest(action=action), self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                self._review(item, action)
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.end(key)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_team_reviews").fetchone()[0], 1)
+        self.assertIsNone(self.db.execute("SELECT ended_at FROM patient_professional_sources").fetchone()[0])
+        self.assertIsNone(self.db.execute("SELECT ended_at FROM patient_professionals").fetchone()[0])
+        self.server.allowed = {11, 22}
+        with self.source:
+            self.source.execute("UPDATE patients SET fetch_state='forbidden' WHERE project_id=22")
+        self.publish()
+        with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+            self.end(key)
+        with self.source:
+            self.source.execute("UPDATE patients SET fetch_state='complete' WHERE project_id=22")
+        self.publish()
+        self.assertEqual(self.end(key), {"done": True})
+        before, = self.db.execute("SELECT before_json FROM audit_events WHERE kind='patient_professional.end'")
+        self.assertEqual(json.loads(before[0]), {"patient_id": self.patient, "project_id": 11,
+                                               "sources": [{"project_id": 22, "source_id": 1}]})
+        self.assertEqual(self.db.execute("SELECT ended_by FROM patient_professional_sources").fetchone()[0], self.actor)
+
+    def test_relink_to_another_room_rechecks_previous_sources_without_returning_their_labels(self):
+        key = self._register_two_sources()
+        links.unlink(self.db, self.patient, 11, actor=self.actor)
+        links.unlink(self.db, self.other, 33, actor=self.actor)
+        links.link(self.db, self.patient, 33, actor=self.actor)
+        self.post(4, 33, name="合成 現室名")
+        self.publish()
+
+        def choice(allowed):
+            self.server.allowed = allowed
+            result = self.read()
+            self.assertEqual(result["projects"], [33])
+            self.assertNotIn("合成 旧", repr(result))
+            self.assertNotIn("合成 主室変更", repr(result))
+            item, = result["items"]
+            self.assertEqual((item["project_id"], item["name"]), (33, "合成 現室名"))
+            return item
+
+        current = choice({11, 22, 33})
+        self.assertIs(current.get("replace_previous"), True)
+        with self.assertRaises(homecare_store.Conflict):
+            self.save(current)
+        for allowed in ({33}, {11, 33}, {22, 33}):
+            restricted = choice(allowed)
+            self.assertNotIn("replace_previous", restricted)
+            with self.assertRaises(homecare_store.Conflict):
+                self.save(restricted)
+            with self.assertRaises(homecare_store.Conflict):
+                self.save(current, replace_previous=True)
+        with self.source:
+            self.source.execute("UPDATE patients SET fetch_state='forbidden' WHERE project_id=22")
+        self.publish()
+        self.assertNotIn("replace_previous", choice(None))
+        with self.assertRaises(homecare_store.Conflict):
+            self.save(current, replace_previous=True)
+        with self.source:
+            self.source.execute("UPDATE patients SET fetch_state='complete' WHERE project_id=22")
+        self.publish()
+        saved = self.save(choice(None), replace_previous=True)
+        self.assertNotEqual(saved["professional_id"], key)
+        self.assertEqual([r["project_id"] for r in self.linked()], [33])
+        self.assertEqual(self.db.execute("SELECT ended_by FROM patient_professional_sources").fetchone()[0], self.actor)
+
     def test_only_external_contacts_are_offered_and_a_group_cannot_identify_a_patient(self):
         for sender in (51, 52, 53, 54):
             self.post(sender - 50, sender=sender)

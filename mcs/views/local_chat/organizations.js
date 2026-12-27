@@ -30,7 +30,8 @@ function relatedOrganization(patient, row, today, reload, phones) {
       const warning = el("strong", null, "state-note");
       const link = line.querySelector("a");
       line.insertBefore(warning, line.lastElementChild);
-      phones.push({linkId: row.link_id, contactId, warning, link});
+      const version = (contactId == null ? row : contact).phone_version;
+      phones.push({linkId: row.link_id, contactId, version, warning, link});
     }
     return line;
   }

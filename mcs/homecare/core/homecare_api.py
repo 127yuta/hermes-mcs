@@ -380,6 +380,11 @@ def _read_patient_organizations(db, params, ctx):
     patient_id = _id(params.get("patient"))
     result = {"items": homecare_organizations.of_patient(db, patient_id)}
     if params.get("professionals") == "1":
+        from homecare_team_review import contact_version
+        for row in result["items"]:
+            row["phone_version"] = contact_version(row, None)
+            if row.get("contact"):
+                row["contact"]["phone_version"] = contact_version(row, row["contact"])
         result["professionals"] = homecare_professionals.active(
             db, patient_id, allowed=ctx.allowed, mcs_patients=ctx.mcs_patients)
     return result
@@ -409,6 +414,7 @@ def _read_team(db, params, ctx):
             for key in ("phone", "contacts", "history", "actions", "revision", "proposal"):
                 item.pop(key, None)
         result.pop("phone_warnings", None)
+        result.pop("phone_versions", None)
         result.pop("rooms", None)
     return result
 
@@ -2040,7 +2046,8 @@ def _write_patient_professional(db, body, op, ctx):
         return {"record": homecare_professionals.link(db, patient, body.get("revision"), actor=body.get("actor"),
                                                        replace_previous=body.get("replace_previous", False),
                                                        allowed=ctx.allowed, observe=ctx.professional_posts)}
-    homecare_professionals.end(db, patient, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)
+    homecare_professionals.end(db, patient, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed,
+                               observe=ctx.professional_posts)
     return {"done": True}
 
 

@@ -366,7 +366,9 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
         fields = ("state", "reason", "attempted_at", "last_complete_at", "last_success_at", "last_failed_at", "gap")
         result["rooms"] = [dict(project_id=project, **{key: row.get(key) for key in fields})
                            for project, row in observations.items()]
-        result["phone_warnings"] = homecare_team_review.phone_warnings(db, owners, items)
+        result["phone_versions"] = []
+        result["phone_warnings"] = homecare_team_review.phone_warnings(db, owners, items,
+                                                                     versions=result["phone_versions"])
     return result
 
 

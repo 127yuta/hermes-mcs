@@ -1286,7 +1286,7 @@ function teamDirectory(current, active) {
     const list = el("ul", null, "professional-list", {"aria-label": "患者別の連携先"});
     for (const item of data.items) list.append(teamDirectoryEntry(item, valid));
     const nodes = [tools];
-    if (data.items.length) nodes.push(el("p", "未確認を優先し、次回訪問日・職種順に表示。担当の変更は名簿だけでは分かりません。", "hc-quiet"));
+    if (data.items.length) nodes.push(el("p", "未確認を優先し、次回訪問日・登録した関係の順に表示。担当の変更は名簿だけでは分かりません。", "hc-quiet"));
     if (metrics) nodes.push(teamCoverage(metrics));
     panel.replaceChildren(card("患者別の連携先", [...nodes, list], {
       actions: [el("span", count, "hc-quiet", {role: "status"})],

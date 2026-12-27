@@ -1167,7 +1167,7 @@ def _read_params(route, query):
 @contextmanager
 def _team_publication(server, db, route):
     """Do not commit a contact decision across an atomic snapshot replacement."""
-    if route != "patient-professional.review":
+    if route not in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}:
         yield
         return
     with homecare_store.transaction(db):

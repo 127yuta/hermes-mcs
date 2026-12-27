@@ -19,6 +19,19 @@ _SOURCES = {"source": "link_source", "linked_source": "unlink_source"}
 _CONTACTS = {"bind", "unbind", "verify_phone"}
 
 
+def _contact_digests(key, organization_id, organization, name, role, link_version, org_version, version, phone):
+    person = payload_hash([key, organization_id, organization, name, role])
+    return person, payload_hash([person, link_version, org_version, version, phone])
+
+
+def contact_version(row, contact):
+    """Bind a rendered phone link to exactly the directory values used to check it."""
+    return _contact_digests((row["link_id"], contact and contact["contact_id"]), row["organization_id"],
+                            row["organization_name"], contact["name"] if contact else "",
+                            contact["role"] if contact else "", row["version"], row["organization_version"],
+                            contact and contact["version"], contact["phone"] if contact else row["organization_phone"])[1]
+
+
 def _choices(db, patients):
     """Only this patient's effective manual links, including their own selected direct contacts."""
     marks, args = in_values(patients)
@@ -42,9 +55,9 @@ def _choices(db, patients):
                     "organization": row["organization"],
                     "name": row["name"] if direct else "", "phone": row["phone"] if direct else row["main"]}
             # A number change invalidates the call check without turning it into a change of person.
-            person = payload_hash([key, row["organization_id"], item["organization"], item["name"],
-                                   row["role"] if direct else ""])
-            number = payload_hash([person, row["lv"], row["ov"], row["cv"] if direct else None, item["phone"]])
+            person, number = _contact_digests(key, row["organization_id"], item["organization"], item["name"],
+                                              row["role"] if direct else "", row["lv"], row["ov"],
+                                              row["cv"] if direct else None, item["phone"])
             result[row["patient_id"]][key] = (item, person, number)
     return result
 
@@ -190,7 +203,7 @@ def decorate(db, actor, items, *, binding_risks=None):
                                          last, risks.get(professional), list(choices.values())])
 
 
-def phone_warnings(db, owners, items):
+def phone_warnings(db, owners, items, *, versions=None):
     """Return only manual contact keys, including contacts left behind by either termination path."""
     if not owners or len(set(owners.values())) != 1 or not table_exists(db, "patient_team_reviews"):
         return []
@@ -210,18 +223,21 @@ def phone_warnings(db, owners, items):
     # Old clients terminate the registration without a review event. Seek its last
     # explicit binding, including an unconfirmed link carried across replacement.
     rows = db.execute("""
-        SELECT p.ended_at,r.link_id,r.contact_id FROM patient_professionals p
+        WITH latest AS (SELECT at FROM patient_mcs_actions WHERE patient_id=? ORDER BY link_id DESC LIMIT 1)
+        SELECT coalesce(p.ended_at,latest.at),r.link_id,r.contact_id FROM patient_professionals p
+        CROSS JOIN latest
         JOIN patient_team_reviews r ON r.review_id=coalesce(
             (SELECT max(review_id) FROM patient_team_reviews WHERE professional_id=p.professional_id
              AND project_id=p.project_id AND action IN ('bind','unbind','verify_phone')),
             (SELECT max(review_id) FROM patient_team_reviews WHERE result_professional_id=p.professional_id
              AND action='update'))
         WHERE p.patient_id=? AND p.project_id IN (SELECT value FROM json_each(?))
-          AND p.ended_at IS NOT NULL AND r.link_id IS NOT NULL
-          AND p.linked_at>=(SELECT at FROM patient_mcs_actions WHERE patient_id=p.patient_id
-                            ORDER BY link_id DESC LIMIT 1)
-    """, (patient, json.dumps(sorted(owners))))
+          AND (p.ended_at IS NOT NULL OR p.linked_at<latest.at) AND r.link_id IS NOT NULL
+    """, (patient, patient, json.dumps(sorted(owners))))
     choices = _choices(db, {patient})[patient]
+    if versions is not None:
+        versions.extend({"link_id": link, "contact_id": contact, "version": number}
+                        for (link, contact), (_, _, number) in choices.items())
     for ended, link, contact in rows:
         key = link, contact
         if key in choices and verified.get(key, 0) <= ended:
@@ -348,7 +364,8 @@ def write(db, body, *, allowed, observe):
         until = _until(item, action, body)
         source = _source(db, item, action, actor)
         binding = _binding(db, item, action, body, risks.get(old["professional_id"]))
-        replacement = _replace(db, item, old, actor, action, allowed)
+        visible = {item["project_id"], *(room["project_id"] for room in result.get("rooms", ()))}
+        replacement = _replace(db, item, old, actor, action, visible.intersection(current))
         review = db.execute("""
             INSERT INTO patient_team_reviews(patient_id,professional_id,project_id,change_key,revision,action,
                 actor_staff_id,created_at,until_day,result_professional_id,link_id,contact_id,person_digest,phone_digest)

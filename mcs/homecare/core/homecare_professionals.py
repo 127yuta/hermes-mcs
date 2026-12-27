@@ -142,9 +142,18 @@ def roles(db, patients, *, allowed, observe):
     return {**result, "projects": visible}
 
 
-def _candidate_registrations(db, patient_id, visible, linked_at):
+def _visible_sources(projects, allowed, observe):
+    """Verify source rooms without consuming any posts or returning former room labels."""
+    requested = projects if allowed is None else projects.intersection(allowed)
+    if not requested or observe is None:
+        return requested
+    with observe(sorted(requested)) as (visible, _, _):
+        return requested.intersection(visible)
+
+
+def _candidate_registrations(db, patient_id, visible, linked_at, *, allowed, observe, latest):
     """Separate current selections from old ones that can be replaced with explicit consent."""
-    existing, previous = set(), {}
+    existing, previous, rooms = set(), {}, {}
     rows = db.execute("""
         SELECT p.professional_id,p.project_id,p.sender_id,p.sender_type,p.organization,p.linked_at,
                s.source_id,s.project_id,s.organization,s.linked_at
@@ -158,15 +167,17 @@ def _candidate_registrations(db, patient_id, visible, linked_at):
                 existing.add(identity)
             if room in visible and confirmed >= linked_at:
                 existing.add((sender, kind, affiliation))
-        elif project in visible:
-            # Ending a registration also ends its secondary sources. Never offer this when
-            # any of them is inaccessible, and never return their identities to the client.
-            if source_id is not None and room not in visible:
-                previous[identity] = None
-            else:
-                proof = previous.setdefault(identity, [key, project, at])
-                if proof is not None and source_id is not None:
-                    proof.append([source_id, room, confirmed])
+        elif (sender, kind) in latest and org in _organizations(latest[sender, kind]):
+            proof = previous.setdefault(identity, [key, project, at])
+            sources = rooms.setdefault(identity, {project})
+            if source_id is not None:
+                proof.append([source_id, room, confirmed])
+                sources.add(room)
+    # A former room may no longer be linked to this patient. Verify access separately
+    # from the current patient observations and bind every affected source to consent.
+    former = {project for sources in rooms.values() for project in sources} - visible
+    permitted = visible | _visible_sources(former, allowed, observe)
+    previous = {identity: proof for identity, proof in previous.items() if rooms[identity] <= permitted}
     return existing, previous
 
 
@@ -183,7 +194,8 @@ def candidates(db, patient_id, *, allowed, observe):
     # A registration from an inaccessible room cannot hide a visible observation.
     # Recheck uniqueness at insertion without disclosing the other source.
     decision = links.history(db, patient_id)[0]
-    existing, previous = _candidate_registrations(db, patient_id, set(visible), decision["at"])
+    existing, previous = _candidate_registrations(db, patient_id, set(visible), decision["at"],
+                                                  allowed=allowed, observe=observe, latest=latest)
     # Pin the patient, room decision and history of contact changes. An old dialog cannot
     # restore a removed contact or confirm a different person after a re-link.
     revision = db.execute("SELECT max(professional_id),count(ended_at) FROM patient_professionals "
@@ -235,18 +247,25 @@ def link(db, patient_id, revision, *, actor, allowed, observe, replace_previous=
         return {"professional_id": key, "patient_id": patient_id}
 
 
-def end(db, patient_id, professional_id, *, actor, allowed):
+def end(db, patient_id, professional_id, *, actor, allowed, observe=None):
     """End only this selected relationship and retain its audit history."""
     with transaction(db):
         records.require_actor(db, actor)
         row = db.execute("SELECT project_id FROM patient_professionals "
                          "WHERE patient_id=? AND professional_id=? AND ended_at IS NULL",
                          (patient_id, professional_id)).fetchone()
-        if row is None or allowed is not None and row[0] not in allowed:
+        if row is None:
+            raise Conflict("version_conflict")
+        sources = [dict(r) for r in db.execute(
+            "SELECT source_id,project_id FROM patient_professional_sources "
+            "WHERE professional_id=? AND ended_at IS NULL ORDER BY source_id", (professional_id,))]
+        projects = {row[0], *(source["project_id"] for source in sources)}
+        if projects != _visible_sources(projects, allowed, observe):
             raise Conflict("version_conflict")
         ended = time.time()
         db.execute("UPDATE patient_professionals SET ended_at=?,ended_by=? WHERE professional_id=?",
                    (ended, actor, professional_id))
         db.execute("UPDATE patient_professional_sources SET ended_at=?,ended_by=? "
                    "WHERE professional_id=? AND ended_at IS NULL", (ended, actor, professional_id))
-        audit(db, actor, "patient_professional.end", professional_id, {"patient_id": patient_id}, None)
+        audit(db, actor, "patient_professional.end", professional_id,
+              {"patient_id": patient_id, "project_id": row[0], "sources": sources}, None)

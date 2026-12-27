@@ -103,7 +103,10 @@ class TeamViewTest(unittest.TestCase):
         self.write(only, "unlink_source", {22})
         again, = [i for i in self.read()["items"] if i["kind"] == "source"]
         self.write(again, "link_source")
-        professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11})
+        with self.assertRaises(Conflict):
+            professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11})
+        self.assertEqual(self.read({22})["items"][0]["kind"], "linked_source")
+        professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11, 22})
         self.assertEqual(self.read({22})["items"], [])
         self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professional_sources "
                                          "WHERE ended_at IS NULL").fetchone()[0], 0)

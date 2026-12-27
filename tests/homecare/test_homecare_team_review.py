@@ -362,6 +362,43 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         world.collect(person(org="乙"))
         self.assertEqual(world.check("facility")["phone_warnings"], warning)
 
+    def test_relink_keeps_manual_number_warning_until_fresh_phone_verification(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person())
+        link, contact = world.bind_phone()
+        warning = [{"link_id": link, "contact_id": contact}]
+        self.assertEqual(world.check()["phone_warnings"], [])
+        world.post()
+        self.assertEqual(world.check("post")["phone_warnings"], warning)
+
+        links.unlink(world.db, world.pid, 11, actor=world.actor)
+        links.link(world.db, world.pid, 11, actor=world.actor)
+        for _ in range(2):
+            world.collect(person())
+            world.collect(person(52), room=22, advance=0)
+        current = world.check()
+        self.assertGreater(current["metrics"]["rooms"], 0)
+        self.assertEqual(current["metrics"]["compared"], current["metrics"]["rooms"])
+        self.assertEqual(current["phone_warnings"], warning)
+
+        choice, = professionals.candidates(world.db, world.pid, allowed=None, observe=world.f.observe)["items"]
+        record = professionals.link(world.db, world.pid, choice["revision"], actor=world.actor,
+                                    allowed=None, observe=world.f.observe, replace_previous=True)
+        self.assertNotEqual(record["professional_id"], world.contact)
+        world.contact = record["professional_id"]
+        registered = world.check()
+        self.assertEqual(registered["phone_warnings"], warning)
+        world.write(registered["items"][0], "bind", link_id=link, contact_id=contact)
+        bound = world.check()
+        self.assertEqual(bound["phone_warnings"], warning)
+        self.assertEqual(bound["items"][0]["phone"]["phone"], "111")
+        world.write(bound["items"][0], "verify_phone")
+        self.assertEqual(world.check()["phone_warnings"], [])
+
     def test_restarted_comparison_after_access_loss_requires_fresh_confirmation(self):
         from types import SimpleNamespace
         from mcs_contract import MCSError

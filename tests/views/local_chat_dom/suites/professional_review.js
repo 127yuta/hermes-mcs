@@ -19,7 +19,8 @@ async function checkProfessionalReview() {
     registered, after, before: registered, source: "post", kind: "post", observed_at: now - 60, proposal: after,
     actions: ["update", "add", "hold", "later", "spelling", "keep", "end", "bind"], contacts: [contact],
     history: [{action: "keep", actor: "合成職員", at: now - 121}, {action: "later", actor: "個人記録", at: now - 120}]};
-  const answer = items => ({phone_warnings: [], rooms: [{project_id: 12, state: "compared"}], items, offset: 0, total: items.length,
+  const answer = items => ({phone_warnings: [],
+    phone_versions: [null, 16, 17].map(contact_id => ({link_id: 99, contact_id, version: "original"})), rooms: [{project_id: 12, state: "compared"}], items, offset: 0, total: items.length,
     more: false, valid_for_seconds: 300, valid_until: now + 300});
   const sends = [], reads = [], entries = new Map([[19, new Element("li")]]);
   let payload = answer([post]), dialog, choose = () => true, pending, reloads = 0;
@@ -74,7 +75,7 @@ async function checkProfessionalReview() {
     payload = {...answer([post]), valid_for_seconds: 0}; await view.show(entries);
     assert.match(content(root), /有効期限/); assert.doesNotMatch(content(root), /合成 みどり/);
     // Ending a registration does not remove the manually entered number. Same digits are not a binding.
-    const lines = [null, 16, 17].map(contactId => ({linkId: 99, contactId, link: new Element("a"), warning: new Element("strong")}));
+    const lines = [null, 16, 17].map(contactId => ({linkId: 99, contactId, version: "original", link: new Element("a"), warning: new Element("strong")}));
     const unchecked = () => {
       for (const {warning, link} of lines) {
         assert(!warning.hidden); assert.match(warning.textContent, /未照合/);
@@ -96,6 +97,12 @@ async function checkProfessionalReview() {
     await view.show(new Map(), lines);
     assert(lines.every(line => line.warning.hidden));
     timers.at(-1)(); unchecked(); assert.match(content(root), /有効期限/);
+    payload = answer([]);
+    payload.phone_versions[1].version = "changed";
+    await view.show(new Map(), lines);
+    assert.deepEqual(lines.map(line => line.warning.hidden), [true, false, true]);
+    delete payload.phone_versions;
+    await view.show(new Map(), lines); unchecked();
     payload = {...answer([]), phone_warnings: [{link_id: 99, contact_id: 16}]};
     await view.show(new Map(), lines);
     assert.deepEqual(lines.map(line => line.warning.hidden), [true, false, true]);

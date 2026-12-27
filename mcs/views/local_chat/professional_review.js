@@ -193,9 +193,11 @@ function professionalPhoneWarnings(phones, mcs, page = null) {
   const projects = channelIds(mcs);
   const checked = page && !mcs.restricted && !mcs.on_hold && projects.length &&
     projects.every(id => page.rooms.some(room => room.project_id === id));
-  for (const {linkId, contactId, warning, link} of phones || []) {
+  for (const {linkId, contactId, version, warning, link} of phones || []) {
     const risk = page?.phone_warnings.some(row => row.link_id === linkId && row.contact_id === contactId);
-    warning.hidden = Boolean(checked && !risk);
+    const same = checked && typeof version === "string" && version && Array.isArray(page.phone_versions) &&
+      page.phone_versions.some(row => row.link_id === linkId && row.contact_id === contactId && row.version === version);
+    warning.hidden = Boolean(same && !risk);
     warning.textContent = risk ? "電話の前に担当者と番号を再確認" : "未照合・電話前に確認";
     if (!link) continue;
     if (warning.hidden) link.removeAttribute("aria-describedby");
