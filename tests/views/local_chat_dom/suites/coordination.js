@@ -204,6 +204,35 @@ async function checkOrganizationDrafts() {
     state.value = "inactive"; state.onchange();
     button(root, "検索条件をリセット").click();
     assert.equal(state.value, "active"); assert.equal(restored.value, "");
+
+    // Opening a search result replaces its button. A retry also replaces its own button.
+    let failures = 2;
+    sandbox.api = async () => {
+      document.body.focus();
+      if (failures-- > 0) throw new Error("合成の読込失敗");
+      return directory;
+    };
+    const linked = () => run("renderOrganizationDirectory")(root, () => true, {}, 2, true);
+    const wheels = () => listeners.wheel?.length || 0;
+    const before = wheels();
+    new Element("button").focus();
+    await linked();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const again = button(root, "もう一度読み込む");
+      assert.equal(document.activeElement, again, "the failed link hands focus to its retry");
+      const next = again.onclick();
+      assert.equal(root.firstChild.dataset.keepSnapshot, "1", "a reconnect must not discard the pending link");
+      await next;
+    }
+    assert.equal(entries()[1].open, true);
+    assert.equal(document.activeElement, entries()[1].querySelector("summary"));
+    assert.equal(wheels(), before);
+    const moved = linked();
+    assert.equal(wheels(), before + 1);
+    for (const handler of [...listeners.wheel]) handler({type: "wheel", target: document.body});
+    assert.equal(wheels(), before, "a newer interaction ends the watch before the response arrives");
+    await moved;
+    assert.equal(document.activeElement, document.body);
   } finally {
     for (const form of run("editingControls")(root)) run("trackEditor")(form, false);
     Object.assign(sandbox, previous);

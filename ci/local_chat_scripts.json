@@ -1563,7 +1563,8 @@
      "reviewAction",
      "reviewDate",
      "reviewField",
-     "shortDate"
+     "shortDate",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",

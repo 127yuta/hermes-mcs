@@ -656,10 +656,14 @@ function organizationDirectoryEntry(org, directory, reload) {
 
 async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false) {
   const origin = document.activeElement;
-  const restore = () => revealId && (linked ? document.activeElement === origin :
-    (origin === document.body || !origin?.isConnected) && document.activeElement === document.body);
-  root.replaceChildren(el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"}));
+  const follow = linked && revealId && watchActionFocus(origin, {reading: true, owner: root});
+  const loading = el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"});
+  if (follow) loading.dataset.keepSnapshot = "1";
+  root.replaceChildren(loading);
   const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
+  const followLink = follow && follow();
+  const restore = () => linked ? followLink : revealId &&
+    (origin === document.body || !origin?.isConnected) && document.activeElement === document.body;
   if (!current() || !root.isConnected) return;
   if (!Array.isArray(data?.items) || !data.kinds || !Array.isArray(data.facilities)) {
     const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId, linked));

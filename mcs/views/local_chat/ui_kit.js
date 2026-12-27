@@ -522,21 +522,38 @@ function holdFocus(container) {
 
 // Disabling or replacing a control can return focus to body. Remember any intervening
 // interaction, even if the new target also disappears before the request finishes.
-function watchActionFocus(origin, {reading = false} = {}) {
-  // While reading a page the reader may scroll without moving focus, even when focus is on body.
+function watchActionFocus(origin, {reading = false, owner = null} = {}) {
+  // A reader may scroll or activate a menu without moving focus.
   const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
     : ["focusin", "pointerdown"];
-  let moved = false;
-  const changed = event => {
-    if (event.type === "focusin" && event.target === document.body) return;
-    if (reading || !origin.contains(event.target)) moved = true;
-  };
-  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
-  return () => {
+  if (owner) events.push("click");
+  let moved = false, observer;
+  function finish() {
+    observer?.disconnect();
+    if (owner) globalThis.removeEventListener?.("blur", cancel);
     for (const type of events) document.removeEventListener(type, changed, true);
     return !moved && (!reading || !document.hidden) &&
+      (!owner || owner.isConnected && document.hasFocus?.() !== false) &&
       (document.activeElement === origin || document.activeElement === document.body);
-  };
+  }
+  function cancel() {
+    moved = true;
+    if (owner) finish();
+  }
+  function changed(event) {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (reading || !origin.contains(event.target)) cancel();
+  }
+  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
+  if (owner) {
+    globalThis.addEventListener?.("blur", cancel);
+    // The new panel may still be detached until the screen is mounted later in this turn.
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {if (!owner.isConnected) cancel();});
+      observer.observe(document.body, {childList: true, subtree: true});
+    }
+  }
+  return finish;
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
