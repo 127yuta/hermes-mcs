@@ -1171,7 +1171,11 @@ def test_a_module_op_takes_a_dated_request_key_by_declaration_alone(tmp_path):
 
     api = SimpleNamespace(write=write, WRITES={"note.create": entry(dated_request_key=True), "note.update": entry()})
     registry = homecare_modules.Registry([pharmacy_module.MODULE, homecare_modules.Module("nursing", "合成職種", api=api)])
-    assert registry.dated_ops == {"pharmacy/prescription.create", "nursing/note.create"}
+    assert registry.dated_ops == {
+        "pharmacy/prescription.create", "pharmacy/life-rule.save", "pharmacy/life-event.save",
+        "pharmacy/life-exception.save", "pharmacy/onsite.save", "pharmacy/home-observation.save",
+        "nursing/note.create",
+    }
     db = homecare_store.connect(tmp_path / "homecare.db", registry.modules)
     try:
         def post(op, age=0):

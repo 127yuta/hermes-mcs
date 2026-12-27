@@ -265,8 +265,11 @@ def _two_uses(db):
         return homecare_api.write(db, "pharmacy/" + op, dict(actor=params["actor"], **fields),
                                   **_context(params))["record"]
 
-    rid = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-12-01",
-                                       "lines": [line("合成薬A", days=7)]}, actor=params["actor"])["prescription_id"]
+    from rx_testkit import historical
+
+    rid = historical(db, {"patient_id": patient, "issued_on": "2026-12-01",
+                          "lines": [{"drug_name": "合成薬A", "days": 7, "line_kind": "regular"}]},
+                     actor=params["actor"])["prescription_id"]
     inquiry = write("inquiry.save", values=dict(patient_id=patient, prescription_id=rid, kind="proposal", category="residual",
                     target_drug="合成薬A", content="合成の提案", rationale="合成の根拠", channel="phone", to_whom="合成医"))
     ident = inquiry["inquiry_id"]

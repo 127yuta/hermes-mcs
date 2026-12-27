@@ -31,7 +31,9 @@ def classified(db, keys, *, memos_only=False):
         where += " OR (f.source_kind='record' AND f.source_id=r.record_id)"
     # A selection can postdate the report being checked. No revision exists yet for
     # the current edition. Verify its own field against the fact before using it.
-    current = "CASE f.field " + " ".join(f"WHEN '{k}' THEN r.{k}" for k in TEXT_LIMITS) + " END"
+    cols = {row[1] for row in db.execute("PRAGMA table_info(pharmacy_visit_records)")}
+    clauses = [f"WHEN '{k}' THEN r.{k}" for k in TEXT_LIMITS if k in cols]
+    current = f"CASE f.field {' '.join(clauses)} END" if clauses else "NULL"
     return db.execute(
         "SELECT r.record_id,r.patient_id,f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,f.source_kind,f.source_id,"
         "f.source_version,f.source_digest,f.field,f.start,f.end,"

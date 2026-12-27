@@ -856,16 +856,14 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
         dated = f" AND p.issued_on IN ({days})"
         args += extra
     fields = joins = ""
+    fallback = None
     if for_matching:
         # Only the immutable origin can attest to the institution. Never borrow the code of a
         # later reconciliation or follow an old link to a different prescription or edition.
-        has_sources = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='pharmacy_dispensing_sources'").fetchone()
-        if has_sources:
-            fields = """,target.name AS merged_institution,
+        fields = """,target.name AS merged_institution,
             CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
                  THEN d.source_institution_code END AS source_institution_code"""
-            joins = """
+        joins = """
             LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
             LEFT JOIN pharmacy_read_prescriptions b ON b.prescription_id=p.prescription_id
                 AND p.read_source_kind='techo' AND p.entry_method='read'
@@ -879,14 +877,19 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False
                 AND v.read_source_id=d.read_source_id AND v.version=d.version
                 AND v.prescription_id=p.prescription_id AND v.prescription_version=p.version
             """
-        else:
-            fields = ",target.name AS merged_institution, NULL AS source_institution_code"
-            joins = "LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL "
-    for row in db.execute(
-            "SELECT p.patient_id, p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-            f"COALESCE(s.merged_into, p.source_id) AS source_key{fields} FROM pharmacy_prescriptions p "
-            f"LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id {joins}"
-            f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE}{dated} ORDER BY p.issued_on, p.prescription_id", args):
+        fallback = (",target.name AS merged_institution, NULL AS source_institution_code",
+                    "LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL ")
+    query = ("SELECT p.patient_id, p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+             f"COALESCE(s.merged_into, p.source_id) AS source_key{{fields}} FROM pharmacy_prescriptions p "
+             f"LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id {{joins}}"
+             f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE}{dated} ORDER BY p.issued_on, p.prescription_id")
+    try:
+        rows = db.execute(query.format(fields=fields, joins=joins), args)
+    except sqlite3.OperationalError:
+        if fallback is None:
+            raise
+        rows = db.execute(query.format(fields=fallback[0], joins=fallback[1]), args)
+    for row in rows:
         headers[row["patient_id"]].append(row)
     return headers
 
