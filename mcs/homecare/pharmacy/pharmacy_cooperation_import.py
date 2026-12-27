@@ -419,22 +419,29 @@ def _open_cases(db, patient_id, statuses):
 
 def _response_case(db, patient_id, statuses, source):
     rows = _open_cases(db, patient_id, statuses)
-    if len(rows) <= 1:
-        return rows[0] if rows else None
+    if not rows:
+        return None
     parent_id = source.get("parent_id")
     if type(parent_id) is int and parent_id > 0:
+        # Even the sole open case can be unrelated to a late reply. Look up the
+        # original event, including reposts and answers superseded on the case.
+        parent = db.execute(
+            "SELECT case_id,event_kind,match_state FROM pharmacy_cooperation_events WHERE project_id=? AND message_id=?",
+            (source["project_id"], parent_id)).fetchone()
+        if parent and parent["match_state"] == "unlinked":
+            raise AmbiguousOpenCase("ambiguous_open_case")
+        if parent and (parent["case_id"] is not None or parent["event_kind"] == "request"):
+            target = next((row for row in rows if row["case_id"] == parent["case_id"]), None)
+            if target is None:
+                raise AmbiguousOpenCase("ambiguous_open_case")
+            if parent["event_kind"] == "request":
+                return target
         matches = [row for row in rows if parent_id in {
             row.get("request_message_id"), row.get("response_message_id"), row.get("report_message_id")}]
-        if len(matches) == 1:
+        if len(matches) == 1 and (not parent or parent["case_id"] in (None, matches[0]["case_id"])):
             return matches[0]
-        case_ids = [row["case_id"] for row in rows]
-        marks = ",".join("?" for _ in case_ids)
-        event_cases = [event_row[0] for event_row in db.execute(
-            "SELECT DISTINCT case_id FROM pharmacy_cooperation_events "
-            f"WHERE project_id=? AND message_id=? AND event_kind='request' AND case_id IN ({marks})",
-            (source.get("project_id"), parent_id, *case_ids))]
-        if len(event_cases) == 1:
-            return next(row for row in rows if row["case_id"] == event_cases[0])
+    if len(rows) == 1:
+        return rows[0]
     raise AmbiguousOpenCase("ambiguous_open_case")
 
 

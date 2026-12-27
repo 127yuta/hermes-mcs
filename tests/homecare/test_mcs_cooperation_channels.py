@@ -189,6 +189,45 @@ class CooperationChannelsTest(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.IntegrityError, "append_only"):
             self.hc.execute("UPDATE pharmacy_cooperation_events SET source_karte_id=71 WHERE message_id=1")
 
+    def test_late_replies_do_not_complete_the_next_case(self):
+        self._check_late_replies(relink=False)
+
+    def test_late_replies_stay_unlinked_after_room_confirmation(self):
+        self._check_late_replies(relink=True)
+
+    def _check_late_replies(self, *, relink):
+        report = "訪問日時: 1月4日 10時\n薬剤服用歴への記載は完了しています\n■ 実施した内容\n合成の報告"
+        if not relink:
+            patient = self.confirmed_patient()
+        self.post(1)
+        self.post(2)  # a repost of the same request
+        self.post(3, body=REPLY, parent=2)
+        self.post(4, body=report, parent=1)
+        self.post(5, body=REQUEST.replace("1月4日", "1月5日"))
+        for mid, parent in enumerate((1, 2, 3, 4), 6):
+            self.post(mid, body=report, parent=parent)
+        self.post(10, body=REPLY, parent=1)
+        self.post(11, body="急変・異常のご連絡", parent=1)
+        self.post(12, body=report, parent=6)  # a reply to a held report must not bypass review
+        if relink:
+            self.assertEqual(self.scan()["unlinked"], 12)
+            patient = self.confirmed_patient()
+        self.scan()
+        self.assertEqual(self.scan()["relinked"], 0)
+        rows = self.hc.execute("SELECT request_message_id,status,report_message_id,version "
+                               "FROM pharmacy_cooperation_cases ORDER BY case_id")
+        self.assertEqual([tuple(row) for row in rows], [(1, "reported", 4, 3), (5, "requested", None, 1)])
+        held = self.hc.execute("SELECT patient_id,case_id,match_state FROM pharmacy_cooperation_events "
+                               "WHERE message_id BETWEEN 6 AND 12")
+        self.assertEqual([tuple(row) for row in held], [(patient, None, "unlinked")] * 7)
+        failures = self.hc.execute("SELECT COUNT(*) FROM audit_events WHERE kind='pharmacy.cooperation.event.apply_failed' "
+                                   "AND json_extract(after_json,'$.error')='AmbiguousOpenCase'")
+        self.assertEqual(failures.fetchone()[0], 7)
+        self.post(13, body=report.replace("1月4日", "1月5日"), parent=5)
+        self.assertEqual(self.scan()["unlinked"], 0)
+        self.assertEqual(self.hc.execute("SELECT report_message_id FROM pharmacy_cooperation_cases "
+                                         "WHERE request_message_id=5").fetchone()[0], 13)
+
     def test_a_snippet_keeps_its_chart_and_cannot_block_the_next_charts_complete_request(self):
         patient = self.confirmed_patient()
         self.chart(72)
