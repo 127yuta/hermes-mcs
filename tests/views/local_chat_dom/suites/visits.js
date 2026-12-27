@@ -136,7 +136,7 @@ async function checkRoomIntake() {
     // Reading again draws the page anew: the focus continues at its first heading, or at the retry.
     const answered = sandbox.api;
     sandbox.api = async (...args) => {document.activeElement = document.body; return answered(...args);};
-    await button(form, "候補を読み直す").onclick(); await settle();
+    await button(form, "候補を更新する").onclick(); await settle();
     assert.equal(document.activeElement.tagName, "h3");
     assert.match(content(document.activeElement), /対応付けの候補/);
     sandbox.api = async () => {document.activeElement = document.body; throw new Error("合成の失敗");};
@@ -145,6 +145,42 @@ async function checkRoomIntake() {
     sandbox.api = async (...args) => {document.activeElement = document.body; return answered(...args);};
     await button(view, "もう一度読み込む").onclick(); await settle();
     assert.equal(document.activeElement.tagName, "h3");
+    // The account menu stays available between writes. Keep settled items, but never
+    // continue the reviewed sequence in the name of the new operator.
+    const send = sandbox.fetch;
+    for (const after of ["patient.create", "link.bulk", "scope"]) {
+      run("hc.actor = 1");
+      posted.length = 0;
+      sandbox.fetch = async (...args) => {
+        const response = await send(...args);
+        if (after === "scope") await run('hc.scope = "home"; showLinkReview()');
+        else if (posted.at(-1)[0] === after) run("hc.actor = 2");
+        return response;
+      };
+      button(view, "受け入れる").onclick();
+      const intake = view.querySelector(".notify-level-form");
+      intake.querySelector('[name="phone"]').value = "000";
+      const role = intake.querySelector('[name="role"]');
+      role.value = "synthetic.lead"; role.dispatchEvent(new StubEvent("change"));
+      intake.querySelector('[name="staff"]').value = "1";
+      await intake.onsubmit({preventDefault() {}});
+      if (after === "scope") {
+        assert.deepEqual(posted.map(([op]) => op), ["patient.create"]);
+        assert.match(content(view), /全体に切り替えて候補を見る/);
+        assert.doesNotMatch(content(view), /合成 花子|患者ID 9/);
+        run('hc.scope = "all"');
+        break;
+      }
+      const expected = after === "patient.create" ? ["patient.create"] : ["patient.create", "link.bulk"];
+      assert.deepEqual(posted.map(([op, body]) => [op, body.actor]), expected.map(op => [op, 1]));
+      assert.match(content(intake), /登録しました[\s\S]*操作者/);
+      if (after === "link.bulk") assert.match(content(intake), /対応付けました/);
+      run("hc.actor = 1");
+      await intake.onsubmit({preventDefault() {}});
+      await button(intake, "候補を更新する").onclick();
+      assert.equal(posted.length, expected.length, "returning and refreshing never replays settled writes");
+    }
+    sandbox.fetch = send;
     // Unlocking gives the focus back only to a person who is still in the form.
     const lock = run("lockIntake"), held = view.querySelector("form") || document.createElement("form"), submit = document.createElement("button");
     const elsewhere = document.createElement("input");
@@ -206,6 +242,15 @@ async function checkQuietRooms() {
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
     assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
+    // Intake checks the reviewed operator again after the extra notification confirmation.
+    const approved = run("careScopeGuard()");
+    sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};
+    calls.length = 0;
+    const result = await run("changeRoomLevels")({project_ids: [11], reason: "合成の理由", level: "all"},
+      document.createElement("p"), () => true, approved);
+    run("hc.actor = 1");
+    assert.equal(result.state, "unsent");
+    assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
     // Each half of a pair counts. The rooms of one change are taken from the top, and the count says so.
     const many = Array.from({length: 101}, (_, i) => ({project_id: 200 + i, change_ids: i ? [200 + i] : [200, 999], patient_name: `合成 ${i}`,
       patient_ids: [7], latest_at: 1000, notify_levels: {}}));

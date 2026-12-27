@@ -43,12 +43,12 @@ function levelFields(first) {
 }
 // One reviewed change for every listed room. The confirmation is built from the server's preview, so it shows
 // each room that the command holds. Returns {state, text}; state is applied, unsent, rejected or unknown.
-async function changeRoomLevels(body, outcome, live) {
+async function changeRoomLevels(body, outcome, live, canApprove = live) {
   let run;
   try {
     run = await runOpsCommand("notify-level-batch", body, async preview => {
       const {payload, rooms} = preview, ids = rooms?.map(room => room.project_id) || [];
-      if (!live()) return false;
+      if (!canApprove()) return false;
       if (ids.join() !== body.project_ids.join() || payload.entries?.map(entry => entry.project_id).join() !== ids.join() ||
           payload.level !== body.level || payload.reason !== body.reason ||
           (payload.review_after_days ?? null) !== (body.review_after_days ?? null)) throw new Error("bad_preview");
@@ -59,7 +59,7 @@ async function changeRoomLevels(body, outcome, live) {
             `MCS ID ${room.project_id}\n${notifyLevelLabel(room.notify_level)} → ${next}`])],
         description: notifyImmediateNotice + "理由と操作者が記録に残ります。MCSの部屋はアーカイブしません。",
         accept: `${rooms.length}室を変更`});
-      return ok && live();
+      return ok && canApprove();
     });
   } catch (error) {return {state: "rejected", text: requestErrorText(error)};}
   if (!run) return {state: "unsent", text: "通知レベルは変更していません。"};
@@ -72,7 +72,7 @@ async function changeRoomLevels(body, outcome, live) {
   }
   if (result?.outcome === "applied") return {state: "applied", text: `${body.project_ids.length}室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります。`};
   if (result?.outcome === "rejected") {
-    return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "読み直して確かめてください。"}`};
+    return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "更新して確かめてください。"}`};
   }
   return {state: "unknown", text: "通知レベルの結果を確認できませんでした。"};
 }
@@ -152,32 +152,48 @@ function acceptRoomForm(room, patients, current) {
     lock(true);
     const say = (label, text) => results.append(el("li", `${label}：${text}`));
     let person = plan.person, changed = false, label = "患者の登録";
+    // The account menu remains usable while this form is locked. Settle the write
+    // already sent, then check the reviewed operator before sending the next one.
+    const reviewedScope = careScopeGuard();
+    const canContinue = () => live() && reviewedScope();
+    async function finish(interrupted = false) {
+      if (!live()) return;
+      resetDraft();
+      if (interrupted) outcome.textContent = "操作者か閲覧範囲が変わったため、ここで止めました。保存済みの内容は残っています。";
+      if (changed && await loadHcPatients() === false && live()) outcome.textContent += "患者一覧を更新できませんでした。";
+      if (live()) offerReload(submit, "候補を更新する");
+    }
     results.replaceChildren(); outcome.textContent = "保存しています…";
     try {
       if (plan.create) {
         const {record} = await hcPost("patient.create", plan.create, {quiet: true, verify: data => data.record?.patient_id});
+        if (!live()) return;
         pending = null; changed = true;
         person = {patient_id: record.patient_id, name: record.name, expected_patient_version: record.version, expected_history: 0};
         say(label, `${ledgerIdentity(person.name, person.patient_id)}を登録しました。`);
       }
+      if (!canContinue()) return finish(true);
       label = "対応付け";
       const linked = await hcPost("link.bulk", {reason: plan.reason, rows: [{patient: person.patient_id, project: room.project_id,
         expected_room: room.revision, expected_history: person.expected_history,
         expected_patient_version: person.expected_patient_version}]}, {quiet: true, verify: data => typeof data.results?.[0]?.ok === "boolean"});
-      if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "読み直して確かめてください。");
+      if (!live()) return;
+      if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "更新して確かめてください。");
       changed = true;
       say(label, "対応付けました。");
       if (plan.role) {
+        if (!canContinue()) return finish(true);
         label = "担当";
         await hcPost("team.assign", {patient: person.patient_id, role: plan.role, staff: plan.staff, assignments: plan.assignments}, {quiet: true});
+        if (!live()) return;
         say(label, `${staffLabel(plan.staff)}を担当にしました。`);
       }
       if (plan.level) {
+        if (!canContinue()) return finish(true);
         label = "通知レベル";
-        const result = await changeRoomLevels({...plan.level, project_ids: roomIds(room), reason: plan.reason}, outcome, live);
+        const result = await changeRoomLevels({...plan.level, project_ids: roomIds(room), reason: plan.reason}, outcome, live, canContinue);
         say(label, result.text);
       }
-      resetDraft();
       outcome.textContent = "";
     } catch (error) {
       if (!live()) return;
@@ -194,13 +210,10 @@ function acceptRoomForm(room, patients, current) {
         return;
       }
       outcome.textContent = changed ? "これより後の項目は行っていません。登録した内容は残っています。" :
-        unknown ? "患者一覧を読み直して、登録の有無を確かめてください。" : "";
+        unknown ? "患者一覧を更新して、登録の有無を確かめてください。" : "";
       if (!changed && !unknown) {lock(false); problems.show([]); return;}
-      resetDraft();
     }
-    if (!live()) return;
-    if (changed && await loadHcPatients() === false && live()) outcome.textContent += "患者一覧は読み直せませんでした。";
-    if (live()) offerReload(submit, "候補を読み直す");
+    return finish();
   }
   form.onsubmit = async event => {
     event.preventDefault();
@@ -355,7 +368,7 @@ function quietCard(quiet, current) {
     if (["applied", "unknown"].includes(result.state)) {
       resetDraft();
       if (result.state === "applied") outcome.dataset.state = "applied";
-      offerReload(submit, "一覧を読み直す");
+      offerReload(submit, "一覧を更新する");
       return;
     }
     lock(false); sync();
