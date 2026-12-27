@@ -1328,10 +1328,10 @@ def llm_chat(prompt: str, timeout: int = LLM_TIMEOUT,
         # (daily restart): no work was done, so defer like a refused connection
         _failed("unavailable")
         raise _not_sent("llm_unavailable")
-    if response is not None and response.get("status") == 400:
-        # the server definitively rejected the request (context oversize under
-        # a fixed slot, or a malformed body) — retrying the same input can
-        # never succeed, so this is terminal, not a retryable model failure
+    if response is not None and (response.get("status") == 400
+                                 or response.get("rejection") == "context_overflow"):
+        # A context refusal may also arrive as 404 or 422. Let the summary
+        # split the input, but keep other 404/422 responses retryable.
         _failed("prompt_rejected")
         raise runtime.LLMRejected("prompt_rejected")
     acceptance = result.acceptance

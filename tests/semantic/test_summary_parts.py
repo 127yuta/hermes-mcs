@@ -140,6 +140,47 @@ def test_many_facts_are_asked_in_parts_and_joined(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("status", [404, 422])
+@pytest.mark.parametrize("case", ["split", "single", "other"])
+def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, status, case):
+    import local_llm
+    _no_failure(monkeypatch)
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, "_SUMMARY_FMT_CACHE", {})
+    monkeypatch.setattr(semantic_transport, "_FMT_PATH", str(tmp_path / "formats.json"))
+    monkeypatch.setattr(semantic_transport, "_LONG_PATH", str(tmp_path / "long.json"))
+    sent = []
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        numbers = _numbers(body["messages"][-1]["content"])
+        sent.append(numbers)
+        if case == "other":
+            return status, {}, b'{"error":{"message":"unrelated"}}'
+        if case == "single" or len(numbers) > 1:
+            return status, {}, b'{"error":{"code":"context_length_exceeded"}}'
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": _answer(numbers)}, "finish_reason": "stop"}]}).encode()
+
+    monkeypatch.setattr(local_llm, "bounded_request", send)
+    db, bundle = _bundle(tmp_path)
+    try:
+        with semantic_transport.inference_targets():
+            semantic_transport.set_inference_target(1, "summary")
+            summary = semantic_llm.summarize(
+                semantic_transport.llm_chat, bundle, 1, _facts(1 if case == "single" else 2), {})
+        if case == "other":
+            assert sent == [[0, 1]] * 3  # schema, object, plain
+            assert summary is None and semantic_transport.last_llm_failure() == "http_status"
+        elif case == "single":
+            assert sent == [[0]]
+            assert summary["_input_oversize"] is True and summary["claims"] == []
+        else:
+            assert sent == [[0, 1], [0], [1]]
+            assert [claim["fact_refs"] for claim in summary["claims"]] == [[0], [1]]
+    finally:
+        db.close()
+
+
 def test_one_part_holding_every_fact_is_labelled_whole(tmp_path):
     db, bundle = _bundle(tmp_path)
     try:
