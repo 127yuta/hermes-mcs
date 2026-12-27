@@ -150,3 +150,78 @@ def test_take_back_requires_all_evidence(world, disposition):
     assert all(done[k] == v for k, v in values.items())
     with pytest.raises(ValueError, match="bad_transition"):
         write(db, actor, "take-back", done, values=values)
+
+
+@pytest.mark.parametrize("size", [0, 1, 5, 6, 57])
+def test_previsit_residual_pages_count_only_current_items_and_keep_the_legacy_list(world, size):
+    db, actor, pid, other, _, _ = world
+    rows = [write(db, actor, "save", values={"patient_id": pid, "drug_name": f"合成薬{i}", "quantity": i,
+                                           "unit": "錠"})["item_key"] for i in range(size)]
+    write(db, actor, "save", values={"patient_id": other, "drug_name": "合成薬0"})
+    # Nothing on the newest raw history page is still at hand.
+    for i in range(50 if size == 57 else 1):
+        row = write(db, actor, "save", values={"patient_id": pid, "drug_name": f"合成持帰{i}", "quantity": 1, "unit": "錠"})
+        write(db, actor, "take-back", row, values={"taken_at": "2026-12-10T10:00", "taken_by": actor,
+             "taken_quantity": 1, "disposition": "returned_to", "disposition_to": "合成先"})
+
+    def read(part="previsit", **extra):
+        return pharmacy_api.read(db, "residuals", {"patient": pid, "part": part, **extra}, allowed={11})
+
+    changes = db.total_changes
+    first = read()
+    assert len(first["items"]) == min(size, 5) and first["more"] == (size > 5)
+    assert all(item["patient_id"] == pid and "uses" not in item for item in first["items"])
+    total = read("previsit-count")
+    assert total["total"] == size and "items" not in total
+    keys = [item["item_key"] for item in first["items"]]
+    page = first
+    while page["more"]:
+        page = read(before=str(keys[-1]))
+        assert page["revision"] == first["revision"] == total["revision"]
+        assert 0 < len(page["items"]) <= 50
+        keys.extend(item["item_key"] for item in page["items"])
+    assert keys == rows[::-1] and db.total_changes == changes
+    legacy = pharmacy_api.read(db, "residuals", {"patient": pid})
+    assert legacy["items"][0]["taken_at"] and "uses" in legacy["items"][0]
+    for part in ("previsit", "previsit-count"):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            pharmacy_api.read(db, "residuals", {"patient": pid, "part": part}, allowed={12})
+    for params in ({"before": 0}, {"before": True}, {"offset": 1}, {"id": 1}, {"part": "previsit-count", "before": 2}):
+        with pytest.raises(ValueError, match="bad_request"):
+            read(**params)
+
+
+def test_previsit_residual_recount_by_date_code_and_name_and_page_changes(world):
+    db, actor, pid, _, visit, _ = world
+    early = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": "2026-12-01",
+                                    "kind": "pharmacy.home_visit"}, actor=actor)["visit_id"]
+
+    def save(name, code="", day=visit):
+        return write(db, actor, "save", values={"patient_id": pid, "visit_id": day, "drug_name": name,
+                     "code_system": "synthetic" if code else "", "drug_code": code})
+
+    newer = save("合成薬A", "A")
+    save("合成薬A", "B")  # Different codes, same name: neither count replaces the other.
+    save("合成別名", "A", early)
+    save("合成薬A", "", early)
+    save("合成薬C")
+    save("合成薬C", "C", early)
+    save("合成薬D", "", early)
+
+    def compare():
+        legacy = pharmacy_api.read(db, "residuals", {"patient": pid})["items"]
+        expected = [r["item_key"] for r in legacy if not (r["taken_at"] or r["recounted_on"] or r["visit_cancelled"])]
+        page = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})
+        assert [r["item_key"] for r in page["items"]] == expected
+        assert all(r["quantity"] is None for r in page["items"])
+        count = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit-count"})
+        assert count["total"] == len(expected) and count["revision"] == page["revision"]
+        return count
+
+    first = compare()
+    assert first["total"] == 4
+    write(db, actor, "save", newer, values={"note": "合成の訂正"})
+    changed = compare()
+    assert changed["revision"] != first["revision"] and changed["total"] == 4
+    homecare_visits.update(db, kit.REGISTRY, visit, {"status": "cancelled"}, expected_version=1, actor=actor)
+    assert compare()["revision"] != changed["revision"]

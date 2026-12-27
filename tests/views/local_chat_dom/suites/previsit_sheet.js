@@ -285,7 +285,7 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
     expected_next: null};
   const trend = "hc/pharmacy/expected-next", primary = "hc/pharmacy/previsit-sheet";
   answers[primary] = () => ({sheet});
-  answers["hc/pharmacy/residuals"] = () => ({items: [], more: false});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
   let reject, resolve;
   answers[trend] = () => new Promise((yes, no) => {resolve = yes; reject = no;});
   const box = await show();
@@ -323,8 +323,8 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   const residual = (key, more = {}) => ({item_key: key, patient_id: 7, drug_name: `合成薬${key}`, quantity: key, unit: "錠", visit_date: "2026-01-10", ...more});
   answers["hc/pharmacy/previsit-sheet"] = () => ({sheet});
   answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: []});
-  answers["hc/pharmacy/residuals"] = () => ({items: [1, 2, 3, 4, 5, 6].map(key => residual(key))
-    .concat(residual(7, {taken_at: "2026-01-11T10:00"}), residual(8, {recounted_on: "2026-01-12"})), more: false});
+  answers["hc/pharmacy/residuals"] = ({part}) => part === "previsit-count" ? {patient_id: 7, revision: 8, total: 6} :
+    {patient_id: 7, revision: 8, items: [6, 5, 4, 3, 2].map(key => residual(key)), more: true};
   const box = await show({project: null}), text = content(box);
   assert.match(text, /要確認・食い違い[\s\S]*処方を前回と比べられません[\s\S]*前回からの変化[\s\S]*処方と残薬[\s\S]*前回の処方がないため、まだ比較できません[\s\S]*前回の持越し[\s\S]*確定した訪問の記録がまだありません/);
   assert.match(text, /1〜5件目 \/ 6件/);
@@ -349,19 +349,100 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   const wrong = content(await show());
   assert.match(wrong, /合成の変化[\s\S]*処方の違いを読み込めませんでした/);
   assert.doesNotMatch(wrong, /合成薬B/);
-  // The counts cover every page, even when the first one has nothing left at hand.
-  const pages = [Array.from({length: 50}, (_, index) => residual(100 + index, {taken_at: "2026-01-11T10:00"})),
-    Array.from({length: 7}, (_, index) => residual(index + 1))];
-  const offsets = [];
-  answers["hc/pharmacy/residuals"] = ({offset}) => {
-    offsets.push(offset);
-    // A record added in the meantime moves the last one of the first page onto the second.
-    return {items: offset ? [pages[0].at(-1), pages[1][0], ...pages[1]] : pages[0], more: !offset};
+  assert.doesNotMatch(text, /合成薬1・/);
+});
+
+const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const route = "hc/pharmacy/residuals";
+  const row = key => ({patient_id: 7, item_key: key, drug_name: "合成薬" + key, quantity: key, unit: "錠"});
+  const page = (end, size, more = false) => ({patient_id: 7, revision: 57, more,
+    items: Array.from({length: size}, (_, i) => row(end - i))});
+  const count = {patient_id: 7, revision: 57, total: 57};
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet: {patient_id: 7,
+    prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
+    carryover: {items: [{label: "前回の留意点", text: "合成の確定記録"}], evidence: [{visit_date: "2026-01-10", visit_status: "done"}]}}});
+  answers["hc/pharmacy/expected-next"] = () => new Promise(() => {});
+  for (const size of [0, 1, 5]) {
+    calls.length = 0;
+    answers[route] = () => page(size, size);
+    const box = await show();
+    assert.equal(calls.filter(([kind]) => kind === route).length, 1);
+    assert.ok(content(box).includes(size ? `1〜${size}件目 / ${size}件` : "手元に残る薬の記録は見つかりません"));
+  }
+  const queries = [];
+  let answerCount, answerLast;
+  answers[route] = params => {
+    queries.push(params);
+    if (params.part === "previsit-count") return new Promise(resolve => {answerCount = resolve;});
+    if (params.before === 53) return page(52, 50, true);
+    if (params.before === 3) return new Promise(resolve => {answerLast = resolve;});
+    return page(57, 5, true);
   };
-  const all = content(await show());
-  assert.deepEqual(offsets, [0, 50]);
-  assert.match(all, /1〜5件目 \/ 7件/);
-  assert.doesNotMatch(all, /手元に残る薬の記録は見つかりません/);
+  const first = await show();
+  assert.match(content(first), /合成の処方差分[\s\S]*5件を表示中 ・ 総数を確認しています[\s\S]*合成の確定記録/);
+  assert.doesNotMatch(content(first.querySelector(".previsit-residuals")), /1〜5件目|合成薬52/);
+  assert.deepEqual(queries.map(p => p.part), ["previsit", "previsit-count"]);
+  answerCount(count); await settle();
+  assert.match(content(first), /1〜5件目 \/ 57件/);
+  assert.equal(queries.length, 2, "the count does not fetch more details");
+  await button(first, "次の50件を見る（残り52件）").onclick();
+  assert.match(content(first), /1〜55件目 \/ 57件/);
+  assert.match(content(document.activeElement), /合成薬52/);
+  const last = button(first, "残り2件を見る"), pending = last.onclick();
+  await last.onclick();
+  assert.deepEqual(queries.map(p => p.before), [undefined, undefined, 53, 3]);
+  await first.querySelector('[data-post="31"]').onclick();
+  const late = answerCount;
+  const back = await show({open: false});
+  assert.equal(document.activeElement, back.querySelector('[data-post="31"]'), "restore before the total, forecast and prior last page arrive");
+  assert.notEqual(late, answerCount);
+  answerLast(page(2, 2)); await pending;
+  assert.doesNotMatch(content(back), /1〜57件目|合成薬2・/);
+  answerCount(count); await settle();
+  assert.equal(document.activeElement, back.querySelector('[data-post="31"]'));
+  const parts = () => calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length;
+  const reads = parts();
+  answers[route] = () => {throw new Error("合成の通信断");};
+  await button(back, "次の50件を見る（残り52件）").onclick();
+  assert.match(content(back), /合成薬53[\s\S]*残薬の続きを読み込めませんでした/);
+  answers[route] = () => page(52, 50, true);
+  await button(back, "次の50件を見る（残り52件）").onclick();
+  answers[route] = () => page(2, 2);
+  await button(back, "残り2件を見る").onclick();
+  assert.match(content(back), /1〜57件目 \/ 57件/);
+  assert.equal((content(back).match(/合成薬\d+・/g) || []).length, 57);
+  assert.equal(parts(), reads, "the sheet is not reloaded with the list");
+
+  for (const invalid of [{...page(2, 2), revision: 58}, page(3, 2), {...page(2, 2), items: [row(2), row(2)]},
+    {...page(2, 2), items: [row(2), {...row(1), patient_id: 8}]}]) {
+    answers[route] = ({part, before}) => part === "previsit-count" ? {...count, total: 7} : before ? invalid : page(7, 5, true);
+    const updated = await show();
+    await button(updated, "残り2件を見る").onclick();
+    assert.match(content(updated), /残薬の記録が変わりました/);
+    assert.equal(document.activeElement, button(updated.querySelector(".previsit-residuals"), "もう一度読み込む"));
+    assert.doesNotMatch(content(updated), /合成薬\d+・/);
+  }
+  answers[route] = ({part}) => {
+    if (part === "previsit-count") throw new Error("合成の通信断");
+    return page(6, 5, true);
+  };
+  const failed = await show();
+  assert.match(content(failed), /総数は未確認/);
+  assert.doesNotMatch(content(failed), /1〜5件目/);
+  answers[route] = () => ({...count, revision: 60, total: 6});
+  await button(failed.querySelector(".previsit-residuals"), "もう一度読み込む").onclick();
+  assert.match(content(failed), /残薬の記録が変わりました/);
+  answers[route] = () => page(5, 5);
+  await button(failed.querySelector(".previsit-residuals"), "もう一度読み込む").onclick();
+  assert.match(content(failed), /1〜5件目 \/ 5件/);
+  answers[route] = ({part}) => {
+    if (part === "previsit-count") throw Object.assign(new Error(), {status: 403});
+    return page(6, 5, true);
+  };
+  const denied = await show();
+  assert.match(content(denied), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(denied), /合成薬|合成の確定記録|合成 花子/);
 });
 
 // The place lasts for the room of the opened post and the way back, not for a later visit to the chart.
@@ -457,5 +538,6 @@ module.exports = [
   collected("previsit check return", checkPrevisitReturn),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
+  whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
 ];

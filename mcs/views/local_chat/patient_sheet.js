@@ -808,9 +808,12 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),
       changeSection, ...modules.map(module => part(module.title, ...module.nodes)),
       carried.length ? part("前回の持越し", ...carried) : null));
-    const [same] = await Promise.all([readMcs("guidance", true), carryovers?.ready, ...modules.map(module => module.ready)]);
+    // Only the MCS page owns the return target. The ledger and its counts can finish independently.
+    const before = document.activeElement;
+    const same = await readMcs("guidance", true);
     // Back at the row that was open. Another room or another visit to compare with starts from the top instead.
-    if (!same || !active() || document.activeElement?.closest?.("input, textarea, select, dialog")) return;
+    if (!same || !active() || document.activeElement !== before && document.activeElement !== document.body ||
+        document.activeElement?.closest?.("input, textarea, select, dialog")) return;
     const target = (back.states ? head.querySelector(".text-button") :
       places[back.section].target.querySelector(`[data-post="${back.post}"]`)) || box.querySelector("summary");
     target.focus({preventScroll: true});

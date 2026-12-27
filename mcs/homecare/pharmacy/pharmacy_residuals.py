@@ -215,7 +215,63 @@ WHERE n.patient_id=i.patient_id AND n.removed=0
 """
 
 
+# Same replacement rule as _RECOUNT, ranked once for the whole patient. A coded item is superseded
+# by the same code or by an uncoded item of the same name. An uncoded item matches either by name.
+# Keep taken items and cancelled visits with active uses in the ranking, never in the displayed list.
+_ON_HAND = """
+WITH counted AS (
+    SELECT i.item_key,i.drug_name,i.drug_code,i.code_system,v.visit_date,
+           i.taken_at IS NULL AND v.status IS NOT 'cancelled' AS available,
+           row_number() OVER (ORDER BY coalesce(v.visit_date,date(i.created_at,'unixepoch','+9 hours')),i.item_key) AS seq
+    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id
+    WHERE i.patient_id=:patient AND i.removed=0 AND (v.status IS NOT 'cancelled' OR EXISTS (
+        SELECT 1 FROM pharmacy_residual_uses u WHERE u.item_key=i.item_key AND u.cancelled_at IS NULL))
+), ranked AS (
+    SELECT item_key,visit_date,drug_code,available,seq,
+           max(seq) OVER (PARTITION BY code_system,drug_code) AS last_code,
+           max(seq) OVER (PARTITION BY drug_name) AS last_name,
+           max(seq) FILTER (WHERE drug_code='') OVER (PARTITION BY drug_name) AS last_uncoded
+    FROM counted
+), on_hand AS (
+    SELECT item_key,visit_date FROM ranked WHERE available AND
+        CASE WHEN drug_code='' THEN seq=last_name
+             ELSE seq=last_code AND seq>coalesce(last_uncoded,0) END
+), edition AS (
+    -- Both versions only increase. Include removed rows so cancellation also invalidates earlier pages.
+    SELECT coalesce(sum(i.version+coalesce(v.version,0)),0) AS revision
+    FROM pharmacy_residual_items i LEFT JOIN visits v ON v.visit_id=i.visit_id WHERE i.patient_id=:patient
+)
+"""
+
+
+def _previsit(db, patient, params):
+    """First five, an independent exact count, or one continuation. Never expand the full history in Python."""
+    args = {"patient": patient}
+    if params["part"] == "previsit-count":
+        if "before" in params:
+            raise ValueError("bad_request")
+        row = db.execute(_ON_HAND + "SELECT revision,(SELECT count(*) FROM on_hand) AS total FROM edition", args).fetchone()
+        return {"patient_id": patient, **dict(row)}
+    if params["part"] != "previsit":
+        raise ValueError("bad_request")
+    limit = 50 if "before" in params else 5
+    args.update(before=record_id(params["before"]) if "before" in params else None, limit=limit + 1)
+    rows = [dict(row) for row in db.execute(_ON_HAND + """
+        SELECT e.revision,i.patient_id,i.item_key,i.version,i.visit_id,h.visit_date,i.drug_name,i.quantity,i.unit,
+               i.reason,i.storage,i.appearance,i.action,i.reuse,i.note
+        FROM on_hand h JOIN pharmacy_residual_items i USING(item_key) CROSS JOIN edition e
+        WHERE :before IS NULL OR h.item_key<:before ORDER BY h.item_key DESC LIMIT :limit""", args)]
+    revision = rows[0]["revision"] if rows else None
+    for row in rows:
+        del row["revision"]
+    return {"patient_id": patient, "revision": revision, "items": rows[:limit], "more": len(rows) > limit}
+
+
 def listing(db, patient, visit, params):
+    if "part" in params:
+        if visit is not None or {"supply", "id", "offset"}.intersection(params):
+            raise ValueError("bad_request")
+        return _previsit(db, patient, params)
     where, args = "i.patient_id=? AND i.removed=0", (patient,)
     if "id" in params:
         where += " AND i.item_key=?"
