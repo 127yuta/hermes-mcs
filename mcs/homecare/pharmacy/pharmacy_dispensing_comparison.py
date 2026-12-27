@@ -13,6 +13,8 @@ from mcs_util import payload_hash
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as sources
 import pharmacy_dosage as dosage
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_read_draft as drafts
 import pharmacy_read_matches as matching
 import pharmacy_rx_products as products
@@ -314,8 +316,15 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                      for side in (prescribed, dispensed)]
             page = {"comparison_count": len(matched), "comparison_revision": payload_hash(facts)}
             matched = matched[offset:offset + limit]
+        if document.get("read_source_id") is not None:
+            instruction_store.attach(db, "dispensing", [document])
         comparisons = [{"prescription_position": i, "source_position": j,
                         "fields": _differences(prescribed[i], dispensed[j])} for i, j in matched]
+        instruction_comparison = instruction_diff.compare_instructions(
+            rx.get("instructions") or [],
+            document.get("instructions") or [],
+            line_pairs=reviewed or proposals,
+        )
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}
@@ -324,4 +333,5 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                   "split_number": _field(None, None)}
         return {"prescription": {**prescription, "lines": entered}, "source": {**source, "lines": originals},
                 "relation": relation, "fields": fields, "proposals": proposals, "pairs": reviewed,
-                "unmatched": unmatched, "comparisons": comparisons, **page}
+                "unmatched": unmatched, "comparisons": comparisons,
+                "instruction_comparison": instruction_comparison, **page}
