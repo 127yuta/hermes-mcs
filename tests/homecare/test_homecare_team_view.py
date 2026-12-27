@@ -22,8 +22,9 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "mcs"), str(root / "tests/homecare")]
     import _mcs_path  # noqa: F401
 
+import homecare_organizations as organizations
 import homecare_professionals as professionals
-from homecare_store import Conflict
+from homecare_store import Conflict, transaction
 import homecare_team_review as review
 import homecare_team_view as team
 import ledger
@@ -182,6 +183,62 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual((metrics["carryover_known"], metrics["carryover_unknown"]), (1, 1))
         self.assertIsNone(metrics["carryover"])
         self.assertIsNone(metrics["attempt_span_seconds"])
+
+    def test_member_counts_open_only_registered_visible_patients_once(self):
+        def counts(patients, allowed=None):
+            return team.member_review(self.db, patients, allowed=allowed, actor=self.actor, observe=self.observe)
+
+        page = {self.pid, self.case.other}
+        statements = []
+        self.db.set_trace_callback(statements.append)
+        self.addCleanup(self.db.set_trace_callback, None)
+        self.assertEqual(counts(page), {})
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(self.accessed, [])
+        self.register()
+        self.case.post(2, name="再確認")
+        self.accessed.clear()
+        self.assertEqual(counts({self.case.other}), {})
+        self.assertEqual(counts(page, {22, 33}), {})
+        self.assertEqual(counts(set()), {})
+        self.assertEqual(self.accessed, [])
+        self.assertEqual(counts(page)[self.pid]["count"], 1)
+        self.assertEqual(self.accessed, [{11, 22}])
+        self.case.post(3, 33, sender=52)
+        other, = professionals.candidates(self.db, self.case.other, allowed=None, observe=self.observe)["items"]
+        professionals.link(self.db, self.case.other, other["revision"], actor=self.actor,
+                           allowed=None, observe=self.observe)
+        self.case.post(4, 33, sender=52, name="他室で変更")
+        self.accessed.clear()
+        statements.clear()
+        self.assertEqual(set(counts(page, {11, 33})), page)
+        self.assertEqual(self.accessed, [{11, 33}])
+        self.assertEqual(sum("max(linked_at)" in sql for sql in statements), 1)
+        self.assertEqual(sum("FROM patient_professionals WHERE patient_id IN" in sql for sql in statements), 1)
+        self.assertEqual(set(counts({self.pid})), {self.pid})
+        self.assertEqual(self.accessed[-1], {11, 22})
+        with transaction(self.db):
+            self.db.execute("UPDATE patient_professionals SET linked_at=0 WHERE patient_id=?", (self.pid,))
+        self.accessed.clear()
+        self.assertEqual(counts({self.pid}), {})
+        self.assertEqual(self.accessed, [])
+
+    def test_no_active_registration_skips_counts_but_keeps_patient_phone_warning(self):
+        professional = self.register()
+        with transaction(self.db):
+            org = organizations.create_tx(self.db, {"name": "合成連絡先", "kind": "other", "phone": "000"},
+                                          actor=self.actor)["organization_id"]
+            link = organizations.link_tx(self.db, {"patient_id": self.pid, "organization_id": org,
+                "relation": "other", "started_on": "2020-01-01"}, actor=self.actor)["link_id"]
+        item, = self.read(patients={self.pid})["items"]
+        review.write(self.db, dict(patient=self.pid, actor=self.actor, action="bind",
+                                   link_id=link, revision=item["revision"]), allowed=None, observe=self.observe)
+        professionals.end(self.db, self.pid, professional, actor=self.actor, allowed=None)
+        self.accessed.clear()
+        self.assertEqual(team.member_review(self.db, {self.pid}, allowed=None, observe=self.observe), {})
+        self.assertEqual(self.accessed, [])
+        self.assertEqual(self.read(patients={self.pid})["phone_warnings"], [{"link_id": link, "contact_id": None}])
+        self.assertEqual(self.read({22}, patients={self.pid})["phone_warnings"], [])
 
     def test_one_batch_for_many_registrations_and_visible_scope(self):
         for key in range(1, 13):

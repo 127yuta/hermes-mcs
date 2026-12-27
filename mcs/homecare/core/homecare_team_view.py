@@ -6,6 +6,7 @@ import time
 
 import homecare_links as links
 import homecare_professionals as professionals
+from homecare_store import in_values
 import homecare_visits as visits
 from mcs_util import payload_hash, positive
 from site_time import JST
@@ -243,7 +244,9 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
             if historical:
                 item.update(actions=[], historical=True, observed_at=observation["last_success_at"])
             yield _seal(item, change["episode"], versions, attempt)
-    yield from _other_sources(patients, owners, registrations, posts, sources, eligible_ids, scope, rooms, generation)
+    if sources is not None:
+        yield from _other_sources(patients, owners, registrations, posts, sources, eligible_ids, scope,
+                                  rooms, generation)
 
 
 def _metrics(rooms, now):
@@ -276,6 +279,25 @@ def _ordering(item):
             item["professional_id"] or 0, item["kind"], item["change_key"])
 
 
+def _pending(item):
+    return (item["professional_id"] is not None and not item["historical"]
+            and item["kind"] not in ("registered", "source", "linked_source")
+            and not item.get("deferred")
+            and (item.get("review") or {}).get("action") not in {"keep", "add", "spelling", "hold"})
+
+
+def _expiry(observations, now):
+    # Expire the presentation before any source or coverage window can cross its boundary.
+    tomorrow = datetime.fromtimestamp(now, JST).date() + timedelta(days=1)
+    expiry = min(now + 300, datetime.combine(tomorrow, datetime.min.time(), JST).timestamp())
+    for row in observations.values():
+        for field, days in (("attempted_at", 1), ("last_complete_at", 1), ("last_complete_at", 2), ("round_at", 1)):
+            stamp = row.get(field)
+            if stamp is not None and stamp + days * _DAY > now:
+                expiry = min(expiry, stamp + days * _DAY)
+    return expiry
+
+
 def _result(db, patients, owners, observations, items, actor, organization, now, limit, offset):
     import homecare_team_review
 
@@ -290,23 +312,13 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
             continue
         item["role"] = next((v["profession"] for v in (item["registered"], item["after"], item["before"])
                              if v and v["profession"]), "")
-        item["pending"] = (item["professional_id"] is not None and not item["historical"]
-                           and item["kind"] not in ("registered", "source", "linked_source")
-                           and not item.get("deferred")
-                           and (item.get("review") or {}).get("action") not in {"keep", "add", "spelling", "hold"})
+        item["pending"] = _pending(item)
         selected.append(item)
     selected.sort(key=_ordering)
     page = selected[offset:offset+limit] if limit is not None else selected[offset:]
     metrics = _metrics(observations, now)
     metrics.update(patients=len(set(owners.values())), pending=sum(r["pending"] for r in selected))
-    # Expire the presentation before any source or coverage window can cross its boundary.
-    tomorrow = datetime.fromtimestamp(now, JST).date() + timedelta(days=1)
-    expiry = min(now + 300, datetime.combine(tomorrow, datetime.min.time(), JST).timestamp())
-    for row in observations.values():
-        for field, days in (("attempted_at", 1), ("last_complete_at", 1), ("last_complete_at", 2), ("round_at", 1)):
-            stamp = row.get(field)
-            if stamp is not None and stamp + days * _DAY > now:
-                expiry = min(expiry, stamp + days * _DAY)
+    expiry = _expiry(observations, now)
     result = {"projects": sorted(owners), "items": page, "metrics": metrics, "organizations": sorted(choices),
               "total": len(selected), "offset": offset, "limit": limit, "more": offset + len(page) < len(selected),
               "valid_until": expiry, "valid_for_seconds": max(0, expiry - now)}
@@ -320,8 +332,6 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
 
 def read(db, patients, *, allowed, observe, organization="", now=None, actor=None, limit=100, offset=0):
     """Compare only linked personal rooms in the requested patient and staff scope."""
-    from member_observations import read_team
-
     if observe is None:
         raise ValueError("not_available")
     if ((limit is not None and (not positive(limit) or limit > 200))
@@ -329,27 +339,73 @@ def read(db, patients, *, allowed, observe, organization="", now=None, actor=Non
         raise ValueError("bad_request")
     now = time.time() if now is None else now
     owners = room_owners(db, patients, allowed)
+    owners, observations, items = _collect(db, owners, observe, now)
+    return _result(db, patients, owners, observations, items, actor, organization, now, limit, offset)
+
+
+def _collect(db, owners, observe, now, *, review_people=None):
+    from member_observations import read_team
+
     if not owners:
-        return _result(db, patients, {}, {}, [], actor, organization, now, limit, offset)
+        return {}, {}, []
     with observe(sorted(owners), directory="team") as (visible, source, rooms, own, profile):
         visible = set(visible).intersection(rooms, owners)
-        people = _patients(db, {owners[p] for p in visible}, now)
+        people = review_people if review_people is not None else _patients(db, {owners[p] for p in visible}, now)
         owners = {p: owners[p] for p in sorted(visible) if owners[p] in people}
         observations = read_team(source, {p: rooms[p] for p in owners}, now=now,
                                  generation=profile.get("directory_generation"))
         registrations = _registrations(db, owners)
-        sources = _linked_sources(db, owners, people)
+        # Confirmation of a second source is separate from pending changes on a registration.
+        sources = _linked_sources(db, owners, people) if review_people is None else None
         posts = _posts(source, registrations, owners)
         generation = snapshot_meta(source)["generation_id"]
         excluded = professionals._staff_ids(db).union(own)
         items = list(_observations(people, owners, observations, registrations, posts, excluded, profile,
                                    sources, generation))
-    return _result(db, patients, owners, observations, items, actor, organization, now, limit, offset)
+    return owners, observations, items
+
+
+def _review_rooms(db, patients, allowed, now):
+    """Check active registrations on the requested page before opening any MCS publication."""
+    clauses = ["ended_at IS NULL"]
+    args = []
+    for column, values in (("patient_id", patients), ("project_id", allowed)):
+        if values is not None:
+            if not values:
+                return {}, {}
+            marks, bindings = in_values(values)
+            clauses.append(f"{column} IN ({marks})")
+            args.extend(bindings)
+    active = db.execute("SELECT patient_id,project_id,max(linked_at) FROM patient_professionals WHERE "
+                        + " AND ".join(clauses) + " GROUP BY patient_id,project_id", args).fetchall()
+    if not active:
+        return {}, {}
+    ids = {pid for pid, _, _ in active}
+    owners = room_owners(db, ids, allowed)
+    # A registration made before the latest patient re-link cannot produce a review.
+    people = _patients(db, set(owners.values()), now)
+    visible = {pid for pid, project, at in active
+               if owners.get(project) == pid and pid in people and at >= people[pid]["linked_at"]}
+    # Keep authorised sibling rooms together for self/staff exclusions.
+    return {project: pid for project, pid in owners.items() if pid in visible}, people
 
 
 def member_review(db, patients, *, allowed, observe, now=None, actor=None):
     """Only counts of unresolved changes to registered contacts, never identities or phone numbers."""
-    result = read(db, patients, allowed=allowed, observe=observe, now=now, actor=actor, limit=None)
-    counts = Counter(item["patient_id"] for item in result["items"] if item["pending"])
-    return {pid: {"patient_id": pid, "count": count, "valid_until": result["valid_until"],
-                  "valid_for_seconds": result["valid_for_seconds"]} for pid, count in counts.items()}
+    import homecare_team_review
+
+    now = time.time() if now is None else now
+    owners, people = _review_rooms(db, patients, allowed, now)
+    if not owners:
+        return {}
+    if observe is None:
+        raise ValueError("not_available")
+    _, observations, items = _collect(db, owners, observe, now, review_people=people)
+    candidates = [item for item in items if _pending(item)]
+    if not candidates:
+        return {}
+    homecare_team_review.decorate(db, actor, candidates)
+    counts = Counter(item["patient_id"] for item in candidates if _pending(item))
+    expiry = _expiry(observations, now)
+    return {pid: {"patient_id": pid, "count": count, "valid_until": expiry,
+                  "valid_for_seconds": max(0, expiry - now)} for pid, count in counts.items()}
