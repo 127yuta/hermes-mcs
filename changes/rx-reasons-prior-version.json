@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "同じ処方の訂正前後を選び、旧版での服用と再評価を確認",
+  "summary": "薬の年表で、同じ処方の旧版と現在の版から変更前後の行を選び、用量の変更などの理由を記録できます。旧版の実施確認と再評価には当時の版、行番号、薬名を表示します。行の順番が変わっても、旧版の記録は現在の薬の経過に含めません。",
+  "upgrade": "追加操作は不要です。当時の処方を照合できない行は選べません。推論や外部送信は増えません。",
+  "details": ["「変更前の処方行」で選んだ薬の版と用量を欄の下でも確認できます。", "「この処方の旧版の理由と経過（全行）」で、当時の記録と現在の指示を見比べられます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_change_reasons.py", "mcs/homecare/pharmacy/pharmacy_change_impact.py", "mcs/views/local_chat/pharmacy_change_reasons.js"]
+}

@@ -423,3 +423,51 @@ def test_reason_timeline_separates_reported_use_and_assessment_by_line(world):
     assert not one["items"] and not one["sources"] and not read(position=2)["observations"]
     assert [(e["source_kind"], e["result"]) for e in one["observations"]] == [("reported", "used"), ("direct", "uncertain")]
     assert db.total_changes == before
+    prescriptions.update(db, key, dict(lines=[line("合成薬10mg", days=7, drug_code="690000002"),
+                                              line("合成薬5mg", days=7, amount="2")], mixes=[], prep_groups=[]),
+                         expected_version=1, actor=actor)
+    before = db.total_changes
+    current = read(version=2, position=1)
+    assert current["earlier"] and current["observations"] == [] and read(version=2, position=2)["observations"] == []
+    assert not read(position=2)["observations"]
+    old = read(position=1)["observations"]
+    assert [(e["prescription_version"], e["position"], e["drug_name"], e["result"]) for e in old] == [
+        (1, 1, "合成薬5mg", "used"), (1, 1, "合成薬5mg", "uncertain")]
+    assert read(version=2)["past_observations"] == old
+    assert not read(position=1, inquiry=qid + 1)["observations"]
+    assert db.total_changes == before
+    post("inquiry.answer", id=qid, expected_version=3, answered_at=day + "T11:00", answer="回答の訂正",
+         answer_source="電話", reason="記載訂正")
+    assert not read(position=1)["observations"]
+
+
+def test_two_versions_of_one_prescription_are_two_explicit_line_choices(world):
+    db, actor, _, patient, _ = world
+    a = line("合成薬5mg", days=7, amount="2")
+    b = line("合成薬10mg", days=7, drug_code="690000002")
+    record = prescriptions.create(db, dict(patient_id=patient, issued_on="2026-10-03", lines=[a, b]), actor=actor)
+    key = record["prescription_id"]
+    prescriptions.update(db, key, dict(lines=[b, line("合成薬5mg", days=7, amount="1")], mixes=[], prep_groups=[]),
+                         expected_version=1, actor=actor)
+    read, write = _reason_api(db, actor, patient, record)
+    choices = read(version=2, position=2, choices="1")["choices"]
+    assert [(r["version"], r["position"]) for r in choices if r["prescription_id"] == key] == [(1, 1), (1, 2)]
+    fields = dict(prescription_id=key, prescription_version=2, position=2, change_kind="decrease",
+                  previous_id=key, previous_version=1, previous_position=1, reason_kind="assessment",
+                  confirmation="confirmed", assessment="合成の見立て", expected_head=0)
+    for invalid in (dict(previous_version=2), dict(previous_version=3), dict(previous_position=3)):
+        with pytest.raises(ValueError):
+            write(**{**fields, **invalid})
+    write(**fields)
+    item, = read(version=2, position=2)["items"]
+    assert item["state"] == "current" and not read(version=2, position=1)["items"]
+    pair = item["pair"]
+    assert [(p["version"], p["position"], p["line"]["drug_name"]) for p in (pair["before"], pair["after"])] == [
+        (1, 1, "合成薬5mg"), (2, 2, "合成薬5mg")]
+    assert pair["before"]["line"]["dosage"]["amount"] == "2" and pair["after"]["line"]["dosage"]["amount"] == "1"
+    assert choices[0]["dosage"]["amount"] == "2"
+    prescriptions.update(db, key, dict(lines=[a, b], mixes=[], prep_groups=[]), expected_version=2, actor=actor)
+    assert read(version=2, position=2)["items"][0]["state"] == "historical"
+    assert {r["version"] for r in read(version=3, position=1, choices="1")["choices"] if r["prescription_id"] == key} == {1, 2}
+    with pytest.raises(Conflict):
+        write(**dict(fields, expected_head=1))

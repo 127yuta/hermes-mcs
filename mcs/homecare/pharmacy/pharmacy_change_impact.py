@@ -249,22 +249,38 @@ def _clinical(db, rx, ctx, rows, params, gaps):
     return selected
 
 
-def _saved_prescription(db, rx, version):
-    if version == rx["version"]:
-        return rx
-    if not version or rx["void_kind"] == "wrong_patient":
-        return None
+def archived_prescriptions(db, rx, version=None):
+    """同じ患者と処方で監査記録が一意な旧版だけを返す。行は保存時の並び順。"""
+    if rx["version"] <= 1 or rx["void_kind"] == "wrong_patient":
+        return {}
     kinds = ["pharmacy.prescription." + name for name in _EVENTS]
     rows = db.execute(
         "SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (SELECT value FROM json_each(?)) "
         "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,'$.patient_id')=? AND "
-        "json_extract(after_json,'$.version')=? AND json_extract(after_json,'$.prescription_id')=? END LIMIT 2",
-        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], version, rx["prescription_id"])).fetchall()
-    if len(rows) == 1:
-        record = loads_dict(rows[0][0])
-        if isinstance(record.get("lines"), list) and record["lines"]:
-            return record
-    return None
+        "json_extract(after_json,'$.prescription_id')=? AND json_extract(after_json,'$.version')<? "
+        "AND (? IS NULL OR json_extract(after_json,'$.version')=?) END",
+        (rx["prescription_id"], json.dumps(kinds), rx["patient_id"], rx["prescription_id"], rx["version"], version, version))
+    editions, seen = {}, set()
+    for row in rows:
+        record = loads_dict(row[0])
+        v = record.get("version")
+        if type(v) is not int or v < 1:
+            continue
+        if v in seen:
+            editions.pop(v, None)
+            continue
+        seen.add(v)
+        lines = record.get("lines")
+        if (record.get("void_kind") != "wrong_patient" and isinstance(lines, list) and lines
+                and all(isinstance(line, dict) and line.get("drug_name") for line in lines)):
+            editions[v] = record
+    return editions
+
+
+def _saved_prescription(db, rx, version):
+    if version == rx["version"]:
+        return rx
+    return archived_prescriptions(db, rx, version).get(version) if version else None
 
 
 def _detail(db, rx, row, ctx, selected):

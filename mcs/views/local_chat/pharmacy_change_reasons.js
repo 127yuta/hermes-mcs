@@ -15,9 +15,10 @@ function rxReasonForm(data, reload, valid) {
   const {patient_id: patient, prescription_id: prescription, version, selected, choices, sources} = data;
   const previous = {"": "開始・中止は片側のみ"};
   const basis = {"": "選択してください"}, fields = new Map();
-  for (const row of choices) previous[row.prescription_id + ":" + row.position] =
+  const keyOf = row => [row.prescription_id, row.version, row.position].join(":");
+  for (const row of choices) previous[keyOf(row)] =
     [row.issued_on, row.institution, "処方" + row.prescription_id + "・第" + row.version + "版", row.position + "行目",
-      row.drug_name, row.dose, row.usage, row.days && row.days + "日分"].filter(Boolean).join("　");
+      row.drug_name, rxDose(row), row.unreadable_direction ? "用法を確認できません" : row.usage, rxLineCount(row)].filter(Boolean).join("　");
   for (const source of sources) {
     if (source.state === "unavailable") continue;
     const name = rxReasonName(source) + "・第" + source.version + "版";
@@ -44,7 +45,7 @@ function rxReasonForm(data, reload, valid) {
     const review = [["変更", RX_CHANGE_TYPE[change]], [change === "stop" ? "中止する行" : "変更後", rxChangeLine(selected)],
       ["区分", RX_REASON_TYPE[reason]], ["確認状態", RX_REASON_CHECK[confirmation]]];
     if (!["start", "stop"].includes(change)) {
-      const prior = choices.find(row => row.prescription_id + ":" + row.position === values.previous);
+      const prior = choices.find(row => keyOf(row) === values.previous);
       if (!prior) return "変更前の処方行を選んでください。";
       Object.assign(body, {previous_id: prior.prescription_id, previous_version: prior.version, previous_position: prior.position});
       review.splice(1, 0, ["変更前", previous[values.previous]]);
@@ -77,18 +78,23 @@ function rxReasonForm(data, reload, valid) {
     draftKey: [prescription, version, selected.position, data.head, sources.map(s => [s.cause_id, s.version]),
       choices.map(c => [c.prescription_id, c.version, c.position])]});
   const input = name => form.querySelector('[name="' + name + '"]');
+  const priorText = el("p", null, "hc-note", {role: "status"});
+  input("previous").parentNode.append(priorText);
   const sourceText = el("p", null, "hc-note", {role: "status"});
   input("basis").parentNode.append(sourceText);
   const refresh = () => {
     const reason = input("reason_kind").value;
     input("previous").parentNode.hidden = ["start", "stop"].includes(input("change_kind").value);
+    const choice = input("previous").value;
+    priorText.textContent = choice && previous[choice] || "";
+    priorText.hidden = !priorText.textContent;
     input("assessment").parentNode.hidden = reason !== "assessment";
     for (const key of ["source_quote", "speaker", "stated_on"]) input(key).parentNode.hidden = reason !== "explicit";
     input("basis").parentNode.hidden = !["explicit", "related", "assessment"].includes(reason);
     sourceText.textContent = fields.get(input("basis").value) ||
       (!sources.length ? "「変化のあった回」で訪問か照会を先に結んでください。" : "");
   };
-  for (const key of ["reason_kind", "change_kind", "basis"]) {
+  for (const key of ["reason_kind", "change_kind", "basis", "previous"]) {
     input(key).dataset.draftChange = "true";
     input(key).onchange = refresh;
   }
@@ -124,9 +130,20 @@ function rxReasonEntry(data, item, valid, reload, editable) {
   return card;
 }
 
+function rxReasonObservations(area, events) {
+  if (!events?.length) return;
+  area.append(el("h5", events[0].prescription_version ? "旧版の実施確認と再評価" : "この処方行の実施確認と再評価"));
+  for (const event of events) area.append(el("p", [
+    event.prescription_version && "第" + event.prescription_version + "版・" + event.position + "行目", event.drug_name,
+    event.observed_at?.replace("T", " ") || "実施日不明", outcomeResult(event), event.informant,
+    event.item, event.value, event.unit, event.evidence].filter(Boolean).join("　"), "hc-note"));
+}
+
 function rxReasonHistory(data, rows, valid, reload) {
   const prior = el("section", null, "", el("h5", "当時の変更理由"));
   for (const row of rows) prior.append(rxReasonEntry(data, row, valid, reload, false));
+  if (!rows.length) prior.append(el("p", "当時の変更理由は見つかりません。", "hc-quiet"));
+  rxReasonObservations(prior, data.past_observations);
   const present = el("section", null, "", el("h5", data.voided ? "取消済みの処方" : "現在の処方"));
   for (const line of data.current_lines || []) present.append(el("p", rxChangeLine(line)));
   return el("div", null, "rx-change-pair", prior, present);
@@ -140,10 +157,10 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
     if (data.voided || data.current_version !== version) area.append(el("p",
       "選択した処方は旧版です。現在の処方は第" + data.current_version + "版です。", "hc-caution"));
     const editable = !inquiry && !!data.selected && canConfirmClinical();
-    if (!data.items.length) area.append(el("p", "この版の処方行に結んだ理由は見つかりません。", "hc-quiet"));
+    if (!data.items.length && data.current_version === version && !data.voided) area.append(el("p", "この版の処方行に結んだ理由は見つかりません。", "hc-quiet"));
     if (data.current_version !== version || data.voided) area.append(rxReasonHistory(data, data.items, valid, reload));
     else for (const item of data.items) area.append(rxReasonEntry(data, item, valid, reload, editable));
-    if (data.earlier) area.append(pharmacyReadPanel(patient, "この処方の旧版に記録した理由（全行）", async () => {
+    if (data.earlier) area.append(pharmacyReadPanel(patient, "この処方の旧版の理由と経過（全行）", async () => {
       const prior = await read({});
       if (prior.current_version !== data.current_version || prior.head !== data.head) throw new Error("画面を更新してください。");
       return rxReasonHistory(prior, prior.items.filter(row => row.prescription_version !== version), valid, reload);
@@ -159,9 +176,7 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
       area.append(el("p", [rxReasonName(source), state, source.answered_at && "回答日時　" + source.answered_at.replace("T", " ")]
         .filter(Boolean).join("　"), "hc-note"));
     }
-    if (data.observations?.length) area.append(el("h5", "この処方行の実施確認と再評価"));
-    for (const event of data.observations || []) area.append(el("p", [event.observed_at?.replace("T", " ") || "実施日不明",
-      outcomeResult(event), event.informant, event.item, event.value, event.unit, event.evidence].filter(Boolean).join("　"), "hc-note"));
+    rxReasonObservations(area, data.observations);
     area.append(rxChangeImpact(patient, prescription, data.current_version));
     return area;
   });

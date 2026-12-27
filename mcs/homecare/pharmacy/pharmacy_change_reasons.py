@@ -8,7 +8,8 @@ from homecare_records import (InvalidFields, calendar_date, record_id, require_s
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
-from pharmacy_change_impact import prescription_for
+from pharmacy_change_impact import archived_prescriptions, prescription_for
+import pharmacy_directions
 import pharmacy_outcomes
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -55,6 +56,16 @@ def _line(rx, position):
     raise InvalidFields(["position"])
 
 
+def _prior_editions(db, rx, version=None):
+    editions = {}
+    for number, record in archived_prescriptions(db, rx, version).items():
+        if record.get("voided_at") is not None or not calendar_date(record.get("issued_on")):
+            continue
+        lines = [dict(line, position=index) for index, line in enumerate(record["lines"], 1)]
+        editions[number] = dict(record, lines=lines, institution=record.get("institution") or "")
+    return editions
+
+
 def _pair(db, patient, body):
     key, change = record_id(body.get("prescription_id")), body.get("change_kind")
     if change not in _CHANGES:
@@ -65,8 +76,6 @@ def _pair(db, patient, body):
             raise InvalidFields(["previous_id"])
     else:
         previous = record_id(previous)
-        if previous == key:
-            raise InvalidFields(["previous_id"])
     ids = {key, previous} if previous else {key}
     seen = {r[0] for r in db.execute(
         "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
@@ -82,8 +91,13 @@ def _pair(db, patient, body):
     before = None
     if previous:
         prior = courses[previous]
+        if previous == key:
+            version = record_id(body.get("previous_version"))
+            prior = _prior_editions(db, rx, version).get(version)
+            if not prior:
+                raise Conflict("version_conflict")
         require_same_version(prior, body.get("previous_version"))
-        if prior["issued_on"] > rx["issued_on"]:
+        if previous != key and prior["issued_on"] > rx["issued_on"]:
             raise InvalidFields(["previous_id"])
         before = _line(prior, record_id(body.get("previous_position")))
     return {"before": before, "after": selected}
@@ -218,7 +232,8 @@ def for_intervention(db, patient, inquiry_id, targets):
             "WHERE r.patient_id=? AND r.prescription_id IN (SELECT value FROM json_each(?)) "
             "AND p.version=r.prescription_version AND p.voided_at IS NULL AND r.cancelled_at IS NULL "
             "AND r.confirmation='confirmed' AND r.reason_kind IN ('explicit','assessment') "
-            "AND (r.previous_id IS NULL OR (b.version=r.previous_version AND b.voided_at IS NULL)) ORDER BY r.reason_id",
+            "AND (r.previous_id IS NULL OR (r.previous_id=r.prescription_id AND r.previous_version<r.prescription_version) "
+            "OR (b.version=r.previous_version AND b.voided_at IS NULL)) ORDER BY r.reason_id",
             (patient, json.dumps(sorted(keys)))):
         source = sources.get(item["cause_id"])
         if ((item["prescription_id"], item["version"], item["position"]) in targets
@@ -257,8 +272,10 @@ def _history(db, rx, sources, version, position, inquiry):
         elif missing:
             row["state"] = "unavailable"
         else:
+            previous_changed = (item["previous_id"] != item["prescription_id"]
+                                and item["previous_version"] != item["current_previous_version"])
             historical = (item["prescription_version"] != rx["version"] or rx["voided_at"] is not None
-                          or item["previous_version"] != item["current_previous_version"] or item["previous_void"] is not None)
+                          or previous_changed or item["previous_void"] is not None)
             row["state"] = "historical" if historical else "current"
             row.update({k: item[k] for k in ("source_field", "source_quote", "speaker", "stated_on", "assessment")})
         result.append(row)
@@ -267,20 +284,64 @@ def _history(db, rx, sources, version, position, inquiry):
 
 def _choices(db, rx):
     # This is requested only when opening the form. Selection stays explicit even for the same name and date.
-    return [dict(row) for row in db.execute(
-        "SELECT p.prescription_id,p.version,p.issued_on,p.institution,l.position,l.drug_name,l.dose,l.usage,l.days "
-        "FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id) "
-        "WHERE p.patient_id=? AND p.prescription_id<>? AND p.issued_on<=? AND p.voided_at IS NULL "
-        "ORDER BY p.issued_on DESC,p.prescription_id DESC,l.position",
-        (rx["patient_id"], rx["prescription_id"], rx["issued_on"]))]
+    editions = _prior_editions(db, rx)
+    fields = ("position", "drug_name", "dose", "usage", "days", "dosage", "direction", "line_kind", "times")
+    choices = [dict(prescription_id=rx["prescription_id"], version=version, issued_on=edition["issued_on"],
+                    institution=edition["institution"], **{k: line.get(k) for k in fields})
+               for version, edition in sorted(editions.items(), reverse=True) for line in edition["lines"]]
+    for row in db.execute(
+            "SELECT p.prescription_id,p.version,p.issued_on,p.institution,l." + ",l.".join(fields) +
+            " FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id) "
+            "WHERE p.patient_id=? AND p.prescription_id<>? AND p.issued_on<=? AND p.voided_at IS NULL "
+            "ORDER BY p.issued_on DESC,p.prescription_id DESC,l.position",
+            (rx["patient_id"], rx["prescription_id"], rx["issued_on"])):
+        choice = dict(row)
+        pharmacy_directions.read_line(choice, allow_unreadable=True)
+        if choice["dosage"] is not None:
+            choice["dosage"] = json.loads(choice["dosage"])
+        choices.append(choice)
+    return choices
+
+
+def _past_observations(db, rx, version, position, inquiry):
+    """Only obsolete prescription editions are allowed here. Never revive a withdrawn or replaced observation."""
+    editions = _prior_editions(db, rx, version if position else None)
+    if not editions:
+        return []
+    key = rx["prescription_id"]
+    events = []
+    for proposal in pharmacy_outcomes.for_prescription(db, rx["patient_id"], key):
+        if proposal["cancelled"] or (inquiry and inquiry != proposal["inquiry_id"]):
+            continue
+        slot = "target_version" if proposal["prescription_id"] == key else "reflection_version"
+        other = "reflection_version" if slot == "target_version" else "target_version"
+        eligible = [event for event in proposal["history"] if event["kind"] in ("use", "assessment")
+                    and not event["replaced_by"] and event["inquiry_version"] == proposal["inquiry_version"]
+                    and (proposal["prescription_id"] == proposal["reflected_prescription_id"] or event[other] == proposal[other])
+                    and event["prescription_id"] == key and event[slot] in editions
+                    and (not position or position == event["position"])]
+        uses = {(e["outcome_id"], e[slot], e["position"]) for e in eligible
+                if e["kind"] == "use" and e["result"] == "used" and e["source_kind"] == "direct"}
+        for event in eligible:
+            number, index = event[slot], event["position"]
+            edition = editions[number]
+            if (not index or index > len(edition["lines"]) or edition["lines"][index - 1]["drug_name"] != event["drug_name"]
+                    or (event["observed_at"] and event["observed_at"][:10] < edition["issued_on"])
+                    or (event["use_id"] and (event["use_id"], number, index) not in uses)):
+                continue
+            events.append(dict(_observation(event), prescription_version=number, drug_name=event["drug_name"]))
+    return sorted(events, key=lambda e: (e["prescription_version"], e["position"], e["observed_at"], e["outcome_id"]))
+
+
+def _observation(event):
+    return {k: event[k] for k in ("outcome_id", "inquiry_id", "position", "kind", "result", "informant",
+                                  "source_kind", "observed_at", "precision", "item", "value", "unit", "evidence")}
 
 
 def _observations(db, rx, position, inquiry):
     """Only an explicitly selected line of a current proposal, never a same-day or same-name observation."""
     events = pharmacy_outcomes.live_history(db, rx["patient_id"], rx["issued_on"], "9999-12-31")
-    return [{k: event[k] for k in ("outcome_id", "inquiry_id", "position", "kind", "result", "informant",
-                                    "source_kind", "observed_at", "precision", "item", "value", "unit", "evidence")}
-            for event in events if event["prescription_id"] == rx["prescription_id"] and event["position"] == position
+    return [_observation(event) for event in events if event["prescription_id"] == rx["prescription_id"] and event["position"] == position
             and (not inquiry or event["inquiry_id"] == inquiry) and (not event["use_id"] or event["use_valid"])]
 
 
@@ -300,13 +361,15 @@ def read(db, params, ctx):
     result = {"patient_id": patient, "prescription_id": key, "version": version, "current_version": rx["version"],
               "issued_on": rx["issued_on"], "voided": rx["voided_at"] is not None, "items": history,
               "sources": list(sources.values()), "head": _head(db, patient, key)}
-    if earlier and not inquiry:
+    if (earlier or (current and position and version > 1)) and not inquiry:
         result["earlier"] = True
     if not current or not position:
         result["current_lines"] = [_line(rx, line["position"]) for line in rx["lines"]]
     if current and position:
         result["selected"] = _line(rx, position)
         result["observations"] = _observations(db, rx, position, inquiry)
+    elif version < rx["version"] or not position:
+        result["observations" if position else "past_observations"] = _past_observations(db, rx, version, position, inquiry)
     if params.get("choices") == "1":
         if not current or not position or inquiry:
             raise Conflict("version_conflict")

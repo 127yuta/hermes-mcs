@@ -20,13 +20,15 @@ async function pastReason() {
   const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
   document.body.append(panel);
   try {
-    h.answers[route] = params => params.position ? data : {...data, items: [old], current_lines: [selected]};
+    h.answers[route] = params => params.position ? data : {...data, items: [old], current_lines: [selected],
+      past_observations: [{...data.observations[0], prescription_version: 1, position: 1, drug_name: "合成薬5mg", evidence: "当時の伝聞"}]};
     assert.deepEqual(h.reads, []);
     await open(panel);
     assert.match(content(panel), /理由は見つかりません.*回答日時.*実施の記載.*合成家族/s);
     assert.doesNotMatch(content(panel), /合成の理由|合成薬5mg/);
     await open(panel.querySelector("details"));
     assert.match(content(panel), /当時の変更理由.*合成医師.*合成薬5mg.*合成の理由で開始.*現在の処方.*合成薬10mg/s);
+    assert.match(content(panel), /旧版の実施確認と再評価.*第1版・1行目.*合成薬5mg.*当時の伝聞/s);
     assert.equal(h.reads.length, 2);
     assert.deepEqual(h.posts, []);
   } finally {panel.remove(); h.restore();}
@@ -36,7 +38,7 @@ async function editReason() {
   const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
   document.body.append(panel);
   try {
-    h.answers[route] = data;
+    h.answers[route] = {...data, choices: [1, 2].map(version => ({...past, ...past.line, version}))};
     await open(panel);
     button(panel, "変更理由を追加").click();
     await settle();
@@ -48,9 +50,12 @@ async function editReason() {
     await submit();
     assert.deepEqual(h.reviews, []);
     fill("source_quote", "合成の理由");
+    fill("change_kind", "decrease");
+    fill("previous", "2:1:1");
     h.review(() => {h.model.actor = 2; return true;});
     await submit();
     assert.equal(h.reviews.length, 1);
+    assert.match(Object.fromEntries(h.reviews[0].fields)["変更前"], /処方2・第1版/);
     assert.deepEqual(h.posts, []);
   } finally {panel.remove(); h.restore();}
 }
