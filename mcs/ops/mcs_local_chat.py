@@ -37,6 +37,7 @@ import local_chat_assets
 import local_chat_passkeys as passkeys
 from local_chat_assets import ASSETS, FILES
 import local_chat_notifications
+import local_chat_drafts
 import local_chat_files
 import local_chat_pharmacy_read
 import local_chat_requests
@@ -1707,6 +1708,8 @@ class ChatHandler(BaseHTTPRequestHandler):
             local_chat_stamps.queue(self, body)
         elif not self._csrf_ok():
             self._send(403)
+        elif route == local_chat_drafts.ROUTE:
+            local_chat_drafts.handle(self, body)
         else:
             if self.server.tailnet_host and isinstance(body, dict):
                 # A write naming someone other than the signed-in member is refused, not re-attributed (#452).
