@@ -87,15 +87,20 @@ def _selection(values, data, old):
     days = {r["observed_at"][:10] for r in selected.values()}
     if len(days) > 1:
         raise records.InvalidFields(["use_ids"])
+    dates = _dates(values, old, days)
+    starts = {row["round_id"]: row["effective_on"] for row in data["items"]}
+    # A correction releases a use on its effective day, not on the original implementation day.
     for row in data["items"]:
-        if row["replaced_by"] or old and row["round_id"] == old["round_id"]:
+        if old and row["round_id"] == old["round_id"]:
+            continue
+        if row["replaced_by"] and starts[row["replaced_by"]] <= max(dates["effective_on"], row["effective_on"]):
             continue
         if set(uses).intersection(row["use_ids"]) or not uses and row["state"] in ("unused", "proposal"):
             raise Conflict("version_conflict")
     excluded = _ids(values, "excluded_assessments")
     if not set(excluded) <= {a["outcome_id"] for a in data["assessments"] if a["use_id"] in uses}:
         raise Conflict("version_conflict")
-    return dict(state=state, use_ids=uses, excluded_assessments=excluded, **_dates(values, old, days))
+    return dict(state=state, use_ids=uses, excluded_assessments=excluded, **dates)
 
 
 def _fields(db, ctx, body, data):

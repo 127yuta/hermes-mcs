@@ -47,12 +47,18 @@ def _mine(db, allowed, actor, period, scope, focus=None):
     # bring back an assignment that was explicitly handed to another pharmacist.
     result = {}
     for row in db.execute(f"""
-        SELECT r.*,p.name FROM pharmacy_intervention_rounds r JOIN patients p USING(patient_id)
+        SELECT r.*,p.name,EXISTS (
+            SELECT 1 FROM pharmacy_intervention_rounds a
+            WHERE a.patient_id=r.patient_id AND a.inquiry_id=r.inquiry_id AND a.round_id<r.round_id
+            AND a.effective_on<=? AND a.state IN ('done','partial')
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_rounds n WHERE n.supersedes=a.round_id AND n.effective_on<=?)
+            AND EXISTS (SELECT 1 FROM json_each(a.use_ids) u JOIN json_each(r.use_ids) v ON u.value=v.value)
+        ) AS overlapping FROM pharmacy_intervention_rounds r JOIN patients p USING(patient_id)
         WHERE r.effective_on<=? AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_rounds n
             WHERE n.supersedes=r.round_id AND n.effective_on<=?)
         AND coalesce(nullif(r.implemented_on,''),r.effective_on) BETWEEN ? AND ?
         AND ? IN (SELECT value FROM json_each(r.performers)) {clause}
-        ORDER BY r.implemented_on DESC,r.round_id DESC""", (cutoff, cutoff, start, end, actor, *args)):
+        ORDER BY r.implemented_on DESC,r.round_id DESC""", (cutoff, cutoff, cutoff, cutoff, start, end, actor, *args)):
         result[row["round_id"]] = rounds.decode(row)
     return result
 
@@ -83,6 +89,9 @@ def _events(db, rows, cutoff):
 def _classify(row, events, end, cutoff):
     if row["state"] in ("unused", "cancelled", "proposal"):
         return row["state"]
+    # Old data can contain a second, backdated claim. Keep it outside the denominator.
+    if row["overlapping"]:
+        return "stale"
     if len(row["use_ids"]) != sum(e["kind"] == "use" and e["source_kind"] == "direct" and e["result"] == "used" for e in events):
         return "stale"
     if not row["implemented_on"]:
@@ -97,6 +106,7 @@ def _classify(row, events, end, cutoff):
     else:
         category = "pending"
     day = row["review_on"] or min((e["review_on"] for e in events if e["review_on"]), default="")
+    row["closed_after"] = bool(row["closed_on"] and any(e["observed_at"][:10] <= row["closed_on"] for e in assessed))
     row.update(category=category, next_day=day, after_period=any(a["observed_at"][:10] > end for a in assessed),
                due=("unknown" if not day else "overdue" if day < cutoff else "upcoming") if category == "pending" else "")
     return category
@@ -113,7 +123,7 @@ def _summary(rows, grouped, period):
                 counts[row["due"]] += 1
             counts["partial"] += row["state"] == "partial"
             counts["planned"] += bool(row["next_day"] and not row["closed_on"])
-            counts["closed_after"] += bool(row["closed_on"] and category in ("assessed", "difficult"))
+            counts["closed_after"] += row["closed_after"]
             counts["after_period"] += row["after_period"]
             items.append(row)
     return {k: counts[k] for k in (*CATEGORIES, *DUE, *OUTSIDE, "partial", "planned", "closed_after", "after_period")}, items
