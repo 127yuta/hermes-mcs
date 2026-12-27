@@ -89,7 +89,8 @@ async function checkDrugSearchWaitAndSelection() {
     assert.equal(row.selectionDigest, items[1].selection_digest);
     assert.equal(row.inputs.unit.value, "錠");
     assert.match(content(row.parts.marks), /未採用/);
-    assert.equal(document.activeElement, form.grid.rps()[0].inputs.form);
+    assert.equal(document.activeElement, row.inputs.amount);
+    assert.equal(form.grid.rps()[0].inputs.form.value, "");
     assert.equal(options.children.length, 0);
     assert.equal(h.created().length, 0);
   } finally {h.restore();}
@@ -247,11 +248,15 @@ async function checkReadManualDrugCodePaste() {
       const area = document.createElement("div");
       const line = rxElectronicLine("", {code_system: "", drug_code: "", amount: "2", unit: "g", potency: "2"});
       Object.assign(line.dosage, {standard_unit: "mg", conversion: "3"});
-      const draft = {read_id: "synthetic", dispensed_on: "2026-12-20", record: {issued_on: "2026-12-19",
-        lines: [line], direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}, checks: [{kind: "drug", line: 1, read: "合成薬"}]};
+      const draft = {read_id: "synthetic", source_kind: "techo", source_version: "08", date_basis: "dispensed",
+        dispensed_on: "2026-12-20", record: {issued_on: "", lines: [line], direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+        checks: [{kind: "drug", line: 1, read: "合成薬"}]};
       h.run("rxReadQueue")(area, [draft], () => {}, () => true, 1);
+      assert.equal(area.querySelector("form"), null);
+      button(area, "新しい処方として入力する").click();
       await settle();
       const form = area.querySelector("form"), row = form.grid.rows()[0];
+      h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
       const {drug_name, code_system, drug_code, amount, unit, potency} = row.inputs;
       assert.ok(form.readOriginal(row));
       h.type(form, "合成未収載薬", drug_name);

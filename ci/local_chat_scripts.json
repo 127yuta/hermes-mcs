@@ -6350,6 +6350,7 @@
      "rxDrugKey"
     ],
     "pharmacy_rp_table.js": [
+     "rxEditingKey",
      "rxLabeled",
      "rxSelect",
      "rxShown"
@@ -6513,6 +6514,7 @@
      "rxSupplementText"
     ],
     "pharmacy_rp_table.js": [
+     "rxEditingKey",
      "rxSelect"
     ]
    },
@@ -6525,6 +6527,7 @@
     "RX_PREP",
     "RX_ROW_ACTIONS",
     "rxDraftRows",
+    "rxEditingKey",
     "rxGrid",
     "rxInstructionReview",
     "rxLabeled",
@@ -6565,6 +6568,7 @@
      "RX_ROUTES",
      "RX_TIMINGS",
      "rxControl",
+     "rxDoseUnits",
      "rxDrugValues",
      "rxEnter",
      "rxLineRow",
@@ -6861,6 +6865,7 @@
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",
      "rxDraftRows",
+     "rxEditingKey",
      "rxGrid",
      "rxLabeled",
      "rxMenu",

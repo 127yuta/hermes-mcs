@@ -968,7 +968,7 @@ async function checkPrescriptionPendingRegistration() {
 }
 
 // With the medicine master supplying the unit, count Enter/confirmation steps: three per drug
-// (medicine, quantity, potency), four per Rp (form, close, usage, days) plus the heading and acceptance.
+// (medicine, quantity, potency), three per Rp (form, usage, days) plus the heading and acceptance.
 async function checkPrescriptionKeyboardEntry() {
   const h = rxWorkspaceHarness();
   try {
@@ -979,7 +979,7 @@ async function checkPrescriptionKeyboardEntry() {
     assert.ok(form.querySelector(".rx-grid"), "a new prescription is entered in the rp table");
     assert.equal(typeof form.listeners?.keydown, "function", "the workspace handles its keys in one listener");
     let count = 0, skips = 0;
-    const op = value => {if (value !== undefined) h.type(form, value); h.press(form, "Enter"); count++;};
+    const op = (value, mods) => {if (value !== undefined) h.type(form, value); h.press(form, "Enter", mods); count++;};
     const skip = () => {h.press(form, "Enter"); skips++;};
     const at = () => document.activeElement;
     form.querySelector('[name="issued_on"]').focus(); count++;  // 処方を受け付ける opens the workspace on the issue date
@@ -989,26 +989,24 @@ async function checkPrescriptionKeyboardEntry() {
     skip(); skip(); skip();  // department, prescriber, 定期/臨時
     assert.equal(at().name, "drug_name", "after the heading comes the first drug name of rp 1");
     assert.equal(at().getAttribute("aria-label"), "剤1 薬剤1 薬剤名", "a field's name carries its place");
-    const drug = async (name, code, amount, unit, first) => {
+    const drug = async (name, code, amount, unit, more) => {
       assert.equal(at().name, "drug_name");
       h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{name, code, code_system: "mhlw_medicine", unit}]};
       h.type(form, name); h.flush(); await settle();
       h.press(form, "ArrowDown");
       op();
-      if (first) {
-        assert.equal(at().name, "form", "select the dosage basis before entering a quantity");
-        op("1");
-      }
       assert.equal(at().name, "amount");
-      assert.match(at().getAttribute("aria-label"), /1日量/);
+      assert.match(at().getAttribute("aria-label"), /分量/);
       op(amount);
       assert.equal(at().name, "potency", "a master unit is prefilled, Tab can still edit it");
-      op("1");
-      assert.equal(at().name, "drug_name");
+      op("1", {shiftKey: more});
+      assert.equal(at().name, more ? "drug_name" : "form");
       assert.equal(at().value, "");
     };
     const closeRp = async (entry, days) => {
-      op();
+      const rp = at().closest(".rx-rp");
+      op("1");
+      for (const drug of form.grid.rowsOf(rp)) assert.match(drug.inputs.amount.getAttribute("aria-label"), /1日量/);
       assert.equal(at().name, "usage");
       h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([entry]);
       op(entry.code);
@@ -1020,9 +1018,9 @@ async function checkPrescriptionKeyboardEntry() {
     await drug("見本錠A 5mg", "690000001", "1", "錠", true);
     await drug("見本錠B 10mg", "690000002", "1", "錠", false);
     await closeRp(RX_TEST_AM, 28);
-    assert.equal(rxRps(form)[0].querySelectorAll('[name="drug_name"]').length, 2, "closing drops the empty drug row");
+    assert.equal(rxRps(form)[0].querySelectorAll('[name="drug_name"]').length, 2, "the second drug goes straight to the dosage form");
     assert.equal(rxRps(form).length, 1);
-    await drug("見本カプセルC 20mg", "690000003", "2", "カプセル", true);
+    await drug("見本カプセルC 20mg", "690000003", "2", "カプセル", false);
     assert.equal(rxRps(form).length, 2, "typing in the empty row starts a new rp");
     const twice = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1", "4"], per_day: 2};
     await closeRp(twice, 14);
@@ -1037,7 +1035,7 @@ async function checkPrescriptionKeyboardEntry() {
     assert.equal(values.issued_on, "2026-12-19");
     assert.equal(values.institution, "合成クリニック");
     assert.ok(Array.isArray(values.prep_groups) && Array.isArray(values.mixes), "an rp save carries its groups and mixes");
-    assert.equal(count, 3 * 3 + 4 * 2 + 5, "one extra potency per drug and form per Rp, no extra unit or code re-entry");
+    assert.equal(count, 3 * 3 + 3 * 2 + 5, "no closing Enter or extra unit or code re-entry");
     assert.equal(skips, 3, "only department, prescriber and 定期/臨時 are passed over with Enter");
     // Command+Enter does the same on a Mac.
     const other = h.run("rxForm")(1, null, () => {});

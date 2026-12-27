@@ -2110,6 +2110,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-amount-label { color: var(--ink-2); font-weight: 600; font-size: var(--fs-sm); }
 .rx-amount input, .rx-product-codes input, .rx-portions input { font-variant-numeric: tabular-nums; }
 .rx-amount-meta { display: flex; align-items: center; min-width: 0; }
+.rx-key-next:not([hidden]) {
+  display: block;
+  margin-top: var(--space-4);
+  font-size: var(--fs-xs);
+}
 .rx-amount-summary { max-width: 8em; font-size: var(--fs-xs); color: var(--ink-2); overflow-wrap: anywhere; }
 .rx-unit-box { min-width: 0; }
 .rx-master-unit { overflow-wrap: anywhere; font-size: var(--fs); font-variant-numeric: tabular-nums; }

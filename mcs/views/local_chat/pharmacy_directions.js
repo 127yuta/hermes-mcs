@@ -172,19 +172,22 @@ function rxUsageSearch(usage, form, choose, status, id) {
   usage.addEventListener("blur", close);
   form.addEventListener("input", close);
   usage.addEventListener("keydown", event => {
-    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (rxEditingKey(event)) return;
+    if (composing) {event.stopPropagation(); return;}
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey && event.key !== "Tab") return;
     const shown = menu.children;
     if (event.key === "Escape" && (shown.length || timer || request)) {
       event.preventDefault(); event.stopPropagation(); close();
     } else if (event.key === "Tab") close();
-    else if (["ArrowDown", "ArrowUp"].includes(event.key) && !event.altKey) {
+    else if (["ArrowDown", "ArrowUp"].includes(event.key)) {
       event.preventDefault();
       const down = event.key === "ArrowDown";
       if (!shown.length) {lookup(); return;}
       select(active < 0 ? (down ? 0 : shown.length - 1) : (active + (down ? 1 : -1) + shown.length) % shown.length);
-    } else if (event.key === "Enter" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+    } else if (event.key === "Enter") {
       if (!shown.length && usage.dataset.code) return;
       event.preventDefault(); event.stopPropagation();
+      if (event.repeat) return;
       if (!shown.length) {lookup(true); return;}
       const key = rxUsageKey(usage.value);
       if (active >= 0) shown[active].onclick();
@@ -195,7 +198,7 @@ function rxUsageSearch(usage, form, choose, status, id) {
       }
     }
   });
-  return {menu, close, retry};
+  return {menu, close, retry, choosing: () => Boolean(composing || timer || request || menu.children.length)};
 }
 
 // One ordered list of 181 supplements. Blank rows remain visible until explicitly
@@ -380,7 +383,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    composing: () => composing, countConflict,
+    composing: () => composing, choosing: picker.choosing, countConflict,
     chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
     save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

@@ -327,7 +327,9 @@ function drugPicker(row, name, line) {
   name.addEventListener("input", changed);
   name.addEventListener("blur", () => {if (timer || pending || choices.children.length) close();});
   name.addEventListener("keydown", event => {
-    if (row.composingDrug || event.isComposing || event.keyCode === 229) {event.stopPropagation(); return;}
+    if (rxEditingKey(event)) return;
+    if (row.composingDrug) {event.stopPropagation(); return;}
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey && event.key !== "Tab") return;
     const options = [...choices.children].filter(item => !item.disabled);
     if (event.key === "Escape" && searchFor) {
       event.preventDefault(); event.stopPropagation(); close();
@@ -343,8 +345,7 @@ function drugPicker(row, name, line) {
       options[active].setAttribute("aria-selected", "true");
       name.setAttribute("aria-activedescendant", options[active].id);
       options[active].scrollIntoView({block: "nearest"});
-    } else if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
-               (searchFor || (name.value.trim() && !row.dataset.code && !row.manualEntry()))) {
+    } else if (event.key === "Enter" && (searchFor || (name.value.trim() && !row.dataset.code && !row.manualEntry()))) {
       event.preventDefault();
       if (pending || event.repeat) return;
       if (timer || !searchFor || !retry.hidden) lookup();
@@ -355,6 +356,7 @@ function drugPicker(row, name, line) {
     }
   });
   row.closeDrugPicker = close;
+  row.choosingDrug = () => Boolean(row.composingDrug || timer || pending || choices.children.length);
   for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
     if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
     row.selectionDigest = row.selectedIngredient = row.selectedProduct = null;
@@ -577,16 +579,16 @@ function rxAmountDetails(row, id, toggle, summary) {
   };
   toggle.onclick = () => panel.hidden ? row.openMore() : expand(false);
   for (const input of [single, ...portions, standard]) input.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
-        event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (event.key !== "Enter" || rxEditingKey(event) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     event.preventDefault();
+    if (event.repeat) return;
     const next = portions[portions.indexOf(input) + 1];
     if (input === standard) conversion.focus();
     else if (input !== single && next && rxShown(next, panel)) next.focus();
     else comment.focus();
   });
   panel.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Escape" || rxEditingKey(event) || event.target?.closest?.("details")?.open) return;
     event.preventDefault();
     expand(false);
     toggle.focus();

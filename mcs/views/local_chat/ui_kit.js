@@ -578,7 +578,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   document.body.append(dialog);
   return new Promise(resolve => {
     let choice = null;
-    dialog.onkeydown = event => {if (event.key === "Escape") event.stopPropagation();};
+    dialog.onkeydown = event => {
+      if (event.key === "Escape") event.stopPropagation();
+      // Holding the shortcut that opened a prescription review cannot accept it.
+      if (prescriptionPages && event.key === "Enter" && (event.repeat || event.ctrlKey || event.metaKey) &&
+          !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) event.preventDefault();
+    };
     form.onsubmit = event => {
       event.preventDefault();
       if (input) input.oninput();

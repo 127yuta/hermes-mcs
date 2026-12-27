@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "キーボードで同じ剤に薬を追加するときの操作が変わります",
+  "summary": "力価区分で Enter を押すと、空の薬品行を増やさずに次の項目に進みます。同じ剤に薬を追加するには Shift+Enter を押すか「＋ 薬品を追加」を選びます。",
+  "upgrade": "今まで Enter で薬品行を追加していた方は、入力画面のキー案内で新しい操作を確認してください。",
+  "details": [
+    "日本語の変換を確定するときや Enter を押し続けたときに、別の候補を選んだり行を余分に追加したりしないようにしました。登録前の確認は引き続き必要です。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "mcs/views/local_chat/pharmacy_lines.js",
+    "mcs/views/local_chat/pharmacy_directions.js",
+    "mcs/views/local_chat/pharmacy_rp_table.js",
+    "tests/views/local_chat_dom/suites/rx_keyboard.js",
+    "#1653"
+  ]
+}

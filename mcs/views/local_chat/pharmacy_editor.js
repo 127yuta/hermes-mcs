@@ -7,7 +7,9 @@ const RX_METHODS = {"": "未入力", manual: "手入力", copy: "複製", import
 const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at", "受付日時（日本時間）", "datetime-local"],
   ["prescription_kind", "定期・臨時", "select", RX_KINDS], ["institution", "医療機関"], ["department", "診療科"],
   ["prescriber", "処方医"], ["note", "メモ", "textarea"]];
-const RX_KEY_HINTS = "↑↓ 候補選択　Enter 決定・次の欄　Shift+Enter 同じ剤に薬品を追加　Alt+Enter 行の操作　Ctrl+Enter（⌘+Enter）確認へ　Esc 閉じる";
+const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 閉じる　Ctrl+Enter（⌘+Enter）確認へ。" +
+  " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
+  " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
 function rxPatient(patientId) {
   const person = ledgerPatient(patientId);
   return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
@@ -545,7 +547,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The table reports changes while it is built; the rail listens once it exists.
   let ready = false;
   const grid = rxGrid(record, {patientId, changed: () => changed(), unmark: problems.unmark, edited: () => {edits++;},
-    leave: () => {memo.open = true; focusField(note);},
+    leave: () => {memo.open = true; focusField(note);}, reviewTarget: () => save,
     message: text => {message.dataset.tone = "warn"; message.textContent = text;}, advance: target => advance(target),
     excludeId: () => current?.prescription_id ?? null});
   form.grid = grid;
@@ -866,7 +868,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const preview = async () => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
-    if (busy || blocked || !canUseRead()) return;
+    if (busy || blocked || form.rxComposing || !canUseRead()) return;
     if (rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
@@ -919,10 +921,14 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (promoted) applyStart([promoted]);
   };
   // Some IMEs commit the text in the last composing input, without another input event.
-  form.addEventListener("compositionend", event => startNext(event.target));
+  form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
+  form.addEventListener("compositionend", event => {
+    form.rxComposing = null;
+    startNext(event.target);
+  });
   form.addEventListener("input", event => {
     const target = event?.target;
-    if (!event.isComposing) startNext(target);
+    if (!event.isComposing && !form.rxComposing) startNext(target);
     if (target?.closest?.(".rx-grid-scroll, .rx-sheet, .rx-date")) changed(true);
   });
 
@@ -1285,21 +1291,33 @@ function rxForm(patientId, record, onSaved, options = {}) {
 
   // ---- Keys: one listener for the whole workspace (design 3.4).
   form.addEventListener("keydown", event => {
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (rxEditingKey(event) || menu.key(event)) return;
     const target = event.target || document.activeElement;
+    const tag = rxTag(target);
+    const text = tag === "textarea", date = ["date", "datetime-local"].includes(target.type);
+    if (event.key === "Enter" && event.repeat && (!text || event.ctrlKey || event.metaKey)) {
+      event.preventDefault(); return;
+    }
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault(); menu.close(false); submit(); return;
     }
+    if (text && event.key === "Enter" || date && event.key === "Enter" && event.shiftKey) return;
     if (event.key === "Enter" && event.shiftKey && !event.altKey) {
       const rp = target?.closest?.(".rx-rp");
       if (rp) {
         event.preventDefault();
         menu.close(false);
-        if (!busy && !blocked) grid.appendDrug(rp);
+        if (!busy && !blocked && !grid.pendingChoice()) grid.appendDrug(rp);
       }
       return;
     }
-    if (menu.key(event)) return;
+    const details = event.key === "Escape" && target?.closest?.("details");
+    if (details?.open) {
+      event.preventDefault();
+      details.open = false;
+      details.querySelector("summary")?.focus();
+      return;
+    }
     if (event.key === "Escape" && grid.prepInput && target?.closest?.(".rx-prep-editor")) {
       event.preventDefault();
       grid.cancelPrep();
@@ -1314,7 +1332,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     if (event.key !== "Enter" || event.shiftKey || event.altKey) return;
-    const tag = rxTag(target);
     if (!["input", "select"].includes(tag) || ["checkbox", "radio", "file", "button", "submit"].includes(target.type)) return;
     // Enter in a field never sends the form by itself; it goes on to the next field.
     event.preventDefault();
@@ -1435,6 +1452,16 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const submit = async () => {
     const returnTo = document.activeElement;
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
+    if (form.rxComposing) return;
+    const choiceField = grid.pendingChoice();
+    if (choiceField) {
+      // Keep all missing-field links, even when submission interrupts a lookup.
+      problems.clear();
+      if (problems.show(rxProblems(form))) return;
+      message.textContent = "候補を選ぶか、Esc で閉じてください。";
+      focusField(choiceField);
+      return;
+    }
     if (!canUseRead()) {
       message.textContent = "読み取り時の患者と職員を確認できません。登録せず、入力を残しています。";
       return;
