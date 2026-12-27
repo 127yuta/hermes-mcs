@@ -388,6 +388,59 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         self.assertTrue(save(read()["post"], "update")["done"])
         self.assertIn("registered", read())
 
+    def test_shared_number_requires_a_new_verification_after_release(self):
+        from test_team_scenarios import TeamScenarios
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        link, direct = world.bind_phone()
+        first = world.contact
+        second = world.f.register(2, sender=52, name="合成 二", org="乙", kind="user")
+        main = {"link_id": link, "contact_id": None}
+
+        def view():
+            return world.f.read(patients={world.pid})
+
+        def item(pid):
+            return next(i for i in view()["items"] if i["professional_id"] == pid)
+
+        def confirm(person):
+            world.write(item(person), "bind", **main)
+            world.write(item(person), "verify_phone")
+
+        for action in ("unbind", "switch", "end", "legacy_end"):
+            with self.subTest(action=action):
+                if action == "legacy_end":
+                    first = world.f.register(3, sender=53, name="合成 三", org="丙", kind="user")
+                confirm(first)
+                confirm(second)
+                self.assertNotIn(main, view()["phone_warnings"])
+                if action == "switch":
+                    world.write(item(first), "bind", link_id=link, contact_id=direct)
+                elif action == "legacy_end":
+                    professionals.end(world.db, world.pid, first, actor=world.actor, allowed=None)
+                else:
+                    world.write(item(first), action)
+                    if action == "unbind":
+                        self.assertIsNone(item(first)["phone"])
+                self.assertIn(main, view()["phone_warnings"])
+                current = item(second)
+                self.assertTrue(current["phone"]["person_verified"])
+                self.assertFalse(current["phone"]["verified"])
+                self.assertIn("verify_phone", current["actions"])
+                world.write(current, "verify_phone")
+                self.assertNotIn(main, view()["phone_warnings"])
+                self.assertIn({"link_id": link, "contact_id": direct}, view()["phone_warnings"])
+
+        organization, = organizations.list_all(world.db)
+        organizations.update(world.db, organization["organization_id"], {"phone": "222"},
+                             expected_version=organization["version"], actor=world.actor)
+        self.assertIn(main, view()["phone_warnings"])
+        self.assertEqual(item(second)["phone"]["phone"], "222")
+        world.write(item(second), "verify_phone")
+        self.assertNotIn(main, view()["phone_warnings"])
+
     def test_missing_affiliation_or_failed_read_does_not_revive_a_number(self):
         from test_team_scenarios import TeamScenarios, person
 
