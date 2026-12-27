@@ -93,6 +93,7 @@ function showDispensingBoard(options = {}) {
   const tone = row => row.status === "cancelled" ? "muted" : row.voided || row.changed ? "warn" :
     row.status === "ready" ? "done" : row.started ? "info" : "";
   const line = (cls, ...parts) => parts.some(Boolean) ? el("span", null, cls, ...parts.filter(Boolean)) : null;
+  const facts = (...values) => line("dispensing-line dispensing-facts", ...values.filter(Boolean).map(text => el("span", text)));
   const due = (row, label = "") => {
     const today = siteToday(), open = row.status === "open";
     return line("dispensing-line", row.due_on && label + dayLabel(row.due_on), open && row.due_on && row.due_on < today &&
@@ -112,12 +113,10 @@ function showDispensingBoard(options = {}) {
         tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
         row.assignee && staffLabel(row.assignee)),
       due(row, "配達 "),
-      line("dispensing-line dispensing-facts", ...[inList ? kinds[row.kind] : row.patient_name,
-        dayLabel(row.issued_on) + " 交付", row.institution, row.department,
-        "患者ID " + row.patient_id, "処方ID " + row.prescription_id,
+      facts(inList ? kinds[row.kind] : row.patient_name, dayLabel(row.issued_on) + " 交付", row.institution, row.department),
+      facts("患者ID " + row.patient_id, "処方ID " + row.prescription_id,
         "指図 " + row.order_id, row.visit_date && "訪問 " + visitWhen(row),
-        row.visit_id ? "訪問ID " + row.visit_id : "関連訪問なし", row.visit_status === "cancelled" && "訪問取消済み"]
-        .filter(Boolean).map(text => el("span", text))));
+        row.visit_id ? "訪問ID " + row.visit_id : "関連訪問なし", row.visit_status === "cancelled" && "訪問取消済み"));
     if (inList) entries.set(row.order_id, open);
     return open;
   }
@@ -227,8 +226,8 @@ function showDispensingBoard(options = {}) {
       for (const [step, name] of Object.entries(steps)) {
         const items = rows.filter(row => row.step === step);
         if (!items.length && (key || !rows.length || byVisit)) continue;
-        columns.append(el("section", null, "cards", el("h3", name, "", el("span", items.length + "件", "hc-quiet")),
-          items.map(row => entry(row))));
+        columns.append(el("section", null, "", el("h3", name, "", el("span", items.length + "件", "hc-quiet")),
+          el("div", null, "cards", items.map(row => entry(row)))));
       }
       const page = el("div", null, "hc-inline");
       const move = delta => {offset += delta; filter.focus(); load();};
@@ -591,6 +590,9 @@ function showDispensingBoard(options = {}) {
     }
     const required = {reason: {label: "理由（必須）", limit: 500}};
     if (row.status !== "cancelled" && !readOnly) {
+      // The jump to the controls can scroll the patient and current step out of view.
+      controls.append(el("div", null, "dispensing-action-subject", el("strong", subject(row)),
+        el("span", [state(row), "処方ID " + row.prescription_id, "指図 " + id].join(" ・ "))));
       // Only some steps need a signed-in pharmacist. Scheduling and ordinary work stay available.
       const pharmacist = canConfirmClinical() && rxProfession();
       if (!pharmacist && (needsPharmacist || row.step === "set")) {

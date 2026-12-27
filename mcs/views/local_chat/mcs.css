@@ -359,7 +359,7 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 .post-note { margin: var(--space-2) 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .post-note.state-note { color: var(--warn-ink); }
 .post-role, .timestamp { font-size: var(--fs-xs); color: var(--muted); }
-.post-body { margin: 3px 0 var(--space-4); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs); line-height: var(--lh); }
+.post-body { margin: var(--space-6) 0 var(--space-8); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-lg); line-height: var(--lh); }
 .post-body-missing { color: var(--muted); }
 .post-summary { margin: var(--space-4) 0 0; overflow-wrap: anywhere; }
 .post-summary p { margin: 3px 0; white-space: pre-wrap; font-size: var(--fs); line-height: var(--lh); }
@@ -408,7 +408,7 @@ body:not([data-mode="chats"]) .chat-open-list { display: none; }
 }
 .post-footer .post-original { max-width: 100%; min-width: 0; color: var(--ink); overflow-wrap: anywhere; }
 .post-footer .post-original[open] { flex: 0 0 100%; }
-.post-footer { display: flex; align-items: center; gap: var(--space-4) var(--space-8); flex-wrap: wrap; font-size: var(--fs-xs); color: var(--muted); }
+.post-footer { display: flex; align-items: center; gap: var(--space-4) var(--space-12); flex-wrap: wrap; font-size: var(--fs-sm); color: var(--muted); }
 .post-footer .chip { white-space: normal; overflow-wrap: anywhere; }
 .post-footer .post-attachments {
   min-height: var(--control); border-color: transparent; text-align: start;

@@ -265,7 +265,7 @@ function sheetOverview(data, current) {
     };
     jumps.append(button);
   };
-  grid.append(jumps, sheetStamp(patient.patient_id, current));
+  grid.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",

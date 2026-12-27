@@ -1329,8 +1329,8 @@ function dayEntryForms(date, reload) {
     if (box.open) for (const other of forms) if (other !== box) other.open = false;
   });
   return [
-    ...(conference ? [el("h4", "患者ごとの会議"), el("p", "カンファレンス・担当者会議の登録です。出席する職員の訪問可能な時間から除きます。", "hc-quiet"), conference] : []),
-    el("h4", "職員だけの予定"), el("p", "休み・研修などの登録です。この職員の訪問可能な時間から除きます" +
+    ...(conference ? [el("h4", "患者ごとの会議"), el("p", "会議の時間は、出席する職員の訪問可能な時間から除きます。", "hc-quiet"), conference] : []),
+    el("h4", "職員だけの予定"), el("p", "休み・研修などの時間は、この職員の訪問可能な時間から除きます" +
       (free.length ? `（種類が${free.map(name => `「${name}」`).join("")}のときは除きません）。` : "。"), "hc-quiet"), own];
 }
 
