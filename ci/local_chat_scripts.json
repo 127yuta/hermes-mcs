@@ -1047,15 +1047,18 @@
   {
    "name": "editor_drafts.js",
    "provides": [
+    "applyDraftValues",
     "bindEditorDraft",
     "clearEditorDraft",
     "draftDigest",
     "draftFieldSignature",
     "draftFields",
+    "draftRestoreValues",
     "draftSelector",
     "draftValue",
     "editorDraftTransport",
-    "editorDrafts"
+    "editorDrafts",
+    "retireEditorDraft"
    ],
    "needs": {
     "ui_kit.js": [
@@ -2238,6 +2241,7 @@
     "record_forms.js": [
      "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
+     "canChangeDoneVisit",
      "guardForm",
      "leaveEditors",
      "newRequestKey",
@@ -9104,6 +9108,7 @@
     "cancelCollabEdit",
     "clearCollabTab",
     "collabChanged",
+    "collabDraftAudience",
     "collabDraftTarget",
     "collabListReads",
     "collabReactionPeople",
@@ -9170,7 +9175,8 @@
      "stampPeoplePreview"
     ],
     "editor_drafts.js": [
-     "bindEditorDraft"
+     "bindEditorDraft",
+     "retireEditorDraft"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -9184,6 +9190,7 @@
     "homecare.js": [
      "TASK_PRIORITIES",
      "TASK_STATUSES",
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "hcMain",
@@ -9310,8 +9317,8 @@
      "scopeParams"
     ],
     "editor_drafts.js": [
-     "bindEditorDraft",
-     "clearEditorDraft"
+     "clearEditorDraft",
+     "retireEditorDraft"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -9366,6 +9373,7 @@
     "collab.js": [
      "MSG_PRIORITIES",
      "buildMentionMatcher",
+     "collabDraftAudience",
      "collabState",
      "freshMessageDraft",
      "getActorMessageDraft",
