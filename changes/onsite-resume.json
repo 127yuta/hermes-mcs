@@ -4,11 +4,14 @@
   "summary": "「訪問の順に開く」で予定を確認中に通信が途切れたときは、同じ画面の「もう一度確かめる」から続けられます。施設の巡回は選んだときに読み込みます。",
   "upgrade": "追加の設定は不要です。画面を閉じたり、担当や閲覧範囲、患者と部屋の紐付けが変わったりしたときは、訪問を選び直してください。",
   "details": [
+    "出発や到着を記録するときは、その日の往診先の名前をまとめて読み込みます。同行の変更を保存する前の照合と、履歴の記録はこれまでどおりです。",
+    "チャットを最初に開いたときに通信が途切れても、画面を隠している間や職員端末がオフラインの間は、投稿の取得を繰り返しません。画面や接続が戻ると、もう一度取得します。",
+    "報告書の短縮案を作成している間に画面を隠すと、結果の確認と表示を一時停止します。画面に戻ると、同じ依頼の結果を確認します。推論は続きます。中止の方法と処理の上限は変わりません。",
     "画面幅が700px以上のときは、「薬局の確認」の「未入力の処方箋」で「処方を入力」を押すと、新しい処方の入力欄が開きます。受取の医療機関や処方医を原本と照合し、「医療機関・処方医を空欄に入れる」を押してください。受取の内容が変わった場合や、入力済みの医療機関や処方医と違う場合、診療科を入力した場合は写しません。処方日と受付日時は変わりません。処方を登録した後、受取と処方を結ぶ操作は別に行います。",
     "「訪問の順に開く」から予定に移ると、選んだ訪問が開きます。移動前に確認する予定もその訪問に絞ります。チャットの部屋を探すときは、患者と部屋の対応だけを取得します。一覧の閲覧記録には、画面に返した部屋だけを残します。",
     "「元の発言」を押したときに録音や文字起こしの版が一致しなければ、録音の一覧を一度更新します。それでも発言を確認できないときは、画面に案内を表示します。",
     "薬局の「現地」では、患者の全履歴の代わりに対象の訪問記録と処方の違いを読みます。準備画面や患者の履歴で見られる内容は変わりません。録音の一覧は同じ訪問の下書きでも使います。",
     "訪問記録の入力欄を離れている間は、会話やメモから作成中の下書きの結果を入力欄に反映しません。欄に戻ると同じ依頼を確認します。ほかの端末でも使える推論は画面を離れても続きます。中止するには「やめる」を押してください。録音の同意、推論の上限、保存と確定の条件は変わりません。"
   ],
-  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js", "mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py", "mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_receipts.py"]
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js", "mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py", "mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_receipts.py", "mcs/homecare/pharmacy/pharmacy_visit_run.py", "mcs/views/local_chat/document_editor.js", "mcs/views/local_chat/app.js"]
 }

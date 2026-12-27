@@ -93,7 +93,7 @@ function professionalDecision(item, ctx, phoneOnly = false) {
     }
     actions.submit({op: "patient-professional.review", body: review.collect ? choice => choice : body,
       verify: result => result.done === true, review, cancelFocus: check,
-      staleNotice: "登録や確認状況が変わりました。表示を更新してください。",
+      staleNotice: "登録や確認状況が変わりました。下の「画面を更新する」を押してください。",
       saved: "「" + label + "」を記録しました。" + reminder}, {guard: ctx.active});
   };
   actions.controls.append(el("label", "確認結果", "hc-field", select), target, check);

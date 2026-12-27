@@ -196,7 +196,7 @@ function visitTranscript(visit, patient) {
     if (!current()) return false;
     const failed = error => {
       if (!current()) return false;
-      item.pageProblem = error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。表示を更新してください。";
+      item.pageProblem = error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。「会話の文字を更新する」を押してください。";
       if (item.more) item.more.disabled = false;
       say(item.pageProblem);
       return false;
