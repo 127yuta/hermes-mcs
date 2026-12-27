@@ -158,3 +158,69 @@ def test_preparation_reads_the_same_number_of_queries_for_one_or_two_hundred_vis
         assert all(row["preparation"]["stage"] == "no_record" for row in rows)
         counts.append(len(queries))
     assert counts[0] == counts[1] == counts[2] > 0
+
+
+def test_one_unidentified_fax_defers_two_sources_but_only_its_linked_source_is_renewed(db):
+    actor, patient = kit.staff_and_patient(db)
+    visit = _visit(db, actor, patient)
+    next_date = "2026-11-28"
+    key = pharmacy_notices.SWITCHES[pharmacy_notices.OVERDUE]
+    with homecare_store.transaction(db):
+        db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                   "VALUES(?,'pharmacy','true',NULL,1,1)", (key,))
+
+    def issue(source, day):
+        return prescriptions.create(db, {"patient_id": patient, "issued_on": day, "institution": source,
+                                         "prescription_kind": "regular", "lines": [line(days=14)]}, actor=actor)
+
+    def overdue():
+        return [row["key"] for row in pharmacy_notices.rows(db, DAY)]
+
+    def counts():
+        return {row["label"]: row["patients"] for row in pharmacy_notices.tallies(db, DAY) if row["patients"]}
+
+    first = issue("合成A院", "2026-11-01")
+    second = issue("合成B院", "2026-11-01")
+    keys = [f"patient:{patient}/prescription:{rx['prescription_id']}" for rx in (first, second)]
+    assert sorted(overdue()) == sorted(keys)
+    with homecare_store.transaction(db):
+        paper = receipts.record_tx(db, dict(patient_id=patient, channel="fax", received_at="2026-11-20T09:00"), actor=actor)
+    assert not overdue()
+    assert counts() == {"受取あり・処方元未照合": [{"patient_id": patient}]}
+    assert _day(db)[0]["preparation"] == {"stage": "receipt_unknown"}
+    homecare_visits.update(db, kit.REGISTRY, visit["visit_id"], {"visit_date": next_date}, expected_version=1, actor=actor)
+    assert not _day(db)
+
+    def next_week():
+        rows = homecare_api.read(db, "schedule", {"date": next_date}, registry=kit.REGISTRY)["visits"]
+        assert [row["visit_id"] for row in rows] == [visit["visit_id"]]
+        return rows[0]["preparation"]
+
+    assert next_week() == {"stage": "receipt_unknown"}
+    renewal = issue("合成A院", "2026-11-20")
+    with homecare_store.transaction(db):
+        receipts.link_tx(db, paper["receipt_id"], renewal["prescription_id"], expected_version=1, actor=actor)
+    assert overdue() == [keys[1]] and counts() == {}
+    assert not _day(db) and next_week() == {"stage": "receipt_unknown"}
+
+
+def test_history_marks_remain_evidence_of_one_recipient_and_never_create_a_preparation(db):
+    actor, patient = kit.staff_and_patient(db)
+    visit = _visit(db, actor, patient)
+    vid = visit["visit_id"]
+    eid = episodes.create_episode(db, {"visit_id": vid}, actor=actor)["episode_id"]
+    episodes.create_work_item(db, {"episode_id": eid, "kind": "report", "title": "合成の報告"}, actor=actor)
+    homecare_visits.update(db, kit.REGISTRY, vid, {"status": "done", "staff_id": actor}, expected_version=1, actor=actor)
+    missing = homecare_api.read(db, "pharmacy/work-items", {"through": DAY, "unrecorded": "1"}, registry=kit.REGISTRY)
+    assert [row["missing"] for row in missing["items"]] == [["drug_history"]]
+    with homecare_store.transaction(db):
+        record = db.execute("INSERT INTO pharmacy_visit_records(visit_id,patient_id,status,created_at,updated_at) "
+                            "VALUES(?,?,'confirmed',1,1)", (vid, patient)).lastrowid
+        db.executemany("INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,snapshot_json,created_by,"
+                       "status,provided_method,provided_on,created_at,updated_at) VALUES(?,?,?,'{}',?,?,?,?,1,1)",
+                       [(record, patient, "physician", actor, "confirmed", "hand", DAY),
+                        (record, patient, "caremanager", actor, "draft", None, "")])
+    marks = homecare_api.read(db, "pharmacy/visit-marks", {"patient": patient, "visits": str(vid)}, registry=kit.REGISTRY)
+    assert marks["items"][str(vid)] == {"record": "confirmed", "report": "confirmed", "provided": "recorded"}
+    assert "preparation" not in _day(db)[0]
+    assert db.execute("SELECT count(*) FROM pharmacy_reports WHERE record_id=? AND provided_on=''", (record,)).fetchone()[0] == 1

@@ -114,7 +114,7 @@ def _forecasts(db, today, only=None):
     cycles = expected.cycles_many(db, patients)
     states = {patient: [(reading, _state(reading, day, grace, receipts.get(patient, ()), names))
                         for reading in current] for patient, (current, _previous) in cycles.items()}
-    return patients, residents, day, grace, receipts, cycles, states
+    return patients, residents, day, grace, receipts, names, cycles, states
 
 
 def _overdue_row(patient, reading):
@@ -218,8 +218,13 @@ def tallies(db, today):
     Shown beside the notices, never counted as one."""
     if not _enabled(db) & {OVERDUE, RUNOUT}:
         return []
-    patients, residents, day, grace, receipts, cycles, states = _forecasts(db, today)
+    patients, residents, day, grace, receipts, names, cycles, states = _forecasts(db, today)
     recorded = {row[0] for row in db.execute(f"SELECT DISTINCT patient_id FROM pharmacy_prescriptions WHERE {EFFECTIVE}")}
+
+    # An unnamed paper may suppress several late-arrival prompts. Count that patient once,
+    # never as one successful receipt at each possible institution.
+    unverified = {patient for patient in patients & receipts.keys()
+                  if any(not name or len(names.get(name, ())) != 1 for name, _day in receipts[patient])}
 
     def people(found):
         return [{"patient_id": patient} for patient in sorted(found)]
@@ -229,7 +234,8 @@ def tallies(db, today):
 
     return [
         {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, states, day, grace)},
-        {"label": "処方箋を受け取り、処方が未入力", "patients": people(patients & receipts.keys())},
+        {"label": "受取あり・処方元未照合", "patients": people(unverified)},
+        {"label": "処方箋を受け取り、処方が未入力", "patients": people((patients & receipts.keys()) - unverified)},
         {"label": "処方元を確認できない", "patients": having("no_source")},
         {"label": "処方の取込状況を確認できない", "patients": having("import_unknown")},
         {"label": "処方の記録が止まっている", "patients": having("stopped")},

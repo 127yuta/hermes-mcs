@@ -331,12 +331,12 @@ def test_unverified_origins_and_pending_papers_are_not_missing_arrivals(world):
     with transaction(db):
         db.execute("UPDATE pharmacy_prescriptions SET entry_method='import' WHERE prescription_id=?", (rx,))
     _issue(db, actor, pending, "2026-12-01", 14)
-    _receive(db, actor, pending, "2026-12-14")
-    _receive(db, actor, first, "2026-12-14")
+    _receive(db, actor, pending, "2026-12-14", "合成医院")
+    _receive(db, actor, first, "2026-12-14", "合成医院")
     counts = {"処方元を確認できない": (1, 0), "処方の取込状況を確認できない": (1, 0), RECEIVED: (2, 0)}
     for day in ("2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"):
         assert _tallies(db, day) == counts
         assert OVERDUE not in _rules(db, day)
     assert _tallies(db, "2026-12-15", patients=[first]) == {RECEIVED: (1, 0)}
-    _receive(db, actor, imported, "2026-12-16")
+    _receive(db, actor, imported, "2026-12-16", "合成医院")
     assert _tallies(db, "2026-12-17", patients=[imported]) == {RECEIVED: (1, 0)}
