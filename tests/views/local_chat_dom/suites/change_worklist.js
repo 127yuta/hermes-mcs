@@ -99,7 +99,23 @@ async function visitBatch() {
   });
 }
 
+async function staleCallback() {
+  await workday(async ({host}) => {
+    for (const items of [[], [{thread_id: 4, last_id: 2, open: true}], [{thread_id: 4, last_id: 1, open: false}]]) {
+      sandbox.api = async () => ({items, choices: {}, recipients: []});
+      const area = sandbox.contactAdder("続きを記録", {patient_id: 1}, {
+        threadId: 4, expectedLastId: 1, current: () => true, saved() {}}).area;
+      host.replaceChildren(area);
+      area.reveal();
+      await settle();
+      assert.match(content(area), /折返しの記録が変わりました/);
+      assert.equal(area.querySelector("form"), null);
+    }
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("1588 折返しの終了や元版の変更を新規入力に置き換えない", staleCallback)),
   whenPharmacy(collected("1588 正本と期限を読み、担当ごとに再照会して同じ宛先へ戻る", worklistBoard)),
   whenPharmacy(collected("1588 非表示と職員交代を越えて旧患者を表示しない", changeScope)),
   whenPharmacy(collected("1588 同日再訪を一括で読み職員交代後は開かない", visitBatch)),

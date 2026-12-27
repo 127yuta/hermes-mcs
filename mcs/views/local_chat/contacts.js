@@ -214,12 +214,15 @@ function contactReader(label, build, {current, saved}) {
   return add;
 }
 
-function contactAdder(label, patient, {threadId = null, notice = null, current, saved}) {
+function contactAdder(label, patient, {threadId = null, expectedLastId = null, notice = null, current, saved}) {
   return contactReader(label, async reload => {
     const data = await readContacts(patient.patient_id);
     // The matter already begun for this notice goes on, instead of a second one beside it.
     const thread = data.items.find(item => item.last_id && (threadId ? item.thread_id === threadId :
       notice && item.open && item.rows[0].notice_key === notice.notice_id)) || null;
+    if (expectedLastId !== null && (!thread?.open || thread.last_id !== expectedLastId ||
+        !thread.rows.some(row => row.contact_id === expectedLastId && row.thread_id === threadId)))
+      return el("p", "折返しの記録が変わりました。作業を読み直してください。", "state-note", {role: "alert"});
     return contactForm(patient, data, {thread, notice, current, reload});
   }, {current, saved});
 }
