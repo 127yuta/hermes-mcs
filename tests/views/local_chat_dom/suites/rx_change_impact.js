@@ -25,6 +25,9 @@ async function orderEvidence() {
     assert.doesNotMatch(content(panel), /合成薬/);
     await open(panel.querySelector("details"));
     assert.match(content(panel), /当時の処方.*合成薬5mg.*現在の処方.*合成薬10mg/s);
+    const pair = panel.querySelector(".rx-change-pair");
+    assert.deepEqual(Array.from(pair.querySelectorAll("section"), node => node.getAttribute("aria-label")),
+      ["当時の処方　第1版", "現在の処方　第3版"]);
     assert.deepEqual(h.reads[1], [route, {patient: 1, prescription: 2, version: 3, revision: "a", detail: "order", id: 8}]);
     assert.deepEqual(h.posts, []);
     panel.refreshActorRead();

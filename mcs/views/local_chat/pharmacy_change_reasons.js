@@ -102,23 +102,66 @@ function rxReasonForm(data, reload, valid) {
   return form;
 }
 
-function rxReasonEntry(data, item, valid, reload, editable) {
-  const source = data.sources.find(s => s.cause_id === item.cause_id);
-  const title = [RX_CHANGE_TYPE[item.change_kind], RX_REASON_TYPE[item.reason_kind],
-    item.state === "withdrawn" ? "撤回済み" : item.state === "unavailable" ? "再確認が必要" : RX_REASON_CHECK[item.confirmation]].join("　");
-  const card = el("section", null, "rx-change-entry", el("h5", title));
-  if (item.state === "historical") card.append(el("p", "当時の処方です。現在の行には引き継いでいません。", "hc-caution"));
-  if (item.state === "unavailable") card.append(el("p", "根拠が変わったか、参照できません。関連する記録を確認してください。", "hc-caution"));
-  if (item.source_quote) card.append(el("p", "「" + item.source_quote + "」", "hc-note"),
-    el("p", item.speaker + "　" + item.stated_on + "の発言"));
-  if (item.assessment) card.append(el("p", item.assessment, "hc-note"));
-  card.append(kv([["変更前", item.pair.before ? rxChangeLine(item.pair.before) : "開始前の処方行なし"],
-    ["変更後", item.pair.after ? rxChangeLine(item.pair.after) : "中止後の処方行なし"],
-    ["記録", item.recorder + "　" + postTime(item.created_at)]]));
-  if (source && !["withdrawn", "unavailable"].includes(item.state)) {
-    card.append(el("p", rxReasonName(source) + "・第" + item.target_version + "版"));
-    if (item.source_field) card.append(el("p", RX_REASON_FIELD[item.source_field] + "　" + source.fields[item.source_field], "post-body"));
+function rxReasonSide(label, row, absent) {
+  const side = el("div", null, "", el("b", label));
+  if (!row) {
+    side.append(el("span", absent, "hc-quiet"));
+    return side;
   }
+  const line = row.line;
+  side.append(el("div", null, "", el("strong", [line.drug_name, rxDose(line)].filter(Boolean).join("　")),
+    el("span", [line.unreadable_direction ? "用法を確認できません" : line.usage, rxLineCount(line)].filter(Boolean).join("　")),
+    el("div", [row.issued_on, row.institution, "処方" + row.prescription_id + "・第" + row.version + "版",
+      row.position + "行目"].filter(Boolean).join("　"), "hc-quiet")));
+  return side;
+}
+
+function rxReasonOriginal(field, text) {
+  const summary = el("summary", RX_REASON_FIELD[field] + "の原文");
+  const original = el("details", null, "rx-change-original", summary, el("p", text, "post-body"));
+  const back = () => {
+    original.open = false;
+    summary.focus();
+    summary.scrollIntoView({block: "nearest"});
+  };
+  original.append(el("button", "変更理由に戻る", "text-button", {type: "button", onclick: back}));
+  original.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || !original.open) return;
+    event.preventDefault();
+    event.stopPropagation();
+    back();
+  });
+  return original;
+}
+
+function rxReasonEntry(data, item, valid, reload, editable) {
+  const source = data.sources.find(s => s.cause_id === item.cause_id && s.version === item.target_version && s.state !== "unavailable");
+  const original = source?.fields?.[item.source_field];
+  const withdrawn = item.state === "withdrawn";
+  const unavailable = item.state === "unavailable" || (item.cause_id && !source) ||
+    (item.source_quote && !original?.includes(item.source_quote));
+  const title = [RX_CHANGE_TYPE[item.change_kind], RX_REASON_TYPE[item.reason_kind],
+    withdrawn ? "撤回済み" : unavailable ? "再確認が必要" : RX_REASON_CHECK[item.confirmation]].join("　");
+  const drug = (item.pair.after || item.pair.before).line.drug_name;
+  const card = el("section", null, "rx-change-entry", el("h5", data.selected ? title : drug + "　" + title));
+  if (item.state === "historical") card.append(el("p", "当時の処方です。現在の行には引き継いでいません。", "hc-caution"));
+  if (!withdrawn && unavailable) card.append(el("p", "根拠が変わったか、参照できません。関連する記録を確認してください。", "hc-caution"));
+  if (!withdrawn && !unavailable) {
+    if (item.source_quote) card.append(el("p", "「" + item.source_quote + "」", "rx-change-quote"));
+    if (item.assessment) card.append(el("p", item.assessment, "hc-note"));
+    if (source) {
+      const basis = el("p", null, "rx-change-basis hc-quiet");
+      if (item.source_quote) basis.append(el("span", item.speaker + "　" + item.stated_on + "の発言"));
+      basis.append(el("span", [rxReasonName(source) + "・第" + item.target_version + "版",
+        RX_REASON_FIELD[item.source_field]].filter(Boolean).join("　")));
+      card.append(basis);
+    }
+  }
+  card.append(el("div", null, "rx-change-directions",
+    rxReasonSide("変更前", item.pair.before, "開始前の処方行なし"),
+    rxReasonSide("変更後", item.pair.after, "中止後の処方行なし")));
+  if (!withdrawn && !unavailable && original) card.append(rxReasonOriginal(item.source_field, original));
+  card.append(el("p", "記録　" + item.recorder + "　" + postTime(item.created_at), "hc-quiet"));
   if (editable && item.state !== "withdrawn") card.append(rxPaperAction("この理由を撤回", () => clinicalReferenceForm(data.patient_id, {
     label: "変更理由を撤回", op: "change-reason.remove", valid, reload, draftKey: [item.reason_id, item.version],
     spec: [["withdrawal", "撤回理由（必須）", "textarea"]],
@@ -167,6 +210,7 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
       if (prior.current_version !== data.current_version || prior.head !== data.head) throw new Error("画面を更新してください。");
       return rxReasonHistory(prior, prior.items.filter(row => row.prescription_version !== version), visible, reload, canWithdraw);
     }, {current: valid}));
+    area.append(rxChangeImpact(patient, prescription, data.current_version));
     if (editable) area.append(rxPaperAction("変更理由を追加", async () => {
       const choices = await read({...params, choices: "1"});
       if (!valid() || choices.head !== data.head || choices.selected?.position !== position) throw new Error("画面を更新してください。");
@@ -179,7 +223,6 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
         .filter(Boolean).join("　"), "hc-note"));
     }
     rxReasonObservations(area, data.observations);
-    area.append(rxChangeImpact(patient, prescription, data.current_version));
     return area;
   });
 }

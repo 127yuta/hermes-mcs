@@ -34,6 +34,36 @@ async function pastReason() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function originalReturn() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
+  document.body.append(panel);
+  try {
+    const row = {...old, state: "current", prescription_version: 3, change_kind: "increase", pair: {before: past, after: selected}};
+    h.answers[route] = {...data, items: [row]};
+    await open(panel);
+    const card = panel.querySelector(".rx-change-entry"), original = card.querySelector(".rx-change-original");
+    assert.match(content(card), /合成の理由.*合成医師.*照会・提案3.*第2版.*変更前.*合成薬5mg.*変更後.*合成薬10mg/s);
+    assert.match(content(original), /回答の原文.*合成の理由で開始/s);
+    assert.ok(!original.open);
+    original.open = true;
+    button(original, "変更理由に戻る").click();
+    assert.equal(original.open, false);
+    assert.equal(document.activeElement, original.querySelector("summary"));
+    assert.equal(h.reads.length, 1);
+    for (const patch of [{target_version: 1}, {source_quote: "別の引用"}, {state: "unavailable"}, {state: "withdrawn"}]) {
+      h.answers[route] = {...data, items: [{...row, ...patch}]};
+      await open(panel);
+      assert.doesNotMatch(content(panel), /合成の理由|別の引用|回答の原文|合成医師/);
+      assert.match(content(panel), /再確認が必要|撤回済み/);
+    }
+    h.answers[route] = {...data, items: [{...row, reason_kind: "unknown", cause_id: null, source_field: "", source_quote: ""}]};
+    await open(panel);
+    assert.match(content(panel), /理由の記録なし/);
+    assert.equal(panel.querySelector(".rx-change-original"), null);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 async function editReason() {
   const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
   document.body.append(panel);
@@ -101,6 +131,7 @@ async function withdrawPastReason() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1596 compare lines and return from the exact original", originalReturn)),
   whenPharmacy(collected("1596 withdraw only the selected historical reason", withdrawPastReason)),
   whenPharmacy(collected("1596 exact prior line, observation and quote", pastReason)),
   whenPharmacy(collected("1596 original wording and pharmacist handoff", editReason)),

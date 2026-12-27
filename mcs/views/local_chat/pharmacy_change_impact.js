@@ -167,7 +167,10 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     }
     if (rx.patient_id !== patient || rx.prescription_id !== prescription ||
         rx.version !== (rx === detail.current ? result.version : item.saved_version)) throw new Error("処方を照合できません。");
-    compare.append(el("section", null, "", el("h5", heading + "　第" + rx.version + "版"), renderRx(rx)));
+    const title = heading + "　第" + rx.version + "版";
+    const edition = el("section", null, "", el("h5", title), renderRx(rx));
+    edition.setAttribute("aria-label", title);
+    compare.append(edition);
   }
   area.append(compare);
   return area;
