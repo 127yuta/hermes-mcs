@@ -816,6 +816,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
     dueRead = read;
   }
   if (task) {
+    // An asynchronously supplied default is not an edit. Explicitly choosing even today's date is.
+    editor.date.draftChanged = () => draft.dueState === "manual" || editor.date.value !== initial.dueDate;
     editor.date.onchange = () => {
       if (!active()) return;
       dueRead = null;

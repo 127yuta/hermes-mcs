@@ -351,53 +351,88 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
-    const changes = () => fields.flatMap((f, i) =>
-      draftValue(f) === initial[i] || f.matches(":disabled") ? [] : [[i, draftValue(f)]]);
+    let refreshChoice;
+    // A late default only affects the recovery choice. Keep ordinary autosave and the key's baseline unchanged.
+    const changes = () => fields.flatMap((f, i) => {
+      const changed = refreshChoice && f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
+      return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
+    });
+    const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
       const applicable = () => sameOwner() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
-      const discard = el("button", "前の下書きを破棄", "text-button", {type: "button"});
+      const discard = el("button", "", "text-button", {type: "button"});
+      const message = el("span");
+      let checking = false, refused = false, previous;
+      function refresh(invalid = incomplete(), changed = changes().length > 0) {
+        const state = invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+          refused || !applicable() ? "incompatible" : "restore";
+        const busy = composing || checking || applying;
+        restore.disabled = busy || state !== "restore";
+        discard.disabled = busy || invalid;
+        if (previous === state) return true;
+        previous = state;
+        restore.hidden = state !== "restore" && state !== "checking";
+        discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
+        message.textContent = {
+          restore: "前の下書きがあります。",
+          checking: "前の下書きを確認中…",
+          replace: "今の入力は未保存です。前の下書きが残っています。",
+          invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
+          incompatible: "入力欄が変わったため、前の下書きは復元できません。"
+        }[state];
+        return false;
+      }
       restore.onclick = async () => {
-        if (composing || applying || !restore.isConnected) return;
-        if (restore.disabled) return;
-        restore.disabled = discard.disabled = true;
+        if (!restore.isConnected || !sameOwner() || !refresh() || restore.disabled) return;
+        checking = true;
+        refresh();
         const verified = await stream.verify();
-        restore.disabled = discard.disabled = false;
-        if (!restore.isConnected) return;
+        checking = false;
         if (!sameOwner()) return display("担当や表示範囲が変わったため復元を止めました。");
-        if (!verified || composing) return;
-        const values = applicable();
-        const refuse = () => display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
-        if (!values || changes().length) return refuse();
+        if (!verified || refreshChoice !== refresh) return;
+        refresh();
+        if (!restore.isConnected || restore.disabled) return;
         applying = true;
         try {
-          if (!applyDraftValues(form, values, sameOwner, applicable, choose)) return refuse();
+          const values = applicable();
+          refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
+        if (refused) return refresh();
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
-        if (sameOwner() && discard.isConnected && !composing && !applying) {
-          display("");
-          // Include edits made while automatic saving was suspended.
-          active.edit();
-          choose("replace");
-        }
+        // Never switch a visible discard to a replacement (or vice versa) on the same click.
+        if (!discard.isConnected || !sameOwner() || !refresh() || discard.disabled) return;
+        if (!active.edit()) return;
+        const next = fields[changes()[0]?.[0] ?? 0];
+        refreshChoice = null;
+        display("");
+        choose("replace");
+        if (sameOwner() && next.isConnected) next.focus();
       };
-      display("前の下書きがあります。", ...(applicable() ? [restore] : []), discard);
+      refreshChoice = refresh;
+      refresh();
+      display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
-    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => display(states[code] || "")});
-    active = {stream, sameOwner, clean: () => structure() && !changes().length, edit() {
+    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+      refreshChoice = null;
+      display(states[code] || "");
+    }});
+    active = {stream, sameOwner, clean: () => structure() && !changes().length, composing: () => refreshChoice?.(), edit() {
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
-        return;
+        return false;
       }
-      if (fields.some(f => f.validity?.badInput || f.draftInvalid?.())) return stream.pause();
-      const values = changes();
+      const invalid = incomplete(), values = changes();
+      refreshChoice?.(invalid, values.length > 0);
+      if (invalid) {stream.pause(); return false;}
       if (values.length) stream.change(JSON.stringify(values));
       else stream.clear();
+      return true;
     }};
     stream.start();
   }
@@ -417,7 +452,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     }
   });
   listen("beforeinput", begin);
-  listen("compositionstart", () => {composing = true;});
+  listen("compositionstart", () => {composing = true; active?.composing();});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);

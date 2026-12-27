@@ -4889,5 +4889,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .previsit-parts .brief-item > h2 { margin: 0 0 var(--space-6); font-size: var(--fs); }
 
 .editor-draft { grid-column: 1 / -1; flex-basis: 100%; overflow-wrap: anywhere; }
-.editor-draft .text-button { min-block-size: var(--size-44); margin-inline-start: var(--space-4); }
+.editor-draft-actions { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.editor-draft .text-button { min-block-size: var(--size-44); }
+.editor-draft .text-button:first-child { background: var(--accent-soft); }
+.editor-draft .text-button:not([hidden]) + .text-button { color: var(--ink); }
 @media print { .editor-draft { display: none; } }
