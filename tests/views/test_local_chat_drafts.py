@@ -81,6 +81,14 @@ class Drafts(unittest.TestCase):
         self.assertEqual(self.call()["version"], normal["version"])
         self.call(audience=1, status=400)
 
+    def test_two_tabs_cannot_both_retire_the_same_communication(self):
+        first = self.save(audience=True)
+        second = self.call(audience=True)
+        self.assertEqual(first, second)
+        self.call("drop", first["version"], audience=True)
+        self.call("drop", second["version"], audience=True, status=409)
+        self.assertIsNone(self.call(audience=True)["value"])
+
     def test_same_retry_only_and_no_late_resurrection(self):
         before = list(self.db.iterdump())
         first = self.call()
@@ -239,8 +247,8 @@ class Drafts(unittest.TestCase):
         self.save()
         original = self.store.apply
 
-        def switched(*args):
-            result = original(*args)
+        def switched(*args, **kwargs):
+            result = original(*args, **kwargs)
             self.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (self.actor,))
             return result
 

@@ -850,8 +850,14 @@ async function checkEditorDraftComposition() {
     sandbox.bindEditorDraft(form, ["record", "patient", 7]);
     assert.equal(calls.length, 0);
     emit("focusin");
+    const strip = document.createElement("div"), tab = document.createElement("button");
+    strip.setAttribute("role", "tablist");
+    strip.append(tab);
+    form.append(strip);
+    document.activeElement = tab;
     emit("compositionstart");
     await settle();
+    assert.equal(strip.children.length, 1, "a delayed recovery notice must not become a tab");
     const restore = button(form, "下書きを復元");
     restore.click();
     assert.equal(field.value, "", "an active composition must not be overwritten");

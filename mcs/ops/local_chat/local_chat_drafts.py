@@ -89,7 +89,7 @@ class Store:
                     return
             raise _Full
 
-    def apply(self, actor, scope, key, op, version, value):
+    def apply(self, actor, scope, key, op, version, value, *, audience=False):
         ident = actor, scope, key
         with self._lock:
             now = self._clock()
@@ -106,7 +106,9 @@ class Store:
                 raise _Conflict
             elif item.version != version:
                 # A lost response can be retried only for the last accepted operation and exact payload.
-                if item.previous != version or item.value != value:
+                # Communication editors use a successful drop as permission to post.
+                # A second tab must never receive that permission, even for identical content.
+                if audience or item.previous != version or item.value != value:
                     raise _Conflict
             else:
                 delta = len(value or b"") - len(item.value or b"")
@@ -217,7 +219,7 @@ def handle(handler, body):
             return handler._error(400, "bad_request")
     try:
         scope = _scope(handler, actor, write_level, audience)
-        result = STORE.apply(actor, scope, key, op, version, value)
+        result = STORE.apply(actor, scope, key, op, version, value, audience=audience)
         if op == "read" and result["value"] is not None and scope != _scope(handler, actor, write_level, audience):
             raise _Conflict
     except _Conflict:

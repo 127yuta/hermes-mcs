@@ -241,14 +241,16 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   form.dataset.draftBound = "true";
   let active, clearing, composing = false, applying = false;
   const note = el("div", null, "state-note editor-draft", {role: "status", hidden: true});
+  function placeNotice(target) {
+    // A tab list must contain only tabs, even if focus moved while the read was pending.
+    const anchor = form.querySelector("[data-draft-anchor]") ||
+      (target?.matches?.("input, textarea, select") && (target.closest("label") || target));
+    if (anchor && anchor !== form && form.contains(anchor) && !anchor.closest('[role="tablist"], [hidden]')) anchor.after(note);
+    else form.prepend(note);
+  }
   const display = (text, ...controls) => {
     if (bound.signal.aborted || !form.isConnected) return;
-    if (!note.isConnected && text) {
-      const target = document.activeElement;
-      const anchor = form.querySelector("[data-draft-anchor]") || target?.closest?.("label") || target;
-      if (anchor && form.contains(anchor) && anchor !== form) anchor.after(note);
-      else form.prepend(note);
-    }
+    if (!note.isConnected && text) placeNotice(document.activeElement);
     note.hidden = !text;
     note.replaceChildren(text, ...controls);
   };
@@ -349,8 +351,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   listen("focusin", event => {
     begin();
     if (note.isConnected && !note.hidden && note.closest("[hidden]") && !event.target.closest("[hidden]")) {
-      const anchor = event.target.closest("label") || event.target;
-      if (anchor !== form && form.contains(anchor)) anchor.after(note);
+      placeNotice(event.target);
     }
   });
   listen("beforeinput", begin);
