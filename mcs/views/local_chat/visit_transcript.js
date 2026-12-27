@@ -194,20 +194,22 @@ function visitTranscript(visit, patient) {
   async function readPage(item) {
     const current = () => item.current() && (item.pointer === null || item.pointer === opening);
     if (!current()) return false;
+    const failed = error => {
+      if (!current()) return false;
+      item.pageProblem = error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。";
+      if (item.more) item.more.disabled = false;
+      say(item.pageProblem);
+      return false;
+    };
     let page;
     try {
       page = await api("hc/transcript-segments", params({audio: item.row.audio_id, version: item.row.version,
         after: item.items.length ? item.items[item.items.length - 1].n : null}), {signal: item.signal});
-    } catch (error) {
-      if (!current()) return false;
-      say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。");
-      return false;
-    }
+    } catch (error) {return failed(error);}
     if (!current()) return false;
-    if (!Array.isArray(page?.items)) {
-      say("会話の文字を読めませんでした。読み直してください。");
-      return false;
-    }
+    if (!Array.isArray(page?.items)) return failed();
+    if (item.pageProblem && message.textContent === item.pageProblem) say("");
+    item.pageProblem = null;
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
     item.items.push(...page.items);
@@ -389,7 +391,12 @@ function visitTranscript(visit, patient) {
     let item = find(drawn);
     // A recording can be added or finished on another device. Check once on
     // demand, keeping the same list and the sign-in message on denied reads.
-    if (!item && message.textContent !== TRANSCRIPT_SIGN_IN) {
+    if (item?.pageProblem && !item.items.length) {
+      // Only a new click retries the initial page. A failed read during the
+      // list refresh below reports its own error without an immediate retry.
+      await more(item, turn);
+      if (!current() || !item.current()) return false;
+    } else if (!item && message.textContent !== TRANSCRIPT_SIGN_IN) {
       say("");
       drawn = await reload();
       if (!current()) return false;
@@ -397,9 +404,13 @@ function visitTranscript(visit, patient) {
     }
     if (!item) return problem(drawn ? TRANSCRIPT_CHANGED :
       message.textContent || "会話の文字を読み込めませんでした。もう一度、元の発言を開いてください。");
+    if (!item.items.length && item.pageProblem) return problem(item.pageProblem);
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
       // A newer pointer came: this one reads no further page.
-      if (!current() || !await more(item, turn) || !current()) return false;
+      if (!current()) return false;
+      const ok = await more(item, turn);
+      if (!current() || !item.current()) return false;
+      if (!ok) return item.pageProblem ? problem(item.pageProblem) : false;
     }
     if (!current() || !item.current()) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);

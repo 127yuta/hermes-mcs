@@ -360,6 +360,23 @@ async function checkOpenBringsOneStatementIntoView() {
     assert.equal(await shared.open(ref), false);
     assert.equal(shared.box.hidden, false);
     assert.match(content(shared.box), /読み込めませんでした/);
+    fakeBoard(reads);
+    const online = sandbox.api;
+    let pages = 0;
+    sandbox.api = async (...args) => {
+      if (args[0] === "hc/transcript-segments" && ++pages === 1) throw new Error("synthetic page offline");
+      return online(...args);
+    };
+    assert.equal(await shared.open(ref), false);
+    assert.match(content(shared.box), /会話の文字を読めませんでした/);
+    assert.doesNotMatch(content(shared.box), /会話の文字が新しくなりました/);
+    assert.equal(pages, 1);
+    const count = reads.length;
+    assert.equal(await shared.open(ref), true);
+    assert.equal(pages, 2);
+    assert.deepEqual(reads.slice(count).map(r => r.path), ["hc/transcript-segments",
+      ...(typeof saved.marks === "function" ? ["hc/pharmacy/conversation-marks"] : [])]);
+    assert.doesNotMatch(content(shared.box), /会話の文字を読めませんでした/);
     shared.box.remove();
     const many = Array.from({length: 150}, (_, n) => ({n, start_sample: n * 16000, end_sample: n * 16000 + 8000, text: `合成薬${n}を朝に`}));
     fakeBoard(reads, {segments: many});
