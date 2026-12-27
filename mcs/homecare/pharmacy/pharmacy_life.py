@@ -255,6 +255,11 @@ def _store(db, patient, body, ctx, op):
 
 
 def write(db, body, op, ctx):
+    return write_once(db, body, op, ctx, _store)
+
+
+def write_once(db, body, op, ctx, store):
+    """分担、個別日の変更、履行記録の患者・職員・再送を同じ手順で確認する。"""
     with transaction(db):
         homecare_auth.require_level("nonclinical_write")
         if (type(body.get("actor")) is not int or body["actor"] != ctx.actor
@@ -267,5 +272,5 @@ def write(db, body, op, ctx):
         patient = records.record_id(body["values"].get("patient_id"))
         homecare_links.require_patient_scope(db, patient, ctx.allowed)
         records.get(db, "patient", patient)
-        return homecare_write_requests.once(db, "pharmacy/" + op, body, lambda clean: _store(db, patient, clean, ctx, op),
+        return homecare_write_requests.once(db, "pharmacy/" + op, body, lambda clean: store(db, patient, clean, ctx, op),
                                             staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)

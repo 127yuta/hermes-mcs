@@ -1,9 +1,13 @@
 """選んだ日の生活と処方。発行日を服用開始日、食事を時刻に置き換えない。"""
 import homecare_links
 import homecare_records as records
+from homecare_store import Conflict
 import homecare_visits
+from mcs_util import payload_hash
 import pharmacy_drug_timeline as timeline
+import pharmacy_home_observations as home
 import pharmacy_life
+import pharmacy_outcomes
 import pharmacy_prescriptions as prescriptions
 import pharmacy_usage_master as usage
 
@@ -73,8 +77,136 @@ def compare(db, patient, day, ctx):
     for row in items:
         matches = [r for r in rules if r["scene"] == row["scene"]]
         row.update(rules=matches, unconfirmed=not matches or any(r["unconfirmed"] for r in matches))
-    return dict(patient_id=patient, day=day, items=items, rules=rules, exceptions=schedule["exceptions"])
+    result = dict(patient_id=patient, day=day, items=items, rules=rules, exceptions=schedule["exceptions"])
+    _attach(db, result)
+    return result
 
 
 def read(db, params, ctx):
     return compare(db, records.record_id(params.get("patient")), params.get("day", homecare_visits.site_today()), ctx)
+
+
+_TARGET = ("prescription_id", "prescription_version", "position")
+_LINKS = ("rule_id", "rule_version", "outcome_id", "outcome_version")
+
+
+def _key(row):
+    return tuple(row[k] for k in _TARGET) + (row["timing"],)
+
+
+def _matches(use, item):
+    # live_history has already checked both prescription versions on the proposal.
+    return (item["prescription_id"] == use["prescription_id"] and item["position"] == use["position"]
+            and use["kind"] == "use" and use["source_kind"] == "direct" and use["result"] == "used"
+            and not use["use_id"] and use["precision"] in ("day", "minute") and use["day"] == item["day"])
+
+
+def _valid(event, item, uses):
+    if not item or event["timing"] == "unknown":
+        return False
+    if event["rule_id"] is not None and not any(
+            r["rule_id"] == event["rule_id"] and r["version"] == event["rule_version"]
+            and r["role"] == event["kind"] and not r["unconfirmed"] for r in item["rules"]):
+        return False
+    if event["kind"] == "use":
+        use = uses.get(event["outcome_id"])
+        return use and use["version"] == event["outcome_version"] and _matches(use, item)
+    return True
+
+
+def _attach(db, result):
+    patient, day = result["patient_id"], result["day"]
+    rows = {_key(r): r for r in result["items"]}
+    for r in rows.values():
+        r.update(observations=[], events=[], uses=[], reports=[])
+    unmatched = []
+    observations = home.history(db, patient, start=day, end=day)
+    for observation in observations:
+        found = set()
+        for target in observation["targets"]:
+            key = _key(dict(target, timing=observation["timing"]))
+            if key in rows and not observation["stale"] and observation["timing"] != "unknown" and key not in found:
+                rows[key]["observations"].append(observation)
+                found.add(key)
+        if not found or len(found) < len(observation["targets"]):
+            unmatched.append(dict(kind="observation", record=observation))
+    history = pharmacy_outcomes.live_history(db, patient, day, day)
+    uses = {u["outcome_id"]: u for u in history if u["kind"] == "use"}
+    events = [dict(e) for e in db.execute("""SELECT e.*,s.name AS actor_name FROM pharmacy_life_events e
+        JOIN staff s ON e.actor_staff_id=s.staff_id WHERE e.patient_id=? AND e.day=?
+        AND NOT EXISTS(SELECT 1 FROM pharmacy_life_events n WHERE n.supersedes=e.event_id)
+        ORDER BY e.event_id DESC""", (patient, day))]
+    matched = {}
+    for event in events:
+        if event["cancelled"]:
+            continue
+        item = rows.get(_key(event))
+        if not _valid(event, item, uses):
+            unmatched.append(dict(kind="event", record=event))
+            continue
+        item["events"].append(event)
+        if event["kind"] == "use":
+            matched[event["outcome_id"]] = item
+    # PRN is already a distinct type on the selected line. Never map a clock to a regular meal.
+    prn = {(r["prescription_id"], r["position"]): r for r in rows.values() if r["timing"] == "prn"}
+    for ident, use in uses.items():
+        item = prn.get((use["prescription_id"], use["position"]))
+        if item and _matches(use, item):
+            matched[ident] = item
+    for record in history:
+        if record["outcome_id"] in matched:
+            matched[record["outcome_id"]]["uses"].append(record)
+        elif record["use_valid"] and record["use_id"] in matched:
+            matched[record["use_id"]]["reports"].append(record)
+        else:
+            unmatched.append(dict(kind="outcome", record=record))
+    for item in rows.values():
+        item["needs_check"] = (item["unconfirmed"] or not item["uses"] or not item["observations"]
+                               or any(not o["witnessed"] for o in item["observations"]))
+    result.update(unmatched=unmatched, revision=payload_hash([
+        patient, day, list(rows), [(r["rule_id"], r["version"], r["unconfirmed"]) for r in result["rules"]],
+        [c["exception_id"] for c in result["exceptions"]], [e["event_id"] for e in events],
+        [o["observation_id"] for o in observations], [r["outcome_id"] for r in history]]))
+
+
+def _store(db, patient, body, ctx, op):
+    values = body["values"]
+    bad = records.unknown_fields(values, ("patient_id", *_TARGET, "timing", "day", "kind", *_LINKS, "source", "cancelled"))
+    source = records.text_field(values, bad, "source", 200, required=True)
+    if (values.get("kind") not in ("prepare", "carry", "assist", "use") or type(values.get("cancelled")) is not bool
+            or values.get("timing") not in (*_SCENES, "prn") or not records.calendar_date(values.get("day"))
+            or values["day"] > homecare_visits.site_today() or bad):
+        raise records.InvalidFields(bad or ["values"])
+    data = {k: records.record_id(values.get(k)) for k in _TARGET}
+    for key in _LINKS:
+        data[key] = records.record_id(values[key]) if values.get(key) is not None else None
+    data.update(source=source, **{k: values[k] for k in ("kind", "timing", "day", "cancelled")})
+    if (any((data[a] is None) != (data[b] is None) for a, b in (("rule_id", "rule_version"), ("outcome_id", "outcome_version")))
+            or (data["kind"] == "use") != (data["outcome_id"] is not None)
+            or data["kind"] == "use" and data["timing"] == "prn"):
+        raise records.InvalidFields(["values"])
+    result = compare(db, patient, data["day"], ctx)
+    if result["revision"] != body.get("revision"):
+        raise Conflict("version_conflict")
+    item = next((r for r in result["items"] if _key(r) == _key(data)), None)
+    previous = body.get("supersedes")
+    if previous is not None:
+        previous = records.record_id(previous)
+    events = [e for row in result["items"] for e in row["events"]]
+    old = next((e for e in events if e["event_id"] == previous), None)
+    if previous is not None and (not old or _key(old) != _key(data) or old["kind"] != data["kind"]):
+        raise Conflict("version_conflict")
+    if data["cancelled"] and (not old or any(old[k] != data[k] for k in _LINKS)):
+        raise Conflict("version_conflict")
+    version = old["version"] if old else 0
+    records.require_same_version({"version": version}, body.get("expected_version"))
+    available = {u["record"]["outcome_id"]: u["record"] for u in result["unmatched"] if u["kind"] == "outcome"}
+    if old and old["kind"] == "use":
+        available.update({u["outcome_id"]: u for u in item["uses"] if u["outcome_id"] == old["outcome_id"]})
+    if not _valid(data, item, available):
+        raise Conflict("version_conflict")
+    return pharmacy_life._append(db, "pharmacy_life_events", "event_id", patient, data, previous, version, ctx.actor, op)
+
+
+def write(db, body, op, ctx):
+    return pharmacy_life.write_once(db, body, op, ctx, _store)

@@ -53,3 +53,91 @@ def test_closed_lunch_duty_is_not_assigned_and_overnight_cancellation_clears_bot
     assert _daily(db, patient, "2026-12-22")["exceptions"][0]["exception_id"] == event["exception_id"]
     _save(db, _body(db, actor, dict(change, status="cancelled"), event, key="exception_id"), "life-exception.save")
     assert not _daily(db, patient)["items"][0]["unconfirmed"] and not _daily(db, patient, "2026-12-22")["exceptions"]
+
+
+def _event(db, actor, patient, order, **extra):
+    import time
+    import uuid
+
+    values = dict(patient_id=patient, prescription_id=order["prescription_id"], prescription_version=1, position=1,
+                  day=DAY, timing="noon", kind="carry", source="合成の通所先から確認", cancelled=False)
+    return dict(actor=actor, values=values | extra, revision=_daily(db, patient)["revision"],
+                request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}", expected_version=0)
+
+
+def _use(db, actor, patient, order):
+    import pharmacy_api
+
+    def post(op, **body):
+        return pharmacy_api.write(db, op, body, actor=actor, staff_id=actor, registry=kit.REGISTRY)["record"]
+
+    rid = order["prescription_id"]
+    proposal = post("inquiry.save", values=dict(patient_id=patient, prescription_id=rid, kind="proposal",
+                    category="other", target_drug="合成錠", content="合成の提案", rationale="合成の根拠",
+                    to_whom="合成医", channel="phone"))
+    ident = proposal["inquiry_id"]
+    post("inquiry.send", id=ident, expected_version=1, sent_at=DAY + "T07:00")
+
+    def append(version, *, supersedes=None, **changes):
+        defaults = dict(kind="use", result="used", source_kind="direct", observed_at=DAY + "T12:55",
+                        precision="minute", informant="本人", evidence="合成の使用確認", prescription_id=rid, position=1)
+        return post("outcome.record", id=ident, patient=patient, inquiry_version=2, target_version=1,
+                    reflection_version=None, expected_version=version, supersedes=supersedes,
+                    values=defaults | changes)["outcome_id"]
+    return append
+
+
+def test_carry_assist_and_use_are_separate_even_after_retry_and_correction(db, monkeypatch):
+    import homecare_visits
+    from homecare_store import Conflict
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-27")
+    actor, patient, _, rule = _case(db)
+    saved = _save(db, _body(db, actor, dict(rule, scene="lunch", time_band="noon", role="carry")))
+    rx1 = _prescribe(db, actor, patient, days=7, started_on=DAY, timings=["noon"], usage="昼食後")
+    prn = _prescribe(db, actor, patient, form="2", times=4)
+
+    def prepare(**changes):
+        return _event(db, actor, patient, rx1, **changes)
+
+    def record(body):
+        return _save(db, body, "life-event.save")
+
+    assignment = dict(rule_id=saved["rule_id"], rule_version=1)
+    request = prepare(**assignment)
+    concurrent = prepare()
+    carry = record(request)
+    assert carry == record(request)
+    with pytest.raises(Conflict):
+        record(concurrent)
+    record(prepare(kind="assist"))
+    assert not _daily(db, patient)["items"][0]["uses"]
+    take = _use(db, actor, patient, rx1)
+    ident = take(0)
+    take(1, source_kind="quote", informant="家族", use_id=ident)
+    take(2, source_kind="reported", informant="合成の介助者")
+    as_needed = _use(db, actor, patient, prn)
+    as_needed(0)
+    as_needed(1, observed_at=DAY + "T23:55")
+    link = dict(kind="use", outcome_id=ident, outcome_version=1)
+    with pytest.raises(Conflict):
+        record(prepare(**link, timing="morning"))
+    with pytest.raises(Conflict):
+        record(prepare(**link, prescription_version=2))
+    assert not _daily(db, patient)["items"][0]["uses"]
+    record(prepare(**link))
+    with pytest.raises(Conflict):
+        record(prepare(**link))
+    data = _daily(db, patient)
+    assert [len(i["uses"]) for i in data["items"]] == [1, 2]
+    assert len(data["items"][0]["reports"]) == len(data["unmatched"]) == 1
+    take(3, supersedes=ident, reason="合成の時刻訂正", observed_at="2026-12-22T00:05")
+    data = _daily(db, patient)
+    assert not data["items"][0]["uses"] and len(data["unmatched"]) == 3
+    assert _daily(db, patient, "2026-12-22")["unmatched"][0]["record"]["observed_at"].endswith("00:05")
+    record(dict(prepare(**assignment, cancelled=True), supersedes=carry["event_id"], expected_version=1))
+    assert [e["kind"] for e in _daily(db, patient)["items"][0]["events"]] == ["assist"]
+    rx.update(db, rx1["prescription_id"], {"prescriber": "合成 医師乙"}, expected_version=1, actor=actor)
+    changed = _daily(db, patient)
+    assert not changed["items"][0]["events"]
+    assert {u["record"]["kind"] for u in changed["unmatched"] if u["kind"] == "event"} == {"assist", "use"}
