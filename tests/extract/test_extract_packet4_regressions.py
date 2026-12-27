@@ -28,7 +28,7 @@ from common_testkit import ledger_fixture
 db = ledger_fixture(name="db", patients=(1,))
 
 
-@pytest.mark.parametrize("change", ["revived", "succeeded", "deleted"])
+@pytest.mark.parametrize("change", ["revived", "succeeded", "deleted", "edited_body", "deleted_body"])
 def test_revive_counts_only_unchanged_error_snapshots(db, change):
     now = time.time()
     db.save_messages([_message(mid=1), _message(mid=2)])
@@ -53,6 +53,10 @@ def test_revive_counts_only_unchanged_error_snapshots(db, change):
                 crossed.append(True)
                 if change == "deleted":
                     other.execute("DELETE FROM artifacts WHERE artifact_id=?", (aid,))
+                elif change == "edited_body":
+                    other.execute("UPDATE messages SET content_hash='edited' WHERE message_id=1")
+                elif change == "deleted_body":
+                    other.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
                 else:
                     other.execute("UPDATE artifacts SET meta=? WHERE artifact_id=?",
                                   (replacement_json, aid))
@@ -66,7 +70,8 @@ def test_revive_counts_only_unchanged_error_snapshots(db, change):
     assert crossed == [True]
     assert result == {"revived": 1, "skipped_cap": 0}
     row = db.db.execute("SELECT meta FROM artifacts WHERE artifact_id=?", (aid,)).fetchone()
-    assert row is None if change == "deleted" else row[0] == replacement_json
+    expected = original if change in {"edited_body", "deleted_body"} else replacement_json
+    assert row is None if change == "deleted" else row[0] == expected
     second = json.loads(db.db.execute(
         "SELECT meta FROM artifacts WHERE message_id=2").fetchone()[0])
     assert second["attempts"] == 4 and second["auto_retry"] == 1

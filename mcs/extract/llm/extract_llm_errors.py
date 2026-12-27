@@ -180,20 +180,57 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
     return False
 
 
+def _revival_source_sql() -> str:
+    """Use the same source scope for selection, conditional update and verification."""
+    # Preserve old records without a body hash. A recorded hash must still match.
+    safe = json_or_null("artifacts.meta")
+    return ("EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
+            "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id) "
+            "AND m.body_state IS NOT 'deleted' "
+            f"AND (json_type({safe},'$.hash') IS NULL OR json_extract({safe},'$.hash')=m.content_hash))")
+
+
 def _exhausted_error_rows() -> str:
     """FROM/WHERE of revive_failed: exhausted current-version error rows past the cooldown.
 
     The caller appends its comparison against the per-input revival cap."""
+    # Reject ordinary successes before reading their content or probing the source.
     return ("FROM artifacts WHERE kind=? "
-            "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-            "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id)) "
-            "AND typeof(content)='text' AND length(content)<=262144 "
-            "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
-            "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND json_valid(meta) AND json_extract(meta,'$.error')=1 "
+            f"AND json_extract({json_or_null('meta')},'$.error')=1 "
+            "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " "
             "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
             "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
-            "AND COALESCE(json_extract(meta,'$.attempts'),0)>=5 "
-            "AND created_at<=? AND " + _AUTO_RETRY_SQL)
+            "AND json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
+            "AND created_at<=? "
+            "AND typeof(content)='text' AND length(content)<=262144 "
+            "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
+            "AND " + _revival_source_sql() + " AND " + _AUTO_RETRY_SQL)
+
+
+def _revival_candidates(db, now):
+    """Bound the snapshot after validation so unreadable rows cannot block the queue."""
+    rows = []
+    # The (kind, created_at) index lets us stop as soon as the snapshot is full.
+    # Close the read cursor before any write so a concurrent change can be detected.
+    with contextlib.closing(db.execute(
+            "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model "
+            + _exhausted_error_rows() + "<? ORDER BY created_at,artifact_id",
+            (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT))) as cursor:
+        for row in cursor:
+            try:
+                meta = mcs_util.strict_json(row["meta"])
+                n = meta.get("auto_retry", 0)
+                if type(n) is not int or not 0 <= n < REVIVE_PER_INPUT:
+                    continue
+                meta.update(attempts=4, next_try=now, auto_retry=n + 1)
+                updated = json.dumps(meta, ensure_ascii=False)
+                updated.encode("utf-8")  # Escaped lone surrogates cannot be bound as SQLite TEXT.
+            except (ValueError, TypeError, RecursionError):
+                continue
+            rows.append((row, updated))
+            if len(rows) >= REVIVE_MAX * 4:
+                break
+    return rows
 
 
 def _current_error_rows(safe: str) -> str:
@@ -212,31 +249,14 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     out = {"revived": 0, "skipped_cap": 0}
     if not _writer_current():
         return out
-    # capped rows are excluded BEFORE the LIMIT — selecting them first
-    # let a capped prefix starve every eligible row behind it
-    rows = ledger.db.execute(
-        "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model "
-        + _exhausted_error_rows() + "<? ORDER BY created_at LIMIT ?",
-        (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
-         REVIVE_PER_INPUT, REVIVE_MAX * 4)).fetchall()
+    rows = _revival_candidates(ledger.db, now)
     out["skipped_cap"] = ledger.db.execute(
         "SELECT COUNT(*) " + _exhausted_error_rows() + ">=?",
         (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
          REVIVE_PER_INPUT)).fetchone()[0]
-    for row in rows:
+    for row, updated_meta in rows:
         if out["revived"] >= REVIVE_MAX:
             break
-        try:
-            meta = json.loads(row["meta"])
-        except (ValueError, TypeError, RecursionError):
-            continue
-        n = meta.get("auto_retry")
-        n = n if type(n) is int and n >= 0 else 0
-        if n >= REVIVE_PER_INPUT:
-            out["skipped_cap"] += 1
-            continue
-        meta.update({"attempts": 4, "next_try": now, "auto_retry": n + 1})
-        updated_meta = json.dumps(meta, ensure_ascii=False)
         with ledger.db:
             if not _writer_current(full=True):
                 ledger.db.rollback()
@@ -244,15 +264,13 @@ def revive_failed(ledger, now: float | None = None) -> dict:
             cur = ledger.db.execute(
                 "UPDATE artifacts SET meta=? WHERE artifact_id=? AND meta=? AND kind IS ? "
                 "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))",
+                "AND " + _revival_source_sql(),
                 (updated_meta, row["artifact_id"], row["meta"], row["kind"], row["project_id"],
                  row["message_id"], row["created_at"], row["content"], row["model"]))
             if cur.rowcount and ledger.db.execute(
                 "SELECT 1 FROM artifacts WHERE artifact_id=? AND meta IS ? AND kind IS ? "
                 "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))",
+                "AND " + _revival_source_sql(),
                 (row["artifact_id"], updated_meta, row["kind"], row["project_id"],
                  row["message_id"], row["created_at"], row["content"], row["model"])).fetchone() is None:
                 raise RuntimeError("extract_revive_unverified")
