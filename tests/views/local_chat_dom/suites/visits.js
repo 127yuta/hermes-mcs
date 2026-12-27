@@ -1649,7 +1649,10 @@ async function checkVisitPurposeHistory() {
   try {
     Object.assign(home.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲", b: "合成乙", c: "合成丙", d: "合成丁"},
       urgent_kinds: [visit.kind], done_requires: {[visit.kind]: ["pharmacy.pharmacist"]}});
-    sandbox.api = async () => ({items: [{from_visit_id: 1, from_visit_date: "2026-12-16", state: "open", body: "合成候補", carried: 0}]});
+    sandbox.api = async () => ({items: [{patient_id: 4, from_visit_id: 1, from_visit_date: "2026-12-16",
+      from_visit_version: 2, target_id: 17, target_version: 1, order: "earlier", state: "open", body: "合成候補",
+      carried: 0, carryover_id: 71, version: 3, recheck: true,
+      marks: [{action: "carried", visit_id: 17, recheck: "corrected"}, {action: "checked", visit_id: 17, recheck: "corrected"}]}]});
     const form = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, visit, async () => {});
     await settle();
     const boxes = form.querySelectorAll('[name="visit_purpose"]');
@@ -1689,10 +1692,21 @@ async function checkVisitPurposeHistory() {
     assert.equal(actualField(form, "cause_ref").value, "");
     const handlers = {hcPost: sandbox.hcPost, fail: sandbox.fail, newRequestKey: sandbox.newRequestKey};
     try {
-      sandbox.hcPost = async (_, body) => ({mark: {action: body.action, visit_id: body.visit}});
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, "visit_carryover.mark");
+        assert.deepEqual({...body}, {carryover: 71, action: "carried", expected_version: 3, expected_source_version: 2,
+          visit: 17, expected_visit_version: 1});
+        const mark = {action: body.action, visit_id: body.visit, mark_id: 3, actor: home.actor, carryover_id: 71,
+          source_version: 2, visit_version: 1};
+        assert.ok(options.verify({mark}));
+        assert.ok(!options.verify({mark: {...mark, source_version: 1}}));
+        return {mark};
+      };
+      assert.match(content(form), /実績を再確認/);
       await button(form, "持ち越す").onclick();
       assert.equal(button(form, "持ち越す"), null);
       assert.match(content(form), /持ち越し1回/);
+      assert.doesNotMatch(content(form), /実績を再確認/);
       const sends = [], saved = [];
       home.meta.request_key_ops = ["visit_carryover.add"];
       sandbox.newRequestKey = () => "synthetic-request-" + sends.length;

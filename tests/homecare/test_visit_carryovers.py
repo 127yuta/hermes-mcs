@@ -1,16 +1,54 @@
 """合成の訪問で申し送りの追記、競合、患者と日付の境界を確かめる。"""
 import sqlite3
+from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
 import homecare_api
 import homecare_carryovers as carryovers
 import homecare_contact_topics as topics
+import homecare_modules
 import homecare_records
 import homecare_store
 import homecare_visits as visits
 import pharmacy_outcomes
 from test_visit_purpose import world as world
+
+
+def test_upgrade_preserves_mark_history_and_reopens_only_uncertain_order(tmp_path):
+    registry = homecare_modules.Registry([])
+    folder = tmp_path / "before-actual-order"
+    folder.mkdir()
+    for number, name, sql in homecare_store.migrations(homecare_modules.CORE.migrations):
+        if number <= 83:
+            (folder / name).write_text(sql, encoding="utf-8")
+    local = tmp_path / "homecare.db"
+    with closing(homecare_store.connect(local, [replace(homecare_modules.CORE, migrations=folder)])) as db:
+        actor = homecare_records.create(db, "staff", {"name": "合成 職員"}, actor=None, registry=registry)["staff_id"]
+        pid = homecare_records.create(db, "patient", {"name": "合成 患者", "phone": "000-0000-0000"},
+                                     actor=actor, registry=registry)["patient_id"]
+        values = dict(patient_id=pid, staff_id=actor, visit_date="2026-12-20", kind="core.other")
+        source = visits.create(db, registry, dict(values, status="done", actual_start_time="09:00",
+                              actual_end_time="10:00"), actor=actor)["visit_id"]
+        same = visits.create(db, registry, dict(values, start_time="13:00"), actor=actor)["visit_id"]
+        later = visits.create(db, registry, dict(values, visit_date="2026-12-21"), actor=actor)["visit_id"]
+        for target, action in [(same, "checked"), (same, "carried"), (later, "checked"), (None, "withdrawn")]:
+            key = carryovers.add(db, source, {"body": "合成の確認"}, actor=actor)["carryover_id"]
+            db.execute("INSERT INTO visit_carryover_marks(carryover_id,visit_id,action,actor,at) VALUES(?,?,?,?,1)",
+                       (key, target, action, actor))
+
+    with closing(homecare_store.connect(local, registry.modules)) as db:
+        items = carryovers.for_patient(db, pid, target_id=same)
+        assert [i["state"] for i in items] == ["open", "open", "checked", "withdrawn"]
+        assert [i["marks"][0]["action"] for i in items] == ["checked", "carried", "checked", "withdrawn"]
+        assert [i["marks"][0]["recheck"] for i in items] == ["legacy_order", "legacy_order", None, None]
+        assert all(i["version"] == 2 and not i["carried"] for i in items)
+        page = [{"visit_id": source}]
+        carryovers.attach(db, pid, page)
+        keys = ("carryover_id", "version", "carried", "state", "recheck")
+        assert [tuple(v[k] for k in keys) for v in page[0]["carryovers"]] == [tuple(i[k] for k in keys) for i in items]
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
 
 
 def test_carryover_remains_until_checked(world):

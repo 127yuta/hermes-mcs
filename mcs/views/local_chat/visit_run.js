@@ -545,21 +545,24 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
 // A checked handover is its own write. It must never ride a draft save or dirty the clinical form.
 function visitRunCarryovers(visit, current, preview = false) {
   const box = el("div", null, "visit-carryovers");
+  const allowed = careScopeGuard(), selected = hc.patient, version = visit.version, level = hc.meta?.write_level;
+  const valid = () => current() && box.isConnected && allowed() && selected === hc.patient &&
+    version === visit.version && level === hc.meta?.write_level;
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   const load = async () => {
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
       const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
-      if (!current() || !box.isConnected) return;
+      if (!valid()) return;
       const unresolved = unknown.length ? el("div", null, "hc-quiet",
-        el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
-        ...unknown.map(item => el("p", item.body, "", {"data-onsite-carryover": String(item.carryover_id)},
-          carryoverSource(visit.patient_id, item, current)))) : null;
-      if (preview) {
+        el("h4", carryoverOrderHeading(unknown, visit)),
+        ...unknown.map(item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+          el("p", item.body), carryoverReview(item), carryoverReason(item), carryoverSource(visit.patient_id, item, valid)))) : null;
+      if (preview || hc.readOnly) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),
-          ...open.map(item => el("p", item.from_visit_date + "　" + item.body)));
+          ...open.map(item => el("p", item.from_visit_date + "　" + item.body, "", carryoverReview(item))));
         if (unresolved) box.append(unresolved);
         return;
       }
@@ -568,24 +571,21 @@ function visitRunCarryovers(visit, current, preview = false) {
       for (const item of open) {
         const input = el("input", null, "", {type: "checkbox", checked: false});
         const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
-          input, el("span", item.from_visit_date + "　" + item.body));
+          input, el("span", item.from_visit_date + "　" + item.body), carryoverReview(item));
         input.onchange = async () => {
-          if (!input.checked || input.disabled || !current() || !label.isConnected) return;
+          if (!input.checked || input.disabled || !valid() || !label.isConnected || hc.readOnly) return;
           input.disabled = true;
           label.setAttribute("aria-busy", "true");
           try {
-            await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action: "checked",
-              expected_version: item.carried + 1, expected_source_version: item.from_visit_version, visit: visit.visit_id, expected_visit_version: visit.version},
-              {quiet: true, verify: data => data.mark?.carryover_id === item.carryover_id &&
-                data.mark.visit_id === visit.visit_id && data.mark.action === "checked"});
-            if (!current() || !label.isConnected) return;
+            await markCarryover(item, visit, "checked", true);
+            if (!valid() || !label.isConnected) return;
             const checks = [...box.querySelectorAll("input")];
             const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
             (next || status).focus();
           } catch (error) {
-            if (!current() || !label.isConnected) return;
+            if (!valid() || !label.isConnected) return;
             input.checked = false;
             if (["outcome_unknown", "version_conflict"].includes(error.code)) {
               status.textContent = "保存結果を確認できません。「申し送りの表示を更新する」を押して確かめてください。";
@@ -600,7 +600,7 @@ function visitRunCarryovers(visit, current, preview = false) {
       }
       if (unresolved) box.append(unresolved);
     } catch (error) {
-      if (current() && box.isConnected) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
+      if (valid()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
   };
   load();

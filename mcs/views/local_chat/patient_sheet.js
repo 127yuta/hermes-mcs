@@ -644,30 +644,58 @@ function previsitBaseline({since, since_visit: visit, guidance_missing: missing}
   return [longDay(visit.visit_date), time && ` ${time}`, visit.actual_start_time ? "" : time ? "（予定時刻を起点）" : "（時刻の記録なし・当日0時を起点）",
     ` ・ ${kindLabel(visit.kind)}`].filter(Boolean).join("");
 }
-// Same-day handovers are actionable only when the source was completed before this visit.
-// Keep this in sync with homecare_carryovers._before, which also checks at write time.
+// Keep the read and the mark on the same visit revision. Only the ledger can establish actual order.
+async function readCarryovers(patientId, visit) {
+  const target = visit?.visit_id;
+  const {items} = await api("hc/visit-carryovers", {patient: patientId, ...target ? {target} : {}});
+  if (!Array.isArray(items) || items.some(item => item.patient_id !== patientId ||
+    target && (item.target_id !== target || visit.version != null && item.target_version !== visit.version ||
+      !["earlier", "unknown", "exclude"].includes(item.order)))) throw new Error("訪問が変わりました。画面を更新してください。");
+  return items.filter(item => item.state === "open" && item.from_visit_id !== target);
+}
 function carryoverOrder(item, visit) {
-  if (!visit) return "earlier";
-  if (item.from_visit_id === visit.visit_id || item.from_visit_date > visit.visit_date) return "exclude";
-  if (item.from_visit_date < visit.visit_date) return "earlier";
-  const start = item.from_actual_start_time || item.from_start_time;
-  const cutoff = visit.actual_start_time || visit.start_time;
-  if (!start || !cutoff || start === cutoff) return "unknown";
-  if (start > cutoff) return "exclude";
-  return item.from_visit_status === "done" && !item.from_actual_end_next_day &&
-    (!item.from_actual_end_time || item.from_actual_end_time <= cutoff) ? "earlier" : "unknown";
+  if (!visit?.visit_date) return "earlier";
+  if (item.from_visit_date > visit.visit_date || item.from_visit_id === visit.visit_id) return "exclude";
+  if (visit.visit_id) return item.order;
+  // A new appointment has no reliable times and can only be used to prepare a purpose.
+  return item.from_visit_date === visit.visit_date || item.from_actual_end_next_day &&
+    shiftDay(item.from_visit_date, 1) === visit.visit_date ? "unknown" : "earlier";
 }
 async function openCarryovers(patientId, visit = null) {
-  const {items} = await api("hc/visit-carryovers", {patient: patientId});
-  if (items.some(item => item.patient_id !== patientId)) throw new Error();
+  const items = await readCarryovers(patientId, visit);
   const earlier = [], unknown = [];
   for (const item of items) {
-    if (item.state !== "open") continue;
     const order = carryoverOrder(item, visit);
     if (order === "earlier") earlier.push(item);
     else if (order === "unknown") unknown.push(item);
   }
   return {earlier, unknown};
+}
+function carryoverReview(item) {
+  return item.recheck ? chip("実績を再確認", "warn") : null;
+}
+function carryoverOrderHeading(items, visit) {
+  const label = items.every(row => row.from_visit_date === visit?.visit_date) ? "同日の訪問" : "日をまたぐ訪問を含む";
+  return `${label}・順序未確認（${items.length}件）`;
+}
+function carryoverReason(item) {
+  return el("p", item.order_reason || "両方の訪問の実績を確かめてください。", "hc-quiet");
+}
+async function markCarryover(item, visit, action, quiet = false) {
+  const actor = hc.actor, withdraw = action === "withdrawn";
+  const source = withdraw ? visit.version : item.from_visit_version;
+  const target = withdraw ? null : visit.visit_id, version = withdraw ? null : visit.version;
+  if (!withdraw && (item.order !== "earlier" || item.target_id !== target || item.target_version !== version) ||
+      !Number.isInteger(source) || !Number.isInteger(item.version)) throw new Error("訪問の実績を確認して画面を更新してください。");
+  return hcPost("visit_carryover.mark", {
+    carryover: item.carryover_id, action, expected_version: item.version, expected_source_version: source,
+    ...withdraw ? {} : {visit: target, expected_visit_version: version},
+  }, {quiet, verify: data => {
+    const mark = data?.mark;
+    return Number.isInteger(mark?.mark_id) && mark.mark_id > 0 && mark.carryover_id === item.carryover_id &&
+      mark.actor === actor && mark.action === action && mark.visit_id === target &&
+      mark.visit_version === version && mark.source_version === source;
+  }});
 }
 function carryoverSource(patientId, item, current) {
   const time = item.from_actual_start_time || (item.from_start_time && item.from_start_time + "予定");
@@ -678,9 +706,9 @@ function carryoverSource(patientId, item, current) {
 function previsitCarryovers(patientId, visit, current, onError) {
   const box = el("div", null, "previsit-lines");
   const row = item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
-    el("p", item.body), carryoverSource(patientId, item, current),
+    el("p", item.body), carryoverReview(item), carryoverSource(patientId, item, current),
     item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
-    ...(item.marks || []).filter(mark => mark.action === "carried" && mark.note)
+    ...(item.marks || []).filter(mark => !mark.recheck && mark.action === "carried" && mark.note)
       .map(mark => el("p", `${postTime(mark.at)}　${mark.note}`, "hc-quiet")));
   const load = async () => {
     box.replaceChildren(el("p", "申し送りを読み込んでいます…", "hc-quiet", {role: "status"}));
@@ -691,8 +719,8 @@ function previsitCarryovers(patientId, visit, current, onError) {
       box.replaceChildren(el("h4", "未確認の申し送り（比較期間より前も含む）"),
         el("p", items.length ? `申し送り　${shownCount(items.length, items.length)}` :
           "未確認の申し送りはありません。", "hc-quiet"), ...earlier.map(row));
-      if (unknown.length) box.append(el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
-        el("p", "元の訪問で時刻を確かめてください。", "hc-quiet"), ...unknown.map(row));
+      if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
+        ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
       if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
         box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
     } catch (error) {

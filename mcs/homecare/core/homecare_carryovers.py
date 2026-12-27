@@ -81,12 +81,15 @@ def attach(db, patient_id, rows):
         row["carryovers"] = []
     if not by_visit:
         return
+    # Joining the results view here materializes every patient's marks before the page filter.
     for item in db.execute(
-            "SELECT c.carryover_id,c.from_visit_id,c.body,COUNT(CASE WHEN m.action='carried' THEN 1 END) AS carried,"
+            "SELECT c.carryover_id,c.from_visit_id,c.body,"
+            "COUNT(CASE WHEN r.mark_id IS NULL AND m.action='carried' THEN 1 END) AS carried,"
             "COUNT(m.mark_id)+1 AS version,"
-            "COALESCE(MAX(CASE WHEN m.recheck IS NOT NULL THEN m.mark_id END)=MAX(m.mark_id),0) AS recheck,"
-            "COALESCE(MAX(CASE WHEN m.action!='carried' THEN m.action END),'open') AS state "
-            "FROM visit_carryovers c LEFT JOIN visit_carryover_results m USING(carryover_id) "
+            "COALESCE(MAX(r.mark_id)=MAX(m.mark_id),0) AS recheck,"
+            "COALESCE(MAX(CASE WHEN r.mark_id IS NULL AND m.action!='carried' THEN m.action END),'open') AS state "
+            "FROM visit_carryovers c LEFT JOIN visit_carryover_marks m USING(carryover_id) "
+            "LEFT JOIN visit_carryover_rechecks r USING(mark_id) "
             f"WHERE c.patient_id=? AND c.from_visit_id IN ({','.join('?' * len(by_visit))}) "
             "GROUP BY c.carryover_id ORDER BY c.carryover_id", (patient_id, *by_visit)):
         by_visit[item["from_visit_id"]]["carryovers"].append(dict(item))

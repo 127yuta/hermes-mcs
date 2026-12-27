@@ -24,9 +24,10 @@ async function withCheck(check) {
   const stubs = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage};
   const calls = [], opened = [], answers = {
     "hc/sheet-brief": ({visit}) => brief(visit ? {...LINK, comparison_visit: {visit_id: visit, version: 1}} : LINK),
-    "hc/visit-carryovers": () => ({items: [
+    "hc/visit-carryovers": ({target}) => ({items: [
       {patient_id: 7, state: "open", from_visit_id: 4, from_visit_date: "2026-01-10", body: "合成の申し送り"},
-      {patient_id: 7, state: "checked", from_visit_id: 4, from_visit_date: "2026-01-10", body: "閉じた申し送り"}]})};
+      {patient_id: 7, state: "checked", from_visit_id: 4, from_visit_date: "2026-01-10", body: "閉じた申し送り"}]
+      .map(item => target ? {...item, target_id: target, target_version: 1, order: "earlier"} : item)})};
   document.body.append(host);
   try {
     Object.assign(hc, {enabled: true, scope: "all", actor: 1, user: null, patient: 7,
@@ -80,16 +81,19 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
 });
 
 const checkSameDayCarryovers = () => withCheck(async ({answers, calls, show}) => {
-  const visit = {visit_id: 9, patient_id: 7, visit_date: "2026-01-20", start_time: "13:00", kind: "care"};
+  const visit = {visit_id: 9, patient_id: 7, visit_date: "2026-01-20", start_time: "13:00", kind: "care",
+    status: "done", actual_start_time: "13:00", actual_end_time: "14:00", version: 1};
   const row = {patient_id: 7, state: "open", from_visit_date: visit.visit_date, from_visit_status: "done",
+    target_id: visit.visit_id, target_version: visit.version, order: "unknown", order_reason: "合成の時刻を確認",
     from_actual_start_time: "09:00", from_start_time: "15:20", from_actual_end_time: "10:00"};
   answers["hc/visit-carryovers"] = () => ({items: [
-    {...row, from_visit_id: 90, body: "午前の依頼", carried: 1, marks: [{action: "carried", at: LINK.since, note: "電話済み、返答待ち"}]},
+    {...row, from_visit_id: 90, body: "午前の依頼", order: "earlier", order_reason: "", carried: 1,
+      marks: [{action: "carried", at: LINK.since, note: "電話済み、返答待ち"}]},
     {...row, from_visit_id: 4, body: "同日不明", from_actual_start_time: null, from_start_time: null},
     {...row, from_visit_id: 3, body: "開始が同時", from_actual_start_time: "13:00"},
     {...row, from_visit_id: 5, body: "終了未定", from_actual_end_time: "15:00"},
-    {...row, from_visit_id: 9, body: "自訪問"},
-    {...row, from_visit_id: 2, body: "未来の依頼", from_actual_start_time: "14:30"},
+    {...row, from_visit_id: 9, body: "自訪問", order: "exclude"},
+    {...row, from_visit_id: 2, body: "未来の依頼", order: "exclude", from_actual_start_time: "14:30"},
     {...row, from_visit_id: 1, body: "取下げ済み", state: "withdrawn"},
   ]});
   const box = await show({visit});
@@ -98,6 +102,18 @@ const checkSameDayCarryovers = () => withCheck(async ({answers, calls, show}) =>
   assert.doesNotMatch(content(box), /自訪問|未来の依頼|取下げ済み/);
   assert.ok(button(box, "2026-01-20 09:00の訪問を見る"));
   assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-brief", "hc/visit-carryovers"]);
+  assert.equal(calls.find(([kind]) => kind === "hc/visit-carryovers")[1].target, 9);
+  assert.match(content(box), /合成の時刻を確認/);
+  answers["hc/visit-carryovers"] = () => ({items: [
+    {...row, from_visit_id: 90, order_reason: "両方の訪問を完了してから", body: "完了待ち", recheck: true,
+      marks: [{action: "carried", note: "訂正前の理由", recheck: "corrected"}]}]});
+  const planned = await show({visit: {...visit, status: "planned", actual_start_time: null, actual_end_time: null}});
+  assert.match(content(planned), /順序未確認（1件）[\s\S]*完了待ち[\s\S]*実績を再確認[\s\S]*両方の訪問を完了/);
+  assert.doesNotMatch(content(planned), /訂正前の理由/);
+  answers["hc/visit-carryovers"] = () => ({items: [{...row, target_version: 2, body: "異なる版の本文"}]});
+  const stale = await show({visit});
+  assert.match(content(stale), /申し送りを読み込めません/);
+  assert.doesNotMatch(content(stale), /異なる版の本文/);
 });
 
 const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answers}) => {

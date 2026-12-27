@@ -59,7 +59,8 @@ async function previsitPlan() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
   try {
-    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10"};
+    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10",
+      target_id: 8, target_version: 1, order: "earlier"};
     h.answers["hc/visit-carryovers"] = {items: [item]};
     const use = {patient_id: 1, inquiry_id: 3, kind: "use", result: "unknown", outcome_id: 8, carryover_id: 7,
       observed_at: "2026-12-10", precision: "day", review_on: "2026-12-11", ...proposal.lines[0]};
@@ -76,7 +77,7 @@ async function previsitPlan() {
     assert.match(content(view.box), /確認予定日　2026-12-11/);
     assert.match(content(view.box), /未評価/);
     assert.doesNotMatch(content(view.box), /不変/);
-    h.answers["hc/visit-carryovers"] = {items: [{...item, from_visit_date: "2026-12-23"}]};
+    h.answers["hc/visit-carryovers"] = {items: [{...item, from_visit_date: "2026-12-23", order: "exclude"}]};
     h.answers[route] = {...sample, plans: [], items: [{...proposal, history: [
       {...use, carryover_id: null}, {...use, outcome_id: 9, review_on: "2026-12-16", carryover_id: null},
       {...use, outcome_id: 10, review_on: "2026-12-01", stale: true}]}]};

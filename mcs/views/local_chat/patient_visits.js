@@ -285,28 +285,38 @@ function visitRequestText(visit) {
   return [visit.request_on || "要請日は未記入", visit.request_note || "要請の内容は未記入"].join("　");
 }
 
-function carryoverActions(item, visit, update) {
+function carryoverActions(item, visit, update, current = () => true) {
   const group = el("div", null, "schedule-buttons");
   const source = item.from_visit_id === visit.visit_id;
+  const allowed = careScopeGuard(), patient = hc.patient, level = hc.meta?.write_level, version = visit.version;
+  const valid = () => group.isConnected && current() && allowed() && patient === hc.patient &&
+    !hc.readOnly && level === hc.meta?.write_level && version === visit.version;
   let busy = false;
   for (const [action, label] of source ? [["withdrawn", "取り下げる"]] : [["checked", "確かめた"], ["carried", "持ち越す"]]) {
-    if (action === "carried" && item.marks?.some(mark => mark.visit_id === visit.visit_id && mark.action === action)) continue;
+    if (action === "carried" && item.marks?.some(mark =>
+      !mark.recheck && mark.visit_id === visit.visit_id && mark.action === action)) continue;
     const button = el("button", label, "button", {type: "button"});
     button.onclick = async () => {
-      if (busy) return;
+      if (busy || !valid()) return;
       busy = true;
       for (const child of group.children) child.disabled = true;
       try {
-        const data = await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action, expected_version: item.carried + 1, expected_source_version: item.from_visit_version,
-          ...source ? {} : {visit: visit.visit_id, expected_visit_version: visit.version}},
-          {verify: data => data.mark?.carryover_id === item.carryover_id && data.mark.action === action});
+        const data = await markCarryover(item, visit, action);
+        if (!valid()) return;
+        item.version++;
+        item.recheck = false;
         if (action === "carried") {
           item.carried++;
           (item.marks ||= []).push(data.mark);
           button.remove();
         } else item.state = action;
         update(label + "を記録しました。");
-      } catch (error) {fail(error);}
+      } catch (error) {
+        if (!valid()) return;
+        if (["outcome_unknown", "version_conflict"].includes(error.code)) {
+          group.replaceChildren(el("p", "記録の状態を確認できません。画面を更新して申し送りを確かめてください。", "hc-quiet", {role: "alert"}));
+        } else fail(error);
+      }
       finally {
         busy = false;
         for (const child of group.children) child.disabled = false;
@@ -319,23 +329,32 @@ function carryoverActions(item, visit, update) {
 
 function previousCarryovers(form, patient, record, changed) {
   const day = form.querySelector('[name="visit_date"]'), note = form.querySelector('[name="purpose_note"]');
+  const status = form.querySelector('[name="status"]');
   const panel = el("div", null, "visit-carryovers");
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   form.querySelector(".visit-purposes").before(panel);
+  const allowed = careScopeGuard(), selected = hc.patient, version = record?.version;
+  const current = () => panel.isConnected && allowed() && selected === hc.patient && version === record?.version;
+  const sameVisit = () => record && day.value === record.visit_date && status.value === record.status &&
+    !VISIT_ACTUAL_SPEC.some(([key]) => form.querySelector(`[name="${key}"]`)?.validity?.badInput) &&
+    JSON.stringify(visitActualRead(form)) === JSON.stringify(visitActualValues(record));
   let items = [];
   function draw(feedback = "", next = null) {
-    const target = day.value === record?.visit_date ? record : {visit_date: day.value};
-    const candidates = items.filter(item => item.state === "open" && item.from_visit_id !== record?.visit_id &&
-      (!day.value || carryoverOrder(item, target) === "earlier"));
+    if (!current()) return;
+    const same = sameVisit();
+    const target = same ? record : {visit_date: day.value};
+    const open = items.filter(item => item.state === "open");
+    const candidates = open.filter(item => carryoverOrder(item, target) === "earlier");
+    const unknown = open.filter(item => carryoverOrder(item, target) === "unknown");
     panel.replaceChildren(message);
-    panel.hidden = !candidates.length && !feedback;
+    panel.hidden = !candidates.length && !unknown.length && !feedback;
     message.textContent = feedback;
     if (feedback) message.focus();
-    if (!candidates.length) return;
-    panel.prepend(el("strong", `前回からの申し送り（${candidates.length}件）`));
+    if (candidates.length) panel.prepend(el("strong", `前回からの申し送り（${candidates.length}件）`));
     for (const item of candidates) {
       const copy = el("button", "目的の一言に追加", "button", {type: "button"});
       copy.onclick = () => {
+        if (!current() || !copy.isConnected) return;
         const text = [note.value, item.body].filter(Boolean).join("、");
         if (text.length > 100) {
           message.textContent = "100字を超えるため追加できません。要点を目的の一言に入力してください。";
@@ -346,24 +365,34 @@ function previousCarryovers(form, patient, record, changed) {
         }
         note.focus();
       };
-      panel.append(el("p", `${item.from_visit_date}　${item.body}（持ち越し${item.carried}回）`), copy);
+      panel.append(el("p", `${item.from_visit_date}　${item.body}（持ち越し${item.carried}回）`,
+        "", carryoverReview(item)), copy);
+      if (item.recheck) panel.append(carryoverSource(patient.patient_id, item, current));
       if (item === next) copy.focus();
-      if (!hc.readOnly && record && record.status !== "cancelled" && day.value === record.visit_date) {
+      if (!hc.readOnly && same) {
         panel.append(carryoverActions(item, record, text => {
           changed?.(item);
           draw(text, candidates[candidates.indexOf(item) + 1]);
-        }));
+        }, () => current() && sameVisit()));
+      }
+    }
+    if (unknown.length) {
+      panel.append(el("strong", carryoverOrderHeading(unknown, target)));
+      for (const item of unknown) {
+        panel.append(el("p", item.body, "", carryoverReview(item)), carryoverSource(patient.patient_id, item, current),
+          same ? carryoverReason(item) : el("p", "訪問の実績を保存してから順序を確かめてください。", "hc-quiet"));
       }
     }
   }
   panel.append(message);
   message.textContent = "前回からの申し送りを読み込んでいます…";
-  api("hc/visit-carryovers", {patient: patient.patient_id}).then(data => {
-    if (!Array.isArray(data?.items)) throw new Error();
-    items = data.items;
-    day.addEventListener("change", () => draw());
+  readCarryovers(patient.patient_id, record).then(data => {
+    if (!current()) return;
+    items = data;
+    for (const input of [day, status, ...VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`))])
+      input?.addEventListener("change", () => draw());
     draw();
-  }).catch(() => {message.textContent = "前回からの申し送りを確認できませんでした。";});
+  }).catch(() => {if (current()) message.textContent = "前回からの申し送りを確認できませんでした。画面を更新してください。";});
 }
 
 function nextCarryoverForm(visit, saved) {
@@ -409,7 +438,7 @@ function nextCarryoverForm(visit, saved) {
       pending = null;
       input.value = "";
       reset();
-      saved({...data.carryover, state: "open", carried: 0});
+      saved({...data.carryover, state: "open", carried: 0, version: 1, recheck: false});
     } catch (error) {
       if (retired()) return;
       if (error.requestKeyUnused || (!retrying && error.code !== "outcome_unknown")) pending = null;
@@ -550,7 +579,7 @@ function visitHistoryMarks(marks) {
 function carryoverSummary(visit) {
   return (visit.carryovers || []).map(item => {
     const state = item.state === "checked" ? "確認済み" : item.state === "withdrawn" ? "取り下げ" :
-      item.carried ? `持ち越し${item.carried}回` : "";
+      item.recheck ? "実績を再確認" : item.carried ? `持ち越し${item.carried}回` : "";
     return item.body + (state ? `（${state}）` : "");
   }).join("／") || "未記入";
 }
@@ -622,6 +651,8 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
       if (!source) return;
       source.state = item.state;
       source.carried = item.carried;
+      source.version = item.version;
+      source.recheck = item.recheck;
       if (item.state !== "open") actions.get(item.carryover_id)?.remove();
       next.textContent = carryoverSummary(visit);
     });

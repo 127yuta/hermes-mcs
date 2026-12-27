@@ -40,7 +40,8 @@ async function checkVisitRun() {
     const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23",
       member_review: {patient_id: 7, count: 1, valid_for_seconds: 60, valid_until: run("Date.now()") / 1000 + 60},
       purposes: ["sample"], purpose_note: "合成の一言"};
-    sandbox.api = withoutTags(async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り", from_visit_date: "2026-12-22"}]}));
+    sandbox.api = withoutTags(async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り",
+      from_visit_id: 4, from_visit_date: "2026-12-22", target_id: 5, target_version: 3, order: "earlier"}]}));
     let updated, sent;
     sandbox.visitWork = () => ({
       control: (row, reload, afterSave) => {updated = afterSave; return null;},
@@ -885,25 +886,34 @@ async function checkRunAccess() {
 
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
-  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4, start_time: "13:00"};
+  const hc = vm.runInContext("hc", sandbox), prior = {actor: hc.actor, readOnly: hc.readOnly};
+  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4, start_time: "13:00",
+    status: "done", actual_start_time: "13:00", actual_end_time: "14:00"};
   const item = {patient_id: 3, from_visit_id: 2, from_visit_date: "2026-12-19", carryover_id: 5, carried: 2,
-    state: "open", body: "合成の申し送り"};
+    state: "open", body: "合成の申し送り", order: "earlier", target_id: 7, target_version: 4, version: 3};
   const form = document.createElement("form"), input = document.createElement("textarea");
   input.name = "guidance"; input.maxLength = 500;
   form.append(input);
   const host = document.createElement("div");
   document.body.append(host);
   try {
+    Object.assign(hc, {actor: 1, readOnly: false});
     let diff = {state: "ok", items: ["合成の変更A", "合成の変更B"]};
     sandbox.api = async route => route === "hc/visit-carryovers" ?
       {items: [{...item, from_visit_version: 3}, {...item, state: "checked"},
-        {...item, from_visit_date: visit.visit_date, body: "時刻が不明な訪問"},
+        {...item, from_visit_date: visit.visit_date, body: "時刻が不明な訪問", order: "unknown", order_reason: "完了待ち"},
         {...item, from_visit_date: visit.visit_date, from_visit_status: "done", from_actual_start_time: "09:00",
-          carryover_id: 6, body: "午前中に確かめた別件"}]} :
+          from_actual_end_time: "10:00", from_visit_version: 2, carryover_id: 6, body: "午前中に確かめた別件",
+          recheck: true, carried: 0, version: 4}]} :
       {sheet: {patient_id: 3, prescription_diff: diff}};
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body});
-      assert.ok(options.verify({mark: {carryover_id: 5, visit_id: 7, action: "checked"}}));
+      const mark = {carryover_id: body.carryover, visit_id: 7, action: "checked", mark_id: 1,
+        actor: 1, source_version: body.expected_source_version, visit_version: 4};
+      assert.ok(options.verify({mark}));
+      for (const key of ["actor", "visit_id", "carryover_id", "visit_version", "source_version", "mark_id"])
+        assert.ok(!options.verify({mark: {...mark, [key]: null}}), key);
+      return {mark};
     };
     const draw = () => sandbox.pharmacyRunDiff(visit, () => true, form);
     const carry = sandbox.visitRunCarryovers(visit, () => true), changes = draw();
@@ -927,6 +937,17 @@ async function checkVisitTodo() {
     assert.match(input.value, /合成の変更A/);
     assert.doesNotMatch(input.value, /合成の変更B/);
     assert.equal(writes.length, 1);
+    const reopened = carry.querySelector("input");
+    assert.match(content(carry), /実績を再確認[\s\S]*完了待ち/);
+    hc.actor = 2;
+    reopened.checked = true;
+    await reopened.onchange();
+    assert.equal(writes.length, 1);
+    hc.actor = 1;
+    await reopened.onchange();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].body.expected_version, 4, "invalidated marks still advance the revision");
+    assert.equal(writes[1].body.expected_source_version, 2);
     check.checked = false; check.onchange();
     assert.equal(input.value, "");
     for (const [state, pattern] of [["no_change", /違いはありません/], ["unreadable_direction", /原本/]]) {
@@ -937,6 +958,7 @@ async function checkVisitTodo() {
       assert.match(content(box), pattern);
     }
   } finally {
+    Object.assign(hc, prior);
     finishRun(host, () => Object.assign(sandbox, old));
   }
 }
