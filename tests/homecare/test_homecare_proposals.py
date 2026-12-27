@@ -1,5 +1,7 @@
 """訪問の予定の提案 — 完全合成。外のサービスは一切使わない。"""
 import hashlib
+import json
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,8 @@ import homecare_store
 import homecare_testkit
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+# The replies the planner's screen check is run on (checkVisitPlanFromDirectory in local_chat_dom/suites/coordination.js).
+REPLIES = json.loads((Path(__file__).resolve().parents[1] / "fixtures" / "urgent_plan_replies.json").read_text("utf-8"))
 
 
 @pytest.fixture
@@ -77,14 +81,47 @@ def test_visit_proposal_honors_scope_on_read_and_confirm(world):
     import homecare_api
     db, actor, pid = world
     other = _patient(db, actor, "合成 候補", 34.0, 135.0)
-    params = {"day": "2026-01-12", "staff": str(actor), "kind": "pharmacy.home_visit", "patients": str(other)}
+    body = {"actor": actor, "day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patient_ids": [other]}
     with pytest.raises(ValueError, match="bad_scope"):
-        homecare_api.read(db, "visit-proposal", {**params, "scope": f"person:{pid}"}, registry=REGISTRY, mcs_patients=list)
-    proposed = homecare_api.read(db, "visit-proposal", params, registry=REGISTRY, mcs_patients=list)["proposal"]
+        homecare_api.write(db, "visit-proposal.preview", {**body, "scope": f"person:{pid}"}, registry=REGISTRY, allowed=None)
+    proposed = homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=None)["proposal"]
     with pytest.raises(ValueError, match="bad_scope"):
         homecare_api.write(db, "visit-proposal.confirm", {"actor": actor, "proposal": proposed, "scope": f"person:{pid}"},
                            registry=REGISTRY, allowed=None, mcs_patients=list)
     assert db.execute("SELECT count(*) FROM visits").fetchone()[0] == 0
+
+
+def test_the_directory_carries_the_version_a_proposal_is_checked_against(world):
+    """#1575: the screen compares the directory's version with the proposal's, so both come from the server as they are."""
+    import homecare_api
+    db, actor, unlocated = world
+    target = _patient(db, actor, "合成 対象", 34.01, 135.01)
+    homecare_records.update(db, "patient", target, {"caution_note": "合成の注意"}, expected_version=1,
+                            actor=actor, registry=REGISTRY)
+
+    def directory():
+        return homecare_api.read(db, "patients", {"directory": "1"}, registry=REGISTRY, mcs_patients=list)
+
+    def preview():
+        return homecare_api.write(db, "visit-proposal.preview", {
+            "actor": actor, "day": "2026-01-12", "depart_time": "09:00", "staff": actor, "minutes": 60,
+            "kind": "pharmacy.home_visit", "patient_ids": [target, unlocated]}, registry=REGISTRY, allowed=None)
+
+    shown, proposed = directory(), preview()
+    assert shown == REPLIES["directory"] and proposed == REPLIES["preview"]
+    staff, = homecare_api.read(db, "staff", {}, registry=REGISTRY)["items"]
+    assert [{key: staff[key] for key in REPLIES["staff"][0]}] == REPLIES["staff"]
+    assert {str(row["patient_id"]): row["version"] for row in shown["items"]} == proposed["proposal"]["versions"]["patients"]
+
+    # Someone else changes the patient: the screen's row no longer matches a new proposal, and the server refuses the old one.
+    homecare_records.update(db, "patient", target, {"caution_note": "合成の別の注意"}, expected_version=2,
+                            actor=actor, registry=REGISTRY)
+    held = {row["patient_id"]: row["version"] for row in shown["items"]}
+    assert preview()["proposal"]["versions"]["patients"][str(target)] == held[target] + 1
+    with pytest.raises(homecare_store.Conflict, match="batch_stale"):
+        homecare_api.write(db, "visit-proposal.confirm", {"actor": actor, "proposal": proposed["proposal"]},
+                           registry=REGISTRY, allowed=None, mcs_patients=list)
+    assert not db.execute("SELECT 1 FROM visits").fetchone()
 
 
 def test_preview_uses_the_post_body_and_records_no_coordinates_or_sequence(world):
@@ -259,10 +296,10 @@ def test_proposal_retry_must_match_the_confirmed_visits_and_actor(world):
 def test_invalid_origin_is_not_used_for_a_proposal(world, lat, lon):
     import homecare_api
     db, actor, pid = world
-    params = {"day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patients": str(pid),
-              "origin_lat": lat, "origin_lon": lon}
+    body = {"actor": actor, "day": "2026-01-12", "staff": actor, "kind": "pharmacy.home_visit", "patient_ids": [pid],
+            "origin_lat": lat, "origin_lon": lon}
     with pytest.raises(ValueError, match="bad_request"):
-        homecare_api.read(db, "visit-proposal", params, registry=REGISTRY)
+        homecare_api.write(db, "visit-proposal.preview", body, registry=REGISTRY, allowed=None)
 
 
 @pytest.mark.parametrize("held, wanted, blocked", [

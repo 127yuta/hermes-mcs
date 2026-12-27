@@ -30,7 +30,7 @@ class VisitRunCalls(unittest.TestCase):
         row = {"patient_id": self.pid, "organization_id": org, "kind": "house_call", "start_date": "2026-11-24",
                "start_time": "14:00", **values}
         with homecare_store.transaction(self.db):
-            return external.create_tx(self.db, row, actor=self.actor)["external_id"]
+            return external.create_tx(self.db, kit.REGISTRY, row, actor=self.actor)["external_id"]
 
     def read(self):
         return homecare_api.read(self.db, "pharmacy/visit-run", {"visit": self.visit, "patient": self.pid},

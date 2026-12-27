@@ -275,11 +275,12 @@ function registerIndex(groups, workSection = "", prepare = null) {
   return page;
 }
 // Compare only the scalar fields shown in 基本情報. Related sections have their own versions and drafts.
+const CARE_DATES = ["care_started_on", "care_ended_on"], NULLABLE_PATIENT_FIELDS = ["birth_date", "sex", ...CARE_DATES];
 function patientFields(row) {
   if (!row?.name || typeof row.name !== "string" || !row.name.trim()) return null;
   const values = {};
   for (const [key, , type, options] of PATIENT_FORM) {
-    const value = row[key] === null && (key === "birth_date" || key === "sex") ? "" : row[key];
+    const value = row[key] === null && NULLABLE_PATIENT_FIELDS.includes(key) || row[key] === undefined && CARE_DATES.includes(key) ? "" : row[key];
     if (typeof value !== "string" || (type === "select" && !Object.hasOwn(options, value))) return null;
     values[key] = value.replace(/\r\n?/g, "\n");
   }
@@ -333,7 +334,7 @@ async function compareBasicInfo(record, draft, active) {
   }
   const values = await confirmPatientDifferences(record, patientDifferences(before, saved, draft), "基本情報");
   if (!values || !active() || !scopeAllowsPatient(id)) return null;
-  return {record: {...saved, birth_date: saved.birth_date || null, sex: saved.sex || null, patient_id: id, version: patient.version}, saved, values};
+  return {record: {...saved, ...Object.fromEntries(NULLABLE_PATIENT_FIELDS.map(key => [key, saved[key] || null])), patient_id: id, version: patient.version}, saved, values};
 }
 
 async function confirmPatientDifferences(record, {node, values, choices}, title) {
@@ -397,7 +398,7 @@ function registerReads(patientId, data, current) {
   return {work, read, prepare};
 }
 
-function registerCore(patientId, data, current, readPart) {
+function registerCore(patientId, data, current, readPart, sections) {
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
@@ -413,6 +414,8 @@ function registerCore(patientId, data, current, readPart) {
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current, data.mcs, readPart, data.history);
   const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true, updateRoom: organizations.updateRoom});
+  const received = sections.received ? receivedDocumentsSection(data.patient, current) : null;
+  const communications = patientCommunications(data.patient, current);
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
   let reloadAbsences = null;
@@ -427,12 +430,16 @@ function registerCore(patientId, data, current, readPart) {
   const meetings = meetingSection(data.patient, current, () => reloadAbsences?.(), () => reloadVisits?.(), readPart);
   const seriesSec = registerSection("繰り返しの訪問", (box, reload) => patientSeries(box, data.patient, async () => {await reload(); await reloadVisits?.();}, current, readPart),
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
+  // A module that shows the insurance periods in its own card keeps the only entry to them.
+  const coverages = sections.coverage ? [coverageSection(data.patient, current, readPart)] : [];
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
   basic.dataset.registerSection = "basic";
   team.dataset.registerSection = "team";
   organizations.dataset.registerSection = "organizations";
   keypersonBody.dataset.registerSection = "keypersons";
+  if (received) received.dataset.registerSection = "received";
+  communications.dataset.registerSection = "communications";
   conditionBody.dataset.registerSection = "conditions";
   allergyBody.dataset.registerSection = "allergies";
   absences.dataset.registerSection = "absence";
@@ -441,7 +448,7 @@ function registerCore(patientId, data, current, readPart) {
   meetings.dataset.registerSection = "meetings";
   visits.card.dataset.registerSection = "visits";
   return [
-    [basic, keypersonBody, team, organizations, link],
+    [basic, keypersonBody, team, organizations, ...coverages, ...(received ? [received] : []), communications, link],
     [conditionBody, allergyBody, absences, preferences],
     [visits.card, seriesSec, externalVisits, meetings],
   ];
@@ -449,13 +456,18 @@ function registerCore(patientId, data, current, readPart) {
 
 function registerView(patientId, data, current) {
   const {work, read: readPart, prepare} = registerReads(patientId, data, current);
+  const sections = {
+    coverage: !hc.meta.modules.some(({name}) => hc.modules[name]?.showsCoverages),
+    received: Boolean(hc.meta.received_kinds),
+  };
   // Build only the index labels for the unopened register. Its clinical records
   // can change without a change to the version of the patient's basic details.
   const groups = prepare ? [
-    ["基本情報", "キーパーソン", "ケアチーム", "関係機関", "MCS の患者"],
+    ["基本情報", "キーパーソン", "ケアチーム", "関係機関", ...(sections.coverage ? ["医療保険・介護保険"] : []),
+      ...(sections.received ? ["受け取った文書"] : []), "伝達と確認", "MCS の患者"],
     ["病名", "アレルギー・副作用歴", "入院・外泊・休止", "患者の都合"],
     ["訪問", "繰り返しの訪問", "他の事業所の訪問", "会議"],
-  ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart);
+  ].map(labels => labels.map(label => card(label))) : registerCore(patientId, data, current, readPart, sections);
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
     const entry = hc.modules[module.name];
     return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
@@ -468,9 +480,9 @@ function registerView(patientId, data, current) {
       if (notices.some(node => versions.get(node) == null || versions.get(node) !== node.readVersion())) {
         throw new Error("処方欄のアレルギー情報を確認してから、もう一度、登録内容を開いてください。");
       }
-      const sections = registerCore(patientId, fresh, current, readPart);
+      const cards = registerCore(patientId, fresh, current, readPart, sections);
       groups.forEach((group, i) => group.forEach((placeholder, j) => {
-        placeholder.before(sections[i][j]);
+        placeholder.before(cards[i][j]);
         placeholder.remove();
       }));
       for (const notice of notices) notice.updatePatient(fresh.patient);

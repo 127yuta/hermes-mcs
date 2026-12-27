@@ -92,32 +92,79 @@ def test_queue_module_does_not_own_generic_validation_primitives():
     assert offenders == []
 
 
+# Why each upward import exists (docs/development/REPOSITORY_STRUCTURE.md, 「coreから上位の領域へのimport」):
+# intended = core runs a cross-area step and asks the owning area for its rule; compat = kept only for an
+# existing entry point; violation = a shared reader of core depends on how a feature area interprets data.
+UPWARD_KINDS = {'intended', 'compat', 'violation'}
 CORE_UPWARD_IMPORTS = {
-    'extraction_predicates': {'semantic_projection'},
-    'history_retention': {'cloud_usage_accounting', 'semantic_runtime'},
-    'inference_dependency_loss': {'patient_context_plan', 'patient_context_projection', 'semantic_audit', 'semantic_runtime'},
-    'ledger_capture': {'attachment_ocr', 'semantic_intake_unstored'},
-    'ledger_semantic_sources': {'semantic_intake_hold', 'semantic_notice', 'semantic_runtime',
-                                'semantic_summary_chunks'},
-    'message_observations': {'signal_policy', 'stamp_contract'},
-    'local_backup': {'homecare_store', 'llm_availability'},
-    'maintenance': {'attachment_ocr'},
-    'mcs_config': {'attachment_ocr', 'backup_config', 'cloud_policy', 'drug_map', 'notify_digest',
-                   'notify_urgent', 'semantic_policy', 'stamp_contract', 'upgrade_scope'},
-    'mcs_queries': {'attachment_extraction', 'attachment_observation_seeds', 'attachment_ocr', 'extract_llm', 'extract_quality',
-                    'patient_context', 'patient_context_plan', 'patient_context_projection', 'semantic_policy',
-                    'semantic_projection', 'semantic_send_gate', 'semantic_store', 'semantic_transport'},
-    'mcs_util': {'cloud_policy', 'semantic_jev'},
-    'original_source_keys': {'attachment_ocr'},
-    'patient_context_artifacts': {'clinical_chunking', 'cloud_inference', 'cloud_policy', 'patient_context_plan',
-                                  'patient_context_scan', 'provider_registry', 'semantic_audit', 'semantic_runtime'},
-    'provider_settings_files': {'config_edit'},
-    'provider_settings_model': {'llm_retry', 'provider_registry', 'semantic_runtime'},
-    'provider_settings_write': {'cloud_policy'},
-    'quarantine_bootstrap': {'release_quarantine'},
-    'scheduled_jobs': {'backup_config'},
-    'writer_lock': {'environment_diagnostics', 'notify_spool'},
+    # The shared SQL predicates embed the semantic projection version.
+    'extraction_predicates': {'semantic_projection': 'violation'},
+    # Pruning asks the owner of each usage record which rows may go.
+    'history_retention': {'cloud_usage_accounting': 'intended', 'semantic_runtime': 'intended'},
+    # Verifying a lost dependency re-reads the patient-context and semantic interpretation.
+    'inference_dependency_loss': {'patient_context_plan': 'violation', 'patient_context_projection': 'violation',
+                                  'semantic_audit': 'violation', 'semantic_runtime': 'violation'},
+    # Saving a post updates the dependent OCR and intake records in the ledger's own transaction.
+    'ledger_capture': {'attachment_ocr': 'intended', 'semantic_intake_unstored': 'intended'},
+    # Seeding semantic work applies the hold, notice and summary rules in the ledger's own transaction.
+    'ledger_semantic_sources': {'semantic_intake_hold': 'intended', 'semantic_notice': 'intended',
+                                'semantic_runtime': 'intended', 'semantic_summary_chunks': 'intended'},
+    # The shared observation reader takes signal thresholds and stamp labels from the feature areas.
+    'message_observations': {'signal_policy': 'violation', 'stamp_contract': 'violation'},
+    # A backup verifies the home-care database and leaves the same free disk space as LLM admission.
+    'local_backup': {'homecare_store': 'intended', 'llm_availability': 'intended'},
+    # Cleanup asks OCR which downloaded payloads it still needs.
+    'maintenance': {'attachment_ocr': 'intended'},
+    # Configuration validation collects each area's own check in one place.
+    'mcs_config': {'attachment_ocr': 'intended', 'backup_config': 'intended', 'cloud_policy': 'intended',
+                   'drug_map': 'intended', 'notify_digest': 'intended', 'notify_urgent': 'intended',
+                   'semantic_policy': 'intended', 'stamp_contract': 'intended', 'upgrade_scope': 'intended'},
+    # The shared queries build patient context, OCR and semantic summaries with the feature areas' rules.
+    'mcs_queries': {'attachment_extraction': 'violation', 'attachment_observation_seeds': 'violation',
+                    'attachment_ocr': 'violation', 'extract_llm': 'violation', 'extract_quality': 'violation',
+                    'patient_context': 'violation', 'patient_context_plan': 'violation',
+                    'patient_context_projection': 'violation', 'semantic_policy': 'violation',
+                    'semantic_projection': 'violation', 'semantic_send_gate': 'violation',
+                    'semantic_store': 'violation', 'semantic_transport': 'violation'},
+    # The common config loader keeps its old entry point while it also resolves the provider settings.
+    'mcs_util': {'cloud_policy': 'compat', 'semantic_jev': 'compat'},
+    # The source key of an attachment depends on which OCR result is current.
+    'original_source_keys': {'attachment_ocr': 'violation'},
+    # The artifact reader checks the plan, scan, cloud and semantic evidence itself.
+    'patient_context_artifacts': {'clinical_chunking': 'violation', 'cloud_inference': 'violation',
+                                  'cloud_policy': 'violation', 'patient_context_plan': 'violation',
+                                  'patient_context_scan': 'violation', 'provider_registry': 'violation',
+                                  'semantic_audit': 'violation', 'semantic_runtime': 'violation'},
+    # Provider settings share the config editor's conflict error and each area's limits and defaults.
+    'provider_settings_files': {'config_edit': 'intended'},
+    'provider_settings_model': {'llm_retry': 'intended', 'provider_registry': 'intended',
+                                'semantic_runtime': 'intended'},
+    'provider_settings_write': {'cloud_policy': 'intended'},
+    # The update and recovery boundary measures the release tree with the updater's rule.
+    'quarantine_bootstrap': {'release_quarantine': 'intended'},
+    # The job contract validates the backup settings it schedules.
+    'scheduled_jobs': {'backup_config': 'intended'},
+    # The writer lock checks the holder's process and the restore hold before anything writes.
+    'writer_lock': {'environment_diagnostics': 'intended', 'notify_spool': 'intended'},
 }
+
+
+def _upward_import_problems(actual, classified):
+    """Upward imports missing from the classification, entries no longer imported, and unknown kinds."""
+    found = {(module, name) for module, names in actual.items() for name in names}
+    kinds = {(module, name): kind for module, names in classified.items() for name, kind in names.items()}
+    return sorted([f'{module} -> {name}: unclassified' for module, name in found - kinds.keys()]
+                  + [f'{module} -> {name}: no longer imported' for module, name in kinds.keys() - found]
+                  + [f'{module} -> {name}: unknown kind {kind!r}' for (module, name), kind in kinds.items()
+                     if kind not in UPWARD_KINDS])
+
+
+def test_upward_import_check_reports_new_stale_and_unclassified_imports():
+    actual = {'a': {'x', 'y'}, 'b': {'z'}}
+    assert _upward_import_problems(actual, {'a': {'x': 'intended', 'y': 'compat'}, 'b': {'z': 'violation'}}) == []
+    assert _upward_import_problems(actual, {'a': {'x': 'intended', 'y': None, 'w': 'compat'}, 'b': {'z': 'other'}}) == [
+        'a -> w: no longer imported', 'a -> y: unknown kind None', "b -> z: unknown kind 'other'"]
+    assert _upward_import_problems(actual, {'a': {'x': 'intended', 'y': 'compat'}}) == ['b -> z: unclassified']
 
 
 def test_core_does_not_gain_new_upward_feature_imports():
@@ -140,7 +187,7 @@ def test_core_does_not_gain_new_upward_feature_imports():
                   if name in modules and area(modules[name]) != 'core'}
         if upward:
             actual[path.stem] = upward
-    assert actual == CORE_UPWARD_IMPORTS
+    assert _upward_import_problems(actual, CORE_UPWARD_IMPORTS) == []
 
 
 def _import_time_modules(body):

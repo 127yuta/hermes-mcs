@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from homecare_testkit import connect, first_staff, patient, staff
+from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
 import pharmacy_api
 from rx_testkit import line
 
@@ -29,7 +29,8 @@ def test_only_aggregates_of_successful_registrations(ledger):
             "entry_stats": sample, "request_key": f"{int(time.time() * 1000)}-synthetickey0001"}
 
     def register(request):
-        return pharmacy_api.write(db, "prescription.create", request, actor=admin, staff_id=admin)["record"]
+        return pharmacy_api.write(db, "prescription.create", request, actor=admin, staff_id=admin,
+                                  registry=REGISTRY)["record"]
 
     def read():
         return pharmacy_api.read(db, "entry-stats", {"actor": admin})["items"]

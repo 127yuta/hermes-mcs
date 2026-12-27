@@ -121,7 +121,7 @@ def test_finishing_marks_the_visit_done_and_opens_only_delivery(world):
     assert world.work(row) == {"entry": "open", "delivery": "open"}
     kinds = [event["kind"] for event in world.db.execute("SELECT kind FROM audit_events ORDER BY event_id")]
     assert kinds.count("visit.update") == 1 and kinds.count("pharmacy.episode.transition") == 3
-    assert homecare_history.kind_label("pharmacy.episode.transition") == "薬局の記録の状態の変更"
+    assert homecare_history.kind_label("pharmacy.episode.transition", REGISTRY) == "薬局の記録の状態の変更"
 
 
 def test_finishing_needs_a_signed_in_pharmacist_and_a_qualified_visitor(world):

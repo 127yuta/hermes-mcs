@@ -20,9 +20,9 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const transcript = conversation && (existing || visitTranscript({...visit, patient_id: visit.patient_id ?? patient}, {patient_id: patient}));
   const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
   const stillInScope = careScopeGuard();
-  function shown() {
+  function shown(element = box) {
     if (document.hidden) return false;
-    for (let node = box; node; node = node.parentElement) {
+    for (let node = element; node; node = node.parentElement) {
       if (node.hidden || node.inert || (node.tagName === "DETAILS" && !node.open)) return false;
     }
     return true;
@@ -80,8 +80,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const link = (ref, input, label = "元の発言") => {
     const button = el("button", label, "text-button", {type: "button"});
     button.onclick = () => {
-      const active = () => current() && shown() && button.isConnected;
+      // Related statements can sit in a separate checklist row while the draft is folded.
+      const active = () => current() && button.isConnected && shown(button);
       if (!active()) return;
+      if (input) revealEditorField(input);
       (input || button).focus();
       return transcript.open(ref, active);
     };
@@ -105,6 +107,8 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       choice.rejected = true;
       add.disabled = reject.disabled = true;
       note.textContent = "見送りました。";
+      // The field can sit in a closed row of the visit's list: open the way to it before the focus moves there.
+      revealEditorField(input);
       input.focus();
     };
     function insert(focus) {
@@ -123,7 +127,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       choice.added = true;
       add.disabled = reject.disabled = true;
       note.textContent = focus ? "追加しました。" : "下書きに入れました。";
-      if (focus) input.focus();
+      if (focus) {
+        revealEditorField(input);
+        input.focus();
+      }
     }
     add.onclick = () => insert(true);
     const item = el("div", null, "note-memo-item", el("strong", label));

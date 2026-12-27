@@ -1,4 +1,8 @@
 "use strict";
+// Codes are stored by field. Neither the tap order nor the order of keys in a read changes the selection.
+function pharmacyChoiceSignature(choices) {
+  return JSON.stringify(Object.keys(choices).sort().map(key => [key, [...choices[key]].sort()]));
+}
 // Codes describe taps only. Never infer them from a clinician's prose or copy that prose from another visit.
 function pharmacyChoiceField(key, title, input, data, choices) {
   const options = data.fields[key];
@@ -19,6 +23,11 @@ function pharmacyChoiceField(key, title, input, data, choices) {
     // Only remove an intact selected line. Edits, including additions to that line, belong to the writer.
     const remove = options.filter(item => selected.has(item.code) && !next.has(item.code));
     const lines = input.value ? input.value.split("\n") : [];
+    // An identical hand-written line must never become removable by toggling a choice.
+    if (options.some(item => next.has(item.code) && !selected.has(item.code) && lines.includes(item.label))) {
+      message.textContent = "同じ文が入力済みのため、選択は変更していません。";
+      return;
+    }
     for (const item of remove) {
       const index = lines.lastIndexOf(item.label);
       if (index >= 0) lines.splice(index, 1);

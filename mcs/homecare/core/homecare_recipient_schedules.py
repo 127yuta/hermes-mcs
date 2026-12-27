@@ -48,7 +48,7 @@ def _rows_for_patient(db, registry, patient_id, year_month):
             "ORDER BY v.visit_date,v.start_time IS NULL,v.start_time", (patient_id, start, end)):
         rows.append({"visit_id": row["visit_id"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "staff": row["staff_name"] or "未定" if show_staff else "",
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
@@ -70,7 +70,7 @@ def _rows_for_facility(db, registry, facility_id, year_month, *, patients=None):
             (facility_id, start, end) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["resident_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
 
@@ -97,7 +97,7 @@ def _rows_for_organization(db, registry, organization_id, year_month, *, patient
             (start, end, organization_id, visits.site_today()) + scope_values):
         rows.append({"visit_id": row["visit_id"], "resident": row["patient_name"], "date": row["visit_date"],
                      "time_band": _band(row["start_time"]) if row["status"] != "cancelled" else "取消",
-                     "kind": registry.visit_kinds.get(row["kind"], row["kind"]),
+                     "kind": registry.visit_kind_label(row["kind"]),
                      "cancelled": row["status"] == "cancelled", "start_time": row["start_time"] or ""})
     return rows
 
@@ -126,6 +126,26 @@ def recipient(db, recipient_type, recipient_id):
     if found is None:
         raise ValueError("not_found")
     return dict(found)
+
+
+def require_full_view(db, registry, recipient_type, recipient_id, month, allowed):
+    """Refuse schedule-document operations a restricted launch cannot fully see (#1206).
+
+    Issuing, recording a handover and confirming one cover every row and the printed document carries them all,
+    so a partial view must not produce them — a read leak through a write-shaped path, checked beside the
+    central write guard (which sees only a direct patient key). Patient recipients follow the same rule as the read."""
+    if recipient_type not in tuple(FIELDS) or not records.calendar_month(month or ""):
+        return  # malformed values are the write validator's own error, not the guard's
+    recipient_id = records.record_id(recipient_id)
+    if recipient_type == "patient":
+        links.require_patient_scope(db, recipient_id, allowed)
+        return
+    inside = links.in_scope_patient_ids(db, allowed)
+    if inside is None:
+        return
+    full = rows(db, registry, recipient_type, recipient_id, month)
+    if len(full) != len(rows(db, registry, recipient_type, recipient_id, month, patients=inside)):
+        raise ValueError("project_not_allowed")
 
 
 def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=None, scope="all", actor=None,
@@ -164,7 +184,10 @@ def preview(db, registry, recipient_type, recipient_id, year_month, *, expected=
     if partial:
         # A partially visible schedule is read-only: issuing and handovers confirm every row, and the
         # printed document itself carries them all. Office-wide answers stay byte-identical (#1206).
+        # Of a handover only the day and its state are answered, as for its confirmations (#1185).
         answer["partial"] = True
+        answer["handovers"] = [{name: value for name, value in entry.items() if name not in ("method", "at")}
+                               for entry in history]
     return answer
 
 

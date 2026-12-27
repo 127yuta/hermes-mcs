@@ -408,11 +408,14 @@ async function checkDeferredRegisterReads() {
       let rendered;
       sandbox.registerCore = (id, fresh) => {
         rendered = fresh.patient.allergies;
-        return [5, 4, 4].map(count => Array.from({length: count}, () => sandbox.card("最新情報")));
+        return [7, 4, 4].map(count => Array.from({length: count}, () => sandbox.card("最新情報")));
       };
       const active = () => true;
       active.workTarget = {section: "prescriptions"};
       const view = sandbox.registerView(7, data, active);
+      assert.ok(button(view, "医療保険・介護保険"));
+      assert.ok(button(view, "伝達と確認"));
+      assert.equal(button(view, "受け取った文書"), null);
       assert.equal(rendered, undefined);
       next = Promise.resolve({...rest, patient: {...rest.patient, version: 3}});
       button(view, "すべての登録内容を表示").click();
@@ -505,6 +508,19 @@ async function checkRecordProblems() {
     const issue = (key, value, id = "") => run("recordIssueText")({code: "invalid_fields", fields: [key]}, key,
       {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
     assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
+    // Without a start date, the end is compared with the first visit.
+    const early = () => run("recordIssueText")({code: "invalid_fields", fields: ["care_ended_on"]}, "care_ended_on", field("care_ended_on"), "終了日");
+    field("care_ended_on").value = "2026-01-05"; field("care_started_on").value = "";
+    assert.equal(early(), "終了日は初回の訪問日以降の日付を選んでください。");
+    field("care_started_on").value = "2026-01-10";
+    assert.equal(early(), "終了日は開始日以降の日付を選んでください。");
+    // A year typed with too many digits is refused as a date, with or without a start.
+    field("care_ended_on").value = "20260-01-05";
+    for (const start of ["2026-01-10", ""]) {
+      field("care_started_on").value = start;
+      assert.equal(early(), "終了日の年・月・日を確かめてください。");
+    }
+    field("care_ended_on").value = field("care_started_on").value = "";
     assert.match(issue("cause", "合成の原因", "hc-allergy-cause-1"), /同じ原因の記録がすでにあります/);
     assert.match(issue("cause", "あ".repeat(101), "hc-allergy-cause-1"), /長さと内容/);
     assert.doesNotMatch(issue("cause", "合成の原因", "hc-incident-cause-1"), /同じ原因/);
@@ -665,6 +681,12 @@ async function checkConditionAllergyDisplay() {
   assert.deepEqual([...empty], ["アレルギー：確認の記録なし", "副作用：確認の記録なし"], "unregistered never claims なし");
   assert.equal(run("allergyLines(undefined)").length, 0, "an unread state is not shown as unchecked");
   assert.equal(run("allergyNotice(undefined)"), null);
+  // Every band takes the state from one judgement: a check that found nothing is not a missing check.
+  const states = data => {sandbox.__s = data; return [...run("allergyStates(__s)")].map(row => [row.kind, row.state, row.cls]);};
+  assert.deepEqual(states(allergies), [["allergy", "registered", "hc-caution"], ["side_effect", "none", "hc-quiet"]]);
+  assert.deepEqual(states({items: [], none: {}}), [["allergy", "unchecked", "hc-quiet"], ["side_effect", "unchecked", "hc-quiet"]]);
+  assert.deepEqual(states(undefined), []);
+  delete sandbox.__s;
   const unchecked = run('allergyNotice({items: [], none: {}}, "visit-caution", "visit-line")');
   assert.equal(unchecked.className, "visit-line", "an unchecked state is stated quietly, not as a warning");
   assert.equal(unchecked.textContent, "アレルギー・副作用：確認の記録なし", "both kinds unchecked take one line");

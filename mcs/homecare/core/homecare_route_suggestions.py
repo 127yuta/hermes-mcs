@@ -5,6 +5,7 @@ import time
 import homecare_local_route as planner
 import homecare_records as records
 import homecare_route_candidates as candidates
+import homecare_schedule as schedule
 import homecare_store as store
 import homecare_visit_batches as batches
 import homecare_visit_map as visit_map
@@ -14,6 +15,8 @@ from mcs_util import positive
 
 _FIELDS = candidates.FIELDS | {"patient_ids", "unassigned_ids", "urgent_patient_id", "urgent_minutes",
                                 "substitute_for", "suggested_from", "from_visit", "flexible", "options", "activities"}
+# The place is known and reachable; only the day's times leave no room for the visit.
+_NO_ROOM = {"window", "return_limit", "previous_stop"}
 
 
 def _ids(body, field):
@@ -41,7 +44,7 @@ def _urgent(db, body, rules, visible, additions):
         raise ValueError("bad_request")
     if visible is not None and pid not in visible:
         raise ValueError("project_not_allowed")
-    minutes = candidates.check_minutes(body.get("urgent_minutes", 60))
+    minutes = schedule.requested_minutes(db, body.get("urgent_minutes")).value
     scheduled = db.execute(
         "SELECT visit_id,staff_id,round_id FROM visits WHERE patient_id=? AND visit_date=? AND status='planned' "
         "AND kind IN (?,?)", (pid, body["date"], rules["regular"], rules["urgent"])).fetchall()
@@ -73,7 +76,7 @@ def _activities(db, body, rules, visible, additions):
             raise ValueError("bad_request")
         if visible is not None and pid not in visible:
             raise ValueError("project_not_allowed")
-        minutes = candidates.check_minutes(row.get("minutes"))
+        minutes = schedule.check_minutes(row.get("minutes"))
         if (pid, kind) in booked or db.execute(
                 "SELECT 1 FROM visits WHERE patient_id=? AND visit_date=? AND kind=? AND status!='cancelled'",
                 (pid, day, kind)).fetchone():
@@ -151,7 +154,7 @@ def _prepare(db, body, ctx, now):
                 (date.fromisoformat(need["runout"]) - date.fromisoformat(day)).days > candidates.HORIZON - 1 + gap
                 or (pid, day) in done or pid in existing and existing[pid] <= need["runout"]):
             raise store.Conflict("version_conflict")
-        additions.append(_provisional(db, pid, rules["regular"], minutes, day))
+        additions.append(_provisional(db, pid, rules["regular"], minutes.value, day))
     urgent = _urgent(db, body, rules, visible, additions)
     _activities(db, body, rules, visible, additions)
     flexible = body.get("flexible", urgent is not None)
@@ -165,7 +168,7 @@ def _prepare(db, body, ctx, now):
         if not previous or body["from_visit"] != previous["visit_id"]:
             raise store.Conflict("version_conflict")
     return {"additions": additions, "cutoff": _as_of(body, now), "previous": previous, "urgent": urgent, "buffer": buffer,
-            "flexible": flexible, "needs": needs, "joint": rules["joint"],
+            "flexible": flexible, "minutes": minutes, "needs": needs, "joint": rules["joint"],
             "team": [p["assignment_id"] for p in selected.values()] +
             [roster[entry["patient_id"]]["assignment_id"] for entry in additions if entry["visit_id"] > 0]}
 
@@ -190,12 +193,12 @@ def _changes(data, result):
         for vid in stop["visit_ids"]:
             row = data["sources"][vid]
             start = stop["arrival"]
-            if row["round_id"] or row["time_confirmed"]:
+            if row["round_id"] or row["time_confirmed"] or vid in data["protected"]:
                 if start != row["start_time"]:
                     raise ValueError("route_failed")
             if vid > 0 and row["staff_id"] == data["staff"] and row["start_time"] == start:
                 continue
-            if row["round_id"] or row["staff_id"] not in (None, data["staff"]):
+            if row["round_id"] or vid in data["protected"] or row["staff_id"] not in (None, data["staff"]):
                 raise ValueError("route_failed")
             values = {"staff_id": data["staff"], "start_time": start}
             if vid < 0:
@@ -215,9 +218,14 @@ def _changes(data, result):
 def _review(data, controls, result, body):
     changes, operations = _changes(data, result)
     requested = set(body.get("unassigned_ids", ())) | {data["draft"]["urgent"]}
+    for row in result["excluded"]:
+        # Its booked time stays reserved in the plan, and someone may be on the way there: nothing to fix first.
+        # Any other reason (no place, no road, absent, held) keeps its own name and still stops the plan.
+        if row["visit_id"] in data["protected"] and row["reason"] in _NO_ROOM:
+            row.update(reason="in_progress", conflict=None)
     blocked = result["break_unavailable"] or any(
         row["visit_id"] in requested
-        or row["visit_id"] > 0 and row["reason"] not in ("started", "manual_destination")
+        or row["visit_id"] > 0 and row["reason"] not in ("started", "in_progress", "manual_destination")
         or row["visit_id"] < 0 and row["start_time"] for row in result["excluded"])
     added = sum(not row["assigned"] for row in changes)
     result.update(changes=changes, can_apply=bool(operations) and not blocked, blocked=blocked,
@@ -277,5 +285,5 @@ def _run(db, body, op, ctx, settings, background, saving):
                                      source={"date": body["date"], "staff": body["staff"], "review": result["review"]})
             return {"ok": True, "batch_id": saved["batch"]["batch_id"], "count": len(operations)}
     cutoff = data["draft"]["cutoff"]
-    return {**result, "map": visit_map.draw(overview, settings), "from_previous": bool(data.get("start_point")),
+    return {**result, "visit_default": data["draft"]["minutes"].public(), "map": visit_map.draw(overview, settings), "from_previous": bool(data.get("start_point")),
             "as_of": planner._clock(cutoff) if cutoff else None}

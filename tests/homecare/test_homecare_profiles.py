@@ -11,7 +11,6 @@ import homecare_modules
 import homecare_records as records
 import homecare_store
 import homecare_testkit as kit
-import pharmacy_module
 
 
 @pytest.fixture
@@ -151,7 +150,7 @@ def test_profile_choices_and_schema_migrate_without_replacing_existing_records(t
         shutil.copy(migration, folder / migration.name)
     path = tmp_path / "homecare.db"
     old = dataclasses.replace(homecare_modules.CORE, migrations=folder)
-    db = homecare_store.connect(path, [old, pharmacy_module.MODULE])
+    db = homecare_store.connect(path, [old, kit.pharmacy_before_core_coverages(tmp_path)])
     actor = kit.first_staff(db)["staff_id"]
     pid = kit.old_row(db, "patients", name="合成 花子", phone="000-0000-0000")
     db.close()

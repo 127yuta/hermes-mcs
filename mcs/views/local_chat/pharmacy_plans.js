@@ -198,7 +198,9 @@ function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
   // When the edit tab is unavailable, keep its read-only references with the saved plan.
   if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
-  if (plan.status === "draft" && canConfirmClinical()) {
+  const draft = plan.status === "draft";
+  const movable = canChange("pharmacy.care_plan", plan.status, draft ? "confirmed" : "draft");
+  if (movable && draft && canConfirmClinical()) {
     const decide = recordActions("計画の確定", reload);
     const confirm = el("button", "計画を確定する", "button", {type: "button"});
     confirm.onclick = () => {
@@ -210,8 +212,8 @@ function planReading(plan, reload, editable) {
     };
     decide.controls.append(restrictToActor(confirm, rxProfession));
     box.append(restrictToActor(el("p", "計画の確定は薬剤師が行います。", "hc-quiet"), () => !rxProfession()), decide.box);
-  } else if (canWriteNonclinical() && !canConfirmClinical()) {
-    box.append(el("p", plan.status === "draft" ? "計画の確定は、薬剤師が常駐モードでログインして行います。" :
+  } else if (movable && canWriteNonclinical() && !canConfirmClinical()) {
+    box.append(el("p", draft ? "計画の確定は、薬剤師が常駐モードでログインして行います。" :
       "確定した計画を見直すには、常駐モードでログインしてください。", "hc-quiet"));
   }
   box.append(planDocumentAction(plan.patient_id, plan, reload));
@@ -233,7 +235,7 @@ function planEntry(plan, latest, limits, reload) {
     const confirmed = !draft && plan.confirmed_at;
     body.append(el("p", confirmed ? `確定　${postTime(plan.confirmed_at)}　${by ? staffRef(by)[1] : "職員ID " + plan.confirmed_by}` :
       `更新　${postTime(plan.updated_at)}`, "hc-quiet"));
-    const editable = draft ? canDraftClinical() : canConfirmClinical();
+    const editable = draft ? canDraftClinical() : canConfirmClinical() && canChange("pharmacy.care_plan", plan.status, "draft");
     const panels = new Map([["read", ["計画の内容", () => planReading(plan, reload, editable)]]]);
     if (editable) {
       panels.set("edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload)]);

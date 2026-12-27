@@ -10,10 +10,11 @@ async function checkReportChecklist() {
   try {
     Object.assign(hc, {resident: true, actor: 3, staffAdmin: true, user: {staff_id: 3}, readOnly: false,
       staff: [{staff_id: 3, active: true, qualifications: ["pharmacy.pharmacist"]}],
-      meta: {visit_kinds: {"pharmacy.home_visit": "定期の訪問"}}});
+      meta: {visit_kinds: {"pharmacy.home_visit": "定期の訪問"},
+        visit_kind_labels: {"pharmacy.home_visit": "定期の訪問", "synthetic.off": "無効な職種の訪問"}}});
     const row = {code: "K2", item: "合成の事項", state: "draft", edition: 1, decision_id: 0, row_digest: "abc",
       source: {title: "合成資料", section: "合成の項", origin: "転載", quotation: "合成の引用", checked_on: "2026-05-01"},
-      additional_sources: [], visit_kinds: ["pharmacy.home_visit"], insurances: ["care"], care_levels: [],
+      additional_sources: [], visit_kinds: ["pharmacy.home_visit", "synthetic.off", "synthetic.unknown"], insurances: ["care"], care_levels: [],
       effective_from_notice: "適用開始日は未確認", can_approve: false};
     const box = sandbox.reportChecklistSettings(() => true);
     sandbox.api = async () => {throw new Error();};
@@ -22,6 +23,8 @@ async function checkReportChecklist() {
     await button(box, "点検表を再読み込み").onclick();
     assert.match(content(box), /適用開始日は未確認/);
     assert.match(content(box), /転載/);
+    assert.match(content(box), /定期の訪問[^]*無効な職種の訪問[^]*訪問/);
+    assert.doesNotMatch(content(box), /synthetic\./, "a kind is never shown by its code");
     assert.match(content(box), /合成の引用/);
     assert.ok(!button(box, "この行を承認"));
     Object.assign(row, {can_approve: true, effective_from: "2026-06-01"});

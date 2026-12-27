@@ -607,7 +607,7 @@ async function showCooperationScreen(options = {}) {
     return line;
   };
   if (!unlinked.items.length) unlinkedRows.body.append(emptyRow("患者未確定のMCS投稿はありません。", 4));
-  const linkReview = el("button", "MCSとの対応付けを確認", "text-button"); linkReview.type = "button";
+  const linkReview = el("button", "MCSの対応付けを確認", "text-button"); linkReview.type = "button";
   linkReview.onclick = () => setScreen("patients", {section: "links"});
   const unlinkedMore = historyPages(unlinkedRows.body, unlinked, unlinkedRow,
     offset => api("hc/pharmacy/cooperation/events/unlinked", {offset}), "以前の患者未確定の投稿を表示", current);

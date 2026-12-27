@@ -864,6 +864,17 @@ class PatientChannelsTest(unittest.TestCase):
         self.assertEqual(patient_channel_view.combined_panel((11, 22), panels, "確認")["head"],
                          ["医療者側　同じ期間", "医療者側　別の条件", "患者側　同じ期間"])
 
+    def test_a_combined_panel_counts_both_rooms_or_none(self):
+        panels = [{"items": [{"text": "医"}], "pages": 1, "total": 1, "shown": 1},
+                  {"items": [{"text": "患"}] * 8, "pages": 2, "total": 9, "shown": 8}]
+        first = patient_channel_view.combined_panel((11, 22), panels, "確認")
+        self.assertEqual((first["total"], first["shown"]), (10, 9))
+        panels[1]["items"] = [{"text": "続"}]
+        last = patient_channel_view.combined_panel((11, 22), panels, "確認", page=1)
+        self.assertEqual((last["total"], last["shown"]), (10, 1))
+        del panels[0]["total"]
+        self.assertNotIn("total", patient_channel_view.combined_panel((11, 22), panels, "確認"))
+
     def test_measurement_panel_uses_the_same_vital_names_as_the_source_card(self):
         rows = [{"project_id": 11, "message_id": 92, "state": "observed", "subject": "patient",
                  "verification": "quote_supported", "kind": "vital", "key": key, "unit": "mmHg",

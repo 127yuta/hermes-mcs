@@ -55,6 +55,171 @@ async function residualForm(patient, reload, row = {}, counter = null) {
   return form;
 }
 
+// One medicine's count inside the visit record's draft. Like the draft it is kept shortly after the last change,
+// without a button or a review, and it never takes the focus or switches the fields off: the writer is counting.
+// A write that gets no answer is settled by reading the ledger, never by sending again blind.
+function residualCount(patient, visit, row, current, counted) {
+  const name = row.drug_name;
+  // The stepper moves the name out of the label, so each field carries the medicine in its own name.
+  const quantity = el("input", null, "", {name: "quantity", type: "number", step: "any", value: row.quantity ?? "", autocomplete: "off",
+    "aria-label": name + "の数量"});
+  const unit = el("input", null, "", {name: "unit", type: "text", value: row.unit || "", autocomplete: "off", "aria-label": name + "の単位"});
+  const status = el("div", null, "record-result", {role: "status"});
+  const root = el("div", null, "visit-task-form residual-counter", {},
+    el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
+  root.dataset.autosave = "true";
+  residualStepper(root, quantity, name);
+  let saved = row, sending = null, timer = null, composing = false, stopped = false, doubt = null;
+  const shown = () => ({quantity: quantity.value === "" ? null : Number(quantity.value), unit: unit.value.trim()});
+  // A medicine that was never saved has nothing to keep until it is counted.
+  const unsent = () => {
+    if (quantity.validity?.badInput) return true;
+    const now = shown();
+    if (!saved.item_key) return now.quantity !== null;
+    return now.quantity !== saved.quantity || now.unit !== (saved.unit || "");
+  };
+  const open = () => Boolean(sending) || Boolean(doubt) || unsent();
+  const say = (text, again = null) => {
+    status.replaceChildren();
+    status.textContent = text;
+    if (again) status.append(el("button", again, "text-button", {type: "button", onclick: () => save(true)}));
+  };
+  const mark = () => {
+    const dirty = open();
+    trackEditor(root, dirty, name + "の残薬");
+    if (dirty) {
+      root.dataset.unsaved = "true";
+      changedField.set(root, quantity);
+    } else {
+      delete root.dataset.unsaved;
+      changedField.delete(root);
+    }
+  };
+  const stop = text => {
+    stopped = true;
+    clearTimeout(timer);
+    say(text + "入力は残しています。訪問を閉じて開き直し、保存された数を確かめてください。");
+  };
+  const refusal = () => {
+    const now = shown();
+    if (quantity.validity?.badInput) return "数量を数字で入力してください。";
+    if (now.quantity === null) return "保存した数は空欄に戻せません。数え直した数を入れてください。記録を取り消すときは、患者の「処方」の「残薬」で取り消します。";
+    if (!(now.quantity >= 0 && now.quantity <= 9999)) return "数量は0から9999までで入力してください。";
+    if (!now.unit) return "数量の単位を入力してください。";
+    if (!hc.actor) return HC_ERRORS.actor_required;
+    return "";
+  };
+  const same = line => row.drug_code ? line.code_system === row.code_system && line.drug_code === row.drug_code :
+    !line.drug_code && line.drug_name === name;
+  // This medicine as the ledger holds it for the visit: null when it is not there, undefined when that cannot be told.
+  const held = async () => {
+    try {
+      const rows = [];
+      for (;;) {
+        const page = await api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, offset: rows.length});
+        if (page.check?.patient_id !== patient || page.check.visit_id !== visit.visit_id) return undefined;
+        rows.push(...page.items);
+        if (!page.more) break;
+        if (!page.items.length) return undefined;
+      }
+      const found = rows.filter(line => line.patient_id === patient && line.visit_id === visit.visit_id && !line.removed && same(line));
+      return found.length > 1 ? undefined : found[0] || null;
+    } catch {return undefined;}
+  };
+  const keep = record => {
+    saved = record;
+    if (root.isConnected) say("保存しました。");
+    counted?.();
+    return true;
+  };
+  // Answers true when the ledger holds the write, null when it never arrived, false when that is unknown or it differs.
+  const resolveDoubt = async () => {
+    const {sent, before} = doubt;
+    const found = await held();
+    if (!root.isConnected) return false;
+    if (found === undefined) {
+      say("保存できたか確認できていません。入力は残しています。通信が戻ったら確かめてください。", "保存できたか確かめる");
+      return false;
+    }
+    doubt = null;
+    if (found && found.version === (before.item_key ? before.version + 1 : 1) && found.quantity === sent.quantity &&
+        found.unit === sent.unit && (!before.item_key || found.item_key === before.item_key)) return keep(found);
+    if (before.item_key ? found?.item_key === before.item_key && found.version === before.version : found === null) return null;
+    stop("保存した数が台帳の記録と一致しません。");
+    return false;
+  };
+  const write = async () => {
+    const sent = shown(), before = saved;
+    const values = {patient_id: patient, visit_id: visit.visit_id, quantity: sent.quantity, unit: sent.unit, drug_name: name,
+      drug_code: row.drug_code || "", code_system: row.code_system || ""};
+    const body = {...(before.item_key ? residualBase(before) : {}), values};
+    say("保存しています…");
+    try {
+      const data = await hcPost("pharmacy/residual.save", body, {quiet: true, verify: ({record}) =>
+        record?.item_key > 0 && (!before.item_key || record.item_key === before.item_key) &&
+        record.version === (before.item_key ? before.version + 1 : 1) && record.patient_id === patient &&
+        record.visit_id === visit.visit_id && record.quantity === sent.quantity && record.unit === sent.unit &&
+        record.drug_name === name && record.code_system === values.code_system && record.drug_code === values.drug_code});
+      return keep(data.record);
+    } catch (error) {
+      if (!root.isConnected) return false;
+      if (error.code === "outcome_unknown") {
+        doubt = {sent, before};
+        const told = await resolveDoubt();
+        if (told === null && root.isConnected) say("保存できていません（応答がありませんでした）。入力は残しています。", "もう一度保存");
+        return told === true;
+      }
+      if (["version_conflict", "not_found", "residual_duplicate", "residual_recounted"].includes(error.code))
+        stop(`保存していません（${error.message}）。`);
+      else say(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`, "もう一度保存");
+      return false;
+    }
+  };
+  // One write at a time. ``now`` is a writer who leaves or asks; the clock hands later changes back to the clock.
+  async function save(now = false) {
+    clearTimeout(timer);
+    timer = null;
+    while (sending) await sending;
+    if (stopped || !root.isConnected || !doubt && !unsent()) {mark(); return;}
+    if (!current()) {stop("操作者か表示範囲が変わりました。"); mark(); return;}
+    const problem = doubt ? "" : refusal();
+    if (problem) {say(problem); mark(); return;}
+    root.setAttribute("aria-busy", "true");
+    // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
+    const settled = () => {
+      const problem = unsent() ? refusal() : "";
+      if (problem) {say(problem); return false;}
+      if (unsent()) return write();
+      say(saved.item_key ? "保存しました。" : "");
+      return true;
+    };
+    sending = doubt ? resolveDoubt().then(told => told === null ? settled() : told === true) : write();
+    let stored = false;
+    try {stored = await sending;} finally {
+      sending = null;
+      root.removeAttribute("aria-busy");
+    }
+    if (!root.isConnected) return;
+    mark();
+    if (!stored || stopped || !unsent() || composing) return;
+    if (now) return save(true);
+    timer = setTimeout(save, RECORD_SAVE_DELAY);
+  }
+  root.needsSave = () => !stopped && open();
+  root.saveNow = () => save(true);
+  root.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
+  root.addEventListener("compositionend", () => {composing = false; timer = setTimeout(save, RECORD_SAVE_DELAY);});
+  root.addEventListener("input", () => {
+    if (stopped) return;
+    clearTimeout(timer);
+    mark();
+    if (!unsent() && !doubt) {if (!sending) say(saved.item_key ? "保存しました。" : ""); return;}
+    if (!sending && !doubt) say("");
+    if (!composing) timer = setTimeout(save, RECORD_SAVE_DELAY);
+  });
+  return root;
+}
+
 function residualDescription(row) {
   return el("div", null, "", el("strong", [row.drug_name, row.quantity == null ? "未計数" : row.quantity + row.unit,
     row.removed && "取消済み"].filter(Boolean).join("・")),
@@ -273,7 +438,8 @@ async function residualLatestRx(patient, current) {
   }
 }
 
-function visitResiduals(visit, current) {
+// ``inDraft`` is the count inside the visit record's draft: it saves by itself, and "no leftovers" is the draft's own mark.
+function visitResiduals(visit, current, inDraft = false) {
   const patient = visit.patient_id;
   const read = offset => api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, offset});
   const checkOf = page => {
@@ -297,6 +463,8 @@ function visitResiduals(visit, current) {
       if (check.conflict) area.append(el("p", "薬歴と残薬の確認結果が一致しません。両方を確認してください。", "hc-caution"));
       const state = check.declared === "none" ? "unchecked" : "none";
       if (state === "none" && check.state === "present") return area;
+      // Without a separate result for this visit, the draft's mark is the one place to say there are none.
+      if (inDraft && !check.version) return area;
       const label = state === "none" ? "残薬なし" : "未確認に戻す";
       area.append(rxPaperForm(label, "residual.check", [], {}, reload, () => {
         if (hasEditors(counts)) return "入力した薬の数量を先に保存してください。";
@@ -317,14 +485,18 @@ function visitResiduals(visit, current) {
         if (!page.items.length) throw new Error();
       }
       const counter = {visit, refresh: status.refresh};
-      const forms = await Promise.all(residualDrugRows(visit, rx, items).map(row =>
-        row.taken_at ? residualDescription(row) : residualForm(patient, () => leaveEditors(counts, part.refresh), row, counter)));
+      const forms = await Promise.all(residualDrugRows(visit, rx, items).map(row => row.taken_at ? residualDescription(row) :
+        inDraft ? residualCount(patient, visit, row, current, status.refresh) :
+          residualForm(patient, () => leaveEditors(counts, part.refresh), row, counter)));
       return {rx, forms};
     }, ({rx, forms}) => el("div", null, "",
       el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),
-      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ、薬ごとに保存します。", "hc-quiet"), forms));
+      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ" +
+        (inDraft ? "ます。数は下書きと同じく自動で保存します。" : "、薬ごとに保存します。"), "hc-quiet"), forms));
     counts.append(part.box);
     box.append(counts, status.box);
+    // The draft's own mark changes the result for the whole visit.
+    box.refreshCheck = status.refresh;
   };
   return box;
 }

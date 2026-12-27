@@ -437,7 +437,8 @@ def test_check_environment_warns_when_disk_encryption_is_off_or_unknown(monkeypa
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is Off.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert ["/usr/bin/fdesetup", "status"] in probes
-    assert [w for w in warnings if "FileVault" in w] and not any("FileVault" in e for e in errors)
+    assert ["BCP.md の代わりの対策" in w for w in warnings if "FileVault" in w] == [True]
+    assert not any("FileVault" in e for e in errors)
     monkeypatch.setattr(lifecycle_io.subprocess, "run", answering("FileVault is On.\n"))
     errors, warnings = mcs_setup.check_environment({"notify_target": "slack"})
     assert not any("FileVault" in line for line in errors + warnings)

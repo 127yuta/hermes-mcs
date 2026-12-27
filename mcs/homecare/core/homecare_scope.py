@@ -46,9 +46,32 @@ def scope_patients(db, scope, *, actor=None, today=None):
     return facilities.residents(db, today=today, unit_id=value)
 
 
-def visit_filter(db, scope, *, actor):
-    """The current patient filter for visit counts, output and route planning. None means no filter."""
-    return None if scope == "all" else scope_patients(db, scope, actor=actor)
+def visit_filter(db, scope, *, actor, day=None):
+    """The patient filter for visits, with residency as of ``day`` (today by default). None means no filter.
+
+    Anything about one visit day passes that day, so its list, counts, output, map and route agree on who is in."""
+    return None if scope == "all" else scope_patients(db, scope, actor=actor, today=day)
+
+
+def rounds_in_scope(rounds, scope, patients):
+    """The rounds holding a visit of the scope, each with those visits only.
+
+    A round's operations act on every visit, so one that is not entirely the scope's is ``split``: it carries
+    no digest to operate with, and the day list shows its visits one by one."""
+    kind, value = _parse(scope)
+    if kind == "all":
+        return rounds
+    place = {"facility": "facility_id", "unit": "unit_id"}.get(kind)
+    shown = []
+    for row in rounds:
+        here = place is not None and row[place] == value
+        kept = [visit for visit in row["visits"] if visit["patient_id"] in patients]
+        if len(kept) == len(row["visits"]) and (here if place else kept):
+            shown.append(row)
+        elif kept:
+            shown.append({**row, "visits": kept, "suggested_kind": None, "visits_digest": None,
+                          "partial": True, "split": True})
+    return shown
 
 
 def scope_projects(db, scope, *, actor=None, mcs_projects=None, today=None, mcs_db=None, rooms=None, allowed=None):

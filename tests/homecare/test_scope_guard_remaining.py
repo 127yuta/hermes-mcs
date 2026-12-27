@@ -161,7 +161,7 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         with pytest.raises(ValueError, match="project_not_allowed"):
             _write(db, op, body, {11})
     assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == before, "拒否された登録は残らない"
-    assert not db.execute("SELECT 1 FROM pharmacy_patient_coverages WHERE patient_id=?", (outside,)).fetchone()
+    assert not db.execute("SELECT 1 FROM patient_coverages WHERE patient_id=?", (outside,)).fetchone()
     assert not db.execute("SELECT 1 FROM pharmacy_building_confirmations").fetchone()
 
 
@@ -226,6 +226,9 @@ def test_record_id_writes_are_refused_outside_the_scope(world, rows):
 def test_nested_id_writes_are_refused_outside_the_scope(world, rows):
     db, actor, inside, outside, _ = world
     probes = (
+        ("supply-observation.save", {"actor": actor, "values": {"patient_id": inside, "visit_id": rows["visit"]["visit_id"]}}),
+        ("supply-observation.save", {"actor": actor, "values": {
+            "patient_id": inside, "basis_prescription_id": rows["rx"]["prescription_id"]}}),
         # values の中の visit・episode・copied_from が範囲外の行を指す書込み
         ("episode.create", {"actor": actor, "values": {"visit_id": rows["visit"]["visit_id"]}}),
         ("work_item.create", {"actor": actor, "values": {"episode_id": rows["episode"]["episode_id"],
