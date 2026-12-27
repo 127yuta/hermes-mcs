@@ -49,7 +49,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
   actions.controls.append(grid, submit);
   form.append(actions.box);
   const reset = guardForm(form, label, inline ? dirty => {
-    actions.message.textContent = dirty ? "保存できていません。" : "";
+    actions.message.textContent = dirty ? "入力した内容は未登録です。" : "";
   } : null);
   if (draft) {
     // Only the caller knows the identity and version. Constructing a request here would run submit logic.

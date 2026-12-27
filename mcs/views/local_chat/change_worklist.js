@@ -44,8 +44,13 @@ function changeWorkAction(row, current, remember, reload, deny) {
   group.identity = name;
   group.forVisit = row.for_visit;
   group.verified = true;
-  // A pending read suspends submission without retiring a previously verified draft.
-  group.suspend = () => {if (group.verified) group.verified = null;};
+  // Keep the original draft owner throughout a read. Only a verified row can
+  // start a new save or apply a recovered draft.
+  group.setVerified = verified => {
+    if (verified === group.verified) return;
+    group.verified = verified;
+    for (const form of group.details?.querySelectorAll("form") || []) form.refreshDraftAvailability?.();
+  };
   const live = () => group.verified && group.isConnected && current() && scopeAllowsPatient(patient) && canReadChangeWork();
   group.append(el("div", null, "change-task", changeWorkSummary(row, row.for_visit != null), button));
   button.onclick = () => {
@@ -82,7 +87,7 @@ function changeWorkAction(row, current, remember, reload, deny) {
         const page = hc.page, screen = hc.mode;
         const mounted = () => hc.page === page && hc.mode === screen && page.contains(group) && group.contains(group.details);
         group.details.writeOwner = {current: mounted, reload,
-          permitsDraft: canReadChangeWork, editable: () => group.verified !== false};
+          permitsDraft: canReadChangeWork, editable: live};
         group.details.onReferenceInvalid = error => {
           if (mounted() && pharmacyReferenceDenied(error)) deny();
         };
@@ -121,7 +126,7 @@ function changeWorkGaps(page, reload) {
 // Preserve the editor and its own draft identity. Do not rebind it to a different day, thread or use.
 function verifyChangeEditors(root, page, day, reload, current) {
   for (const group of root.querySelectorAll(".change-action")) {
-    group.verified = Boolean(page?.items.some(item => item.for_visit === group.forVisit && changeWorkKey(item) === group.workKey));
+    group.setVerified(Boolean(page?.items.some(item => item.for_visit === group.forVisit && changeWorkKey(item) === group.workKey)));
     group.querySelector("button").disabled = !group.verified;
   }
   root.querySelector(".change-recheck")?.remove();
@@ -234,7 +239,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       const action = retained || changeWorkAction(row, () => current(), remember, () => load(siteToday(), true), deny);
       if (retained) {
         editors.delete(key);
-        action.verified = true;
+        action.setVerified(true);
         const button = action.querySelector("button");
         button.disabled = false;
         button.setAttribute("aria-label", [button.textContent, action.identity, row.label, ...changeWorkSubject(row),
@@ -248,7 +253,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       linked.set(key, action.querySelector("button"));
     }
     for (const action of editors.values()) {
-      action.verified = false;
+      action.setVerified(false);
       action.querySelector("button").disabled = true;
       const li = addRow(action.identity, action.identity + "　更新前の入力", action);
       li.append(el("p", "元の作業を確認できません。入力を残し、保存を止めています。", "state-note", {role: "status"}),
@@ -297,7 +302,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       for (const action of box.querySelectorAll(".change-action")) {
         // Once the user has discarded a retired editor it must stay gone, even if the GET fails.
         if (!action.verified && !hasEditors(action)) action.closest(".today-board-row").remove();
-        action.suspend();
+        action.setVerified(false);
       }
     } else clear();
     date = day;
@@ -351,7 +356,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
         }
         clear();
       }
-      else for (const action of box.querySelectorAll(".change-action")) action.suspend();
+      else for (const action of box.querySelectorAll(".change-action")) action.setVerified(false);
     } else if (box.isConnected && date && !screenSignal?.aborted) {
       // Do not link a revised deadline to a button bound to an earlier entry of the same thread.
       return load(siteToday(), false, contacts?.reread({verify: true}));
@@ -419,14 +424,17 @@ function scheduleWorkDay(day, batch) {
     document.removeEventListener?.("visibilitychange", visible);
   }
   function visible() {
-    if (document.hidden) reads.cancel();
+    if (document.hidden) {
+      reads.cancel();
+      for (const {slot} of mounted()) slot.querySelector(".change-action")?.setVerified(false);
+    }
     else void load();
   }
   async function load() {
     if (!valid()) return;
     for (const {slot} of mounted()) {
       const action = slot.querySelector(".change-action");
-      if (action) action.suspend();
+      if (action) action.setVerified(false);
     }
     const {current, signal} = reads.begin(valid);
     const visits = [...new Set(mounted().map(item => item.visit.visit_id))].join(",");

@@ -660,29 +660,46 @@ module.exports.push(whenPharmacy(collected("1588 入力を保ったまま訪問�
 module.exports.push(whenPharmacy(collected("1588 復帰時の古い一覧が回答後に届いても期限を戻さない",
   () => refreshBesideDraft(true))));
 
-async function draftDuringWorkRead(mode) {
+async function draftDuringWorkRead(mode, schedule = false) {
   await workday(async ({home, host, signal, rows, reply}) => {
     const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true}), saved = sandbox.crypto;
-    let release, finish, form, saves = 0;
+    let release, finish, finishDrop, form, slot, saves = 0;
     try {
       home.patient = null;
       sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
-      const row = rows[3], route = "hc/pharmacy/change-worklist";
+      const row = {...rows[3], for_visit: schedule ? 1 : undefined}, route = "hc/pharmacy/change-worklist";
       h.answers[route] = reply([row]);
       h.answers["hc/pharmacy/outcomes"] = {count: 1, plans: [], items: [{
         patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", version: 0,
         sent_at: DAY + "T08:00", target_drug: "合成薬", history: [], lines: []}]};
       h.writes["editor-draft"] = body => {
-        const value = mode === "restore" && body.op === "read" ? '[[0,"合成の旧入力"]]' : body.value ?? null;
+        const value = mode.startsWith("restore") && body.op === "read" ? '[[0,"合成の旧入力"]]' : body.value ?? null;
         const result = {ok: true, data: {value, version: "a".repeat(64)}};
         if (mode === "restore" && h.posts.length === 2) return new Promise(resolve => {finish = () => resolve(result);});
         if (body.op === "save" && ++saves === 1) return new Promise(resolve => {finish = () => resolve(result);});
+        if (body.op === "drop" && mode === "discard-pending") return new Promise(resolve => {finishDrop = () => resolve(result);});
         return result;
       };
-      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
-      host.append(panel.box);
-      await panel.load(DAY);
-      const group = panel.box.querySelector(".change-action");
+      let reload;
+      if (schedule) {
+        home.mode = "visits";
+        slot = sandbox.el("div");
+        host.append(slot);
+        sandbox.scheduleWorkDay(DAY, [{slot, visit: {visit_id: 1, patient_id: 1}, same: () => true}]);
+        await settle();
+        const visible = require("../runtime").listeners.visibilitychange.at(-1);
+        reload = () => {
+          document.hidden = true; visible();
+          document.hidden = false; visible();
+        };
+      } else {
+        const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+        slot = panel.box;
+        host.append(slot);
+        reload = () => panel.load(DAY);
+        await reload();
+      }
+      const group = slot.querySelector(".change-action");
       button(group, "評価を開く").click();
       await group.details.ontoggle();
       button(group, "再評価を記録").click();
@@ -697,7 +714,29 @@ async function draftDuringWorkRead(mode) {
       }
       const field = form.querySelector('[name="evidence"]');
       const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
+      const readAgain = outcome => {
+        h.answers[route] = () => new Promise((resolve, reject) => {
+          release = () => outcome === "failed" ? reject(new Error("合成の通信失敗")) :
+            resolve(reply([outcome === "revised" ? {...row, version: 2} : row]));
+        });
+        return reload();
+      };
       emit("focusin");
+      if (mode === "restore-pending") {
+        await settle();
+        const restore = form.querySelector(".editor-draft-actions").querySelector("button");
+        sandbox.trackEditor(form, true);
+        const reload = readAgain("verified");
+        await restore.onclick();
+        assert.equal(h.posts.length, 1);
+        assert.equal(field.value, "");
+        release(); await reload; await settle();
+        assert.ok(group.verified && !restore.disabled && restore.isConnected);
+        await restore.onclick();
+        assert.equal(h.posts.length, 2);
+        assert.equal(field.value, "合成の旧入力");
+        return;
+      }
       if (mode === "restore") {
         await settle();
         const button = form.querySelector(".editor-draft-actions").querySelector("button");
@@ -714,11 +753,58 @@ async function draftDuringWorkRead(mode) {
       emit("input"); emit("focusout");
       await settle();
       assert.equal(saves, 1);
-      h.answers[route] = () => new Promise((resolve, reject) => {
-        release = () => mode === "failed" ? reject(new Error("合成の通信失敗")) :
-          resolve(reply([mode === "revised" ? {...row, version: 2} : row]));
-      });
-      const refresh = panel.load(DAY);
+      if (mode === "discard-pending") {
+        finish(); await settle();
+        const refresh = readAgain("verified");
+        field.value += " 破棄する追記";
+        emit("input");
+        let left = false;
+        const leaving = sandbox.leaveEditors(group, () => {left = true;}, {reloading: true});
+        await settle();
+        assert.ok(finishDrop && !left);
+        release(); await refresh; await settle();
+        finishDrop(); await leaving;
+        emit("focusout"); await settle();
+        assert.equal(left, true);
+        assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
+        return;
+      }
+      if (["late", "pending", "queued", "pending-revised"].includes(mode)) {
+        if (mode === "queued") {
+          finish(); await settle();
+          field.value += " 追記";
+          emit("input");
+        }
+        const refresh = readAgain(mode === "late" ? "failed" : mode === "pending-revised" ? "revised" : "verified");
+        if (mode === "late") {release(); await refresh; await settle();}
+        if (mode !== "queued") {
+          field.value += " 追記";
+          emit("input");
+          finish();
+        }
+        emit("focusout"); await settle();
+        assert.equal(saves, 1);
+        assert.doesNotMatch(content(form), /一時保存済み/);
+        assert.match(content(form), /一時保存していません/);
+        assert.equal(field.value, "合成の聴取 追記");
+        if (mode === "late") {
+          const retry = readAgain("verified");
+          release(); await retry;
+        } else {release(); await refresh;}
+        await settle();
+        emit("focusout"); await settle();
+        if (mode === "pending-revised") {
+          assert.equal(saves, 1);
+          assert.doesNotMatch(content(form), /一時保存済み/);
+        } else {
+          assert.equal(saves, 2);
+          assert.match(h.posts.at(-1)[1].value, /合成の聴取 追記/);
+          assert.match(content(form), /一時保存済み（未登録）/);
+          assert.doesNotMatch(content(form), /保存できていません/);
+        }
+        return;
+      }
+      const refresh = readAgain(mode);
       assert.ok(!group.verified);
       const moved = {actor: 2, patient: 9, csrf: "changed", assignmentRevision: "reassigned", page: sandbox.el("main"), staff: []};
       if (mode in moved) home[mode] = moved[mode];
@@ -742,6 +828,7 @@ async function draftDuringWorkRead(mode) {
       assert.equal(new Set(h.posts.map(([, body]) => body.key)).size, 1);
     } finally {
       if (form) sandbox.trackEditor(form, false);
+      slot?.refreshActorRead?.();
       sandbox.crypto = saved;
       h.restore();
     }
@@ -749,4 +836,10 @@ async function draftDuringWorkRead(mode) {
 }
 for (const mode of ["verified", "revised", "failed", "actor", "patient", "staff", "assignmentRevision", "csrf", "page", "detached", "restore"]) {
   module.exports.push(whenPharmacy(collected("1588 作業照合中の再評価の一時保存 " + mode, () => draftDuringWorkRead(mode))));
+}
+for (const schedule of [false, true]) {
+  for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending"]) {
+    module.exports.push(whenPharmacy(collected("1588 再照合中の追記 " + (schedule ? "予定 " : "今日 ") + mode,
+      () => draftDuringWorkRead(mode, schedule))));
+  }
 }

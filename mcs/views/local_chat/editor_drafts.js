@@ -163,11 +163,11 @@ function editorDraftTransport({request, status, live, restored, audience = false
     // Leaving abandons the current input only. A prior draft still awaiting a choice belongs to neither action.
     return leaving ? clearing.then(ok => ok || current() && held) : clearing;
   }
-  function pause() {
+  function pause(reason = "invalid") {
     cancel();
     desired = undefined;
     revision++;
-    if (!held && !retireOnly && !needsRead && current()) show("invalid");
+    if (!held && !retireOnly && !needsRead && current()) show(reason);
   }
   async function verify() {
     if (!current() || needsRead || !held) return false;
@@ -316,13 +316,14 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   };
   const states = {
     invalid: "入力途中の値があるため一時保存を待っています。",
+    unverified: "元の作業を確認できるまで、追記は一時保存していません。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
   };
   function begin() {
-    if (active || !form.isConnected || !permitted() || !editable() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
+    if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
     const {actor, patient, mode, scope, assignmentRevision, csrf} = hc;
     const level = hc.meta?.write_level;
     if (!["nonclinical_write", "clinical_draft", "clinical_confirm"].includes(level)) return;
@@ -353,7 +354,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
-    let refreshChoice;
+    let refreshChoice, queued = false, deferred = false;
     // Use the same explicit-edit rule for recovery, replacement and every subsequent save.
     const changes = () => fields.flatMap((f, i) => {
       const changed = f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
@@ -369,18 +370,20 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       const message = el("span");
       let checking = false, refused = false, previous;
       function refresh(invalid = incomplete(), changed = changes().length > 0) {
-        const state = invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+        const state = !editable() ? "unverified" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
           refused || !applicable() ? "incompatible" : "restore";
         const busy = composing || checking || applying;
         restore.disabled = busy || state !== "restore";
-        discard.disabled = busy || invalid;
+        discard.disabled = busy || invalid || state === "unverified";
         if (previous === state) return true;
         previous = state;
         restore.hidden = state !== "restore" && state !== "checking";
+        discard.hidden = state === "unverified";
         discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
         message.textContent = {
           restore: "前の下書きがあります。",
           checking: "前の下書きを確認中…",
+          unverified: "元の作業を確認できるまで、前の下書きは復元も置換もできません。",
           replace: "今の入力は未保存です。前の下書きが残っています。",
           invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
           incompatible: "入力欄が変わったため、前の下書きは復元できません。"
@@ -420,14 +423,23 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
     const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+      queued = code === "pending";
       refreshChoice = null;
-      display(states[code] || "");
+      display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
-    active = {stream, sameOwner, clean: () => structure() && !changes().length, composing: () => refreshChoice?.(), edit() {
+    // Pausing an unsent edit advances its revision. An older acknowledgement
+    // can update the server version, but cannot mark the new text as saved.
+    function deferEdit() {
+      deferred = true;
+      stream.pause("unverified");
+      refreshChoice?.();
+    }
+    function edit() {
       if (!editable()) {
-        display("元の記録を確認できないため、追記は一時保存していません。");
+        deferEdit();
         return false;
       }
+      deferred = false;
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
@@ -439,8 +451,21 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (values.length) stream.change(JSON.stringify(values));
       else stream.clear();
       return true;
-    }};
-    stream.start();
+    }
+    active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
+      composing: () => refreshChoice?.(), cancelDeferred() {queued = deferred = false;}};
+    form.refreshDraftAvailability = () => {
+      if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
+      if (!editable()) {
+        if (queued) deferEdit();
+        else refreshChoice?.();
+        return;
+      }
+      stream.start();
+      if (deferred && !composing && !applying) active.edit();
+      else refreshChoice?.();
+    };
+    if (editable()) stream.start();
   }
   const update = event => {
     if (!applying && !composing && !event.isComposing && event.target.closest?.("[data-draft-bound]") === form) {
@@ -467,6 +492,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     if (composing || applying) return false;
     const editor = active;
     if (!editor) return true;
+    editor.cancelDeferred();
     const retired = await editor.stream.retire();
     if (editor !== active) return false;
     if (!editor.sameOwner()) {
@@ -477,6 +503,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   }, clear(options) {
     if ((options?.leaving || options?.discard) && (composing || applying)) return Promise.resolve(false);
     if (!active) return;
+    active.cancelDeferred();
     clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
