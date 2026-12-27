@@ -88,6 +88,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### お知らせの期限判定と下書きを破棄した後の再入力を修正
+
+- 破棄を待つ間に入力が変わった場合は、入力欄を初期化しません。
+- 根拠: mcs/homecare/core/homecare_api.py、mcs/views/local_chat/collab_composer.js
+
 #### 連絡の入力を破棄するときに伝える文面の下書きも破棄
 
 - 確認画面で戻ったときは、連絡のメモも文面も残ります。
