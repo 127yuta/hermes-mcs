@@ -1040,7 +1040,7 @@ class SemanticRevival(unittest.TestCase):
         self.assertIsNone(lookup([1]))
         self.assertFalse(clear(immediate, [1]))
 
-    def test_suppressed_preparation_attempt_needs_receipt_and_unsent_progress_after_batch_release(self):
+    def test_preparation_attempt_needs_receipt_and_unsent_progress_after_batch_release(self):
         import notify_batch
         import notify_flush
         import semantic_send_gate as gate
@@ -1056,18 +1056,33 @@ class SemanticRevival(unittest.TestCase):
         notify_flush._fail_event(self.ledger, current(), {}, {"failed": 0}, OSError("synthetic"))
         self.assertEqual(current()["attempts"], 1)
         self.assertEqual(notify_batch.release_immediate(self.ledger, {}, 1800000001), 2)
-        notify_flush._fail_event(self.ledger, current(), {}, {"suppressed": 0}, gate.StaleSend("src_event_ineligible"))
-        self.assertEqual(current()["state"], "suppressed")
         lookup = partial(semantic_notice.origin_event_id, self.db, 1, [1])
+        self.assertEqual(current()["state"], "failed")
+        self.assertIsNotNone(current()["next_try"])
         immediate = lookup()
         self.assertGreater(immediate, notice)
+        scheduled = current()["next_try"]
         with self.db:
-            for progress in ({"next": 1, "sent": ["42"]}, {"sending": 1}, {"invalid_progress": True}):
-                self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?", (json.dumps(progress), notice))
+            for invalid in (None, -1, float("inf"), "unknown"):
+                self.db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (invalid, notice))
                 self.assertIsNone(lookup())
-            self.db.execute("UPDATE notify_outbox SET progress=NULL,payload=json_remove(payload,'$.notice_receipt_id') "
-                            "WHERE event_id=?", (notice,))
-            self.assertIsNone(lookup())
+            self.db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (scheduled, notice))
+        for state in ("failed", "suppressed"):
+            if state == "suppressed":
+                notify_flush._fail_event(self.ledger, current(), {}, {"suppressed": 0},
+                                         gate.StaleSend("src_event_ineligible"))
+            self.assertEqual(current()["state"], state)
+            self.assertEqual(lookup(), immediate)
+            with self.db:
+                original = current()
+                for progress in ({"next": 1, "sent": ["42"]}, {"sending": 1}, {"invalid_progress": True}):
+                    self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?", (json.dumps(progress), notice))
+                    self.assertIsNone(lookup())
+                self.db.execute("UPDATE notify_outbox SET progress=NULL,payload=json_remove(payload,'$.notice_receipt_id') "
+                                "WHERE event_id=?", (notice,))
+                self.assertIsNone(lookup())
+                self.db.execute("UPDATE notify_outbox SET payload=?,progress=? WHERE event_id=?",
+                                (original["payload"], original["progress"], notice))
 
     def test_shared_batch_can_release_every_post_of_its_first_patient(self):
         import notify_batch

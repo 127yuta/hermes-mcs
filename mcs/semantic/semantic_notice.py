@@ -300,8 +300,9 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
     # for the same message. A correction can have a separately recorded origin.
     unavailable = set()
     for row in db.execute(
-            f"SELECT event_id,{_origin_fields()} FROM notify_outbox "
-            f"WHERE project_id=? AND {restriction}", (project_id,)):
+            f"SELECT event_id,{_origin_fields()},"
+            "typeof(next_try) IN ('integer','real') AND next_try BETWEEN 0 AND 1.7976931348623157e308 AS scheduled "
+            f"FROM notify_outbox WHERE project_id=? AND {restriction}", (project_id,)):
         payload = _origin_payload(row)
         ids = _notice_targets(payload)
         if not ids:
@@ -334,9 +335,11 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
         if event_id >= row["event_id"]:
             return None
         source = _arrival_row(db, project_id, event_id)
-        # A failed preparation can leave attempts on a stale, never-sent
-        # notice. Its receipt still belongs to the retired batch only.
-        historical = row["state"] == "accepted" or (row["state"] == "suppressed" and _send_never_began(row))
+        # A correction can precede the retry that closes a stale notice.
+        # Its verified receipt still consumes only the retired batch.
+        retrying = row["state"] == "failed" and row["scheduled"] and row["attempts"] > 0
+        historical = row["state"] == "accepted" or (
+            (row["state"] == "suppressed" or retrying) and _send_never_began(row))
         identity = _arrival_identity(db, project_id, source, ids, historical_notice=payload if historical else None)
         if identity is None:
             return None
