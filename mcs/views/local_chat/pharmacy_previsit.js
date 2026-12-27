@@ -63,9 +63,13 @@ function previsitReview(patientId, current, readPart = api) {
         [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
       else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));
       follow.append(pharmacyEvidence("元の訪問記録を見る", async () => {
-        const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId});
-        const record = records.find(row => row.record_id === source.record_id && row.patient_id === patientId);
-        return record && source.version === record.version && source.visit_version === record.visit_version ? pharmacyRecordContents(record) : null;
+        if (sheet.patient_id !== patientId || ![source.record_id, source.visit_id, source.version, source.visit_version]
+          .every(value => Number.isSafeInteger(value) && value > 0)) return null;
+        const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId, record_id: source.record_id});
+        const record = records.length === 1 && records[0];
+        return record && record.patient_id === patientId && record.record_id === source.record_id &&
+          record.visit_id === source.visit_id && record.status === "confirmed" && record.version === source.version &&
+          record.visit_version === source.visit_version ? pharmacyRecordContents(record) : null;
       }, reload));
     } else follow.append(el("p", "確定した訪問の記録がまだありません。", "hc-quiet"));
     area.append(change, next, follow);

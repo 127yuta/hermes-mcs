@@ -887,6 +887,43 @@ async function checkPharmacyOfficeScreen() {
     delete sandbox.__scope;
   }
 }
+async function checkPrevisitRecordEvidence() {
+  const run = code => vm.runInContext(code, sandbox);
+  if (!run("Boolean(hc.modules.pharmacy)")) return;
+  const api = sandbox.api, requests = [];
+  const source = {record_id: 4, visit_id: 9, visit_date: "2026-12-01", visit_status: "done", version: 2, visit_version: 3};
+  const sheet = {patient_id: 7, prescription_diff: {state: "none", evidence: [], items: []},
+    carryover: {items: [], evidence: [source]}};
+  const record = {...source, patient_id: 7, visit_kind: "core.other", status: "confirmed", guidance: "合成の指導内容"};
+  let records = [record];
+  try {
+    sandbox.api = async (route, params) => {
+      requests.push([route, structuredClone(params)]);
+      return {records};
+    };
+    const review = run("previsitReview")(7, () => true, async () => ({sheet}));
+    await settle();
+    const detail = review.node.querySelector(".review-evidence");
+    assert.deepEqual(requests, []);
+    const toggle = async open => {detail.open = open; await detail.ontoggle();};
+    await toggle(true);
+    assert.deepEqual(requests, [["hc/pharmacy/visit-records", {patient_id: 7, record_id: 4}]]);
+    assert.match(content(detail), /合成の指導内容/);
+    for (const change of [{patient_id: 8}, {record_id: 5}, {visit_id: 10}, {version: 3}, {visit_version: 4}, {status: "draft"}]) {
+      await toggle(false);
+      records = [{...record, ...change}];
+      await toggle(true);
+      assert.doesNotMatch(content(detail), /合成の指導内容/);
+      assert.match(content(detail), /表示後に記録が変わりました/);
+    }
+    const count = requests.length;
+    source.record_id = null;
+    await toggle(false);
+    await toggle(true);
+    assert.equal(requests.length, count, "a missing selector must not read the whole history");
+  } finally {sandbox.api = api;}
+}
+
 // The one-page review and the visit candidates: a failed trend read says so and can be read again; a candidate only
 // opens that day's schedule.
 async function checkPharmacyExpectationAndCandidates() {
@@ -1054,6 +1091,7 @@ function rxHistoricalRecord(extra = {}) {
 module.exports = [
   direct(checkCooperationScreens),
   direct(checkPharmacyOfficeScreen),
+  direct(checkPrevisitRecordEvidence),
   direct(checkPharmacyExpectationAndCandidates),
   direct(checkGroupLinkScreens),
   direct(checkModuleCheckRules),

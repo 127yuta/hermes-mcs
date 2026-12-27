@@ -55,6 +55,45 @@ class OnsiteReads(unittest.TestCase):
             with self.assertRaises(sqlite3.OperationalError):
                 self.read(route, **params)
 
+    def test_carryover_record_after_change_of_visit_kind(self):
+        older = self.visit("2026-01-01")
+        self.record(older, confirm=True)
+        current = self.visit("2026-02-02")
+        self.record(current, confirm=True)
+        visit = kit.visits.visit(self.db, current)
+        kit.visits.update(self.db, kit.REGISTRY, current, {"kind": "core.other"},
+                          expected_version=visit["version"], actor=self.actor)
+        sheet = self.read("previsit-sheet", patient=self.pid)["sheet"]
+        source, = sheet["carryover"]["evidence"]
+        self.assertEqual(source["visit_id"], current)
+        full = self.read("visit-records", patient_id=self.pid)
+        row = full["records"][0]
+        self.assertEqual(row["visit_kind"], "core.other")
+        with self.assertRaisesRegex(ValueError, "not_found"):
+            self.read("visit-records", patient_id=self.pid, visit=current)
+        self.db.execute("UPDATE pharmacy_visit_records SET guidance=CAST(X'FF' AS TEXT) WHERE visit_id=?", (older,))
+        self.assertEqual(self.read("visit-records", patient_id=self.pid, record_id=source["record_id"]),
+                         {**full, "records": [row]})
+        with self.assertRaises(sqlite3.OperationalError):
+            self.read("previsit-sheet", patient=self.pid)
+
+    def test_record_selector_requires_both_scopes_and_exact_patient(self):
+        self.record(self.visit("2026-01-01"), confirm=True)
+        row, = self.read("visit-records", patient_id=self.pid)["records"]
+        other = kit.patient(self.db, self.actor)["patient_id"]
+        kit.links.link(self.db, other, 12, actor=self.actor)
+        record = row["record_id"]
+        for allowed in (None, (11, 12)):
+            self.assertEqual(self.read("visit-records", patient_id=other, record_id=record, allowed=allowed)["records"], [])
+        for allowed in ((11,), (12,)):
+            with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                self.read("visit-records", patient_id=other, record_id=record, allowed=allowed)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("visit-records", patient_id=self.pid, record_id=record + 1)
+        for params in ({"record_id": ""}, {"record_id": 0}, {"record_id": record, "visit": row["visit_id"]}):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.read("visit-records", patient_id=self.pid, **params)
+
     def test_visit_and_patient_must_both_be_in_scope_and_match(self):
         other = kit.patient(self.db, self.actor)["patient_id"]
         kit.links.link(self.db, other, 12, actor=self.actor)

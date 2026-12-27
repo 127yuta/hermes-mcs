@@ -267,13 +267,20 @@ def _read_conversation_marks(db, params, ctx):
 
 def _read_visit_records(db, params, ctx):
     patient_id = _id(params.get("patient_id"))
-    visit_id = None
-    if "visit" in params:
+    visit_id = record_id = None
+    if "record_id" in params:
+        if "visit" in params:
+            raise ValueError("bad_request")
+        # A historical record remains readable after its visit has changed kind.
+        record_id = _id(params["record_id"])
+        homecare_links.require_row_patient_scope(db, "pharmacy_visit_records", "record_id", record_id, ctx.allowed)
+    elif "visit" in params:
         visit = _pharmacy_visit(db, params, ctx)
         if visit["patient_id"] != patient_id:
             raise ValueError("not_found")
         visit_id = visit["visit_id"]
-    return {"records": records_reports.of_patient(db, patient_id, visit_id=visit_id), "limits": records_reports.TEXT_LIMITS}
+    rows = records_reports.of_patient(db, patient_id, visit_id=visit_id, record_id=record_id)
+    return {"records": rows, "limits": records_reports.TEXT_LIMITS}
 
 
 def _read_chart_copy(db, params, ctx):
