@@ -20,6 +20,11 @@ def _question(kind, ident, version, title, text, day, *, scope=None, physical=Fa
                 day=day or "", methods=methods, physical=physical, scope=scope, **extra)
 
 
+def carryover_version(origin, target, mark, version, order, recheck):
+    """The visit list and the individual questions must agree on current handover evidence."""
+    return payload_hash([origin, target, mark, version, order, bool(recheck)])
+
+
 def _carryovers(db, patient, visit):
     rows = homecare_carryovers.for_patient(db, patient, target_id=visit["visit_id"])
     # A corrected contributor invalidates the final mark, but not another visit's valid scope.
@@ -36,8 +41,8 @@ def _carryovers(db, patient, visit):
         last = marks[-1]["mark_id"] if marks else 0
         carried = next((mark for mark in reversed(marks) if mark["visit_id"] == visit["visit_id"]
                         and not mark["recheck"] and mark["action"] == "carried"), None)
-        version = payload_hash([row["from_visit_version"], row["target_version"], last, row["version"],
-                                row["order"], row["recheck"]])
+        version = carryover_version(row["from_visit_version"], row["target_version"], last, row["version"],
+                                    row["order"], row["recheck"])
         question = _question("carryover", row["carryover_id"], version, row["body"], row["body"],
                         row["from_visit_date"], origin=row["from_visit_id"], actor_name=row["actor_name"],
                         order=row["order"], order_reason=row["order_reason"], mark_version=row["version"],
@@ -46,8 +51,8 @@ def _carryovers(db, patient, visit):
                         latest_mark=last, recheck=bool(row.get("recheck")))
         if carried and carried["mark_id"] == last and carried["visit_version"] == visit["version"]:
             prior = marks[-2] if len(marks) > 1 else {}
-            old = payload_hash([row["from_visit_version"], row["target_version"], prior.get("mark_id", 0),
-                                row["version"] - 1, row["order"], bool(prior.get("recheck"))])
+            old = carryover_version(row["from_visit_version"], row["target_version"], prior.get("mark_id", 0),
+                                    row["version"] - 1, row["order"], prior.get("recheck"))
             question["prior_key"] = _question("carryover", row["carryover_id"], old, "", "", "")["key"]
         question["_recheck_id"] = next((m["mark_id"] for m in reversed(marks) if m["recheck"]
                                         and m["mark_id"] not in traced and m["action"] != "carried"), 0)

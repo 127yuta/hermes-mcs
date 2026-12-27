@@ -27,6 +27,19 @@ async function compare() {
     const first = sandbox.pharmacyVisitEffort({...visit, visit_history: {...visit.visit_history, status: "insufficient"}});
     assert.match(content(first), /初回の聞き取り.*実績不足/);
     assert.doesNotMatch(content(first), /中央値/);
+    for (const present of [null, false]) {
+      const work = {physical: 0, discharge: 0, present};
+      const pane = sandbox.pharmacyVisitEffort({...visit, visit_history: {...visit.visit_history, work}});
+      document.body.append(pane);
+      pane.open = true;
+      pane.ontoggle();
+      assert.match(content(pane), /集計開始日.*2025-12-03.*集計の締切.*2026-12-03 11:00/s);
+      if (present === null) {
+        assert.match(content(pane), /同席の指定は未取得/);
+        assert.doesNotMatch(content(pane), /該当する指定はありません/);
+      } else assert.match(content(pane), /該当する指定はありません/);
+      pane.remove();
+    }
     hc.actor = 2;
     details.ontoggle();
     assert.match(content(details), /画面を更新/);

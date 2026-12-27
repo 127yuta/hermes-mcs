@@ -4,12 +4,14 @@ from datetime import datetime, timedelta
 import sqlite3
 from statistics import median
 
+import homecare_carryovers
 from homecare_records import calendar_date, clock_minutes, clock_time
 from homecare_store import in_values
 import homecare_visits
 import pharmacy_discharge
 import pharmacy_home_observations
 import pharmacy_onsite_checks
+import pharmacy_onsite_sources
 from site_time import JST, observation_timestamp
 
 # Descriptive history only. This is not the scheduling rules' estimate or a production forecasting threshold.
@@ -82,6 +84,11 @@ def _summary(target, history, as_of, minimum):
     for row in history:
         if row["visit_id"] == target["visit_id"] or not start <= row["visit_date"] <= through:
             continue
+        # A plan on the boundary day must be known to precede the cutoff. Completed visits
+        # are compared by their actual intervals even when scheduled for later that day.
+        if row["status"] != "done" and row["visit_date"] == through:
+            if not clock_time(row["start_time"]) or _midnight(through) + clock_minutes(row["start_time"]) * 60 >= before:
+                continue
         reason = _excluded(row, target)
         if reason:
             excluded[reason] += 1
@@ -161,7 +168,7 @@ def reference(db, items, *, as_of=None, minimum=None, rows=None):
                 and row["version"] == item["version"] and calendar_date(row["visit_date"])):
             targets[row["visit_id"]] = row
     # Multiple appointments of one patient with the same boundaries share a cohort. Each target
-    # excludes just itself (one planned visit), so changing its ID does not change the distribution.
+    # starts on or after the cutoff and cannot change the distribution.
     summaries, result = {}, {}
     for key, row in targets.items():
         cohort = tuple(row[k] for k in ("patient_id", "kind", "visit_date", "start_time", "joined", "physician",
@@ -173,31 +180,59 @@ def reference(db, items, *, as_of=None, minimum=None, rows=None):
 
 
 def _present(db, visits, ctx, observations):
-    """Return an explicit condition, never a number of people or an assumption that they will be present."""
+    """Only an assigned, authenticated reader can distinguish no instruction from unavailable."""
     if ctx is None:
-        return set()
+        return {}
     try:
         actor = pharmacy_onsite_checks.reader(db, ctx)
     except ValueError:
-        return set()
+        return {}
     marks, args = in_values(visits)
     rows = db.execute(f"""
-        SELECT DISTINCT c.visit_id,c.source_kind,c.source_id,c.source_version,c.patient_id,v.visit_date
-        FROM pharmacy_onsite_checks c
-        JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
-          AND v.staff_id=c.actor AND v.version=c.visit_version AND v.status='planned'
-        WHERE c.visit_id IN ({marks}) AND c.actor=? AND c.action!='checked'
-          AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present')
+        SELECT v.visit_id AS target_id,v.patient_id,v.version,v.visit_date AS target_day,
+               c.source_kind,c.source_id,c.source_version,
+               f.version AS origin_version,f.visit_id,f.visit_date,f.status,f.actual_start_time,
+               f.actual_end_time,f.actual_end_next_day,
+               m.mark_id,m.recheck,
+               (SELECT count(*) FROM visit_carryover_marks a WHERE a.carryover_id=h.carryover_id) AS marks
+        FROM visits v LEFT JOIN pharmacy_onsite_checks c
+          ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id AND v.staff_id=c.actor AND v.version=c.visit_version
+          AND c.action!='checked' AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present')
           AND NOT EXISTS (SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
                           AND n.scope_key=c.scope_key AND n.version>c.version)
-          AND (c.source_kind!='carryover' OR EXISTS (
-              SELECT 1 FROM visit_carryovers h JOIN visits f ON f.visit_id=h.from_visit_id
-              WHERE h.carryover_id=c.source_id AND h.patient_id=c.patient_id AND f.status!='cancelled'
-                AND f.visit_date<=v.visit_date AND NOT EXISTS (
-                    SELECT 1 FROM visit_carryover_results m WHERE m.carryover_id=h.carryover_id
-                      AND m.action IN ('checked','withdrawn'))))""", (*args, actor))
-    return {r["visit_id"] for r in rows if r["source_kind"] != "observation" or
-            (r["patient_id"], r["source_id"], r["source_version"]) in observations[r["visit_date"]]}
+        LEFT JOIN visit_carryovers h ON c.source_kind='carryover' AND h.carryover_id=c.source_id
+          AND h.patient_id=c.patient_id AND NOT EXISTS (
+              SELECT 1 FROM visit_carryover_results a WHERE a.carryover_id=h.carryover_id
+                AND a.action IN ('checked','withdrawn'))
+        LEFT JOIN visits f ON f.visit_id=h.from_visit_id AND f.patient_id=v.patient_id AND f.status!='cancelled'
+          AND f.visit_id!=v.visit_id AND f.visit_date<=v.visit_date
+        LEFT JOIN visit_carryover_results m ON m.mark_id=(
+            SELECT max(a.mark_id) FROM visit_carryover_marks a WHERE a.carryover_id=h.carryover_id)
+        WHERE v.visit_id IN ({marks}) AND v.status='planned' AND v.staff_id=?""", (*args, actor))
+    result = {}
+    for row in rows:
+        key = row["target_id"]
+        visit = visits[key]
+        if visit["version"] != row["version"] or visit["patient_id"] != row["patient_id"]:
+            continue
+        result.setdefault(key, False)
+        if not row["source_kind"]:
+            continue
+        if row["source_kind"] == "observation":
+            if (row["patient_id"], row["source_id"], row["source_version"]) not in observations[row["target_day"]]:
+                continue
+        if row["source_kind"] == "carryover":
+            if not row["visit_id"]:
+                continue
+            # The join excludes cancelled, later and identical sources. A planned target
+            # can only be earlier or of unknown order under the shared actual-time rules.
+            order = "earlier" if homecare_carryovers.earlier_visit(row, visit) else "unknown"
+            version = pharmacy_onsite_sources.carryover_version(row["origin_version"], row["version"],
+                row["mark_id"] or 0, row["marks"] + 1, order, row["recheck"])
+            if row["source_version"] != version:
+                continue
+        result[key] = True
+    return result
 
 
 def work(db, appointments, *, ctx=None):
@@ -225,5 +260,5 @@ def work(db, appointments, *, ctx=None):
         result[key] = {"initial": visit["kind"] == "pharmacy.transition_initial",
                        "physical": pending[day].get(pid, 0) if day in pending else None,
                        "discharge": discharge.get(pid, {}).get("pending"),
-                       "present": key in presence if presence is not None else None}
+                       "present": presence.get(key) if presence is not None else None}
     return result

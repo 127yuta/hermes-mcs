@@ -35,7 +35,7 @@ function pharmacyVisitEffort(visit) {
       ["予定", visit.planned_minutes == null ? "時間未定" : visit.planned_minutes + "分"], ["参考実績", description]];
     if (actual) fields.push(["範囲", history.low + "～" + history.high + "分"],
       ["集計した時間", history.source === "actual" ? "訪問の実績開始から終了まで" : "薬局で記録した到着から訪問終了まで"]);
-    if (history.from) fields.push(["対象期間", history.from + " から " + history.before.slice(0, 16).replace("T", " ") + " まで"],
+    if (history.from) fields.push(["集計開始日", history.from], ["集計の締切", history.before.slice(0, 16).replace("T", " ")],
       ["比較条件", [kindLabel(visit.kind), history.facility ? "施設" : "居宅", history.joined ? "同行あり" : "同行なし",
         history.physician ? "医師同行あり" : ""].filter(Boolean).join("・")]);
     if (history.excluded) fields.push(["除外", excluded.join("、") || "なし"]);

@@ -145,7 +145,7 @@ def test_progress_of_visible_visits_survives_history_failure_and_excludes_unlist
     planned = _appointment(db, actor, patient)
     kit.old_row(db, "pharmacy_visit_episodes", patient_id=patient, visit_id=planned["visit_id"], phase="departed",
                 departed_at=_at(DAY, "09:45"), version=7)
-    delivery = _appointment(db, actor, patient, kind="pharmacy.delivery")
+    delivery = _appointment(db, actor, patient, kind="pharmacy.delivery", start_time="09:00")
     unrelated = _appointment(db, actor, patient, kind="core.other")
     done = _appointment(db, actor, other, status="done")
     kit.old_row(db, "pharmacy_visit_episodes", patient_id=other, visit_id=done["visit_id"], phase="visit_finished")
@@ -183,7 +183,7 @@ def test_first_visit_lists_work_even_when_history_unavailable(db):
         pharmacy_preparation.attach_preparation(db, [target])
     seen.assert_called_once_with(db, {patient}, day=DAY, current=set())
     assert target["visit_history"] == {"status": "unavailable", "work": {
-        "initial": True, "physical": 2, "discharge": 1, "present": False}}
+        "initial": True, "physical": 2, "discharge": 1, "present": None}}
     assert target["planned_minutes"] == 15
     with patch.object(effort.pharmacy_home_observations, "pending_counts", side_effect=sqlite3.OperationalError):
         pharmacy_preparation.attach_preparation(db, [target])
@@ -205,11 +205,11 @@ def test_presence_belongs_to_current_visit_version_and_current_worker(db):
         return rows["visits"][0]["visit_history"]["work"]["present"]
 
     assert present(actor) is True
-    assert effort.work(db, {visit: target})[visit]["present"] is False
+    assert effort.work(db, {visit: target})[visit]["present"] is None
     new = kit.staff(db, actor, codes=("pharmacy.pharmacist",))["staff_id"]
-    assert present(new) is False
+    assert present(new) is None
     db.execute("UPDATE visits SET staff_id=?,version=version+1 WHERE visit_id=?", (new, visit))
-    assert present(actor) is False and present(new) is False
+    assert present(actor) is None and present(new) is False
 
 
 def test_schedule_drops_old_presence_when_the_original_observation_is_corrected(db):
@@ -242,3 +242,32 @@ def test_schedule_drops_old_presence_when_the_original_observation_is_corrected(
     assert present() is False
     db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (values["visit_id"],))
     assert present() is False
+
+
+def test_scheduled_exclusions_stop_before_the_clock_boundary(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = _appointment(db, actor, patient, visit_date="2026-10-07")
+    for clock in ("08:59", "09:00", "13:00", None):
+        _appointment(db, actor, patient, start_time=clock)
+    row = effort.reference(db, [target], as_of=_at(DAY, "09:00"))[target["visit_id"]]
+    assert row["excluded"] == {"planned": 1}
+
+
+def test_correcting_the_origin_retires_presence_even_before_replanning(db):
+    params = onsite._setup(db)
+
+    def present():
+        page = homecare_api.read(db, "schedule", {"date": "2026-12-02"}, **onsite._context(params))
+        return page["visits"][0]["visit_history"]["work"]["present"]
+
+    item = onsite._read(db, params)["items"][0]
+    onsite._write(db, params, onsite._body(params, item, action="plan", methods=["present"], reason="家族同席"))
+    assert present() is True
+    db.execute("UPDATE visits SET visit_date='2026-11-30',version=version+1 WHERE visit_id=?", (item["origin"],))
+    assert present() is False
+    fresh = onsite._read(db, params)["items"][0]
+    onsite._write(db, params, onsite._body(params, fresh, action="plan", methods=["remote"]))
+    assert present() is False
+    again = onsite._read(db, params)["items"][0]
+    onsite._write(db, params, onsite._body(params, again, action="plan", methods=["present"], reason="家族同席"))
+    assert present() is True
