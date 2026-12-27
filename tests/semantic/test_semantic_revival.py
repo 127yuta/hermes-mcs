@@ -777,6 +777,25 @@ class SemanticRevival(unittest.TestCase):
                         self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict))
                 self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (original, notice))
 
+    def test_held_state_survives_missing_reason_and_zero_attempts(self):
+        for degraded in (False, True):
+            with self.subTest(degraded=degraded), self.db:
+                event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2, 3]})
+                notice = self.add_bound_notice(event, degraded)
+                self.ledger.outbox_hold(notice, "send_outcome_unknown")
+                for progress in (None, "", "{}", '{"next":0,"sent":[]}', '{"hold_reason":""}', "bad"):
+                    self.db.execute("UPDATE notify_outbox SET progress=?,attempts=0 WHERE event_id=?",
+                                    (progress, notice))
+                    for strict in (False, True):
+                        origin = partial(semantic_notice.origin_event_id, self.db, 1, for_revival=strict)
+                        self.assertIsNone(origin([1]))
+                        self.assertEqual(origin([2]), None if degraded else event)
+                        self.assertEqual(origin([3]), event)
+                self.db.execute("UPDATE notify_outbox SET progress=NULL WHERE event_id=?", (notice,))
+                later = self.ledger.outbox_add_tx("new_messages", 1, {"source": "unread", "message_ids": [1]})
+                for strict in (False, True):
+                    self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict), later)
+
     def test_held_receipt_database_errors_propagate(self):
         event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
         notice = self.add_bound_notice(event)

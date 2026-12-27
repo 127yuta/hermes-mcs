@@ -164,7 +164,8 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
         event_id = payload.get("src_event_id")
         if progress is None or not positive(event_id):
             return None
-        if "hold_reason" in progress:
+        if row["held_notice"]:
+            # A missing reason or zero attempts cannot release a frozen delivery.
             # A frozen delivery blocks only its own source/target pairs.
             # Do not infer a distinct arrival from an unverified reference.
             try:
