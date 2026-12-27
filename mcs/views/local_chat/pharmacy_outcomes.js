@@ -81,12 +81,17 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
 function outcomeProgress(row) {
   const current = row.history.filter(outcomeLive);
   const uses = current.filter(e => e.kind === "use"), reviews = current.filter(e => e.kind === "assessment");
-  // Keep distinct uses of the same PRN line separate, even when the observation is on the next day.
-  const prn = new Set(row.lines.filter(line => line.line_kind === "prn").map(outcomeLineKey));
-  const individual = new Map();
-  for (const use of uses) {
-    if (use.result === "used" && use.source_kind === "direct" && prn.has(outcomeLineKey(use)))
-      individual.set(use.outcome_id, new Set());
+  // Repeated direct uses and PRN doses need an explicit link, even across midnight.
+  const separate = new Set(row.lines.filter(line => line.line_kind === "prn").map(outcomeLineKey));
+  const direct = uses.filter(e => e.result === "used" && e.source_kind === "direct");
+  const seen = new Set(), individual = new Map();
+  for (const use of direct) {
+    const key = outcomeLineKey(use);
+    if (seen.has(key)) separate.add(key);
+    seen.add(key);
+  }
+  for (const use of direct) {
+    if (separate.has(outcomeLineKey(use))) individual.set(use.outcome_id, new Set());
   }
   for (const review of reviews) individual.get(review.use_id)?.add(outcomeResult(review));
   const outstanding = [...individual.values()].filter(results => !results.size).length;
@@ -98,11 +103,11 @@ function outcomeProgress(row) {
   }
   const pending = !current.length || [...groups.values()].some(events => !events.some(e => e.kind === "assessment"));
   const useText = [...new Set(uses.map(outcomeResult))].join("・") || "実施の記録なし";
-  const unspecified = event => event.kind === "assessment" && !event.use_id && prn.has(outcomeLineKey(event));
+  const unspecified = event => event.kind === "assessment" && !event.use_id && separate.has(outcomeLineKey(event));
   const status = [outstanding ? `未評価の使用記録 ${outstanding}件` : pending && "未評価",
     individual.size > outstanding && `再評価済み ${individual.size - outstanding}件`,
     reviews.some(unspecified) && "使用回未特定の再評価あり",
-    ...new Set(reviews.filter(e => !prn.has(outcomeLineKey(e))).map(outcomeResult))].filter(Boolean).join("・");
+    ...new Set(reviews.filter(e => !separate.has(outcomeLineKey(e))).map(outcomeResult))].filter(Boolean).join("・");
   const useIds = new Set(uses.map(e => e.outcome_id));
   return {current, groups, individual, useIds, useText, status, unspecified};
 }
@@ -139,7 +144,8 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
   if (row.reflected_prescription_id && row.reflected_version !== row.reflection_version) {
     content.append(el("p", "反映当時の処方と現在の版が一致しません。対象薬を再確認してください。", "state-note"));
   }
-  if (!fixedUse && individual.size) {
+  if (!fixedUse && row.lines.some(line => line.line_kind === "prn" &&
+      groups.get(outcomeLineKey(line))?.some(e => individual.has(e.outcome_id)))) {
     content.append(el("button", "訪問前の1枚で頓用の経過を確認", "text-button", {type: "button", onclick: () => {
       if (valid()) setScreen("patients", {patient: row.patient_id, tab: "edit", section: "previsit"});
     }}));

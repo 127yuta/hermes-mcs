@@ -66,3 +66,33 @@ def test_outside_and_replaced_original(db):
     result = w.review()
     assert result["total"] == 0 and all(result["counts"][k] == 1 for k in ("undated", "unused", "proposal"))
     assert not any(k in result for k in ("ratio", "percent"))
+
+
+def test_assessment_revisions_are_chosen_at_cutoff_even_if_backdated(db):
+    w = Rounds(db)
+    ident = w.proposal()
+    use = w.outcome(ident)
+    row = w.record(ident, [use])
+    first = w.evaluate(ident, use, 1)
+
+    def correct(old, day, result):
+        values = dict(kind="assessment", result=result, item="準備", value="合成の観察", informant="本人",
+                      source_kind="direct", evidence="合成の確認", precision="minute", observed_at=day + "T11:30",
+                      reason="合成の訂正", use_id=use["outcome_id"])
+        return w.save("outcome.record", patient=w.patient, id=ident, inquiry_version=2, expected_version=old["version"],
+                      target_version=None, reflection_version=None, supersedes=old["outcome_id"], values=values)
+
+    def verify(day, category, assessment):
+        data = w.review(as_of=day)
+        assert data["counts"][category] == data["total"] == 1
+        detail = w.review(as_of=day, revision=data["revision"], patient=w.patient, detail=row["round_id"])["detail"]
+        assert detail["category"] == category
+        assert [e["outcome_id"] for e in detail["history"] if e["kind"] == "assessment"] == [assessment["outcome_id"]]
+
+    second = correct(first, "2026-12-14", "uncertain")
+    verify("2026-12-12", "assessed", first)
+    verify("2026-12-14", "difficult", second)
+    third = correct(second, "2026-12-13", "same")
+    verify("2026-12-12", "assessed", first)
+    verify("2026-12-13", "assessed", third)
+    verify("2026-12-14", "assessed", third)

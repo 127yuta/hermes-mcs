@@ -325,3 +325,21 @@ def test_migration_failure_rolls_back_then_reopens_twice(tmp_path, step):
             else:
                 assert row["history"] == []
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_regular_prescription_keeps_each_direct_use_until_its_own_review(db, case):
+    actor, pid, _, _ = case
+    first = append(db, case, 0, dict(USE, review_on="2026-12-11"))
+    later = append(db, case, 1, dict(USE, observed_at="2026-12-11T11:00", review_on="2026-12-12"))
+    append(db, case, 2, dict(REVIEW, use_id=first["outcome_id"]))
+    append(db, case, 3, dict(REVIEW, observed_at="2026-12-11T12:00"))
+    assert read(db, pid, filter="pending")["count"] == 1
+    due, = pharmacy_outcomes.pending_reviews(db, {pid})
+    assert due["outcome_id"] == later["outcome_id"] and due["review_on"] == "2026-12-12"
+    page = homecare_api.read(db, "pharmacy/change-worklist", {"date": due["review_on"], "actor": actor},
+                             registry=kit.REGISTRY, allowed={11},
+                             actor_context={"staff_id": actor, "auth_method": "session", "resident": True})
+    task, = page["items"]
+    assert task["kind"] == "assessment" and task["id"] == later["outcome_id"] and task["direct_use"]
+    append(db, case, 4, dict(REVIEW, observed_at="2026-12-11T13:00", use_id=later["outcome_id"]))
+    assert not read(db, pid, filter="pending")["count"] and not pharmacy_outcomes.pending_reviews(db, {pid})

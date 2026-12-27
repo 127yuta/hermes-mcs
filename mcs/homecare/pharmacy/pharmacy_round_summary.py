@@ -60,14 +60,22 @@ def _mine(db, allowed, actor, period, scope, focus=None):
 def _events(db, rows, cutoff):
     grouped = defaultdict(list)
     if rows:
+        # A later assessment correction cannot suppress the version visible at cutoff.
+        # Walk back through intermediate corrections, even when dates were moved backwards.
         for event in db.execute(f"""
-            WITH mine AS (SELECT * FROM pharmacy_intervention_rounds WHERE round_id IN (SELECT value FROM json_each(?))),
-            proposals AS ({outcomes._PROPOSAL_ROWS} AND i.inquiry_id IN (SELECT inquiry_id FROM mine)), {outcomes._LIVE}
-            SELECT m.round_id,x.* FROM mine m JOIN live x ON x.inquiry_id=m.inquiry_id AND x.patient_id=m.patient_id
+            WITH RECURSIVE mine AS (SELECT * FROM pharmacy_intervention_rounds WHERE round_id IN (SELECT value FROM json_each(?))),
+            proposals AS ({outcomes._PROPOSAL_ROWS} AND i.inquiry_id IN (SELECT inquiry_id FROM mine)),
+            visible AS ({outcomes._BOUND_ROWS} AND substr(o.observed_at,1,10)<=?),
+            replaced(id) AS (
+                SELECT supersedes FROM visible WHERE supersedes IS NOT NULL
+                UNION
+                SELECT o.supersedes FROM replaced r JOIN pharmacy_intervention_outcomes o ON o.outcome_id=r.id
+                WHERE o.supersedes IS NOT NULL)
+            SELECT m.round_id,x.* FROM mine m JOIN visible x ON x.inquiry_id=m.inquiry_id AND x.patient_id=m.patient_id
             AND x.inquiry_version=m.inquiry_version WHERE (x.outcome_id IN (SELECT value FROM json_each(m.use_ids))
                 OR (x.kind='assessment' AND x.use_id IN (SELECT value FROM json_each(m.use_ids))
                     AND x.outcome_id NOT IN (SELECT value FROM json_each(m.excluded_assessments))))
-            AND substr(x.observed_at,1,10)<=? ORDER BY x.observed_at,x.outcome_id""", (json.dumps(list(rows)), cutoff)):
+            AND x.outcome_id NOT IN replaced ORDER BY x.observed_at,x.outcome_id""", (json.dumps(list(rows)), cutoff)):
             grouped[event["round_id"]].append(dict(event))
     return grouped
 

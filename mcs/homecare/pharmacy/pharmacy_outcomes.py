@@ -32,19 +32,23 @@ WHERE i.kind='proposal' AND i.sent_at IS NOT NULL
 _PROPOSALS = _PROPOSAL_ROWS + " AND i.patient_id=? "
 
 
-_LIVE = """
-    live AS (
+_BOUND_ROWS = """
         SELECT o.* FROM proposals p JOIN pharmacy_intervention_outcomes o
         ON o.inquiry_id=p.inquiry_id AND o.patient_id=p.patient_id AND o.inquiry_version=p.inquiry_version
         AND o.target_version IS p.target_version AND o.reflection_version IS p.reflection_version
-        WHERE NOT p.cancelled AND NOT EXISTS (
-            SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id))
+        WHERE NOT p.cancelled
+"""
+_LIVE = f"""
+    live AS ({_BOUND_ROWS} AND NOT EXISTS (
+        SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id))
 """
 
 
 _PENDING = _LIVE + """,
     reviewable AS (
-        SELECT x.* FROM live x WHERE x.use_id IS NULL OR EXISTS (
+        SELECT x.*,count(*) FILTER (WHERE x.kind='use' AND x.result='used' AND x.source_kind='direct')
+            OVER (PARTITION BY x.inquiry_id,x.prescription_id,x.position) AS direct_count
+        FROM live x WHERE x.use_id IS NULL OR EXISTS (
             SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct')),
     pending AS (
         SELECT x.* FROM reviewable x LEFT JOIN pharmacy_prescription_lines l
@@ -52,7 +56,8 @@ _PENDING = _LIVE + """,
         WHERE NOT EXISTS (SELECT 1 FROM reviewable a
             WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
             AND a.position IS x.position AND a.kind='assessment'
-            AND CASE WHEN l.line_kind='prn' AND x.kind='use' AND x.result='used' AND x.source_kind='direct'
+            AND CASE WHEN (l.line_kind='prn' OR x.direct_count>1)
+                     AND x.kind='use' AND x.result='used' AND x.source_kind='direct'
                      THEN a.use_id=x.outcome_id ELSE 1 END))
 """
 
@@ -164,7 +169,7 @@ def read(db, params, ctx):
         "unplanned": "NOT p.cancelled AND p.status!='rejected'",
         "undated": "NOT p.cancelled AND p.status!='rejected' AND NOT " + dated,
         "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
-        # A line-level assessment cannot stand in for any individual confirmed PRN use.
+        # A line-level assessment cannot stand in for a particular repeated or PRN use.
         # A quote or second-hand account does not create another use awaiting assessment.
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR

@@ -191,11 +191,11 @@ async function specificUse() {
   } finally {host.remove(); h.restore();}
 }
 
-async function repeatedPrnUses() {
+async function repeatedUses(kind) {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
   try {
-    const line = {...proposal.lines[0], line_kind: "prn"};
+    const line = {...proposal.lines[0], line_kind: kind};
     const first = {...line, patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
       observed_at: "2026-12-10T23:55", source_kind: "direct", kind: "use", result: "used",
       evaluator: "合成薬剤師", informant: "本人", evidence: "合成の根拠"};
@@ -210,6 +210,7 @@ async function repeatedPrnUses() {
     panel.open = true;
     await panel.ontoggle();
     const title = panel.querySelector(".rx-headline");
+    assert.equal(!!button(panel, "訪問前の1枚で頓用の経過を確認"), kind === "prn");
     assert.equal(title.children.length, 4, "the last desktop column belongs to the disclosure arrow");
     assert.match(content(title), /未評価の使用記録 1件・再評価済み 1件・使用回未特定の再評価あり/);
     assert.doesNotMatch(content(title), /改善|不変/);
@@ -260,6 +261,7 @@ module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompl
   whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
   whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
   whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),
-  whenPharmacy(collected("1581 only linked assessments complete a PRN use", repeatedPrnUses)),
+  whenPharmacy(collected("1581 only linked assessments complete a PRN use", () => repeatedUses("prn"))),
+  whenPharmacy(collected("1581 repeated regular doses keep independent reviews", () => repeatedUses("regular"))),
   whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),
   whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite))];
