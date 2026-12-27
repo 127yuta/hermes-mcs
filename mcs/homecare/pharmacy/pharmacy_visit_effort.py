@@ -205,10 +205,10 @@ def _reviews(db, rows):
     return linked, dated
 
 
-def _current_handover(choices, visit, linked):
+def _present_handovers(choices, visit, linked):
     row = next(iter(choices.values()))
     if not row["visit_id"]:
-        return False
+        return
     order = "earlier" if homecare_carryovers.earlier_visit(row, visit) else "unknown"
     version = pharmacy_onsite_sources.carryover_version(row["origin_version"], row["version"],
         row["mark_id"] or 0, row["marks"] + 1, order, row["recheck"])
@@ -223,8 +223,7 @@ def _current_handover(choices, visit, linked):
     for key, item in questions.items():
         choice = choices.get(key) or choices.get(item.get("legacy_key")) or inherited.get(key)
         if choice and choice["present"]:
-            return True
-    return False
+            yield key, choice, item.get("multiple") and order == "earlier" and choice["action"] == "plan"
 
 
 def _present(db, visits, actor, observations):
@@ -233,6 +232,7 @@ def _present(db, visits, actor, observations):
     rows = db.execute(f"""
         SELECT v.visit_id AS target_id,v.patient_id,v.version,v.visit_date AS target_day,
                c.source_kind,c.source_id,c.source_version,c.scope_key,c.visit_version,c.check_id,c.actor,
+               c.action,c.methods,CASE WHEN c.source_kind='carryover' THEN c.reason END AS reason,
                c.action!='checked' AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present') AS present,
                CASE WHEN c.source_kind='state' THEN (
                    SELECT r.decision FROM pharmacy_state_reviews r
@@ -247,7 +247,7 @@ def _present(db, visits, actor, observations):
                (SELECT count(*) FROM visit_carryover_marks a WHERE a.carryover_id=h.carryover_id) AS marks
         FROM visits v LEFT JOIN pharmacy_onsite_checks c
           ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id AND v.staff_id=c.actor
-          AND (v.version=c.visit_version OR (c.source_kind IN ('carryover','outcome') AND {pharmacy_onsite_checks._SAME_VISIT}))
+          AND (v.version=c.visit_version OR (c.source_kind IN ('carryover','outcome','state') AND {pharmacy_onsite_checks._SAME_VISIT}))
           AND NOT EXISTS (SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
                           AND n.scope_key=c.scope_key AND n.version>c.version)
         LEFT JOIN visit_carryovers h ON c.source_kind='carryover' AND h.carryover_id=c.source_id
@@ -289,8 +289,20 @@ def _present(db, visits, actor, observations):
             if not day or day > row["target_day"]:
                 continue
         result[key] = True
+    plans = {}
     for (key, _), choices in handovers.items():
-        if any(r["present"] for r in choices.values()) and _current_handover(choices, visits[key], linked):
+        if not any(r["present"] for r in choices.values()):
+            continue
+        for scope, choice, check_prior in _present_handovers(choices, visits[key], linked):
+            if check_prior:
+                plans[key, scope] = choice
+            else:
+                result[key] = True
+    targets = ((visits[key], scope) for key, scope in plans)
+    prior = pharmacy_onsite_checks.previous_scopes(db, targets, plans_only=True)
+    for (key, scope), plan in plans.items():
+        old = prior.get((key, scope))
+        if not old or not pharmacy_onsite_checks.covers_plan(plan, old, visits[key]):
             result[key] = True
     return result
 

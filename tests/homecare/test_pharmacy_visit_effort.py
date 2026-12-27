@@ -5,6 +5,8 @@ import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 import homecare_api
 import homecare_modules
 import homecare_testkit as kit
@@ -13,7 +15,7 @@ import pharmacy_preparation
 import pharmacy_visit_effort as effort
 from site_time import JST
 import test_pharmacy_onsite_checks as onsite
-from test_pharmacy_onsite_completion import _paperwork
+from test_pharmacy_onsite_completion import _later, _paperwork
 
 DAY = "2026-09-30"
 KIND = "pharmacy.home_visit"
@@ -392,6 +394,7 @@ def test_schedule_batches_split_review_evidence_for_assigned_visits(db):
             db.set_trace_callback(None)
         assert [key for key, row in work.items() if row["present"]] == [params["visit"]]
         assert sum("pharmacy_intervention_outcomes" in sql for sql in trace) == 1
+        assert sum("FROM pharmacy_onsite_checks c" in sql for sql in trace) == 1
         counts.append(len(trace))
     assert counts[0] == counts[1] == counts[2]
 
@@ -456,3 +459,68 @@ def test_state_recheck_removes_only_the_matched_instruction(db):
     assert items() == []
     work = _scheduled_work(db, params, care_events=world.reader)
     assert work["present"] is False and not work.get("verify_presence")
+
+
+@pytest.mark.parametrize("variant", ["match", "evening", "method", "reason", "cancelled", "changed", "overnight"])
+def test_schedule_uses_the_same_prior_confirmation_as_the_revisit(db, variant):
+    first, _ = onsite._two_uses(db)
+    second = _later(db, first)
+
+    def plan(params, index, method="present", reason="昼の同席"):
+        row = onsite._read(db, params)["items"][index]
+        onsite._write(db, params, onsite._body(params, row, action="plan", methods=[method], reason=reason))
+
+    plan(second, 0)
+    if variant == "evening":
+        plan(second, 1, reason="夕の同席")
+    plan(first, 0, "self" if variant == "method" else "present", "別の理由" if variant == "reason" else "昼の同席")
+    noon = onsite._read(db, first)["items"][0]
+    onsite._write(db, first, onsite._body(first, noon, action="checked", note="昼の使用を確認"))
+    if variant == "cancelled":
+        onsite._change(db, first, status="cancelled")
+    elif variant == "changed":
+        onsite._change(db, first, start_time="11:30")
+    elif variant == "overnight":
+        onsite._change(db, first, status="done", actual_start_time="23:00", actual_end_time="00:10", actual_end_next_day=True)
+    else:
+        onsite._change(db, first, status="done", actual_start_time="11:30", actual_end_time="11:50")
+    for paperwork in (False, True):
+        if paperwork:
+            second = _paperwork(db, second)
+        noon, evening = onsite._read(db, second)["items"]
+        assert noon["action"] == ("checked" if variant in ("match", "evening") else "plan")
+        assert (evening.get("action") == "plan") == (variant == "evening")
+        page = homecare_api.read(db, "schedule", {"date": "2026-12-03"}, **onsite._context(second))
+        work = page["visits"][0]["visit_history"]["work"]
+        assert work["present"] is (variant != "match")
+        assert "昼の使用を確認" not in str(page) and "昼の同席" not in str(page)
+
+
+@pytest.mark.parametrize("variant", ["unconfirmed", "cancel_before", "cancel_after", "rechecked", "moved", "gap"])
+def test_paperwork_alone_retains_support_for_verification_without_reading_posts(db, variant):
+    from state_review_testkit import life_change
+
+    world, params, change, items = _support_plan(db)
+    if variant == "cancel_before":
+        life_change(world, "change", status="cancelled", existing=change)
+    params.update(_paperwork(db, params))
+    if variant == "cancel_after":
+        life_change(world, "change", status="cancelled", existing=change)
+    elif variant == "rechecked":
+        check, = world.read()["reviews"]
+        world.write(check, "review", "rechecked", {}, "合成の分担を確認")
+    elif variant == "moved":
+        params.update(onsite._change(db, params, start_time="13:00"))
+    elif variant == "gap":
+        db.execute("UPDATE visits SET version=version+1 WHERE visit_id=?", (params["visit"],))
+        params["version"] += 1
+    if variant == "unconfirmed":
+        assert items()[0]["recheck"]
+    elif variant in ("cancel_before", "cancel_after", "rechecked"):
+        assert not items()
+    with patch.object(world.reader, "patient_read", side_effect=AssertionError("予定表からの投稿照会")):
+        work = _scheduled_work(db, params, care_events=world.reader)
+    if variant in ("unconfirmed", "cancel_before", "cancel_after"):
+        assert work["present"] is None and work["verify_presence"] and not work.get("failed")
+    else:
+        assert work["present"] is False and not work.get("verify_presence")
