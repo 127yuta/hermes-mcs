@@ -299,7 +299,7 @@ async function focusRegisterHit(section, record, current) {
   }
   hit.classList.add("register-search-hit");
   // Search only highlights a document. Only an explicit request to open it enters the detail view.
-  if (record.openDocument && hit.openDocument) return hit.openDocument();
+  if (record.openDocument && hit.openDocument) return hit.openDocument(record.workTarget);
   // A table toggle opens an editor, so leave that up to the reader.
   const outer = hit.parentNode.closest("details");
   if (outer) outer.open = true;
