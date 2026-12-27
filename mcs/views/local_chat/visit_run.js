@@ -402,7 +402,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const checks = hc.modules.pharmacy?.onsiteChecks?.(
             {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
           if (checks) side.append(checks);
-          // The assigned pharmacist's panel reconciles this list itself.
+          // The assigned clinician's panel reconciles this list itself.
           section.resumeCarryovers = checks ? null : previous.resumeCarryovers;
           side.append(el("h4", "今日確かめること"), previous);
         }

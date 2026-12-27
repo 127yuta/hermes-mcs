@@ -21,6 +21,7 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
+hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
 function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
   const readRecords = recordId => readPart("hc/pharmacy/visit-records",
     recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});

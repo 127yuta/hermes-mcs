@@ -111,7 +111,8 @@ async function readChangeWork(params, signal) {
 // A failed network read can keep the editor, an explicit denial cannot keep patient information visible.
 function changeWorkDenied(error) {
   return patientScopeDenied(error) || [401, 403].includes(error.status) || ["not_qualified",
-    "forbidden", "actor_required", "auth_required", "role_not_allowed", "staff_inactive"].includes(error.code);
+    "forbidden", "actor_required", "auth_required", "role_not_allowed", "staff_inactive"].includes(error.code) ||
+    Boolean(hc.deniedCodes?.includes(error.code));
 }
 function changeWorkAccessNotice() {
   return el("p", "作業を表示できません。職員と閲覧権限を確認してください。", "state-note", {role: "alert"});

@@ -376,9 +376,13 @@ def test_pre_reason_link_has_no_invented_version_after_upgrade_and_reopen(tmp_pa
             shutil.copy(source, folder / source.name)
     old = dataclasses.replace(pharmacy_module.MODULE, migrations=folder)
     registry = homecare_modules.Registry([old], bundled=[old])
+    from rx_testkit import historical
+
     db = homecare_store.connect(path, registry.modules)
     actor, patient = kit.staff_and_patient(db)
-    record = _rx(db, actor, patient, "2026-10-03")
+    record = historical(db, {"patient_id": patient, "issued_on": "2026-10-03", "institution": "合成医院",
+                             "lines": [line("合成薬A錠5mg", amount="1", days=14, started_on="2026-10-03",
+                                            drug_code="690000011")]}, actor=actor)
     target = _inquiry(db, actor, patient)
     with transaction(db):
         db.execute("INSERT INTO pharmacy_change_causes(patient_id,prescription_id,inquiry_id,created_by,created_at,updated_at)"

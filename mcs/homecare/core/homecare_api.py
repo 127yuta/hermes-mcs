@@ -1833,7 +1833,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
             # joins it, so an unlink committed between the check and the write cannot let the write reach that
             # patient. The saved record's own patients are checked last, in the same transaction.
             with transaction(db):
-                if op == "contact.topics":
+                if op == "contact.topics" and "request_key" in body:
                     homecare_contact_topics.require_operator(db, actor_context, body.get("actor"), registry)
                 answer = run()
                 if scoped and op not in _NEW_PATIENT_WRITES:

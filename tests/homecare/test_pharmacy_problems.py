@@ -336,9 +336,12 @@ def test_migration_rollback_restore_and_counts(tmp_path):
         stream.write("INSERT INTO missing_problem_table VALUES(1);\n")
     path = tmp_path / "hc.db"
     with closing(homecare_store.connect(path, (core, before))) as db:
+        from rx_testkit import historical
+
         actor, patient = kit.staff_and_patient(db)
         _visit(db, actor, patient)
-        _rx(db, actor, patient)
+        historical(db, {"patient_id": patient, "issued_on": "2026-01-01",
+                        "institution": "合成医院", "lines": [line(days=7)]}, actor=actor)
     backup = path.read_bytes()
     with pytest.raises(sqlite3.OperationalError, match="missing_problem_table"):
         homecare_store.connect(path, (core, broken))

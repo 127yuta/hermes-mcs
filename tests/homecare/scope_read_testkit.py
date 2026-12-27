@@ -48,11 +48,12 @@ def prepare(db, registry, actor, patient, visit, text, day):
     def save(op, **values):
         return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **values}, **context)["record"]
 
-    homecare_memos.add(db, visit, text, actor=actor)
+    memo_text = f"院内聴取 {text}"
+    homecare_memos.add(db, visit, memo_text, actor=actor)
     material = homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit, "sources": "1"}, **context)
     memo, = [s for s in material["sources"] if s["source_kind"] == "memo"]
     fact = {key: memo[key] for key in pharmacy_hearings.ORIGIN}
-    fact.update(start=0, end=len(text), speaker="patient", subject="patient", kind="statement", certainty="direct",
+    fact.update(start=0, end=len(memo_text), speaker="patient", subject="patient", kind="statement", certainty="direct",
                 observed_on=day, purposes=["record", "profile", "plan"])
     ident, = save("hearing.save", patient=patient, visit=visit, expected_visit_version=material["visit"]["version"],
                   facts=[fact])["fact_ids"]

@@ -206,6 +206,7 @@ def test_visit_record_list_keeps_all_columns_and_plan_review_filters_only_by_cre
             stored = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (rid,)).fetchone()
             by_day[day] = {
                 **stored, "visit_date": visit["visit_date"], "start_time": visit["start_time"],
+                "actual_start_time": visit["actual_start_time"],
                 "visit_kind": visit["kind"], "visit_status": visit["status"], "visit_version": visit["version"],
                 "visit_created_at": visit["created_at"], "staff_id": pharmacist, "staff_name": visit["staff_name"],
             }
