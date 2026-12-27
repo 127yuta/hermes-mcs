@@ -1,7 +1,7 @@
 "use strict";
 // The section uses the real scope guards and read generations. Nothing leaves the test page.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, document, content, button, settle} = require("../runtime");
+const {sandbox, document, content, button, settle, Element} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 
 function answer({source, detail, cursor, q}, revision = "a") {
@@ -244,7 +244,64 @@ async function races() {
     assert.equal(output.children.length, 0);
   });
 }
+async function planSearch() {
+  const hc = vm.runInContext("hc", sandbox), previous = {...hc}, api = sandbox.patientApi;
+  const browser = {window: sandbox.window, fitReviewViewport: sandbox.fitReviewViewport}, query = document.querySelector;
+  const dialogs = {showModal: Element.prototype.showModal, close: Element.prototype.close};
+  const host = document.createElement("div"), calls = [];
+  document.body.append(host);
+  try {
+    document.querySelector = selector => host.querySelector(selector);
+    sandbox.window = new EventTarget();
+    sandbox.fitReviewViewport = () => null;
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose();};
+    Object.assign(hc, {patient: 7, patientIdentity: {patient_id: 7, name: "合成 花子"},
+      scope: "all", enabled: true, actor: 1, user: null});
+    sandbox.patientApi = async (route, params) => {calls.push(params); return answer(params);};
+    for (const status of ["new", "draft", "confirmed"]) {
+      const plan = status === "new" ? null : {plan_id: 1, version: 3, patient_id: 7, status};
+      const screen = new AbortController();
+      const current = Object.assign(() => !screen.signal.aborted, {signal: screen.signal});
+      const form = sandbox.carePlanForm(7, plan, {management: 300}, () => {}, current);
+      host.replaceChildren(form);
+      const input = form.querySelector("textarea");
+      input.value = "保存前の合成入力";
+      const open = form.querySelectorAll("button").find(node => content(node).includes("この患者の記録を検索"));
+      open.onclick();
+      const box = host.querySelector(".patient-evidence"), query = box.querySelector(".search-input");
+      assert.equal(form.querySelector("dialog"), null, "search stays outside plan validation and draft capture");
+      assert.equal(calls.length, 0);
+      query.value = "合成薬";
+      query.oninput();
+      await box.querySelector("form").onsubmit({preventDefault() {}});
+      assert.equal(calls.length, 4);
+      assert.ok(calls.every(p => p.patient === 7 && p.actor === 1));
+      calls.length = 0;
+      hc.patient = 8;
+      box.checkScope();
+      assert.equal(query.value, "");
+      assert.equal(host.querySelector("dialog"), null);
+      open.onclick();
+      assert.equal(host.querySelector("dialog"), null);
+      assert.equal(input.value, "保存前の合成入力");
+      hc.patient = 7;
+      open.onclick();
+      screen.abort();
+      assert.equal(host.querySelector("dialog"), null);
+      assert.equal(document.activeElement === open, false);
+    }
+  } finally {
+    host.remove();
+    Object.assign(hc, previous);
+    Object.assign(Element.prototype, dialogs);
+    Object.assign(sandbox, browser);
+    document.querySelector = query;
+    sandbox.patientApi = api;
+  }
+}
 module.exports = [
+  whenPharmacy(collected("plan creation, draft and revision keep evidence separate and patient-bound", planSearch)),
   whenPharmacy(collected("patient evidence IME, independent pages, return and revision", navigate)),
   whenPharmacy(collected("patient evidence date limits and empty source", filters)),
   whenPharmacy(collected("patient evidence available chat during ledger search failure", ledgerFailure)),

@@ -212,7 +212,7 @@ function planConflicts(area, inputs, original, latest) {
     planDiff(original, latest, "編集開始時", "台帳の最新の内容")));
   return unresolved;
 }
-function carePlanForm(patientId, plan, limits, reload) {
+function carePlanForm(patientId, plan, limits, reload, screen) {
   const revise = plan?.status === "confirmed";
   const title = revise ? "確定した計画を見直す" : plan ? "計画の下書きを編集" : "計画の新規作成";
   const form = el("form", null, "pharmacy-note-form plan-form", {noValidate: true});
@@ -221,6 +221,11 @@ function carePlanForm(patientId, plan, limits, reload) {
   const actions = recordActions(title, () => leaveEditors(form, () => reload(savedId)));
   form.append(el("h4", title), rxPatientHeading(patientId));
   const inputs = new Map(), here = hc.actor ? careScopeGuard() : careRangeGuard();
+  const patient = ledgerPatient(patientId);
+  if (patient?.name && typeof patientEvidenceSearch === "function") {
+    const owner = patientWriteGuard(patientId);
+    form.append(patientEvidenceSearch(patient, () => screen() && owner() && form.isConnected, screen.signal));
+  }
   const reference = el("div", null, "plan-reference");
   const proposal = () => Object.fromEntries([...inputs].map(([key, input]) => [key, input.value]));
   const references = () => {
@@ -399,7 +404,7 @@ function planReading(plan, reload, editable) {
   else box.append(planDocumentAction(plan.patient_id, plan, reload));
   return box;
 }
-function planEntry(plan, latest, limits, reload) {
+function planEntry(plan, latest, limits, reload, current) {
   const draft = plan.status === "draft";
   const entry = el("details", null, "pharmacy-entry plan-entry");
   const header = el("summary", null, "pharmacy-entry-head",
@@ -418,7 +423,7 @@ function planEntry(plan, latest, limits, reload) {
     const editable = draft ? canDraftClinical() : canConfirmClinical() && canChange("pharmacy.care_plan", plan.status, "draft");
     const panels = new Map([["read", ["計画の内容", () => planReading(plan, reload, editable)]]]);
     if (editable) {
-      panels.set("edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload)]);
+      panels.set("edit", [draft ? "下書きを編集" : "見直す", () => carePlanForm(plan.patient_id, plan, limits, reload, current)]);
     }
     panels.set("history", ["確定履歴", () => planHistory(plan)]);
     recordTasks(body, `計画 ${plan.plan_id}`, "pharmacy-note", panels, "read", reload);
@@ -440,7 +445,7 @@ function pharmacyPlans(patientId, current, readPart = api) {
     };
     const region = el("div", null, "pharmacy-notes-wrap");
     if (canDraftClinical()) {
-      const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reopen));
+      const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reopen, current));
       region.append(add.button, add.area);
     } else {
       region.append(el("p", canWriteNonclinical() ? "計画の下書きを作成・編集するには、常駐モードでログインしてください。" :
@@ -455,7 +460,7 @@ function pharmacyPlans(patientId, current, readPart = api) {
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
     region.append(planMaterials(patientId, readPart), list);
     for (const plan of data.plans) {
-      const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id));
+      const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id), current);
       if (plan.plan_id === selectedId && plan.patient_id === patientId) {
         entry.open = true;
         list.append(el("div", null, "pharmacy-selected", el("strong", "選択中の計画"), entry));

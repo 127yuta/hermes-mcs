@@ -9,8 +9,8 @@ function patientEvidenceSearch(patient, current, signal) {
     const close = () => {if (dialog.open) dialog.close();};
     const search = patientEvidenceSection(patient, () => dialog.open && current(), close);
     dialog.append(search.box);
-    // Removing the patient's toolbar removes the dialog as well, even during a delayed request.
-    open.parentElement.append(dialog);
+    // Keep the search form and its events outside the editor's validation and draft capture.
+    (open.closest("form") || open).parentElement.append(dialog);
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
     const hide = () => {if (document.hidden) close();};
