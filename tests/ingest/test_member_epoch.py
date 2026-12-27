@@ -83,3 +83,19 @@ def test_bad_epoch_holds_only_the_directory(tmp_path):
             assert result["errors"] == ["care_team_metadata: epoch_unavailable"]
             assert not member_epoch.matches(store.db, path)
             assert not store.db.in_transaction
+
+
+def test_failed_opt_out_write_is_rolled_back_and_does_not_stop_collection(tmp_path):
+    import sqlite3
+    import run_check
+
+    with _source(tmp_path) as (store, clock, run, read):
+        run([_person(1)])
+        result = {"errors": []}
+        with patch.object(member_epoch, "mark_snapshot_dirty", side_effect=sqlite3.OperationalError):
+            assert not run_check._directory_enabled(store.db, {}, result)
+        assert result["errors"] == ["care_team_metadata: epoch_unavailable"]
+        assert not store.db.in_transaction
+        assert not member_epoch.matches(store.db, tmp_path / "source.db")
+        store.ensure_patient(2)
+        assert store.db.execute("SELECT 1 FROM patients WHERE project_id=2").fetchone()

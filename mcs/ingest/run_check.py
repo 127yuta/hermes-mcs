@@ -1285,7 +1285,7 @@ def _directory_enabled(db, cfg, result):
     enabled = cfg.get("care_team_metadata") is True
     try:
         member_epoch.synchronize(db, enabled=enabled)
-    except OSError:
+    except (OSError, sqlite3.Error):
         result["errors"].append("care_team_metadata: epoch_unavailable")
         return False
     return enabled
