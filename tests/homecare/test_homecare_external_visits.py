@@ -260,10 +260,9 @@ def test_lifting_the_fixed_kinds_keeps_every_row_and_the_visit_that_refers_to_on
     before = _core_with(tmp_path / "before", number - 1)
     path = tmp_path / "homecare.db"
     with closing(homecare_store.connect(path, before)) as db:
-        import homecare_facilities as facilities
         actor = homecare_testkit.first_staff(db)["staff_id"]
         pid = homecare_testkit.old_row(db, "patients", name="合成 患者", phone="0")
-        fid = facilities.create_facility(db, {"name": "合成施設", "address": "合成市1-1"}, actor=actor)["facility_id"]
+        fid = homecare_testkit.old_row(db, "facilities", name="合成施設", address="合成市1-1")
         gone = _create(db, REGISTRY, actor, patient_id=pid, kind="helper")
         db.execute("DELETE FROM external_visits WHERE external_id=?", (gone["external_id"],))
         _create(db, REGISTRY, actor, facility_id=fid, kind="daycare", rule="weekly", weekday=2, end_date="2026-06-30")
