@@ -1193,10 +1193,12 @@ function planDocumentAction(patientId, plan, reload) {
   const matches = doc => doc?.patient_id === patientId && doc.plan_id === plan.plan_id &&
     doc.version === plan.version && doc.confirmed === !draft && Boolean(doc.watermark) === draft &&
     doc.digest && doc.fields?.length;
-  const read = async () => {
+  const read = async (printActor = null) => {
     try {
-      const {document: doc} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
-        plan_id: plan.plan_id, version: plan.version, draft: draft ? "1" : "0"});
+      const {document: doc, print_actor} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
+        plan_id: plan.plan_id, version: plan.version, draft: draft ? "1" : "0",
+        ...(printActor !== null ? {print_actor: printActor} : {})});
+      if (printActor !== null && print_actor !== printActor) return null;
       return matches(doc) ? doc : null;
     } catch (error) {
       if (["version_conflict", "not_found"].includes(error.code)) return null;
@@ -1277,6 +1279,11 @@ function planDocumentAction(patientId, plan, reload) {
     // Only a negative receipt lookup unlocks this retry. Bind a fresh decision to the same key.
     const changed = saved && saved.digest !== doc.digest;
     const key = saved?.key || doc.issue_key;
+    // Match what the operator reviewed, including the fields actually drawn in the print tray.
+    const paper = row => JSON.stringify([row.title, row.watermark, row.as_of, row.fields]);
+    const reviewed = paper(doc), digest = doc.digest;
+    const samePaper = row => matches(row) && row.digest === digest && row.review?.digest === digest && paper(row) === reviewed;
+    const verified = row => samePaper(row) && Number.isSafeInteger(row.output_id) && row.output_id > 0;
     const request = {
       op: "pharmacy/care-plan-document.issue",
       body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest,
@@ -1302,7 +1309,7 @@ function planDocumentAction(patientId, plan, reload) {
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {
-        if (!matches(issued) || issued.digest !== doc.digest || !issued.output_id) {
+        if (!verified(issued)) {
           waitForReceipt("発行結果を確認できません。再発行の前に発行記録を確認してください。", true);
           return;
         }
@@ -1315,12 +1322,12 @@ function planDocumentAction(patientId, plan, reload) {
         action.message.textContent = "発行を記録しました。";
         pharmacyDocument(issued, print)?.requirePrintCheck?.(async () => {
           if (!live()) return false;
-          const fresh = await read();
-          return live() && fresh?.digest === issued.digest && fresh.review?.digest === issued.digest;
+          const fresh = await read(actor);
+          return live() && samePaper(fresh);
         }, "印刷を中止しました。計画と現在の資料、発行できる範囲を確認してください。発行記録は残ります。");
       }
     };
-    request.verify = data => matches(data?.document) && data.document.digest === doc.digest && !!data.document.output_id;
+    request.verify = data => verified(data?.document);
     return documentReview.withChecks({values: plan}, doc.review, request);
   }, {guard: current});
   return action.box;

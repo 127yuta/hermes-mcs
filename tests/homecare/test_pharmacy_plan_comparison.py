@@ -6,7 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import homecare_api
 import homecare_coverages as coverages
+import homecare_records
+import homecare_settings
 import homecare_profiles as profiles
 import homecare_store as store
 import homecare_team as team
@@ -143,6 +146,49 @@ class CarePlanComparison(unittest.TestCase):
         revision, = plans.revisions(self.db, self.plan)
         data = self.read("revisions", patient_id=self.pid, id=self.plan, version=3, revision_id=revision["revision_id"])
         self.assertEqual([row["output_id"] for row in data["outputs"]], [event])
+
+    def test_print_rechecks_the_issuer_and_launch_even_when_paper_is_unchanged(self):
+        issuer = kit.staff(self.db, self.actor, codes=("pharmacy.pharmacist",))
+        actor = issuer["staff_id"]
+        normal = {"staff_id": None, "resident": False, "auth_method": "none"}
+        session = {"staff_id": actor, "resident": True, "auth_method": "session"}
+        body = dict(self.preview(), actor=actor, expected_actor=actor)
+        paper = homecare_api.write(self.db, "pharmacy/care-plan-document.issue", body,
+                                   registry=kit.REGISTRY, allowed=None, actor_context=normal)["document"]
+        query = dict(patient_id=self.pid, plan_id=self.plan, version=2, draft="0")
+
+        def read(launch, **params):
+            return homecare_api.read(self.db, "pharmacy/care-plan-document", {**query, **params},
+                                     registry=kit.REGISTRY, actor_context=launch)
+
+        changes = self.db.total_changes
+        for launch in (normal, session):
+            allowed = read(launch, print_actor=str(actor))
+            self.assertEqual(allowed["print_actor"], actor)
+            self.assertEqual(allowed["document"]["digest"], paper["digest"])
+        with self.assertRaisesRegex(ValueError, "actor_required"):
+            read(session, print_actor=self.actor)
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            read(session, print_actor=actor, issue_key=body["issue_key"])
+        self.assertEqual(self.db.total_changes, changes)
+
+        with store.transaction(self.db):
+            homecare_settings.update_tx(self.db, kit.REGISTRY, self.actor, [
+                dict(key="core.security.normal_mode_write_level", value="read_only", expected_version=0)],
+                reason="合成の閲覧制限", admin=True, resident=True)
+        with self.assertRaisesRegex(ValueError, "auth_required"):
+            read(normal, print_actor=actor)
+        self.assertEqual(read(session, print_actor=actor)["print_actor"], actor)
+        homecare_records.update(self.db, "staff", actor, {"active": False}, expected_version=issuer["version"],
+                                actor=self.actor, registry=kit.REGISTRY)
+        with self.assertRaisesRegex(ValueError, "actor_required"):
+            read(session, print_actor=actor)
+        preview = read(normal)
+        self.assertNotIn("print_actor", preview)
+        self.assertEqual(preview["document"]["digest"], paper["digest"])
+        receipt = read(normal, actor=actor, issue_key=body["issue_key"])
+        self.assertEqual(receipt["receipt"]["output_id"], paper["output_id"])
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0], 1)
 
     def test_incomplete_legacy_preview_cannot_issue_even_with_one_plan(self):
         request = self.preview()

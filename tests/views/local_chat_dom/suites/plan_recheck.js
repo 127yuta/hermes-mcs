@@ -135,4 +135,41 @@ async function receiptAfterHistory() {
   } finally {host.remove(); h.restore();}
 }
 
-module.exports = [planRecheck, historyRead, receiptAfterHistory].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));
+async function printAuthority() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = sandbox.el("div");
+  document.body.append(host);
+  const prior = sandbox.showPrintPreview;
+  const plan = {patient_id: 1, plan_id: 22, version: 4, status: "confirmed"};
+  const digest = "d".repeat(64);
+  const paper = {...plan, confirmed: true, watermark: "", title: "合成の計画書",
+    fields: [["患者", "合成 花子"]], digest, issue_key: digest.slice(0, 32), review: {digest, notices: [], issues: []}};
+  let check, answer = {document: paper, print_actor: 1};
+  sandbox.showPrintPreview = () => ({requirePrintCheck: fn => {check = fn;}});
+  h.answers["hc/pharmacy/care-plan-document"] = query => query.print_actor ? answer : {document: paper};
+  h.writes["pharmacy/care-plan-document.issue"] = () => ({ok: true, data: {document: {...paper, output_id: 18}}});
+  try {
+    const issue = async () => {
+      host.replaceChildren(sandbox.planDocumentAction(1, plan, () => {}));
+      await button(host, "書面を確認").onclick();
+    };
+    await issue();
+    assert.equal(await check(), true);
+    assert.deepEqual(h.reads.at(-1)[1], {patient_id: 1, plan_id: 22, version: 4, draft: "0", print_actor: 1});
+    assert.equal(h.reads.length, 2);
+    for (answer of [{document: paper}, {document: paper, print_actor: 2},
+      {document: {...paper, fields: [["患者", "異なる記載"]]}, print_actor: 1}]) {
+      assert.equal(await check(), false);
+    }
+    assert.equal(h.posts.length, 1);
+    check = null;
+    h.writes["pharmacy/care-plan-document.issue"] = () => ({ok: true, data: {
+      document: {...paper, output_id: 19, fields: [["患者", "別の発行控え"]]}}});
+    await issue();
+    assert.equal(check, null);
+    assert.ok(button(host, "発行記録を確認"));
+    h.answers["hc/pharmacy/care-plan-document"] = {receipt: {output_id: 19, digest}};
+    await button(host, "発行記録を確認").onclick();
+  } finally {host.remove(); sandbox.showPrintPreview = prior; h.restore();}
+}
+
+module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));
