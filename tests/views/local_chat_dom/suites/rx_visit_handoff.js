@@ -18,7 +18,13 @@ async function scenario(check) {
   document.body.append(box);
   const open = async () => {box.open = true; box.ontoggle(); await settle();};
   try {await check({hc, visit, handoff, box, data, calls, open});}
-  finally {box.remove(); Object.assign(hc, before); sandbox.api = api;}
+  finally {
+    box.remove();
+    Object.assign(hc, before);
+    // The revision only exists after the first assignment change.
+    if (!Object.hasOwn(before, "assignmentRevision")) delete hc.assignmentRevision;
+    sandbox.api = api;
+  }
 }
 
 async function reading() {
@@ -67,7 +73,7 @@ async function revoked() {
     let answer;
     sandbox.api = () => new Promise(resolve => {answer = resolve;});
     await open();
-    hc.assignmentRevision = 2;
+    hc.assignmentRevision = (hc.assignmentRevision || 0) + 1;
     answer(data);
     await settle();
     assert.doesNotMatch(content(box), /合成錠|合成注意|患者ID/);

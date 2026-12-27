@@ -358,7 +358,7 @@ async function checkLostAnswerIsReadBack() {
   });
   // The first read failed. A new operator or assignment arrives while checking whether the write reached the ledger.
   for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
-    const hc = vm.runInContext("hc", sandbox), initial = hc[key];
+    const hc = vm.runInContext("hc", sandbox), initial = hc[key], present = Object.hasOwn(hc, key);
     try {
       h.answer = lost;
       h.type("guidance", "合成の指導");
@@ -366,14 +366,17 @@ async function checkLostAnswerIsReadBack() {
       let release;
       sandbox.api = () => new Promise(resolve => {release = resolve;});
       const pending = button(h.list, "保存できたか確かめる").onclick();
-      hc[key] = 2;
+      hc[key] = (initial || 0) + 1;
       release({records: []});
       await pending;
       assert.equal(h.posts.length, 1);
       assert.match(content(h.list), /再送を止めました/);
       assert.equal(h.field("guidance"), null);
       assert.ok(!sandbox.hasEditors(h.host));
-    } finally {hc[key] = initial;}
+    } finally {
+      if (present) hc[key] = initial;
+      else delete hc[key];
+    }
   });
   // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
   await withChecklist(async h => {
