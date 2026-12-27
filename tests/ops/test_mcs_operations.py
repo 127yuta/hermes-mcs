@@ -2104,6 +2104,88 @@ def test_round_handoff_never_restores_a_predecessor_or_reuses_a_withdrawal(round
         assert _round_owner(round_db) == (4, "assigned", second["actor"])
 
 
+def _add_round_card(db, card_id, *, root=100, state="delivered", revoked_at=None, shown=None, owner=None):
+    with db.db:
+        db.db.execute(
+            """INSERT INTO notification_cards(card_id,card_key,kind,project_id,root_message_id,anchor_key,
+                                              delivery_state,revoked_at,created_at,updated_at)
+               VALUES(?,?,'thread',1,?,'{}',?,?,1,1)""", (card_id, f"round-{card_id}", root, state, revoked_at))
+        if shown is not None:
+            db.db.execute(
+                """INSERT INTO notification_view_manifests(card_id,render_rev,source_generation,
+                        presentation_generation,shown,created_at) VALUES(?,1,1,1,?,1)""", (card_id, json.dumps(shown)))
+        if owner is not None:
+            db.db.execute("INSERT INTO notification_triage VALUES(?,?,NULL,'assigned',4,?,50)", (card_id, owner, owner))
+
+
+def _round_records(db):
+    """Every triage row and per-post round row, so a refusal can be shown to change neither."""
+    return ([tuple(row) for row in db.db.execute("SELECT * FROM notification_triage ORDER BY card_id")],
+            [tuple(row) for row in db.db.execute("SELECT * FROM round_confirmations ORDER BY confirmation_id")])
+
+
+@pytest.fixture
+def bare_round_db(round_db):
+    """The round_db posts (101 replies to 100) with no notification card yet."""
+    with round_db.db:
+        round_db.db.execute("DELETE FROM notification_view_manifests")
+        round_db.db.execute("DELETE FROM notification_cards")
+    return round_db
+
+
+# (post, root of the cards, posts their manifests show): None reaches the parent/reply fallback
+_ROUND_CARD_ROUTES = [(100, 100, [100]), (101, 100, None), (101, 101, None)]
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("holder", [None, "synthetic-other"])
+def test_round_assignment_refuses_the_picked_card_with_a_revocation_time(bare_round_db, post, root, shown, holder):
+    db = bare_round_db
+    _add_round_card(db, 1, root=root, shown=shown, owner="synthetic-older")
+    _add_round_card(db, 2, root=root, shown=shown, state="delivery_unknown", revoked_at=0.0, owner=holder)
+    before = _round_records(db)
+    req = _round_claim(post)
+    rejected = mcs_requests.apply_command(db, req)
+    assert (rejected["outcome"], rejected["error"]) == ("rejected", "confirmation_changed")
+    assert "record" not in rejected and _round_records(db) == before
+
+    # the stored refusal answers a resend even after the card changes; only a new command looks again
+    with db.db:
+        db.db.execute("UPDATE notification_cards SET revoked_at=NULL WHERE card_id=2")
+    assert mcs_requests.apply_command(db, req) == rejected and _round_records(db) == before
+    applied = mcs_requests.apply_command(db, _round_claim(post))
+    assert (applied["record"], applied["card_id"]) == ("notification_triage", 2)
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("state", ["delivered", "delivery_unknown"])
+def test_round_assignment_keeps_using_the_newest_card_without_a_revocation_time(
+        bare_round_db, post, root, shown, state):
+    db = bare_round_db
+    _add_round_card(db, 1, root=root, shown=shown, state="delivery_unknown", revoked_at=2000.125)
+    _add_round_card(db, 2, root=root, shown=shown, state=state)
+    req = _round_claim(post)
+    applied = mcs_requests.apply_command(db, req)
+    assert (applied["record"], applied["card_id"], applied["triage_revision"]) == ("notification_triage", 2, 1)
+    before = _round_records(db)
+    assert [row[0] for row in before[0]] == [2] and before[1] == []
+    with db.db:
+        db.db.execute("UPDATE notification_cards SET delivery_state='delivery_unknown',revoked_at=2000.125 WHERE card_id=2")
+    assert mcs_requests.apply_command(db, req) == applied and _round_records(db) == before
+
+
+@pytest.mark.parametrize("post,root,shown", _ROUND_CARD_ROUTES)
+@pytest.mark.parametrize("revoked_card", [False, True])
+def test_round_assignment_without_an_eligible_card_is_recorded_per_post(bare_round_db, post, root, shown, revoked_card):
+    db = bare_round_db
+    if revoked_card:
+        _add_round_card(db, 1, root=root, shown=shown, state="revoked", revoked_at=2000.125)
+    applied = mcs_requests.apply_command(db, _round_claim(post))
+    assert applied["outcome"] == "applied" and applied["record"] == "round_confirmations"
+    triage, rounds = _round_records(db)
+    assert triage == [] and len(rounds) == 1
+
+
 def _store_round_result(db, req, result, row_outcome="applied"):
     """Construct an independent synthetic history without rewriting any stored receipt."""
     digest = mcs_requests.payload_hash(req)

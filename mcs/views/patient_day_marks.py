@@ -1,4 +1,5 @@
 """患者×日の変化の印を、投稿本文を含まない派生表へ同期する。"""
+import hashlib
 import json
 import time
 from datetime import datetime, timedelta
@@ -9,7 +10,11 @@ from site_time import JST
 KEEP_DAYS = 35
 EVENT_MARKS = {"admission", "discharge", "transfer", "fall"}
 MED_CHANGE_ACTIONS = {"start", "stop", "change", "decrease", "increase"}
-STATE_KEYS = ("message_scan", "revision_scan", "artifact_scan")
+# Raise this when the meaning of a stored mark changes: every kept day is then rebuilt once.
+MARKS_VERSION = 1
+STATE_KEYS = ("message_scan", "revision_scan", "artifact_scan", "rule_artifact_scan")
+INPUTS_KEY = "inputs_digest"
+FOLLOWUP_ROWS_PREFIX = "followup_rows:"
 
 
 def _day(ts):
@@ -20,31 +25,54 @@ def _day_start(day):
     return datetime.fromisoformat(day).replace(tzinfo=JST).timestamp()
 
 
-def _state(db):
-    rows = db.execute("SELECT key,value FROM patient_day_marks_state").fetchall()
-    values = {row["key"]: float(row["value"]) for row in rows}
-    return {key: values.get(key, 0.0) for key in STATE_KEYS}
+def _inputs_digest(patients, cursors):
+    """The patient attributes the urgency classifier reads, sealed with the marks version and the cursors.
+
+    An earlier release advances the cursors without this seal, so returning from it also rebuilds the
+    kept days. The digest is stored as decimal digits because that release reads every state value as
+    a number; it is compared as text here."""
+    document = json.dumps([MARKS_VERSION, patients, [cursors[key] for key in STATE_KEYS]],
+                          separators=(",", ":"))
+    return str(int(hashlib.sha256(document.encode()).hexdigest(), 16))
+
+
+def _followup_rows(db, floor_day):
+    """Follow-up rows per first-seen day. A stored count survives a failed run, a shared timestamp and a clock step."""
+    counts = {}
+    for row in db.execute("SELECT first_seen_at FROM followup_items WHERE first_seen_at>=?", (_day_start(floor_day),)):
+        day = _day(row["first_seen_at"])
+        counts[day] = counts.get(day, 0) + 1
+    return counts
+
+
+def _kept_days(db, floor_day):
+    """Every kept calendar day, plus stored days: a mark whose evidence is gone must be removed too."""
+    first = datetime.fromisoformat(floor_day).date()
+    days = {(first + timedelta(days=offset)).isoformat() for offset in range(KEEP_DAYS)}
+    return days | {row["day"] for row in db.execute(
+        "SELECT DISTINCT day FROM patient_day_marks WHERE day>=?", (floor_day,))}
 
 
 def _write_state(db, state):
     for key, value in state.items():
         db.execute("INSERT INTO patient_day_marks_state(key,value) VALUES(?,?) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                   (key, str(value)))
+                   (key, value))
 
 
 def _add(grouped, project_id, day, kind, ref):
     item = grouped.setdefault((project_id, day, kind), {"count": 0, "refs": {}})
+    key = json.dumps(ref, sort_keys=True, separators=(",", ":"))
+    if kind == "urgent" and "message_id" in ref and key in item["refs"]:
+        return  # the post and its follow-up row are one urgent post on this day
     item["count"] += 1
-    item["refs"][json.dumps(ref, sort_keys=True, separators=(",", ":"))] = ref
+    item["refs"][key] = ref
 
 
 def _fact_kinds(document):
     if not isinstance(document, dict):
         return set()
     kinds = set()
-    if document.get("urgency") == "high":
-        kinds.add("urgent")
     requests = document.get("requests")
     if isinstance(requests, list) and any(
             isinstance(request, dict) and request.get("kind") == "request"
@@ -80,11 +108,17 @@ def _rebuild_day(db, day, *, now):
     messages = db.execute(
         """SELECT message_id,project_id FROM messages
            WHERE posted_at_ts>=? AND posted_at_ts<?""", (start, end)).fetchall()
+    import clinical_urgency
     import mcs_queries
     for message in messages:
         _add(grouped, message["project_id"], day, "post", {"message_id": message["message_id"]})
         facts = mcs_queries.current_message_facts(db, message["message_id"])
-        for kind in sorted(_fact_kinds(facts)):
+        kinds = _fact_kinds(facts)
+        # The follow-up inbox's own reading: a raw "high" alone proves neither the patient nor the present,
+        # and a rule reading counts when no model verdict supersedes it.
+        if clinical_urgency.message_urgency_details(db, message["message_id"], facts=facts)["source"] is not None:
+            kinds.add("urgent")
+        for kind in sorted(kinds):
             _add(grouped, message["project_id"], day, kind, {"message_id": message["message_id"]})
     wanted = {}
     for (project_id, mark_day, kind), item in grouped.items():
@@ -109,7 +143,7 @@ def _rebuild_day(db, day, *, now):
 
 def _touched_days(db, state, floor_wall):
     days = set()
-    max_message, max_revision, max_artifact = state["message_scan"], state["revision_scan"], state["artifact_scan"]
+    max_message, max_revision = state["message_scan"], state["revision_scan"]
     rows = db.execute(
         "SELECT message_id,posted_at_ts,first_seen FROM messages WHERE first_seen>? AND first_seen>=?",
         (max_message, floor_wall)).fetchall()
@@ -125,20 +159,26 @@ def _touched_days(db, state, floor_wall):
         max_revision = max(max_revision, row["observed_at"] or 0)
         if row["posted_at_ts"] is not None:
             days.add(_day(row["posted_at_ts"]))
-    rows = db.execute(
-        f"""SELECT a.artifact_id,m.posted_at_ts FROM artifacts a
-            JOIN messages m ON m.message_id=a.message_id
-            WHERE a.artifact_id>? AND a.created_at>=? AND a.kind IN ({FACT_KINDS_SQL})""",
-        (max_artifact, floor_wall)).fetchall()
-    for row in rows:
-        max_artifact = max(max_artifact, row["artifact_id"])
-        if row["posted_at_ts"] is not None:
-            days.add(_day(row["posted_at_ts"]))
-    return days, {"message_scan": max_message, "revision_scan": max_revision, "artifact_scan": max_artifact}
+    advanced = {"message_scan": max_message, "revision_scan": max_revision}
+    # Rule results have their own cursor, so the fact cursor keeps its meaning.
+    for key, kinds in (("artifact_scan", FACT_KINDS_SQL), ("rule_artifact_scan", "'extract_v1'")):
+        advanced[key] = state[key]
+        rows = db.execute(
+            f"""SELECT a.artifact_id,m.posted_at_ts FROM artifacts a
+                JOIN messages m ON m.message_id=a.message_id
+                WHERE a.artifact_id>? AND a.created_at>=? AND a.kind IN ({kinds})""",
+            (state[key], floor_wall)).fetchall()
+        for row in rows:
+            advanced[key] = max(advanced[key], row["artifact_id"])
+            if row["posted_at_ts"] is not None:
+                days.add(_day(row["posted_at_ts"]))
+    return days, {key: float(value) for key, value in advanced.items()}
 
 
 def sync(db, *, now=None):
-    """Refresh only days touched by newly stored posts, edits, or new fact artifacts.
+    """Refresh only days touched by newly stored posts, edits, new extraction artifacts or new follow-up rows.
+
+    A changed patient name or project type, or a new marks version, refreshes every kept day.
 
     Source refs are message/signal ids only. A day whose inputs did not change keeps both
     its row values and ``updated_at``; rebuilding one extraction therefore rewrites only
@@ -147,13 +187,27 @@ def sync(db, *, now=None):
     now = time.time() if now is None else now
     floor_day = (datetime.fromtimestamp(now, JST).date() - timedelta(days=KEEP_DAYS - 1)).isoformat()
     floor_wall = now - KEEP_DAYS * 86400
-    state = _state(db)
+    stored = {row["key"]: row["value"] for row in db.execute("SELECT key,value FROM patient_day_marks_state")}
+    state = {key: float(stored.get(key, 0.0)) for key in STATE_KEYS}
+    # Read the inputs before classifying: a change that lands during the rebuild is found by the next run.
+    patients = [tuple(row) for row in db.execute(
+        "SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")]
+    followup_rows = _followup_rows(db, floor_day)
     days, advanced = _touched_days(db, state, floor_wall)
+    # Fewer rows means retention removed closed ones; the recorded history of that day stays.
+    days.update(day for day, count in followup_rows.items()
+                if count > float(stored.get(FOLLOWUP_ROWS_PREFIX + day, 0)))
+    if stored.get(INPUTS_KEY) != _inputs_digest(patients, state):
+        days |= _kept_days(db, floor_day)
     written = 0
     for day in sorted(day for day in days if day >= floor_day):
         written += _rebuild_day(db, day, now=now)
-    changed = {key: value for key, value in advanced.items() if value != state[key]}
-    if changed:
-        _write_state(db, changed)
+    current = {key: str(value) for key, value in advanced.items() if value != state[key]}
+    current.update({FOLLOWUP_ROWS_PREFIX + day: str(count) for day, count in followup_rows.items()})
+    current[INPUTS_KEY] = _inputs_digest(patients, advanced)
+    _write_state(db, {key: value for key, value in current.items() if stored.get(key) != value})
+    for key in stored:
+        if key.startswith(FOLLOWUP_ROWS_PREFIX) and key.removeprefix(FOLLOWUP_ROWS_PREFIX) not in followup_rows:
+            db.execute("DELETE FROM patient_day_marks_state WHERE key=?", (key,))
     db.execute("DELETE FROM patient_day_marks WHERE day<?", (floor_day,))
     return {"days": len(days), "rows": written}

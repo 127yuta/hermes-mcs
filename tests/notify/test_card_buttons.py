@@ -174,6 +174,75 @@ def test_assign_toggle_takeover_and_release(led):
     assert tri["state"] == "open" and tri["owner"] is None
 
 
+def _mark_revoked_at(led, value):
+    with led.db:
+        led.db.execute("UPDATE notification_cards SET delivery_state='delivery_unknown',revoked_at=? WHERE card_id=1",
+                       (value,))
+
+
+def _triage(led):
+    row = led.db.execute("SELECT * FROM notification_triage WHERE card_id=1").fetchone()
+    return tuple(row) if row else None
+
+
+def _assign_request(spec, actor):
+    """One click whose command_id stays the same, so it can be sent again."""
+    token = _token_for(spec, "assign")
+    return {"version": 1, "op": "notification", "command_id": f"{token}:{'ef' * 8}", "actor": actor,
+            "token": token, "origin": dict(ORIGIN, message_id="m-9")}
+
+
+@pytest.mark.parametrize("takeover", [False, True])
+def test_assign_refuses_a_new_owner_on_a_card_with_a_revocation_time(led, takeover):
+    spec = _delivered_card(led)
+    if takeover:
+        _click(led, spec, "assign", now=NOW + 1)
+        spec = _spec(led)
+        _deliver(led)
+    _mark_revoked_at(led, 0.0)
+    before, render = _triage(led), _latest_render(led)["delivery_id"]
+    req = _assign_request(spec, B)
+    out = notify_actions.apply_notification(led, req, CFG, now=NOW + 2)
+    assert (out["outcome"], out["error"]) == ("rejected", "card_revoked")
+    assert _triage(led) == before and _latest_render(led)["delivery_id"] == render
+
+    # the stored refusal answers a resend; with no revocation time a new click still registers
+    _mark_revoked_at(led, None)
+    again = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
+    assert (again["outcome"], again["error"]) == ("rejected", "card_revoked")
+    assert _triage(led) == before
+    out = _click(led, spec, "assign", actor=B, now=NOW + 4)
+    assert (out["outcome"], out["owner"]) == ("applied", B)
+
+
+def test_assign_resend_keeps_its_result_after_the_card_gains_a_revocation_time(led):
+    spec = _delivered_card(led)
+    req = _assign_request(spec, A)
+    first = notify_actions.apply_notification(led, req, CFG, now=NOW + 1)
+    before = _triage(led)
+    _mark_revoked_at(led, NOW + 2)
+    again = notify_actions.apply_notification(led, req, CFG, now=NOW + 3)
+    assert (again["outcome"], again["owner"]) == (first["outcome"], first["owner"]) == ("applied", A)
+    assert _triage(led) == before
+
+
+def test_assign_release_stale_face_and_double_tap_come_before_the_revocation_check(led):
+    spec1 = _delivered_card(led)
+    _click(led, spec1, "assign", now=NOW + 1)
+    spec2 = _spec(led)
+    _deliver(led)
+    _mark_revoked_at(led, NOW + 1)
+    before = _triage(led)
+    assert _click(led, spec1, "assign", now=NOW + 2)["absorbed"] is True
+    stale = _click(led, spec1, "assign", actor=B, now=NOW + 2)
+    assert (stale["outcome"], stale["error"], stale["hint"]) == ("rejected", "stale_ui", "refresh")
+    assert _triage(led) == before
+    out = _click(led, spec2, "assign", now=NOW + 3)
+    assert out["released"] is True and out["owner"] is None
+    row = led.db.execute("SELECT state,owner,revision FROM notification_triage WHERE card_id=1").fetchone()
+    assert tuple(row) == ("open", None, 2)
+
+
 @pytest.mark.parametrize("actor,label", [
     ("discord:3922000000000001", "<@3922000000000001>"),
     ("slack:T123:U0AB12CD", "<@U0AB12CD>"),

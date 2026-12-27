@@ -408,7 +408,7 @@ def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None,
     result = {"message_id": req["message_id"], "state": req["state"], "at": now}
     if req["state"] == "assigned":
         card = db.execute(
-            """SELECT c.card_id FROM notification_cards c
+            """SELECT c.card_id,c.revoked_at FROM notification_cards c
                JOIN notification_view_manifests m ON m.card_id=c.card_id
                JOIN json_each(m.shown) j ON j.type='integer' AND j.value=?
                WHERE c.kind='thread' AND c.delivery_state!='revoked' AND m.invalidated=0
@@ -416,12 +416,15 @@ def _apply_round_confirmation_tx(db, req: dict, now: float) -> tuple[str | None,
             (req["message_id"],)).fetchone()
         if card is None and row["parent_id"] is not None:
             card = db.execute(
-                """SELECT card_id FROM notification_cards
+                """SELECT card_id,revoked_at FROM notification_cards
                    WHERE kind='thread' AND delivery_state!='revoked'
                      AND project_id=? AND root_message_id IN (?,?)
                    ORDER BY card_id DESC LIMIT 1""",
                 (req["project_id"], req["message_id"], row["parent_id"])).fetchone()
         if card is not None:
+            # Checked after the pick: filtering in SQL would hand the claim to an older card.
+            if card["revoked_at"] is not None:
+                return "confirmation_changed", {}
             # SQLite promotes an overflowing integer to REAL. Only issue an exact version.
             assigned = db.execute(
                 """INSERT INTO notification_triage(card_id,owner,defer_until,state,revision,last_actor,updated_at)
