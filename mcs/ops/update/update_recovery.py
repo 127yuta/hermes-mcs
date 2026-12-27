@@ -207,6 +207,19 @@ def _unspent(state, cid):
     return cid is None or (isinstance(cid, str) and cid not in state.get("executed", {}))
 
 
+def _failed_restore(state, applying):
+    """A failed command cannot finish again. Only the already frozen DB restore may resume."""
+    cid = applying.get("command_id")
+    backup = applying.get("backup_path")
+    if not (update_homecare._versions_clear(applying)
+            and applying.get("rollback") is True and applying.get("schema_bump") is True
+            and applying.get("restore_incomplete") is True and isinstance(backup, str) and backup.strip()
+            and isinstance(cid, str) and cid.strip()):
+        return False
+    receipt = state.get("executed", {}).get(cid)
+    return isinstance(receipt, dict) and receipt.get("result") == "failed"
+
+
 def _complete_done_bookkeeping(state: dict, *, locks) -> int:
     """Finish the parent's bookkeeping after the child journaled 'done'."""
     return _finish_resumed(state, None, locks)
@@ -486,6 +499,10 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             # marker. Neither is proof that already-running writers stopped.
             try:
                 _ensure_recovery_marker()
+                # Do not manufacture retry eligibility on the next pass for a spent command.
+                if applying.get("restore_incomplete") is not True and not _unspent(state, applying.get("command_id")):
+                    _report("restore_consent_blocked", "spent command without a prior restore hold")
+                    return 2
                 applying["restore_incomplete"] = True
                 journal_store.save_state(STATE_PATH, state)
                 state, applying = _fresh_rollback_state(applying)
@@ -681,10 +698,14 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             # not an interrupted forward merge and must keep writers frozen.
             return escalate("restore_incomplete has not reached rollback "
                             "target — refusing to classify")
-        if head_route == "target" and not _unspent(state, applying.get("command_id")):
+        restore_only = head_route == "target" and _failed_restore(state, applying)
+        if head_route == "target" and not restore_only and not _unspent(state, applying.get("command_id")):
             print("更新の完了記録と承認結果を照合できないため、復旧を保留しました。記録を保持し、管理者に確認してください。")
             return 2
         clean = _tree_clean()
+        if restore_only and not clean:
+            _report("restore_consent_blocked", "rollback checkout is not clean")
+            return 2
         if head_route == "target":
             if not clean:
                 if provider_recovery_needs_migration:
@@ -758,6 +779,9 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 if "restore_staging" in applying:
                     _report("restore_consent_blocked", "rollback restore staging remains unverified")
                     return 1
+                if restore_only:
+                    _report("restore_consent_blocked", "database verified but the failed update needs review")
+                    return 2
                 # the DB is at the backup schema and the marker left
                 # awaiting_consent: the hold is over — later failures
                 # escalate normally (drainers up on a consistent DB)

@@ -476,6 +476,83 @@ class RestartHandoff(unittest.TestCase):
             self.assertEqual(archive.read_bytes(), original)
             self.assertFalse(legacy.exists() or self.marker.exists())
 
+    def test_failed_command_can_only_resume_its_preexisting_schema_restore(self):
+        self.enterContext(patch.object(update_preflight, "STATE_PATH", self.path))
+        self.marker.write_text("synthetic")
+        self.marker.chmod(0o600)
+        core = self.tool.mcs_recovery_core
+        services = self.tool.mcs_recovery_services
+        calls = []
+        board = self.enterContext(patch.object(services, "_start_care_board"))
+
+        def unexpected(*args, **kwargs):
+            self.fail("must not restart, reset, deliver a notice or complete a failed command")
+
+        self.enterContext(patch.multiple(update_recovery, _check_runtime_restore=lambda *_: None,
+                          _restore_runtime=unexpected, _services_reconcile=unexpected,
+                          _cancel_unsent_notices=unexpected, _enqueue_notice=unexpected,
+                          restart_agents=unexpected, restart_services=unexpected, _git_out=unexpected))
+        self.enterContext(patch.multiple(services, _notify=unexpected, _restart_drainers=unexpected,
+                          _restart_services=unexpected, _reconcile_membership=unexpected))
+        self.enterContext(patch.object(core, "_git", unexpected))
+        backup = str(self.data / "synthetic.db")
+        base = dict(rollback=True, schema_bump=True, restore_incomplete=True, tag="rollback:v1.5.2",
+                    command_id="C1", sha=NEW, prev_sha=OLD, backup_path=backup)
+        for watchdog in (False, True):
+            module = self.tool.mcs_recovery_database if watchdog else update_recovery
+            recover = self.tool.recover if watchdog else update_recovery.recover_interrupted
+            for case in ("missing", "false", "other", "no-schema", "canceled", "applied", "failed", "verified",
+                         "missing-prev", "same-version", "bad-prev", "mixed-width", "bad-target", "dirty"):
+                with self.subTest(watchdog=watchdog, case=case):
+                    board.reset_mock()
+                    self.head = NEW
+                    active = dict(base)
+                    if case == "missing":
+                        active.pop("restore_incomplete")
+                    elif case == "false":
+                        active["restore_incomplete"] = False
+                    elif case == "no-schema":
+                        active["schema_bump"] = False
+                    elif case == "other":
+                        active["command_id"] = " "
+                    elif case == "missing-prev":
+                        active.pop("prev_sha")
+                    elif case == "same-version":
+                        active["prev_sha"] = NEW
+                    elif case == "bad-prev":
+                        active["prev_sha"] = "z" * 40
+                    elif case == "mixed-width":
+                        active["prev_sha"] = "a" * 64
+                    elif case == "bad-target":
+                        active["sha"] = self.head = "z" * 40
+                    result = case if case in ("canceled", "applied") else "failed"
+                    receipt = {"result": result, "detail": "original failure", "at": 1}
+                    state = dict(update_journal.default_state(), applying=active, stages=[{"stage": "rollback"}],
+                                 executed={active["command_id"]: receipt})
+                    self.save(state)
+                    calls.clear()
+
+                    def restore(path, on_hold):
+                        calls.append(path)
+                        if case == "verified":
+                            return None
+                        if watchdog:
+                            return "backup_unreadable"
+                        raise update_recovery.UpdateError("backup_invalid")
+
+                    with (patch.object(module, "_restore_db", restore),
+                          patch.object(core, "_clean", lambda: case != "dirty"),
+                          patch.object(update_recovery, "_tree_clean", lambda: case != "dirty")):
+                        self.assertEqual(recover(), 1 if case == "failed" else 2)
+                        if case in ("missing", "false"):
+                            self.assertEqual(recover(), 2)
+                    self.assertEqual(calls, [backup] if case in ("failed", "verified") else [])
+                    if watchdog:
+                        self.assertEqual(board.call_count, int(case in ("failed", "verified")))
+                    self.assertEqual(self.load(), state)
+                    self.assertTrue(self.marker.exists())
+                    self.assertFalse(self.manual.exists() or self.automatic.exists())
+
     def test_legacy_done_waits_for_both_verified_saves(self):
         for watchdog in (True, False):
             for failed_save in (1, 2, None):

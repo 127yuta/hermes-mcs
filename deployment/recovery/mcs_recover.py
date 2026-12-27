@@ -983,12 +983,33 @@ def _unspent(state, cid):
     return cid is None or (isinstance(cid, str) and cid not in state.get("executed", {}))
 
 
+def _failed_restore(state, applying):
+    """A failed command cannot finish again. Only the already frozen DB restore may resume."""
+    cid = applying.get("command_id")
+    backup = applying.get("backup_path")
+    if not (_versions_clear(applying)
+            and applying.get("rollback") is True and applying.get("schema_bump") is True
+            and applying.get("restore_incomplete") is True and isinstance(backup, str) and backup.strip()
+            and isinstance(cid, str) and cid.strip()):
+        return False
+    receipt = state.get("executed", {}).get(cid)
+    return isinstance(receipt, dict) and receipt.get("result") == "failed"
+
+
 def _direction_clear(applying):
     """= update_journal.direction_clear, without importing the checkout during recovery."""
     tag, rollback = applying.get("tag"), applying.get("rollback", False)
     if type(rollback) is not bool:
         return False
     return "tag" not in applying or (isinstance(tag, str) and tag.startswith("rollback:") == rollback)
+
+
+def _versions_clear(applying):
+    """= update_homecare._versions_clear, without importing the checkout during recovery."""
+    previous, target = applying.get("prev_sha"), applying.get("sha")
+    return (isinstance(previous, str) and isinstance(target, str)
+            and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
+            and len(previous) == len(target) and previous != target and _direction_clear(applying))
 
 
 def _put_back_records(state, *, classified_head=None):
@@ -1003,9 +1024,7 @@ def _put_back_records(state, *, classified_head=None):
             return state  # Leave an unclassifiable checkout to the existing diagnostics.
         if head != classified_head:
             return None
-    if (not (isinstance(previous, str) and isinstance(target, str)
-             and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target)))
-            or len(previous) != len(target) or previous == target or not _direction_clear(applying)):
+    if not _versions_clear(applying):
         return state if classified_head is None else None
     if not head or head != (previous if applying.get("rollback") else target):
         return state
@@ -1409,6 +1428,9 @@ def _recover_legacy(if_stale=False):
                 # This marker prevents new launches; it is not stop evidence.
                 mcs_recovery_core._ensure_recovery_marker()
                 if applying.get("restore_incomplete") is not True:
+                    if not _unspent(state, applying.get("command_id")):
+                        record = False
+                        return _hold("update_completion_hold", 2, record=False)
                     applying["restore_incomplete"] = True
                     mcs_recovery_core._save_state(state)
                     if mcs_recovery_core._load_state() != state:
@@ -1664,10 +1686,14 @@ def _recover_legacy(if_stale=False):
                             "target — refusing to classify")
         if not head:
             return git_failed("rev-parse HEAD")
-        if head == target and not _unspent(state, applying.get("command_id")):
+        restore_only = head == target and _failed_restore(state, applying)
+        if head == target and not restore_only and not _unspent(state, applying.get("command_id")):
             record = False
             return _hold("update_completion_hold", 2, record=False)
         clean = mcs_recovery_core._clean()
+        if restore_only and not clean:
+            record = False
+            return _hold("update_completion_hold", 2, record=False)
         if clean is None:
             return git_failed("status")
         if head == target:
@@ -1776,6 +1802,9 @@ def _recover_legacy(if_stale=False):
                     return 1
                 if err:
                     return escalate("rollback db restore: " + err)
+                if restore_only:
+                    mcs_recovery_core._report("restore_consent_blocked", "database verified but the failed update needs review")
+                    return 2
                 # A verified compatible restored runner takes over notification
                 # reconciliation; restore_pending continues to deny delivery.
                 held_before = state.pop("restore_consent", None) is not None
@@ -1985,7 +2014,7 @@ def main():
     if "--status" in args:
         state = mcs_recovery_core._load_state()
         print(json.dumps({"state": state, "head": mcs_recovery_core._head(),
-                          "update_completion_pending": _completion_pending(),
+                          **({"update_completion_pending": True} if _completion_pending() else {}),
                           "clean": mcs_recovery_core._clean(), "settings_migration_pending": _settings_migration_pending()},
                          ensure_ascii=False, indent=2, default=str))
         return 0
