@@ -1,98 +1,14 @@
-"""通知カードの患者サマリー本文と取得範囲の説明行を組み立てる。"""
+"""通知カード・患者コンテキスト表示が共有する取得範囲・連携サマリー・記録抜粋の補助。"""
 from __future__ import annotations
 
 import json
 import sqlite3
 from local_chat_vocabulary import ACQUISITION_STATES
-from clinical_display import rollup_dose_text, vital_line
-from drug_map import candidate_note
-from rollup import current_cached_refs
 from mcs_queries import karte_summary_block, karte_summary_bound
 from patient_context import DETAIL_LABELS, LABELS, context_items, extract_context, pharmacy_state_items
 from mcs_queries import incomplete_reply_roots
 from notify_card_footer import today_jst
-from notify_card_identity import inline_text, mmdd, project_display_name
-
-
-def patient_summary_text(db, project_id, *, cfg=None, now=None) -> tuple:
-    """🧾 answer: current meds (with the dated period), latest vitals,
-    next planned item from the stored patient_rollup, plus the open
-    tasks from the requests ledger. Missing material is said plainly —
-    the text never implies completeness. ``now`` dates the overdue marks
-    (a snapshot passes its own time; live cards use the clock)."""
-    name = project_display_name(db, project_id) or f"project {project_id}"
-    title = f"{name} — 患者の記録まとめ"
-    lines = [_coverage_line(db, project_id)]
-    from extraction_progress import summary_lines
-    lines.extend(summary_lines(db, project_id, cfg=cfg))
-    lines.extend(_open_task_lines(db, project_id, now))
-    row = db.execute(
-        "SELECT content,meta FROM artifacts WHERE kind='patient_rollup' "
-        "AND project_id=? AND json_valid(content) "
-        "ORDER BY artifact_id DESC LIMIT 1", (project_id,)).fetchone()
-    try:
-        roll = json.loads(row["content"]) if row else None
-    except (ValueError, TypeError, RecursionError):
-        roll = None
-    if not isinstance(roll, dict):
-        lines.append("■ 薬・バイタル・予定: 集約なし（未抽出・未集約）")
-        roll = {}
-    else:
-        roll = current_cached_refs(db, project_id, roll, row["meta"], cfg=cfg)
-        if roll.get("rollup_freshness") == "unknown":
-            lines.append("■ 薬・バイタル・予定: 集約現行性 不明")
-        else:
-            period = roll.get("med_period_candidate")
-            meds = [m for m in roll.get("medications") or []
-                    if isinstance(m, dict) and m.get("name")]
-            clinical = roll.get("clinical_state")
-            dependencies = clinical.get("dependencies", {}) if isinstance(clinical, dict) else {}
-            if not isinstance(dependencies, dict):
-                dependencies = {"complete": False}
-            source_gap = dependencies.get("complete") is False
-            lines.append("■ 薬（現在の状態は未確定）" if source_gap else "■ 薬")
-            if source_gap:
-                gaps = dependencies.get("gaps")
-                lines.append(f"変更前根拠 未確認: {gaps}件" if type(gaps) is int and gaps > 0
-                             else "変更前根拠: 未確認")
-            if isinstance(period, dict) and period.get("start"):
-                lines.append(f"処方期間の候補: {period.get('start')}"
-                             f"〜{period.get('end') or '?'}")
-            lines.extend("・" + _medication_words(m)
-                         + (f"（最終言及 {m['last']}）" if m.get("last") else "")
-                         + (" — " + note if (note := candidate_note(m.get("ref"))) else "")
-                         for m in meds[:15])
-            if len(meds) > 15:
-                lines.append(f"  他{len(meds) - 15}剤（原記録で確認）")
-            if not meds:
-                lines.append("・現在使用中の薬剤: 未確認")
-            for key, label in (("planned_medications", "予定"), ("unverified_medications", "確認待ち")):
-                candidates = [m for m in roll.get(key) or [] if isinstance(m, dict) and m.get("name")]
-                if candidates:
-                    lines.append(f"・{label}: " + " / ".join(_medication_words(m) for m in candidates[:5])
-                        + (f" 他{len(candidates) - 5}剤" if len(candidates) > 5 else ""))
-            vit = roll.get("latest_vitals")
-            vline = (vital_line({"vitals": vit}, {})
-                     if isinstance(vit, dict) else None)
-            lines.append("■ " + (f"{vline}（{vit.get('at')}）" if vline
-                                 else "バイタル: 未確認"))
-            if isinstance(roll.get("next_planned"), str) and roll["next_planned"]:
-                lines.append(f"■ 次回予定: {roll['next_planned']}")
-            lines.extend(_request_reply_lines(db, project_id, roll))
-    # one current-summary read on this connection serves both sections
-    reading, summary = _karte_summary_reading(db, project_id)
-    lines.extend(_patient_context_lines(db, project_id, roll, summary))
-    lines.extend(_pharmacy_state_lines(db, project_id, roll, cfg=cfg))
-    lines.extend(_registered_clinical_lines(db, project_id))
-    # the 連携サマリー line always reads the newest artifact: the rollup
-    # holds a copy frozen at its last rebuild, which a newer fetch
-    # (updated or emptied summary) supersedes
-    lines.append("■ " + (KARTE_SUMMARY_UNKNOWN_LINE if reading == "unknown" else _karte_summary_line(summary)))
-    return title, "\n".join(lines)
-
-
-def _medication_words(row) -> str:
-    return " ".join(str(v) for v in (row["name"], rollup_dose_text(row), row.get("freq"), row.get("route")) if v)
+from notify_card_identity import inline_text, mmdd
 
 
 def _open_task_lines(db, project_id, now=None) -> list[str]:

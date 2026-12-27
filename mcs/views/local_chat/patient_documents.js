@@ -203,10 +203,90 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
   const ready = refresh();
   return {node: box, refresh, ready};
 }
+function validDocumentPeriod(period) {
+  return Array.isArray(period) && period.length === 2 &&
+    period.every(day => typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day)) ? [period[0], period[1]] : null;
+}
+function documentMonthPeriod(month) {
+  const match = /^(\d{4})-(\d{2})$/.exec(month || "");
+  if (!match) return null;
+  const year = Number(match[1]), m = Number(match[2]);
+  if (m < 1 || m > 12) return null;
+  const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+  return [`${month}-01`, `${month}-${String(lastDay).padStart(2, "0")}`];
+}
+function documentPeriodMonth(period) {
+  const checked = validDocumentPeriod(period);
+  if (!checked) return "";
+  const month = checked[0].slice(0, 7), expected = documentMonthPeriod(month);
+  return expected && expected[0] === checked[0] && expected[1] === checked[1] ? month : "";
+}
+const periodDocumentsEnabled = () => Object.values(hc.meta?.document_subjects || {})
+  .some(subjects => Array.isArray(subjects) && subjects.includes("period"));
+
 // The patient sheet's card. Shown only while some enabled profession declares a document kind.
-function patientDocumentsCard(patientId) {
-  const part = patientDocuments(patientId);
-  const section = registerCard("作成した文書", [part.node], part.ready);
+// Holds the chosen period only inside this patient's mounted card (never in the URL or storage).
+function patientDocumentsCard(patientId, {period = null, read = api} = {}) {
+  let activePeriod = validDocumentPeriod(period);
+  let activeMonth = documentPeriodMonth(activePeriod);
+  let switchTurn = 0, switching = false;
+  const host = el("div", null, "document-card-body");
+  const valid = () => host.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
+  const scope = careScopeGuard();
+  const mount = chosen => {
+    const part = patientDocuments(patientId, {period: chosen, read});
+    host.replaceChildren(part.node);
+    return part;
+  };
+  let currentPart = mount(activePeriod);
+  const nodes = [];
+  if (periodDocumentsEnabled() || activePeriod) {
+    const month = el("input", null, "", {type: "month", value: activeMonth, "aria-label": "文書の対象月"});
+    const label = el("span", "", "hc-quiet", {role: "status"});
+    const clear = el("button", "全期間に戻す", "text-button", {type: "button"});
+    const syncBar = () => {
+      month.value = activeMonth;
+      clear.hidden = !activePeriod;
+      label.textContent = activePeriod ? `対象期間　${activePeriod[0]} 〜 ${activePeriod[1]}` : "全期間を表示";
+    };
+    const applyPeriod = (nextPeriod, nextMonth) => {
+      if (switching || scopeLeavePending(host) || !valid() || !scope()) {
+        syncBar();
+        return;
+      }
+      if (JSON.stringify(nextPeriod) === JSON.stringify(activePeriod)) {
+        syncBar();
+        return;
+      }
+      switching = hasEditors(host);
+      const intent = ++switchTurn, allowed = documentIntent(patientId);
+      leaveEditors(host, () => {
+        activePeriod = nextPeriod;
+        activeMonth = nextMonth;
+        syncBar();
+        currentPart = mount(activePeriod);
+      }, {current: () => intent === switchTurn && valid() && scope() && allowed()})
+        .catch(fail)
+        .finally(() => {
+          if (intent === switchTurn) {
+            switching = false;
+            syncBar();
+          }
+        });
+    };
+    month.onchange = () => {
+      const value = month.value || "";
+      const next = value ? documentMonthPeriod(value) : null;
+      if (value && !next) {syncBar(); return;}
+      applyPeriod(next, value);
+    };
+    clear.onclick = () => applyPeriod(null, "");
+    syncBar();
+    nodes.push(el("div", null, "output-filters document-period-bar", el("label", "対象月", null, month), label, clear));
+  }
+  nodes.push(host);
+  const section = registerCard("作成した文書", nodes, currentPart.ready);
   section.dataset.registerSection = "documents";
+  section.ready = currentPart.ready;
   return section;
 }

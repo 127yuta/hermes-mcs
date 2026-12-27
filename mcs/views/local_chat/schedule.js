@@ -764,20 +764,22 @@ function dayOutputForm(date, selectAll = null) {
   };
   report.value = "daily-visits";
   report.onchange();
-  const run = async format => {
+  const run = async (format, checkPayload = null) => {
     if (busy || !reload.hidden) return;
     if (staff.key === "none") {message.textContent = none; return;}
     const selected = staff, scope = hc.scope, actor = hc.actor, label = scopeLabel();
     const current = () => form.isConnected && staff === selected && scope === hc.scope && actor === hc.actor;
     const visits = own(), code = visits ? "daily-visits" : report.value;
-    const body = {report: code, format, fieldset: fieldset.value, ...(reports[code].expects_visits ? {expected_visits: selected.visits} : {}),
+    const baseBody = {report: code, format, fieldset: fieldset.value, ...(reports[code].expects_visits ? {expected_visits: selected.visits} : {}),
       scope: {date, staff_id: selected.key === "all" ? null : selected.key, ...patientFilter()}};
+    const body = checkPayload ? {...baseBody, expected_check: checkPayload.expected_check, checked: checkPayload.checked} : baseBody;
     busy = print.disabled = csv.disabled = report.disabled = fieldset.disabled = encoding.disabled = true;
     message.textContent = format === "print" ? "印刷用の一覧を準備しています…" : "CSVを準備しています…";
     try {
       if (format === "print") {
         const result = await hcPost("output", body, {quiet: true});
         if (current()) {
+          checks.replaceChildren();
           message.textContent = "";
           options.open = true;
           printSheet(result, selected.name, label, print, visits ? undefined : "この条件に該当する項目はありません。");
@@ -785,6 +787,7 @@ function dayOutputForm(date, selectAll = null) {
       } else {
         const result = await hcOutput({...body, encoding: encoding.value});
         if (current()) {
+          checks.replaceChildren();
           const found = /filename="([^"]+)"/.exec(result.disposition);
           downloadBlob(result.blob, found?.[1] || `${code}-${date}.csv`);
           message.textContent = "CSVのダウンロードを開始しました。";
@@ -793,7 +796,48 @@ function dayOutputForm(date, selectAll = null) {
       if (!current() && form.isConnected) message.textContent = "対象が変わったため、先ほどの一覧は開きません。出力の記録は残ります。";
     } catch (error) {
       if (!current()) return;
-      if (error.code === "version_conflict") {
+      if (error.code === "check_required") {
+        try {
+          const pre = await hcPost("output", {...baseBody, preview: true}, {quiet: true});
+          if (!current()) return;
+          const review = pre?.review;
+          if (!review || typeof review.digest !== "string" || !/^[a-f0-9]{64}$/.test(review.digest) ||
+              !Array.isArray(review.issues) || !Array.isArray(review.notices)) {
+            message.textContent = "出力前の照合結果を読み込めませんでした。出力していません。";
+            return;
+          }
+          const answers = [];
+          const problem = el("p", "", "state-note", {role: "status"});
+          const proceed = el("button", format === "print" ? "確かめて印刷へ" : "確かめてCSVを出力", "button button-primary", {type: "button"});
+          proceed.onclick = () => {
+            if (busy || !current()) return;
+            const missing = answers.filter(({input, row}) => row ? !input.value : !input.checked);
+            if (missing.length) {
+              problem.textContent = "確かめた項目に印を付けてください。";
+              missing[0].input.focus();
+              return;
+            }
+            problem.textContent = "";
+            proceed.disabled = true;
+            const checked = {
+              kinds: answers.filter(a => a.kind).map(a => a.kind),
+              rows: Object.fromEntries(answers.filter(a => a.row).map(a => [a.row, a.input.value])),
+            };
+            run(format, {expected_check: review.digest, checked}).finally(() => {proceed.disabled = false;});
+          };
+          checks.replaceChildren(
+            el("h4", "出力の前に確かめてください"),
+            ...documentReview.details({}, review, answers),
+            problem,
+            proceed,
+          );
+          options.open = true;
+          message.textContent = "出力前の照合で確認が必要な項目があります。内容を確認し、印を付けてから出力してください。";
+        } catch {
+          if (current()) message.textContent = "出力前の照合結果を読み込めませんでした。出力していません。";
+        }
+      } else if (error.code === "version_conflict") {
+        checks.replaceChildren();
         message.textContent = "訪問一覧が変わったため、出力を中止しました。";
         options.hidden = true;
         reload.hidden = false;
@@ -810,10 +854,12 @@ function dayOutputForm(date, selectAll = null) {
   if (contributed) form.append(el("label", "帳票", "output-report", report));
   form.append(el("label", "出力する項目", null, fieldset), encodingField, print, csv);
   const box = el("div", null, "output-box"), warning = el("p", null, "state-note output-warning", {role: "status"});
+  const checks = el("div", null, "document-checks", {"aria-live": "polite"});
   const notes = el("div", null, "output-notes");
-  const options = el("details", null, "day-output", el("summary", contributed ? "帳票の印刷・CSV" : "訪問一覧の印刷・CSV", "button"), form, notes);
+  const options = el("details", null, "day-output", el("summary", contributed ? "帳票の印刷・CSV" : "訪問一覧の印刷・CSV", "button"), form, checks, notes);
   const pick = (key, name, shown = []) => {
     staff = {key, name, visits: shown.map(({visit_id, version}) => ({visit_id, version}))};
+    checks.replaceChildren();
     reload.hidden = true;
     target.replaceChildren(el("span", `担当　${name}`), el("span", `患者の範囲　${scopeLabel()}`));
     message.textContent = key === "none" ? none : "";

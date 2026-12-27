@@ -213,3 +213,23 @@ def test_explicit_unit_changes_need_review_but_unreadable_doses_are_explained():
     unknown = check.Material((check.Drug("合成薬A錠", per_dose=("5",)),))
     result = run("合成薬A錠 1回5錠", unknown)
     assert not result.issues and any("記録の単位" in note for note in result.notices)
+
+
+def test_output_declarations_bind_allowed_kinds_and_reject_unknown():
+    assert set(check.OUTPUT_DECLARATIONS) >= {
+        "document", "daily-visits", "schedule-patient", "schedule-facility", "schedule-organization",
+    }
+    schedule_spec = check.declaration("schedule-patient")
+    assert schedule_spec.kinds == ("date", "party") and schedule_spec.tracks_source_change is True
+    daily_spec = check.declaration("daily-visits")
+    assert daily_spec.kinds == ("date", "party", "amount")
+    with pytest.raises(ValueError, match="unknown_output_kind"):
+        check.declaration("unknown-output")
+    # Schedule declarations exclude drug checks, so drug mentions do not emit drug issues or master notices.
+    result = check.compare_output(
+        "schedule-patient",
+        [check.Text("row.0", "1行目", "訪問 2026-05-04（月） 合成薬C錠5mg 合成 花子")],
+        DATA,
+    )
+    assert {issue.kind for issue in result.issues} == {"date", "party"}
+    assert result.notices == ()

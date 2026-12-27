@@ -3144,6 +3144,7 @@ async function checkDocumentMakersFollowTheOpener() {
     delete sandbox.openSynthetic;
   });
 }
+
 // Starts from a period: the list shows only that period's documents, and the opener receives the period untouched (the
 // server alone judges it). A kind is offered only where it is about what the screen starts from.
 const JUNE = ["2026-06-01", "2026-06-30"];
@@ -3201,9 +3202,9 @@ async function checkPeriodDocumentsStartFromTheirPeriod() {
   });
 }
 
-// The period lives only in the list that was started with it. An answer that arrives after the patient, the operator or
-// the range changed draws nothing. The next list is made here by the test without a period, so this only shows that the
-// list itself keeps none: no screen holds a chosen period yet, and the one that will must be tested from its own entry.
+// The period lives only inside the mounted card or list started with it, never in the URL or browser storage.
+// An answer that arrives after the patient, the operator or the range changed draws nothing, and the next patient
+// or screen never inherits a prior chosen period.
 async function checkPeriodStartLeavesNothingBehind() {
   await withList(async h => {
     const opened = [];
@@ -3238,6 +3239,96 @@ async function checkPeriodStartLeavesNothingBehind() {
       run("hc.actor = 1");
     }
     delete sandbox.openSynthetic;
+  });
+}
+
+// Real screen entries: the patient sheet's document card holds a chosen month period with leave-editor protection,
+// and the monthly recipient schedule launches the patient's document card carrying that month's period.
+async function checkPatientSheetPeriodDocumentLaunch() {
+  await withList(async h => {
+    const opened = [], navigations = [], posts = [];
+    const savedOpen = sandbox.openPatient, savedPost = sandbox.hcPost, savedLeave = sandbox.leaveEditors;
+    sandbox.openSynthetic = options => {
+      opened.push(JSON.parse(JSON.stringify(options)));
+      const maker = run("el")("form", null, "hc-form");
+      maker.append(run("el")("p", "合成の期間文書下書き"));
+      run("guardForm")(maker, "合成の期間文書");
+      return maker;
+    };
+    sandbox.hcPost = async (...args) => {posts.push(args); return {};};
+    sandbox.openPatient = (...args) => navigations.push(args);
+    run(`documentKinds["${KIND}"] = {open: openSynthetic}`);
+    run(`hc.meta.open_documents = ["${KIND}"]`);
+    run(`hc.meta.document_subjects = {"${KIND}": ["patient", "period"]}`);
+    h.rows = [summary({document_id: 14, visit_id: null, period: JUNE}), summary({document_id: 15, visit_id: null})];
+    try {
+      // 1. From the patient sheet card, picking a month filters to that period and passes it into the maker.
+      const card = run("patientDocumentsCard")(3);
+      document.body.append(card);
+      await settle();
+      assert.equal(rows(card).length, 2);
+      const monthInput = find(card, node => node.tagName === "input" && node.type === "month");
+      assert.ok(monthInput, "period-capable document kinds show the month selector on the patient sheet");
+      monthInput.value = "2026-06";
+      monthInput.onchange();
+      await settle();
+      assert.deepEqual(rows(card).map(row => row.dataset.documentId), ["14"]);
+      assert.match(content(card), /対象期間　2026-06-01 〜 2026-06-30/);
+      assert.equal(posts.length, 0, "launching and switching periods writes nothing");
+
+      // Opening the maker carries the chosen month's [start, end] period.
+      button(card, "＋ 合成の記録書を作る").onclick();
+      assert.deepEqual(opened.pop(), {patientId: 3, visitId: null, period: JUNE});
+
+      // Cancelling a period switch while an editor is open restores the selector and discards the stale switch.
+      sandbox.leaveEditors = async () => false;
+      monthInput.value = "2026-07";
+      monthInput.onchange();
+      await settle();
+      assert.equal(monthInput.value, "2026-06", "cancelled switch restores previous month");
+      assert.deepEqual(rows(card).map(row => row.dataset.documentId), ["14"]);
+      sandbox.leaveEditors = savedLeave;
+
+      // Returning to all periods shows every document again and clears the period argument.
+      button(card, "全期間に戻す").onclick();
+      await settle();
+      assert.equal(rows(card).length, 2);
+      assert.equal(monthInput.value, "");
+      card.remove();
+
+      // 2. When no period-capable kind is declared, opening with a period hides creation buttons.
+      run(`hc.meta.document_subjects = {"${KIND}": ["patient"]}`);
+      const restricted = run("patientDocumentsCard")(3, {period: JUNE});
+      document.body.append(restricted);
+      await settle();
+      assert.equal(button(restricted, "＋ 合成の記録書を作る"), null, "unregistered period kind hides create button");
+      assert.deepEqual(rows(restricted).map(row => row.dataset.documentId), ["14"]);
+      restricted.remove();
+
+      // 3. The monthly recipient schedule opens the patient's sheet documents section carrying that month's period.
+      run(`hc.meta.document_subjects = {"${KIND}": ["patient", "period"]}`);
+      const scheduleView = document.createElement("div");
+      document.body.append(scheduleView);
+      sandbox.buildRecipientOutput(scheduleView, {recipient_type: "patient", recipient_id: 3, month: "2026-06", name: "合成 花子"},
+        {recipient: {name: "合成 花子", active: 1}, fields: ["date"], schedule: [{visit_id: 2, date: "2026-06-10", time_band: "午前", cancelled: false}],
+          handovers: [], revision: "rev-june", issued_at: null}, () => {});
+      const launch = button(scheduleView, "この月の文書を開く");
+      assert.ok(launch, "patient monthly schedule provides a period document launch");
+      launch.onclick();
+      assert.equal(navigations.length, 1);
+      assert.equal(navigations[0][0], 3);
+      assert.equal(navigations[0][1].tab, "sheet");
+      assert.equal(navigations[0][1].workTarget.section, "documents");
+      assert.deepEqual([...navigations[0][1].workTarget.period], JUNE);
+      assert.equal(navigations[0][1].workTarget.current(), true);
+      scheduleView.remove();
+      assert.equal(posts.length, 0, "no write occurs from opening or navigating to period documents");
+    } finally {
+      sandbox.openPatient = savedOpen;
+      sandbox.hcPost = savedPost;
+      sandbox.leaveEditors = savedLeave;
+      delete sandbox.openSynthetic;
+    }
   });
 }
 
@@ -5242,6 +5333,7 @@ module.exports = [
   each(checkDocumentMakersFollowTheOpener),
   each(checkPeriodDocumentsStartFromTheirPeriod),
   each(checkPeriodStartLeavesNothingBehind),
+  each(checkPatientSheetPeriodDocumentLaunch),
   each(checkDocumentsWithoutAVisitUseTheSharedEditorAndPaper),
   each(checkDocumentListFollowsTheEditor),
   each(checkDocumentListGuardsPendingConfirmation),

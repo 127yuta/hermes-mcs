@@ -211,5 +211,124 @@ async function checkScheduleBeforeIssue() {
   });
 }
 
+async function checkRecipientOutputPrecheckFlow() {
+  await withChecks(async h => {
+    const hc = vm.runInContext("hc", sandbox);
+    const saved = {enabled: hc.enabled, resident: hc.resident, user: hc.user,
+      window: sandbox.window, showNotice: sandbox.showNotice};
+    const digest1 = "b".repeat(64), digest2 = "c".repeat(64);
+    const row = {visit_id: 2, date: "2026-10-01", time_band: "午前", cancelled: false, staff: "合成 職員"};
+    const reviewData = (digest, issues) => ({output_kind: "schedule-patient", digest, issues, notices: ["中止の予定 1件を含みます。"],
+      unread_dates: 0, table: 0, v: 2});
+    const baseData = {recipient: {name: "合成 花子", active: 1}, fields: ["date", "time_band", "kind", "staff"],
+      schedule: [row], handovers: [], revision: "rev-1", issued_at: 1000, issue_changed: true,
+      review: reviewData(digest1, [{kind: "source_changed", item: "", start: 0, end: 0,
+        found: "前回発行または受け渡し後に予定が変わっています。", against: "前回の予定表"}])};
+    let fresh = baseData;
+    try {
+      Object.assign(hc, {enabled: true, resident: true, user: {staff_id: 1}});
+      hc.meta = {...hc.meta, record_actions: {"core.output": {new: ["output"], issued: ["output"]}}};
+      sandbox.window = {print() {}};
+      sandbox.showNotice = () => {};
+      sandbox.showPrintPreview = (...args) => {h.printed.push(args); return null;};
+      sandbox.api = async (path) => {
+        assert.equal(path, "hc/recipient-schedule");
+        return fresh;
+      };
+      sandbox.hcPost = async (op, body) => {
+        h.posts.push([op, JSON.parse(JSON.stringify(body))]);
+        return {issued: {month: "2026-10", rows: [row], fields: baseData.fields}};
+      };
+      const view = document.createElement("div");
+      h.host.append(view);
+      sandbox.buildRecipientOutput(view, {recipient_type: "patient", recipient_id: 3, month: "2026-10", name: "合成 花子"},
+        baseData, () => {});
+      assert.match(content(view), /前回発行または受け渡し後に予定が変わっています/);
+      assert.match(content(view), /中止の予定 1件を含みます/);
+
+      // A stale review digest during re-check stops issuing and locks controls until reload.
+      fresh = {...baseData, review: reviewData(digest2, [{kind: "party", item: "recipient.name", start: 0, end: 5,
+        found: "合成 花子", against: "同じ氏名の別の患者が同じ月に予定されています"}])};
+      await button(view, "印刷内容を確認").onclick();
+      assert.equal(h.posts.length, 0);
+      assert.match(content(view), /予定表の照合結果が変わりました。発行していません/);
+      assert.match(content(view), /同じ氏名の別の患者/);
+      assert.ok(button(view, "画面を更新する"), "stale precheck locks issuing and offers reload");
+
+      // After refreshing the view with a current review, confirming the issue sends expected_check + checked.
+      fresh = baseData;
+      sandbox.buildRecipientOutput(view, {recipient_type: "patient", recipient_id: 3, month: "2026-10", name: "合成 花子"},
+        baseData, () => {});
+      const pending = button(view, "印刷内容を確認").onclick(); await tick();
+      assert.equal(h.dialog.open, true);
+      h.submit();
+      assert.equal(h.posts.length, 0, "cannot issue before confirming the precheck item");
+      h.dialog.querySelector("input").checked = true;
+      h.submit(); await pending;
+      assert.equal(h.posts.length, 1);
+      assert.equal(h.posts[0][0], "recipient-schedule.issue");
+      assert.equal(h.posts[0][1].expected_check, digest1);
+      assert.deepEqual(h.posts[0][1].checked, {kinds: ["source_changed"], rows: {}});
+    } finally {
+      Object.assign(hc, {enabled: saved.enabled, resident: saved.resident, user: saved.user});
+      sandbox.window = saved.window;
+      sandbox.showNotice = saved.showNotice;
+    }
+  });
+}
+
+async function checkDailyVisitsPrecheckFlow() {
+  await withChecks(async h => {
+    const saved = {printSheet: sandbox.printSheet};
+    const digest = "d".repeat(64);
+    const printed = [];
+    try {
+      sandbox.printSheet = (...args) => printed.push(args);
+      sandbox.hcPost = async (op, body) => {
+        h.posts.push([op, JSON.parse(JSON.stringify(body))]);
+        if (body.preview) {
+          return {report: "daily-visits", date: "2026-12-04", count: 2, review: {
+            output_kind: "daily-visits", digest, unread_dates: 0, notices: [], table: 0, v: 2,
+            issues: [{kind: "party", item: "patient", start: 0, end: 5, found: "合成 花子",
+              against: "同じ氏名の患者が複数います（印刷・CSVに患者IDは入りません）"}],
+          }};
+        }
+        if (!body.expected_check) throw Object.assign(new Error("check_required"), {code: "check_required"});
+        if (h.refuse) throw Object.assign(new Error(h.refuse), {code: h.refuse});
+        return {title: "その日の訪問の一覧", date: "2026-12-04", columns: ["時刻", "患者"], rows: [], count: 2};
+      };
+      const output = sandbox.dayOutputForm("2026-12-04");
+      h.host.append(output.box);
+      output.pick("all", "全員", [
+        {visit_id: 1, version: 1, patient_id: 3, patient_name: "合成 花子"},
+        {visit_id: 2, version: 1, patient_id: 4, patient_name: "合成　花子"},
+      ]);
+      await button(output.box, "印刷する").onclick();
+      assert.equal(h.posts.length, 2);
+      assert.equal(h.posts[1][1].preview, true);
+      assert.match(content(output.box), /同じ氏名の患者が複数います/);
+      const proceed = button(output.box, "確かめて印刷へ");
+      proceed.onclick();
+      assert.equal(h.posts.length, 2, "unchecked box blocks printing");
+      assert.match(content(output.box), /確かめた項目に印を付けてください/);
+      output.box.querySelector(".document-checks").querySelector("input").checked = true;
+      proceed.onclick(); await tick();
+      assert.equal(h.posts.length, 3);
+      assert.equal(h.posts[2][1].expected_check, digest);
+      assert.deepEqual(h.posts[2][1].checked, {kinds: ["party"], rows: {}});
+      assert.equal(printed.length, 1);
+
+      // Switching staff clears any open precheck panel.
+      await button(output.box, "印刷する").onclick();
+      assert.ok(button(output.box, "確かめて印刷へ"));
+      output.pick(2, "合成 二", [{visit_id: 1, version: 1, patient_id: 3, patient_name: "合成 花子"}]);
+      assert.equal(output.box.querySelector(".document-checks").children.length, 0);
+    } finally {
+      sandbox.printSheet = saved.printSheet;
+    }
+  });
+}
+
 module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
-  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));
+  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue,
+  checkRecipientOutputPrecheckFlow, checkDailyVisitsPrecheckFlow].map(test => collected("719 " + test.name, test));

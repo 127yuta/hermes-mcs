@@ -368,9 +368,13 @@ def test_patient_summary_request_reply_states(led):
     led.db.execute("INSERT INTO artifacts(kind,project_id,message_id,content,model,meta,"
                    "created_at) VALUES('loop_candidate',1,101,?,'t','{}',?)",
                    (json.dumps({"origin": {"revision": f"{101:064x}"}}), NOW))
-    _, text = notify_patient_summary.patient_summary_text(led.db, 1)
-    assert "集約現行性 不明" in text
-    assert "■ 依頼候補・返信" not in text
+    import rollup
+    row = led.db.execute(
+        "SELECT content,meta FROM artifacts WHERE kind='patient_rollup' AND project_id=1 "
+        "ORDER BY artifact_id DESC LIMIT 1"
+    ).fetchone()
+    cached = rollup.current_cached_refs(led.db, 1, json.loads(row["content"]), row["meta"])
+    assert cached.get("rollup_freshness") == "unknown"
     sec = "\n".join(notify_patient_summary._request_reply_lines(led.db, 1, {"recent_requests": reqs}))
     assert "・09-30 残薬確認 — 返信: 完了・取消あり" in sec
     assert "・09-29 処方変更 — 返信: 記録なし・未完了のやり取りの候補あり" in sec

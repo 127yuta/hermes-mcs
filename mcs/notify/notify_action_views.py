@@ -15,7 +15,6 @@ from notify_render import parts_text
 from notify_views import CONTEXT_SECTIONS
 from notify_drug_views import drug_search_available, drug_search_view, meds_view
 from notify_task_views import SEARCH_SCOPE_UNAVAILABLE, SOURCE_SCOPE_UNAVAILABLE, my_tasks_view, patient_search_view, unacked_view
-from notify_patient_summary import patient_summary_text
 
 
 LIVE_RESULT_S = 3600
@@ -50,25 +49,23 @@ def _act_view(db, base, card, action, inputs, now, cfg=None,
     if action == "summary":
         from patient_context_refresh import options
 
-        def legacy():
-            title, text = patient_summary_text(db, card["project_id"], cfg=cfg)
-            return {**base, "outcome": "applied", "action": "summary",
-                    "title": title, "body": text}
         if not all(options(cfg).values()):
-            return legacy()
+            return {**base, "outcome": "applied", "action": "summary",
+                    "title": "患者コンテキストは利用できません",
+                    "body": "患者コンテキスト表示が無効のため表示していません。設定を確認してください。"}
         opened = False
         try:
             db.execute("SAVEPOINT patient_context")
             opened = True
-            result = _context_navigation(db, base, card, params or {}, cfg, now, legacy, measurement=measurement)
-        except Exception as error:  # a broken context refresh view must never hide the existing summary
+            result = _context_navigation(db, base, card, params or {}, cfg, now, measurement=measurement)
+        except Exception as error:  # never expose exception text or retired legacy summaries
             if opened:
                 db.execute("ROLLBACK TO patient_context")
-            result = legacy()
-            result["body"] = ("患者の記録まとめを読み込めなかったため、基本のまとめを表示しています。"
-                              "もう一度、元のカードから開いてください。\n\n" + result["body"])
+            result = {**base, "outcome": "applied", "action": "summary",
+                      "title": "患者の記録まとめを読み込めませんでした",
+                      "body": "患者の記録まとめを読み込めませんでした。もう一度、元のカードから開いてください。"}
             # Run-log event with fixed fields only (never message text, project or patient ids). It is
-            # best-effort and written after the fallback exists, so a broken stderr cannot hide the summary.
+            # best-effort and written after the fallback exists, so a broken stderr cannot hide the notice.
             section = (params or {}).get("section")
             with contextlib.suppress(OSError, ValueError):
                 print(json.dumps({"event": "patient_context_view_fallback", "error": safe_error_code(error),
@@ -248,7 +245,7 @@ def _private_button(db, base, card, now, navigation, token_ctx, action, label, p
         **({"measurement_view": True} if params.get("section") == "measurements" else {})}
 
 
-def _context_navigation(db, base, card, params, cfg, now, legacy, *, measurement=None):
+def _context_navigation(db, base, card, params, cfg, now, *, measurement=None):
     from notify_views import CONTEXT_ROLES, patient_context_list
     section, role, page = params.get("section", "background"), params.get("role", ""), params.get("page", 0)
     history = params.get("intervention_history", False)
@@ -292,14 +289,6 @@ def _context_navigation(db, base, card, params, cfg, now, legacy, *, measurement
         import patient_context_view
         since, first_view = patient_context_view.first_changes_baseline(now), True
     navigation, token_ctx = [], {}
-    if "section" not in params:
-        # The card's 🧾 keeps showing the existing summary; the context refresh views open from it.
-        result = legacy()
-        for target in ("background", "changes", "previsit", "replies", "discrepancies"):
-            _private_button(db, base, card, now, navigation, token_ctx, "summary",
-                            CONTEXT_SECTIONS[target], {"section": target, "page": 0, "role": "", "since": since, "first_view": first_view})
-        _context_checkpoint(db, card, identity, row, params, now, since, base.get("command_id"), first_view)
-        return {**result, "context_since": since, "context_first_view": first_view, "navigation": navigation, "token_ctx": token_ctx}
     try:
         view = patient_context_list(db, card["project_id"], section, cfg=cfg,
                                    since=since, now=now, role=role, page=page, first_view=first_view,
@@ -351,7 +340,10 @@ def _context_navigation(db, base, card, params, cfg, now, legacy, *, measurement
                      target_cursor=view["intervention_next_cursor"])
     if section == "measurements" and isinstance(measurement, dict) and measurement.get("next_cursor") is not None:
         navigate("次の記載を確認", target_measurement_cursor=measurement["next_cursor"])
-    _context_checkpoint(db, card, identity, row, params, now)
+    if "section" not in params:
+        _context_checkpoint(db, card, identity, row, params, now, since, base.get("command_id"), first_view)
+    else:
+        _context_checkpoint(db, card, identity, row, params, now)
     return {**base, "outcome": "applied", "action": "list", "list": view,
             "context_since": since, "context_first_view": first_view,
             "navigation": navigation, "token_ctx": token_ctx,

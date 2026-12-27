@@ -376,7 +376,7 @@ def test_view_results_expire_after_an_hour(led):
     notify_spool.publish_file(dirs["cmd_int"], "a.json", json.dumps(env).encode())
     notify_cmds.drain_int_commands(led, {}, CFG, root)
     path = os.path.join(dirs["cmd_results"], _uuid(91) + ".json")
-    assert "body" in json.loads(open(path, encoding="utf-8").read())
+    assert "list" in json.loads(open(path, encoding="utf-8").read())
     import time
     age = time.time() - os.stat(path).st_mtime
     assert notify_action_tokens.TOKEN_WRITE_S - notify_action_views.LIVE_RESULT_S - 60 < age
