@@ -316,8 +316,9 @@ def test_a_rebuild_reads_the_source_only_for_posts_that_may_be_urgent(tmp_path):
         store.close()
 
 
+@pytest.mark.parametrize("late_post", [False, True])
 @pytest.mark.parametrize("trigger", ["upgrade", "room", "followup", "rule"])
-def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigger):
+def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigger, late_post):
     store = _store(tmp_path)
     try:
         db = store.db
@@ -341,6 +342,8 @@ def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigg
                 _followup(db, 3, pid=2, ts=past)
             else:
                 _artifact(db, 1, "extract_v1", "routine", body=FAMILY)
+            if late_post:
+                _post(db, 4, FAMILY, ts=past + 120)
         _sync(store, NOW + 60)
         assert _marks(db, "mention") == history
         assert db.execute("SELECT updated_at FROM patient_day_marks WHERE kind='mention'").fetchone()[0] == NOW
@@ -377,5 +380,37 @@ def test_extra_refreshes_only_track_urgent_followups(tmp_path):
         _sync(store)
         assert _marks(db, "mention") == {(1, TODAY): (2, [{"message_id": 1}, {"message_id": 2}])}
         assert _marks(db, "task") == {(1, TODAY): (2, [{"signal_key": None}])}
+    finally:
+        store.close()
+
+
+def test_ordinary_rebuild_keeps_expired_tasks_but_replaces_post_facts(tmp_path, monkeypatch):
+    import mcs_queries
+
+    store = _store(tmp_path)
+    try:
+        db = store.db
+        facts = {"requests": [{"kind": "request", "action": "合成の確認"}]}
+        monkeypatch.setattr(mcs_queries, "current_message_facts", lambda db, mid: facts if mid == 1 else {})
+        with db:
+            _post(db, 1)
+            _followup(db, None, kind="task", key="task:1", closed_at=DAY + 120)
+            _followup(db, None, kind="task", key="task:2")
+            _followup(db, 1, kind="mention", closed_at=DAY + 120)
+        _sync(store)
+        assert _marks(db, "task")[(1, TODAY)][0] == 3
+        history = _marks(db, "mention")
+        with db:
+            db.execute("DELETE FROM followup_items WHERE closed_at IS NOT NULL")
+            facts.clear()
+            _artifact(db, 1, "extract_llm", "routine")
+        _sync(store, NOW + 86400 * 2)
+        assert _marks(db, "mention") == history
+        assert _marks(db, "task") == {(1, TODAY): (2, [{"signal_key": None}])}
+        with db:
+            _post(db, 2, ts=DAY + 150)
+            facts["requests"] = [{"kind": "request", "action": "合成の再確認"}]
+        _sync(store, NOW + 86400 * 2 + 60)
+        assert _marks(db, "task")[(1, TODAY)] == (3, [{"message_id": 1}, {"signal_key": None}])
     finally:
         store.close()

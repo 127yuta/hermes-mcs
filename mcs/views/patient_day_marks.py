@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta
 
 from extraction_predicates import FACT_KINDS_SQL
+from local_chat_vocabulary import ITEM_KINDS
 from site_time import JST
 
 KEEP_DAYS = 35
@@ -97,6 +98,23 @@ def _refs(item):
     return [item["refs"][key] for key in sorted(item["refs"])]
 
 
+def _keep_task_history(grouped, key, row):
+    # A due follow-up has no message ID. Each extracted request contributes
+    # exactly one mark per post. Replace those posts from current facts below.
+    try:
+        refs = json.loads(row["source_refs"])
+    except (TypeError, ValueError, RecursionError):
+        return False
+    if not isinstance(refs, list) or not all(isinstance(ref, dict) for ref in refs):
+        return False
+    if {"signal_key": None} in refs:
+        recorded = row["count"] - sum("message_id" in ref for ref in refs)
+        if recorded > grouped.get(key, {}).get("count", 0):
+            _add(grouped, *key, {"signal_key": None})
+            grouped[key]["count"] = recorded
+    return True
+
+
 def _rebuild_day(db, day, *, now, urgency_refresh=False):
     start, end = _day_start(day), _day_start(day) + 86400
     grouped = {}
@@ -107,6 +125,22 @@ def _rebuild_day(db, day, *, now, urgency_refresh=False):
     for row in rows:
         ref = {"message_id": row["message_id"]} if row["message_id"] is not None else {"signal_key": row["signal_key"]}
         _add(grouped, row["project_id"], day, row["kind"], ref)
+    existing = db.execute("SELECT project_id,kind,count,source_refs FROM patient_day_marks WHERE day=?", (day,)).fetchall()
+    keep = set()
+    for row in existing:
+        kind = row["kind"]
+        key = (row["project_id"], day, kind)
+        if kind == "urgent":
+            continue
+        if urgency_refresh:
+            keep.add(key)
+        elif kind == "task":
+            if not _keep_task_history(grouped, key, row):
+                keep.add(key)
+        elif kind in ITEM_KINDS and row["count"] > grouped.get(key, {}).get("count", 0):
+            # Closed follow-ups can expire before their day. Keep the recorded
+            # snapshot intact: refs alone cannot establish how many overlap.
+            keep.add(key)
     messages = db.execute(
         """SELECT message_id,project_id FROM messages
            WHERE posted_at_ts>=? AND posted_at_ts<?""", (start, end)).fetchall()
@@ -126,12 +160,9 @@ def _rebuild_day(db, day, *, now, urgency_refresh=False):
     for (project_id, mark_day, kind), item in grouped.items():
         refs = _refs(item)
         wanted[(project_id, mark_day, kind)] = (item["count"], json.dumps(refs, separators=(",", ":")))
-    existing = db.execute("SELECT project_id,kind,count,source_refs FROM patient_day_marks WHERE day=?", (day,)).fetchall()
     for row in existing:
         key = (row["project_id"], day, row["kind"])
-        # An urgency refresh can fill gaps, but a closed follow-up may have expired
-        # before its daily mark. Only the original sync triggers can replace that history.
-        if urgency_refresh and row["kind"] != "urgent":
+        if key in keep:
             wanted.pop(key, None)
         elif key not in wanted:
             db.execute("DELETE FROM patient_day_marks WHERE project_id=? AND day=? AND kind=?", key)
