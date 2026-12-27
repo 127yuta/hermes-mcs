@@ -84,6 +84,20 @@ test("digest leads the handbook and troubleshooting codes work without a client 
   assert.throws(() => checkReferences(link, "index-data.js"), /Unexpected repository/);
 });
 
+test("cloud failures and sign-in errors lead to the corresponding troubleshooting steps", () => {
+  const {sections} = search(files).find(page => page.id === "errors");
+  const cloud = sections.find(section => section.text.includes("payment_required"));
+  assert.ok(cloud);
+  for (const term of ["402", "429", "支払いの確認が必要", "認証で停止", "料金の確認が必要",
+    "一時停止", "手動送信停止", "継続先あり", "Jev"]) {
+    assert.ok(cloud.text.includes(term), term);
+  }
+  const login = sections.find(section => section.text.includes("auth_required"));
+  assert.ok(login.text.includes("収集") && login.text.includes("在宅台帳"));
+  const html = files.get("errors/index.html").split(`<section aria-labelledby="${cloud.id}">`)[1].split("</section>")[0];
+  assert.ok(html.includes('href="../references/index.html#CLOUD_LLM"'));
+});
+
 test("every chapter, section and screenshot is reachable offline", () => {
   const pages = new Map();
   for (const [file, html] of files) {
@@ -510,6 +524,7 @@ test("a release uses that edition's chapters and changelog while its programs st
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
   const reference = bundle.get("references/index.html");
   assert.ok(reference.includes(`https://github.com/127yuta/hermes-mcs/blob/${commit}/docs/guides/NOTIFICATION_RECOVERY.md`));
+  assert.ok(reference.includes(`https://github.com/127yuta/hermes-mcs/blob/${commit}/docs/guides/CLOUD_LLM.md`));
   assert.ok(!reference.includes("/blob/main/"));
   const setup = bundle.get("setup/index.html");
   assert.ok(setup.includes("マニュアルの対象版（" + tag + "）のタグ"));
