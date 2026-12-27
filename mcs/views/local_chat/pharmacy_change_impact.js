@@ -49,7 +49,7 @@ const RX_IMPACT_KIND = {order: "調剤指図", residual: "残薬の活用", inqu
   document: "訪問報告書", draft: "訪問報告書の下書き"};
 const RX_IMPACT_WHY = {changed: "処方の内容が変わりました", voided: "処方は取消済み", unrecorded: "当時の内容を照合できません",
   same: "処方の内容は一致", missing: "元の記録を照合できません", cancelled: "取消済み", remand: "差し戻し",
-  basis: "関連する根拠に変更あり", successor: "差し替え後の処方", predecessor: "差し替え前の処方"};
+  target_cancelled: "関連する記録は取消済み", basis: "関連する根拠に変更あり", successor: "差し替え後の処方", predecessor: "差し替え前の処方"};
 const RX_IMPACT_STEP = {input: "入力", packaging: "一包化", audit: "監査", stapling: "ホチキス止め", set: "セット"};
 
 function rxImpactLabel(row) {
@@ -63,7 +63,10 @@ function rxImpactLabel(row) {
     ("第" + row.confirmed_version + "版" + (row.confirmed_version < row.latest ? "（旧版）" : "")),
     row.output_at && "出力済み", row.provided_on && "提供の記録 " + row.provided_on, row.message,
     row.hearing_fields && "聞き取りの再確認"].filter(Boolean).join("　");
-  return [RX_IMPACT_KIND[row.kind], step, target, attached, document, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
+  const cause = row.kind === "cause" && [(row.visit_id ? "訪問" : "照会・提案") + (row.visit_id || row.inquiry_id),
+    row.target_version ? "関連付け時は第" + row.target_version + "版" : "関連付け時の版は不明",
+    row.live_version && row.target_version !== row.live_version && "現在は第" + row.live_version + "版"].filter(Boolean).join("　");
+  return [RX_IMPACT_KIND[row.kind], step, target, attached, document, cause, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
     row.saved_version && "第" + row.saved_version + "版を参照", row.position && row.position + "行目"].filter(Boolean).join("　");
 }
 
@@ -138,6 +141,7 @@ function rxImpactEvidence(result, reload, current, renderRx) {
         pharmacyDispensingTarget({patient, prescription, order: row.order_id, orderKind: row.kind,
           impact: {patient, prescription, version: result.version, kind: item.kind, id: item.id, current: careScopeGuard()}})}));
   }
+  if (detail.target_unavailable) area.append(el("p", "関連付けた当時の記録を照合できないため、本文は表示していません。", "hc-caution"));
   if (detail.inquiry?.patient_id === patient) {
     const entry = inquiryEntry(detail.inquiry, reload);
     entry.open = true;

@@ -8,7 +8,6 @@ from homecare_document_context import ContextError
 from homecare_records import page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash
-import pharmacy_change_causes as causes
 import pharmacy_change_documents as documents
 import pharmacy_dispensing as dispensing
 import pharmacy_goals as goals
@@ -140,12 +139,25 @@ def _links(db, rx):
         relation = "successor" if row["prescription_id"] == rx["superseded_by"] else "predecessor"
         yield _row("prescription", row["prescription_id"], row["version"], row["updated_at"], None,
                    [relation], "history", voided=row["voided_at"] is not None)
-    for cause in causes.live(db, patient):
-        if cause["prescription_id"] != key:
-            continue
-        saved = cause.get("prescription_version")
+    for cause in db.execute(
+            "SELECT c.*,coalesce(v.version,i.version) AS live_version,coalesce(v.status,i.status) AS live_status "
+            "FROM pharmacy_change_causes c LEFT JOIN visits v ON v.patient_id=c.patient_id AND v.visit_id=c.visit_id "
+            "LEFT JOIN pharmacy_inquiries i ON i.patient_id=c.patient_id AND i.inquiry_id=c.inquiry_id "
+            "WHERE c.patient_id=? AND c.prescription_id=? AND c.cancelled_at IS NULL", (patient, key)):
+        saved, target, live = cause["prescription_version"], cause["target_version"], cause["live_version"]
         reasons, group = _compare(rx, saved, saved != rx["version"])
-        yield _row("cause", cause["cause_id"], cause["version"], cause["created_at"], saved, reasons, group,
+        if cause["live_status"] in ("withdrawn", "cancelled"):
+            reasons.append("target_cancelled")
+            group = "review"
+        elif not live or not target:
+            reasons.append("missing" if not live else "unrecorded")
+            if group == "history":
+                group = "unknown"
+        elif live != target:
+            reasons.append("basis")
+            group = "review"
+        yield _row("cause", cause["cause_id"], cause["version"], cause["created_at"], saved,
+                   list(dict.fromkeys(reasons)), group, target_version=target, live_version=live,
                    inquiry_id=cause["inquiry_id"], visit_id=cause["visit_id"])
 
 
@@ -181,13 +193,18 @@ def _problems(db, rx):
         yield row, {k: link[k] for k in ("problem_id", "title", "assessment", "relation", "status", "problem_version")}
 
 
-def _interventions(db, rx):
+def _interventions(db, rx, uses):
     key = rx["prescription_id"]
     for proposal in outcomes.for_prescription(db, rx["patient_id"], key):
         for event in proposal["history"]:
-            if event["replaced_by"] or event["prescription_id"] != key:
+            if event["prescription_id"] != key:
                 continue
             saved = event["target_version"] if proposal["prescription_id"] == key else event["reflection_version"]
+            # A correction replaces a displayed outcome, but a goal still cites the exact earlier use.
+            if event["kind"] == "use":
+                uses[event["outcome_id"], event["version"]] = {"saved_version": saved}
+            if event["replaced_by"]:
+                continue
             reasons, group = _compare(rx, saved, saved != rx["version"])
             if group == "history" and event["stale"]:
                 reasons, group = ["basis"], "review"
@@ -197,16 +214,15 @@ def _interventions(db, rx):
             yield row, event
 
 
-def _plans(db, rx, ctx, rows):
+def _plans(db, rx, ctx, rows, uses):
     # A plan follows a goal's explicitly chosen use or the evidence attached to its chosen problem at that time.
-    uses = {row["id"]: row for row in rows if row["kind"] == "intervention"}
     links = [row for row in rows if row["kind"] == "problem"]
     if not uses and not links:
         return
     for goal in goals.history_for_impact(db, rx["patient_id"], ctx):
         anchors = [link for link in links if link["problem_id"] == goal["problem_id"] and link["at"] <= goal["created_at"]]
-        if goal["use_id"] in uses:
-            anchors.append(uses[goal["use_id"]])
+        if use := uses.get((goal["use_id"], goal["use_version"])):
+            anchors.append(use)
         if not anchors or not goal["plan"]:
             continue
         versions = {r["saved_version"] for r in anchors}
@@ -220,9 +236,9 @@ def _plans(db, rx, ctx, rows):
 
 
 def _clinical(db, rx, ctx, rows, params, gaps):
-    selected = {}
+    selected, uses = {}, {}
     for kind, entries in (("home", _observations(db, rx)), ("problem", _problems(db, rx)),
-                          ("intervention", _interventions(db, rx)), ("plan", _plans(db, rx, ctx, rows))):
+                          ("intervention", _interventions(db, rx, uses)), ("plan", _plans(db, rx, ctx, rows, uses))):
         try:
             for row, detail in entries:
                 rows.append(row)
@@ -268,6 +284,9 @@ def _detail(db, rx, row, ctx, selected):
     elif kind == "residual":
         entries = residuals.listing(db, patient, None, {"id": row["item_key"]})["items"]
         detail["residual"] = entries[0] if entries else None
+    elif kind == "cause" and (not row["target_version"] or row["target_version"] != row["live_version"]
+                              or "target_cancelled" in row["reasons"]):
+        detail["target_unavailable"] = True
     elif kind == "inquiry" or row.get("inquiry_id"):
         entries = inquiries.listing(db, patient, {"id": row.get("inquiry_id", key)})["items"]
         detail["inquiry"] = entries[0] if entries else None

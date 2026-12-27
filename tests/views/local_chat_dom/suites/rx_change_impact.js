@@ -81,7 +81,23 @@ async function deliveredVersion() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function correctedVisit() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, () => sandbox.el("p", "処方"));
+  const row = {...item, kind: "cause", visit_id: 4, target_version: 1, live_version: 3, reasons: ["same", "target_cancelled"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {current: ref, saved: ref, target_unavailable: true}} :
+      {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /見直す箇所.*訪問4.*関連付け時は第1版.*現在は第3版.*取消済み/s);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /本文は表示していません/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),
   whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),
   whenPharmacy(collected("1586 two steps to the original order and prescription", orderEvidence)),
   whenPharmacy(collected("1586 no delayed impact after switching charts", oldPatient)),

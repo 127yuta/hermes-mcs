@@ -220,3 +220,61 @@ def test_one_document_field_keeps_two_reasons_without_copying_another_edition():
                                      dict(hearing, recipient_contact_id=5, reason="別の宛先")])
     assert row["reasons"] == ["changed"]
     assert row["hearing_fields"] == {"prescription_changes": ["発言の変更"]}
+
+
+def test_cause_checks_the_linked_version_even_without_a_prescription_edit(case):
+    import homecare_visits as visits
+
+    db, actor, patient, key, _, write, read = case
+    visit = visits.create(db, kit.REGISTRY, dict(patient_id=patient, staff_id=actor, kind="pharmacy.home_visit",
+                          visit_date=DAY, start_time="10:00", status="planned"), actor=actor)["visit_id"]
+    link = write("change-cause.create", prescription_id=key, visit_id=visit, expected_prescription_version=1,
+                 expected_target_version=1)
+    prior = read()
+    assert prior["items"][0]["group"] == "history"
+    assert read(detail="cause", id=link["cause_id"], revision=prior["revision"])["detail"]["visit"]["visit_date"] == DAY
+    for version, (fields, reason) in enumerate((({"purpose_note": "訂正後の目的"}, "basis"),
+                                               ({"status": "cancelled"}, "target_cancelled")), 1):
+        visits.update(db, kit.REGISTRY, visit, fields, expected_version=version, actor=actor)
+        with pytest.raises(ValueError, match="version_conflict"):
+            read(detail="cause", id=link["cause_id"], revision=prior["revision"])
+        prior = read()
+        item, = prior["items"]
+        assert item["group"] == "review" and item["reasons"] == ["same", reason]
+        assert (item["target_version"], item["live_version"]) == (1, version + 1)
+        detail = read(detail="cause", id=item["id"], revision=prior["revision"])["detail"]
+        assert detail["target_unavailable"] and "visit" not in detail
+
+    inquiry = _proposal(write, patient, key)
+    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+    write("change-cause.create", prescription_id=key, inquiry_id=inquiry, expected_prescription_version=1,
+          expected_target_version=2)
+    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="後の回答",
+          answer_source="合成の電話")
+    current = read()
+    item, = [r for r in current["items"] if r["kind"] == "cause" and r["inquiry_id"]]
+    assert item["group"] == "review" and "basis" in item["reasons"]
+    detail = read(detail="cause", id=item["id"], revision=current["revision"])["detail"]
+    assert detail["target_unavailable"] and "inquiry" not in detail
+
+
+def test_goal_keeps_its_original_use_as_the_only_prescription_link(db):
+    from wish_testkit import GoalWorld
+
+    w = GoalWorld(db)
+    key = rx.create(db, dict(patient_id=w.patient, issued_on="2026-12-10", lines=[line(days=7)]),
+                    actor=w.actor)["prescription_id"]
+    inquiry = w.proposal(rid=key)
+    use = w.outcome(inquiry, prescription=key, position=1)
+    w.goal(use)
+    w.save("outcome.record", patient=w.patient, id=inquiry, expected_version=1, inquiry_version=2,
+           target_version=1, reflection_version=None, supersedes=use["outcome_id"],
+           values=dict(kind="use", result="unused", informant="本人", source_kind="direct", precision="minute",
+                       observed_at=DAY + "T10:30", evidence="合成の訂正", prescription_id=key, position=1, reason="再確認"))
+    rx.update(db, key, dict(lines=[line(days=8)], mixes=[], prep_groups=[]), expected_version=1, actor=w.actor)
+    result = w.read("change-impact", prescription=key, version=2)
+    plan, = [r for r in result["items"] if r["kind"] == "plan"]
+    assert plan["saved_version"] == 1 and plan["group"] == "review"
+    assert not any(r["kind"] == "intervention" and r["id"] == use["outcome_id"] for r in result["items"])
+    detail = w.read("change-impact", prescription=key, version=2, detail="plan", id=plan["id"], revision=result["revision"])
+    assert detail["detail"]["plan"]["use_id"] == use["outcome_id"]
