@@ -1,6 +1,7 @@
 """Read and atomically publish the updater journal without loading its lifecycle CLI."""
 from __future__ import annotations
 
+import errno
 import json
 import hashlib
 import os
@@ -120,7 +121,7 @@ def read_control_json(path):
     return read_json_nofollow(path, 16 * 1024 * 1024)
 
 
-def load_state(path) -> dict:
+def load_state(path, *, retry_eio=False) -> dict:
     """Lock-free read — writers publish atomically so a torn read never
     happens. Unparsable state is 'corrupt': callers must escalate and
     touch nothing (S17/S24)."""
@@ -128,11 +129,57 @@ def load_state(path) -> dict:
         state = read_control_json(path)
     except FileNotFoundError:
         return {"_corrupt": True} if os.path.lexists(path) else default_state()
-    except (OSError, ValueError, RecursionError):
+    except OSError as error:
+        if retry_eio and error.errno == errno.EIO:
+            return load_state(path)
+        return {"_corrupt": True}
+    except (ValueError, RecursionError):
         return {"_corrupt": True}
     if not valid_state(state):
         return {"_corrupt": True}
     return {**default_state(), **state}
+
+
+def has_release_ref(state):
+    """A release owner may have taken over any part of the legacy journal."""
+    records = [state, state.get("applying") or {}, *state.get("applied", []), *state.get("stages", [])]
+    return any("release_ref" in row for row in records)
+
+
+class RollbackAttempt:
+    """One invocation, including the interval between its last read and receipt settlement."""
+
+    def __init__(self, started=None):
+        self.started = started
+
+    @staticmethod
+    def _identity(start, latest):
+        # Staging and set-aside records are written by restore callbacks. Preserve
+        # their fresh values. Compare holds against the latest verified restore.
+        operation = {k: v for k, v in start["applying"].items()
+                     if k not in ("restore_staging", "homecare_set_aside", "restore_incomplete")}
+        holds = {key: row[key] for row, key in ((latest, "restore_consent"),
+                                               (latest["applying"], "restore_incomplete")) if key in row}
+        # A resumed migration may already have a failed receipt. Never replace
+        # one which appeared or changed while this invocation was running.
+        cid = operation.get("command_id")
+        receipt = [start["executed"][cid]] if cid and cid in start["executed"] else []
+        applied = start["applied"]
+        return json.dumps([operation, start["stages"], len(applied), applied[-1:], holds, receipt],
+                          sort_keys=True, allow_nan=False, separators=(",", ":"))
+
+    def terminal_state(self, path, latest):
+        """Only finalize the same operation and receipt while both locks are held."""
+        fresh = load_state(path, retry_eio=True)
+        if (fresh.get("_corrupt") or not fresh.get("applying") or "standalone_restart" in fresh
+                or has_release_ref(fresh) or self.started is None):
+            return None
+        try:
+            if self._identity(self.started, latest) == self._identity(fresh, fresh):
+                return fresh
+        except (TypeError, ValueError, RecursionError):
+            pass
+        return None
 
 
 def save_state(path, state: dict) -> None:

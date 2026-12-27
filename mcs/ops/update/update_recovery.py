@@ -52,6 +52,7 @@ from update_lifecycle_context import (
     _record_executed,
     _release_legacy_hold,
     _remove_marker,
+    _rollback_unconfirmed,
     _report,
     _restore_writer_hold_marker,
     _service_paths,
@@ -841,6 +842,7 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
                                            applying.get("command_id")), applying
         state["applying"] = record
         journal(state, "rollback")      # crash-visible before quiesce
+    attempt = journal_store.RollbackAttempt(state)
     quiesce()
     try:
         _freeze_schema_rollback(state, entry)
@@ -861,7 +863,9 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
                 _report("restore_consent_blocked", str(err))
                 return 1
         else:
-            state = journal_store.load_state(STATE_PATH)
+            state = attempt.terminal_state(STATE_PATH, state)
+            if state is None:
+                return _rollback_unconfirmed()
         _consent_hold(state, e, entry.get("backup_path"))
         return 0
     except ProviderRollbackUnverified as e:
@@ -881,7 +885,9 @@ def _undo_interrupted_migration(state, applying, drainers, escalate) -> int:
     board_down = take_care_board_failure(problems)
     if problems:
         return escalate("runtime migration rollback: " + ",".join(problems))
-    state = journal_store.load_state(STATE_PATH)
+    state = attempt.terminal_state(STATE_PATH, state)
+    if state is None:
+        return _rollback_unconfirmed(board_down=board_down)
     if applying.get("rollback"):
         _drop_reverted(state, applying)
     state.setdefault("attempts", {})[applying.get("tag") or "?"] = {

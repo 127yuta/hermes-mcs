@@ -321,8 +321,9 @@ def cmd_check() -> int:
     if picked and picked.get("rollback"):
         if "not_after" not in picked:
             return rollback(command_id=picked.get("command_id"))
-        rc = rollback(command_id=picked["command_id"], undo=picked)
-        if rc:
+        attempt = journal_store.RollbackAttempt()
+        rc = rollback(command_id=picked["command_id"], undo=picked, attempt=attempt)
+        if rc and attempt.started is None:
             _settle_unstarted(picked)
         return rc
     if picked and "not_after" in picked:
