@@ -129,27 +129,19 @@ def _cooling(directory) -> set:
     return out
 
 
-def _eligible(slots, realtime, reserve_realtime):
-    # A night borrower may hold slot zero. Leave another slot for arrivals.
-    if reserve_realtime and len(slots) <= 1:
-        return set()
-    if realtime or (not reserve_realtime and night()):
-        return slots
-    return slots - {0}
-
-
 def _usable_slots(directory, free, held_slots, realtime, reserve_realtime):
-    # held_slots takes a write transaction. Skip it and the health files
-    # when physical locks already rule out a turn.
-    if not _eligible(free.keys(), realtime, reserve_realtime):
+    # Only the physical locks are stable across the broker's write transaction.
+    # A night borrower may hold slot zero, so keep one free slot for arrivals.
+    reserved = 1 if reserve_realtime else 0
+    if len(free) <= reserved:
         return set()
-    available = free.keys() - _cooling(directory)
-    if held_slots is not None:
-        if not _eligible(available, realtime, reserve_realtime):
-            return set()
-        available.difference_update(held_slots())
-    # Recheck the day boundary and the reserve after I/O.
-    return _eligible(available, realtime, reserve_realtime)
+    held = held_slots() if held_slots is not None else ()
+    available = free.keys() - held - _cooling(directory)
+    if len(available) <= reserved:
+        return set()
+    if not realtime and (reserve_realtime or not night()):
+        available.discard(0)
+    return available
 
 
 @contextmanager

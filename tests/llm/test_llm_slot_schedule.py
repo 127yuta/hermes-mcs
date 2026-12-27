@@ -66,7 +66,7 @@ def test_day_has_two_background_slots_and_active_rt_allows_both(tmp_path, monkey
 
 
 @pytest.mark.parametrize("night,reserve,occupied", [
-    (False, False, (1, 2)), (True, False, (0, 1, 2)), (True, True, (0, 1)),
+    (False, False, (0, 1, 2)), (True, False, (0, 1, 2)), (True, True, (0, 1)),
 ])
 def test_full_slots_skip_broker_then_recheck_when_capacity_returns(
         tmp_path, monkeypatch, night, reserve, occupied):
@@ -75,7 +75,7 @@ def test_full_slots_skip_broker_then_recheck_when_capacity_returns(
     clock = [1000.0]
     with ExitStack() as holders:
         for slot in occupied:
-            assert holders.enter_context(turn(tmp_path, preferred=slot)) == slot
+            assert holders.enter_context(turn(tmp_path, realtime=slot == 0, preferred=slot)) == slot
 
         def release(seconds):
             events.append("wait")
@@ -92,6 +92,32 @@ def test_full_slots_skip_broker_then_recheck_when_capacity_returns(
                            held_slots=held, deadline=1001.0) as selected:
             assert selected == 2
             assert events == ["wait", "broker"]
+
+
+@pytest.mark.parametrize("change,expected", [("cooldown", 2), ("nightfall", 0), ("rollback", None)])
+def test_broker_wait_rechecks_time_dependent_slots(tmp_path, monkeypatch, change, expected):
+    clock = [1000.0]
+
+    def advance(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(schedule, "time", SimpleNamespace(
+        time=lambda: clock[0], monotonic=lambda: clock[0], sleep=advance))
+    monkeypatch.setattr(schedule, "night", lambda: change == "nightfall" and clock[0] >= 1000.01)
+    if change != "nightfall":
+        until = 1000.01 + (schedule.COOL_S if change == "rollback" else 0)
+        monkeypatch.setattr(schedule, "_health", lambda path: (schedule.STUCK_TRIP, until))
+
+    def held():
+        advance(0.020)
+        return {1, 2} if change == "nightfall" else {1}
+
+    with ExitStack() as locks:
+        if change == "nightfall":
+            for slot in (1, 2):
+                locks.enter_context(schedule.turn(tmp_path, realtime=False, preferred=slot, deadline=1000.021))
+        with schedule.turn(tmp_path, realtime=False, preferred=1, held_slots=held, deadline=1000.021) as chosen:
+            assert chosen == expected
 
 
 def test_broker_wait_cannot_borrow_slot_zero_after_daybreak(tmp_path, monkeypatch):
