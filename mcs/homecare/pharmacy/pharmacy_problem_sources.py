@@ -115,6 +115,10 @@ def _original(db, patient, source):
         source["original"], = pharmacy_records_reports.of_patient(db, patient, record_id=ident)
     elif source["kind"] == "prescription":
         source["original"] = pharmacy_prescriptions.prescription(db, ident, for_review=True)
+    elif source["kind"] == "inquiry" and db.execute(
+            "SELECT 1 FROM pharmacy_inquiries WHERE patient_id=? AND inquiry_id=? AND version=? AND kind='proposal'",
+            (patient, ident, source["source_version"])).fetchone():
+        source["proposal_id"] = ident
     return source
 
 

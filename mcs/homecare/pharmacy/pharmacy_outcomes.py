@@ -4,6 +4,7 @@ import json
 import time
 
 import homecare_links
+import homecare_scope
 from homecare_records import (InvalidFields, calendar_date, page_offset, record_id, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
@@ -18,7 +19,7 @@ PAGE = 25
 # Replacing prescription lines may reuse a position for a different drug. Even an unchanged
 # position belongs to its original edition until reviewed again by a pharmacist.
 _PROPOSALS = """
-SELECT i.patient_id,i.inquiry_id,i.version AS inquiry_version,i.status,i.sent_at,i.target_drug,
+SELECT i.patient_id,i.inquiry_id,i.version AS inquiry_version,i.channel,i.status,i.sent_at,i.target_drug,
        i.content,i.rationale,i.answered_at,i.answer,i.answer_source,i.reflected_scope,
        i.prescription_id,i.reflected_prescription_id,i.reflected_version,
        t.version AS target_version,r.version AS reflection_version,
@@ -56,7 +57,7 @@ def live_history(db, patient, start, end):
 
 def _open_plans(db, patient):
     return [dict(row) for row in db.execute(
-        "SELECT c.carryover_id,c.body,v.visit_date FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id "
+        "SELECT c.patient_id,c.carryover_id,c.body,v.visit_date FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id "
         "WHERE c.patient_id=? AND v.patient_id=? AND v.status!='cancelled' AND NOT EXISTS "
         "(SELECT 1 FROM visit_carryover_marks m WHERE m.carryover_id=c.carryover_id AND m.action!='carried') "
         "ORDER BY c.carryover_id", (patient, patient))]
@@ -66,7 +67,7 @@ def _lines(db, patient, ids):
     rows = defaultdict(list)
     if ids:
         for row in db.execute(
-                "SELECT l.prescription_id,l.position,l.drug_name,l.dose,l.usage FROM pharmacy_prescription_lines l "
+                "SELECT l.prescription_id,l.position,l.drug_name,l.dose,l.usage,l.line_kind FROM pharmacy_prescription_lines l "
                 "JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id=? AND p.prescription_id "
                 "IN (SELECT value FROM json_each(?)) ORDER BY l.prescription_id,l.position", (patient, json.dumps(sorted(ids)))):
             rows[row["prescription_id"]].append(dict(row))
@@ -91,6 +92,12 @@ def _attach(db, patient, proposals):
         stale = bool(proposal["cancelled"]) or any(row[key] != proposal[key] for key in BASIS)
         proposal["history"].append(dict(row, stale=stale))
         proposal["version"] = row["version"]
+    for proposal in proposals:
+        uses = {e["outcome_id"] for e in proposal["history"]
+                if e["result"] == "used" and e["source_kind"] == "direct" and not e["stale"] and not e["replaced_by"]}
+        for event in proposal["history"]:
+            if event["use_id"] and event["use_id"] not in uses:
+                event["stale"] = True
 
 
 def read(db, params, ctx):
@@ -106,11 +113,13 @@ def read(db, params, ctx):
     conditions = {
         "all": "1",
         "withdrawn": "p.cancelled",
-        "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM live x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
+        "answered": "NOT p.cancelled AND p.status='sent' AND p.answered_at IS NOT NULL",
+        "unplanned": "NOT p.cancelled AND p.status!='rejected'",
+        "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
-            (NOT EXISTS (SELECT 1 FROM live x WHERE x.inquiry_id=p.inquiry_id) OR
-             EXISTS (SELECT 1 FROM live x WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
-                 SELECT 1 FROM live a WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
+            (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
+             EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
+                 SELECT 1 FROM reviewable a WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
                  AND a.position IS x.position AND a.kind='assessment')))""",
     }
     selected = params.get("filter", "all")
@@ -118,17 +127,41 @@ def read(db, params, ctx):
     if not condition:
         raise ValueError("bad_request")
     plans = _open_plans(db, patient)
-    if params.get("planned") == "1":
-        condition += " AND EXISTS (SELECT 1 FROM live x WHERE x.inquiry_id=p.inquiry_id AND x.carryover_id IN (SELECT value FROM json_each(?)))"
+    if params.get("planned") == "1" or selected == "unplanned":
+        if "carryovers" in params:
+            raw = params["carryovers"]
+            if not isinstance(raw, str):
+                raise ValueError("bad_request")
+            selected_ids = {record_id(key) for key in raw.split(",")}
+            plans = [plan for plan in plans if plan["carryover_id"] in selected_ids]
+        # A changed basis requires review. Do not drop an open handover when it becomes stale.
+        condition += " AND NOT p.cancelled AND " + ("NOT " if selected == "unplanned" else "") + """EXISTS (
+            SELECT 1 FROM pharmacy_intervention_outcomes x WHERE x.inquiry_id=p.inquiry_id AND x.patient_id=p.patient_id
+            AND x.carryover_id IN (SELECT value FROM json_each(?))
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=x.outcome_id))"""
         args.append(json.dumps([item["carryover_id"] for item in plans]))
     offset = page_offset(params)
     items = [dict(row) for row in db.execute(f"""
-        WITH proposals AS ({_PROPOSALS}{where}), {_LIVE}
+        WITH proposals AS ({_PROPOSALS}{where}), {_LIVE},
+        reviewable AS (
+            SELECT x.* FROM live x WHERE x.use_id IS NULL OR EXISTS (
+                SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct'))
         SELECT p.*,count(*) OVER () AS total FROM proposals p WHERE {condition}
         ORDER BY p.inquiry_id DESC LIMIT ? OFFSET ?""", (*args, PAGE, offset))]
     count = items[0]["total"] if items else 0
     _attach(db, patient, items)
-    return {"items": items, "plans": plans, "count": count, "more": offset + len(items) < count}
+    by_id = {p["inquiry_id"]: p for p in items if not p["cancelled"]}
+    if by_id:
+        for ref in db.execute(
+                "SELECT l.source_id,l.source_version,p.problem_id,p.title,p.version FROM pharmacy_problems p "
+                "JOIN pharmacy_problem_links l USING(problem_id) WHERE p.patient_id=? AND l.kind='inquiry' "
+                "AND l.removed_at IS NULL AND l.source_id IN (SELECT value FROM json_each(?)) ORDER BY l.link_id DESC",
+                (patient, json.dumps(list(by_id)))):
+            proposal = by_id[ref["source_id"]]
+            if ref["source_version"] == str(proposal["inquiry_version"]):
+                proposal.setdefault("problems", []).append({k: ref[k] for k in ("problem_id", "title", "version")})
+    return {"items": items, "plans": plans, "count": count, "more": offset + len(items) < count,
+            "history_revision": homecare_scope.ledger_version(db)}
 
 
 def _clean(values, correcting):
@@ -213,7 +246,9 @@ def write(db, body, op, ctx):
             linked = next((row for row in p["history"] if row["outcome_id"] == use), None)
             if (not linked or linked["replaced_by"] or linked["stale"] or linked["source_kind"] != "direct"
                     or linked["result"] != "used" or linked["prescription_id"] != rx or linked["position"] != position
-                    or previous == use or (fields["kind"] != "assessment" and not (
+                    or previous == use
+                    or (fields["kind"] == "assessment" and fields["observed_at"] < linked["observed_at"])
+                    or (fields["kind"] != "assessment" and not (
                         fields["result"] == "used" and fields["source_kind"] in ("reported", "quote")))):
                 raise InvalidFields(["use_id"])
         carryover = body.get("carryover_id")

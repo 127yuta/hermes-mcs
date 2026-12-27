@@ -113,6 +113,8 @@ def test_only_explicit_same_line_use_is_linked_and_remains_in_its_own_period(db,
     use = append(db, case, 0, USE)["outcome_id"]
     with pytest.raises(ValueError, match="invalid_fields"):
         append(db, case, 1, dict(REVIEW, use_id=use, position=2))
+    with pytest.raises(ValueError, match="invalid_fields"):
+        append(db, case, 1, dict(REVIEW, use_id=use, observed_at=DAY + "T23:54"))
     append(db, case, 1, dict(USE, source_kind="quote", use_id=use))
     append(db, case, 2, dict(REVIEW, use_id=use))
     append(db, case, 3, dict(REVIEW, value="0"))
@@ -121,21 +123,62 @@ def test_only_explicit_same_line_use_is_linked_and_remains_in_its_own_period(db,
     assert [e["use_valid"] for e in history(db, pid, "2026-12-11", "2026-12-11")] == [1, 0]
     append(db, case, 4, dict(USE, reason="合成の訂正", result="unknown"), supersedes=use)
     assert not any(e["use_valid"] for e in history(db, pid, DAY, "2026-12-11"))
+    assert [e["stale"] for e in read(db, pid)["items"][0]["history"]] == [False, True, True, False, False]
+    assert read(db, pid, filter="worse")["count"] == 1  # The independent assessment remains current.
 
 
 def test_carryover_is_an_existing_reference_and_never_closed_by_assessment(db, case):
-    actor, pid, _, _ = case
+    actor, pid, _, ident = case
     visit = kit.visits.create(db, kit.REGISTRY, {"patient_id": pid, "kind": "pharmacy.home_visit", "visit_date": DAY},
                               actor=actor)
     carry = homecare_carryovers.add(db, visit["visit_id"], {"body": "合成の申し送り"}, actor=actor)["carryover_id"]
     append(db, case, 0, USE, carryover_id=carry)
     append(db, case, 1, REVIEW)
     assert read(db, pid, planned="1")["count"] == 1
+    assert read(db, pid, filter="unplanned")["count"] == 0
     assert read(db, pid)["plans"][0]["carryover_id"] == carry
+    assert read(db, pid, planned="1", carryovers=str(carry + 1))["count"] == 0
+    assert read(db, pid, planned="1", carryovers=str(carry))["count"] == 1
+    post(db, actor, "inquiry.answer", id=ident, expected_version=3, answered_at=DAY + "T12:00",
+         answer="合成の訂正回答", answer_source="合成医", reason="合成の訂正")
+    assert read(db, pid, planned="1", filter="pending")["items"][0]["history"][0]["stale"]
     homecare_carryovers.mark(db, carry, None, {"action": "withdrawn"}, actor=actor)
     assert read(db, pid, planned="1")["count"] == 0
     with pytest.raises(ValueError, match="invalid_fields"):
-        append(db, case, 2, USE, carryover_id=carry)
+        append(db, case, 2, USE, carryover_id=carry, inquiry_version=4)
+
+
+def test_problem_links_require_the_same_proposal_version(db, case):
+    actor, pid, _, ident = case
+    problem = post(db, actor, "problem.create", patient_id=pid, values=dict(
+        title="合成の課題", assessment="合成の評価", precision="unknown", assignee=actor))
+    source = dict(kind="inquiry", source_id=ident, row_key=0, source_version="3")
+    linked = post(db, actor, "problem.link", patient_id=pid, id=problem["problem_id"], expected_version=1,
+                  source=source, relation="action")
+    assert read(db, pid)["items"][0]["problems"] == [dict(linked, title="合成の課題")]
+    original = pharmacy_api.read(db, "problem-sources", {"patient": pid, "kind": "inquiry", "source_id": ident},
+                                 allowed={11})
+    assert original["source"]["proposal_id"] == ident
+    post(db, actor, "inquiry.answer", id=ident, expected_version=3, answered_at=DAY + "T12:00",
+         answer="合成の訂正回答", answer_source="合成医", reason="合成の訂正")
+    assert "problems" not in read(db, pid)["items"][0]
+
+
+def test_filters_count_proposals_not_events_and_leave_unplanned_items_visible(db, case):
+    actor, pid, rid, ident = case
+    other = proposal(db, actor, pid, rid)
+    withdrawn = proposal(db, actor, pid, rid)
+    post(db, actor, "inquiry.withdraw", id=withdrawn, expected_version=3, reason="合成の取消")
+    append(db, case, 0, USE)
+    append(db, case, 1, REVIEW)
+    append(db, case, 2, dict(REVIEW, observed_at="2026-12-11T01:00"))
+    for selected, ids in [("pending", [other]), ("worse", [ident]), ("withdrawn", [withdrawn]),
+                          ("unplanned", [other, ident]), ("answered", [other, ident]),
+                          ("all", [withdrawn, other, ident])]:
+        data = read(db, pid, filter=selected)
+        assert data["count"] == len(ids)
+        assert [p["inquiry_id"] for p in data["items"]] == ids
+    assert read(db, pid, planned="1")["count"] == 0
 
 
 def test_wrong_patient_permission_row_or_version_writes_nothing(db, case):

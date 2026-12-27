@@ -8,14 +8,17 @@ const problemWhen = value => value ? value.replace("T", " ").slice(0, 16) : "時
 const problemButton = (label, onclick, cls = "button") => el("button", label, cls, {type: "button", onclick});
 const problemNote = text => el("p", text, "hc-quiet");
 
-function problemOriginal(source) {
+function problemOriginal(source, patient) {
   const original = source.original;
   if (source.kind === "record") return pharmacyRecordContents(original);
   if (source.kind === "prescription") return el("div", null, "", el("strong", `関連する薬は${source.row_key}行目`), rxReadView(original));
   if (source.kind === "visit") return kv([["訪問", recordVisitLabel(original)], ["目的", visitPurposeText(original)], ["メモ", original.note || "記録なし"]]);
   if (source.kind === "post") return el("p", source.situation, "post-body");
-  return kv([[source.kind === "inquiry" ? "根拠" : "申し送り", source.situation || "記録なし"],
+  const details = kv([[source.kind === "inquiry" ? "根拠" : "申し送り", source.situation || "記録なし"],
     [source.kind === "inquiry" ? "内容" : "メモ", source.action || "記録なし"], ["結果", source.result || "記録なし"]]);
+  if (!patient || !source.proposal_id) return details;
+  return el("div", null, "", details, proposalOutcomes({patient_id: patient, inquiry_id: source.proposal_id,
+    version: Number(source.source_version), fromProblem: true}));
 }
 
 function pharmacyProblems(patientId, current) {
@@ -260,7 +263,7 @@ function pharmacyProblems(patientId, current) {
           const readOriginal = () => load(original,
             () => read("problem-sources", {id, version: problem.version, link: item.link_id}),
             answer => {
-              original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source));
+              original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source, patientId));
               if (document.activeElement === open) back.focus();
             }, readOriginal);
           open.focus({preventScroll: true});
@@ -285,6 +288,7 @@ function pharmacyProblems(patientId, current) {
       }
     }
   }
+  section.openProblem = (id, version) => move(() => detail(id, {version, kind: "inquiry"}));
   reset();
   return section;
 }

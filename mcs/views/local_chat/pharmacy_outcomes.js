@@ -1,0 +1,233 @@
+"use strict";
+// The proposal, its prescription lines and the pharmacist's assessments are separate records.
+const OUTCOME_LABEL = {scope: "反映範囲", use: "実施確認", assessment: "再評価"};
+const OUTCOME_RESULT = {
+  scope: {included: "反映", excluded: "未反映", unknown: "反映不明"},
+  use: {used: "実施確認", unused: "未実施", unknown: "実施不明"},
+  assessment: {better: "改善", same: "不変", worse: "悪化", uncertain: "評価困難"}
+};
+const OUTCOME_SOURCE = {direct: "直接確認", reported: "伝聞", quote: "引用", unknown: "不明"};
+const outcomeLive = event => !event.replaced_by && !event.stale;
+const outcomeLineKey = line => line.prescription_id ? line.prescription_id + ":" + line.position : "";
+const outcomeLineName = line => [line.drug_name || "対象薬の記載なし",
+  line.prescription_id && `処方${line.prescription_id}・${line.position}行目`, line.dose, line.usage].filter(Boolean).join("　");
+const outcomeCaption = row => `提案${row.inquiry_id}・${row.sent_at.replace("T", " ")}　${row.target_drug || row.content}`;
+
+function outcomeResult(event) {
+  if (event.result === "used" && event.source_kind !== "direct") return "実施の記載（" + OUTCOME_SOURCE[event.source_kind] + "）";
+  return OUTCOME_RESULT[event.kind][event.result];
+}
+
+function proposalOutcomes(row, use = null) {
+  return proposalOutcomeList(row.patient_id, () => true, null, {...row, use});
+}
+
+function proposalOutcomeList(patient, current, plans = null, original = null) {
+  const requested = original?.use;
+  const title = requested ? "この使用回の再評価" : original ? "この提案の実施確認・再評価" : plans ? "申し送りに関連する提案の再評価" : "実施確認・再評価";
+  let filter = original || plans ? "all" : "pending";
+  const panel = pharmacyReadPanel(patient, title, async (reload, active) => {
+    const pharmacist = rxProfession(), resident = hc.resident;
+    const valid = () => active() && pharmacist === rxProfession() && resident === hc.resident;
+    const query = {patient, filter};
+    if (original) query.id = original.inquiry_id;
+    if (plans) Object.assign(query, {planned: "1", carryovers: plans.join(",")});
+    const fetchPage = async offset => {
+      const data = await api("hc/pharmacy/outcomes", {...query, offset});
+      if (!valid() || !Array.isArray(data.items) || !Array.isArray(data.plans) ||
+          data.plans.some(plan => plan.patient_id !== patient) ||
+          data.items.some(row => row.patient_id !== patient || !Array.isArray(row.history) ||
+            row.history.some(event => event.patient_id !== patient || event.inquiry_id !== row.inquiry_id) ||
+            (original && (original.inquiry_id !== row.inquiry_id || original.version !== row.inquiry_version)))) {
+        throw new Error("患者と提案の版を照合できません。提案を開き直してください。");
+      }
+      return data;
+    };
+    const data = await fetchPage(0);
+    const list = el("div"), box = el("div", null, "care-reviews");
+    if (!original) {
+      const filterField = field(["filter", "再評価の絞り込み", "select",
+        {pending: "未評価", answered: "回答あり・反映未確認", worse: "悪化の記録あり",
+          ...(!plans ? {unplanned: "未確認の申し送りなし", withdrawn: "取消済み"} : {}), all: "すべて"}], filter, "outcomes");
+      const select = filterField.querySelector("select");
+      select.onchange = () => {
+        const next = select.value;
+        select.value = filter;
+        leaveEditors(panel, async () => {
+          filter = next;
+          await reload();
+          if (panel.isConnected && panel.open) panel.querySelector("select")?.focus();
+        }, {current: valid});
+      };
+      box.append(el("div", null, "work-fields", filterField), el("p", `提案 ${data.count}件`, "hc-quiet", {role: "status"}));
+    }
+    if (!data.items.length) box.append(el("p", original ? "提案を照合できません。提案を開き直してください。" :
+      "該当する提案はありません。", "hc-quiet"));
+    const render = row => {
+      if (!requested) return outcomeEntry(row, data.plans, valid, reload, !!original, null, original?.fromProblem);
+      const use = row.history.find(e => outcomeLive(e) && e.kind === "use" && e.result === "used" && e.source_kind === "direct" &&
+        ["patient_id", "inquiry_id", "outcome_id", "version", "prescription_id", "position"].every(key => e[key] === requested[key]));
+      if (!use) return el("p", "使用の記録が変わりました。画面を更新して使用回を選び直してください。", "state-note");
+      const history = row.history.filter(e => e === use || e.use_id === use.outcome_id);
+      return outcomeEntry({...row, history}, data.plans, valid, reload, true, use);
+    };
+    box.append(list, historyPages(list, data, render, fetchPage, "さらに表示", valid, reload));
+    return box;
+  }, {current, className: "care-history"});
+  return panel;
+}
+
+function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromProblem = false) {
+  const current = row.history.filter(outcomeLive);
+  const uses = current.filter(e => e.kind === "use"), reviews = current.filter(e => e.kind === "assessment");
+  const groups = new Map();
+  for (const event of current) {
+    const key = outcomeLineKey(event);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(event);
+  }
+  const pending = !current.length || [...groups.values()].some(events => !events.some(e => e.kind === "assessment"));
+  const useText = [...new Set(uses.map(outcomeResult))].join("・") || "実施の記録なし";
+  const state = row.cancelled ? "取消済み" : inquiryState(row);
+  const status = [pending && "未評価", ...new Set(reviews.map(e => OUTCOME_RESULT.assessment[e.result]))].filter(Boolean).join("・");
+  const content = el("div", null, "rx-content", el("p", outcomeCaption(row), "hc-note"));
+  if (!single) {
+    for (const [key, text] of [["提案", row.content], ["根拠", row.rationale], ["回答日時", row.answered_at?.replace("T", " ")],
+      ["回答", row.answer], ["回答の根拠", row.answer_source], ["反映範囲", row.reflected_scope]]) {
+      if (text) content.append(el("p", key + "　" + text, "hc-note"));
+    }
+    if (row.channel === "ict" && row.answered_at) content.append(inquiryReplyEvidence({...row, version: row.inquiry_version}));
+  }
+  if (!groups.size) content.append(el("p", [state, useText, status].join("　")));
+  for (const events of groups.values()) {
+    const states = ["scope", "use", "assessment"].map((kind, i) =>
+      [...new Set(events.filter(e => e.kind === kind).map(outcomeResult))].join("・") ||
+        ["反映範囲未確認", "実施の記録なし", "未評価"][i]);
+    content.append(el("p", null, "hc-note visit-marks", el("strong", outcomeLineName(events[0])),
+      states.map(text => el("span", text))));
+  }
+  if (row.reflected_prescription_id && row.reflected_version !== row.reflection_version) {
+    content.append(el("p", "反映当時の処方と現在の版が一致しません。対象薬を再確認してください。", "state-note"));
+  }
+  if (!fixedUse && uses.some(event => event.result === "used" && event.source_kind === "direct" &&
+    row.lines.some(line => line.line_kind === "prn" && outcomeLineKey(line) === outcomeLineKey(event)))) {
+    content.append(el("button", "訪問前の1枚で頓用の経過を確認", "text-button", {type: "button", onclick: () => {
+      if (valid()) setScreen("patients", {patient: row.patient_id, tab: "edit", section: "previsit"});
+    }}));
+  }
+  if (!fromProblem) for (const problem of row.problems || []) {
+    content.append(el("button", "関連する課題　" + problem.title, "text-button", {type: "button", onclick: () => {
+      if (!valid()) return;
+      const actor = hc.actor;
+      setScreen("patients", {patient: row.patient_id, tab: "edit", section: "problems", onShown: tab => {
+        if (tab !== "edit" || hc.actor !== actor || hc.patient !== row.patient_id) return;
+        hc.page?.querySelector('[data-register-section="problems"]')?.openProblem?.(problem.problem_id, problem.version);
+      }});
+    }}));
+  }
+  const writable = () => !fromProblem && valid() && !row.cancelled && hc.resident && !hc.readOnly && rxProfession();
+  const action = (kind, old = null) => {
+    const label = old ? "記録" + old.outcome_id + "を訂正" : fixedUse ? "この使用回を再評価" : OUTCOME_LABEL[kind] + "を記録";
+    return rxPaperAction(label, () => outcomeForm(label, kind, row, plans, old, writable, reload, fixedUse));
+  };
+  for (const event of [...row.history].reverse()) {
+    const linked = event.use_id && current.some(e => e.outcome_id === event.use_id);
+    const plan = plans.find(p => p.carryover_id === event.carryover_id);
+    const detail = el("details", null, "work-history",
+      el("summary", [outcomeLineName(event), OUTCOME_LABEL[event.kind], outcomeResult(event),
+        event.observed_at.replace("T", " ") || "日付不明", event.replaced_by ? "訂正前" : event.stale ? "要再確認" : "",
+        event.use_id && !linked && "使用回を再確認"].filter(Boolean).join(" ・ ")),
+      el("p", [`記録${event.outcome_id}`, event.evaluator, "提案 第" + event.inquiry_version + "版",
+        event.target_version && "対象処方 第" + event.target_version + "版",
+        event.reflection_version && "反映先 第" + event.reflection_version + "版"].filter(Boolean).join(" ・ "), "hc-quiet"),
+      el("p", [event.item, event.value, event.unit, event.scale].filter(Boolean).join(" "), "hc-note"),
+      el("p", `情報提供者　${event.informant}（${OUTCOME_SOURCE[event.source_kind]}）`, "hc-note"),
+      el("p", "根拠　" + event.evidence, "hc-note"));
+    if (event.use_id) detail.append(el("p", "対象の使用記録　" + event.use_id + (linked ? "" : "（再確認が必要です）")));
+    if (event.carryover_id) detail.append(el("p", "申し送り" + event.carryover_id + "　" +
+      (plan ? plan.visit_date + " " + plan.body : "未確認の一覧から外れています。"), "hc-note"));
+    if (event.supersedes) detail.append(el("p", `記録${event.supersedes}の訂正理由　${event.reason}`, "hc-note"));
+    if (event.replaced_by) detail.append(el("p", "訂正後の記録　" + event.replaced_by));
+    else if (writable() && (!fixedUse || event.kind === "assessment")) detail.append(action(event.kind, event));
+    content.append(detail);
+  }
+  if (writable()) {
+    content.append(el("div", null, "rx-draft", !fixedUse && row.reflected_prescription_id ? action("scope") : null,
+      fixedUse ? null : action("use"), action("assessment")));
+  }
+  if (single) return content;
+  return el("details", null, "rx-record", el("summary", null, "rx-headline",
+    el("strong", outcomeCaption(row), "rx-main-date"), el("span", state, "rx-origin"),
+    el("span", useText), el("span", status)), content);
+}
+
+function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
+  const choices = {"": "選択してください"};
+  for (const line of row.lines) choices[outcomeLineKey(line)] =
+    (line.prescription_id === row.prescription_id ? "対象　" : "反映先　") + outcomeLineName(line);
+  const spec = [];
+  if (row.prescription_id || row.reflected_prescription_id) spec.push(["target", "対象薬と処方行（必須）", "select", choices]);
+  spec.push(["result", OUTCOME_LABEL[kind] + "（必須）", "select", {"": "選択してください", ...OUTCOME_RESULT[kind]}]);
+  if (kind === "use") spec.push(["precision", "実施日の精度（必須）", "select",
+    {"": "選択してください", minute: "時刻まで", day: "日付のみ", unknown: "日付不明"}]);
+  spec.push(["observed_at", kind === "use" ? "実施日・時刻" : kind === "scope" ? "確認日時（必須）" : "評価日時（必須）",
+    old?.precision === "day" ? "date" : "datetime-local"]);
+  if (kind === "assessment") spec.push(["item", "観察項目（必須）"], ["value", "観察値（評価困難なら省略可）"],
+    ["unit", "単位"], ["scale", "尺度"]);
+  spec.push(["informant", "情報提供者（必須）"], ["source_kind", "情報の種類（必須）", "select",
+    {"": "選択してください", ...OUTCOME_SOURCE}], ["evidence", "根拠（必須）", "textarea"]);
+  const uses = row.history.filter(e => outcomeLive(e) && e.result === "used" && e.source_kind === "direct" && e !== old);
+  if (kind !== "scope" && uses.length) spec.push(["use_id", "関連する使用回", "select", {"": "関連付けない",
+    ...Object.fromEntries(uses.map(e => [e.outcome_id, `記録${e.outcome_id}　${outcomeLineName(e)}　${e.observed_at || "日付不明"}`]))}]);
+  if (plans.length) spec.push(["carryover_id", "次回の申し送り", "select", {"": "関連付けない",
+    ...Object.fromEntries(plans.map(p => [p.carryover_id, `${p.visit_date}　${p.body}`]))}]);
+  if (old) spec.push(["reason", "訂正理由（必須）"]);
+  const defaults = old ? {...old, target: old.stale ? "" : outcomeLineKey(old), reason: "",
+    use_id: uses.some(e => e.outcome_id === old.use_id) ? old.use_id : "",
+    carryover_id: plans.some(p => p.carryover_id === old.carryover_id) ? old.carryover_id : ""} :
+    {observed_at: kind === "use" ? "" : rxReceivedNow()};
+  if (fixedUse) Object.assign(defaults, {target: outcomeLineKey(fixedUse), use_id: fixedUse.outcome_id});
+  const form = rxPaperForm(label, "outcome.record", spec, defaults, reload, ({target, carryover_id, use_id, ...values}) => {
+    if (!current()) return "患者か職員が変わりました。提案を開き直してください。";
+    if (kind === "assessment" && !values.value.trim() && values.result !== "uncertain") return "観察値を入力してください。";
+    if (kind === "use" && values.precision !== "unknown" && !values.observed_at) return "実施日を入力してください。";
+    const line = row.lines.find(item => outcomeLineKey(item) === target);
+    const use = uses.find(e => e.outcome_id === Number(use_id));
+    if (fixedUse && use !== fixedUse) return "使用回を確認できません。画面を更新してください。";
+    if (use && outcomeLineKey(use) !== (target || "")) return "対象薬と同じ処方行の使用回を選んでください。";
+    return {patient: row.patient_id, id: row.inquiry_id, expected_version: row.version, inquiry_version: row.inquiry_version,
+      target_version: row.target_version, reflection_version: row.reflection_version, supersedes: old?.outcome_id ?? null,
+      carryover_id: Number(carryover_id) || null, values: {...values, kind, precision: values.precision || "minute",
+        use_id: Number(use_id) || null, prescription_id: line?.prescription_id ?? null, position: line?.position ?? null}};
+  }, [rxPatient(row.patient_id), ["提案", outcomeCaption(row)], ["内容", row.content]], {inline: {
+    current, once: true, saved: reload, verify: (record, values) => record.patient_id === row.patient_id &&
+      record.inquiry_version === row.inquiry_version && record.actor === hc.actor && record.kind === kind &&
+      record.prescription_id === values.prescription_id && record.position === values.position && record.result === values.result
+  }});
+  if (fixedUse) for (const input of form.querySelectorAll("select")) {
+    if (["target", "use_id"].includes(input.name)) input.disabled = true;
+  }
+  if (spec[0][0] === "target") {
+    const select = form.querySelector('[name="target"]'), picked = el("p", null, "hc-note", {role: "status"});
+    const show = () => {picked.textContent = select.value ? choices[select.value] : "";};
+    select.parentNode.after(picked);
+    select.addEventListener("change", show);
+    show();
+  }
+  if (kind === "use") {
+    const input = name => form.querySelector('[name="' + name + '"]');
+    const precision = input("precision"), date = input("observed_at"), link = input("use_id");
+    const update = () => {
+      date.type = precision.value === "day" ? "date" : "datetime-local";
+      date.parentNode.hidden = precision.value === "unknown";
+      if (date.parentNode.hidden) date.value = "";
+      if (link) {
+        link.parentNode.hidden = input("result").value !== "used" || !["reported", "quote"].includes(input("source_kind").value);
+        if (link.parentNode.hidden) link.value = "";
+      }
+    };
+    form.addEventListener("change", update);
+    update();
+  }
+  return form;
+}
