@@ -224,11 +224,27 @@ function onsiteDetail(row, context) {
   more.append(answer);
   if (row.text && row.text !== row.title) more.append(el("p", row.text, "post-body"));
   for (const ref of row.reviews || []) more.append(el("p", ref.evidence, "post-body"));
-  if (row.source === "state") more.append(pharmacyReadPanel(params.patient, "支援状況の原文を確認",
-    async (_reload, current, _summary, original) => {
-      const data = await original("hc/pharmacy/state-review", {});
-      return pharmacyStateBrief(params.patient, data, current);
-    }, {current: valid}));
+  if (row.source === "state") {
+    const invalidate = error => {
+      if (!valid() || !more.isConnected || !pharmacyReferenceDenied(error)) return;
+      const run = more.closest(".visit-run");
+      context.retireIfLost(error);
+      run?.expireVisit?.();
+    };
+    more.append(pharmacyReadPanel(params.patient, "支援状況の原文を確認",
+      async (_reload, current, _summary, original) => {
+        let data;
+        try {
+          data = await original("hc/pharmacy/state-review", {scope: params.scope, actor: params.actor});
+        } catch (error) {
+          invalidate(error);
+          throw error;
+        }
+        const brief = pharmacyStateBrief(params.patient, data, current);
+        brief.onReferenceInvalid = invalidate;
+        return brief;
+      }, {current: valid}));
+  }
   if (row.source === "observation" && row.origin && row.current_visit_day && row.current_visit_day !== row.origin_day) {
     more.append(el("p", "記録時の訪問日　" + (row.origin_day || "不明"), "hc-quiet"), onsiteMovedVisit(row, context));
   } else if (row.origin) {
@@ -344,8 +360,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   // Only an incomplete read within the same access scope may reveal the original rows again.
   const retireIfLost = (error, reason) => {
     const active = valid();
-    if (!active || visitAccessLost(error) || [401, 403].includes(error?.status) ||
-        ["actor_required", "pharmacist_required", "not_qualified", "version_conflict", "not_found"].includes(error?.code)) {
+    if (!active || pharmacyReferenceDenied(error) || ["version_conflict", "not_found"].includes(error?.code)) {
       retired = true;
       clear();
       if (fallback) {

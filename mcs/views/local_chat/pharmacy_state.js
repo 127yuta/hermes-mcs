@@ -142,7 +142,9 @@ function pharmacyStateReview(patientId, current, brief = null) {
       render(data);
     } catch (error) {
       if (!canUse(turn) || !target.isConnected) return;
-      if (lostScope(error) || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
+      const denied = pharmacyReferenceDenied(error);
+      if (denied) section.onReferenceInvalid?.(error);
+      if (denied || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
         return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
       target.replaceChildren(readProblem("記録を取得できませんでした。", error, () => load(params, target, render)));
     }
