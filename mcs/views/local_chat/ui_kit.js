@@ -981,7 +981,8 @@ function afterReconnect(missed) {
   if (!missed || connection.newer) return screenReadSucceeded(connection.recovery);
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
-  const automatic = !editing && !readingSnapshot();
+  const directory = () => $("staff-workspace-body")?.retryDirectory;
+  const automatic = !editing && !directory() && !readingSnapshot();
   // The chat deck re-reads in place: a full screen re-read would drop the columns' windows.
   if (automatic && hc.mode !== "chats") {
     hideConnectionBand();
@@ -993,6 +994,10 @@ function afterReconnect(missed) {
     const view = hc.view;
     const current = () => view === hc.view && recovery === connection.recovery &&
       !connection.lost && !closingSession && !connection.newer;
+    if (!current() || !again.isConnected) return;
+    // A directory retry owns its pending read and cannot retire other missed reads.
+    const retry = directory();
+    if (retry) return retry(current).catch(fail);
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
       if (hc.mode === "chats") return retryChatAfterReconnect(current);

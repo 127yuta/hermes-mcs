@@ -1608,8 +1608,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
+     "connection",
      "el",
      "kv",
      "postTime",
@@ -1622,7 +1624,8 @@
     ],
     "app.js": [
      "api",
-     "channelIds"
+     "channelIds",
+     "hashParams"
     ],
     "record_forms.js": [
      "directoryKey",
@@ -1637,11 +1640,15 @@
     ],
     "homecare.js": [
      "adder",
+     "careScopeGuard",
+     "currentScreenHash",
+     "hc",
      "longDay",
      "patientRef",
      "pickList",
      "recordActions",
      "sectionAdder",
+     "setScreen",
      "showHcPatient",
      "showNotice",
      "siteToday",

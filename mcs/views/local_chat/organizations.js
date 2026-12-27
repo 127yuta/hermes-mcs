@@ -654,21 +654,53 @@ function organizationDirectoryEntry(org, directory, reload) {
   return entry;
 }
 
-async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false) {
-  const origin = document.activeElement;
-  const follow = linked && revealId && watchActionFocus(origin, {reading: true, owner: root});
+async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false, retry = false) {
+  const origin = document.activeElement, scope = careScopeGuard(), recovery = connection.recovery;
+  const watch = () => watchActionFocus(document.activeElement, {reading: true, owner: root});
+  let follow = (linked || retry) && watch();
   const loading = el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"});
   if (follow) loading.dataset.keepSnapshot = "1";
   root.replaceChildren(loading);
+  // The URL names only the staff section. Both retry buttons belong to this mounted panel.
+  let selected = revealId, failedDuring = null, confirming = false;
+  const live = () => root.isConnected && current() && root.retryDirectory === retryDirectory;
+  const here = () => hc.mode === "office" && hc.officeSection === "staff" &&
+    hashParams().toString() === currentScreenHash().toString();
+  async function retryDirectory(connected = () => true) {
+    if (confirming || !live() || !connected() || !here()) return;
+    if (root.firstChild === loading) {
+      // A second retry is the same intent. Keep its focus without starting a second read.
+      if (retry) {follow(); follow = watch();}
+      return;
+    }
+    if (failedDuring && failedDuring !== connection.recovery) selected = null;
+    const id = selected, valid = careScopeGuard();
+    const stillHere = () => connected() && live() && here() && valid() && selected === id;
+    confirming = true;
+    try {
+      await leaveEditors(root, () => scope() ? renderOrganizationDirectory(root, current, state, id, linked, true) :
+        setScreen("office", {section: "staff"}), {current: stillHere, reloading: true});
+    } finally {confirming = false;}
+  }
+  root.retryDirectory = retryDirectory;
   const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
   const followLink = follow && follow();
-  const restore = () => linked ? followLink : revealId &&
-    (origin === document.body || !origin?.isConnected) && document.activeElement === document.body;
-  if (!current() || !root.isConnected) return;
-  if (!Array.isArray(data?.items) || !data.kinds || !Array.isArray(data.facilities)) {
-    const problem = readProblem("関係機関の一覧を読み込めませんでした。", null, () => renderOrganizationDirectory(root, current, state, revealId, linked));
+  if (!live() || root.firstChild !== loading) return;
+  const loaded = Array.isArray(data?.items) && data.kinds && Array.isArray(data.facilities);
+  // Keep the target on another failed read in the same outage, never across a later outage.
+  const restore = follow ? followLink && !connection.newer && (!retry ||
+    (here() && recovery === connection.recovery && (!loaded || !connection.lost))) :
+    revealId && (origin === document.body || !origin?.isConnected) && document.activeElement === document.body;
+  if (retry && !restore) selected = revealId = null;
+  if (!scope() || !loaded) {
+    failedDuring = connection.recovery;
+    const problem = readProblem(scope() ? "関係機関の一覧を読み込めませんでした。" :
+      "操作者か表示範囲が変わりました。職員画面で関係機関を選び直してください。");
+    const button = el("button", scope() ? "関係機関を更新する" : "職員画面を開く", "text-button");
+    bindReadButton(button, () => retryDirectory(), live);
+    problem.append(button);
     root.replaceChildren(problem);
-    if (restore()) problem.querySelector("button")?.focus();
+    if (scope() && restore) button.focus();
     return;
   }
   const reload = id => {
@@ -699,11 +731,21 @@ async function renderOrganizationDirectory(root, current, state = {}, revealId =
   const results = directoryResults(search, [[kindFilter, "all"], [statusFilter, "active"]], rows, {
     label: "関係機関", unit: "件", reveal, sync() {
       state.query = search.value; state.kind = kindFilter.value; state.status = statusFilter.value;
+      selected = null;
     },
   });
   root.replaceChildren(tools, add.area, results, list);
-  if (linked && reveal) reveal.open = true;
-  if (restore()) {
+  if (linked && reveal) {
+    reveal.open = true;
+    selected = revealId;
+    list.addEventListener("toggle", event => {
+      const card = event.target;
+      if (card.parentNode === list && (card === reveal ? !card.open : card.open)) selected = null;
+    }, true);
+  } else if (linked && revealId && !reveal) {
+    results.prepend(el("p", "選んだ関係機関が一覧に見つかりません。検索条件を確認してください。", "hc-quiet", {role: "status"}));
+  }
+  if (restore) {
     const target = reveal?.querySelector("summary") || search;
     target.focus({preventScroll: true}); target.scrollIntoView({block: linked ? "center" : "nearest"});
   }
