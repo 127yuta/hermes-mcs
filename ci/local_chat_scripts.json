@@ -6962,16 +6962,14 @@
      "kv",
      "postTime"
     ],
-    "app.js": [
-     "api"
-    ],
     "editor_drafts.js": [
      "bindEditorDraft"
     ],
     "record_forms.js": [
      "field",
      "formValues",
-     "guardForm"
+     "guardForm",
+     "hasEditors"
     ],
     "homecare.js": [
      "hc",

@@ -191,6 +191,14 @@ def applicable(db, patient, purpose, *, on_day=None):
     return active
 
 
+def _current_wish(db, patient, ident):
+    row = db.execute(f"SELECT w.* FROM pharmacy_wishes w WHERE patient_id=? AND wish_id=? AND {_LATEST}",
+                     (patient, records.record_id(ident))).fetchone()
+    if not row or row["response"] == "withdrawn":
+        raise Conflict("version_conflict")
+    return row
+
+
 def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     reader(db, patient, ctx)
@@ -199,11 +207,17 @@ def read(db, params, ctx):
     if offset or "revision" in params:
         records.require_same_version({"version": revision}, records.record_id(params.get("revision")))
     if params.get("select") == "1":
+        current = _current_wish(db, patient, params["id"]) if "id" in params else None
         linked = {row[0] for row in db.execute(
             "SELECT DISTINCT fact_id FROM pharmacy_wishes WHERE patient_id=? AND fact_id IS NOT NULL", (patient,))}
-        return {"patient_id": patient, "revision": revision, "items": [
+        facts = _hearing_rows(db, patient)
+        result = {"patient_id": patient, "revision": revision, "items": [
             {key: f[key] for key in (*_SOURCE, "fact_id", "patient_id", "version", "subject", "subject_name", "purposes")}
-            for f in _hearing_rows(db, patient).values() if f["fact_id"] not in linked and _eligible(f)]}
+            for f in facts.values() if f["fact_id"] not in linked and _eligible(f)]}
+        if current is not None:
+            # Editing the hearing can retire its source without creating a new wish revision.
+            result["current"] = _snapshot(current, facts, site_today())
+        return result
     ident = records.record_id(params["id"]) if "id" in params else None
     return dict(_entries(db, patient, offset, ident), patient_id=patient, revision=revision)
 
@@ -272,15 +286,9 @@ def write(db, body, op, ctx):
             raise records.InvalidFields(["values"])
         records.require_same_version({"version": _revision(db, patient)}, body.get("expected_version"))
         prior = body.get("supersedes")
-        old = None
-        if prior is not None:
-            prior = records.record_id(prior)
-            old = db.execute(f"SELECT w.* FROM pharmacy_wishes w WHERE patient_id=? AND wish_id=? AND {_LATEST}",
-                             (patient, prior)).fetchone()
-            if not old or old["response"] == "withdrawn":
-                raise Conflict("version_conflict")
+        old = _current_wish(db, patient, prior) if prior is not None else None
         fields = _fields(db, patient, body.get("values"), old)
-        fields.update(patient_id=patient, actor=ctx.actor, created_at=time.time(), supersedes=prior,
+        fields.update(patient_id=patient, actor=ctx.actor, created_at=time.time(), supersedes=old["wish_id"] if old else None,
                       version=old["version"] + 1 if old else 1)
         ident = db.execute(f"INSERT INTO pharmacy_wishes({','.join(fields)}) "
                            f"VALUES({','.join('?' for _ in fields)})", tuple(fields.values())).lastrowid

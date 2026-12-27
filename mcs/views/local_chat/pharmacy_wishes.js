@@ -57,7 +57,7 @@ function wishOrigin(item, previewed = false) {
         item.speaker === "patient" && item.certainty === "direct" ? "本人から直接聴取" : "本人に再確認が必要" : ""]]));
 }
 
-async function wishEditor(patient, revision, old, reload, valid, withdrawal = false) {
+function wishEditor(patient, revision, old, reload, valid, withdrawal, choicesForPatient) {
   const label = withdrawal ? "希望を撤回" : old ? "希望を変更" : "希望を記録";
   const request = {expected_version: revision, supersedes: old?.wish_id ?? null};
   const verify = record => Number.isSafeInteger(record.wish_id) && record.version === (old?.version || 0) + 1;
@@ -67,11 +67,8 @@ async function wishEditor(patient, revision, old, reload, valid, withdrawal = fa
   if (withdrawal) return clinicalReferenceForm(patient, {...config, spec: [reason], prepare: values => ({
     body: {...request, values: {...values, response: "withdrawn"}},
     review: [["対象", wishLabel(old)], ["記録", old.quote || WISH_RESPONSE[old.response]], ["理由", values.reason]]})});
-  const data = await api("hc/pharmacy/wishes", {patient, select: "1"});
-  if (!valid() || data.patient_id !== patient || data.revision !== revision ||
-      data.items.some(f => f.patient_id !== patient)) throw new Error("画面を更新して、希望を選び直してください。");
-  const facts = data.items.slice();
-  if (old?.quote) facts.unshift({...old, version: old.fact_version, purposes: old.available_purposes});
+  const facts = choicesForPatient.slice();
+  if (old?.quote && !old.stale) facts.unshift({...old, version: old.fact_version, purposes: old.available_purposes});
   const choices = Object.fromEntries(facts.map(f => [f.fact_id, [wishLabel(f), wishOriginLabel(f), f.observed_on, f.quote].join("　")]));
   const spec = [["response", "聞き取りの結果（必須）", "select", {"": "選択してください", stated: "希望あり",
     deferred: "回答を保留", unspecified: "希望の明示なし", unasked: "未聴取"}],
@@ -81,8 +78,8 @@ async function wishEditor(patient, revision, old, reload, valid, withdrawal = fa
   ["sharing", "共有できる範囲", "select", WISH_SHARING],
   ...Object.entries(WISH_PURPOSES).map(([key, name]) => [key, name, "checkbox"])];
   if (old) spec.push(reason);
-  const defaults = old ? {...old, fact: old.stale ? "" : old.fact_id, reason: "",
-    ...Object.fromEntries(old.purposes.map(k => [k, true]))} : {};
+  const defaults = old?.stale ? {response: old.response, sharing: "unknown"} : old ? {...old, fact: old.fact_id,
+    reason: "", ...Object.fromEntries(old.purposes.map(k => [k, true]))} : {};
   const prepare = values => {
     const {response, reason, subject, subject_name, summary, sharing} = values;
     const fact = facts.find(f => f.fact_id === Number(values.fact));
@@ -100,16 +97,24 @@ async function wishEditor(patient, revision, old, reload, valid, withdrawal = fa
   };
   const form = clinicalReferenceForm(patient, {...config, spec, defaults, prepare});
   const input = key => form.querySelector('[name="' + key + '"]');
-  for (const key of ["fact", "response", "subject", "sharing"]) input(key).dataset.draftChange = "true";
+  // Remember removals of existing permissions. A draft cannot grant a new use.
+  for (const key of Object.keys(WISH_PURPOSES)) {
+    const choice = input(key);
+    if (!choice.checked) continue;
+    choice.dataset.draftChoice = "true";
+    choice.draftAccept = checked => checked === false;
+  }
   const origin = el("div", null, "", {role: "status"});
   input("fact").parentNode.after(origin);
   const sync = event => {
     const unasked = input("response").value === "unasked", stated = input("response").value === "stated";
     if (unasked) input("fact").value = "";
     const fact = facts.find(f => f.fact_id === Number(input("fact").value));
-    if (event && !event.draftRestored && (event.target === input("fact") || event.target === input("response"))) {
-      input("sharing").value = "unknown";
-      if (event.target === input("fact") || unasked) input("summary").value = "";
+    if (event && (event.target === input("fact") || event.target === input("response"))) {
+      // Older drafts may contain only a changed source. Never inherit the first speaker's permissions or words.
+      if (!event.draftRestored || input("sharing").value === "selected") input("sharing").value = "unknown";
+      if (unasked || event.target === input("fact") &&
+          (!event.draftRestored || input("summary").value === old?.summary)) input("summary").value = "";
       for (const k of Object.keys(WISH_PURPOSES)) input(k).checked = false;
     }
     input("fact").parentNode.hidden = input("summary").parentNode.hidden = unasked;
@@ -125,13 +130,19 @@ async function wishEditor(patient, revision, old, reload, valid, withdrawal = fa
     if (fact) origin.append(wishOrigin(fact));
     else if (!unasked && !facts.length) origin.append(el("p", "訪問の聞き取りで患者情報に使える発言を記録してください。", "hc-quiet"));
   };
-  form.addEventListener("change", sync);
+  // Reset dependent fields on the control before the form-level draft and leave guards capture them.
+  for (const key of ["fact", "response", "subject", "sharing"]) {
+    input(key).dataset.draftChange = "true";
+    input(key).addEventListener("input", sync);
+    input(key).addEventListener("change", sync);
+  }
   sync();
   return form;
 }
 
 function wishSummary(item, previewed = false) {
-  if (item.stale) return el("p", "原記録が変わりました。発言者と共有範囲を確認してください。", "state-note");
+  if (item.stale) return el("p", item.response === "withdrawn" ? "撤回済みです。原記録が変わったため発言は表示できません。" :
+    "原記録が変わりました。発言者と共有範囲を確認してください。", "state-note");
   return el("div", null, "", item.quote ? wishOrigin(item, previewed) : null,
     kv([["聞き取り", previewed ? null : WISH_RESPONSE[item.response]], ["薬剤師の要約", item.summary], ["共有範囲", WISH_SHARING[item.sharing]],
       ["用途", item.purposes.map(k => WISH_PURPOSES[k] || "患者情報").join("・")],
@@ -141,36 +152,63 @@ function wishSummary(item, previewed = false) {
 function wishEntry(item) {
   const quoted = !item.stale && item.response !== "withdrawn" && !!item.quote;
   const speaker = wishWho(item.speaker, item.speaker_name) || "不明";
-  const state = item.stale ? "要再確認" : WISH_RESPONSE[item.response];
+  const directOther = quoted && item.certainty === "direct" && speaker !== wishLabel(item);
+  const state = item.stale && item.response !== "withdrawn" ? "要再確認" : WISH_RESPONSE[item.response];
   const subject = el("span", null, "wish-subject", el("strong", wishLabel(item)),
-    quoted ? el("strong", wishMethod(item), item.certainty === "direct" ? "" : "wish-indirect") : null,
+    quoted && !directOther ? el("strong", wishMethod(item), item.certainty === "direct" ? "" : "wish-indirect") : null,
+    directOther && item.subject === "patient" && item.speaker !== "patient" ? el("strong", "本人に再確認が必要", "wish-indirect") : null,
     el("span", state), quoted && item.response === "stated" && !item.active ? el("span", "適用期間外") : null);
   const voice = quoted ? el("span", null, "wish-voice",
     item.observed_on ? el("time", null, "", {dateTime: item.observed_on}, el("span", "発言日 ", "sr-only"), item.observed_on) :
       el("span", "発言日不明"),
-    item.certainty === "direct" && speaker === wishLabel(item) ? null : el("span", "発言者　" + speaker)) : null;
+    item.certainty === "direct" && !directOther ? null : el("span", "発言者　" + (directOther ? wishSpeaker(item) : speaker))) : null;
   return el("details", null, "rx-record", el("summary", null, "wish-heading",
     el("span", null, "wish-brief", subject, voice, quoted ? el("span", item.quote, "hc-note") : null), icon("chevron")),
     wishSummary(item, quoted));
 }
 
 function pharmacyWishes(patient, current) {
-  const panel = pharmacyReadPanel(patient, "希望と聞き取りの履歴を開く", async (reload, valid) => {
+  const panel = pharmacyReadPanel(patient, "希望と聞き取りの履歴を開く", async (reload, valid, summary, original) => {
     if (!wishAccess()) return el("p", "ログインした薬剤師が確認できます。", "hc-quiet");
     const load = async params => {
-      const data = await api("hc/pharmacy/wishes", {patient, ...params});
+      const data = await original("hc/pharmacy/wishes", params);
       if (!valid() || !wishAccess() || data.patient_id !== patient || data.items.some(w => w.patient_id !== patient)) throw new Error();
       return data;
     };
     const data = await load({});
     const box = el("div", null, "care-reviews wish-history");
-    const action = (label, old, withdrawal) => rxPaperAction(label, () => wishEditor(patient, data.revision, old, reload, valid, withdrawal));
+    const action = (label, old, entry, withdrawal = false) => rxPaperAction(label, async () => {
+      if (entry && hasEditors(entry)) {
+        return el("p", "この希望に未保存の入力があります。保存するか、入力を取り消してください。", "state-note", {role: "status"});
+      }
+      const query = old ? {id: old.wish_id, revision: data.revision} : {};
+      const answer = await load(withdrawal ? query : {...query, select: "1"});
+      const current = old && (withdrawal ? answer.items[0] : answer.current);
+      if (!valid() || answer.revision !== data.revision || old && (!entry.isConnected ||
+          current?.patient_id !== patient || current.wish_id !== old.wish_id || current.version !== old.version ||
+          current.fact_id !== old.fact_id || current.fact_version !== old.fact_version)) {
+        throw new Error("画面を更新して、希望を選び直してください。");
+      }
+      if (old && Boolean(current.stale) !== Boolean(old.stale)) {
+        if (hasEditors(entry)) {
+          reload.hold("原記録が変わりました。入力を確認してから画面を更新してください。");
+        } else {
+          const next = render({...current, author: old.author}), follow = entry.contains(document.activeElement);
+          entry.before(next);
+          entry.remove();
+          next.open = true;
+          if (follow) next.querySelector("summary").focus();
+        }
+        throw new Error("原記録が変わりました。希望を選び直してください。");
+      }
+      return wishEditor(patient, data.revision, current, reload, valid, withdrawal, answer.items);
+    });
     box.append(action("希望を記録"));
     if (!data.items.length) box.append(el("p", "本人・家族の希望の記録はありません。", "hc-quiet"));
     const render = item => {
       const entry = wishEntry(item);
-      if (item.response !== "withdrawn") entry.append(el("div", null, "card-actions", action("希望を変更", item),
-        action("希望を撤回", item, true)));
+      if (item.response !== "withdrawn") entry.append(el("div", null, "card-actions", action("希望を変更", item, entry),
+        action("希望を撤回", item, entry, true)));
       if (item.supersedes) entry.append(pharmacyReadPanel(patient, "変更前の記録", async (again, same) => {
         const readHistory = offset => load({id: item.wish_id, revision: data.revision, offset});
         const page = await readHistory(0), rows = el("div");

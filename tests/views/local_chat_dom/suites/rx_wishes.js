@@ -81,13 +81,15 @@ async function compareWishes() {
       {...stated, wish_id: 6, response: "deferred", quote: "保留の発言"},
       {...stated, wish_id: 5, response: "unasked", quote: null, observed_on: null},
       {...stated, wish_id: 4, stale: true, quote: "失効した原文"},
-      {...stated, wish_id: 3, response: "withdrawn", quote: "撤回前の発言"}]};
+      {...stated, wish_id: 3, response: "withdrawn", quote: "撤回前の発言"},
+      {...stated, wish_id: 2, certainty: "direct", quote: "家族から聞いた本人の話"},
+      {...stated, wish_id: 1, response: "withdrawn", stale: true, quote: "撤回後に訂正した言葉"}]};
     const panel = view.querySelector("details");
     panel.open = true;
     await panel.ontoggle();
     const rows = panel.querySelectorAll(".rx-record");
     const labels = [...rows].map(row => content(row.querySelector("summary")));
-    assert.equal(labels.length, 7);
+    assert.equal(labels.length, 9);
     assert.match(labels[0], /本人[\s\S]*伝聞[\s\S]*希望あり[\s\S]*発言者　家族・合成家族甲/);
     assert.equal(content(rows[0]).split(fact.quote).length, 2);
     assert.match(content(rows[0]), /本人に再確認が必要/);
@@ -100,11 +102,88 @@ async function compareWishes() {
     assert.doesNotMatch(content(rows[5]), /失効した原文/);
     assert.match(labels[6], /撤回/);
     assert.doesNotMatch(labels[6], /撤回前の発言/);
+    assert.match(labels[7], /本人に再確認が必要/);
+    assert.match(labels[7], /発言者　家族・合成家族甲・直接/);
+    assert.doesNotMatch(labels[7], /本人\s*直接/);
+    assert.match(labels[8], /撤回/);
+    assert.match(content(rows[8].querySelector(".state-note")), /撤回/);
+    assert.doesNotMatch(content(rows[8]), /撤回後に訂正した言葉/);
     assert.equal(h.reads.length, 1);
     assert.deepEqual(h.posts, []);
   } finally {view.remove(); h.restore();}
 }
 
+async function editWish(mode) {
+  const h = rxWorkspaceHarness({pharmacist: true}), view = sandbox.pharmacyWishes(1, () => true);
+  document.body.append(view);
+  try {
+    const own = {...fact, fact_id: 6, wish_id: 8, fact_version: 1, speaker: "patient", speaker_name: "",
+      response: "stated", quote: "自分で管理したい", certainty: "direct", active: true, stale: false,
+      purposes: ["profile", "doctor"], available_purposes: fact.purposes, summary: "本人の希望の要約",
+      author: "合成職員", created_at: 1767800000, sharing: "selected"};
+    const stale = {...own, quote: null, summary: "", stale: true, active: false, available_purposes: null};
+    const panel = view.querySelector("details");
+    const query = [];
+    h.answers[route] = p => {
+      query.push(p);
+      if (p.id && mode === "denied") throw Object.assign(new Error(), {status: 403});
+      const current = mode === "stale" || mode === "withdraw" ? stale : own;
+      return {patient_id: 1, revision: 8, items: p.select ? [fact] : [p.id ? current : own], current: p.id ? current : null};
+    };
+    panel.open = true;
+    await panel.ontoggle();
+    const row = panel.querySelector(".rx-record");
+    row.open = true;
+    button(row, mode === "withdraw" ? "希望を撤回" : "希望を変更").click();
+    await settle();
+    if (mode === "stale" || mode === "withdraw" || mode === "denied") {
+      assert.doesNotMatch(content(panel), /自分で管理したい|本人の希望の要約/);
+      if (mode !== "denied") assert.match(content(panel), /原記録が変わり/);
+      assert.equal(query.at(-1).id, 8);
+      assert.equal(query.at(-1).revision, 8);
+      return;
+    }
+    const form = row.querySelector("form"), field = key => form.querySelector('[name="' + key + '"]');
+    assert.equal(field("doctor").checked, true);
+    assert.equal(field("doctor").dataset.draftChoice, "true");
+    assert.equal(field("doctor").draftAccept(false), true);
+    assert.equal(field("doctor").draftAccept(true), false);
+    assert.equal(field("plan").dataset.draftChoice, undefined);
+    assert.equal(field("summary").value, own.summary);
+    if (mode === "busy") {
+      field("summary").value = "入力中の希望";
+      field("summary").dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      button(row, "希望を撤回").click();
+      await settle();
+      assert.match(content(row), /この希望に未保存の入力があります/);
+      assert.equal(query.length, 2);
+      assert.equal(row.querySelectorAll("form").length, 1);
+      assert.equal(field("summary").value, "入力中の希望");
+      return;
+    }
+    const source = field("fact");
+    source.value = "9";
+    const captured = [];
+    form.addEventListener("input", () => captured.push(field("summary").value));
+    if (mode === "own-summary") field("summary").value = "今回入力した別の要約";
+    source.dispatchEvent(Object.assign(new sandbox.Event("input", {bubbles: true}), {draftRestored: mode !== "input"}));
+    source.dispatchEvent(Object.assign(new sandbox.Event("change", {bubbles: true}), {draftRestored: mode !== "input"}));
+    const expected = mode === "own-summary" ? "今回入力した別の要約" : "";
+    assert.deepEqual(captured, [expected]);
+    assert.equal(field("summary").value, expected);
+    assert.equal(field("doctor").checked, false);
+    assert.equal(field("sharing").value, "unknown");
+    assert.match(content(form.querySelector(".rx-content")), /合成家族甲/);
+  } finally {
+    for (const node of sandbox.editingControls(view)) sandbox.trackEditor(node, false);
+    view.remove(); h.restore();
+    assert.deepEqual(h.posts, []);
+  }
+}
+
 module.exports = [whenPharmacy(collected("1594 wish sources invalidate on actor change", checkWishSources)),
   whenPharmacy(collected("1594 本人・家族の直接の希望と伝聞を原文の重複なしで比較", compareWishes)),
   whenPharmacy(collected("1594 selection cannot broaden permissions", wishSelection))];
+for (const mode of ["input", "restored", "own-summary", "stale", "withdraw", "denied", "busy"]) {
+  module.exports.push(whenPharmacy(collected("1594 編集時に発言と共有範囲を再照合 " + mode, () => editWish(mode))));
+}
