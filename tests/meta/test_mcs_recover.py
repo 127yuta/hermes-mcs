@@ -850,6 +850,13 @@ def test_status_keeps_json_contract(rec, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out) == {
         "state": state, "head": "synthetic-sha", "clean": True,
         "settings_migration_pending": False}
+    receipt = Path(rec.mcs_recovery_core.DATA).parent / ".update-completion.pending"
+    receipt.write_bytes(b"synthetic")
+    assert rec.main() == 0
+    assert json.loads(capsys.readouterr().out) == {
+        "state": state, "head": "synthetic-sha", "clean": True,
+        "settings_migration_pending": False, "update_completion_pending": True}
+    assert receipt.read_bytes() == b"synthetic"
 
 
 def test_escalation_alert_names_workers_that_failed_to_restart(rec, tmp_path, monkeypatch):
