@@ -61,7 +61,8 @@ function planHistory(plan, proposal = null) {
           for (const output of outputs) paper.append(el("p",
             `発行記録 ${output.output_id} ・ ${postTime(output.at)} ・ 職員ID ${output.actor_staff_id}`));
           view.append(paper);
-          if (!proposal) view.append(planCurrentMaterials(plan.patient_id));
+          if (!proposal) view.append(planCurrentMaterials(plan.patient_id),
+            wishGoals(plan.patient_id, {revision: prior.revision_id, version: prior.version}, planInfo, proposalOutcomes));
           return view;
         }));
       }

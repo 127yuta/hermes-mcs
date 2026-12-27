@@ -119,6 +119,11 @@ def _entries(db, patient, offset=0, ident=None):
 def current(db, patient, ctx, *, purpose="profile"):
     """Active wishes only. The caller still owns any subsequent delivery, export or document decision."""
     reader(db, patient, ctx)
+    return applicable(db, patient, purpose)
+
+
+def applicable(db, patient, purpose):
+    """Current statements for callers which already checked the actor and patient."""
     rows = db.execute(f"SELECT w.* FROM pharmacy_wishes w WHERE w.patient_id=? AND {_LATEST} "
                       "AND w.response='stated' ORDER BY w.wish_id DESC", (patient,)).fetchall()
     facts = _hearing_rows(db, patient, [row["fact_id"] for row in rows]) if rows else {}

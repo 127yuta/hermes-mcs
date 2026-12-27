@@ -227,7 +227,7 @@ function pharmacyProblems(patientId, current) {
             return;
           }
           target.replaceChildren(heading(`この患者の直近の確定計画（第${plan.version}版）`),
-            problemNote(`確定　${postTime(plan.confirmed_at)}　課題への関連付けはありません。`), planInfo(plan));
+            problemNote(`確定　${postTime(plan.confirmed_at)}　関連付けた目標とは別に直近の版を表示しています。`), planInfo(plan));
         }, retry);
       return retry();
     }, "text-button");
@@ -275,6 +275,7 @@ function pharmacyProblems(patientId, current) {
       if (tracking && data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
         () => detail(id, {kind: "carryover"}), "text-button"));
       if (tracking) body.append(planReference(problem));
+      body.append(wishGoals(patientId, {problem: problem.problem_id, version: problem.version}, planInfo, proposalOutcomes));
       body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
       if (!data.items.length) body.append(problemNote("この条件に該当する根拠の記録はありません。"));
       timeline(problem, data.items, order);
@@ -332,7 +333,7 @@ function pharmacyProblems(patientId, current) {
       }
     }
   }
-  section.openProblem = (id, version) => move(() => detail(id, {version, kind: "inquiry"}));
+  section.openProblem = (id, version, kind = "inquiry") => move(() => detail(id, {version, kind}));
   reset();
   return section;
 }

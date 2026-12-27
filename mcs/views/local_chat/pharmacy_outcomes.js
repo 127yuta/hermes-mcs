@@ -70,7 +70,7 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
         ["patient_id", "inquiry_id", "outcome_id", "version", "prescription_id", "position"].every(key => e[key] === requested[key]));
       if (!use) return el("p", "使用の記録が変わりました。画面を更新して使用回を選び直してください。", "state-note");
       const history = row.history.filter(e => e === use || e.use_id === use.outcome_id);
-      return outcomeEntry({...row, history}, data.plans, valid, reload, true, use);
+      return outcomeEntry({...row, history}, data.plans, valid, reload, true, use, original?.fromProblem);
     };
     box.append(list, historyPages(list, data, render, fetchPage, "さらに表示", valid, reload));
     return box;
@@ -175,6 +175,8 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
       el("p", [event.item, event.value, event.unit, event.scale].filter(Boolean).join(" "), "hc-note"),
       el("p", `情報提供者　${event.informant}（${OUTCOME_SOURCE[event.source_kind]}）`, "hc-note"),
       el("p", "根拠　" + event.evidence, "hc-note"));
+    if (event.kind === "use" && event.result === "used" && event.source_kind === "direct" && outcomeLive(event) && !fromProblem)
+      detail.append(wishGoals(row.patient_id, {use: event.outcome_id, version: event.version}));
     if (event.review_on) detail.append(el("p", "確認予定日　" + event.review_on));
     if (event.use_id) detail.append(el("p", "対象の使用記録　" + event.use_id + (linked ? "" : "（再確認が必要です）")));
     if (event.carryover_id) detail.append(el("p", "申し送り" + event.carryover_id + "　" +

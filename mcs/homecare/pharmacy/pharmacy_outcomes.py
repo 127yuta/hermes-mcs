@@ -41,6 +41,17 @@ _LIVE = """
 """
 
 
+def direct_uses(db, patient):
+    """Explicit uses for a patient already in scope. A quote is never another intervention."""
+    return [dict(row) for row in db.execute(f"""
+        WITH proposals AS ({_PROPOSALS}), {_LIVE}
+        SELECT x.patient_id,x.outcome_id,x.version,x.inquiry_id,x.inquiry_version,x.prescription_id,x.position,
+               x.drug_name,x.observed_at,x.precision,x.review_on,x.carryover_id,x.target_version,x.reflection_version,
+               p.target_drug,p.content FROM live x JOIN proposals p USING(inquiry_id)
+        WHERE x.kind='use' AND x.result='used' AND x.source_kind='direct'
+        ORDER BY x.outcome_id DESC""", (record_id(patient),))]
+
+
 def live_history(db, patient, start, end):
     """Timeline for an already scoped patient. An unknown date stays unknown even on the recording day."""
     if not calendar_date(start) or not calendar_date(end) or end < start:
@@ -60,7 +71,7 @@ def _open_plans(db, patient):
     return [dict(row) for row in db.execute(
         "SELECT c.patient_id,c.carryover_id,c.body,v.visit_date FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id "
         "WHERE c.patient_id=? AND v.patient_id=? AND v.status!='cancelled' AND NOT EXISTS "
-        "(SELECT 1 FROM visit_carryover_marks m WHERE m.carryover_id=c.carryover_id AND m.action!='carried') "
+        "(SELECT 1 FROM visit_carryover_results m WHERE m.carryover_id=c.carryover_id AND m.action!='carried') "
         "ORDER BY c.carryover_id", (patient, patient))]
 
 

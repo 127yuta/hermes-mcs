@@ -49,3 +49,49 @@ class World:
             values["reason"] = "合成の再確認"
         return self.save("wish.record", patient=self.patient, expected_version=self.read()["revision"] if revision is None else revision,
                          supersedes=previous, values={"response": "stated", **values})["wish_id"]
+
+
+class GoalWorld(World):
+    def __init__(self, db):
+        super().__init__(db)
+        self.wish_id = self.wish(self.hear("自分で服薬したい"), sharing="internal", purposes=["plan"])
+        self.problem = self.save("problem.create", patient_id=self.patient, values={
+            "title": "合成の服薬管理", "assessment": "合成の課題", "assignee": self.actor, "precision": "unknown"})
+        draft = self.save("care-plan.create", values={"patient_id": self.patient, "policy": "自己管理の継続"})
+        self.plan = self.save("care-plan.confirm", patient=self.patient, id=draft["plan_id"], expected_version=draft["version"])
+        self.revision = self.read("care-plan-revisions", id=self.plan["plan_id"])["revisions"][0]
+        self.scope = {"problem": self.problem["problem_id"], "version": self.problem["version"]}
+
+    def proposal(self, *, rid=None):
+        ident = self.save("inquiry.save", values={
+            "patient_id": self.patient, "prescription_id": rid, "kind": "proposal", "category": "support",
+            "target_drug": "合成薬A", "content": "自己管理の支援", "rationale": "合成の希望",
+            "channel": "phone", "to_whom": "合成医"})["inquiry_id"]
+        self.save("inquiry.send", id=ident, expected_version=1, sent_at=DAY + "T09:00")
+        return ident
+
+    def outcome(self, ident, version=0, *, prescription=None, **values):
+        data = dict(kind="use", result="used", informant="本人", source_kind="direct", precision="minute",
+                    observed_at=DAY + "T10:30", evidence="合成の実施確認", prescription_id=prescription)
+        data.update(values)
+        return self.save("outcome.record", patient=self.patient, id=ident, expected_version=version, inquiry_version=2,
+                         target_version=1 if prescription else None, reflection_version=None, values=data)
+
+    def goals(self, **params):
+        return self.read("wish-goals", **(params or self.scope))
+
+    def goal(self, use=None, *, old=None, **values):
+        fields = dict(wish_id=self.wish_id, wish_version=1, problem_id=self.problem["problem_id"],
+                      problem_version=self.problem["version"], revision_id=self.revision["revision_id"],
+                      plan_version=self.revision["version"], goal="自分で薬を準備する", review_on="2026-12-24")
+        if use:
+            fields.update(use_id=use["outcome_id"], use_version=use["version"])
+        if old:
+            fields.update(reason="合成の訂正")
+        fields.update(values)
+        return self.save("goal.record", patient=self.patient, expected_version=self.goals()["revision"],
+                         supersedes=old, values=fields)["goal_id"]
+
+    def report(self, goal, version, source, text, **extra):
+        return self.save("goal.report", patient=self.patient, goal_id=goal, goal_version=1, expected_version=version,
+                         values=dict(respondent=source, words=text, observed_on="2026-12-11", **extra))
