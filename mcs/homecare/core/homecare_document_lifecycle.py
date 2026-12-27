@@ -84,7 +84,8 @@ def _require_complete(registry, schema, row, values):
         raise ContractError("document_incomplete", "、".join(missing))
 
 
-def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, actor, allowed=None, today=None):
+def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, actor, allowed=None, today=None,
+               expected_notice=None):
     """下書きを確定し、確定版と候補の扱いの記録を足す。同じ確定の再送は、何も書かずに今の文書を返す。"""
     row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     _require_confirmer(db, schema, row, actor)
@@ -103,6 +104,9 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
                              today=today)
     _require_binding(db, registry, schema, row, values, actor=actor, allowed=allowed, today=today)
     _require_complete(registry, schema, row, values)
+    # 作り手が明示確認を求めたときだけ、この文書の宛先・内容・根拠を見た回答を受け取る。
+    if (header.get("drafter") or {}).get("confirmation_notice") and expected_notice != digest:
+        raise ContractError("check_required")
     now = time.time()
     db.execute("INSERT INTO document_versions(document_id,confirmed_version,schema_version,values_json,header_json,"
                "binding_json,digest,draft_version,reason,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",

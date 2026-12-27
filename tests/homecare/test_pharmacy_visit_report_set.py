@@ -12,6 +12,7 @@ import pharmacy_copy as copying
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report_set as report_set
 from homecare_document_context import ContextError
+from homecare_document_contract import ContractError
 from homecare_store import Conflict
 from test_pharmacy_visit_report import REGISTRY, TODAY, World
 
@@ -616,3 +617,46 @@ def test_materials_list_preparation_changes_since_the_previous_visit_only_for_re
     # 書面には入らない: 作った下書きの値に調剤方法の変更の欄は無い。
     document = documents.get(world.db, REGISTRY, prepare(world, later)["results"][0]["document_id"], today=TODAY)
     assert not any("prep" in item for item in document["values"])
+
+
+def test_each_recipient_confirms_the_current_period_and_exclusions_before_the_report_is_frozen(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    world.record(world.visit("2026-12-01"))
+    earlier = world.record(world.visit("2026-12-07"), confirm=False)
+    first = str(world.rx("2026-12-02")["prescription_id"])
+    world.rx("2026-12-09")
+    record = done_record(world)
+    period = report_set.materials(world.db, REGISTRY, record["record_id"])["prescriptions"]
+    assert period["previous_visit_on"] == "2026-12-01" and period["previous_done_on"] == "2026-12-07"
+    assert [row["issued_on"] for row in period["items"]] == ["2026-12-02", "2026-12-09"]
+    made = prepare(world, record)
+    doctor, manager = [world.get({"document_id": document_of(made, key)}) for key in ("physician", "caremanager")]
+
+    def confirm(doc, notice=None):
+        return write(world, "document.confirm", {"id": doc["document_id"], "expected_version": doc["version"],
+                                                 "expected_digest": doc["digest"], "expected_notice": notice})
+
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(doctor)
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(manager, doctor["digest"])
+    world.save(doctor, {"prescription_excluded": [first]})
+    edited = world.get(doctor)
+    with pytest.raises(ContextError, match="selection_changed"):
+        confirm(edited, edited["digest"])
+    fresh = world.generate(edited)
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(fresh, doctor["digest"])
+    approved = confirm(fresh, fresh["digest"])
+    assert confirm(fresh, fresh["digest"]) == approved
+    assert approved["values"]["prescription_excluded"] == [first]
+    assert not world.get(manager)["values"].get("prescription_excluded")
+    with homecare_store.transaction(world.db):
+        records_reports.confirm_tx(world.db, REGISTRY, earlier["record_id"], expected_version=earlier["version"],
+                                   actor=world.pharmacist)
+    with pytest.raises(Conflict, match="version_conflict"):
+        confirm(manager, manager["digest"])
+    assert "evidence_corrected" in world.get(manager)["problems"]
+    assert world.confirm(world.generate(manager))["status"] == "confirmed"
+    assert world.get(approved)["header"] == approved["header"]
+    assert "evidence_corrected" in world.get(approved)["problems"]

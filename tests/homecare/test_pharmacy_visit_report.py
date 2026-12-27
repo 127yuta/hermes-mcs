@@ -23,6 +23,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from homecare_document_context import ContextError, ContextRequest, Recipient
+from homecare_document_contract import ContractError
 from homecare_store import Conflict
 from rx_testkit import line
 
@@ -1409,7 +1410,38 @@ def test_preparation_and_problem_closure_do_not_adopt_references_into_the_report
     document = world.generate(world.open(visit))
     assert document["status"] == "draft"
     assert visit_report.visit_prescriptions(db, patient, VISIT_DAY) == {
-        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]]}
+        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]],
+        "previous_done_on": "2026-12-03", "visit_on": VISIT_DAY,
+        "issued_on": {str(current["prescription_id"]): "2026-12-01"}}
     assert "合成の確認済み事項" in str(document["values"])
     for excluded in ("合成参照のみ", "合成未採用候補", "合成検索結果のみ", "合成課題のみ", "合成評価のみ", "合成終了理由"):
         assert excluded not in str(document["values"])
+
+
+@pytest.mark.parametrize("has_regular", [True, False])
+def test_only_a_completed_earlier_visit_needs_a_period_check_without_a_confirmed_record(world, has_regular):
+    world.visit("2026-12-08", status="cancelled")
+    world.visit("2026-12-09", status="planned")
+    world.visit(VISIT_DAY)
+    world.rx("2026-12-01", kind="temporary")
+    if has_regular:
+        world.rx("2026-11-25")
+        chosen = world.rx("2026-11-25")
+    _, draft = reported(world)
+    assert "confirmation_notice" not in draft["header"]["drafter"]
+    original = world.confirm(draft)
+    world.visit("2026-12-02", kind="pharmacy.delivery")
+    assert world.get(original)["header"] == original["header"]
+    assert "source_changed" in {i["kind"] for i in reviewed(world, original)["issues"]}
+    with homecare_store.transaction(world.db):
+        correction = lifecycle.start_correction_tx(
+            world.db, REGISTRY, original["document_id"], "合成の訂正", expected_version=original["version"],
+            actor=world.pharmacist, today=TODAY)
+    fresh = world.generate(correction)
+    notice = fresh["header"]["drafter"]["confirmation_notice"]
+    assert notice["previous_visit_on"] is None and notice["previous_done_on"] == "2026-12-02"
+    assert notice["state"] == ("latest" if has_regular else "none")
+    assert notice["prescription_ids"] == ([chosen["prescription_id"]] if has_regular else [])
+    with pytest.raises(ContractError, match="check_required"):
+        world.confirm(fresh)
+    assert documents.version(world.db, REGISTRY, original["document_id"], 1)["header"] == original["header"]

@@ -67,7 +67,7 @@ function visitReportExcludedInput(entry, value, id, record) {
 }
 
 documentKinds["pharmacy.visit_report"] = {
-  confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。"},
+  confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。", notice: visitReportPeriodCheck},
   suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
     clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
   inputs: {prescription_excluded: visitReportExcludedInput},
@@ -144,6 +144,27 @@ function visitReportKeptProblem(document) {
   return [el("p", reason + "書面を開き、現在の内容と見比べてください。", "hc-caution")];
 }
 
+function visitReportPeriod(chosen) {
+  const range = chosen.previous_visit_on ?
+    `確定記録のある ${chosen.previous_visit_on} の翌日から ${chosen.visit_on} までの処方を調べました。` :
+    `${chosen.visit_on} より前に確定した訪問記録はありません。`;
+  const fallback = chosen.state === "latest" ? "訪問日までの最新の定期処方を選びました。" :
+    chosen.state === "none" ? "対象の処方は見つかりませんでした。" : "";
+  return el("p", `直前の実施日は ${chosen.previous_done_on} です。${range}${fallback}`, "hc-caution");
+}
+
+function visitReportPeriodCheck(record, chosen) {
+  const excluded = (record.values.prescription_excluded || []).map(key =>
+    chosen.issued_on[key] ? `${chosen.issued_on[key]}（処方 ${key}）` : `処方 ${key}（対象外）`);
+  const input = el("input", null, "", {type: "checkbox", required: true});
+  return el("div", null, "document-check",
+    el("strong", `${visitReportRunName(record)}　文書 ${record.document_id} の処方`),
+    visitReportPeriod(chosen),
+    el("p", `載せない処方　${excluded.join("、") || "なし"}`),
+    el("label", null, "review-reason document-check-mark",
+      el("span", `文書 ${record.document_id} の対象期間と除外を確認しました`), input));
+}
+
 function visitReportPrescriptions(chosen) {
   const lead = chosen.state === "since_previous" ? `前の訪問（${chosen.previous_visit_on}）の後に出た処方を載せます。` :
     chosen.state === "latest" ? (chosen.previous_visit_on ? "前の訪問の後に出た処方が無いため、" : "前の訪問の記録が無いため、") +
@@ -154,7 +175,8 @@ function visitReportPrescriptions(chosen) {
     list.append(el("li", [item.issued_on, item.institution, item.department, VISIT_REPORT_KINDS[item.prescription_kind] ??
       item.prescription_kind].filter(Boolean).join(" ・ ")));
   }
-  return el("div", null, "", el("p", lead, "hc-quiet"), ...(list.children.length ? [list] : []));
+  return el("div", null, "", chosen.previous_done_on ? visitReportPeriod(chosen) : el("p", lead, "hc-quiet"),
+    ...(list.children.length ? [list] : []));
 }
 
 // One recipient: its check box with the first choice, an existing document (its text stays as it is) and any old-form
@@ -814,11 +836,12 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         syncRetry({current, key: retryKey(targets), note});
         return;
       }
+      const confirmations = new Map(fresh.map(record => [record, documentConfirmation(record)]));
       const choice = await reviewAction({title: `${fresh.length}通をこの内容で確定しますか`, owner: box,
         fields: fresh.map((record, index) => [visitReportRunName(record), [documentPaperTitle(record), `文書 ${record.document_id}`,
           checks[index].issues.length && `照合の指摘 ${checks[index].issues.length}件`].filter(Boolean).join(" ・ ")]),
         controls: fresh.flatMap((record, index) => [...visitReportSetIssues(record, checks[index]),
-          documentPaper(record, {stage: "確定する内容"})]),
+          ...confirmations.get(record).controls]),
         description: "宛先ごとに順に確定します。途中で断られた文書があっても、確定できた文書はそのままです。確定した版は変えられません。直すときは「訂正する」で次の版を作ります。",
         accept: `${fresh.length}通を確定する`});
       if (!here()) {if (box.isConnected) message.textContent = WRITE_GUARD_MOVED; return;}
@@ -826,7 +849,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       if (editing()) return;
       const release = holdDocumentConfirmations(fresh);
       const outcome = await visitReportRun(fresh, record => ["document.confirm",
-        {id: record.document_id, expected_version: record.version, expected_digest: record.digest},
+        confirmations.get(record).body,
         data => data?.record?.document_id === record.document_id && data.record.status === "confirmed"],
       {message, here, unknown, progress: "確定しています", done: "確定しました",
         skip: record => documentHasEdits(record.document_id) && "未保存の入力があるため、確定していません",

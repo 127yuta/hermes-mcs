@@ -4399,6 +4399,47 @@ async function checkVisitReportRecordLink() {
   });
 }
 
+async function checkVisitReportPeriodReview() {
+  await withReportMaker(async h => {
+    const notice = {state: "since_previous", previous_done_on: "2026-06-05", previous_visit_on: "2026-05-27",
+      visit_on: "2026-06-10", issued_on: {"21": "2026-06-01"}, prescription_ids: [21]};
+    h.materials.prescriptions = {...h.materials.prescriptions, ...notice};
+    const before = await maker(h);
+    assert.match(content(before), /直前の実施日は 2026-06-05.*2026-05-27 の翌日から 2026-06-10/);
+    before.remove();
+    h.status = [setRow(), setRow({document_id: 15, recipient_kind: "caremanager", recipient: "合成 居宅", organization_id: 6})];
+    for (const row of h.status) {
+      h.drafts[row.document_id] = {header: {patient: {name: "合成 花子"}, recipient: {organization: row.recipient},
+        drafter: {confirmation_notice: notice}}, digest: "合成の照合値" + row.document_id,
+      values: {prescription_excluded: row.document_id === 16 ? ["21"] : []}};
+    }
+    h.write = (op, body) => ({record: {document_id: body.id, status: "confirmed"}});
+    h.review = () => false;
+    const box = await reportSet();
+    await button(box, "2通をまとめて確定").onclick();
+    await settle();
+    assert.equal(h.posts.length, 0);
+    const checks = h.reviews.at(-1).controls.filter(node => node.className === "document-check");
+    assert.equal(checks.length, 2);
+    assert.match(content(checks[0]), /合成 診療所.*文書 16[\s\S]*載せない処方　2026-06-01（処方 21）/);
+    assert.match(content(checks[1]), /合成 居宅.*文書 15[\s\S]*載せない処方　なし/);
+    for (const check of checks) {
+      const input = check.querySelector("input");
+      assert.equal(input.required, true);
+      assert.ok(!input.checked);
+    }
+    h.review = ({controls}) => {
+      for (const node of controls) if (node.className === "document-check") node.querySelector("input").checked = true;
+      return true;
+    };
+    await button(box, "2通をまとめて確定").onclick();
+    await settle();
+    assert.deepEqual(h.posts.map(([, body]) => [body.id, body.expected_notice]),
+      [[16, "合成の照合値16"], [15, "合成の照合値15"]]);
+    box.remove();
+  });
+}
+
 // Each recipient's stage, version and stop reasons in one row; one review shows both papers and one press confirms
 // them in order. A refusal keeps the confirmed one and names its reason; a lost answer stops the rest and asks for a
 // re-read; a clerk is told that a pharmacist confirms.
@@ -4428,6 +4469,7 @@ async function checkVisitReportSetConfirmsInOrder() {
     await button(box, "2通をまとめて確定").onclick();
     await settle();
     const {controls, fields} = h.reviews.at(-1);
+    assert.ok(h.posts.every(([, body]) => !("expected_notice" in body)));
     assert.equal(controls.length, 3, "both papers are read before the one press, and what the check found");
     assert.match(content(controls[0]), /文書 16：照合の指摘 1件[\s\S]*合成の10mg[\s\S]*合成の5mg/);
     assert.match(JSON.stringify(fields), /文書 16 ・ 照合の指摘 1件/);
@@ -4838,6 +4880,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetLegacyOnly)),
   whenPharmacy(each(checkVisitReportRecordLink)),
   whenPharmacy(each(checkExcludedAfterComparison)),
+  whenPharmacy(each(checkVisitReportPeriodReview)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),

@@ -146,12 +146,12 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
                            "selected": link["relation"] in selected and not former, "former": former,
                            "document": document,
                            "old_reports": _old_reports(db, record, (link["relation"],))})
+    chosen["items"] = _prescription_rows(db, chosen.pop("prescription_ids"))
     return {"record": record,
             "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
                 key: coverage[key] for key in ("coverage_id", "kind", "care_level")},
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
-            "prescriptions": {"state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
-                              "items": _prescription_rows(db, chosen["prescription_ids"])},
+            "prescriptions": chosen,
             "prep_changes": prep,
             "blockers": blockers, "office_missing": [key for key in ("name", "address", "phone", "fax") if not office[key]]}
 

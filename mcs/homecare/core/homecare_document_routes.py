@@ -87,7 +87,8 @@ def write_confirm(db, body, op, ctx):
     with transaction(db):
         return {"record": lifecycle.confirm_tx(
             db, ctx.registry, _id(body.get("id")), expected_version=body.get("expected_version"),
-            expected_digest=body.get("expected_digest"), actor=body.get("actor"), allowed=ctx.allowed)}
+            expected_digest=body.get("expected_digest"), expected_notice=body.get("expected_notice"),
+            actor=body.get("actor"), allowed=ctx.allowed)}
 
 
 def write_correct(db, body, op, ctx):

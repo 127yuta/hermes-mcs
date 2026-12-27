@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 import homecare_records as records
 import homecare_settings
+import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
@@ -225,22 +226,29 @@ def visit_prescriptions(db, patient_id, visit_date):
     出た処方をすべて選ぶ（処方元が複数でも、臨時でも、区分が未入力でも）。それが無いか前の訪問が無ければ、
     訪問日までのいちばん新しい定期の処方を1件選ぶ（latest）。区分が未入力の処方は定期と決め込まない。
     state は since_previous・latest・none。"""
-    previous = db.execute(
-        "SELECT MAX(v.visit_date) FROM visits v JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
-        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND r.status='confirmed' "
-        "AND v.visit_date<?", (patient_id, visit_date)).fetchone()[0]
-    if previous is not None:
-        ids = [row[0] for row in db.execute(
-            f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-            "AND issued_on>? AND issued_on<=? ORDER BY issued_on,prescription_id", (patient_id, previous, visit_date))]
-        if ids:
-            return {"state": "since_previous", "previous_visit_on": previous, "prescription_ids": ids}
-    latest = db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind='regular' AND issued_on<=? ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+    previous, done = db.execute(
+        "SELECT MAX(CASE WHEN r.status='confirmed' THEN v.visit_date END), MAX(v.visit_date) "
+        f"FROM {visits.CARE_VISITS} v LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
+        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND v.visit_date<?",
         (patient_id, visit_date)).fetchone()
-    return {"state": "none" if latest is None else "latest", "previous_visit_on": previous,
-            "prescription_ids": [] if latest is None else [latest[0]]}
+    sql = (f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE patient_id=? "
+           f"AND {prescriptions.EFFECTIVE} AND issued_on<=? ")
+    rows = []
+    if previous is not None:
+        rows = db.execute(sql + "AND issued_on>? ORDER BY issued_on,prescription_id",
+                          (patient_id, visit_date, previous)).fetchall()
+    state = "since_previous"
+    if not rows:
+        rows = db.execute(sql + "AND prescription_kind='regular' ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+                          (patient_id, visit_date)).fetchall()
+        state = "latest" if rows else "none"
+    # 日が一致する場合は従来の選定根拠を維持する。配薬のみの実施も直前の実施日には含める。
+    period = {"previous_visit_on": previous}
+    if done != previous:
+        period["previous_done_on"] = done
+        period["visit_on"] = visit_date
+        period["issued_on"] = {str(row[0]): row[1] for row in rows}
+    return {"state": state, **period, "prescription_ids": [row[0] for row in rows]}
 
 
 def _same_day_ids(db, rx):
@@ -272,13 +280,14 @@ def _selection(db, visit_id):
     if row is None:
         return None
     chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
-    picked, courses = set(chosen["prescription_ids"]), []
+    ids = chosen.pop("prescription_ids")
+    picked, courses = set(ids), []
 
     def head(prescription_id):
         return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
                           "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
 
-    for prescription_id in chosen["prescription_ids"]:
+    for prescription_id in ids:
         rx, partners = head(prescription_id), []
         while len(partners) <= len(picked):
             partner = copying.partner_id(db, rx, skip=partners)
@@ -291,8 +300,7 @@ def _selection(db, visit_id):
                         [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
     coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
     return row["patient_id"], row["visit_date"], {
-        "state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
-        "prescriptions": chosen["prescription_ids"], "courses": courses,
+        **chosen, "prescriptions": ids, "courses": courses,
         "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
@@ -507,8 +515,13 @@ def header(db, request):
     note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note")
     # 薬剤師の名前は、訪問した職員が薬剤師の資格を持つときだけ載せる。
     pharmacist = (visit["name"] or "") if visit is not None and _is_pharmacist(db, visit["staff_id"]) else ""
-    return {"pharmacist": pharmacist, "care_manager": care_manager,
-            "footer_note": note.strip() if isinstance(note, str) else ""}
+    shown = {"pharmacist": pharmacist, "care_manager": care_manager,
+             "footer_note": note.strip() if isinstance(note, str) else ""}
+    if visit is not None:
+        chosen = visit_prescriptions(db, request.patient_id, visit["visit_date"])
+        if "previous_done_on" in chosen:
+            shown["confirmation_notice"] = chosen
+    return shown
 
 
 DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION, HEARING), collect=collect,

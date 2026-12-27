@@ -135,6 +135,15 @@ function holdDocumentConfirmations(records) {
   for (const id of ids) confirmingDocuments.add(id);
   return () => {for (const id of ids) confirmingDocuments.delete(id);};
 }
+// Only the controls shown in this review can request confirmation of an extra notice.
+// reviewAction checks each required box before it lets either the editor or a set send the body.
+function documentConfirmation(record) {
+  const notice = record.header?.drafter?.confirmation_notice;
+  const control = notice && documentKinds[record.kind]?.confirmation?.notice?.(record, notice);
+  const body = {id: record.document_id, expected_version: record.version, expected_digest: record.digest};
+  if (control) body.expected_notice = record.digest;
+  return {body, controls: [...(control ? [control] : []), documentPaper(record, {stage: "確定する内容"})]};
+}
 function documentConfirmationBlock(id, name = "同じ文書") {
   if (confirmingDocuments.has(id)) return `${name}を確定しています。結果を待ってください。`;
   return documentHasEdits(id) ? `${name}に未保存の入力があります。保存してからもう一度押してください。` : "";
@@ -1031,10 +1040,11 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       return {notice: DOCUMENT_PROBLEMS.document_incomplete};
     }
     const recipient = fresh.header?.recipient;
-    return {op: "document.confirm", body: {id, expected_version: fresh.version, expected_digest: fresh.digest},
+    const {body, controls} = documentConfirmation(fresh);
+    return {op: "document.confirm", body,
       review: {title: "この内容で確定しますか", fields: [["患者", patient], ["文書", documentTitle(fresh)],
         ...(recipient ? [["宛先", documentRecipientText(recipient)]] : [])],
-      controls: [documentPaper(fresh, {stage: "確定する内容"})],
+      controls,
       description: "確定した版は変えられません。直すときは「訂正する」で次の版を作ります。", accept: "確定する"},
       progress: "確定しています…", failure, blocked, hold: () => holdDocumentConfirmations([fresh]),
       onResult: async data => {
