@@ -37,6 +37,11 @@ async function withComparison(test) {
       assert.equal(params.patient, visit.patient_id);
       if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff}};
       assert.equal(route, "hc/pharmacy/prescriptions");
+      if (params.offset !== undefined) {
+        const page = await response.get("history-" + params.offset);
+        if (!page) throw new Error("合成の処方歴取得失敗");
+        return page;
+      }
       reads.push(params.id);
       const rx = await (response.get(params.id) || (params.id === 8 ? now : previous));
       if (!rx) throw new Error("合成の取得失敗");
@@ -89,6 +94,92 @@ async function changedWhileReading() {
     mark(box.querySelector("input"));
     assert.match(guidance.value, /^職員の入力\n処方の違いを確認　合成の変更B$/);
     assert.deepEqual(inputs, [guidance.value]);
+  });
+}
+
+async function changedInHistory() {
+  await withComparison(async ({draw, delay, now, previous, guidance, inputs}) => {
+    const finish = delay("history-0"), box = draw();
+    await settle();
+    const [, , history, changes] = box.querySelector(".tabs").children;
+    const check = box.querySelector("input");
+    history.click();
+    finish({items: [{...now, version: now.version + 1}]});
+    await settle();
+    if (changes.isConnected) changes.click();
+    await settle();
+    mark(check);
+    assert.deepEqual(inputs, []);
+    assert.equal(guidance.value, "職員の入力");
+    assert.match(content(box), /処方が変わりました/);
+    assert.equal(box.querySelector("input"), null);
+    const first = delay("history-0"), older = delay("history-1"), next = draw();
+    await settle();
+    const [, , records, compare] = next.querySelector(".tabs").children;
+    compare.click();
+    await settle();
+    records.click();
+    first({items: [now], more: true});
+    await settle();
+    button(next, "以前の処方を表示").click();
+    compare.click();
+    const checkbox = next.querySelector("input");
+    mark(checkbox);
+    assert.deepEqual(inputs, []);
+    older({items: [{...previous, voided_at: "2026-12-26 13:00:00"}]});
+    await settle();
+    assert.match(content(next), /処方が変わりました/);
+    assert.equal(next.querySelector("input"), null);
+    assert.deepEqual(inputs, []);
+  });
+}
+
+async function historyWhileComparing() {
+  await withComparison(async ({draw, delay, now, previous, guidance, inputs}) => {
+    const page = delay("history-0"), box = draw();
+    await settle();
+    const [, , history, changes] = box.querySelector(".tabs").children;
+    history.click();
+    changes.click();
+    await settle();
+    const check = box.querySelector("input");
+    assert.ok(check.closest("fieldset").disabled);
+    mark(check);
+    assert.deepEqual(inputs, []);
+    guidance.focus();
+    page({items: [now, previous, {...now, prescription_id: 3, voided_at: "2026-12-26"}]});
+    await settle();
+    assert.ok(!check.closest("fieldset").disabled);
+    assert.equal(document.activeElement, guidance);
+    mark(check);
+    assert.deepEqual(inputs, ["職員の入力\n処方の違いを確認　合成の変更A"]);
+  });
+}
+
+async function failedHistory() {
+  await withComparison(async ({draw, delay, now, inputs}) => {
+    const first = delay("history-0"), box = draw();
+    await settle();
+    const [, , history, changes] = box.querySelector(".tabs").children;
+    history.click();
+    changes.click();
+    first({items: [{...now, patient_id: 4}]});
+    await settle();
+    const check = box.querySelector("input");
+    assert.match(content(box), /処方歴を照合できません/);
+    assert.ok(check.closest("fieldset").disabled);
+    mark(check);
+    assert.deepEqual(inputs, []);
+    const retry = delay("history-0");
+    history.click();
+    const panel = box.querySelectorAll(".tabbed-panel").find(node => !node.hidden);
+    button(panel, "もう一度読み込む").click();
+    changes.click();
+    assert.ok(check.closest("fieldset").disabled);
+    retry({items: [now]});
+    await settle();
+    assert.ok(!check.closest("fieldset").disabled);
+    assert.deepEqual(inputs, []);
   });
 }
 
@@ -229,5 +320,6 @@ function longHistory() {
   }
 }
 
-module.exports = [changedWhileReading, twoPendingOriginals, missingOriginal, failedOriginal, longHistory]
+module.exports = [changedWhileReading, changedInHistory, historyWhileComparing, failedHistory, twoPendingOriginals,
+  missingOriginal, failedOriginal, longHistory]
   .map(check => whenPharmacy(collected(check.name, check)));

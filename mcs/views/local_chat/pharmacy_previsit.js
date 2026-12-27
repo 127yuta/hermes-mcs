@@ -661,12 +661,7 @@ function visitPrescriptionSheet(rx) {
   return sheet;
 }
 
-function visitPrescriptionHistory(patient, current) {
-  const page = async offset => {
-    const data = await api("hc/pharmacy/prescriptions", {patient, offset});
-    if (data.items.some(rx => rx.patient_id !== patient)) throw new Error();
-    return data;
-  };
+function visitPrescriptionHistory(current, page) {
   return pharmacyPart("処方歴", current, () => page(0), (data, reload) => {
     if (!data.items.length) return el("p", "処方の記録はまだありません。", "hc-quiet");
     const list = el("div", null, "rx-history");
@@ -684,7 +679,7 @@ function visitPrescriptionHistory(patient, current) {
 }
 
 // The comparison defines the two source versions. It deliberately excludes temporary
-// prescriptions. The patient's full history is independent and opens only on request.
+// prescriptions. The full history opens on request and may reveal a newer version.
 function pharmacyRunDiff(visit, current, form) {
   const patient = visit.patient_id;
   const valid = () => current() && scopeAllowsPatient(patient);
@@ -698,42 +693,58 @@ function pharmacyRunDiff(visit, current, form) {
         return readProblem("比較した2件の処方を確認できません。画面を更新してください。", null, reload);
       }
       const latest = el("div"), previous = el("div"), history = el("div");
-      // A checked item immediately enters the auto-saving draft. Only enable it once both
-      // originals match this comparison, even when a tab changed while a read was pending.
-      const pending = new Set(form && diff.items.length ? [now, before].filter(Boolean) : []);
+      // A checked item immediately enters the auto-saving draft. Verify both originals
+      // and every requested history page even when the reader has switched tabs.
+      const pending = new Set(form && diff.items.length ? [latest, previous] : []);
       const changes = visitPrescriptionChanges(diff, () => valid() && part.box.contains(changes), form, reload);
-      const checking = pending.size ? el("div", null, "",
-        el("p", "原本を照合中です。まだ印は付けられません。", "hc-quiet", {role: "status"})) : null;
+      const status = el("p", "原本を照合中です。まだ印は付けられません。", "hc-quiet", {role: "status"});
+      const checking = pending.size ? el("div", null, "", status) : null;
       if (checking) changes.disabled = true;
+      const active = target => valid() && target.isConnected && part.box.contains(target);
+      const verify = async (target, title, read) => {
+        if (checking) {
+          pending.add(target);
+          checking.hidden = false;
+          changes.disabled = true;
+        }
+        let data;
+        try {
+          data = await read();
+        } catch (error) {
+          if (checking && active(target))
+            checking.replaceChildren(readProblem(title + "を照合できません。原本の表示を更新してください。", null, reload));
+          throw error;
+        }
+        if (!active(target)) return data;
+        if (!data) {
+          const focused = part.box.contains(document.activeElement);
+          part.box.replaceChildren(readProblem("処方が変わりました。最新の処方を確認してください。", null, reload));
+          if (focused) part.box.querySelector("button")?.focus();
+        } else if (pending.delete(target) && !pending.size) {
+          checking.hidden = true;
+          checking.replaceChildren(status);
+          changes.disabled = false;
+        }
+        return data;
+      };
       const open = (target, title, source) => {
         if (target.children.length || !valid()) return;
         if (!source) {
           target.append(el("p", previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet"));
           return;
         }
-        const active = () => valid() && target.isConnected && part.box.contains(target);
-        target.append(pharmacyPart(title, active, async () => {
-          let rx;
-          try {
-            rx = await previsitPrescription(patient, source);
-          } catch (error) {
-            if (active() && pending.has(source))
-              checking.replaceChildren(readProblem(title + "を照合できません。原本の表示を更新してください。", null, reload));
-            throw error;
-          }
-          if (!active()) return rx;
-          if (!rx) {
-            // The comparison and its checkboxes refer to the same version as the original.
-            const focused = part.box.contains(document.activeElement);
-            part.box.replaceChildren(readProblem("処方が変わりました。最新の処方を確認してください。", null, reload));
-            if (focused) part.box.querySelector("button")?.focus();
-          } else if (pending.delete(source) && !pending.size) {
-            checking.hidden = true;
-            changes.disabled = false;
-          }
-          return rx;
-        }, visitPrescriptionSheet).box);
+        target.append(pharmacyPart(title, () => active(target),
+          () => verify(target, title, () => previsitPrescription(patient, source)), visitPrescriptionSheet).box);
       };
+      const page = offset => verify(history, "処方歴", async () => {
+        const data = await api("hc/pharmacy/prescriptions", {patient, offset});
+        if (data.items.some(rx => rx.patient_id !== patient)) throw new Error();
+        for (const rx of data.items) {
+          const source = diff.evidence?.find(item => item.prescription_id === rx.prescription_id);
+          if (source && (rx.version !== source.version || rx.voided_at)) return null;
+        }
+        return data;
+      });
       const compare = before && el("div", null, "hc-quiet",
         el("p", "同じ処方元の前回の処方と比べています。臨時の処方は「処方歴」で確認できます。"),
         el("details", null, "hc-details", el("summary", "比較した項目"), el("p", RX_DIFF_FIELDS),
@@ -748,9 +759,9 @@ function pharmacyRunDiff(visit, current, form) {
       const select = key => {
         if (!valid()) return;
         if (key === "current") open(latest, "今回の処方", now);
-        if (key === "previous" || (key === "changes" && pending.has(before))) open(previous, "前回の処方", before);
+        if (key === "previous" || (key === "changes" && pending.has(previous))) open(previous, "前回の処方", before);
         if (key === "history" && !history.children.length)
-          history.append(visitPrescriptionHistory(patient, () => valid() && history.isConnected));
+          history.append(visitPrescriptionHistory(() => active(history), page));
       };
       const initial = now ? "current" : "changes";
       const panel = tabbedPanels(items, initial, {label: "処方の内容", onSelect: select});
