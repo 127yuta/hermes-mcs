@@ -70,7 +70,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   no_open_absence: "終了日を移せる入院の期間が見つかりません。患者の入院の記録を確かめてください。",
   round_not_planned: "この巡回はすでに実施か取り消しになっています。表示を更新してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
-  round_under_way: "進行の記録がある訪問を含む巡回は、担当・時刻の変更と取り消しができません。訪問ごとに変更してください。",
+  round_under_way: "進行の記録がある訪問を含む巡回は、担当・時刻の変更と取り消しができません。先に訪問の進行状況を確認してください。",
   round_already_planned: "同じ施設・ユニット・日付・開始時刻の巡回がすでに登録されています。画面を更新して確かめてください。",
   round_has_no_visits: "この巡回の訪問はすべて中止になっているため、実施済みにできません。取り消すか、入居者を追加してください。",
   unit_in_use: "このユニットにはまだ入居者がいます。先にユニットを移すか退去を記録してください。",
@@ -1532,7 +1532,7 @@ hcScreens.register("patients", {label: "患者", order: 40, show: options => sho
   listKind: () => hc.enabled ? "unified" : "mcs"});
 hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50,
-  show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget,
+  show: options => showDay(options.date || hc.day || siteToday(), {period: options.period, searchTarget: options.searchTarget,
     visitTarget: options.checkTarget || options.todayTarget || options.chatVisitTarget, checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
@@ -1578,6 +1578,7 @@ function currentScreenHash() {
     if (station) params.set("station", station);
   } else if (hc.mode === "visits") {
     params.set("date", hc.day || siteToday());
+    writeVisitPeriod(params);
   } else if (hc.mode === "office") {
     params.set("section", hc.officeSection || "staff");
   } else if (hc.mode === "chats") {
@@ -1634,6 +1635,7 @@ function hashScreenRequest(params = hashParams()) {
   if (station) options.station = station.slice(0, 120);
   const date = params.get("date");
   if (/^\d{4}-\d{2}-\d{2}$/.test(date || "")) options.date = date;
+  if (options.screen === "visits") options.period = readVisitPeriod(params);
   const month = params.get("month");
   if (patients && options.view === "unified" && options.patient != null && params.get("tab") === "visits" && CALENDAR_MONTH.test(month || "")) {
     Object.assign(options, {tab: "visits", month});

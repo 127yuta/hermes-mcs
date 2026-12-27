@@ -101,7 +101,7 @@ ERRORS = frozenset({"check_required", "version_conflict", "offboarding_changed",
                     "batch_nothing_to_revert", "identity_already_linked", "event_crosses_midnight", "bad_format", "file_too_large", "pdf_document_only", "too_many_files", "file_missing", "disk_full", "upload_floor_invalid", "unknown_setting", "module_disabled", "resident_required", "reason_required", "already_ended",
                     # Documents: state conflicts, what the save and the confirmation refuse, then purpose and evidence.
                     # An item name the kind does not declare comes only from a broken client and stays ``bad_request``.
-                    "document_not_editable", "generation_running", "not_correcting", "already_provided",
+                    "document_not_editable", "generation_running", "not_correcting", "already_provided", "output_already_recorded",
                     "document_incomplete", "locked_item", "item_not_allowed", "invalid_instance", "document_too_large",
                     "invalid_binding", "version_altered", "drafter_unavailable", "recipient_required",
                     "unknown_visit", "visit_other_patient", "visit_outside_period", "unknown_recipient",
@@ -681,7 +681,7 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
     homecare_contacts.attach_visit_contacts(db, items)
-    items = visit_history.attach_tasks(db, items, ctx.registry)
+    items = visit_history.attach_tasks(db, items, ctx.registry, schedule=schedule)
     _attach_member_reviews(db, items, ctx, params)
     return items
 
@@ -733,9 +733,12 @@ def _visit_patients(db, params, ctx):
 
 
 def _read_days(db, params, ctx):
-    view = params.get("view")
-    return {"days": visits.week(db, params.get("from"), patients_on=_visit_patients(db, params, ctx),
-                                days=1 if view == "badge" else 7, by_staff=view == "staff")}
+    scope, actor = _ledger_scope(params)
+    kind = params.get("kind") or None
+    if kind is not None and (not isinstance(kind, str) or kind not in ctx.registry.visit_kinds):
+        raise ValueError("bad_request")
+    return {"days": homecare_scope.visit_counts(db, params.get("from"), view=params.get("view"), scope=scope,
+                                               actor=actor, allowed=ctx.allowed, kind=kind)}
 
 
 def _read_sheet(db, params, ctx):
