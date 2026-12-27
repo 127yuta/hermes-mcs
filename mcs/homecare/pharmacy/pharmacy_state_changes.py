@@ -78,7 +78,12 @@ def changes(data):
         if current and any(not moment(row) or moment(row)[:10] >= moment(current)[:10]
                            for row in unchecked[(group["item"], current["subject"])]):
             decision, reason, delta = "unconfirmed", "未確認の報告があります", None
-        rows = [*basis, *([current] if current else [])]
+        undated = [r for r in members if not moment(r) and r["source_kind"] != "quoted"] if event else []
+        if undated:
+            current = None
+            if complete:
+                decision, reason, delta = "unconfirmed", "観察日が不明な報告があります", None
+        rows = [*basis, *([current] if current else []), *undated]
         if not rows:
             rows = members[:1]
         refs = [(r["key"], r["version"]) for r in rows]
@@ -87,4 +92,6 @@ def changes(data):
                            group=group["key"], day=moment(current)[:10] if current else "", reason=reason, delta=delta,
                            comparison=decision, current=current["key"] if current else None,
                            sources=[r["source"] for r in rows]))
+        if undated:
+            result[-1]["undated"] = [r["key"] for r in undated]
     return sorted(result, key=lambda row: (row["comparison"] == "changed", row["day"]), reverse=True)

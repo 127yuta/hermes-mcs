@@ -135,3 +135,19 @@ def test_same_day_without_a_time_cannot_be_used_as_an_earlier_measurement(db):
     w.write(group, "baseline", "reported", dict(values, observations=refs[:1]), "本人の申告")
     current, = w.read()["changes"]
     assert current["comparison"] == "unconfirmed" and current["delta"] is None
+
+
+def test_confirming_an_undated_report_does_not_restore_an_older_same_value(db):
+    world = _selected(db, ("8", "8", "8"))
+    assert world.read()["changes"][0]["comparison"] == "same"
+    world.posts.append(observation(4, None))
+    assert world.read()["changes"][0]["comparison"] == "unconfirmed"
+    world.confirm(4, "", "3")
+    data = world.read()
+    change, = data["changes"]
+    assert change["comparison"] == "unconfirmed" and "観察日" in change["reason"]
+    assert not change["day"] and change["current"] is None and change["delta"] is None
+    assert change["undated"] == [r["key"] for r in data["items"] if not r["observed_day"]]
+    world.confirm(4, "2026-01-04", "3")
+    dated, = world.read()["changes"]
+    assert dated["delta"] == "-5割" and "undated" not in dated

@@ -5,7 +5,7 @@ import homecare_absences
 import homecare_records
 import homecare_store
 import pharmacy_state_baselines
-from state_review_testkit import World, observation
+from state_review_testkit import World, life_change, observation
 
 
 def baseline_world(db):
@@ -83,3 +83,20 @@ def test_reported_usual_is_an_explicit_choice_and_a_quote_is_not_an_observation(
     assert len(group["candidates"]) == 1
     world.write(group, "baseline", "reported", values, "本人が普段と説明した内容")
     assert world.read()["baselines"][0]["active"]["decision"] == "reported"
+
+
+def test_continuous_report_must_fit_the_entire_care_period(db):
+    world = World(db)
+    world.posts = [dict(observation(1, "2026-12-05"), observed_from="2026-12-01", state="ongoing"),
+                   observation(2, "2026-12-06")]
+    world.confirm(1, "2026-12-05", "3", "self")
+    world.confirm(2, "2026-12-06", "3", "self")
+    life_change(world, "discharge", day="2026-12-03")
+    group, = world.read()["baselines"]
+    refs = [dict(key=k, version=2) for k in group["candidates"]]
+    values = dict(starts_on="2026-12-04", ends_on="", observations=refs)
+    for decision, subset in (("reported", refs[:1]), ("selected", refs)):
+        with pytest.raises(homecare_records.InvalidFields):
+            world.write(group, "baseline", decision, dict(values, observations=subset), "合成の選択")
+    world.write(group, "baseline", "reported", dict(values, observations=refs[1:]), "退院後の本人申告")
+    assert world.read()["baselines"][0]["active"]

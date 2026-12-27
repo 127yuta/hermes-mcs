@@ -116,6 +116,17 @@ def _selected(candidates, references):
     return sorted(rows, key=lambda row: (moment(row), row["key"]))
 
 
+def _within(rows, start, end):
+    """A continuous observation must fit in full, even if the reviewer left the period blank."""
+    for row in rows:
+        day = moment(row)[:10]
+        check = row["confirmation"]
+        if not all(start <= stamp <= end for stamp in (
+                day, row.get("observed_from") or day, check["starts_on"] or day, check["ends_on"] or day)):
+            return False
+    return True
+
+
 def choose(group, values, decision, periods):
     if decision == "withdrawn":
         if values or not group["active"]:
@@ -127,8 +138,8 @@ def choose(group, values, decision, periods):
     if not records.calendar_date(start) or end != "" and (not records.calendar_date(end) or end < start):
         raise records.InvalidFields(["starts_on"])
     rows = _selected(group["candidates"], values["observations"])
-    if (start > moment(rows[0])[:10] or moment(rows[-1])[:10] > (end or homecare_visits.site_today())
-            or boundary(rows[0], periods, start, end or homecare_visits.site_today())):
+    until = end or homecare_visits.site_today()
+    if not _within(rows, start, until) or boundary(rows[0], periods, start, until):
         raise records.InvalidFields(["starts_on"])
     scope = dict(starts_on=start, ends_on=end, count=len(rows), basis=_content(rows, decision),
                  observations=[dict(key=r["key"], version=r["version"]) for r in rows])
@@ -182,6 +193,8 @@ def groups(patient, items, events, periods, links):
             else:
                 scope = event["scope"]
                 reason = boundary(sources[0], periods, scope["starts_on"], today)
+                if not _within(sources, scope["starts_on"], scope["ends_on"] or today):
+                    reason = "観察が療養期間をまたいでいます。基準を再確認してください"
                 if scope["ends_on"] and scope["ends_on"] < today:
                     reason = "基準にした期間が終了しました"
                 if not reason:
