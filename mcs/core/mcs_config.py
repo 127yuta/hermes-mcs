@@ -264,6 +264,7 @@ CONFIG_RULES = {
     "optional_features":     (False, _optional_features),
     "sdc":                   (False, _dict),
     "clinical_metadata":     (False, _bool),
+    "care_team_metadata":    (False, _bool),
     "drug_info_watch":       (False, _bool),
     "notify":                (False, _dict),
     "signals":               (False, _dict),

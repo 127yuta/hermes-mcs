@@ -333,9 +333,11 @@ class MCSAdapter(MCSReadMixin, MCSAuthenticationMixin):
         time.sleep(seconds)
 
     def _get(self, path: str, params: dict | None = None,
-             extend_session: bool = True, *, retries: int = 2) -> dict:
-        status, body, _ = self._request("GET", path, params,
-                                      extend_session=extend_session, retries=retries)
+             extend_session: bool = True, *, retries: int = 2, cached_only: bool = False) -> dict:
+        if cached_only and self._rate_limited >= RATE_LIMIT_STOP:
+            raise MCSError("rate_limited", status=429, retryable=True)
+        status, body, _ = self._request("GET", path, params, extend_session=extend_session,
+                                       retries=retries, _cached_session_only=cached_only)
         try:
             out = json.loads(body)
         except json.JSONDecodeError as e:

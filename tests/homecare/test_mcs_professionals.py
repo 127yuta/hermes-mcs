@@ -1,11 +1,14 @@
-"""Patient-scoped MCS professional choices, using synthetic snapshots only."""
+"""MCS professional directory and patient-scoped choices, using synthetic snapshots only."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from datetime import datetime
+import json
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from access_log import AccessLogError
 import homecare_api
@@ -20,9 +23,19 @@ import local_chat_homecare as chat
 import patient_channels
 import patient_context_view
 import self_identity
+import mcs_local_chat
+from project_metadata_contract import ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND
+from project_metadata_view import directory_rosters, get_project_metadata
+from site_time import JST
 
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+def _member(sender, facility="合成 事業所", professions=("看護師",), kind="medical", **extra):
+    return {"id": sender, "type": kind, "facility": facility,
+            "professions": None if professions is None else list(professions),
+            "is_director": False, "is_self": False, **extra}
 
 
 class ProfessionalTest(unittest.TestCase):
@@ -71,6 +84,249 @@ class ProfessionalTest(unittest.TestCase):
     def end(self, key, patient=None):
         return chat.answer(self.server, "POST", "patient-professional.end",
                            body={"patient": patient or self.patient, "id": key, "actor": self.actor})
+
+    def directory(self, query=""):
+        return chat.answer(self.server, "GET", "professional-directory", query=query)
+
+    def test_directory_keeps_one_observation_per_sender_and_type_without_guessing_station_boundaries(self):
+        self.post(1, org="合成 旧", name="合成 旧名")
+        self.post(2, 22, org="合成 甲, 合成 乙, 合成 甲", job=None)
+        self.post(3, 33, org="合成 日時なし")
+        self.post(4, org="合成 削除", state="deleted")
+        self.post(5, org="　")
+        self.post(6, sender=2**61 + 1, org="合成 甲")
+        self.post(7, sender=2**61 + 1, org="合成 乙")
+        self.post(8, kind="user", org="合成 乙")
+        self.post(9, sender=52, name=None)
+        self.post(10, sender=None)
+        self.post(11, sender=53, kind="user", job=None)
+        for mid, kind in enumerate(("family", "patient", "system", "bot", "unknown", None), 12):
+            self.post(mid, sender=mid, kind=kind)
+        with self.source:
+            self.source.execute("UPDATE messages SET posted_at_ts=1700000001 WHERE message_id=2")
+            self.source.execute("UPDATE messages SET posted_at_ts=NULL WHERE message_id IN (3,6,7)")
+        self.publish()
+        rows = self.directory()["items"]
+        self.assertEqual([(r["sender_id"], r["sender_type"], r["organization"], r["profession"], r["observed_at"])
+                          for r in rows],
+                         [(str(2**61 + 1), "staff", "合成 乙", "看護師", None),
+                          ("51", "user", "合成 乙", "看護師", 1700000008),
+                          ("51", "staff", "合成 甲, 合成 乙, 合成 甲", "", 1700000001)])
+        for row in rows:
+            self.assertEqual(row["name"], "合成 みず")
+            self.assertEqual(set(row), {"sender_id", "sender_type", "organization", "profession", "name", "observed_at"})
+
+    def test_directory_separates_role_evidence_from_affiliation_and_hides_colliding_own_ids(self):
+        self.post(1, 33, kind="user", org="合成 旧")
+        self.post(2, 11, kind="user", job=None, org="Synthetic Clinic, Inc.")
+        self.post(3, 11, sender=52, kind="staff")
+        self.post(4, 33, sender=52, kind="user")
+        self.post(5, 11, sender=53, kind="user", job=None)
+        self.post(6, 11, sender=53, kind="user", state="deleted")
+        self.post(7, 11, sender=54, kind="user", job=None)
+        self.post(8, 22, sender=54, kind="user", job="合成 職種", org="")
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "52", actor=self.actor)
+        self.publish()
+        result = self.directory()
+        self.assertTrue(result["identity_uncertain"])
+        self.assertEqual({r["sender_id"]: (r["organization"], r["profession"]) for r in result["items"]},
+                         {"51": ("Synthetic Clinic, Inc.", ""), "54": ("合成 訪問室", "")})
+        self.assertEqual({r["sender_id"] for r in self.directory(f"scope=person:{self.patient}")["items"]}, {"54"})
+        self.server.allowed = {11}
+        self.assertEqual(self.directory(), {"projects": [11], "items": [], "identity_uncertain": True})
+
+    def test_directory_scopes_before_ranking_and_includes_only_identified_unlinked_rooms_on_all(self):
+        with self.source:
+            self.source.executemany("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived) "
+                                    "VALUES(?,?,'medical','合成 未連携',?)",
+                                    [(55, 75, 0), (66, None, 0), (77, 77, 0), (88, 77, 0), (99, 79, 1)])
+        self.post(1, org="合成 先")
+        self.post(2, 33, org="合成 後")
+        for mid, room in enumerate((44, 55, 66, 77, 88, 99), 3):
+            self.post(mid, room, sender=room)
+        self.publish()
+        self.save(self.read()["items"][0])
+        self.assertEqual(self.read()["items"], [])
+        result = self.directory()
+        self.assertEqual(result["projects"], [11, 22, 33, 55])
+        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 後", "合成 訪問室"})
+        person = self.directory(f"scope=person:{self.patient}")
+        self.assertEqual(person["projects"], [11, 22])
+        self.assertEqual([r["organization"] for r in person["items"]], ["合成 先"])
+        self.server.allowed = {11, 44}
+        self.assertEqual(self.directory(), {**person, "projects": [11]})
+        self.assertEqual(self.directory(f"scope=person:{self.other}"),
+                         {"projects": [], "items": [], "identity_uncertain": False})
+        self.server.allowed = set()
+        self.assertEqual(self.directory(), {"projects": [], "items": [], "identity_uncertain": False})
+        for query in ("scope=unknown", "scope=mine", "project=11", "actor=x", "scope=all&scope=mine"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                self.directory(query)
+
+    def test_directory_merges_batches_but_never_rereads_a_held_room_as_unlinked(self):
+        with self.source:
+            self.source.executemany("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived) "
+                                    "VALUES(?,?,'medical','合成 未連携',0)", [(pid, pid) for pid in range(100, 500)])
+        with self.db:
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason='inactive' WHERE project_id=33")
+        self.post(1, 11, org="合成 旧")
+        self.post(2, 499, org="合成 新")
+        self.post(3, 33, org="合成 保留")
+        self.post(4, 11, org="合成 別", sender=52)
+        self.post(5, 499, org="合成 同時", sender=52)
+        self.post(6, 499, org=None, sender=53, kind="user")
+        self.post(7, 11, org="合成 別の部屋", job="", sender=53, kind="user")
+        with self.source:
+            self.source.execute("UPDATE messages SET posted_at_ts=1700000004 WHERE message_id=5")
+        self.publish()
+        result = self.directory()
+        self.assertEqual(result["projects"], [11, 22, *range(100, 500)])
+        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 新", "合成 同時", "合成 別の部屋"})
+        self.assertEqual(links.holds(self.db), {33: "inactive"})
+
+    def test_directory_resident_audits_empty_observations_and_strips_rooms_after_success(self):
+        self.post(1, sender=52, kind="family")
+        self.post(2, 33, sender=53)
+        self.publish()
+        with self.db:
+            self.db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) "
+                            "VALUES(?,?,'pharmacy.lead',0,?)", (self.patient, self.actor, self.actor))
+        self.server.tailnet_host = "synthetic.invalid"
+        logs, replies, errors = [], [], []
+        handler = SimpleNamespace(server=self.server, user={"staff_id": self.actor}, _cookie_header=lambda: "",
+                                  _audit=lambda *args, **kwargs: logs.append((args, kwargs)) or True,
+                                  _json=lambda *args: replies.append(args), _error=lambda *args: errors.append(args))
+        chat.handle(handler, "GET", "professional-directory", "scope=mine&actor=9999")
+        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False})])
+        self.assertEqual(logs, [(("view", "homecare.professional_directory"),
+                                 {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
+        chat.handle(handler, "GET", "professional-directory", f"scope=person:{self.other}")
+        self.assertEqual(logs[-1][1]["patients"], [33])
+        self.assertEqual(set(replies[-1][1]), {"items", "identity_uncertain"})
+        self.assertEqual(replies[-1][1]["items"][0]["sender_id"], "53")
+        handler._audit = lambda *args, **kwargs: False
+        chat.handle(handler, "GET", "professional-directory", "")
+        self.assertEqual(errors, [(503, "access_log_unavailable")])
+        self.assertEqual(len(replies), 2)
+
+    def roster(self, project, rows, *, kind=CARE_TEAM_DIRECTORY_KIND, raw=None, **changes):
+        room = self.source.execute("SELECT karte_id,project_type FROM patients WHERE project_id=?", (project,)).fetchone()
+        record = {"contract": "project-metadata/1", "dataset": "care_team", "scope": "project",
+                  "entity_id": project, "item_id": None, "scheduled": True, "attempted_at": time.time() - 60,
+                  "karte_id": room[0], "project_type": room[1], "names_retained": False,
+                  "complete": True, "reason": None, "rows": rows, "pages": 1,
+                  "timestamp": None, "http_status": None, "definition": None, **changes}
+        with self.source:
+            self.source.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) VALUES(?,?,?,'{}',?)",
+                                (kind, project, json.dumps(record) if raw is None else raw, time.time()))
+
+    def roles(self, query=""):
+        return chat.answer(self.server, "GET", "professional-roles", query=query)
+
+    def test_untyped_staff_number_can_hide_a_single_visible_sender_of_another_type(self):
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "51", actor=self.actor)
+        self.post(1, 11, sender=51, kind="user")
+        self.roster(11, [_member(51, kind="user")])
+        self.publish()
+        for response in (self.directory(), self.roles()):
+            self.assertEqual(response["items"], [])
+            self.assertTrue(response["identity_uncertain"])
+
+    def test_roles_use_only_current_anonymous_pairs_and_known_external_members(self):
+        now = time.time() - 600
+        with self.source:
+            self_identity.record_self_profile(self.source, {"sender_id": 50, "organizations": ["合成 自社"],
+                                              "stations": [{"id": 1, "name": "合成 支店"}, {"id": 2, "name": "合成 本店"}]})
+            self_identity.record_station_staff(self.source, [{"staff_id": 51}])
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "52", actor=self.actor)
+        self.roster(11, [_member(n, "非表示") for n in (50, 51, 52, 53)] + [
+            _member(54, "合成 自社"), _member(55, "合成 支店"), _member(56, "合成 本店"),
+            _member(57, "合成 別室", is_self=True), _member(58, "合成 甲", ("医師", "看護師", "医師", None)),
+            _member(59, None, ("薬剤師",), "user"), _member(60, "合成 乙", None, "staff"),
+            _member(61, "非表示", None, "user"), _member(62, None, ()),
+            *[_member(n, "非表示", kind=k) for n, k in enumerate(("patient", "family", "system", "other", None), 70)]],
+            attempted_at=now - 200)
+        self.roster(22, [_member(53, is_self=True), _member(51, kind="staff"), _member(59, "合成 甲", ("医師",))],
+                    attempted_at=now)
+        self.roster(33, [], attempted_at=now - 30)
+        self.roster(33, [_member(200, "手動", first_name="名前")], kind=ARTIFACT_KIND, names_retained=True)
+        self.post(1, 33, sender=59, org="投稿", name="合成 氏名")
+        self.publish()
+        # The oldest complete room expires first, regardless of how long the fixture takes to publish.
+        with patch("time.time", return_value=now + 600):
+            result = self.roles()
+        self.assertEqual(result["rooms"], {"complete": 2, "empty": 1, "unknown": 0, "stale": 0, "failed": 0})
+        self.assertEqual(result["valid_for_seconds"], 86400 - 800)
+        self.assertEqual(result["latest_date"], datetime.fromtimestamp(now, JST).date().isoformat())
+        self.assertTrue(result["identity_uncertain"])
+        self.assertEqual(result["items"], [{"organization": org, "profession": job} for org, job in
+                         [("", "薬剤師"), ("合成 乙", ""), ("合成 甲", "医師"), ("合成 甲", "看護師")]])
+        self.assertEqual(get_project_metadata(self.source, 11, "care_team")["state"], "unknown")
+        self.assertEqual(self.roles(f"scope=person:{self.other}")["items"], [])
+
+    def test_roles_do_not_revive_old_members_after_invalid_incomplete_or_reassigned_observations(self):
+        rooms = {11: {"project_id": 11, "karte_id": 71, "project_type": "medical"}}
+        now = 1700000000
+        self.roster(11, [_member(1)], attempted_at=now - 86400)
+        self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("complete", now - 86400, [_member(1)])])
+        self.assertEqual(list(directory_rosters(self.source, rooms, now=now + 1)), [("stale", None, ())])
+        for change in ({"complete": False, "pages": 0, "reason": "fetch_error", "rows": []},
+                       {"reason": "snapshot_missing"}, {"http_status": 500}, {"raw": "{"},
+                       {"karte_id": 72}, {"project_type": "patient"}, {"entity_id": 33}, {"scheduled": 1},
+                       {"attempted_at": now + 1}, {"names_retained": True}, {"rows": [_member(1, last_name="秘密")]},
+                       {"rows": [_member(1), _member(1)]}, {"rows": [_member(1, professions=None, is_self=1)]}):
+            with self.subTest(change=change):
+                self.roster(11, [_member(1)], attempted_at=now - 60)
+                self.roster(11, **{"rows": [_member(2)], "attempted_at": now, **change})
+                self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("failed", None, ())])
+
+    def test_roles_keep_failure_stale_and_missing_distinct_and_apply_scope_before_reading(self):
+        self.roster(11, [_member(1)], attempted_at=time.time() - 86401)
+        self.roster(22, [_member(2)])
+        self.roster(22, [], complete=False, pages=0, reason="fetch_error")
+        self.roster(33, [_member(3)], kind=ARTIFACT_KIND)
+        self.roster(44, [_member(4)])
+        self.publish()
+        result = self.roles()
+        self.assertEqual(result["rooms"], {"complete": 0, "empty": 0, "unknown": 1, "stale": 1, "failed": 1})
+        self.assertIsNone(result["latest_date"])
+        self.assertEqual(result["items"], [])
+        self.server.allowed = {22, 33, 44}
+        self.assertEqual(self.roles(f"scope=person:{self.patient}")["projects"], [22])
+        with self.db:
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason='inactive' WHERE project_id=22")
+        self.assertEqual(self.roles()["projects"], [33])
+        for query in ("scope=mine", "project=22", "scope=home&scope=all", "scope=bad", "actor=bad", "show_names=1"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                self.roles(query)
+
+    def test_roles_keep_resident_auth_scope_and_audit_even_when_not_fetched(self):
+        endpoint = "api/hc/professional-roles"
+        self.assertNotIn(endpoint, mcs_local_chat.UNAUTHENTICATED_ROUTES)
+        self.assertFalse(mcs_local_chat.reader_route(endpoint, write=False))
+        self.roster(33, [_member(43)])
+        self.publish()
+        with self.db:
+            self.db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) "
+                            "VALUES(?,?,'pharmacy.lead',0,?)", (self.patient, self.actor, self.actor))
+        self.server.tailnet_host = "synthetic.invalid"
+        logs, replies, errors = [], [], []
+        handler = SimpleNamespace(server=self.server, user={"staff_id": self.actor}, _cookie_header=lambda: "",
+                                  _audit=lambda *args, **kwargs: logs.append((args, kwargs)) or True,
+                                  _json=lambda *args: replies.append(args), _error=lambda *args: errors.append(args))
+        chat.handle(handler, "GET", "professional-roles", "scope=mine&actor=9999")
+        self.assertEqual(logs, [(("view", "homecare.professional_roles"),
+                                 {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
+        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False, "latest_date": None, "valid_for_seconds": None,
+                                 "rooms": {"complete": 0, "empty": 0, "unknown": 2, "stale": 0, "failed": 0}})])
+        chat.handle(handler, "GET", "professional-roles", f"scope=person:{self.other}")
+        self.assertEqual(logs[-1][1]["patients"], [33])
+        self.assertEqual(set(replies[-1][1]), {"items", "rooms", "identity_uncertain", "latest_date", "valid_for_seconds"})
+        self.assertEqual(replies[-1][1]["items"], [{"organization": "合成 事業所", "profession": "看護師"}])
+        handler._audit = lambda *args, **kwargs: False
+        chat.handle(handler, "GET", "professional-roles", "")
+        self.assertEqual(errors, [(503, "access_log_unavailable")])
+        self.assertEqual(len(replies), 2)
 
     def test_recent_activity_counts_each_post_once_even_with_missing_and_multiple_professions(self):
         for mid, job in enumerate(("看護師", "看護師", "看護師, 介護支援専門員", "", None), 1):
@@ -187,6 +443,7 @@ class ProfessionalTest(unittest.TestCase):
         homecare_identities.create(self.db, self.actor, "mcs_sender", "53", actor=self.actor)
         self.publish()
         self.assertEqual([row["sender_id"] for row in self.read()["items"]], ["54"])
+        self.assertEqual([row["sender_id"] for row in self.directory()["items"]], ["54"])
         shared = records.create(self.db, "patient", {"name": "合成 入居者", "phone": "000"},
                                 actor=self.actor, registry=REGISTRY)["patient_id"]
         links.link(self.db, shared, 44, actor=self.actor, kind="facility_group")
@@ -215,6 +472,9 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(read(self.other, "2023-11-15", "2023-11-15"), {"state": "missing", "posts": []})
         participation = chat.answer(self.server, "GET", "participation", "")
         self.assertEqual(participation["projects"], [])
+        self.assertEqual(self.directory(), {"projects": [], "items": [], "identity_uncertain": False})
+        self.assertEqual(self.directory(f"scope=person:{self.patient}"),
+                         {"projects": [], "items": [], "identity_uncertain": False})
         self.assertEqual(participation["unmeasured"]["incomplete"], 2)
         self.server.allowed = {11, 22}
         self.assertEqual(self.read()["projects"], [11, 22])
