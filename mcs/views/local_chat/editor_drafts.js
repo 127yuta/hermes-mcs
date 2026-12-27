@@ -2,7 +2,7 @@
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
 function editorDraftTransport({request, status, live, restored, audience = false}) {
-  let opening, tail, stored, desired, idle, limit, last, uncertainSave, version = "";
+  let opening, tail, stored, desired, idle, limit, state, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
   let queuedEdit, sending;
   // Only automatic edits wait for worklist verification. The serialized
@@ -29,8 +29,8 @@ function editorDraftTransport({request, status, live, restored, audience = false
     return !stopped;
   }
   function show(code) {
-    if (last === code) return;
-    last = code;
+    if (state === code) return;
+    state = code;
     status(code);
   }
   async function send(op, value, token = version, checking) {
@@ -116,8 +116,13 @@ function editorDraftTransport({request, status, live, restored, audience = false
         try {
           if (!await send(sending === null ? "drop" : "save", sending)) return false;
         } finally {sending = undefined;}
-        // An older acknowledgement advances the version but cannot mark newer input as saved.
-        if (!current() || revision !== at) return false;
+        if (!current()) return false;
+        if (revision !== at) {
+          // A paused edit can return to empty while this drop is in flight.
+          // Its receipt settles only that removal, never a newer save or leave.
+          if (stored === null && desired === undefined && state === "pendingRemoval") show("cleared");
+          return false;
+        }
       }
       desired = undefined;
       if (!audience && stored === null) retireOnly = false;

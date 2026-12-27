@@ -679,7 +679,7 @@ async function draftDuringWorkRead(mode, schedule = false) {
         if (body.op === "save" && ++saves === 1) return new Promise(resolve => {finish = () => resolve(result);});
         if (body.op === "drop" && (mode.startsWith("sent-") ||
             ["discard-pending", "erase-again", "erase-first", "erase-retype"].includes(mode))) {
-          return new Promise(resolve => {finishDrop = () => resolve(result);});
+          return new Promise(resolve => {finishDrop = (reply = result) => resolve(reply);});
         }
         return result;
       };
@@ -791,13 +791,36 @@ async function draftDuringWorkRead(mode, schedule = false) {
         assert.ok(finishDrop);
         const blur = () => {emit("change"); emit("focusout");};
         if (mode !== "sent-late-blur") blur();
-        const refresh = readAgain(mode === "sent-failed" ? "failed" : "revised");
+        const refresh = readAgain(mode.includes("failed") ? "failed" : "revised");
         if (mode === "sent-late-blur") blur();
-        if (mode === "sent-first") {finishDrop(); await settle();}
+        if (mode.startsWith("sent-retype")) {
+          field.value = "再入力した根拠";
+          emit("input");
+          if (mode !== "sent-retype-keep") {
+            field.value = "";
+            emit("input");
+          }
+          blur();
+          assert.ok(sandbox.hasEditors(group));
+        }
+        if (mode.endsWith("-first")) {finishDrop(); await settle();}
         release(); await refresh;
-        if (mode !== "sent-first") finishDrop();
+        if (mode === "sent-retype-lost") finishDrop({ok: false, status: 503});
+        else if (mode === "sent-retype-conflict") finishDrop({ok: false, status: 409});
+        else if (!mode.endsWith("-first")) finishDrop();
         await settle();
         assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
+        if (mode === "sent-retype-lost" || mode === "sent-retype-conflict") {
+          assert.ok(sandbox.hasEditors(group));
+          assert.match(content(form), mode === "sent-retype-lost" ? /一時保存の結果を確認できません/ : /下書きの状態を確認できません/);
+          return;
+        }
+        if (mode === "sent-retype-keep") {
+          assert.equal(field.value, "再入力した根拠");
+          assert.ok(sandbox.hasEditors(group));
+          assert.doesNotMatch(content(form), /一時保存済み|削除を待って/);
+          return;
+        }
         assert.ok(!sandbox.hasEditors(group));
         assert.doesNotMatch(content(form), /削除を待って/);
         return;
@@ -972,7 +995,8 @@ for (const schedule of [false, true]) {
   for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending",
     "erase-verified", "erase-late", "erase-failed", "erase-revised", "erase-retake", "erase-again", "erase-first",
     "restore-erase", "erase-actor", "erase-retype", "waiting-early", "waiting-verified", "waiting-revised", "waiting-failed",
-    "sent-first", "sent-failed", "sent-revised", "sent-late-blur"]) {
+    "sent-first", "sent-failed", "sent-revised", "sent-late-blur", "sent-retype-keep", "sent-retype-lost", "sent-retype-conflict",
+    "sent-retype-failed", "sent-retype-failed-first", "sent-retype-revised", "sent-retype-revised-first"]) {
     module.exports.push(whenPharmacy(collected("1588 再照合中の追記 " + (schedule ? "予定 " : "今日 ") + mode,
       () => draftDuringWorkRead(mode, schedule))));
   }
