@@ -185,6 +185,39 @@ def test_review_date_is_independent_of_postponement_and_completion(db, case):
     assert rows[-1]["observed_at"] == REVIEW["observed_at"] and not rows[-1]["carryover_id"]
 
 
+def test_previsit_includes_dated_proposals_without_widening_the_handover_scope(db, case):
+    actor, pid, rid, ident = case
+    visit = kit.visits.create(db, kit.REGISTRY, dict(patient_id=pid, kind="pharmacy.home_visit", visit_date=DAY),
+                              actor=actor)
+    carry = homecare_carryovers.add(db, visit["visit_id"], {"body": "合成の確認"}, actor=actor)["carryover_id"]
+    first = append(db, case, 0, dict(USE, review_on="2026-12-11"))
+    linked, both, neither = (proposal(db, actor, pid, rid) for _ in range(3))
+    append(db, (actor, pid, rid, linked), 0, USE, carryover_id=carry)
+    append(db, (actor, pid, rid, both), 0, dict(USE, review_on="2026-12-23"), carryover_id=carry)
+    append(db, (actor, pid, rid, neither), 0, USE)
+
+    def check(expected, plans, **params):
+        before = db.total_changes
+        data = read(db, pid, **params)
+        assert db.total_changes == before
+        assert [item["inquiry_id"] for item in data["items"]] == expected
+        assert data["count"] == len(expected)
+        assert [item["carryover_id"] for item in data["plans"]] == plans
+
+    check([both, linked], [carry], planned="1")
+    check([both, ident], [], planned="previsit")
+    check([both, ident], [], planned="previsit", carryovers=str(carry + 1))
+    check([both, linked, ident], [carry], planned="previsit", carryovers=str(carry))
+    check([linked], [carry], planned="previsit", carryovers=str(carry), filter="undated")
+    append(db, case, 1, dict(USE, reason="合成の訂正"), supersedes=first["outcome_id"])
+    check([both], [], planned="previsit")
+    homecare_carryovers.mark(db, carry, None, {"action": "withdrawn"}, actor=actor)
+    check([both], [], planned="previsit", carryovers=str(carry))
+    post(db, actor, "inquiry.answer", id=both, expected_version=3, answered_at=DAY + "T12:00",
+         answer="合成の訂正", answer_source="合成医", reason="合成の訂正")
+    check([], [], planned="previsit")
+
+
 def test_problem_links_require_the_same_proposal_version(db, case):
     actor, pid, _, ident = case
     problem = post(db, actor, "problem.create", patient_id=pid, values=dict(
