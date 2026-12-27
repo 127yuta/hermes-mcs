@@ -6239,6 +6239,7 @@
     "ui_kit.js": [
      "el",
      "fmt",
+     "panelReads",
      "pollUntil"
     ],
     "app.js": [
@@ -8108,6 +8109,7 @@
      "$",
      "bindDirectoryArrows",
      "bindPostDisclosure",
+     "bindReadButton",
      "chip",
      "connection",
      "el",
@@ -8186,6 +8188,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "hcScreens",
      "kindLabel",
