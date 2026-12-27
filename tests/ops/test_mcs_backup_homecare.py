@@ -839,7 +839,10 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
     assert backup_evidence.homecare_inventory_matches(path, saved)
 
 
-@pytest.mark.parametrize(("core", "pharmacy"), [(66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69)])
+@pytest.mark.parametrize(("core", "pharmacy"), [
+    (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
+    (84, 70), (84, 71), (84, 72),
+])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
     modules = [_through(homecare_modules.CORE, tmp_path, core), _pharmacy_through(tmp_path, pharmacy)]
@@ -853,14 +856,18 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         try:
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
             assert "review_on" in {row[1] for row in db.execute("PRAGMA table_info(pharmacy_intervention_outcomes)")}
+            for table, column in (("pharmacy_inquiries", "sent_prescription_version"),
+                                  ("pharmacy_life_rules", "external_pattern"),
+                                  ("pharmacy_home_observations", "recorded_visit_date")):
+                assert column in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 84, "pharmacy": 70}
+    assert current["migrations"] == {"core": 84, "pharmacy": 73}
     assert len(current["counts"]) == 85
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 153, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 84 + 73, "pharmacy_hearing_facts": 0,
                                      "pharmacy_state_reviews": 0, "pharmacy_wishes": 0,
                                      "pharmacy_home_observations": 0, "contact_topic_links": 0,
                                      "pharmacy_life_rules": 0, "pharmacy_life_exceptions": 0,
