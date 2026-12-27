@@ -75,3 +75,87 @@ def test_older_post_keeps_its_specific_fact_even_when_the_observation_list_is_li
     w.posts[0] = observation(1, revision=2)
     entry, = w.timeline()
     assert entry["stale"] and "situation" not in entry
+
+
+def _bound_posts(w):
+    reads = []
+
+    def read(patient, pairs=None, *, full=False):
+        reads.append(pairs)
+        assert pairs is None or 0 < len(pairs) <= 25
+        data = w._posts(patient, pairs, full=full)
+        if len(data["posts"]) > 25:
+            data.update(posts=data["posts"][:25], state="partial")
+        return data
+
+    w.reader.patient_posts = read
+    return reads
+
+
+def test_held_fact_survives_25_new_posts_without_widening_or_displacing_the_last_candidate(db):
+    w = Candidates(db)
+    reads = _bound_posts(w)
+    other = observation(1, text="同じ投稿の別の観察")
+    other["source"]["fact_id"] = "second"
+    w.posts.append(other)
+    target, sibling = w.query()["items"]
+    w.choose(target, "hold")
+    w.posts[:0] = [observation(i) for i in range(2, 27)]
+    reads.clear()
+    before = db.total_changes
+    page = w.query()
+    assert reads == [None, [(11, 1)]] and db.total_changes == before
+    assert page["more"] and len(page["items"]) == 25
+    held, = [r for r in page["items"] if r["held"]]
+    assert held["key"] == target["key"] and sibling["key"] not in {r["key"] for r in page["items"]}
+    tail = w.query(offset="25")
+    assert not tail["more"] and [r["source"]["source_id"] for r in tail["items"]] == [26]
+    assert w.query(key=held["key"])["source"]["source_id"] == 1
+    assert not w.query(problem=w.create("別の課題"))["more"]
+    w.choose(held, "adopt")
+    assert w.timeline()[0]["situation"] == target["excerpt"]
+    reads.clear()
+    assert not w.query()["more"] and reads == [None]
+
+
+def test_held_page_hides_unavailable_revised_and_expired_facts(db):
+    w = Candidates(db)
+    _bound_posts(w)
+    w.posts[0]["text"] = "保留した合成原文"
+    target, = w.query()["items"]
+    w.choose(target, "hold")
+    w.posts[:0] = [observation(i) for i in range(2, 27)]
+    held = w.query()["items"][0]
+    w.available = False
+    assert not w.query()["items"]
+    w.available = True
+    for replacement in (observation(1, revision=3, text=target["excerpt"]), observation(1, text="別の観察")):
+        replacement["source"]["fact_id"] = "new-observation"
+        w.posts[-1] = replacement
+        page = w.query()
+        assert not page["more"] and not any(r["held"] for r in page["items"])
+        assert target["excerpt"] not in str(page)
+        with pytest.raises(ValueError, match="version_conflict"):
+            w.query(key=held["key"])
+        with pytest.raises(ValueError, match="version_conflict"):
+            w.choose(held, "adopt")
+    w.posts.pop()
+    assert not w.query()["more"]
+
+
+def test_more_than_one_page_of_held_posts_is_rechecked_in_bounded_groups(db):
+    w = Candidates(db)
+    reads = _bound_posts(w)
+    for i in range(1, 27):
+        if i > 1:
+            w.posts.insert(0, observation(i))
+        w.choose(next(r for r in w.query()["items"] if r["source"]["source_id"] == i), "hold")
+    w.posts[:0] = [observation(i) for i in range(27, 52)]
+    reads.clear()
+    page = w.query()
+    assert [len(batch) if batch else 0 for batch in reads] == [0, 25, 1]
+    rest = w.query(offset=25)
+    assert page["more"] and rest["more"]
+    assert {r["source"]["source_id"] for r in page["items"] + rest["items"] if r["held"]} == set(range(1, 27))
+    last = w.query(offset=50)
+    assert not last["more"] and len(last["items"]) == 1

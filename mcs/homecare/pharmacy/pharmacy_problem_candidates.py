@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from itertools import chain
 import json
 import time
 
@@ -63,19 +64,40 @@ def _reasons(db, problem, kind, sources):
     return matches
 
 
+def _older_holds(db, patient, reader, prior, recent):
+    """Recheck only outstanding references outside the latest posts, never a room's history."""
+    on_page = {(r["row_key"], r["source_id"]) for r in recent}
+    pending = {}
+    for choice in reversed(prior.values()):
+        if choice["decision"] == "hold" and (choice["row_key"], choice["source_id"]) not in on_page:
+            pending[tuple(choice[k] for k in _KEYS)] = choice
+    refs = list(pending.values())
+    for start in range(0, len(refs), evidence.PAGE):
+        for row, _ in evidence.resolve(db, patient, reader, refs[start:start + evidence.PAGE]):
+            if row:
+                yield row
+
+
 def _collect(db, patient, problem, ctx, params):
-    page = evidence.candidates(db, patient, ctx.care_events, params)
+    post = params.get("kind") == "post"
+    offset = records.page_offset(params) if post else 0
+    page = evidence.candidates(db, patient, ctx.care_events, dict(params, offset=0) if post else params)
     sources = page["items"]
-    facts = problems.post_facts(db, patient, ctx) if sources and params["kind"] == "post" else {}
+    facts = problems.post_facts(db, patient, ctx) if sources and post else {}
     links = _references(db, problem)
     matches = _reasons(db, problem, params["kind"], sources)
     prior = {row["candidate_key"]: row for row in db.execute(
         "SELECT candidate_key,decision,version,link_id,kind,source_id,row_key,source_version,fact_key "
-        "FROM pharmacy_problem_choices WHERE patient_id=? AND problem_id=? "
-        "ORDER BY choice_id", (patient, problem["problem_id"]))}
+        "FROM pharmacy_problem_choices c WHERE patient_id=? AND problem_id=? AND kind=? "
+        "AND NOT EXISTS (SELECT 1 FROM pharmacy_problem_choices n WHERE n.problem_id=c.problem_id "
+        "AND n.candidate_key=c.candidate_key AND n.version>c.version) "
+        "ORDER BY choice_id", (patient, problem["problem_id"], params["kind"]))}
     scoped_posts = {tuple(r[k] for k in _KEYS) for r in prior.values() if r["fact_key"]}
+    older = _older_holds(db, patient, ctx.care_events, prior, sources) if post and sources else ()
     result = {}
-    for row in sources:
+    count = 0
+    for row, held_only in chain(((r, True) for r in older), ((r, False) for r in sources)):
+        selected = False
         ref = {k: row[k] for k in _KEYS}
         linked = links.get((ref["kind"], ref["source_id"], ref["row_key"]))
         reference = tuple(ref.values())
@@ -86,10 +108,21 @@ def _collect(db, patient, problem, ctx, params):
             key = payload_hash([patient, problem["problem_id"], ref, fact_key, scoped])
             last = prior.get(key)
             same = linked and linked["source_version"] == ref["source_version"]
+            if held_only and (not last or last["decision"] != "hold"):
+                continue
             if last and last["decision"] == "separate":
                 continue
             if same and (not fact or last and last["link_id"] == linked["link_id"]):
                 continue
+            # Count only visible sources. Keep all facts from one post on the same page.
+            if post:
+                if not selected:
+                    selected = True
+                    count += 1
+                if count <= offset:
+                    continue
+                if count > offset + evidence.PAGE:
+                    return {"items": list(result.values()), "more": True, "state": page["state"]}
             reasons = []
             if linked and not same:
                 reasons.append("以前の関連付けを解除してから選び直してください")
