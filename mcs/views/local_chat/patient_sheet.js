@@ -756,6 +756,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       ++cycle;
       mcsReads.cancel();
       box.replaceChildren(box.querySelector("summary"), el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
+      box.closest(".visit-run")?.expireVisit?.();
       return false;
     };
     const active = () => turn === cycle && current() && box.open && box.isConnected && (range() || expire());
@@ -842,8 +843,11 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
-      if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief)
-        notices.append(hc.modules.pharmacy.stateBrief(id, data.state_comparison, live));
+      if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief) {
+        const comparison = hc.modules.pharmacy.stateBrief(id, data.state_comparison, live);
+        comparison.onReferenceInvalid = rejected;
+        notices.append(comparison);
+      }
       if (shown && live() && link && (data?.digest?.length || data?.digest_state))
         hc.modules.pharmacy?.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
       if (shown && live() && link?.guidance_key) {
@@ -870,6 +874,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
       hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
+    if (onsite) onsite.onReferenceInvalid = onError;
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
     box.append(el("div", null, "previsit-parts", head, notices, onsite || null, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),

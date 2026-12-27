@@ -225,25 +225,15 @@ function onsiteDetail(row, context) {
   if (row.text && row.text !== row.title) more.append(el("p", row.text, "post-body"));
   for (const ref of row.reviews || []) more.append(el("p", ref.evidence, "post-body"));
   if (row.source === "state") {
-    const invalidate = error => {
-      if (!valid() || !more.isConnected || !pharmacyReferenceDenied(error)) return;
-      const run = more.closest(".visit-run");
-      context.retireIfLost(error);
-      run?.expireVisit?.();
-    };
-    more.append(pharmacyReadPanel(params.patient, "支援状況の原文を確認",
+    const source = pharmacyReadPanel(params.patient, "支援状況の原文を確認",
       async (_reload, current, _summary, original) => {
-        let data;
-        try {
-          data = await original("hc/pharmacy/state-review", {scope: params.scope, actor: params.actor});
-        } catch (error) {
-          invalidate(error);
-          throw error;
-        }
+        const data = await original("hc/pharmacy/state-review", {scope: params.scope, actor: params.actor});
         const brief = pharmacyStateBrief(params.patient, data, current);
-        brief.onReferenceInvalid = invalidate;
+        brief.onReferenceInvalid = context.invalidateState;
         return brief;
-      }, {current: valid}));
+      }, {current: valid, className: "review-evidence onsite-state-source"});
+    source.onReferenceInvalid = context.invalidateState;
+    more.append(source);
   }
   if (row.source === "observation" && row.origin && row.current_visit_day && row.current_visit_day !== row.origin_day) {
     more.append(el("p", "記録時の訪問日　" + (row.origin_day || "不明"), "hc-quiet"), onsiteMovedVisit(row, context));
@@ -376,6 +366,21 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     }
     return false;
   };
+  const invalidateState = error => {
+    if (!valid()) return;
+    if (pharmacyReferenceDenied(error)) {
+      retireIfLost(error);
+      if (panel.onReferenceInvalid) panel.onReferenceInvalid(error);
+      else panel.closest(".visit-run")?.expireVisit?.();
+      return;
+    }
+    // These sources describe one patient snapshot. Stop even pending reads, leaving the editors intact.
+    for (const source of panel.querySelectorAll(".onsite-state-source")) {
+      if (!source.open) continue;
+      source.refreshActorRead();
+      source.querySelector("summary").textContent = "支援状況が変わりました。原文を開き直す";
+    }
+  };
   panel.refreshActor = panel.refreshActorRead = () => {if (!retireIfLost()) clear();};
   const read = async () => {
     const data = await api("hc/pharmacy/onsite-checks", params);
@@ -453,7 +458,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
         const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost, readOriginal, onSaved,
-          items: data.items, writable: !data.missing.includes("methods")});
+          items: data.items, invalidateState, writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");
         groups.get(group).push(line);

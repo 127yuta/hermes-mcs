@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問前と訪問中に支援状況の古い原文が残る問題を修正",
+  "summary": "訪問前に「普段と今回」の原文を開いて閲覧が拒否された場合は、患者名や投稿の引用、投稿を開く操作も画面から消します。訪問中に支援状況の版が変わった場合は、入力中の内容を残したまま、同じ一覧で開いていた支援状況の原文を閉じます。",
+  "upgrade": "設定の変更は不要です。版が変わった場合は原文を開き直してください。閲覧が拒否された場合は訪問予定を更新してください。",
+  "details": ["変更前の原文や抜粋が遅れて届いても、画面には戻りません。"],
+  "refs": ["mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/pharmacy_state.js", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
+}

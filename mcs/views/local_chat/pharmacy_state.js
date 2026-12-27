@@ -119,6 +119,10 @@ function pharmacyStateReview(patientId, current, brief = null) {
     generation++;
     body.replaceChildren(el("p", text, "state-note", {role: "status"}));
   };
+  const invalidate = (error, text = "元の記録または閲覧範囲が変わりました。画面を更新してください。") => {
+    clear(text);
+    section.onReferenceInvalid?.(error);
+  };
   section.refreshActor = section.refreshActorRead = () => {
     if (permitted()) return;
     clear("操作者または閲覧範囲が変わりました。画面を更新してください。");
@@ -136,16 +140,14 @@ function pharmacyStateReview(patientId, current, brief = null) {
       });
       if (!canUse(turn) || !target.isConnected) return;
       if (data?.patient_id !== patientId || params.detail && data.key !== params.detail ||
-          params.history && data.item !== params.history) return clear("対象を確認できません。画面を更新してください。");
+          params.history && data.item !== params.history) return invalidate(null, "対象を確認できません。画面を更新してください。");
       if ((params.detail || params.history) && viewKey !== data.view_key)
-        return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
+        return invalidate(null);
       render(data);
     } catch (error) {
       if (!canUse(turn) || !target.isConnected) return;
-      const denied = pharmacyReferenceDenied(error);
-      if (denied) section.onReferenceInvalid?.(error);
-      if (denied || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
-        return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
+      if (pharmacyReferenceDenied(error) || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
+        return invalidate(error);
       target.replaceChildren(readProblem("記録を取得できませんでした。", error, () => load(params, target, render)));
     }
   }
