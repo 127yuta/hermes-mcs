@@ -88,6 +88,32 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 課題と根拠の監査記録を照合
+
+- 記録する内容や操作方法は変わりません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_problems.py
+
+#### 申し送りのない提案も確認予定日から再評価
+
+- 「提案の再評価」を開くまで再評価の記録は読み込みません。訂正前の記録や、処方・提案の版が変わった記録の予定日は一覧に使いません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_outcomes.py、mcs/views/local_chat/pharmacy_outcomes.js、mcs/views/local_chat/patient_sheet.js
+
+#### 薬剤年表の照会情報を従来の項目に限定
+
+- 提案・照会の一覧と詳細では引き続き両方を確認できます。
+- 根拠: mcs/homecare/pharmacy/pharmacy_inquiries.py
+
+#### 入力の復元前に下書きの期限と宛先を確認
+
+- 連絡やタスクの下書きは、在籍している職員や氏名が変わると復元を止めます。送信結果が分からない場合の二重送信を防ぐため、新しい連絡の送信前に下書きを消します。消去を確認できない場合は送信せず、入力を画面に残します。
+- 定期訪問の変更と当日の予定一覧で、同じ訪問の進行状況を一度の照会で確認します。
+- 根拠: mcs/views/local_chat/editor_drafts.js、mcs/views/local_chat/collab_composer.js、mcs/ops/local_chat/local_chat_drafts.py、mcs/homecare/core/homecare_series.py
+
+#### 患者の記録を検索できないときの案内を修正
+
+- 患者の背景情報を表示できなかった原因をログで区別するため、固定のエラーコードを4件追加しました。
+- 根拠: mcs/core/error_codes.py、mcs/views/local_chat/patient_evidence_search.js
+
 #### 報告書の印刷前に患者と宛先を照合し、出力と提供を別々に確認
 
 - 薬の用量や総数量の単位が異なるときは換算せず、文面と台帳の値を並べて確認を求めます。担当者との関係が終了した宛先には出力できません。
