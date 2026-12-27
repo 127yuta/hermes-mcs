@@ -680,13 +680,17 @@ async function checkPreparationPosts(host, open) {
       release(reply(result)); await pending;
       assert.equal(state.generation, null, "a closed visit cannot choose the next visit's snapshot");
       for (const invalid of [{...result, patient_id: 8}, {...result, mcs: {...mcs, project_id: 18}},
-        {...result, data: {...data, project_ids: [17, 23]}}]) {
+        {...result, data: {...data, sections: [{...data.sections[0], items: [{project_id: 18, text: "合成の別室"}]}]}},
+        {...result, data: {...data, project_ids: [17, 23]}},
+        {...result, mcs: {...mcs, project_ids: [17, 19]}, data: {...data, project_ids: [17, 23]}}]) {
         sandbox.api = stub;
         const discarded = await start();
         sandbox.api = realApi;
         sandbox.fetch = async () => reply(invalid);
         await discarded.ontoggle();
         assert.equal(state.generation, null, "check the patient and the rendered rooms before adopting a snapshot");
+        assert.match(content(discarded), /丸い矢印/);
+        assert.doesNotMatch(content(discarded), /合成の別室|投稿だけ読み直す/);
         await button(host, "閉じる").onclick();
       }
       sandbox.api = stub;

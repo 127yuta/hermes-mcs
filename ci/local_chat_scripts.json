@@ -1865,7 +1865,8 @@
     "patient_sheet.js": [
      "readSheetBrief",
      "sheetBrief",
-     "sheetBriefMatches"
+     "sheetBriefMatches",
+     "validSheetBriefPanel"
     ]
    },
    "needs_at_load": {}
@@ -3982,6 +3983,7 @@
     "sheetInUse",
     "sheetOverview",
     "sheetStamp",
+    "validSheetBriefPanel",
     "visitChangeValue",
     "visitHistoryEntry",
     "visitItem"
