@@ -414,7 +414,7 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 48
+    assert len(inventory["counts"]) == 50
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0, "pharmacy_rx_entry_stats": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
@@ -435,6 +435,7 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "visit_audio_refusals": 0,
         "visit_transcripts": 0,
         "visit_transcript_segments": 0,
+        "patient_team_reviews": 0, "patient_professional_sources": 0,
         "pharmacy_chart_copies": 0, "pharmacy_visit_run_details": 0,
         "pharmacy_change_causes": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
@@ -459,6 +460,30 @@ def _through(module, tmp_path, version):
 
 def _pharmacy_through(tmp_path, version):
     return _through(pharmacy_module.MODULE, tmp_path, version)
+
+
+@pytest.mark.parametrize("pharmacy", [False, True])
+def test_team_table_counts_are_required_only_after_their_migration(tmp_path, pharmacy):
+    path = tmp_path / "homecare.db"
+    # v1.5.2 bundles predate both team tables.
+    added = ("patient_team_reviews", "patient_professional_sources")
+    modules = [_through(homecare_modules.CORE, tmp_path, 66)]
+    if pharmacy:
+        modules.append(_pharmacy_through(tmp_path, 48))
+    homecare_store.connect(path, modules).close()
+    previous = backup_evidence.homecare_inventory_snapshot(path)
+    for table in added:
+        assert previous["counts"].pop(table) is None
+    assert backup_evidence.homecare_inventory_matches(path, previous)
+
+    # Even if pharmacy is disabled, the core must provide and count both tables.
+    homecare_store.connect(path, [homecare_modules.CORE]).close()
+    current = backup_evidence.homecare_inventory_snapshot(path)
+    assert backup_evidence.homecare_inventory_matches(path, current)
+    for table in added:
+        partial = dict(current["counts"])
+        assert partial.pop(table) == 0
+        assert not backup_evidence.homecare_inventory_matches(path, {**current, "counts": partial})
 
 
 def _core_before_documents(tmp_path):
@@ -491,7 +516,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 48
+    assert len(current["counts"]) == 50
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},

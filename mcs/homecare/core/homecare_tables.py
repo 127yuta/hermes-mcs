@@ -68,6 +68,7 @@ TABLES = {
     "output_events": Table(APPEND_ONLY),
     "output_event_chain": Table(APPEND_ONLY),
     "patient_mcs_links": Table(APPEND_ONLY),
+    "patient_team_reviews": Table(APPEND_ONLY),
     "patient_mcs_link_sources": Table(APPEND_ONLY),
     "schedule_handovers": Table(APPEND_ONLY),
     # 録音の同意（#1421）: 患者ごとに行を足すだけで、最新の行が効く。
@@ -92,6 +93,7 @@ TABLES = {
     # Rows owned by a parent entity; the parent's version and audit cover them.
     "mcs_patient_channels": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
     "patient_professionals": Table(CHILD, allow=("naming.index",), note=_APPLIED_INDEX_NAMES),
+    "patient_professional_sources": Table(CHILD),
     "care_team": Table(CHILD),
     "developer_links": Table(CHILD, allow=("child.foreign_key",), note=_DEVELOPER_LOGIN),
     "developer_sessions": Table(CHILD, allow=("child.foreign_key",), note=_DEVELOPER_LOGIN),
@@ -166,6 +168,8 @@ BACKUP_TABLES = {
     "audio_consents": 64,
     "visit_audio": 65,
     "visit_audio_refusals": 65,
+    "patient_team_reviews": 67,
+    "patient_professional_sources": 67,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
