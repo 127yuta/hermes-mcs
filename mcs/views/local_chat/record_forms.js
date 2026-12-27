@@ -94,7 +94,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   }
   if (!root.isConnected || !current()) return false;
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
-  for (const control of controls) trackEditor(control, false);
+  for (const control of controls) {clearEditorDraft(control); trackEditor(control, false);}
   for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
   catch (error) {
@@ -134,6 +134,7 @@ function guardForm(form, label, onChange = null) {
   const initial = new WeakMap();
   const reset = () => {
     for (const input of inputs()) initial.set(input, value(input));
+    clearEditorDraft(form);
     changedField.delete(form);
     trackEditor(form, false);
     delete form.dataset.unsaved;
@@ -747,6 +748,10 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   let current = record ? {...record} : record;
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
+  const targets = data => Object.entries(data || {}).filter(([key]) => key.endsWith("_id") || key === "version");
+  if (kind !== "communication-confirmation") {
+    bindEditorDraft(form, ["record", kind, record ? "edit" : "new", targets(record), targets(fixed), targets(defaults)]);
+  }
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
