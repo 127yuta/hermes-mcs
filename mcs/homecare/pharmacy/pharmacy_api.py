@@ -6,7 +6,7 @@ import homecare_scope
 import homecare_registry
 import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
-from homecare_store import Conflict, read_snapshot, transaction
+from homecare_store import Conflict, in_values, read_snapshot, transaction
 import pharmacy_conversation
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
@@ -1920,6 +1920,23 @@ def register_sections(db, ctx, patient_id, *, focus=None):
         requests = {name: params for name, params in requests.items()
                     if (name in REGISTER_WORK_SECTIONS) == (focus == "work")}
     return homecare_registry.initial_reads(db, ctx, READS, requests)
+
+
+def guidance_visit(db, patient_id, module):
+    """Only a completed care visit with a confirmed, filled guidance field can anchor a comparison."""
+    kinds, args = in_values(module.record_kinds)
+    rows = db.execute(
+        "SELECT v.visit_id,v.visit_date,v.kind,v.start_time,v.actual_start_time,v.version,r.record_id,"
+        "r.version AS record_version,r.guidance FROM pharmacy_visit_records r "
+        "JOIN visits v ON v.patient_id=r.patient_id AND v.visit_id=r.visit_id "
+        f"WHERE r.patient_id=? AND r.status='confirmed' AND v.status='done' AND v.kind IN ({kinds}) "
+        "AND r.guidance<>'' ORDER BY v.visit_date DESC,COALESCE(v.actual_start_time,v.start_time) DESC,"
+        "v.visit_id DESC", (patient_id, *args))
+    for row in rows:
+        visit = dict(row)
+        if visit.pop("guidance").strip():
+            return visit
+    return None
 
 
 def compact_chat_workspace(db, patient_id):

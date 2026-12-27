@@ -904,6 +904,25 @@ def _read_patient_workspace(db, params, ctx):
     return result
 
 
+def _brief_comparison(db, ctx, patient_id, channel, compare):
+    """Recompute the optional start on every request. Never accept a caller-provided date."""
+    candidates = (read(db, patient_id, module) for module in ctx.registry.modules
+                  if (read := getattr(module.api, "guidance_visit", None)) is not None)
+    visit = max((row for row in candidates if row), key=visits.started_at, default=None)
+    if visit and visits.started_at(visit) < channel["since"]:
+        # Bind the choice to both visits, the confirmed record version and the currently visible rooms.
+        source = (patient_id, links.history_heads(db, patient_id=patient_id).get(patient_id),
+                  channel["project_id"], channel.get("project_ids"), channel["kind"], channel["since_visit"], visit)
+        key = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+        channel["guidance_key"] = key
+        if compare == key:
+            channel.update(from_guidance=True, since=visits.started_at(visit),
+                           since_visit={field: visit[field] for field in _SINCE_VISIT})
+            return
+    if compare != "visit":
+        raise homecare_store.Conflict("version_conflict")
+
+
 def _read_sheet_brief(db, params, ctx):
     """Resolve the link and last visit again, independently of the basic sheet's response."""
     patient_id, projects = _sheet_sources(db, params, ctx)
@@ -916,6 +935,13 @@ def _read_sheet_brief(db, params, ctx):
         channel = _sheet_channel(db, patient_id, rooms, visits.done(db, patient_id, limit=1), ctx.allowed)
         if channel.get("project_id") != project:
             raise ValueError("project_not_allowed")
+        if "compare" in params:
+            if "patient" not in params or not params["compare"]:
+                raise ValueError("bad_request")
+            if channel["since"] is not None:
+                _brief_comparison(db, ctx, patient_id, channel, params["compare"])
+            elif params["compare"] != "visit":
+                raise homecare_store.Conflict("version_conflict")
         page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}

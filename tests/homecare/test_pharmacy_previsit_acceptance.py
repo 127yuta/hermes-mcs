@@ -3,6 +3,7 @@
 台帳側の責務に絞る。MCS 側の変化・未回答との突合・片側失敗の隔離・共有部屋・閲覧権限失効の
 既存検証は tests/views/test_patient_channels.py・tests/views/local_chat_dom/suites/patient_board.js（checkParallelSheetBrief
 ほか）にあり、issue #931 の分類記録で対応付ける。"""
+from contextlib import contextmanager
 import sqlite3
 
 import pytest
@@ -181,6 +182,55 @@ def test_v02_the_baseline_is_a_visit_that_took_place_and_names_its_kind_and_cloc
     assert (recorded["since_visit"]["visit_id"], recorded["since_visit"]["kind"]) == (delivery["visit_id"], "pharmacy.delivery")
     assert recorded["since_visit"]["actual_start_time"] == "14:20"
     assert recorded["since"] - planned["since"] == 5 * 86400 + 4 * 3600 + 20 * 60
+
+
+def test_previsit_guidance_is_an_optional_verified_start(world):
+    db, actor, pid = world
+    links.link(db, pid, 11, actor=actor)
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        yield [{"project_id": 11, "patient_name": "合成 部屋"}], lambda link, **_: {"snapshot": {}, "since": link["since"]}
+
+    def read(compare="visit", allowed=None, **params):
+        return homecare_api.read(db, "sheet-brief", {"patient": str(pid), "project": "11", "compare": compare, **params},
+                                 registry=REGISTRY, sheet_reader=reader, allowed=allowed)
+
+    assert "guidance_key" not in read()["mcs"]
+    guidance = _confirmed_record(db, actor, pid, "2026-01-10", {"patient_specific": "合成", "guidance": "合成の指導"})
+    initial = read()["mcs"]
+    assert "guidance_key" not in initial
+    _confirmed_record(db, actor, pid, "2026-01-11", {"patient_specific": "合成", "guidance": "　\n"})
+    draft = _visit(db, actor, pid, "2026-01-12", "done")
+    with homecare_store.transaction(db):
+        records_reports.create_tx(db, {"patient_id": pid, "visit_id": draft["visit_id"], "guidance": "下書き"}, actor=actor)
+    delivery = _visit(db, actor, pid, "2026-01-15", "done", kind="pharmacy.delivery", actual_start_time="14:20")
+    default = read()["mcs"]
+    assert default["since_visit"]["visit_id"] == delivery["visit_id"] and "from_guidance" not in default
+    key = default["guidance_key"]
+    result = read(key, allowed={11})
+    assert result["mcs"]["from_guidance"] and result["data"]["since"] == initial["since"]
+    assert result["mcs"]["since_visit"]["visit_id"] == guidance["visit_id"]
+    assert "合成の指導" not in str(result)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        read(key, allowed={12})
+    with pytest.raises(homecare_store.Conflict):
+        read(str(initial["since"]))
+    links.unlink(db, pid, 11, actor=actor)
+    links.link(db, pid, 11, actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        read(key, section="changes", page="1")
+    renewed = read()["mcs"]["guidance_key"]
+    with homecare_store.transaction(db):
+        records_reports.correct_tx(db, guidance["record_id"], {"patient_specific": "合成", "guidance": "訂正済み"},
+                                   reason="合成の訂正", expected_version=guidance["version"] + 1, actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        read(renewed, section="changes", page="1")
+    current = read()["mcs"]["guidance_key"]
+    _visit(db, actor, pid, "2026-01-16", "done", kind="pharmacy.delivery")
+    with pytest.raises(homecare_store.Conflict):
+        read(current)
 
 
 def test_v02_both_requests_stay_until_a_visit_closes_them(world):
