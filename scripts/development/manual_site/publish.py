@@ -31,7 +31,7 @@ SUBDOMAIN = "phcs"
 HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
 DEMO = "scripts/development/careboard_demo/cloudflare/site.json"
 GUIDES = "EASY_SETUP LOCAL_CHAT SETTINGS COLLECTION_DIAGNOSTICS BACKUP"
-CHAPTERS = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help"
+CHAPTERS = "digest practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help errors"
 SCREENS = load((HERE / "screens.json").read_bytes())
 if not SCREENS or not all(re.fullmatch("[a-z][a-z0-9-]*", name) for name in SCREENS):
     raise ValueError("invalid screen name")

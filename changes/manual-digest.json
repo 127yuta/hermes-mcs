@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "マニュアルの最初に使い方ダイジェストを追加",
+  "summary": "出勤から訪問記録、引き継ぎまでの流れを最初の章で確認できます。エラーコード集で主なコードを検索し、AIに調査を依頼する例や、公開版に対応するGitHubの資料を参照できます。",
+  "upgrade": "追加操作は不要です。マニュアルの更新後に利用できます。",
+  "details": ["公開版の資料案内から、同じコミットの管理用ガイド10件をGitHubで開けます。"],
+  "refs": ["scripts/development/manual_site/layout.mjs", "docs/guides/manual/errors.md"]
+}

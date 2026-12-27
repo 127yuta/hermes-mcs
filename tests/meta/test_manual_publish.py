@@ -46,6 +46,7 @@ INITIAL = {f"v1.{minor}.{patch}" for minor, count in enumerate((30, 3, 2, 7, 4, 
 PLATES = {f"archive/images/{p.name}" for p in (ROOT / "scripts/development/manual_site/artwork").iterdir()}
 SITE = frozenset("""
     index.html 404.html version.json _headers main.js styles.css index-data.js mark.svg
+    digest/index.html errors/index.html
     practice/index.html prepare/index.html install/index.html access/index.html
     today/index.html chat/index.html patients/index.html handoff/index.html
     visits/index.html map/index.html prescriptions/index.html reports/index.html
@@ -265,8 +266,8 @@ class ManualTest(unittest.TestCase):
         self.build()
         source = self.work / "manual-source"
         self.assertEqual({p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file()}, manual.SOURCES)
-        self.assertEqual(len(manual.SOURCES), 72)
-        self.assertEqual(len(SITE), 79 + 2 * len(HISTORY) + len(PLATES))
+        self.assertEqual(len(manual.SOURCES), 74)
+        self.assertEqual(len(SITE), 81 + 2 * len(HISTORY) + len(PLATES))
         self.assertTrue(INITIAL <= HISTORY)
         artwork = json.loads((ROOT / "scripts/development/manual_site/artwork.json").read_bytes())
         self.assertEqual(len({row["file"] for row in artwork if INITIAL.intersection(row["tags"])}), 89)

@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const demo = "scripts/development/careboard_demo/cloudflare/site.json";
 const index = "index.html";
 const demoUrl = "https://machisoi-demo.phcs.workers.dev/";
-const chapters = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help".split(" ");
+const chapters = "digest practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help errors".split(" ");
 const files = render();
 const log = readFileSync(join(root, "CHANGELOG.md"), "utf8");
 const [current, ...older] = [...log.matchAll(/^## \[(\d+\.\d+\.\d+)\]/gm)].map(m => "v" + m[1]);
@@ -67,6 +67,23 @@ test("the local handbook has no release identity and exposes only the selected p
   assert.match(files.get("404.html"), /href="\/"/);
 });
 
+test("digest leads the handbook and troubleshooting codes work without a client script", () => {
+  const home = files.get(index);
+  assert.ok(home.indexOf('href="./digest/index.html"') < home.indexOf('class="search-trigger large"'));
+  assert.equal(search(files)[0].id, "digest");
+  assert.match(files.get("digest/index.html"), /class="prose"[\s\S]*href="..\/errors\/index.html"/);
+  const errors = search(files).find(page => page.id === "errors");
+  for (const code of ["window_stalled", "run_lock_not_acquired", "restore_beyond_journal_horizon"]) {
+    assert.ok(errors.sections.some(section => section.text.includes(code)));
+    assert.ok(files.get("errors/index.html").includes(`<code>${code}</code>`));
+  }
+  const link = "https://github.com/127yuta/hermes-mcs/blob/main/docs/guides/UPGRADE_AGENT.md";
+  for (const path of [link + "?extra", link.replace("UPGRADE_AGENT", "OTHER"), link.replace("main", "other")]) {
+    assert.throws(() => checkReferences(path, "references/index.html"), /Unexpected repository/);
+  }
+  assert.throws(() => checkReferences(link, "index-data.js"), /Unexpected repository/);
+});
+
 test("every chapter, section and screenshot is reachable offline", () => {
   const pages = new Map();
   for (const [file, html] of files) {
@@ -83,6 +100,11 @@ test("every chapter, section and screenshot is reachable offline", () => {
     const base = new URL(file, "https://offline.invalid/manual/");
     for (const [, kind, link] of page.matchAll(/\s(href|src)="([^"]+)"/g)) {
       if (kind === "href" && link === demoUrl && file === "practice/index.html") continue;
+      if (file === "references/index.html" && kind === "href" && link.startsWith("https://github.com/")) {
+        assert.match(link, /^https:\/\/github\.com\/127yuta\/hermes-mcs\/blob\/main\/docs\/guides\/[A-Z_]+\.md$/);
+        assert.ok(readFileSync(join(root, link.split("/main/")[1]), "utf8").length);
+        continue;
+      }
       const target = new URL(link, base);
       assert.equal(target.origin, base.origin, link);
       if (file !== "404.html") assert.ok(target.pathname.startsWith("/manual/"), link);
@@ -262,6 +284,10 @@ test("every example and diagram links back to the section that explains it", () 
   for (const id of chapters) {
     const html = files.get(id + "/index.html");
     const group = gallery.split('<section aria-labelledby="' + id + '">')[1]?.split("</section>")[0];
+    if (["digest", "errors"].includes(id)) {
+      assert.equal(group, undefined);
+      continue;
+    }
     assert.ok(group, id);
     const examples = [...group.matchAll(/<figure class="example[^"]*">([\s\S]*?)<\/figure>/g)];
     const links = [...group.matchAll(/<a href="([^"]+)"><span>図解<\/span>([^<]+)<svg/g)];
@@ -482,6 +508,9 @@ test("a release uses that edition's chapters and changelog while its programs st
   writeFileSync(join(source, "scripts/development/build.mjs"), "throw new Error('not a document')");
   const bundle = render({source, tag, commit});
   assert.deepEqual(JSON.parse(bundle.get("version.json")), {tag, commit});
+  const reference = bundle.get("references/index.html");
+  assert.ok(reference.includes(`https://github.com/127yuta/hermes-mcs/blob/${commit}/docs/guides/NOTIFICATION_RECOVERY.md`));
+  assert.ok(!reference.includes("/blob/main/"));
   const setup = bundle.get("setup/index.html");
   assert.ok(setup.includes("マニュアルの対象版（" + tag + "）のタグ"));
   assert.ok(bundle.get("prompt.js").includes(JSON.stringify(tag)));
@@ -738,7 +767,7 @@ test("section links survive reordering and reject duplicate names, including Uni
   assert.throws(() => named(["準備", "ガ", "カ\u3099"]), /Duplicate section/);
   const quick = [...files.get(index).matchAll(/<a href="\.\/([a-z]+)\/index\.html">([^<]+)<\/a>/g)];
   const menu = Object.fromEntries(search(files).filter(p => p.shortcut).map(p => [p.id, p.shortcut]));
-  assert.deepEqual(menu, {access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき"});
+  assert.deepEqual(menu, {errors: "エラーコード集", access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき"});
   for (const [id, name] of Object.entries(menu)) {
     assert.ok(quick.some(([, target, label]) => id === target && name === label), name);
   }

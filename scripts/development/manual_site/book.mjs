@@ -2,6 +2,7 @@
 /** @type {Array<[string, string, Array<[string, string]>]>} */
 export const parts = [
   ["はじめに", "環境を整え、職員が自分の端末で開けるようにします。", [
+    ["digest", "使い方ダイジェスト"],
     ["practice", "体験版で練習する"],
     ["prepare", "導入の準備をする"],
     ["install", "Macに導入する"],
@@ -23,11 +24,12 @@ export const parts = [
     ["settings", "通知と外部サービス"],
     ["maintenance", "更新とバックアップ"],
     ["help", "困ったときの対処"],
+    ["errors", "エラーコード集"],
   ]],
 ];
 
 export const shortcuts = {
-  access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき",
+  errors: "エラーコード集", access: "端末の登録", today: "今日の確認", visits: "訪問メモ", help: "困ったとき",
 };
 
 export const chapters = parts.flatMap(([part, , links]) =>
@@ -44,6 +46,9 @@ export const pages = [...chapters, ...extras];
 // Each reviewed capture pairs a title and chapter with its source version and SHA-256.
 // The reviewed set is documented in docs/screenshots/careboard/README.md.
 export {default as screens} from "./screens.json" with {type: "json"};
+
+export const repository = "https://github.com/127yuta/hermes-mcs";
+export const guideLink = (id, commit) => `${repository}/blob/${commit ?? "main"}/docs/guides/${id}.md`;
 
 // Link each guide back to the steps that use it.
 export const guides = {
