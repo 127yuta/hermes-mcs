@@ -52,6 +52,37 @@ def _batch_response(blobs, request):
     return bytes(result)
 
 
+class PollClock:
+    """Advance only when the polling loop sleeps. Bound stalled loops independently."""
+
+    def __init__(self):
+        self.elapsed_ns = 0
+        self.sleeps: list[float] = []
+        self.error: str | None = None
+        self._reads = 0
+
+    def _fail(self, message):
+        self.error = message
+        pytest.fail(message)  # The updater handles ordinary exceptions as stop failures.
+
+    def monotonic(self):
+        self._reads += 1
+        if self._reads > 160:
+            self._fail("poll clock read limit exceeded")
+        return 137.0 + self.elapsed_ns / 1_000_000_000
+
+    def sleep(self, seconds):
+        if len(self.sleeps) >= 96:
+            self._fail("poll sleep limit exceeded")
+        if type(seconds) not in (int, float) or not 0 < seconds <= 15:
+            self._fail(f"invalid poll sleep: {seconds!r}")
+        ns = round(seconds * 1_000_000_000)
+        if not ns:
+            self._fail("poll sleep below clock resolution")
+        self.sleeps.append(seconds)
+        self.elapsed_ns += ns
+
+
 def _standalone_heartbeat(updater, **updates):
     value = {"pid": os.getpid(), "generation": "a" * 32, "updated_at": time.time(),
              "update_in_progress": False, "children": {

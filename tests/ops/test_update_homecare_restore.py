@@ -768,3 +768,73 @@ def test_a_missing_attachment_refuses_the_rollback_before_anything_stops(world, 
     store.mkdir(mode=0o700)
     (store / ("0" * 64)).write_bytes(b"abc")
     assert update_homecare.plan_restore(world.entry)["error"] is None
+
+
+@pytest.mark.parametrize("first, second, kept, head, held", [
+    ("clear", "bad", False, "new", False),
+    ("clear", "bad", True, "new", True),
+    ("clear", "mixed", False, "new", True),
+    ("clear", "mixed", False, "old", False),
+    ("clear", "mixed", False, None, True),
+    ("clear", "mixed", True, "old", True),
+    ("aside", "mixed", False, "old", True),
+    ("aside", "next", False, "old", True),
+    ("aside", "next", False, "older", False),
+])
+def test_a_second_journal_read_keeps_the_latest_version_check(monkeypatch, first, second, kept, head, held):
+    aside = {"rollback": True, "sha": "old", "prev_sha": "new", "homecare_set_aside": {"path": "x"}}
+    states = {"clear": {"v": 1}, "bad": {"v": 2}, "aside": {"v": 1, "applying": aside},
+              "mixed": {"v": 1, "applying": aside, "_corrupt": True},
+              "next": {"v": 1, "applying": {**aside, "sha": "older", "prev_sha": "old"}}}
+    reads = [states[first], states[second]]
+
+    def checkout():
+        if head is None:
+            raise update_homecare.UpdateError("synthetic")
+        return head
+
+    monkeypatch.setattr(update_homecare.journal_store, "read_control_json", lambda _path: reads.pop(0))
+    monkeypatch.setattr(local_backup, "homecare_set_aside_kept", lambda: kept)
+    monkeypatch.setattr(update_homecare, "_head_sha", checkout)
+    assert update_homecare.return_unfinished() is held
+    assert not reads
+
+
+@pytest.mark.parametrize("resident, unreadable", [(False, False), (False, True), (True, True)])
+def test_a_return_lost_just_before_opening_waits_for_a_stable_start(
+        updater, _restore_inputs, tmp_path, monkeypatch, resident, unreadable):
+    import mcs_local_chat
+    ledger = Path(updater.DATA) / "homecare.db"
+    shutil.copy(_restore_inputs[1], ledger)
+    _enter(ledger, 100.0)
+    clear = {"v": 1}
+    aside = {"v": 1, "applying": {"rollback": True, "sha": "old", "homecare_set_aside": {"path": "x"}}}
+    # The resident checks once before reading its settings. The last read only explains the refusal.
+    reads = ([clear, clear] if resident else []) + [aside, None if unreadable else clear, clear]
+
+    def read(_path):
+        state = reads.pop(0)
+        if state is None:
+            raise OSError("synthetic journal read failure")
+        return state
+
+    def server(*_args, **_kwargs):
+        raise Died
+
+    monkeypatch.setattr(updater.journal_store, "read_control_json", read)
+    monkeypatch.setattr(local_backup, "homecare_set_aside_kept", lambda: pytest.fail("already saw the set-aside"))
+    monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
+    monkeypatch.setattr(mcs_util, "load_config_checked", lambda **_kwargs: {})
+    monkeypatch.setattr(mcs_local_chat, "remote_access", lambda _cfg: {"tailnet_host": "synthetic.ts.net"})
+    monkeypatch.setattr(mcs_local_chat, "board_writable", lambda _cfg: False)
+    monkeypatch.setattr(mcs_local_chat, "View", lambda _path: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(mcs_local_chat, "ChatServer", server)
+    args = ["--resident"] if resident else ["--snapshot", str(tmp_path / "snapshot.db"), "--all-patients",
+                                            "--homecare-db", str(ledger), "--homecare-module", "pharmacy"]
+    with pytest.raises(SystemExit, match="元の版へ戻す処理"):
+        mcs_local_chat.main(args)
+    assert not reads and (_core(ledger), _count(ledger)) == (NEWEST - 1, 1)
+    reads.extend([clear] * (4 if resident else 2))
+    with pytest.raises(Died):
+        mcs_local_chat.main(args)
+    assert not reads

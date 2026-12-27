@@ -936,6 +936,93 @@ def test_actual_shared_reader_budget_stops_at_original_section(world, monkeypatc
         assert isinstance(report['log'], list)
 
 
+def test_route_estimate_rechecks_the_reader_after_the_last_source_match(world, monkeypatch):
+    import patient_context_refresh as context
+    import patient_context_refresh_sources as sources
+
+    root, path, config = world
+    config["cloud_llm"].update(mode="shadow", routes=["patient_context"])
+    # One complete scan, with only the overview still due.
+    with closing(Ledger(str(path))) as ledger, ledger.db:
+        ledger.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1 WHERE project_id=1")
+        route = context._route(config)
+        source, = context._snapshot(ledger.db, 1, config, hydrate=False, route=route)["sources"]
+        occurrence = context._source_occurrence(ledger.db, 1, source)
+        marker = {"source_occurrence_version": 1, "source_occurrence": occurrence}
+        meta = {**marker, "source_binding": occurrence["source_binding"], "contract": route["contract"],
+                "source_sig": context_plan.source_signature(source), "model": route["local_model"],
+                "provenance": context._local_provenance(config)}
+        context._save_source_chunk_tx(ledger, 1, source["message_id"], context_plan.source_key(source),
+                                      [0, source["body_length"]], [], meta)
+        context._replace(ledger, context.SCAN, 1, {**marker, "complete": True, "audited": False,
+                                                 "chunks": 1, "cursor": 1}, meta, source["message_id"])
+
+    # Measure the boundary on this snapshot, independently of how many rows earlier queries read.
+    matches = []
+    match = sources._source_occurrence
+
+    def recorded(db, *args):
+        try:
+            return match(db, *args)
+        finally:
+            matches.append((db.row_factory.budget["rows_used"], db.row_factory.stop_reason))
+
+    monkeypatch.setattr(sources, "_source_occurrence", recorded)
+    normal = cli.observe(config, root=str(root))
+    assert normal["routes"]["patient_context"]["requests_estimate"] == 1
+    rows, reason = matches[-1]
+    assert reason is None
+    monkeypatch.setattr(cli, "READ_ROWS", rows)
+    assert cli.observe(config, root=str(root)) == normal
+
+    monkeypatch.setattr(cli, "READ_ROWS", rows - 1)
+    stopped = cli.observe(config, root=str(root))
+    assert matches[-1] == (rows, "observation_budget_exceeded")
+    assert stopped["state"] == "partial" and stopped["interrupted_section"] == "routes"
+    assert stopped["section_reasons"]["routes"] == "observation_budget_exceeded"
+    assert stopped["routes"] is None and "routes" not in stopped["sections_verified"]
+    assert stopped["patient_context_recurring_estimate"] == normal["patient_context_recurring_estimate"]
+    assert cli.observe(config, root=str(root), full=True) == normal
+
+    # A later SQLite error takes precedence. Narrow its value limit to keep the pending job small.
+    config["cloud_llm"].update(routes=["patient_context", "semantic_backlog"], semantic_backlog_until=None)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                   "VALUES('semantic',1,1,?,'pending')", (json.dumps({"pad": "x" * 8192}),))
+    pending = context.pending_estimate
+
+    def limit_next_read(db, *args, **kwargs):
+        result = pending(db, *args, **kwargs)
+        assert db.row_factory.stop_reason == "observation_budget_exceeded"
+        db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 4096)
+        return result
+
+    monkeypatch.setattr(context, "pending_estimate", limit_next_read)
+    later = cli.observe(config, root=str(root))
+    assert later["section_reasons"]["routes"] == "value_too_large"
+
+
+def test_route_estimate_deadline_includes_time_after_the_last_read(world, monkeypatch):
+    import patient_context_refresh as context
+
+    root, _path, config = world
+    config["cloud_llm"]["routes"] = ["patient_context"]
+    clock = [1000.0]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: clock[0])
+    pending = context.pending_estimate
+
+    def finish_at_deadline(db, *args, **kwargs):
+        result = pending(db, *args, **kwargs)
+        assert db.row_factory.stop_reason is None
+        clock[0] = db.row_factory.deadline
+        return result
+
+    monkeypatch.setattr(context, "pending_estimate", finish_at_deadline)
+    report = cli.observe(config, root=str(root))
+    assert report["routes"] is None and report["section_reasons"]["routes"] == "read_deadline"
+    assert "history_days" in report["sections_verified"]
+
+
 @pytest.mark.parametrize('state', ['complete', 'partial', 'unknown'])
 def test_partial_report_marks_retained_records_verified_only_if_complete(world, monkeypatch, state):
     import cloud_observation

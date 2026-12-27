@@ -399,6 +399,7 @@ def _route_counts(db, cfg, settings, deadline):
         # Planning only: cache reuse, shadow extraction, repairs and thread context vary.
         item["requests_estimate"] = item["basic_requests_estimate"] = 2 * item["targets"]
         item["estimate_basis"] = "two_calls_per_pending_job_before_cache_repairs_and_thread_context"
+    _check_reader(db, deadline)
     return out
 
 
