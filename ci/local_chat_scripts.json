@@ -863,6 +863,7 @@
     "noticesCard",
     "outsideChannels",
     "outsideKind",
+    "outsideTargetKey",
     "readablePost",
     "recordError",
     "recordToday",

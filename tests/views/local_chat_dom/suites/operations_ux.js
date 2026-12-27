@@ -222,6 +222,11 @@ async function checkDailyWorkUx() {
       await tick();
       const check = button(original, "処理結果を確認");
       assert.ok(check);
+      const mode = run("hc.mode");
+      try {
+        run('hc.mode = "today"; openMenuScreen("today", {})');
+        assert.equal(button(work(), "処理結果を確認"), check, "reselecting Today keeps the only way to check this receipt");
+      } finally {run("hc").mode = mode;}
       await again().onclick();
       const pick = byId("followup-filter");
       pick.value = "urgent";
@@ -249,6 +254,33 @@ async function checkDailyWorkUx() {
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
     } finally {sandbox.runOpsCommand = command;}
+    const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
+    try {
+      run('hcMain(el("div")); todayPlace().pages = 1');
+      const target = {target_kind: "message", message_id: 100};
+      const pair = [{...item("a"), kind: "urgent", external_target: target},
+        {...item("b"), kind: "mention", external_target: {message_id: 100, target_kind: "message"}},
+        {...item("c"), external_target: {target_kind: "task", request_id: 17, expected_revision: 2}}];
+      sandbox.api = async (kind, params) => kind === "followups" ? {items: pair, not_counted: []} : outsideApi(kind, params);
+      let sent = 0;
+      sandbox.submitExternalDoneAction = async () => {sent++; return {applied: true};};
+      const action = n => button(work().querySelectorAll(".card")[n], "MCSの外で対応済み");
+      await run("showToday()");
+      await action(0).onclick({stopPropagation() {}});
+      assert.equal(action(1).disabled, true);
+      await action(1).onclick({stopPropagation() {}});
+      assert.equal(sent, 1);
+      assert.equal(action(2).disabled, false, "a task on the post is a separate target");
+      await run("showToday()");
+      assert.ok(action(0).disabled && action(1).disabled && !action(2).disabled);
+      await action(2).onclick({stopPropagation() {}});
+      pair[2].external_target.expected_revision++;
+      await run("showToday()");
+      assert.equal(action(2).disabled, false, "a newer task revision can be handled separately");
+    } finally {
+      sandbox.api = outsideApi;
+      sandbox.submitExternalDoneAction = submitOutside;
+    }
     document.body.focus();
     // One patient's two rooms are one patient by the room pair or the ledger patient; a ledger patient number never
     // matches a room number, and rooms with neither stay one person each.

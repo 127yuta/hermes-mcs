@@ -1832,6 +1832,7 @@ function updateAccountMenu() {
 }
 
 function openMenuScreen(key, options) {
+  if (key === "today" && hc.mode === "today" && hc.page?.querySelector(".hc-today")?.holdForRecord?.()) return;
   const shown = setScreen(key, {...options, focusHeading: true});
   Promise.resolve(shown).catch(fail);
   return shown;

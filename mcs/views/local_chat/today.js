@@ -546,7 +546,12 @@ function roundBatch(queue, item, limits) {
   return {rows, remaining: eligible.length - rows.length};
 }
 
-async function showRoundScreen(items, labels, actionLabels) {
+// Several reasons can name the same external target. A different task revision is a new target.
+function outsideTargetKey(item) {
+  return item.external_target && JSON.stringify([item.project_id, Object.entries(item.external_target).sort()]);
+}
+
+async function showRoundScreen(items, labels, actionLabels, outside = new Set()) {
   const queue = items.filter(item => item.message_id);
   if (!queue.length) return;
   const progress = roundProgress(items, queue);
@@ -578,7 +583,7 @@ async function showRoundScreen(items, labels, actionLabels) {
       });
     }
     for (const [action, label] of Object.entries(actionLabels)) {
-      if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target)) continue;
+      if (action === "external_done" && (!hc.resident || !hc.user || !item.external_target || outside.has(outsideTargetKey(item)))) continue;
       const button = el("button", label, "button round-action");
       button.dataset.roundAction = action;
       if (action === "confirmed") {button.classList.add("button-primary"); waitForEvidence(button);}
@@ -587,6 +592,7 @@ async function showRoundScreen(items, labels, actionLabels) {
           ? await submitExternalDoneAction(item, button, frame.status, frame)
           : await submitRoundAction(item, action, button, frame.status, frame);
         if (result?.applied) {
+          if (action === "external_done") outside.add(outsideTargetKey(item));
           progress.advance(frame, item, [{item, action, commandId: result.commandId}]);
         }
       });
@@ -1336,8 +1342,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   const host = el("div", null, "hc-page hc-today");
   // A retry (including reconnect) can replace this queue. The next screen never inherits its receipts.
   const scope = careScopeGuard();
-  const recent = $("panel-view").querySelector(".hc-today")?.recentRecords?.() || new Map();
-  host.recentRecords = () => scope() && host.isConnected ? recent : null;
+  const {recent, outside} = $("panel-view").querySelector(".hc-today")?.recentRecords?.() ||
+    {recent: new Map(), outside: new Set()};
+  host.recentRecords = () => scope() && host.isConnected ? {recent, outside} : null;
+  const outsideButtons = new Map();
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
   const toolbar = el("div", null, "today-toolbar",
@@ -1400,7 +1408,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (holdNote.isConnected && !holdForRecord(holdNote.parentElement)) holdNote.remove();
   };
   host.holdForRecord = () => {
-    if (!holdForRecord(controls)) return false;
+    if (!scope() || !holdForRecord(controls)) return false;
     holdNote.tabIndex = -1;
     focusReadingStart(holdNote);
     return true;
@@ -1664,7 +1672,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         unverified(post);
         continue;
       }
-      showRecord(workItemState(mergedMarks), Object.keys(mergedMarks).length ? "has-record" : "");
+      const target = outsideTargetKey(item);
+      if (outside.has(target) && !Object.keys(mergedMarks).length) showRecord(recordedLabels.external_done, "has-record");
+      else showRecord(workItemState(mergedMarks), Object.keys(mergedMarks).length ? "has-record" : "");
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
         const actions = el("div", null, "card-actions");
         const status = el("div", null, "hc-quiet today-result", {role: "status"});
@@ -1691,6 +1701,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           const button = el("button", mark ? recordedLabels[action] : label, "button");
           button.setAttribute("aria-describedby", title.id);
           button.disabled = Boolean(mark);
+          if (action === "external_done") {
+            if (!outsideButtons.has(target)) outsideButtons.set(target, []);
+            outsideButtons.get(target).push({button, showRecord});
+            if (outside.has(target)) button.disabled = true;
+          }
           button.dataset.followupAction = `${item.item_id}:${action}`;
           button.onclick = async event => {
             event.stopPropagation();
@@ -1710,7 +1725,14 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
             }
             if (!card.isConnected) return;
             if (result?.applied) {
-              if (action !== "external_done") {
+              if (action === "external_done") {
+                outside.add(target);
+                for (const peer of outsideButtons.get(target)) {
+                  if (!peer.button.isConnected || peer.button === button) continue;
+                  peer.button.disabled = true;
+                  peer.showRecord(recordedLabels.external_done, "has-record");
+                }
+              } else {
                 if (!recent.has(post.key)) recent.set(post.key, new Map());
                 recent.get(post.key).set(action, result.commandId);
                 if (post.rows.length > 1) unverified(post, item);
@@ -1750,7 +1772,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   roundStart.onclick = () => {
     if (readingQueue() || roundStart.disabled || holdForRecord(controls)) return;
     cancelAdoption();
-    return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"});
+    return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"}, outside);
   };
 
   function showOverview(data) {
