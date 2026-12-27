@@ -142,8 +142,11 @@ def test_scope_bad_ranges_and_clinical_uses(db):
             post(db, clerk, patient, visit, facts=[entry | clinical])
     assert not hearings.available(db, patient, "record")
     ident, = post(db, actor, patient, visit, facts=[entry])
-    with pytest.raises(ValueError, match="project_not_allowed"):
+    with pytest.raises(ValueError, match="^actor_required$"):
         homecare_api.read(db, "pharmacy/hearings", {"patient": other, "id": ident}, registry=kit.REGISTRY, allowed={12})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "pharmacy/hearings", {"patient": other, "id": ident}, registry=kit.REGISTRY,
+                          allowed={12}, actor_context={"staff_id": actor, "auth_method": "session"})
     with pytest.raises(ValueError):
         hearings.current(db, other, ident, 1, "record")
     homecare_visits.update(db, kit.REGISTRY, visit, {"visit_date": "2026-12-11"}, actor=actor, expected_version=1)

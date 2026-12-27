@@ -328,8 +328,9 @@ def test_report_copy_is_bound_to_the_addressed_version_and_its_patient(world):
         report = ids["addressed"]
         assert report["finding"] not in answer
         item = json.loads(answer)["record"]
-        assert set(item) == {"document_id", "patient_id", "version", "confirmed_version", "digest", "actor",
+        assert set(item) == {"document_id", "patient_id", "patient_name", "version", "confirmed_version", "digest", "actor",
                              "current", "marks", "recipient", "revision", "token"}
+        assert item["patient_name"] == ("範囲内" if ids is inside else MARK) + " 花子"
         assert item["recipient"]["organization"] == "合成医院"
         assert item["document_id"] == report["id"] and item["patient_id"] == ids["patient"]
         assert all(item[key] == report[key] for key in ("version", "confirmed_version", "digest"))

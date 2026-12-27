@@ -113,10 +113,11 @@ def test_partial_call_replay_and_one_reversal_keep_other_threads(calls):
     assert c.write("contact.topics", allowed={11}, **body) == saved
     with pytest.raises(ValueError, match="project_not_allowed"):
         c.write("contact.topics", allowed=set(), **body)
-    with pytest.raises(ValueError, match="invalid_fields"):
+    with pytest.raises(ValueError, match="^actor_required$"):
         c.write("contact.topics", allowed={11}, session=dict(c.session, staff_id=999), **body)
     with pytest.raises(ValueError, match="invalid_fields"):
         c.write("contact.topics", allowed={11}, **dict(body, topics=body["topics"][:1]))
+    assert _counts(c.db) == tuple(n + delta for n, delta in zip(initial, (2, 2, 1, 2)))
     assert [r["contact_id"] for r in homecare_contacts.open_followups(c.db, kit.REGISTRY)["items"]] == [
         two["contact_id"], third["contact_id"]]
     assert not c.db.execute("SELECT 1 FROM contact_log_visits").fetchone()

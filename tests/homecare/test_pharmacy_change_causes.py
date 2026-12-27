@@ -261,9 +261,9 @@ def _reason_api(db, pharmacist, patient, rx):
         return homecare_api.read(db, "pharmacy/change-reasons", {"patient": patient, "prescription": rx["prescription_id"],
                                  "version": rx["version"], **params}, **options)
 
-    def write(op="create", **body):
+    def write(op="create", *, allowed=None, **body):
         return homecare_api.write(db, "pharmacy/change-reason." + op, {"patient": patient, "actor": pharmacist, **body},
-                                  **options)["record"]
+                                  allowed=allowed, **options)["record"]
 
     return read, write
 
@@ -292,6 +292,9 @@ def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
                 previous_id=prior["prescription_id"], previous_position=1, previous_version=1, change_kind="decrease",
                 reason_kind="explicit", cause_id=cause["cause_id"], target_version=3, source_field="answer",
                 source_quote="合成の眠気のため", speaker="合成医師", stated_on=day, confirmation="confirmed")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        write(allowed=set(), **body)
+    assert read(position=1)["items"] == []
     for error in ({"previous_id": foreign["prescription_id"]}, {"previous_version": 2}, {"target_version": 1},
                   {"position": 3}, {"source_quote": "合成の推測"}, {"source_field": "content"}, {"speaker": ""},
                   {"source_quote": ""}, {"stated_on": "2026-02-31"}):
@@ -402,7 +405,7 @@ def test_reason_timeline_separates_reported_use_and_assessment_by_line(world):
     key = rx["prescription_id"]
 
     def post(op, **values):
-        return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **values}, registry=REGISTRY,
+        return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **values}, registry=REGISTRY, allowed=None,
                                   actor_context={**SIGNED, "staff_id": actor})["record"]
 
     qid = post("inquiry.save", values={"patient_id": patient, "prescription_id": key, "kind": "proposal",
