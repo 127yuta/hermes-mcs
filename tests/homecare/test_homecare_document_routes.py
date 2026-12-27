@@ -358,6 +358,7 @@ def deferred(world, tmp_path, monkeypatch):
     monkeypatch.setattr(runs, "load_config_checked", lambda **kw: {})
     monkeypatch.setattr(runs.contract, "readiness", lambda *a, **kw: "ready")
     monkeypatch.setattr(runs.local_llm, "resolve", lambda cfg: ("", "合成"))
+    actual_ask = runs.inference.ask
     monkeypatch.setattr(runs.inference, "ask", ask)
     manager = runs.Runs(homecare_store.default_path(tmp_path), REGISTRY, root=tmp_path)
     shared = dict(registry=REGISTRY, inference_runs=manager, allowed={11})
@@ -464,6 +465,80 @@ def test_document_purpose_requires_the_document_route_and_its_owner(deferred):
         homecare_api.write(w.db, "document.suggest", body, **w.shared,
                            actor_context={"auth_method": "session", "staff_id": w.actor + 1})
     assert not w.queue and not w.db.execute("SELECT 1 FROM document_sessions").fetchone()
+
+
+@pytest.mark.parametrize("stage", ["composing", "before_spawn", "busy", "closed", "session_cancelled", "normal"])
+def test_document_suggestion_serializes_only_the_launch_with_cancellation(deferred, monkeypatch, stage):
+    from contextlib import contextmanager
+    import owned_process
+
+    w = deferred
+    events = []
+    purpose = runs.contract.Purpose(
+        "合成", "nursing.suggest.enabled", {"day": str}, lambda db, ids: w.pid,
+        lambda db, ids: ({"day": "2026-06-10"}, [1]), "合成", {"type": "object"}, 20, 100, 1,
+        lambda data, answer: "合成の候補")
+    monkeypatch.setitem(REGISTRY.inferences, w.code, purpose)
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+
+    def cancel():
+        homecare_api.write(w.db, "inference.cancel", dict(actor=w.actor, patient=w.pid, run=token), **w.shared)
+
+    def compose(day, items):
+        cancel()
+        return DRAFTER.compose(day, items)
+
+    if stage == "composing":
+        monkeypatch.setitem(REGISTRY.document_drafters, "nursing.note",
+                            replace(REGISTRY.document_drafters["nursing.note"], compose=compose))
+    token = w.start()["run"]
+
+    @contextmanager
+    def fds():
+        events.append("prepared")
+        if stage == "before_spawn":
+            cancel()
+        elif stage == "closed":
+            w.manager.close()
+        elif stage == "session_cancelled":
+            pipeline.cancel(w.db, w.manager.jobs[token].session, actor=w.actor)
+        elif stage == "busy":
+            w.db.execute("BEGIN IMMEDIATE")
+        yield {}
+
+    def wait_for_writer(delay):
+        events.append(("wait", w.manager.lock.locked()))
+        w.db.execute("ROLLBACK")
+        cancel()
+
+    def communicate(**kw):
+        events.append(("reply", w.manager.lock.locked()))
+        return '{"state":"answered","answer":{}}', ""
+
+    def launch(*args, **kw):
+        events.append(("launch", w.manager.lock.locked()))
+        return SimpleNamespace(returncode=0, communicate=communicate)
+
+    monkeypatch.setattr(owned_process, "_inherited_fds", fds)
+    monkeypatch.setattr(owned_process.subprocess, "Popen", launch)
+    if stage == "busy":
+        monkeypatch.setattr(runs, "time", SimpleNamespace(monotonic=runs.time.monotonic, time=runs.time.time,
+                                                         sleep=wait_for_writer))
+    try:
+        w.queue.pop()()
+    finally:
+        if w.db.in_transaction:
+            w.db.execute("ROLLBACK")
+    if stage == "normal":
+        assert events == ["prepared", ("launch", True), ("reply", False)]
+        assert w.poll(token)["state"] == "done" and w.state() == "closed"
+    else:
+        expected = [] if stage == "composing" else ["prepared"]
+        if stage == "busy":
+            expected.append(("wait", False))
+        assert events == expected
+        assert w.state() == ("failed" if stage == "closed" else "cancelled")
+        assert documents.row(w.db, w.note["document_id"])["version"] == w.note["version"]
 
 
 def test_cancellation_while_waiting_for_inference_discards_the_late_answer(deferred, monkeypatch):

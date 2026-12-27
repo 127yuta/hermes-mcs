@@ -269,8 +269,43 @@ class Runs:
         except (OSError, sqlite3.Error, ValueError):
             pass  # begin also retires expired sessions.
 
+    @contextmanager
+    def _spawn_guard(self, db, job, unchanged, latest):
+        # Never queue behind a writer while holding the cancellation lock.
+        # Retry only BEGIN, never a failed launch or COMMIT.
+        timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+        until = min(latest, time.monotonic() + timeout / 1000)
+        while True:
+            with self.lock, ExitStack() as guard:
+                if self.closed or job.state != "running":
+                    raise inference.StaleRequest
+                db.execute("PRAGMA busy_timeout=0")
+                try:
+                    guard.enter_context(store.transaction(db))
+                except sqlite3.OperationalError as error:
+                    if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                        raise
+                finally:
+                    db.execute(f"PRAGMA busy_timeout={timeout}")
+                if db.in_transaction:
+                    if not unchanged():
+                        raise inference.StaleRequest
+                    if time.monotonic() >= latest:
+                        raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
+                    yield
+                    return
+            remaining = until - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
+            time.sleep(min(0.05, remaining))
+
     def _document(self, db, job, work, allowed, cfg):
         asked = False
+
+        def active_session():
+            return db.execute(
+                "SELECT 1 FROM document_sessions WHERE session_id=? AND document_id=? AND actor_staff_id=? "
+                "AND state='running' AND expires_at>=?", (job.session, job.target, job.actor, time.time())).fetchone() is not None
 
         def ask(material):
             nonlocal asked
@@ -291,7 +326,11 @@ class Runs:
                     if isinstance(error, store.Conflict):
                         raise
                     raise pipeline.CandidateUnavailable from None
-            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root, source=source)
+            with self.lock:
+                if self.closed or job.state != "running":
+                    raise pipeline.CandidateUnavailable
+            state, value = inference.ask(db, self.registry, job.code, material, cfg, root=self.root, source=source,
+                                         spawn_guard=lambda latest: self._spawn_guard(db, job, active_session, latest))
             if state != "done":
                 raise pipeline.CandidateUnavailable
             return value
@@ -323,38 +362,9 @@ class Runs:
             with self.lock:
                 return not self.closed and job.state == "running"
 
-        @contextmanager
-        def spawn_guard(latest):
-            # Never queue behind a writer while holding the cancellation lock.
-            # Retry only BEGIN, never a failed launch or COMMIT.
-            timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
-            until = min(latest, time.monotonic() + timeout / 1000)
-            while True:
-                with self.lock, ExitStack() as guard:
-                    if self.closed or job.state != "running":
-                        raise inference.StaleRequest
-                    db.execute("PRAGMA busy_timeout=0")
-                    try:
-                        guard.enter_context(store.transaction(db))
-                    except sqlite3.OperationalError as error:
-                        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
-                            raise
-                    finally:
-                        db.execute(f"PRAGMA busy_timeout={timeout}")
-                    if db.in_transaction:
-                        if not unchanged():
-                            raise inference.StaleRequest
-                        if time.monotonic() >= latest:
-                            raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
-                        yield
-                        return
-                remaining = until - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
-                time.sleep(min(0.05, remaining))
-
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
-                             source=job.source, checkpoint=checkpoint, spawn_guard=spawn_guard)
+                             source=job.source, checkpoint=checkpoint,
+                             spawn_guard=lambda latest: self._spawn_guard(db, job, unchanged, latest))
 
     def _work(self, job, data, cfg):
         state, value, reason = "unavailable", None, None
