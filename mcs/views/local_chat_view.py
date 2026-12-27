@@ -946,6 +946,11 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
             # A post read again names its unit as the room's column does now (a separation included), so a
             # comparison of saved posts is decided by the pairing of this read, not the one they were saved in.
             message, = messages
+            if message.get("source_hash") and table_exists(view.db, "message_revisions"):
+                # Same snapshot and revision numbering as patient_context_view.state_items.
+                message["source_revision"] = view.db.execute(
+                    "SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=?",
+                    (message["message_id"],)).fetchone()[0]
             message["unit_id"] = projects[0]
             # Every room of the unit at this read: two posts read apart compare only when each read holds both.
             message["unit_project_ids"] = list(projects)

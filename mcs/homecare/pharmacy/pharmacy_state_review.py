@@ -6,6 +6,7 @@ import time
 
 import homecare_links
 import homecare_records as records
+import homecare_visits
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
 import patient_state_sources
@@ -47,11 +48,12 @@ def _events(db, patient, *, history=None):
     return [_event(r) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
 
 
-def _publication(patient, ctx):
+def _publication(db, patient, ctx, *, limit=None, detail=None):
     read = getattr(ctx.care_events, "patient_read", None)
     if read:
         try:
-            found = read(patient, patient_state_sources.reports)
+            found = read(patient, patient_state_sources.reports, ledger_patient=patient, limit=limit, detail=detail,
+                         link_heads=lambda projects: homecare_links.room_history_heads(db, projects=projects))
         except (OSError, sqlite3.Error):
             found = None
         if found is not None:
@@ -96,20 +98,45 @@ def _identify(row, patient, link):
     row["needs_review"] = False
 
 
-def _material(db, patient, ctx, *, observations=None):
+def _sources(db, patient, ctx, *, observations=None, reference=False, first=False, detail=None):
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     records.get(db, "patient", patient)
-    data = _publication(patient, ctx)
     available = table_exists(db, "pharmacy_state_reviews")
-    events = _events(db, patient) if available else []
-    links = homecare_links.room_history_heads(db, projects=data["rooms"])
+    # Reviews are append-only. A detail lookup needs the current edition, not every past decision.
+    events = _events(db, patient) if available and not reference else []
+    head = events[0]["review_id"] if events else None
+    if available and reference:
+        head = db.execute("SELECT MAX(review_id) FROM pharmacy_state_reviews WHERE patient_id=?", (patient,)).fetchone()[0]
+    physical = list(witnesses.observations(db, patient, observations))
+    limit = 20 if first and not head and not physical else None
+    data = _publication(db, patient, ctx, limit=limit, detail=detail)
+    links = data.pop("links", None)
+    if links is None:
+        links = homecare_links.room_history_heads(db, projects=data["rooms"])
+    editions = data.pop("editions", {})
+    if "total" in data:
+        data["total"] += len(physical)
+    data["items"].extend(physical)
+    for row in data["items"]:
+        _identify(row, patient, links.get(row["source"]["row_key"], 0))
+    # Include all currently accessible citations, even when the first page omits some. Changes to
+    # another source, the care period or the effective day must invalidate the open comparison.
+    periods = baselines.periods(db, patient) if head and data["items"] else []
+    data.update(patient_id=patient, available=available, periods=periods)
+    data["view_key"] = payload_hash([patient, data["status"], (data.get("snapshot") or {}).get("generation_id"),
+                                     sorted(links.items()), head, periods, homecare_visits.site_today(),
+                                     sorted(editions.items()), sorted(row["key"] for row in
+                                                                     (physical if editions else data["items"]))])
+    return data, events, links
+
+
+def _material(db, patient, ctx, *, observations=None, first=False):
+    data, events, links = _sources(db, patient, ctx, observations=observations, first=first)
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
     prior = {(r["kind"], r["row_key"], r["source_id"], r["link"], e["item"]) for e in confirmed.values()
              for r in e["sources"]}
-    data["items"].extend(witnesses.observations(db, patient, observations))
     for row in data["items"]:
         source = row["source"]
-        _identify(row, patient, links.get(source["row_key"], 0))
         event = confirmed.get(row["key"])
         if event and event["sources"] == [source]:
             row["confirmation"] = dict(event["scope"], method=event["decision"], method_label=_METHODS[event["decision"]],
@@ -118,11 +145,18 @@ def _material(db, patient, ctx, *, observations=None):
         elif (source["kind"], source["row_key"], source["source_id"], source["link"], row["item"]) in prior:
             row["needs_review"] = True
     data["items"].sort(key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0, row["key"]), reverse=True)
-    witnesses.cancelled_pairs(db, patient, data["items"], events)
-    pairs = comparisons.comparisons(data["items"], events)
-    data.update(patient_id=patient, available=available, pairs=pairs, reviews=[], changes=[],
-                conflicts=[pair for pair in pairs if pair["pending"]])
-    data["periods"] = baselines.periods(db, patient) if data["items"] else []
+    witnesses.cancelled_pairs(db, patient, data["items"], events, rooms=data["rooms"], links=links, status=data["status"])
+    # Keep adjacency over the full sequence. Without any human decisions only witnessed
+    # observations can conflict. Never cut off a past decision or a pending comparison.
+    visible = None
+    if first and not events and len(data["items"]) > 20:
+        visible = {row["key"] for row in data["items"][:20]}
+        visible.update(row["key"] for row in data["items"] if "witness" in row)
+    pairs = comparisons.comparisons(data["items"], events, visible=visible)
+    previous = data.pop("previous", {})
+    if previous:
+        pairs = [pair for pair in pairs if previous[pair["rows"][1]] == pair["rows"][0]]
+    data.update(pairs=pairs, conflicts=[pair for pair in pairs if pair["pending"]])
     data["reviews"] = rechecks.pending(data["items"], data["periods"], events)
     disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
     for row in data["items"]:
@@ -147,19 +181,16 @@ def summary(db, patient, ctx, *, observations=None):
     return {k: data[k] for k in ("status", "conflicts", "reviews", "changes")}
 
 
-def _view_key(data):
-    # A still-visible citation must not leave a withdrawn second citation or comparison on screen.
-    return payload_hash([data["patient_id"], data["status"], (data.get("snapshot") or {}).get("generation_id"),
-                         [(row["key"], row["version"]) for row in data["items"]],
-                         [(pair["key"], pair["version"]) for pair in data["pairs"] if pair.get("resolution")],
-                         [(check["key"], check["status"]) for check in data["reviews"]],
-                         [change["key"] for change in data["changes"]]])
-
-
 def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
-    data, _ = _material(db, patient, ctx)
-    identity = {"patient_id": patient, "view_key": _view_key(data)}
+    if "detail" in params or "history" in params:
+        detail = params.get("detail")
+        if "detail" in params and (not isinstance(detail, str) or len(detail) != 64):
+            raise records.InvalidFields(["key"])
+        data, _, _ = _sources(db, patient, ctx, reference=True, detail=detail)
+    else:
+        data, _ = _material(db, patient, ctx, first="archive" not in params)
+    identity = {"patient_id": patient, "view_key": data["view_key"]}
     if data.get("snapshot"):
         identity["snapshot"] = data["snapshot"]
     if "detail" in params:
@@ -191,7 +222,8 @@ def read(db, params, ctx):
 def _first(data):
     """Keep every live comparison and outstanding reason, plus the latest twenty observations."""
     used = {row["key"] for row in data["items"][:20]}
-    used.update(row["key"] for row in data["items"] if row.get("needs_review") or row.get("counterpart_cancelled"))
+    used.update(row["key"] for row in data["items"] if row.get("needs_review")
+                or row.get("counterpart_cancelled") or row.get("counterpart_missing"))
     used.update(_references(data))
     data["items"] = [row for row in data["items"] if row["key"] in used]
     data["pairs"] = [pair for pair in data["pairs"] if all(key in used for key in pair["rows"])]
@@ -200,7 +232,7 @@ def _first(data):
 
 
 def _screen(data):
-    data["total"] = len(data["items"])
+    data.setdefault("total", len(data["items"]))
     data.pop("snapshot", None)
     data.pop("conflicts")
     data.pop("periods")
@@ -227,7 +259,6 @@ def supplement(db, ctx, patient, channel, data):
     if material.get("snapshot") != data["snapshot"] or set(material["rooms"]) != set(projects):
         data["state_comparison"] = {"patient_id": patient, "status": "unavailable"}
         return
-    material["view_key"] = _view_key(material)
     data["state_comparison"] = _brief(_screen(material))
 
 

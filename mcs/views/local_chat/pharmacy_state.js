@@ -7,17 +7,30 @@ const stateScenes = {breakfast: "朝食", lunch: "昼食", dinner: "夕食", bed
 const stateRoles = {prepare: "準備", carry: "持参", remind: "声かけ", assist: "介助", check: "確認", none: "該当なし", unknown: "不明"};
 const stateButton = (label, run) => el("button", label, "text-button", {type: "button", onclick: run});
 const stateTime = stamp => Number.isFinite(stamp) ? fmt(stamp) : "不明";
-const stateWhen = row => (row.confirmation || row.witness)?.observed_at?.replace("T", " ") || row.observed_day ||
-  (row.observed_text ? row.observed_text + "（日付不明）" : "観察日不明");
-const stateStatus = row => row.counterpart_cancelled ? "比較先の取消を再確認" : row.witness ? row.source_label : row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
+function stateWhen(row) {
+  const end = (row.confirmation || row.witness)?.observed_at?.replace("T", " ") || row.observed_day;
+  if (!end) return row.observed_text ? row.observed_text + "（日付不明）" : "観察日不明";
+  return row.observed_from && row.observed_from !== end.slice(0, 10) ? row.observed_from + " 〜 " + end : end;
+}
+const stateStatus = row => row.counterpart_missing ? "比較先を再確認" : row.counterpart_cancelled ? "比較先の取消を再確認" : row.witness ? row.source_label : row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
   "確認 " + postTime(row.confirmation.at) + "・" + row.confirmation.method_label : "確認の記録なし";
+
+function stateEdition(source) {
+  return source.kind === "attachment_ocr" ? "添付 " + source.attachment_id + "・" + source.page + "ページ"
+    : "第" + source.revision + "版";
+}
 
 function stateDetails(row, rooms) {
   const checked = row.confirmation, fresh = rooms[row.source.project_id];
   const when = [["対象", row.subject_label], ["情報源", [row.profession, row.source_label].filter(Boolean).join("・")],
     ["観察", stateWhen(row)], ["記録", stateTime(row.recorded_at)], ["取得", stateTime(row.acquired_at)]];
-  if (fresh) when.push(["元の投稿", "投稿 " + row.source.message_id + "・第" + row.source.revision + "版"],
-    ["部屋の解析", [stateTime(fresh.generated), fresh.analysis_label].filter(Boolean).join("・")], ["公開", stateTime(fresh.published)]);
+  if (fresh) {
+    const source = row.source;
+    when.push([source.kind === "attachment_ocr" ? "添付資料" : "元の投稿",
+      "投稿 " + source.message_id + "・" + stateEdition(source)]);
+    when.push(["解析で見つけた時点", stateTime(row.found_at)], ["部屋の解析状況", fresh.analysis_label || "不明"],
+      ["概要作成", stateTime(fresh.generated)], ["公開", stateTime(fresh.published)]);
+  }
   if (checked) when.push(["確認", [stateTime(checked.at), checked.actor_name, checked.method_label].join("・")],
     ["確認範囲", [checked.target, checked.place, stateScenes[checked.scene], checked.informant,
       checked.starts_on && checked.starts_on + " 〜 " + checked.ends_on].filter(Boolean).join("・")]);
@@ -230,7 +243,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
     if (available && edit()) {
       const text = pair.rows.map(key => {
         const row = rows.get(key);
-        return [stateWhen(row), row.source_label, row.text, "第" + row.source.revision + "版"].join("・");
+        return [stateWhen(row), row.source_label, row.text, stateEdition(row.source)].join("・");
       }).join(" ／ ");
       box.append(action({...pair, text}, {kind: "resolve", label: "この2件を整理", spec: [
         ["decision", "整理結果（必須）", "select", {"": "選択してください", ...stateResolutions}],
@@ -264,8 +277,10 @@ function pharmacyStateReview(patientId, current, brief = null) {
   function checkRow(check, rows, available) {
     const status = {due: "未確認", planned: "予定・実施未確認", future: "今後の予定", stale: "変更元を再確認"};
     const who = rows.get(check.rows[0]).confirmation;
-    const target = [who.target, who.place, stateScenes[who.scene], stateRoles[who.role]].filter(Boolean).join("・");
-    const basis = "生活の変更 " + check.premise.exception_id + "・第" + check.premise.version + "版";
+    const target = who ? [who.target, who.place, stateScenes[who.scene], stateRoles[who.role]].filter(Boolean).join("・")
+      : "訂正後の原文を確認してください。";
+    const basis = (check.premise.transition_id ? "退院照合 " + check.premise.transition_id :
+      "生活の変更 " + check.premise.exception_id) + "・第" + check.premise.version + "版";
     const box = el("details", null, "hc-details", el("summary", null, "",
       el("span", check.day + "　" + check.reason), el("span", status[check.status], "hc-quiet")),
       el("p", target), el("p", basis, "hc-quiet"));
@@ -328,7 +343,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
       for (const pair of pending) nodes.push(pairRow(pair, rows, data.available));
     }
     if (data.reviews?.length) {
-      nodes.push(el("h4", "生活の変更に伴う見直し"));
+      nodes.push(el("h4", data.reviews.some(row => row.premise.transition_id) ? "退院や生活の変更に伴う見直し" : "生活の変更に伴う見直し"));
       for (const check of data.reviews) nodes.push(checkRow(check, rows, data.available));
     }
     nodes.push(...remaining);

@@ -91,11 +91,20 @@ def message_artifacts(db, rows):
     return arts_by_mid
 
 
+def _context_bodies(db, rows, artifacts):
+    """Only hydrate page candidates in this classification batch, never the coverage tail."""
+    wanted = [r["message_id"] for r in rows if r["body_state"] in (None, "full") and r["message_id"] in artifacts]
+    if not wanted:
+        return {}
+    return {(pid, origin, digest): body for pid, origin, digest, body in db.execute(
+        "SELECT project_id, message_id, content_hash, body_text FROM messages WHERE message_id IN ("
+        + ",".join("?" * len(wanted)) + ") AND (body_state IS NULL OR body_state='full')", wanted)}
+
+
 def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
-                     excluded_project_ids=()):
+                     excluded_project_ids=(), context_scope=None, limit=None):
     """One provenance record per message — the derived-row view — as
-    (record, by_kind, art_rows); facts/relations are filled by the
-    caller only for the records it returns (a `limit` page)."""
+    (record, by_kind, art_rows); context is filled only for the requested page."""
     params = []
     conditions = []
     if project_id is not None:
@@ -118,7 +127,11 @@ def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
     # stay resident for every message merely to count whole-scope coverage.
     while rows := cursor.fetchmany(500):
         arts_by_mid = message_artifacts(db, rows)
-        for msg in rows:
+        page = rows[:limit] if context_scope else ()
+        bodies = _context_bodies(db, page, arts_by_mid)
+        if limit is not None:
+            limit -= len(page)
+        for position, msg in enumerate(rows):
             mid = msg["message_id"]
             art_rows = arts_by_mid.get(mid, [])
             by_kind = extraction_kind_map(art_rows, msg["content_hash"],
@@ -139,6 +152,11 @@ def _message_records(db, project_id, *, inference_target: str = CURRENT_VERSION,
                                          for k in ('semantic_facts_v4', 'canonical_projection'))
                              else _record_state(msg, by_kind)),
                    "extraction": by_kind}
+            if position < len(page):
+                # Pass the body to the verifier only. Neither scope returns this temporary field.
+                body = bodies.get((msg["project_id"], mid, msg["content_hash"])) or ""
+                rec["patient_context"] = message_patient_context(
+                    db, dict(rec, body_text=body), context_scope, by_kind=by_kind, art_rows=art_rows)
             yield rec, by_kind, art_rows
 
 
@@ -387,12 +405,10 @@ def _records_coverage(db, scope, project_id, limit, *, excluded_project_ids=()):
 
     def counted_records():
         for rec, by_kind, art_rows in _message_records(
-                db, project_id, excluded_project_ids=excluded_project_ids):
+                db, project_id, excluded_project_ids=excluded_project_ids, context_scope=scope, limit=limit):
             if limit is None or len(records) < limit:
                 rec["facts"], rec["relations"] = _fact_relations(
                     by_kind, art_rows, scope)
-                rec["patient_context"] = message_patient_context(
-                    db, rec, scope, by_kind=by_kind, art_rows=art_rows)
                 records.append(rec)
             yield rec
 

@@ -112,7 +112,8 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
   try {
     hc.meta = {modules: [], visit_kinds: {care: "訪問"}};
     let fail = false;
-    sandbox.api = async kind => {
+    sandbox.api = async (kind, params) => {
+      if (hc.scope === "mine") assert.equal(params.scope, "mine");
       calls.push(kind);
       if (fail) throw new Error("取得失敗");
       return structuredClone(answer);
@@ -134,6 +135,13 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
       assert.match(content(box), /合成の固定引用/);
     }
     assert.deepEqual(calls, ["hc/sheet-brief", "hc/sheet-brief"]);
+    hc.scope = "mine";
+    hc.scopeResolved = {patients: [7], projects: [11]};
+    delete answer.data.digest;
+    const mine = await visit(11);
+    assert.match(content(mine), /普段 8割.*今回 3割/);
+    assert.equal(mine.querySelector(".brief-digest"), null);
+    hc.scope = "all";
     answer.data.state_comparison = {patient_id: 7, status: "unavailable"};
     const unavailable = await visit(11);
     assert.match(content(unavailable), /普段との比較は未確認/);
@@ -149,5 +157,22 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
   }
 });
 
-module.exports = [whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
+const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
+  const first = {...observation, observed_day: "2026-12-03", observed_from: "2026-12-01", found_at: 1768454000,
+    source: {...observation.source, kind: "attachment_ocr", attachment_id: 4, page: 2}, counterpart_missing: true};
+  const check = {rows: [first.key], status: "stale", reason: "退院後に再確認", day: "2026-12-04",
+    premise: {kind: "discharge", transition_id: 2, version: 3}};
+  respond(() => ({...data, rooms: {11: {analysis_label: "解析完了", generated: 1768455000}},
+    items: [first], reviews: [check]}));
+  const text = content(await show());
+  assert.match(text, /2026-12-01 〜 2026-12-03/);
+  assert.match(text, /投稿 8・添付 4・2ページ/);
+  assert.match(text, /部屋の解析状況.*解析完了.*概要作成/s);
+  assert.match(text, /退院照合 2・第3版/);
+  assert.match(text, /比較先を再確認/);
+  assert.doesNotMatch(text, /undefined|生活の変更 2|この理由の確認を記録/);
+  assert.equal(writes.length, 0);
+});
+
+module.exports = [whenPharmacy(collected("state observation provenance", checkSourcePeriod)), whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
   whenPharmacy(collected("state patient and range", checkLate))];
