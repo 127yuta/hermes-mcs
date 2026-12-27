@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 import sys
 
-CASES = Path(__file__).resolve().parents[2] / "evaluation/v150_homecare/previsit_handoff.json"
+CASES = Path(__file__).resolve().parents[2] / "evaluation/previsit_handoff.json"
 COUNTS = ("round_trips", "taps", "scrolls", "wrong_patient", "misclicks", "hesitations",
           "lost_edits", "return_failures")
 GROUPS = {"role": ("assigned", "cover"), "experience": ("new", "experienced"),
