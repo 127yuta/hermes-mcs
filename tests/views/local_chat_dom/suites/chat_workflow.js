@@ -850,8 +850,17 @@ async function checkChatVisitFlow() {
   let hold = null;
   const holdRead = kind => {let release; hold = {kind, wait: new Promise(resolve => {release = resolve;})}; return () => {hold = null; release();};};
   sandbox.hcPost = async () => {writes += 1; return {};};
-  sandbox.api = async (kind, values) => {
+  const signals = new Map(), originalAbort = sandbox.AbortController;
+  let fault = null;
+  sandbox.AbortController = AbortController;
+  sandbox.api = async (kind, values, {signal} = {}) => {
     asked.push(kind);
+    signals.set(kind, signal);
+    if (fault?.kind === kind) {
+      const error = fault;
+      fault = null;
+      throw error;
+    }
     if (hold?.kind === kind) {const wait = hold.wait; hold.kind = null; await wait;}  // only the first such read waits
     if (kind === "people") return {items: people};
     if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
@@ -875,8 +884,28 @@ async function checkChatVisitFlow() {
     await flush();
     const opener = byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open");
     assert.ok(opener, "the feed offers the visit flow");
+    const finishRead = holdRead("hc/schedule");
     opener.onclick();
     await flush();
+    sheet().querySelector(".chat-switcher-close").onclick();
+    assert.ok(signals.get("hc/schedule")?.aborted && signals.get("people")?.aborted);
+    finishRead();
+    await flush();
+    assert.equal(sheet(), null);
+    opener.onclick();
+    await flush();
+    const finishRounds = holdRead("hc/rounds");
+    kindButton("facility").onclick();
+    kindButton("today").onclick();
+    kindButton("facility").onclick();
+    assert.equal(asked.filter(k => k === "hc/rounds").length, 1, "one in-flight read across picker tabs");
+    sheet().querySelector(".chat-switcher-close").onclick();
+    assert.equal(signals.get("hc/rounds").aborted, true);
+    fault = {kind: "hc/rounds", code: "connection_failed"};
+    opener.onclick();
+    finishRounds();
+    await flush();
+    assert.equal(asked.filter(k => k === "hc/rounds").length, 1, "opening the picker does not request the rounds");
     // Today's visits in schedule order; unopenable ones stay listed with the reason and next step.
     assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "12", "14"], "only openable visits can be chosen");
     const invalid = sheet().querySelectorAll(".chat-flow-row").filter(row => row.className.includes("invalid"));
@@ -886,19 +915,36 @@ async function checkChatVisitFlow() {
     assert.doesNotMatch(content(sheet().querySelector(".chat-flow-list")), /訪問番号/, "the picker shows no visit ID");
     kindButton("mine").onclick();
     assert.deepEqual(picks().map(node => node.dataset.visit), ["11", "14"], "自分の担当 keeps the operator's visits");
+    pick(14).onclick();
     kindButton("facility").onclick();
+    await flush();
+    const error = sheet().querySelector(".read-problem");
+    assert.match(content(error), /巡回/);
+    kindButton("today").onclick();
+    assert.equal(pick(14).querySelector(".chat-flow-order").textContent, "1");
+    kindButton("facility").onclick();
+    await sheet().querySelector(".read-problem").querySelector("button").onclick();
+    await flush();
     assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 施設 \/ 1階[\s\S]*合成 四郎[\s\S]*101号[\s\S]*連携していません/,
       "rounds list by facility, with the room and the reason");
     kindButton("today").onclick();
-    // The order is the order chosen.
-    pick(14).onclick();
+    // The order is the order chosen, including the pick before the failed read.
     pick(12).onclick();
     assert.equal(pick(14).querySelector(".chat-flow-order").textContent, "1");
     assert.equal(pick(12).querySelector(".chat-flow-order").textContent, "2");
     const start = sheet().querySelector(".chat-flow-start");
     assert.equal(start.textContent, "選んだ2人を順に開く");
+    fault = {kind: "hc/schedule", code: "connection_failed"};
     start.onclick();
     await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "feed");
+    const retry = bar()[0].querySelector(".chat-flow-retry");
+    assert.equal(document.activeElement, retry);
+    const requests = asked.length;
+    retry.onclick();
+    retry.onclick();
+    await flush();
+    assert.equal(asked.slice(requests).filter(k => k === "hc/schedule").length, 1);
     assert.equal(sheet(), null);
     assert.equal(run("chatWorkspace.activeKey"), "p201", "the first chosen patient opens");
     assert.equal(bar().length, 1, "one flow bar, in the current column");
@@ -945,9 +991,14 @@ async function checkChatVisitFlow() {
     run("chatFlow.back = null");
     const one = bar()[0].querySelector(".chat-flow-next");
     const beforeCount = asked.filter(k => k === "hc/schedule").length;
+    fault = {kind: "people", name: "TimeoutError"};
     one.onclick();
     one.onclick();
     assert.equal(asked.filter(k => k === "hc/schedule").length, beforeCount + 1);
+    await flush();
+    assert.equal(run("chatWorkspace.activeKey"), "p201");
+    assert.equal(run("chatFlow.at"), 0);
+    bar()[0].querySelector(".chat-flow-retry").onclick();
     await flush();
     assert.equal(run("chatWorkspace.activeKey"), "p202");
     assert.ok(col("p202").querySelector(".chat-flow-bar"), "the bar moves with the flow");
@@ -957,6 +1008,50 @@ async function checkChatVisitFlow() {
     assert.equal(run("chatFlow"), null);
     assert.equal(bar().length, 0);
 
+    for (const change of [{project_id: 205}, {link_kind: "facility_group"}]) {
+      opener.onclick();
+      await flush();
+      pick(11).onclick();
+      fault = {kind: "hc/schedule", code: "connection_failed"};
+      sheet().querySelector(".chat-flow-start").onclick();
+      await flush();
+      const previous = people[0];
+      people[0] = {...previous, ...change};
+      await bar()[0].querySelector(".chat-flow-retry").onclick();
+      assert.equal(run("chatFlow"), null);
+      assert.equal(run("chatWorkspace.activeKey"), "p202");
+      assert.equal(bar()[0].querySelector(".chat-flow-retry"), null);
+      people[0] = previous;
+      run("chatPeopleCache = null");
+    }
+    for (const error of [{status: 403, code: "connection_failed"}, {name: "AbortError"}, {status: 500}]) {
+      fault = {kind: "hc/schedule", ...error};
+      await run(`startChatFlow([{visitId: 11, patientId: 1}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+      assert.equal(run("chatFlow"), null);
+      assert.equal(bar()[0].querySelector(".chat-flow-retry"), null);
+    }
+    for (const leave of ["actor", "staff", "patient", "column", "dismiss"]) {
+      opener.onclick();
+      await flush();
+      kindButton("mine").onclick();
+      pick(11).onclick();
+      fault = {kind: "hc/schedule", code: "connection_failed"};
+      sheet().querySelector(".chat-flow-start").onclick();
+      await flush();
+      const button = bar()[0].querySelector(".chat-flow-retry");
+      assert.ok(button);
+      const before = visits[0];
+      if (leave === "actor") run("hc.actor = 8");
+      if (leave === "staff") visits[0] = {...before, staff_id: 8};
+      if (leave === "patient") visits[0] = {...before, patient_id: 2};
+      if (leave === "column") run('setActiveChatColumn("feed"); setActiveChatColumn("p202")');
+      if (leave === "dismiss") bar()[0].querySelector(".chat-flow-dismiss").onclick();
+      await button.onclick();
+      assert.equal(run("chatFlow"), null, leave);
+      assert.equal(run("chatWorkspace.activeKey"), "p202", leave);
+      visits[0] = before;
+      run("hc.actor = 7");
+    }
     // One patient visited twice: one column, each step keeps its own visit ID.
     await run(`startChatFlow([{visitId: 11, patientId: 1, name: "合成 一郎"}, {visitId: 14, patientId: 1, name: "合成 一郎"}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
     await flush();
@@ -1143,6 +1238,8 @@ async function checkChatVisitFlow() {
     assert.equal(writes, 0, "the flow writes nothing");
     assert.ok(asked.every(kind => ["people", "hc/schedule", "hc/rounds", "chats", "hc/sheet-brief", "patients", "hc/days", "hc/meetings-on"].includes(kind) || !/post|write/.test(kind)));
   } finally {
+    if (originalAbort) sandbox.AbortController = originalAbort;
+    else delete sandbox.AbortController;
     sandbox.api = saved.api;
     sandbox.hcPost = saved.hcPost;
     sandbox.setScreen = saved.setScreen;

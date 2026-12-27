@@ -3247,6 +3247,7 @@ function setActiveChatColumn(key, {scroll = false} = {}) {
   // Choosing another column while one is maximized first returns to the full deck.
   if (chatWorkspace.maximized && chatWorkspace.maximized !== key) chatRestoreLayout({focus: false});
   chatWorkspace.activeKey = key;
+  if (chatFlow?.retry && chatFlow.retry.active !== key) syncChatFlowBars();
   chatWorkspace.columns.forEach(k => chatColumn(k).el?.classList.toggle("chat-col-active", k === key));
   syncChatMobileVisibility();
   const cs = chatColumn(key);
@@ -4055,12 +4056,12 @@ let chatFlowSheet = null;
 let chatFlowEnded = null;   // why the last flow ended, shown in the column the reader is on until dismissed
 let chatPeopleCache = null; // {sig, generation, map: patient_id -> {project, state}}
 function chatFlowAvailable() {return Boolean(hc.enabled);}
-async function chatPeopleMap({refresh = false} = {}) {
+async function chatPeopleMap({refresh = false, signal} = {}) {
   const sig = chatScopeSig(), generation = state.generation ?? null;
   if (!refresh && chatPeopleCache?.sig === sig && chatPeopleCache.generation === generation && chatPeopleCache.map) return chatPeopleCache.map;
   const entry = {sig, generation, map: null};
   chatPeopleCache = entry;
-  const data = await api("people", scopeParams({}));
+  const data = await api("people", scopeParams({}), {signal});
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   const map = new Map();
   for (const row of data.items) {
@@ -4106,12 +4107,11 @@ function chatFlowRoundSteps(rounds, people) {
   }));
 }
 // The day's candidates by kind, in the schedule's own order (time, or the round order).
-async function chatFlowCandidates(date) {
-  const [schedule, rounds, people] = await Promise.all([api("hc/schedule", {date}), api("hc/rounds", {date}), chatPeopleMap()]);
+async function chatFlowCandidates(date, signal) {
+  const [schedule, people] = await Promise.all([api("hc/schedule", {date}, {signal}), chatPeopleMap({signal})]);
   if (!Array.isArray(schedule?.visits)) throw new Error("予定の応答を読み取れませんでした。");
   const visits = schedule.visits.filter(visit => scopeAllowsPatient(visit.patient_id)).map(visit => chatFlowStep(visit, people));
-  const facility = chatFlowRoundSteps(rounds, people);
-  return {today: visits, mine: hc.actor == null ? null : visits.filter(visit => visit.staffId === hc.actor), facility};
+  return {today: visits, mine: hc.actor == null ? null : visits.filter(visit => visit.staffId === hc.actor), people};
 }
 function chatFlowWhen(step, date) {
   return visitWhen({visit_date: step.visitDate || date, start_time: step.time});
@@ -4134,7 +4134,26 @@ function openChatFlow(opener = document.activeElement) {
   const start = el("button", "選んだ患者を順に開く", "button button-primary chat-flow-start", {type: "button", disabled: true});
   const close = el("button", "閉じる", "button chat-switcher-close", {type: "button"});
   const picked = [];   // steps in the order chosen
-  let data = null, kind = "today";
+  sheet.controller = globalThis.AbortController ? new AbortController() : null;
+  const signal = sheet.controller?.signal;
+  const current = () => chatFlowSheet === sheet && chatScopeSig() === sig;
+  const loadingRounds = el("p", "施設の巡回を読み込んでいます…", "state-note", {role: "status"});
+  let data = null, kind = "today", roundNotice = null;
+  const readRounds = async () => {
+    if (!current() || roundNotice === loadingRounds) return;
+    if (roundNotice?.contains(document.activeElement)) kinds.querySelector(".active")?.focus({preventScroll: true});
+    roundNotice = loadingRounds;
+    list.replaceChildren(loadingRounds);
+    try {
+      const result = await api("hc/rounds", {date}, {signal});
+      if (!current()) return;
+      data.facility = chatFlowRoundSteps(result, data.people);
+    } catch (error) {
+      if (!current()) return;
+      roundNotice = readProblem("施設の巡回を読み込めませんでした。", error, readRounds);
+    }
+    if (kind === "facility") draw();
+  };
   const sync = () => {
     start.disabled = !picked.length;
     start.textContent = picked.length ? `選んだ${picked.length}人を順に開く` : "選んだ患者を順に開く";
@@ -4152,6 +4171,11 @@ function openChatFlow(opener = document.activeElement) {
       button.setAttribute("aria-pressed", String(on));
     }
     if (!data) return;  // still reading: the list says so
+    if (kind === "facility" && !data.facility) {
+      if (!roundNotice) return readRounds();
+      list.replaceChildren(roundNotice);
+      return;
+    }
     const rows = data[kind];
     if (rows === null) {
       list.replaceChildren(el("p", "操作者を選ぶと、自分が担当する訪問が出ます。画面上部で操作者を選んでください。", "state-note"));
@@ -4204,7 +4228,7 @@ function openChatFlow(opener = document.activeElement) {
   const read = async () => {
     list.replaceChildren(el("p", "今日の予定を読み込んでいます…", "state-note"));
     try {
-      const result = await chatFlowCandidates(date);
+      const result = await chatFlowCandidates(date, signal);
       if (chatFlowSheet !== sheet) return;
       if (chatScopeSig() !== sig) {list.replaceChildren(el("p", "範囲が変わりました。閉じて開き直してください。", "state-note")); return;}
       data = result;
@@ -4215,6 +4239,7 @@ function openChatFlow(opener = document.activeElement) {
     }
   };
   start.onclick = () => {
+    if (chatFlowSheet !== sheet) return;
     const steps = [...picked];
     closeChatFlow({restore: false});
     startChatFlow(steps, {sig, date});
@@ -4236,6 +4261,7 @@ function closeChatFlow({restore = true} = {}) {
   const sheet = chatFlowSheet;
   if (!sheet) return;
   chatFlowSheet = null;
+  sheet.controller?.abort();
   setModal(sheet.querySelector(".chat-flow-panel"), false);
   const opener = sheet.opener;
   sheet.remove();
@@ -4246,11 +4272,11 @@ function closeChatFlow({restore = true} = {}) {
 function startChatFlow(steps, {sig, date}) {
   if (!steps.length) return Promise.resolve(false);
   chatFlowEnded = null;
-  chatFlow = {sig, date, steps, at: -1, actor: hc.actor ?? null};
+  chatFlow = {sig, date, steps, at: -1, actor: hc.actor ?? null, current: careScopeGuard()};
   return chatFlowGo(0);
 }
 // Every step checks again before it opens: same scope, the visit still on the day's schedule
-// for the same patient and not cancelled, the link still allowed. A failed check ends the flow.
+// for the same patient and not cancelled, the link still allowed. Only a lost connection permits an explicit retry.
 // The step opens only where it was asked for: a reader who left the chat screen (or whose
 // button went) while the schedule was read is not pulled back; the flow stops and says why.
 async function chatFlowGo(at, {from = null} = {}) {
@@ -4265,7 +4291,7 @@ async function chatFlowGo(at, {from = null} = {}) {
     syncChatFlowBars({focus: true});
     return false;
   };
-  if (chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
+  if (!flow.current() || chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
   const facility = step.from === "facility";
   let current, member;
   try {
@@ -4276,14 +4302,21 @@ async function chatFlowGo(at, {from = null} = {}) {
     if (facility && step.roundId != null && visit?.round_id === step.roundId) {
       member = chatFlowRoundSteps(rounds, people).find(row => row.roundId === step.roundId && row.visitId === step.visitId);
     }
-  } catch {
+  } catch (error) {
     if (chatFlow !== flow) return false;
+    if (!left() && flow.current() && chatScopeSig() === flow.sig && error?.status == null &&
+        (error?.code === "connection_failed" || error?.name === "TimeoutError")) {
+      flow.retry = {at, active, link};
+      syncChatFlowBars({focus: true});
+      return false;
+    }
     return end("予定を確かめられなかったため、訪問の流れを止めました。「訪問の順に開く」から選び直してください。");
   }
   if (chatFlow !== flow) return false;
-  if (chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
+  if (!flow.current() || chatScopeSig() !== flow.sig) return end("範囲か操作者が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。");
   if (left()) return end("読み込み中に画面を移ったため、次の患者を開かずに訪問の流れを止めました。「訪問の順に開く」から選び直してください。");
-  if (!current || current.patientId !== step.patientId || chatFlowProblem(current) || current.project == null) {
+  if (!current || current.patientId !== step.patientId || chatFlowProblem(current) || current.project == null ||
+      current.visitDate !== flow.date || (step.project != null && (current.project !== step.project || current.linkKind !== step.linkKind))) {
     return end(`${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の予定が変わったため、訪問の流れを終えました。「訪問の順に開く」から選び直してください。`);
   }
   if (step.from === "mine" && (flow.actor == null || current.staffId !== flow.actor)) {
@@ -4300,6 +4333,7 @@ async function chatFlowGo(at, {from = null} = {}) {
   if (!chatWorkspace.columns.includes(chatKey(current.project)) && chatPatientColumnCount() >= CHAT_PATIENT_COLUMN_LIMIT) {
     return end(`患者の列が${CHAT_PATIENT_COLUMN_LIMIT}人まで開いているため、${step.name}（${chatFlowWhen(step, flow.date)}の訪問）の列を開けませんでした。不要な列を閉じてから、「訪問の順に開く」から選び直してください。`);
   }
+  flow.retry = null;
   flow.steps[at] = {...step, ...current};
   flow.at = at;
   if (current.linkKind === "facility_group") {
@@ -4320,32 +4354,46 @@ function endChatFlow() {
 // The bar of the flow sits in the current patient's column: where the visit stands, the
 // next patient by name and ID, and the visit's own memo, message and task.
 function chatFlowEntryText() {
-  return chatFlow ? `訪問の順 ${chatFlow.at + 1}/${chatFlow.steps.length}` : "訪問の順に開く";
+  return chatFlow ? `訪問の順 ${(chatFlow.retry?.at ?? chatFlow.at) + 1}/${chatFlow.steps.length}` : "訪問の順に開く";
 }
 function syncChatFlowBars({focus = false} = {}) {
   for (const cs of chatColumnState.values()) cs.el?.querySelector(".chat-flow-bar")?.remove();
+  if (chatFlow?.retry && (hc.mode !== "chats" || hc.linkRequest !== chatFlow.retry.link ||
+      chatWorkspace.activeKey !== chatFlow.retry.active || !chatFlow.current() || chatScopeSig() !== chatFlow.sig)) chatFlow = null;
   const feedOpen = chatColumnState.get("feed")?.el?.querySelector(".chat-flow-open");
   for (const cs of chatColumnState.values()) for (const node of cs.el?.querySelectorAll(".chat-flow-open") || []) node.textContent = chatFlowEntryText();
-  if (!chatFlow && chatFlowEnded) {
+  const pending = chatFlow?.retry;
+  if (pending || (!chatFlow && chatFlowEnded)) {
     // An ended flow says why where the reader is looking (the selected column, which stays
     // shown when the feed is folded, a column is maximized or the phone shows one column).
     const cs = chatColumnState.get(chatWorkspace.activeKey);
     if (!cs?.el) return;
     const bar = el("section", null, "chat-flow-bar chat-flow-ended", {"aria-label": "訪問の流れ"});
-    const repick = el("button", "選び直す", "button button-primary chat-flow-repick", {type: "button", "aria-haspopup": "dialog"});
+    const repick = el("button", "選び直す", pending ? "text-button chat-flow-repick" : "button button-primary chat-flow-repick", {type: "button", "aria-haspopup": "dialog"});
     // Closing the picker returns to 「訪問の順に開く」 when the feed is shown, else to this column's head
     // (a folded feed, a maximized column or the phone's single column hide the feed's button).
     const feedCs = chatColumnState.get("feed");
     repick.onclick = () => {
+      chatFlow = null;
       chatFlowEnded = null;
       syncChatFlowBars();
       openChatFlow(feedOpen && feedCs && chatColumnShown(feedCs) ? feedOpen : cs.headEls?.title || null);
     };
     const dismiss = el("button", "閉じる", "text-button chat-flow-dismiss", {type: "button"});
-    dismiss.onclick = () => {chatFlowEnded = null; syncChatFlowBars(); chatFocusHead(cs);};
-    bar.append(el("p", chatFlowEnded, "chat-flow-reason", {role: "status"}), el("div", null, "chat-flow-moves", repick, dismiss));
+    dismiss.onclick = () => endChatFlow();
+    const moves = el("div", null, "chat-flow-moves");
+    if (pending) {
+      const retry = el("button", "もう一度確かめる", "button button-primary chat-flow-retry", {type: "button"});
+      bindReadButton(retry, () => chatFlowGo(pending.at, {from: retry}), () =>
+        retry.isConnected && chatFlow?.retry === pending && pending.active === chatWorkspace.activeKey &&
+        hc.mode === "chats" && pending.link === hc.linkRequest);
+      moves.append(retry);
+    }
+    moves.append(repick, dismiss);
+    const reason = pending ? `${pending.at + 1}人目の予定を確認できませんでした。` : chatFlowEnded;
+    bar.append(el("p", reason, "chat-flow-reason", {role: "status"}), moves);
     cs.el.querySelector(".chat-col-head").after(bar);
-    if (focus && hc.mode === "chats") repick.focus({preventScroll: true});
+    if (focus && hc.mode === "chats") moves.firstElementChild.focus({preventScroll: true});
     return;
   }
   const step = chatFlow?.steps[chatFlow.at];

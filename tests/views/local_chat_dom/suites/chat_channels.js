@@ -381,7 +381,7 @@ async function checkChatFlowFromFacilityRounds() {
   const round = [visit(31, 5, "合成 五郎", "201号"), visit(32, 6, "合成 六郎", "202号")];
   const people = [{patient_id: 5, project_id: 205, mcs_state: "in_scope"},
     {patient_id: 6, project_id: 206, mcs_state: "in_scope", link_kind: "facility_group"}];
-  let members = round;
+  let members = round, dropRound = false;
   const asked = [];
   let writes = 0;
   sandbox.hcPost = async () => {writes += 1; return {};};
@@ -390,6 +390,10 @@ async function checkChatFlowFromFacilityRounds() {
     asked.push(kind);
     if (kind === "people") return {items: people};
     if (kind === "hc/schedule") return {visits: round.map(row => ({...row})), events: []};
+    if (kind === "hc/rounds" && dropRound) {
+      dropRound = false;
+      throw Object.assign(new Error("offline"), {code: "connection_failed"});
+    }
     if (kind === "hc/rounds") return {items: [{round_id: 1, facility_name: "合成 施設", unit_name: "2階", round_date: date,
       visits: members?.map(row => ({...row}))}]};
     if (kind === "chats") return {items: [], next_cursor: null, replies: []};
@@ -409,6 +413,7 @@ async function checkChatFlowFromFacilityRounds() {
     byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").onclick();
     await flush();
     kindButton("facility").onclick();
+    await flush();
     assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 施設 \/ 2階[\s\S]*合成 五郎[\s\S]*201号[\s\S]*合成 六郎[\s\S]*202号/,
       "the round lists its residents by facility and room");
     pick(31).onclick();
@@ -438,6 +443,7 @@ async function checkChatFlowFromFacilityRounds() {
       byId("timeline").querySelector(".chat-feed").querySelector(".chat-flow-open").onclick();
       await flush();
       kindButton("facility").onclick();
+      await flush();
     };
     const moved = {...round[1], residency_mismatch: 1, room_label: "転居先501号"};
     const duplicate = {...round[0], duplicate_patient: 1};
@@ -458,8 +464,9 @@ async function checkChatFlowFromFacilityRounds() {
     await flush();
     assert.equal(run("chatWorkspace.activeKey"), "p206", "the first step also checks for new duplicates");
     assert.match(run("chatFlowEnded"), /重複/);
-    for (const [after, reason] of [[[round[0], moved], /入居先が一致しません/],
+    for (const [after, reason, retry = false] of [[[round[0], moved], /入居先が一致しません/],
       [[round[0]], /巡回の予定/], [[round[0], {...round[1], room_label: "203号"}], /入居先/],
+      [[round[0], {...round[1], residency_id: 44}], /入居先/, true],
       [null, /予定を確かめられなかった/]]) {
       members = round;
       await openRound();
@@ -469,9 +476,11 @@ async function checkChatFlowFromFacilityRounds() {
       sheet().querySelector(".chat-flow-start").onclick();
       await flush();
       assert.equal(run("chatWorkspace.activeKey"), "p205");
+      dropRound = retry;
       members = after;
       bar()[0].querySelector(".chat-flow-next").onclick();
       await flush();
+      if (retry) await bar()[0].querySelector(".chat-flow-retry").onclick();
       assert.equal(run("chatFlow"), null, "the schedule alone cannot confirm a resident of a round");
       assert.equal(run("chatWorkspace.activeKey"), "p205", "the shared room does not open");
       assert.match(content(col("p205").querySelector(".chat-flow-ended")), reason);
