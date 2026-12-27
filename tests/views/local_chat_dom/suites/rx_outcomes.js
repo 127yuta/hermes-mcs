@@ -101,10 +101,12 @@ async function outcomeWrite() {
   document.body.append(host);
   try {
     h.answers[route] = sample;
-    const panel = sandbox.proposalOutcomes({...proposal, version: 4});
+    let saved = 0;
+    const panel = sandbox.proposalOutcomes({...proposal, version: 4}, null, () => true, () => {saved++;});
     host.append(panel);
     panel.open = true;
     await panel.ontoggle();
+    assert.equal(saved, 0);
     button(panel, "再評価を記録").click();
     await settle();
     const form = panel.querySelector("form");
@@ -115,6 +117,7 @@ async function outcomeWrite() {
       ...body.values, patient_id: 1, actor: 1, inquiry_id: 3, version: 1, inquiry_version: 4, outcome_id: 22}}});
     await form.onsubmit({preventDefault() {}});
     await settle();
+    assert.equal(saved, 1);
     assert.equal(h.posts.length, 1);
     const [path, body] = h.posts[0];
     assert.equal(path, "api/hc/pharmacy/outcome.record");
@@ -169,12 +172,18 @@ async function specificUse() {
     const use = {patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
       prescription_id: 6, position: 1, drug_name: "合成薬A", observed_at: "2026-12-10T23:55", source_kind: "direct",
       kind: "use", result: "used", evaluator: "合成職員", informant: "本人", evidence: "合成の根拠"};
-    const row = {...proposal, version: 1, history: [use]};
+    const scope = {...use, outcome_id: 19, kind: "scope", result: "included", evidence: "同じ行の反映"};
+    const other = {...scope, outcome_id: 20, position: 2, result: "excluded", evidence: "別の処方行"};
+    const row = {...proposal, version: 1, history: [scope, other, {...use, review_on: "2026-12-13", round_review_on: "2026-12-15"}]};
     h.answers[route] = {...sample, items: [row]};
     const panel = sandbox.proposalOutcomes({patient_id: 1, inquiry_id: 3, version: 4}, use);
     host.append(panel);
     panel.open = true;
     await panel.ontoggle();
+    assert.match(content(panel), /同じ行の反映/);
+    assert.doesNotMatch(content(panel), /別の処方行|反映範囲未確認/);
+    assert.match(content(panel), /確認予定日　2026-12-13/);
+    assert.match(content(panel), /介入回の確認予定日　2026-12-15/);
     button(panel, "この使用回を再評価").click();
     await settle();
     const form = panel.querySelector("form");
