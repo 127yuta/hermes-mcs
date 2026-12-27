@@ -184,6 +184,8 @@ function recurrenceFields(form) {
   start.required = true; pick("kind").required = true;
   for (const input of form.querySelectorAll('input[type="date"]')) input.draftAccept = recurrenceDate;
   rule.dataset.draftChange = "true";
+  // An external visit starts as a one-off, with the last day disabled until a rule is chosen.
+  if (!rule.value) end.draftEnabledBy = {select: rule, allows: values => Boolean(values.get(rule))};
   // A manual Monday can equal the default and be absent from a sparse draft.
   // Restore the choice flag before the starting date emits its input event.
   const selected = el("input", null, "", {type: "checkbox", hidden: true, "data-draft-choice": ""});

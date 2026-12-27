@@ -107,13 +107,44 @@ function editorDraftTransport({request, status, live, restored}) {
     desired = held || !version ? undefined : null;
     return flush();
   }
-  return {start, change, flush, clear, stop};
+  function pause() {
+    cancel();
+    desired = undefined;
+    revision++;
+    if (!held && current()) show("invalid");
+  }
+  async function verify() {
+    if (!current() || !held) return false;
+    const expected = stored, token = version;
+    if (!await send("read")) return false;
+    if (version !== token || stored !== expected) {
+      stop();
+      show("conflict");
+      return false;
+    }
+    return current() && held;
+  }
+  async function retire() {
+    if (!await start() || held || !current()) return false;
+    cancel();
+    const at = ++revision;
+    desired = undefined;
+    // Invalidate the version even if the last read was empty. Another tab may still hold it.
+    tail = tail.then(async () => {
+      if (!current() || held || revision !== at || !await send("drop")) return false;
+      if (!current() || revision !== at) return false;
+      stop();
+      return true;
+    });
+    return tail;
+  }
+  return {start, change, flush, clear, stop, pause, verify, retire};
 }
 
 // Keep recovery separate from the ledger. Only explicitly bound editors can send a draft.
 // No key, value or receipt is written to browser storage, a URL or analytics.
 const editorDrafts = new WeakMap();
-const draftSelector = 'textarea, input[type=hidden][data-draft-dates], select:not([multiple]), input[type=checkbox][data-draft-choice], input:is([type=text],[type=tel],[type=date],[type=time],[type=datetime-local],[type=number],[type=email],:not([type]))';
+const draftSelector = 'textarea, input[type=hidden][data-draft-dates], input[type=hidden][data-draft-rows], select:not([multiple]), input[type=checkbox][data-draft-choice], input:is([type=text],[type=tel],[type=date],[type=time],[type=datetime-local],[type=number],[type=email],:not([type]))';
 function draftFields(form) {
   return [...form.querySelectorAll(draftSelector)].filter(field =>
     field.closest("[data-draft-bound]") === form && !field.readOnly &&
@@ -122,6 +153,66 @@ function draftFields(form) {
       [field.name, field.id, field.autocomplete].join(" ")));
 }
 const draftValue = field => field.type === "checkbox" ? field.checked : field.value;
+// Validate the entire sparse draft, including its controlling choices, before changing any field.
+function draftRestoreValues(form, fields, entries) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const values = new Map();
+  for (const pair of entries) {
+    if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0])) return null;
+    const [i, text] = pair, field = fields[i];
+    if (!field || values.has(field) ||
+        (field.type === "checkbox" ? typeof text !== "boolean" : typeof text !== "string") ||
+        (field.draftAccept && !field.draftAccept(text)) ||
+        (field.options && ![...field.options].find(o => o.value === text)?.matches(":enabled"))) return null;
+    values.set(field, text);
+  }
+  if (form.draftAccept && !form.draftAccept(values)) return null;
+  for (const field of values.keys()) {
+    if (!field.matches(":disabled")) continue;
+    const {select, container, allows} = field.draftEnabledBy || {};
+    if (!select?.matches("select[data-draft-change]:enabled") || !values.has(select) || !allows?.(values)) return null;
+    const group = field.closest("fieldset:disabled");
+    if (container) {
+      if (group !== container || field.disabled || container.parentElement.closest("fieldset:disabled")) return null;
+    } else if (group || !field.disabled) return null;
+  }
+  return values;
+}
+
+function applyDraftValues(form, values, current, valid, choose) {
+  const pending = new Set([...values.keys()].filter(f => f.matches(":disabled")));
+  const controls = new Set([...pending].map(field => field.draftEnabledBy.select));
+  const before = pending.size || form.draftAccept ? new Map() : null;
+  const assign = (field, text) => {
+    if (field.type === "checkbox") field.checked = text;
+    else field.value = text;
+  };
+  const signal = field => {
+    if (!current() || !field.isConnected) return;
+    const notify = type => field.dispatchEvent(Object.assign(new Event(type, {bubbles: true}),
+      {rxFilled: true, draftRestored: true}));
+    notify("input");
+    if (current() && field.isConnected &&
+        field.matches("select[data-draft-change], input[type=checkbox][data-draft-change]")) notify("change");
+  };
+  const ready = () => valid() && [...values.keys()].every(field => !field.matches(":disabled"));
+  if (!before && !choose("restore")) return false;
+  for (const [field, text] of values) {
+    before?.set(field, draftValue(field));
+    if (!pending.has(field)) assign(field, text);
+  }
+  // Only the editor's own change handler may enable a dependent field.
+  for (const field of controls) signal(field);
+  const enabled = !pending.size || ready();
+  if (enabled) {
+    for (const field of pending) assign(field, values.get(field));
+    for (const field of values.keys()) if (!controls.has(field)) signal(field);
+  }
+  if (!before || (enabled && ready() && [...values].every(([f, text]) => draftValue(f) === text) && choose("restore"))) return true;
+  for (const [field, text] of before) assign(field, text);
+  for (const field of before.keys()) signal(field);
+  return false;
+}
 function draftFieldSignature(field) {
   return [field.tagName, field.type, field.name, field.type === "checkbox" && field.value, field.getAttribute("aria-label"), field.placeholder,
     field.name ? null : field.closest("label")?.firstChild?.textContent, field.options && [...field.options].map(o => [o.value, o.disabled])];
@@ -132,6 +223,15 @@ async function draftDigest(value) {
 }
 function clearEditorDraft(form) {
   return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear();
+}
+async function retireEditorDraft(form) {
+  const binding = editorDrafts.get(form);
+  if (!binding) return !form.dataset.draftBound;
+  if (!await binding.retire() || editorDrafts.get(form) !== binding) return false;
+  binding.stop();
+  editorDrafts.delete(form);
+  delete form.dataset.draftBound;
+  return true;
 }
 function bindEditorDraft(form, identity, permitted = () => true) {
   if (!globalThis.crypto?.subtle || !form?.addEventListener) return;
@@ -153,6 +253,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     note.replaceChildren(text, ...controls);
   };
   const states = {
+    invalid: "入力途中の値があるため一時保存を待っています。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
     conflict: "別の画面で下書きが変わりました。この入力は一時保存していません。",
     unknown: "一時保存の結果を確認できません。入力を残したまま、通常の保存をお使いください。",
@@ -192,37 +293,22 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      const applicable = () => sameOwner() && form.isConnected && structure() &&
-        Array.isArray(entries) && entries.length && entries.every(pair => {
-          if (!Array.isArray(pair) || pair.length !== 2) return false;
-          const [i, text] = pair, field = fields[i];
-          return Number.isInteger(i) && field && !field.matches(":disabled") &&
-            (field.type === "checkbox" ? typeof text === "boolean" : typeof text === "string") &&
-            (!field.draftAccept || field.draftAccept(text)) &&
-            (!field.options || [...field.options].some(o => !o.disabled && o.value === text));
-        });
+      const applicable = () => sameOwner() && form.isConnected && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "前の下書きを破棄", "text-button", {type: "button"});
-      restore.onclick = () => {
-        if (composing) return;
-        if (!applicable() || changes().length) {
-          display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
-          return;
-        }
-        if (!choose("restore")) return;
+      restore.onclick = async () => {
+        if (composing || applying || !restore.isConnected) return;
+        if (restore.disabled) return;
+        restore.disabled = discard.disabled = true;
+        const verified = await stream.verify();
+        restore.disabled = discard.disabled = false;
+        if (!verified || !restore.isConnected || composing) return;
+        const values = applicable();
+        const refuse = () => display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
+        if (!values || changes().length) return refuse();
         applying = true;
         try {
-          for (const [i, text] of entries) {
-            if (fields[i].type === "checkbox") fields[i].checked = text;
-            else fields[i].value = text;
-          }
-          for (const [i] of entries) {
-            if (!sameOwner() || !fields[i].isConnected) break;
-            const notify = type => fields[i].dispatchEvent(Object.assign(new Event(type, {bubbles: true}),
-              {rxFilled: true, draftRestored: true}));
-            notify("input");
-            if (fields[i].matches("select[data-draft-change], input[type=checkbox][data-draft-change]")) notify("change");
-          }
+          if (!applyDraftValues(form, values, sameOwner, applicable, choose)) return refuse();
         } finally {applying = false;}
         if (sameOwner()) fields[entries[0][0]].focus();
       };
@@ -241,7 +327,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
         display("入力欄が変わりました。通常の保存をお使いください。");
         return;
       }
-      if (fields.some(f => f.validity?.badInput)) return;
+      if (fields.some(f => f.validity?.badInput)) return stream.pause();
       const values = changes();
       if (values.length) stream.change(JSON.stringify(values));
       else stream.clear();
@@ -257,14 +343,23 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       } else active.edit();
     }
   };
-  listen("focusin", begin);
+  listen("focusin", event => {
+    begin();
+    if (note.isConnected && !note.hidden && note.closest("[hidden]") && !event.target.closest("[hidden]")) {
+      const anchor = event.target.closest("label") || event.target;
+      if (anchor !== form && form.contains(anchor)) anchor.after(note);
+    }
+  });
   listen("beforeinput", begin);
   listen("compositionstart", () => {composing = true;});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);
   listen("focusout", () => {if (!composing) active?.stream.flush();});
-  editorDrafts.set(form, {clear() {
+  editorDrafts.set(form, {async retire() {
+    if (composing || applying) return false;
+    return !active || active.stream.retire();
+  }, clear() {
     if (!active) return;
     clearing = active.stream.clear();
     return clearing;

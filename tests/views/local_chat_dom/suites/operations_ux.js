@@ -740,6 +740,37 @@ async function checkEditorDraftTransport() {
     calls.length = 0;
     stream = open();
     await stream.start();
+    stream.stop();
+    for (const expired of [false, true]) {
+      calls.length = 0;
+      respond = ({version}) => {
+        if (version && expired) throw {status: 409};
+        return {version: version ? second : first, value: "元の入力"};
+      };
+      stream = open();
+      await stream.start();
+      assert.equal(await stream.retire(), false, "unresolved drafts require a choice");
+      assert.equal(await stream.verify(), false, "expired or changed drafts must not be restored");
+      assert.equal(choice.choose("restore"), false);
+      assert.equal(states.at(-1), "conflict");
+      assert.deepEqual(calls.map(c => c.version), ["", first]);
+    }
+    calls.length = 0;
+    respond = ({op}) => ({version: op === "read" ? first : second, value: null});
+    stream = open();
+    stream.change("送信予定");
+    assert.equal(await stream.retire(), true);
+    await runTimers();
+    assert.deepEqual(calls, [{op: "read", version: ""}, {op: "drop", version: first}]);
+    assert.equal(await stream.flush(), false);
+    calls.length = 0;
+    stream = open();
+    await stream.start();
+    stream.change("数値の前半");
+    stream.pause();
+    await runTimers();
+    assert.equal(calls.length, 1);
+    assert.equal(states.at(-1), "invalid");
     stream.change("交代前");
     active = false;
     await runTimers();
@@ -783,25 +814,28 @@ async function checkEditorDraftComposition() {
     assert.equal(field.value, "", "an active composition must not be overwritten");
     emit("compositionend");
     restore.click();
+    await settle();
+    assert.equal(calls[1].op, "read");
+    assert.equal(calls[1].version, "a".repeat(64));
     assert.equal(field.value, "以前の合成記録");
     emit("compositionstart");
     field.value = "へん";
     emit("input");
     emit("focusout");
     await runTimers();
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     field.value = "変更した合成記録";
     emit("compositionend");
     await runTimers();
-    assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1], {path: "api/hc/editor-draft", actor: 1, key: calls[0].key, op: "save", write_level: "nonclinical_write",
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[2], {path: "api/hc/editor-draft", actor: 1, key: calls[0].key, op: "save", write_level: "nonclinical_write",
       version: "a".repeat(64), value: JSON.stringify([[0, field.value]])});
     assert.match(content(form), /一時保存済み（未登録）/);
     hc.meta.write_level = "read_only";
     field.value = "権限変更後";
     emit("input");
     await runTimers();
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
   } finally {
     form.remove();
     globalThis.connectByParent = initialConnect;

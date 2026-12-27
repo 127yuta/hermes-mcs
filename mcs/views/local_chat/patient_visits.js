@@ -480,11 +480,21 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
   form.prepend(el("div", null, "visit-form-title", el("h4", name), el("span", patientRef(patient)[1], "hc-quiet")));
   form.querySelector('[name="note"]').maxLength = 500;
   // The actual times sit under the status and show only while it is 実施.
-  const status = form.querySelector('[name="status"]');
-  const actual = visitActualGroup(VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`).closest(".hc-field")));
-  status.closest(".hc-field").after(actual);
   const field = key => form.querySelector(`[name="${key}"]`);
-  const type = field("kind");
+  const status = field("status"), type = field("kind");
+  const times = VISIT_ACTUAL_SPEC.map(([key]) => field(key));
+  const actual = visitActualGroup(times.map(input => input.closest(".hc-field")));
+  status.closest(".hc-field").after(actual);
+  // Check the proposed kind before applying even a status-only draft. Only sync() can unlock the times.
+  form.draftAccept = values => {
+    const next = values.get(status) ?? status.value;
+    if (record && next !== record.status && !canChange("core.visit", record.status, next)) return false;
+    return next === "done" ? canChangeDoneVisit(values.get(type) ?? type.value) : !times.some(input => values.has(input));
+  };
+  field("actual_end_next_day").setAttribute("data-draft-choice", "");
+  for (const input of times) {
+    input.draftEnabledBy = {select: status, container: actual, allows: values => values.get(status) === "done"};
+  }
   visitCausePicker(patient.patient_id, field("cause"), field("cause_ref"));
   field("purpose_note").maxLength = field("outcome").maxLength = 100;
   field("request_note").maxLength = 200;
