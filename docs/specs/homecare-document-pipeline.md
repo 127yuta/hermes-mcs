@@ -152,6 +152,7 @@
 | `document` | 生成を入れた後の文書（`get` と同じ形。未記入の必須項目は `missing` に入る） |
 | `candidates` | 検査を通った候補（項目 → 値）。保存はしていない |
 | `held` | 検査が保留にした候補（項目 → `{"value": 値, "reason": 符号}`）。保存はしていない |
+| `held_sources`（該当する原文があるときだけ） | 保留した抜粋の照合に使った原文（項目 → 文字列）。紙面に出さない選択欄で、`core.excerpt` の対象となる原文が1件だけあり、4,000文字以内の場合に返す。下書きの現在の文からは補わず、台帳には保存しない |
 | `dropped` | 落とした候補（項目 → 理由）。理由は `unknown_item`・`not_candidate_item`・`item_not_allowed`・`empty`・`invalid_value`・`no_evidence` と、検査の符号 |
 | `candidate_state` | `ok`（返す候補か保留の候補がある）・`none`（候補が無い。すべて落とした場合を含む）・`unavailable`（作る先が止まっている・混んでいる）・`invalid`（候補の形が壊れている） |
 

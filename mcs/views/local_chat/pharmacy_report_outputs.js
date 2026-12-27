@@ -1,6 +1,6 @@
 "use strict";
 // A visit may have several addressees. Names on legacy letters never identify a print group.
-function pharmacyReportOutputs(month) {
+function pharmacyReportOutputs(month, target = null) {
   const root = el("div", null, "report-outputs actor-restricted", {tabIndex: -1});
   const range = monthDates(month + "-01"), today = siteToday();
   const day = el("input", null, "", {type: "date", min: range.start, max: range.end, required: true,
@@ -12,6 +12,17 @@ function pharmacyReportOutputs(month) {
   const valid = () => scope() && hc.view === view;
   let generation = 0, printing = false, savingDay = null, writable = canWriteNonclinical();
   const current = turn => turn === generation && valid() && root.isConnected;
+  let showAll = false;
+  if (target?.current() && target.month === month) {
+    printing = Boolean(target.day);
+    if (printing) day.value = target.day;
+    showAll = target.showAll;
+  } else target = null;
+  // A return carries the date and filter, never the selected papers, their contents or the review.
+  root.reportPlace = () => ({month, day: printing ? day.value : null, showAll});
+  const sameRow = row => target && row.document_id === target.id && row.patient_id === target.patient &&
+    row.visit_id === target.visit && row.organization_id === target.organization &&
+    row.contact_id === target.contact && row.recipient_kind === target.relation;
   root.refreshActor = () => {
     if (!valid()) {generation++; root.replaceChildren();}
     else if (printing && writable !== canWriteNonclinical()) return load();
@@ -35,8 +46,12 @@ function pharmacyReportOutputs(month) {
   function drawMonth(items, count) {
     const all = el("input", null, "", {type: "checkbox"});
     const list = el("div");
-    const draw = () => list.replaceChildren(outputList(all.checked ? items : items.filter(row => row.message),
-      line, "記録が見つからない訪問はありません。", "行"));
+    all.checked = Boolean(target?.showAll);
+    const draw = () => {
+      showAll = all.checked;
+      const rows = showAll ? items : items.filter(row => row.message);
+      list.replaceChildren(outputList(rows, line, "記録が見つからない訪問はありません。", "行", target ? rows.findIndex(sameRow) : -1));
+    };
     all.onchange = draw;
     status.textContent = "確認が必要な訪問 " + count + "件";
     body.append(el("label", null, "hc-check", all, "出力・提供の記録がある報告も表示"), list);
@@ -66,10 +81,11 @@ function pharmacyReportOutputs(month) {
     for (const rows of groups.values()) body.append(reportPrintGroup(rows, canPrint, showDay, setSaving));
     if (other.length) body.append(el("h4", "まとめて印刷できない報告"),
       el("p", "下書き・訂正中は確定していないため印刷できません。旧様式は報告ごとに確認してください。", "hc-quiet"),
-      outputList(other, line, ""));
+      outputList(other, line, "", "件", target ? other.findIndex(sameRow) : -1));
   }
 
   async function load() {
+    if (generation) target = null;
     const turn = ++generation;
     body.replaceChildren();
     day.hidden = !printing;
@@ -91,6 +107,11 @@ function pharmacyReportOutputs(month) {
           "表示範囲内に確定した訪問記録はありません。範囲外の患者は含みません。";
       } else if (printing) drawDay(result.items, turn);
       else drawMonth(result.items, result.missing_visit_count);
+      if (target?.current() && result.items.filter(sameRow).length === 1 && canFocusCareReturn()) {
+        const links = body.querySelectorAll(`[data-report-document="${target.id}"]`);
+        if (links.length === 1) focusReadingStart(links[0]);
+      }
+      target = null;
     } catch (error) {
       if (!current(turn)) return;
       status.textContent = "";
@@ -135,8 +156,22 @@ function reportDocumentLink(row, label) {
   const workTarget = document_id ? {patient: patient_id, visit: row.visit_id,
     documentKind: "pharmacy.visit_report", organization: row.organization_id, contact: row.contact_id,
     relation: row.recipient_kind} : null;
-  return el("button", label || title + " を開く", "text-button", {type: "button", onclick: () =>
-    openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id), ...(workTarget ? {workTarget} : {})})});
+  const link = el("button", label || title + " を開く", "text-button", {type: "button"});
+  if (document_id) link.dataset.reportDocument = String(document_id);
+  link.onclick = () => {
+    const place = link.closest(".report-outputs")?.reportPlace?.();
+    const target = place && workTarget ? {...workTarget, back: reportReturn(place, workTarget, document_id)} : workTarget;
+    return openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id), workTarget: target});
+  };
+  return link;
+}
+
+// Only the original operator and scope can return to this row. No URL or browser storage is involved.
+function reportReturn(place, target, id) {
+  const allowed = careScopeGuard(), request = scopeRequest;
+  const current = () => allowed() && request === scopeRequest && scopeAllowsPatient(target.patient);
+  return {label: "報告の一覧に戻る", current, open: () => current() &&
+    setScreen("office", {section: "outputs", reportTarget: {...place, ...target, id, current}})};
 }
 
 function reportPrintGroup(rows, canPrint, reload, setSaving) {

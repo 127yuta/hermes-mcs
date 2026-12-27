@@ -2979,6 +2979,7 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
   .care-paper tbody tr { break-inside: auto; }
   .care-paper + .care-paper { break-before: page; }
 }
+.sheet-related > .sheet-tools:has(.document-detail:not(:empty)) { grid-column: 1 / -1; }
 .document-editor { display: grid; gap: var(--space-12); min-width: 0; }
 /* Making the visit reports of one visit record: one column, the recipients and results as plain lists. */
 .visit-report-form > * { grid-column: 1 / -1; }

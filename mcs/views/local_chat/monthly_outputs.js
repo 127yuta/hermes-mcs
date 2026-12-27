@@ -59,7 +59,7 @@ function outputPeriod(month, change) {
   return el("div", null, "output-period", move("前月", -1), pick, move("翌月", 1), now);
 }
 
-function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section = hc.outputSection || "", recipient} = {}) {
+function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section = hc.outputSection || "", recipient, reportTarget} = {}) {
   const current = hcScreen(); closeDetail(); markPatient(null);
   shell.heading("出力・実績", "月の訪問を確認し、相手別の予定表と渡した記録を管理する");
   hc.outputMonth = month;
@@ -82,7 +82,10 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
   for (const module of hc.meta.modules || []) {
     const reports = hc.modules[module.name]?.reportOutputs;
     if (reports) panels.set("reports", ["報告", () => {
-      hc.outputSection = "reports"; return reports(month);
+      hc.outputSection = "reports";
+      const target = reportTarget;
+      reportTarget = null;
+      return reports(month, target);
     }]);
   }
   hcMain(officePage("outputs", page));
@@ -100,13 +103,15 @@ function showOutputs({month = hc.outputMonth || siteToday().slice(0, 7), section
 }
 
 // The counters never truncate the result. More rows are inserted next to the button, in keyboard order.
-function outputList(items, draw, empty, unit = "件") {
+function outputList(items, draw, empty, unit = "件", through = -1) {
   const list = el("div", null, "output-list");
   if (!items.length) {list.append(el("p", empty, "hc-quiet")); return list;}
   const more = el("button", null, "text-button output-more", {type: "button"});
   let position = 0;
   const append = () => {
-    const rows = items.slice(position, position + 20).map(draw);
+    // A return from an editor restores pages that had already been expanded.
+    const end = position === 0 && through >= 0 ? (1 + Math.floor(through / 20)) * 20 : position + 20;
+    const rows = items.slice(position, end).map(draw);
     const advanced = position !== 0;
     position += rows.length;
     more.before(...rows);
@@ -223,4 +228,5 @@ function monthReview(month, reload) {
   load();
   return box;
 }
-officeScreens.register("outputs", {label: "出力・実績", order: 50, show: () => showOutputs()});
+officeScreens.register("outputs", {label: "出力・実績", order: 50, show: ({reportTarget} = {}) =>
+  showOutputs(reportTarget?.current() ? {month: reportTarget.month, section: "reports", reportTarget} : {})});

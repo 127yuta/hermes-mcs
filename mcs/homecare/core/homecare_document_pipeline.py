@@ -343,8 +343,16 @@ def finish(db, registry, session_id, values, *, candidates=None, candidate_state
     if refusal is not None:
         raise refusal
     screened = _screen_candidates(registry.document_checks, kept, dropped, candidate_state, texts)
-    feedback.bind_candidates(db, registry, registry.document_schema(row["kind"], row["schema_version"]), session_id,
-                             screened["candidates"], screened["held"])
+    schema = registry.document_schema(row["kind"], row["schema_version"])
+    feedback.bind_candidates(db, registry, schema, session_id, screened["candidates"], screened["held"])
+    # 選択欄の原文は、採用済みの抜粋や手編集した下書きと異なり得る。照合に使った1件だけを
+    # 保留の応答に添える。応答には版・担当・患者の再検査があり、原文は保存しない。
+    if screened["held"]:
+        originals = {f.item: texts[f.item][0] for f in schema.fields
+                     if f.item in screened["held"] and f.paper == "none" and "core.excerpt" in f.checks
+                     and len(texts.get(f.item, ())) == 1 and len(texts[f.item][0]) <= checks.MAX_SOURCE_CHARS}
+        if originals:
+            screened["held_sources"] = originals
     return {"document": document, **screened}
 
 

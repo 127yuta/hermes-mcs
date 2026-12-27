@@ -11,7 +11,9 @@ function documentOpener(kind) {
 // A kind is made from a visit or for a period only when it is about one. An older server names no subjects.
 function documentFits(kind, visitId, period) {
   const subjects = hc.meta?.document_subjects?.[kind];
-  return !subjects || ((visitId == null || subjects.includes("encounter")) && (!period || subjects.includes("period")));
+  // Older visit makers predate subjects. Never infer that a period is supported.
+  if (subjects == null) return !period;
+  return Array.isArray(subjects) && (visitId == null || subjects.includes("encounter")) && (!period || subjects.includes("period"));
 }
 const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
 
@@ -38,10 +40,17 @@ function documentMakers(patientId, {visitId, period}, made, onChanged) {
     if (!open || !documentFits(kind, visitId, period)) continue;
     if (!canDraftClinical()) return el("p", canWriteNonclinical() ?
       "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet");
-    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, ...(period ? {period} : {}), onChanged, done: documentId => {
-      add.close();
-      made(documentId);
-    }}));
+    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => {
+      const allowed = documentIntent(patientId);
+      const valid = () => allowed() && canDraftClinical() && documentOpener(kind) === open && documentFits(kind, visitId, period);
+      if (!valid()) return el("p", "作成できる文書を確認するため、画面を更新してください。", "hc-caution");
+      const maker = open({patientId, visitId, ...(period ? {period} : {}), onChanged, done: documentId => {
+        if (!valid() || !maker.isConnected || !add.area.contains(maker)) return;
+        add.close();
+        made(documentId, kind);
+      }});
+      return maker;
+    });
     const note = documentKinds[kind].note;
     box.append(add.button, ...(note ? [el("p", note, "hc-quiet")] : []), add.area);
   }
@@ -62,11 +71,15 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
   const about = item => (visitId == null || item.visit_id === visitId) &&
     (!period || JSON.stringify(item.period) === JSON.stringify(period));
   const pendingConfirmations = new Map();
-  let shown = null, selection = 0;
-  const valid = () => box.isConnected && hc.patient === patientId;
+  let shown = null, selection = 0, choosing = false;
+  const valid = () => box.isConnected && hc.patient === patientId && scopeAllowsPatient(patientId);
   const toggle = id => list.querySelector(`button[data-document="${id}"]`);
-  function open(documentId, button) {
-    const intent = ++selection;
+  function open(item, button, origin = null) {
+    const documentId = item.document_id;
+    if (choosing || scopeLeavePending(box) || !valid() || (button && button !== toggle(documentId))) return;
+    // A delayed jump must not stack another discard question over an existing leave decision.
+    choosing = hasEditors(detail);
+    const intent = ++selection, allowed = documentIntent(patientId);
     leaveEditors(detail, () => {
       const previous = shown, closing = previous === documentId;
       shown = closing ? null : documentId;
@@ -81,9 +94,28 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       }
       const back = el("button", `文書 ${documentId} の行に戻る`, "text-button", {type: "button", onclick: () =>
         focusRegisterSection(box, toggle(documentId) || list)});
-      detail.replaceChildren(back, documentEditor(documentId, {patientId, onChanged: moved}));
+      const links = [back];
+      if (origin?.current()) {
+        const returnToList = el("button", origin.label, "text-button", {type: "button"});
+        returnToList.onclick = () => {
+          if (choosing || scopeLeavePending(box)) return;
+          if (!origin.current()) {
+            returnToList.disabled = true;
+            returnToList.textContent = "表示範囲が変わりました。報告の一覧を開き直してください。";
+            return;
+          }
+          return leaveEditors(hc.page, origin.open, {
+            current: () => returnToList.isConnected && valid() && origin.current()}).catch(fail);
+        };
+        links.push(returnToList);
+      }
+      detail.replaceChildren(...links, documentEditor(documentId, {patientId, onChanged: moved,
+        selection: () => selection, ...documentTarget(item)}));
       if (button) focusRegisterSection(box, detail);
-    }, {current: () => intent === selection && valid() && Boolean(toggle(documentId))}).catch(fail);
+    }, {current: () => intent === selection && valid() && allowed() &&
+      (button ? toggle(documentId) === button : Boolean(toggle(documentId)))}).catch(fail).finally(() => {
+        if (intent === selection) choosing = false;
+      });
   }
   function row(item, organizations) {
     const button = el("button", null, "text-button", {type: "button", "data-document": String(item.document_id)});
@@ -94,25 +126,32 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       button.setAttribute("aria-label", `${documentTitle(item)}（文書 ${item.document_id}）を${button.textContent}`);
     };
     button.syncExpanded();
-    button.onclick = () => open(item.document_id, button);
+    button.onclick = () => open(item, button);
     const tone = EDITABLE_DOCUMENT.includes(item.status) ? "hc-caution" : "hc-quiet";
     const summary = el("div", null, "", el("h4", documentTitle(item)), el("p", documentRowText(item, organizations), tone));
-    summary.openDocument = () => {if (shown !== item.document_id) open(item.document_id, button);};
+    summary.matchesWorkTarget = target => target.patient === patientId && Number.isSafeInteger(target.visit) &&
+      Number.isSafeInteger(target.organization) && Boolean(target.relation) && target.visit === item.visit_id &&
+      target.documentKind === item.kind && target.organization === item.recipient?.organization_id &&
+      target.contact === item.recipient?.contact_id && target.relation === item.recipient?.relation;
+    summary.openDocument = target => {if (shown !== item.document_id) open(item, button, target?.back);};
     return el("li", null, "document-row", {"data-document-id": String(item.document_id)},
       registerRecord(summary, item, "document_id"), button);
   }
-  async function refresh(created = null, uncertain = null) {
+  async function refresh(created = null, uncertain = null, kind = null) {
     const intent = selection;
-    const scope = careScopeGuard();
+    const scope = careScopeGuard(), requested = documentIntent(patientId);
     if (uncertain != null) pendingConfirmations.set(uncertain, scope);
-    const {current, signal} = reads.begin(() => valid() && scope() && scopeAllowsPatient(patientId));
+    const {current, signal} = reads.begin(() => valid() && scope());
     status.textContent = "文書を読み込んでいます…";
     let rows, organizations;
     try {
       const [answer, register] = await Promise.all([read("hc/documents", {patient_id: patientId}, {signal}),
         read("hc/organizations", {picker: "1"}, {signal}).catch(() => null)]);
       if (!current()) return;
-      if (!Array.isArray(answer?.documents) || answer.documents.some(item => item.patient_id !== patientId)) {
+      if (!requested()) throw new Error("表示の切り替え中に取得したため、もう一度お試しください。");
+      if (!Array.isArray(answer?.documents) || answer.documents.some(item => !Number.isSafeInteger(item?.document_id) ||
+          item.document_id < 1 || item.patient_id !== patientId) ||
+          new Set(answer.documents.map(item => item.document_id)).size !== answer.documents.length) {
         throw new Error("患者と文書を照合できませんでした。");
       }
       rows = answer.documents.filter(about);
@@ -120,6 +159,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     } catch (error) {
       if (!current()) return;
       status.textContent = "";
+      bundle.replaceChildren();
       list.replaceChildren(el("li", null, "", readProblem("文書の一覧を読み込めませんでした。", error, () => refresh())));
       return;
     }
@@ -147,8 +187,9 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
       detail.dataset.editingDocument = "";
       detail.replaceChildren();
     }
-    if (created != null && selection === intent && shown !== created && rows.some(item => item.document_id === created)) {
-      open(created);
+    if (created != null && selection === intent && shown !== created) {
+      const item = rows.find(row => row.document_id === created && row.kind === kind);
+      if (item) open(item);
     }
   }
   const moved = update => {
@@ -156,7 +197,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     onChanged?.(update);
     return refresh(null, update?.uncertain ? update.documentId : null);
   };
-  const made = documentId => {onChanged?.(); return refresh(documentId);};
+  const made = (documentId, kind) => {onChanged?.(); return refresh(documentId, null, kind);};
   const makers = documentMakers(patientId, {visitId, period}, made, moved);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   const ready = refresh();

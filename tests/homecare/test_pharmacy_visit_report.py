@@ -923,6 +923,7 @@ def test_report_excerpts_are_choices_from_the_current_record(world):
     result = pipeline.complete(world.db, REGISTRY, job, actor=world.pharmacist, allowed=None, suggest=True,
                                ask=lambda data: {"candidates": {"guidance": "合成の説明。"}, "held": {}}, today=TODAY)
     assert result["candidates"] == {"guidance_excerpt": "合成の説明。"}
+    assert "held_sources" not in result
     assert result["document"]["values"]["guidance"] == original
     for selection, expected in (("合成の説明。", "合成の説明。"), ("", original), ("言い換え。", original),
                                 ("合成の説明。", "合成の説明。")):
@@ -949,6 +950,7 @@ def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with
     assert (result["candidates"], result["held"]) == (
         {}, {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}})
     assert result["document"]["values"]["guidance"] == original
+    assert result["held_sources"] == {"guidance_excerpt": original}
     world.save(document, {"guidance_excerpt": held})
     for _ in range(2):
         assert world.generate(document)["values"]["guidance"] == held
@@ -960,7 +962,9 @@ def test_an_adopted_held_excerpt_counts_only_for_the_record_it_was_compared_with
         assert world.generate(document)["values"]["guidance"] == corrected
     world.save(document, {"consultation_excerpt": ""})
     assert world.generate(document)["values"]["guidance"] == corrected  # ほかの欄の保存は採り直しでない
-    assert suggest()["held"] == {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}}
+    refreshed = suggest()
+    assert refreshed["held"] == {"guidance_excerpt": {"value": held, "reason": "unmarked_line"}}
+    assert refreshed["held_sources"] == {"guidance_excerpt": corrected}
     readopted = world.save(document, {"guidance_excerpt": held})  # 保存済みと同じ文を採り直す
     assert readopted["problems"] == ["selection_changed"]
     assert world.save_event() == {"version": readopted["version"], "items": [], "resaved": ["guidance_excerpt"]}
