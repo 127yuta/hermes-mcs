@@ -17,6 +17,8 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   const select = recipient.querySelector("select");
   let version = "", guard, pending, page = 0, opened = false;
   const label = "電話で聞く用件を選ぶ", toggle = button(label, () => {
+    const pendingResult = content.querySelector('[data-call-pending="true"]');
+    if (pendingResult) return pendingResult.focus();
     if (opened) return leaveEditors(root, () => {reset(); toggle.focus();});
     guard = contactGuard(id, current);
     opened = true;
@@ -176,6 +178,21 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   return root;
 }
 
+// Only the complete acknowledgement establishes that every reviewed result was stored.
+function verifiedTopicCall(record, body) {
+  if (record?.patient_id !== body.patient || !Array.isArray(record.items) ||
+      record.items.length !== body.topics.length || record.group_id !== record.items[0]?.contact_id) return false;
+  const ids = new Set();
+  return record.items.every((row, i) => {
+    const sent = body.topics[i];
+    if (!Number.isSafeInteger(row?.contact_id) || row.contact_id <= sent.after || ids.has(row.contact_id)) return false;
+    ids.add(row.contact_id);
+    return row.thread_id === sent.thread_id && row.result === sent.result &&
+      row.next_staff_id === (sent.next_staff_id ?? null) && row.due_date === (sent.due_date ?? "") &&
+      row.due_time === (sent.due_time ?? "");
+  });
+}
+
 // The common fields describe the call. Each result is chosen for one thread, never applied to the others.
 function topicCallForm(patient, choices, page, topics, {valid, resume, saved, carryoverId}) {
   const person = page.recipient, id = patient.patient_id;
@@ -230,19 +247,50 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   const bind = () => bindEditorDraft(form, ["contactTopics", id, patient.version, page.recipient_version,
     items.map(({row}) => [row.thread_id, row.after, row.source_stamp]), page.carryovers.map(c => [c.carryover_id, c.source_version])], valid);
   bind();
-  let sent = null, uncertain = false;
+  let sent = null, uncertain = false, historyOnly = false;
   const reload = () => patientApi("hc/contact-topics", {patient: id, recipient_kind: person.kind, recipient_id: person.id,
     ...topicActor(), selected: items.map(item => item.row.thread_id).join(",")});
+  async function history() {
+    if (!valid() || !form.isConnected) return;
+    actions.message.textContent = "連絡履歴を確認しています…";
+    let latest;
+    try {
+      const current = await reload();
+      if (!valid() || !form.isConnected) return;
+      if (current.recipient_version !== page.recipient_version) throw new Error();
+      latest = await readContacts(id);
+    } catch (error) {
+      if (!valid() || !form.isConnected) return;
+      if (patientScopeDenied(error)) return invalidatePatient();
+      actions.message.replaceChildren(readProblem("履歴を確認できませんでした。入力と受付番号を残しています。", error, history));
+      return;
+    }
+    if (!valid() || !form.isConnected) return;
+    delete actions.message.dataset.callPending;
+    actions.message.replaceChildren(el("p", "入力した日時と結果を履歴と照らし合わせてください。確認中の内容は再送しません。"));
+    for (const topic of sent.body.topics) {
+      const found = latest.items.find(item => item.thread_id === topic.thread_id);
+      const rows = found?.rows?.filter(row => row.thread_id === topic.thread_id && row.patient_id === id &&
+        row.recipient_kind === person.kind && row.recipient_id === person.id) || [];
+      actions.message.append(el("strong", items.find(item => item.row.thread_id === topic.thread_id).row.purpose_label),
+        rows.length ? contactHistory(rows, true) : el("p", "この用件の履歴を確認できませんでした。"));
+    }
+    actions.message.append(el("button", "連絡の記録に戻る", "text-button", {type: "button", onclick: () => {
+      if (valid() && form.isConnected) return leaveEditors(form, saved);
+    }}));
+    actions.message.focus();
+  }
   async function reconcile() {
     if (!valid() || !form.isConnected) return;
+    if (historyOnly) return history();
     if (uncertain) {
       // Do not auto-resubmit. The same frozen payload and receipt are offered only in this session.
       actions.message.replaceChildren(el("p", "保存結果が不明です。内容を変えず、同じ受付番号で確認できます。"),
         el("button", "同じ内容で再送して確認", "button", {type: "button", onclick: () => {
           if (!valid() || !form.isConnected) return;
           actions.controls.disabled = false;
-          return send(sent);
-        }}), el("button", "連絡履歴を確認", "text-button", {type: "button", onclick: () => leaveEditors(form, saved)}));
+          return send(sent).finally(() => {if (uncertain) actions.controls.disabled = true;});
+        }}), el("button", "連絡履歴を確認", "text-button", {type: "button", onclick: history}));
       actions.message.focus();
       return;
     }
@@ -285,18 +333,30 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   }
   function send(request) {
     return actions.submit({op: "contact.topics", body: request.body, review: request.review,
-      verify: ({record}) => record?.patient_id === id && Number.isSafeInteger(record.group_id) &&
-        record.items?.length === request.body.topics.length && record.items.every((row, i) =>
-          row.thread_id === request.body.topics[i].thread_id && row.result === request.body.topics[i].result),
-      onReviewChanged: () => {uncertain = false; sent = null; return reconcile();},
+      verify: data => verifiedTopicCall(data?.record, request.body),
+      onReviewChanged: uncertain ? null : () => {sent = null; return reconcile();},
+      // Refusing a retry cannot establish what happened to the first write.
+      hold: () => {historyOnly = uncertain;},
+      isStale: error => {
+        if (error.fields?.includes("request_key")) {
+          uncertain = historyOnly = true;
+          actions.message.dataset.callPending = "true";
+        }
+        return historyOnly && error.code !== "outcome_unknown";
+      },
+      staleNotice: "保存結果を確認できません。入力を残しています。再度記録する前に連絡履歴を確認してください。",
+      staleAction: "連絡履歴を確認",
       failure: error => {
+        historyOnly = false;
         uncertain = error.code === "outcome_unknown";
-        if (!uncertain) sent = null;
+        if (uncertain) actions.message.dataset.callPending = "true";
+        else sent = null;
         return uncertain ? "保存結果が不明です。画面を更新して同じ受付番号で確認してください。" :
-          error.fields?.includes("request_key") ? "受付番号を使えません。連絡履歴で結果を確認してください。" :
           "用件を保存できませんでした。各用件の日時、担当と回答を確認してください。";
       },
       onResult: async ({record}) => {
+        uncertain = false;
+        delete actions.message.dataset.callPending;
         reset();
         const due = record.items.filter(row => choices.open_results.includes(row.result));
         const remaining = due.map(row => [items.find(i => i.row.thread_id === row.thread_id).row.purpose_label,

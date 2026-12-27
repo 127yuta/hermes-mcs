@@ -75,9 +75,9 @@ async function checkContactTopics() {
 
 module.exports = [collected("1587 電話の相手と用件の版を分け、交代時は選択と遅延応答を破棄する", checkContactTopics)];
 
-async function checkGroupedContact() {
+async function checkGroupedContact(expired = false) {
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const methods = ["hcPost", "newRequestKey", "showNotice", "reviewAction", "patientApi"];
+  const methods = ["hcPost", "newRequestKey", "showNotice", "reviewAction", "patientApi", "readContacts"];
   const saved = Object.fromEntries(methods.map(key => [key, sandbox[key]])), requests = [], notices = [];
   const patient = {patient_id: 1, name: "合成 甲", version: 1};
   const choices = {directions: {out: "こちらから"}, channels: {phone: "電話"}, open_results: ["waiting", "callback"]};
@@ -89,10 +89,27 @@ async function checkGroupedContact() {
   sandbox.newRequestKey = () => "synthetic-receipt-001";
   sandbox.reviewAction = async () => true;
   sandbox.showNotice = text => notices.push(text);
-  sandbox.hcPost = async (op, body) => {
+  let historyReads = 0;
+  sandbox.patientApi = async () => page;
+  sandbox.readContacts = async () => {historyReads++; return {items: []};};
+  sandbox.hcPost = async (op, body, {verify}) => {
     requests.push({op, body});
-    if (requests.length === 1) throw Object.assign(Error(), {code: "outcome_unknown", fields: []});
-    return {record: {group_id: 41, patient_id: 1, items: body.topics}};
+    const items = body.topics.map((topic, i) => ({...topic, contact_id: 41 + i, next_staff_id: topic.next_staff_id ?? null,
+      due_date: topic.due_date ?? "", due_time: topic.due_time ?? ""}));
+    const record = {group_id: 41, patient_id: 1, items};
+    if (requests.length === 1) {
+      for (const key of ["contact_id", "next_staff_id", "due_date", "due_time"]) {
+        const damaged = {...items[1]};
+        delete damaged[key];
+        assert.equal(verify({record: {...record, items: [items[0], damaged]}}), false);
+      }
+      assert.equal(verify({record: {...record, items: [items[0], {...items[1], contact_id: 41}]}}), false);
+      assert.equal(verify({record: {...record, items: [items[0], {...items[1], due_time: "13:00"}]}}), false);
+      throw Object.assign(Error(), {code: "outcome_unknown", fields: []});
+    }
+    if (expired) throw Object.assign(Error(), {code: "invalid_fields", fields: ["request_key"]});
+    assert.ok(verify({record}));
+    return {record};
   };
   const options = {valid: () => hc.patient === 1 && hc.actor === 1, resume: () => {}, saved: () => restored++};
   const form = sandbox.topicCallForm(patient, choices, page, rows, options);
@@ -118,6 +135,20 @@ async function checkGroupedContact() {
     assert.equal(requests.length, 1);
     await button(form, "同じ内容で再送して確認").onclick();
     assert.deepEqual(requests[0], requests[1]);
+    if (expired) {
+      assert.equal(restored, 0);
+      assert.equal(notices.length, 0);
+      assert.equal(field("memo", 0).value, "合成の返事");
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(requests.length, 2);
+      assert.equal(historyReads, 0);
+      button(form, "連絡履歴を確認").onclick();
+      await settle();
+      assert.equal(historyReads, 1);
+      assert.equal(field("due_time", 1).value, "14:00");
+      assert.equal(restored, 0);
+      return;
+    }
     assert.equal(restored, 1);
     assert.match(notices[0], /2件.*用件8.*14:00/);
   } finally {
@@ -126,4 +157,5 @@ async function checkGroupedContact() {
     Object.assign(hc, before);
   }
 }
-module.exports.push(collected("1587 明示した2件だけ保存し、応答不明時は同じ受付番号で確認する", checkGroupedContact));
+module.exports.push(collected("1587 明示した2件だけ保存し、応答不明時は同じ受付番号で確認する", () => checkGroupedContact()));
+module.exports.push(collected("1587 受付番号の期限切れ後も入力を保ち、再保存の前に履歴を読む", () => checkGroupedContact(true)));
