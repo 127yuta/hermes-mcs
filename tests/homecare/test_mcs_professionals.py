@@ -100,7 +100,7 @@ class ProfessionalTest(unittest.TestCase):
             with self.subTest(route=route):
                 with self.assertRaisesRegex(ValueError, "^not_available$") as missing:
                     homecare_api.read(self.db, route, {}, registry=REGISTRY)
-                self.assertEqual(homecare_api.error_body(missing.exception), {"error": "bad_request"})
+                self.assertEqual(homecare_api.error_body(missing.exception), {"error": "not_available"})
                 with patch.object(chat, "professional_reader", wraps=chat.professional_reader) as reader:
                     result = chat.answer(self.server, "GET", route, query="")
                 reader.assert_called_once()
