@@ -3,3 +3,27 @@
 .pharmacy-state .observation-source { background: var(--bg-soft); padding: var(--space-12); }
 .pharmacy-state .observation-source p { white-space: pre-wrap; }
 .pharmacy-state fieldset { min-width: 0; }
+:is(.pharmacy-state, .home-observations) .hc-details > summary:has(.state-lines) {
+  flex-wrap: nowrap;
+  min-block-size: var(--control);
+  align-items: baseline;
+}
+:is(.pharmacy-state, .home-observations) .state-lines {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+  gap: var(--space-2) var(--space-12);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+:is(.pharmacy-state, .home-observations) .state-lines .hc-quiet { margin: 0; }
+.pharmacy-state .state-values { font-size: var(--fs-lg); }
+.pharmacy-state .state-lines > span { text-wrap: pretty; }
+.pharmacy-state .state-comparison { row-gap: var(--space-12); }
+.pharmacy-state .state-comparison p { margin: 0; }
+.pharmacy-state .state-change > details:not([open]) { padding-block-end: 0; }
+.pharmacy-state .text-button { min-block-size: var(--control); }
+.pharmacy-state .state-change > div > .text-button { padding-inline-start: var(--space-16); }
+.pharmacy-state .hc-form h4 { color: var(--ink); }
+.home-observations fieldset.hc-checks { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }

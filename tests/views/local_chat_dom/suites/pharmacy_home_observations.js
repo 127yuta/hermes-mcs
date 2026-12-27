@@ -27,6 +27,11 @@ async function observations() {
     assert.match(content(panel), /合成別室.*ほかの訪問.*家族の申告.*今回の訪問.*確認記録なし/s);
     const history = find(panel, n => n.tagName === "details" && n.firstChild.textContent.includes("この処方の以前の版"));
     assert.match(content(history), /現在の行との対応は未確認.*合成旧版の別袋/s);
+    assert.match(content(panel), /対象 2026-12-21.*2026-12-23.*確認 2026-12-21/s);
+    assert.match(content(history), /訪問日変更.*対象の薬の記録が変更済み/s);
+    const corrected = {...row, supersedes: row.observation_id, version: 2};
+    assert.match(content(sandbox.homeObservationSummary(corrected, row, 1)), /訂正後・第2版.*家族の申告/s);
+    assert.doesNotMatch(content(sandbox.homeObservationSummary(corrected, row, 2)), /訂正後・第2版/);
     const past = history.lastElementChild;
     past.open = true; past.ontoggle();
     assert.match(content(past), /第1版 ・ 2行目.*記録時の訪問日.*2026-12-20.*第3版.*現在の訪問日.*2026-12-22/s);

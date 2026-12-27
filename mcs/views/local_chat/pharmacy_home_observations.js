@@ -17,6 +17,26 @@ function homeObservationText(row, range = row, withinPlace = false) {
     !withinPlace && row.place, !withinPlace && HOME_PLACE[row.place_kind], period, homeTiming(row.timing),
     row.targets?.length === 0 && "薬を特定できず", HOME_SOURCE[row.source], HOME_RESULT[row.result]].filter(Boolean).join(" ・ ");
 }
+function homeObservationSummary(row, range, count) {
+  const period = range.starts_on && range.starts_on !== range.ends_on ?
+    range.starts_on + " 〜 " + range.ends_on : range.starts_on || "不明";
+  const when = count > 1 ? count + "件の確認日時は詳細に表示" : "確認 " + (row.observed_at?.replace("T", " ") || "日時不明");
+  const reasons = [];
+  if (row.visit_cancelled) reasons.push("訪問取消");
+  else if (row.visit_date !== row.recorded_visit_date) reasons.push(row.recorded_visit_date ? "訪問日変更" : "記録時の訪問日不明");
+  if (row.targets.some(t => t.stale)) reasons.push("対象の薬の記録が変更済み");
+  const status = row.cancelled ? "取消" : !row.current ? "訂正前" : row.stale ? "変更前の記録" : "";
+  const place = status && [row.place, HOME_PLACE[row.place_kind]].join(" ・ ");
+  const edition = count === 1 && row.supersedes && row.current ? "訂正後・第" + row.version + "版" : "";
+  const source = row.source === "direct" && row.current && !row.stale && !row.witnessed ? "現物の範囲未確認" : "";
+  return el("summary", null, "", el("span", null, "state-lines",
+    el("span", [status, edition, place, HOME_RESULT[row.result], HOME_SOURCE[row.source]].filter(Boolean).join(" ・ ")),
+    el("span", "対象 " + period + " ・ " + homeTiming(row.timing), "hc-quiet"),
+    el("span", when, "hc-quiet"),
+    !row.targets.length ? el("span", "薬を特定できず", "state-note") : null,
+    source ? el("span", source, "state-note") : null,
+    reasons.length ? el("span", reasons.join("・"), "state-note") : null));
+}
 function homeObservationBasis(r) {
   return kv([["対象", r.targets.map(homeTargetText).join(" ／ ") || "薬を特定できず"],
     ["確認日時", r.observed_at?.replace("T", " ") || "不明"],
@@ -34,7 +54,7 @@ function homePreviousEditions(items, target) {
   const title = target.item_key ? "この残薬の以前の版" : "この処方の以前の版（現在の行との対応は未確認）";
   const history = el("details", null, "hc-details", el("summary", title));
   for (const row of earlier) {
-    const detail = el("details", null, "hc-details", el("summary", homeObservationText(row)));
+    const detail = el("details", null, "hc-details", homeObservationSummary(row, row, 1));
     detail.ontoggle = () => {
       if (detail.open && detail.childElementCount === 1) detail.append(homeObservationBasis(row));
     };
@@ -66,10 +86,10 @@ function homeEditor(data, valid, refresh, {visit, target}, old = null, cancel = 
     const spec = [["visit", "訪問（必須）", "select", choices]];
     const defaults = {visit: old?.visit_id || visit?.visit_id || "", source: "", result: "unclear", timing: "unknown", place_kind: ""};
     if (!cancel) {
-      spec.push(["place_kind", "置き場所（必須）", "select", {"": "選択", ...HOME_PLACE}],
-        ["place", "場所を区別する名前（必須）"], ["starts_on", "対象の開始日（不明なら空欄）", "date"],
-        ["ends_on", "対象の終了日（当日まで）", "date"], ["timing", "服用時点", "select", {unknown: "時点不明", ...RX_TIMINGS, prn: "頓用"}],
-        ["source", "誰が確かめたか（必須）", "select", {"": "選択", ...HOME_SOURCE}],
+      spec.push(["place_kind", "置き場所の種類（必須）", "select", {"": "選択", ...HOME_PLACE}],
+        ["place", "置き場所の名前（必須）"], ["starts_on", "対象の開始日（不明なら両方空欄）", "date"],
+        ["ends_on", "対象の終了日（1日分なら開始日と同じ）", "date"], ["timing", "服用時点", "select", {unknown: "時点不明", ...RX_TIMINGS, prn: "頓用"}],
+        ["source", "確認方法・情報源（必須）", "select", {"": "選択", ...HOME_SOURCE}],
         ["result", "確認結果", "select", HOME_RESULT], ["day", "確認日（不明なら空欄）", "date"],
         ["time", "確認時刻（不明なら空欄）", "time"], ["note", "補足"]);
       if (old) Object.assign(defaults, old, {day: old.observed_at.slice(0, 10), time: old.observed_at.slice(11), reason: ""});
@@ -143,7 +163,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
     const data = await original("hc/pharmacy/home-observations", {});
     if (data.patient_id !== patient || data.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
     const byId = new Map(data.items.map(r => [r.observation_id, r]));
-    const result = el("div", null, "previsit-lines");
+    const result = el("div", null, "previsit-lines home-observations");
     const refresh = record => {saved = record; summary.focus(); return reload();};
     if (saved) {
       const found = byId.get(saved.observation_id);
@@ -159,6 +179,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
     if (editable && !observation && (!target || shown.length)) result.append(homeEditor(data, valid, refresh, {visit, target}));
     const history = el("details", null, "hc-details", el("summary", "変更前と取消の記録"));
     const sections = new Map();
+    let recheck = 0;
     const latest = data.visits.find(v => data.items.some(r => r.current && r.visit_id === v.visit_id));
     const compared = visit || latest;
     const compare = Boolean(visit || latest && data.items.some(r => r.current && r.visit_id !== latest.visit_id));
@@ -167,8 +188,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
         (!target || r.targets.some(t => homeMatches(t, target))));
       if (!rows.length) continue;
       const first = rows[0], label = first.place + " ・ " + HOME_PLACE[first.place_kind];
-      const summaryText = homeObservationText(first, observation ? first : group, first.current && !first.stale);
-      const detail = el("details", null, "hc-details", el("summary", summaryText));
+      const detail = el("details", null, "hc-details", homeObservationSummary(first, observation ? first : group, rows.length));
       for (const r of rows) {
         detail.append(homeObservationBasis(r));
         if (editable && r.current && !r.visit_cancelled && data.visits.some(v => v.visit_id === r.visit_id && v.staff_id === hc.actor)) {
@@ -177,6 +197,7 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       }
       if (observation) detail.open = true;
       if (!first.current || first.stale) {
+        if (first.current && first.stale && !first.visit_cancelled) recheck++;
         if (observation) history.open = true;
         history.append(detail);
         continue;
@@ -191,7 +212,10 @@ function pharmacyHomeObservations(patient, current, options = {}) {
       result.append(el("div", null, "hc-section-body", el("h4", label), group));
     }
     if (!sections.size) result.append(el("p", "現時点の確認記録はありません。", "hc-quiet"));
-    if (history.children.length > 1) result.append(history);
+    if (history.children.length > 1) {
+      if (recheck) history.firstChild.append(el("span", "再確認 " + recheck + "件", "state-note"));
+      result.append(history);
+    }
     if (shown.length && !observation) {
       const previous = homePreviousEditions(data.items, target);
       if (previous) result.append(previous);

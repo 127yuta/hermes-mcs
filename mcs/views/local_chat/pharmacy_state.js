@@ -12,8 +12,18 @@ function stateWhen(row) {
   if (!end) return row.observed_text ? row.observed_text + "（日付不明）" : "観察日不明";
   return row.observed_from && row.observed_from !== end.slice(0, 10) ? row.observed_from + " 〜 " + end : end;
 }
-const stateStatus = row => row.counterpart_missing ? "比較先を再確認" : row.counterpart_cancelled ? "比較先の取消を再確認" : row.witness ? row.source_label : row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
-  "確認 " + postTime(row.confirmation.at) + "・" + row.confirmation.method_label : "確認の記録なし";
+function stateAttention(row) {
+  if (row.counterpart_missing) return "比較先を再確認";
+  if (row.counterpart_cancelled) return "比較先の取消を再確認";
+  if (row.needs_review) return "原資料が変わりました。再確認が必要です。";
+  return row.recheck ? "支援の変更を要確認" : "";
+}
+
+function stateSpeaker(row) {
+  const method = row.confirmation?.method_label || row.source_label;
+  const who = row.confirmation?.informant || row.witness?.informant;
+  return [who && !method?.startsWith(who) && who, method].filter(Boolean).join("・");
+}
 
 function stateEdition(source) {
   return source.kind === "attachment_ocr" ? "添付 " + source.attachment_id + "・" + source.page + "ページ"
@@ -113,6 +123,8 @@ function pharmacyStateReview(patientId, current, brief = null) {
     if (permitted()) return;
     clear("操作者または閲覧範囲が変わりました。画面を更新してください。");
   };
+  const lostScope = error => patientScopeDenied(error) || [401, 403].includes(error.status) ||
+    ["actor_required", "auth_required", "forbidden"].includes(error.code);
   async function load(params, target, render) {
     const turn = generation;
     if (!canUse(turn)) return;
@@ -130,20 +142,23 @@ function pharmacyStateReview(patientId, current, brief = null) {
       render(data);
     } catch (error) {
       if (!canUse(turn) || !target.isConnected) return;
-      if (patientScopeDenied(error) || [401, 403].includes(error.status) ||
-          ["version_conflict", "cursor_scope_or_generation_changed", "not_found", "auth_required", "forbidden"].includes(error.code))
+      if (lostScope(error) || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
         return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
       target.replaceChildren(readProblem("記録を取得できませんでした。", error, () => load(params, target, render)));
     }
   }
-  function original(row) {
-    const place = el("div"), trigger = stateButton("原文を開く", () => {
+  function original(row, label = "原文を開く") {
+    const place = el("div"), trigger = stateButton(label, () => {
       const output = el("div", null, "observation-source");
       const position = trigger.getBoundingClientRect?.().top;
+      const focused = document.activeElement === trigger;
       place.querySelector('.observation-source')?.remove();
       place.append(output);
       return load({detail: row.key}, output, data => {
+        const reveal = focused && document.activeElement === trigger;
+        trigger.hidden = true;
         const close = stateButton("原文を閉じる", () => {
+          trigger.hidden = false;
           output.remove();
           if (!active()) return;
           trigger.focus({preventScroll: true});
@@ -155,7 +170,15 @@ function pharmacyStateReview(patientId, current, brief = null) {
           }
         });
         output.replaceChildren(close, el("p", data.original.body_text));
-        if (document.activeElement === trigger) close.focus({preventScroll: true});
+        output.onkeydown = event => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          close.click();
+        };
+        if (reveal) {
+          close.focus({preventScroll: true});
+          close.scrollIntoView?.({block: "center"});
+        }
       });
     });
     place.append(trigger);
@@ -166,7 +189,12 @@ function pharmacyStateReview(patientId, current, brief = null) {
     const turn = generation, guard = () => canUse(turn) && edit() && editor.isConnected;
     const actions = recordActions(label, refresh);
     const editor = el("form", null, "", {autocomplete: "off"}, actions.box);
-    const fields = el("div", null, "hc-form", ...spec.map(entry => field(entry, defaults[entry[0]], "state-review")));
+    const fields = el("div", null, "hc-form");
+    const headings = kind === "confirm" ? {decision: "誰が何を確認したか", day: "観察日時と対象期間", value: "値と観察条件"} : {};
+    for (const entry of spec) {
+      if (headings[entry[0]]) fields.append(el("h4", headings[entry[0]]));
+      fields.append(field(entry, defaults[entry[0]], "state-review"));
+    }
     const close = stateButton("入力を閉じる", () => leaveEditors(editor, () => {
       editor.remove(); target.hidden = false; target.focus();
     }, {current: guard}));
@@ -185,7 +213,12 @@ function pharmacyStateReview(patientId, current, brief = null) {
         ...spec.filter(([key, , type]) => type !== "checkbox" || inputs[key]).map(([key, name, type, options]) =>
           [name, type === "select" ? options[inputs[key]] : type === "checkbox" ? "採用" : inputs[key]])];
       return actions.submit({op: "pharmacy/state." + kind,
-        body: {patient: patientId, key: row.key, expected_version: row.version, decision: config.decision || decision, values, reason},
+        body: {patient: patientId, scope: hc.scope, key: row.key, expected_version: row.version,
+          decision: config.decision || decision, values, reason},
+        failure: error => {
+          if (lostScope(error)) clear("操作者または閲覧範囲が変わりました。画面を更新してください。");
+          return error.message;
+        },
         review: {title: label, fields: review, accept: label},
         verify: receipt => receipt.patient_id === patientId && receipt.key === row.key && receipt.version === row.version &&
           Number.isSafeInteger(receipt.review_id),
@@ -193,7 +226,9 @@ function pharmacyStateReview(patientId, current, brief = null) {
     };
     target.hidden = true;
     target.after(editor);
-    (editor.querySelector("select") || editor.querySelector("textarea"))?.focus();
+    const first = editor.querySelector("select") || editor.querySelector("textarea");
+    first?.focus({preventScroll: true});
+    first?.scrollIntoView?.({block: "center"});
   }
   function action(row, config) {
     const button = stateButton(config.label, () => {
@@ -210,11 +245,16 @@ function pharmacyStateReview(patientId, current, brief = null) {
     return button;
   }
   function report(row, data) {
-    const summary = el("summary", null, "", el("span", row.label + "　" + stateWhen(row)),
-      el("span", stateStatus(row), "hc-quiet"));
-    const node = el("details", null, "hc-details", summary, el("p", row.text), stateDetails(row, data.rooms), original(row));
+    const warning = stateAttention(row);
+    const status = row.confirmation ? "確認 " + postTime(row.confirmation.at) : row.witness ? "" : "確認の記録なし";
+    const summary = el("summary", null, "", el("span", null, "state-lines",
+      el("span", row.label + "　" + stateWhen(row)),
+      el("span", [stateSpeaker(row), status].filter(Boolean).join("　"), "hc-quiet"),
+      warning ? el("span", warning, "state-note") : null));
+    const node = el("details", null, "hc-details", summary, el("p", row.text), original(row));
     if (data.available && edit() && !row.witness) node.append(action(row, stateConfirmation(row)));
-    if (row.confirmation) {
+    node.append(stateDetails(row, data.rooms));
+    if (!brief && row.confirmation) {
       const target = el("div");
       node.append(stateButton("確認の履歴を見る", () => load({history: row.item}, target, result => {
         const history = result.history.filter(event => event.subject_key === row.key || event.scope.rows?.includes(row.key));
@@ -236,9 +276,15 @@ function pharmacyStateReview(patientId, current, brief = null) {
     }
     const days = [...new Set(pair.rows.map(key => stateWhen(rows.get(key))))].join(" ／ ");
     const prior = pair.resolution;
-    const status = prior ? stateResolutions[prior.decision] : pair.pending ? "要確認" : "";
-    const box = el("details", null, "hc-details", el("summary", null, "",
-      el("span", [pair.label, pair.reason, status].filter(Boolean).join("　")), el("span", days, "hc-quiet")), columns);
+    const status = prior ? stateResolutions[prior.decision] : "";
+    const reports = pair.rows.map(key => {
+      const row = rows.get(key), value = row.confirmation || row.witness;
+      return [stateSpeaker(row), value?.value && value.value + (value.unit || "")].filter(Boolean).join(" ");
+    });
+    const box = el("details", null, "hc-details", el("summary", null, "", el("span", null, "state-lines",
+      el("span", [pair.label, pair.reason, status].filter(Boolean).join("　")),
+      reports.every(Boolean) ? el("span", reports.join(" ／ ")) : null,
+      el("span", days, "hc-quiet"))), columns);
     if (prior) box.append(el("p", [stateTime(prior.created_at), prior.actor_name, prior.reason].join("・")));
     if (available && edit()) {
       const text = pair.rows.map(key => {
@@ -282,8 +328,8 @@ function pharmacyStateReview(patientId, current, brief = null) {
     const basis = (check.premise.transition_id ? "退院照合 " + check.premise.transition_id :
       "生活の変更 " + check.premise.exception_id) + "・第" + check.premise.version + "版";
     const box = el("details", null, "hc-details", el("summary", null, "",
-      el("span", check.day + "　" + check.reason), el("span", status[check.status], "hc-quiet")),
-      el("p", target), el("p", basis, "hc-quiet"));
+      el("span", null, "state-lines", el("span", [check.day, check.reason, status[check.status]].join("　")),
+        el("span", target, "hc-quiet"))), el("p", basis, "hc-quiet"));
     for (const key of check.rows) {
       const row = rows.get(key);
       box.append(el("p", stateWhen(row) + "　" + row.text), original(row));
@@ -295,34 +341,41 @@ function pharmacyStateReview(patientId, current, brief = null) {
   function changeRow(change, group, rows) {
     const current = rows.get(change.current), usual = group.active?.scope;
     const label = {changed: "変化", not_comparable: "比較不可", same: "同じ条件", no_baseline: "基準なし", unconfirmed: "未確認"};
-    const describe = row => {
+    const describe = (row, link) => {
       const c = row.confirmation;
-      return el("div", null, "previsit-lines", el("p", [stateWhen(row), c.informant, c.method_label].filter(Boolean).join("・")),
+      return el("div", null, "previsit-lines", el("p", [stateWhen(row), stateSpeaker(row)].filter(Boolean).join("・")),
         el("p", [c.place, stateScenes[c.scene], c.condition, c.denominator, c.scale].filter(Boolean).join("・"), "hc-quiet"),
-        original(row));
+        link ? original(row) : null);
     };
     const value = current?.confirmation;
-    const measured = value?.value ? value.value + (value.unit || "") : "値は未確認";
     const left = usual ? stateBasisText(usual) : "基準なし";
-    const right = current ? measured : "未確認";
-    const title = [group.target, label[change.comparison]].join("　");
-    const comparison = (change.comparison === "changed" || change.comparison === "same") ?
-      "普段 " + left + " ／ 今回 " + right : change.reason;
+    const right = value?.value ? value.value + (value.unit || "") : current ? "値は未確認" : "未確認";
+    const changed = change.comparison === "changed";
+    const comparable = changed || change.comparison === "same";
+    const summary = el("summary", null, "", el("span", null, "state-lines",
+      el("span", group.target + "　" + label[change.comparison]),
+      comparable ? el("span", "普段 " + left + " ／ 今回 " + right, "state-values") : null,
+      el("span", [change.reason, change.delta].filter(Boolean).join("　"), changed ? "state-note" : "hc-quiet"),
+      current ? el("span", [stateWhen(current), stateSpeaker(current)].filter(Boolean).join("・"), "hc-quiet") : null));
     const columns = el("div", null, "state-comparison",
-      el("div", null, "", el("strong", "普段　" + left),
-        ...(usual?.observations || []).map(ref => describe(rows.get(ref.key)))),
-      el("div", null, "", el("strong", "今回　" + right), current ? describe(current) : null));
-    const summary = el("summary", null, "", el("span", title), el("span", comparison));
-    if (current) summary.append(el("span", [stateWhen(current), value.informant].filter(Boolean).join("・"), "hc-quiet"));
-    return el("details", null, "hc-details", summary, columns, el("p", [change.reason, change.delta].filter(Boolean).join("　")));
+      el("div", null, "", el("strong", comparable ? "普段の根拠" : "普段　" + left),
+        ...(usual?.observations || []).map(ref => describe(rows.get(ref.key), true))),
+      el("div", null, "", el("strong", comparable ? "今回の条件" : "今回　" + right),
+        current ? describe(current, !changed) : null,
+        ...(change.undated || []).map(key => {
+          const row = rows.get(key), c = row.confirmation;
+          return el("div", null, "", el("strong", (c.value || "値は未確認") + (c.unit || "")), describe(row, true));
+        })));
+    const detail = el("details", null, "hc-details", summary, columns);
+    return changed && current ? el("div", null, "state-change", detail, original(current, "今回の原文を開く")) : detail;
   }
   function display(data, notice) {
     viewKey = data.view_key;
     const nodes = [];
     if (notice) nodes.push(el("p", notice, "state-note", {role: "status"}));
     const status = {unavailable: "原資料を取得できません。患者と部屋の紐付けや閲覧範囲を確認してください。",
-      empty: "表示できる過去の記録はありません。", partial: "一部の資料は取得・解析を確認できません。"};
-    if (status[data.status]) nodes.push(el("p", status[data.status], "hc-quiet"));
+      empty: data.items.length ? "投稿に表示できる記録はありません。" : "表示できる過去の記録はありません。", partial: "一部の資料は取得・解析を確認できません。"};
+    if (status[data.status]) nodes.push(el("p", status[data.status], data.status === "empty" ? "hc-quiet" : "state-note"));
     if (data.status === "partial") {
       const notes = new Set(Object.values(data.rooms).map(room => room.analysis_label).filter(Boolean));
       for (const note of notes) nodes.push(el("p", note, "hc-quiet"));
@@ -347,6 +400,13 @@ function pharmacyStateReview(patientId, current, brief = null) {
       for (const check of data.reviews) nodes.push(checkRow(check, rows, data.available));
     }
     nodes.push(...remaining);
+    const attention = [], records = [];
+    for (const row of data.items) {
+      // Changes in support already have their own dated review above.
+      if (row.needs_review || row.counterpart_cancelled || row.counterpart_missing) attention.push(report(row, data));
+      else if (!brief) records.push(report(row, data));
+    }
+    if (attention.length) nodes.push(el("h4", "再確認が必要な記録"), ...attention);
     if (brief) {
       if (!nodes.length) nodes.push(el("p", "比較できる観察はまだありません。", "hc-quiet"));
       body.replaceChildren(...nodes);
@@ -359,12 +419,13 @@ function pharmacyStateReview(patientId, current, brief = null) {
       nodes.push(el("h4", "普段の基準"));
       for (const group of data.baselines) nodes.push(basisRow(group, rows, data.available));
     }
-    if (data.items.length) {
-      const records = data.items.map(row => report(row, data));
+    if (records.length) {
       if (data.changes?.length || records.length > 3)
         nodes.push(el("details", null, "hc-details", el("summary", "観察と確認の記録"), ...records));
       else nodes.push(el("h4", "観察と確認の記録"), ...records);
     }
+    if (!data.items.length && data.status === "ok" && data.available)
+      nodes.push(el("p", "表示できる観察の記録はありません。", "hc-quiet"));
     if (data.total > rows.size) {
       const more = stateButton("残りの観察" + (data.total - rows.size) + "件も表示", () => leaveEditors(body, () => {
         generation++;

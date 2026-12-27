@@ -69,6 +69,33 @@ const checkConfirmation = () => withReview(async ({hc, calls, writes, show, resp
   assert.equal(writes.length, 0);
 });
 
+const checkRevocation = () => withReview(async ({hc, calls, show, respond}) => {
+  hc.scope = "mine";
+  hc.scopeResolved = {patients: [7], projects: [11]};
+  const denied = () => {throw Object.assign(new Error("担当解除"), {code: "bad_scope"});};
+  const prior = await show();
+  respond(denied);
+  await button(prior, "原文を開く").onclick(); await settle();
+  assert.equal(calls.at(-1).scope, "mine");
+  assert.equal(calls.at(-1).actor, 1);
+  assert.match(content(prior), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(prior), /合成の食事記録/);
+  respond(() => structuredClone(data));
+  const box = await show();
+  button(box, "確認を記録").onclick();
+  const form = box.querySelector("form");
+  for (const [key, value] of Object.entries({decision: "family", target: "朝食", informant: "長女", place: "自宅",
+    scene: "breakfast", role: "assist"})) form.querySelector('[name="' + key + '"]').value = value;
+  let submitted;
+  sandbox.reviewAction = async () => true;
+  sandbox.hcPost = async (op, body) => {submitted = [op, body.scope]; denied();};
+  await form.onsubmit({preventDefault() {}}); await settle();
+  assert.deepEqual(submitted, ["pharmacy/state.confirm", "mine"]);
+  assert.match(content(box), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(box), /合成の食事記録|長女/);
+  assert.equal(box.querySelector("form"), null);
+});
+
 const checkLate = () => withReview(async ({hc, show, respond}) => {
   let finish;
   respond(() => new Promise(resolve => {finish = resolve;}));
@@ -141,6 +168,18 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
     const mine = await visit(11);
     assert.match(content(mine), /普段 8割.*今回 3割/);
     assert.equal(mine.querySelector(".brief-digest"), null);
+    assert.match(content(mine.querySelectorAll("section").find(node => node.classList.contains("pharmacy-state")).querySelector("summary")), /普段 8割.*今回 3割.*-5割/s);
+    assert.ok(button(mine, "今回の原文を開く"));
+    answer.data.state_comparison = {...data, status: "empty", items: [{...observation,
+      witness: {observed_at: "2026-12-23T18:00"}, source: {kind: "observation"}, counterpart_missing: true}]};
+    const orphan = await visit(11);
+    assert.match(content(orphan), /再確認が必要な記録.*比較先を再確認/s);
+    assert.doesNotMatch(content(orphan), /表示できる過去の記録はありません|確認を記録|確認の履歴を見る/);
+    answer.data.state_comparison = {...comparison, changes: [{group: "g", current: null, comparison: "not_comparable",
+      undated: [recent.key], reason: "観察日不明"}]};
+    const unknown = await visit(11);
+    assert.match(content(unknown), /比較不可.*観察日不明.*3割.*原文を開く/s);
+    assert.doesNotMatch(content(unknown), /今回 3割|今回の原文を開く/);
     hc.scope = "all";
     answer.data.state_comparison = {patient_id: 7, status: "unavailable"};
     const unavailable = await visit(11);
@@ -174,5 +213,6 @@ const checkSourcePeriod = () => withReview(async ({show, respond, writes}) => {
   assert.equal(writes.length, 0);
 });
 
-module.exports = [whenPharmacy(collected("state observation provenance", checkSourcePeriod)), whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
+module.exports = [whenPharmacy(collected("state assigned reader and writer", checkRevocation)),
+  whenPharmacy(collected("state observation provenance", checkSourcePeriod)), whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
   whenPharmacy(collected("state patient and range", checkLate))];
