@@ -162,3 +162,23 @@ def test_bounded_posts_keep_room_and_revision_paired(room):
     assert new["posts"][0]["text"] == "合成の訂正。"
     with pytest.raises(ValueError, match="bad_request"):
         patient_post_matching.posts(view, (11,), full=True)
+
+
+def test_late_mcs_reply_cannot_replace_a_phone_answer(case):
+    db, store, patient, _, write, base, fetch, link = case
+    old = next(r for r in link()["items"] if r["post_id"] == 12)
+    saved = write("inquiry.answer", **base, answer="合成の電話回答", answered_at="2026-02-03T10:15", answer_source="電話")
+    before = db.total_changes
+    store.save_messages([message(21, "合成薬Aの遅れて届いた回答です。", stamp="11:00")])
+    assert fetch(saved="1", version=saved["version"])["state"] == "manual"
+    for version in (base["expected_version"], saved["version"]):
+        with pytest.raises(ValueError, match="version_conflict"):
+            fetch(version=version)
+        with pytest.raises(ValueError, match="version_conflict"):
+            write("inquiry.answer", id=base["id"], expected_version=version, answer="合成の上書き", reason="訂正",
+                  answered_at=old["answered_at"], answer_source=old["answer_source"],
+                  reply_evidence={"patient_id": patient, "key": old["key"]})
+    assert db.total_changes == before
+    assert tuple(db.execute("SELECT answer,answered_at,answer_source,version FROM pharmacy_inquiries").fetchone()) == (
+        "合成の電話回答", "2026-02-03T10:15", "電話", saved["version"])
+    assert [r[0] for r in db.execute("SELECT result FROM contact_logs ORDER BY contact_id")] == ["waiting", "replied"]
