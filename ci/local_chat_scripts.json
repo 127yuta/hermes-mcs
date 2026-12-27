@@ -2317,12 +2317,14 @@
      "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
+     "canConfirmClinical",
      "guardForm",
      "leaveEditors",
      "newRequestKey",
      "preserveEditors",
      "recordForm",
      "recordWrite",
+     "restrictToActor",
      "sameVisitActual",
      "staffLabel",
      "visitActualGroup",
@@ -5178,6 +5180,7 @@
      "hasEditors",
      "leaveEditors",
      "pageDrafts",
+     "preserveEditors",
      "visitActualText"
     ],
     "patient_profile.js": [
@@ -6010,6 +6013,7 @@
     "onsiteDetail",
     "onsiteEditor",
     "onsiteMethods",
+    "onsiteMovedVisit",
     "onsiteReferences",
     "onsiteSubject",
     "pharmacyOnsiteChecks",
@@ -6018,6 +6022,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "kv",
      "postTime",
      "readProblem"
     ],
@@ -6044,11 +6049,14 @@
      "visitAccessLost"
     ],
     "homecare.js": [
+     "HC_ERRORS",
+     "VISIT_STATUS",
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
      "recordActions",
-     "scopeAllowsPatient"
+     "scopeAllowsPatient",
+     "visitWhen"
     ],
     "patient_sheet.js": [
      "carryoverSource"
@@ -9661,6 +9669,7 @@
      "pharmacyRxLabel"
     ],
     "pharmacy_onsite_checks.js": [
+     "onsiteAssigned",
      "pharmacyOnsiteChecks"
     ],
     "pharmacy_visit_handoff.js": [
@@ -9762,6 +9771,7 @@
      "hcScreens"
     ],
     "pharmacy_onsite_checks.js": [
+     "onsiteAssigned",
      "pharmacyOnsiteChecks"
     ],
     "pharmacy_visit_handoff.js": [
