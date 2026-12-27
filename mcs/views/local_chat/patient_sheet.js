@@ -278,6 +278,8 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
+  if (hc.meta?.modules?.some(module => module.name === "pharmacy") && hc.modules.pharmacy?.stateReview)
+    grid.append(hc.modules.pharmacy.stateReview(patient.patient_id, patientReader(patient.patient_id, current)));
   const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
   const toolbar = el("div", null, "sheet-toolbar");
   if (flow) toolbar.append(flow);
@@ -675,7 +677,8 @@ function carryoverSource(patientId, item, current) {
 }
 function previsitCarryovers(patientId, visit, current, onError) {
   const box = el("div", null, "previsit-lines");
-  const row = item => el("div", null, "", el("p", item.body), carryoverSource(patientId, item, current),
+  const row = item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+    el("p", item.body), carryoverSource(patientId, item, current),
     item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
     ...(item.marks || []).filter(mark => mark.action === "carried" && mark.note)
       .map(mark => el("p", `${postTime(mark.at)}　${mark.note}`, "hc-quiet")));
@@ -752,6 +755,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         previsitWaiting(place, "読み込んでいます…");
       }
       notices.replaceChildren();
+      box.querySelector(".brief-digest")?.remove();
       status.replaceChildren(el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
       // A room that was moved is looked up again, never asked for under its old number.
       const retry = () => {
@@ -802,8 +806,10 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
-      if (shown && live() && link && data?.digest?.length && !Object.values(places).some(place => Number(place.target.dataset.page)))
-        notices.append(briefDigest(data.digest, places, data.digest_at, sections));
+      if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief)
+        notices.append(hc.modules.pharmacy.stateBrief(id, data.state_comparison, live));
+      if (shown && live() && link && (data?.digest?.length || data?.digest_state))
+        deferBriefDigest(box, data, places, sections, live);
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
@@ -826,8 +832,10 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     };
     const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
+    const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
+      hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
-    box.append(el("div", null, "previsit-parts", head, notices, status,
+    box.append(el("div", null, "previsit-parts", head, notices, onsite || null, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),
       changeSection, ...modules.map(module => part(module.title, ...module.nodes)),
       carried.length ? part("前回の持越し", ...carried) : null));

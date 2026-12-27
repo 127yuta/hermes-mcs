@@ -277,6 +277,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           if (review) section.append(review);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
+          const handoff = hc.modules.pharmacy?.handoff?.(person, row, active);
+          if (handoff) section.append(handoff);
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
           section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active));
         }
@@ -285,7 +287,13 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         const main = onsite ? el("div", null, "visit-run-main") : section;
         const part = flow?.stage(slot, go);
         if (part) side.append(part);
-        if (onsite && hc.meta.visit_purposes) side.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
+        if (onsite && hc.meta.visit_purposes) {
+          const previous = visitRunCarryovers(row, active);
+          const checks = hc.modules.pharmacy?.onsiteChecks?.(
+            {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
+          if (checks) side.append(checks);
+          side.append(el("h4", "今日確かめること"), previous);
+        }
         for (const module of modules) {
           const part = module[slot]?.(row, active, reload, voice.node);
           if (part) main.append(part);
@@ -546,7 +554,8 @@ function visitRunCarryovers(visit, current, preview = false) {
       if (!current() || !box.isConnected) return;
       const unresolved = unknown.length ? el("div", null, "hc-quiet",
         el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
-        ...unknown.map(item => el("p", item.body, "", carryoverSource(visit.patient_id, item, current)))) : null;
+        ...unknown.map(item => el("p", item.body, "", {"data-onsite-carryover": String(item.carryover_id)},
+          carryoverSource(visit.patient_id, item, current)))) : null;
       if (preview) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),
@@ -558,7 +567,8 @@ function visitRunCarryovers(visit, current, preview = false) {
         unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
         const input = el("input", null, "", {type: "checkbox", checked: false});
-        const label = el("label", null, "hc-check", input, el("span", item.from_visit_date + "　" + item.body));
+        const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
+          input, el("span", item.from_visit_date + "　" + item.body));
         input.onchange = async () => {
           if (!input.checked || input.disabled || !current() || !label.isConnected) return;
           input.disabled = true;
