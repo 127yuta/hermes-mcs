@@ -17,8 +17,8 @@ CONDITIONS = {"device": ("phone", "tablet", "desktop"), "network": ("normal", "s
               "familiarity": ("first", "continuing"), "mode": ("human", "automated"), "order": ("AB", "BA")}
 STATES = ("correct", "wrong", "missed", "timeout", "interrupted", "abandoned", "not_run", "unavailable")
 REASONS = ("pending", "absent", "network", "permission", "interruption", "timeout", "withdrawn", "other")
-COUNTS = ("round_trips", "taps", "scrolls", "misclicks", "hesitations", "source_actions", "return_failures",
-          "reentries", "wrong_patient", "lost_edits", "omissions", "inference_calls", "external_sends")
+SAFETY = ("return_failures", "wrong_patient", "lost_edits", "omissions", "inference_calls", "external_sends")
+COUNTS = ("round_trips", "taps", "scrolls", "misclicks", "hesitations", "source_actions", "reentries", *SAFETY)
 MEASURES = ("elapsed_ms", "wait_ms", "reading_ms", *COUNTS)
 
 
@@ -92,13 +92,9 @@ def _validate(row, blank, codes):
         _check(all(row[k] is None for k in MEASURES) and row["evidence"] is None and errors is None)
 
 
-def _blocked(row):
-    return bool(row["critical"] or row["wrong_patient"] or row["lost_edits"] or row["omissions"]
-                or row["inference_calls"] or row["external_sends"])
-
-
 def _time(row):
-    if row["status"] == "correct" and row["critical"] == [] and not _blocked(row):
+    # A missing safety count is not an observed zero. Keep the trial, but do not time it as a success.
+    if row["status"] == "correct" and row["critical"] == [] and all(row[k] == 0 for k in SAFETY):
         return row["elapsed_ms"]
 
 
@@ -123,7 +119,7 @@ def _assessment(rows):
             incomplete = True
         if any(s in ("not_run", "unavailable") for s in states):
             incomplete = True
-        if _blocked(row) or row["return_failures"] or any(s not in ("correct", "not_run", "unavailable") for s in states):
+        if row["critical"] or any(row[k] for k in SAFETY) or any(s not in ("correct", "not_run", "unavailable") for s in states):
             stop = True
     return dict(incomplete=incomplete, stop_for_retest=stop, acceptance_blocked=incomplete or stop)
 

@@ -23,7 +23,8 @@ def _attempts(sheet, task, version):
 
 
 def _observe(row, ms):
-    row.update(status="correct", reason=None, evidence=True, critical=[], elapsed_ms=ms, round_trips=ms // 100)
+    row.update(status="correct", reason=None, evidence=True, critical=[], elapsed_ms=ms, round_trips=ms // 100,
+               return_failures=0, wrong_patient=0, lost_edits=0, omissions=0, inference_calls=0, external_sends=0)
 
 
 def test_blank_keeps_every_slot_and_reverses_case_and_version_order():
@@ -161,3 +162,26 @@ def test_fault_and_resume_are_independent_of_normal_time_and_each_other():
         resume[field] = None
         assert scoring.score(sheet)["versions"]["candidate"]["incomplete"]
         resume[field] = before
+
+
+def test_resume_timing_requires_explicit_safety_checks_for_every_pair():
+    sheet = _sheet()
+    for version, elapsed in (("main", 100), ("candidate", 50)):
+        for row in _attempts(sheet, "resume", version):
+            row.update(dict.fromkeys(scoring.MEASURES, 0))
+            _observe(row, elapsed)
+    for field in ("return_failures", "wrong_patient", "lost_edits", "omissions", "inference_calls", "external_sends"):
+        row = _attempts(sheet, "resume", "candidate")[0]
+        for value in (1, None):
+            row[field] = value
+            result = scoring.score(sheet)["tasks"]["resume"]
+            group = result["versions"]["candidate"]
+            assert group["attempts"] == group["correct"] == 4 and group["acceptance_blocked"]
+            assert group["success_ms"]["n"] == 3 and group["success_ms"]["excluded"] == 1
+            assert group["wait_ms"]["n"] == group["reading_ms"]["n"] == 4
+            comparison = result["comparisons"]["main_to_candidate"]
+            assert comparison["reduction_fraction"] is None
+            assert sum(pair["delta_ms"] is None for pair in comparison["pairs"]) == 1
+            assert sum(pair["delta_round_trips"] is None for pair in comparison["pairs"]) == 1
+        row[field] = 0
+    assert scoring.score(sheet)["tasks"]["resume"]["comparisons"]["main_to_candidate"]["reduction_fraction"] == .5
