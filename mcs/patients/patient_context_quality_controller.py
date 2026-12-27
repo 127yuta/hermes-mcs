@@ -1704,9 +1704,14 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         # window applies from the send, and a turn won with less than a
         # call left is reported busy rather than sent to time out
         format_key = (endpoint, model)
-        fmt = local_llm.cached_format(
-            _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
-            _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
+
+        def _cached_format():
+            return local_llm.cached_format(
+                _FORMAT_MODES, endpoint, model, ("schema", "object", "plain"),
+                _FORMAT_PROBE_RETRY_S, patient_context_refresh_state.time.monotonic)
+
+        fmt = _cached_format()
+        remember_downgrade = True
         if fmt is None and schema is not None:
             probe_err: dict = {}
             with local_llm.call_route(metric_route, inherit=True):
@@ -1722,10 +1727,14 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
             fmt = probe
+            # A body refusal says nothing about a stronger format whose
+            # probe was inconclusive. Preserve the probe's immediate expiry.
+            remember_downgrade = _cached_format() is not None
         fmt = fmt or "object"
 
         def _format_downgraded(next_fmt, _response, _err, _count):
-            _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
+            if remember_downgrade:
+                _FORMAT_MODES[format_key] = (next_fmt, patient_context_refresh_state.time.monotonic())
 
         def _send_kwargs(_fmt, _response_format, _sends, _downgrades):
             return {"extra_payload": {"id_slot": local_llm.request_slot()}}

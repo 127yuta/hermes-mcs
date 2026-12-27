@@ -411,6 +411,47 @@ def test_ask_sends_the_fixed_part_as_system_and_bounds_the_answer(monkeypatch):
     assert calls and '合成' not in json.dumps(calls, ensure_ascii=False)
 
 
+@pytest.mark.parametrize('expired', [True, False])
+def test_scan_body_refusal_preserves_probe_expiry(monkeypatch, expired):
+    llm = context_refresh.local_llm
+    endpoint = ('http://127.0.0.1:8080', 'synthetic')
+    memory, sent = {}, []
+    real_probe = llm.probe_format_cached
+
+    def probe(url, model, schema, **kwargs):
+        if sent:
+            return real_probe(url, model, schema, **kwargs)
+        # Model the shared adapter's two object verdicts: a fallback for
+        # this call only, or a confirmed refusal of the schema format.
+        sent.append('initial probe')
+        kwargs['memory'][(url, model)] = ('object', -float('inf') if expired else state.time.monotonic())
+        return 'object'
+
+    def request(endpoint, method, body, timeout, deadline):
+        if method == 'GET':
+            return 200, {}, b'[]'
+        fmt = body.get('response_format', {}).get('type', 'plain')
+        probing = body['max_tokens'] == 20
+        sent.append(('probe' if probing else 'body', fmt))
+        if fmt == 'json_object':
+            return 422, {}, b'{"error":{"message":"unsupported response_format"}}'
+        text = '{"probe":"schema"}' if probing else '{"new":[]}'
+        return 200, {}, json.dumps({'choices': [{'message': {'content': text},
+                                                 'finish_reason': 'stop'}]}).encode()
+
+    monkeypatch.setattr(controller, '_FORMAT_MODES', memory)
+    monkeypatch.setattr(llm, 'probe_format_cached', probe)
+    monkeypatch.setattr(llm, 'bounded_request', request)
+    monkeypatch.setattr(llm, 'admission_enabled', lambda: False)
+    monkeypatch.setattr(llm, 'resolve', lambda cfg: endpoint)
+    for _ in range(2):
+        result = controller._scan({}, _source(), {}, 'w', state.time.monotonic() + 600,
+                                  lambda: True, comparison=True)
+        assert result['complete']
+    expected = [('probe', 'json_schema'), ('body', 'json_schema')] if expired else [('body', 'plain')]
+    assert sent == ['initial probe', ('body', 'json_object'), ('body', 'plain'), *expected]
+
+
 def test_a_stopping_answer_splits_to_single_sentences_and_records_gaps():
     source = _source()
     sentences = len(plan.scan_units(BODY))
