@@ -142,6 +142,54 @@ def test_proved_unsent_summary_refusals_return_the_slot(runtime, monkeypatch, re
     assert quota.inspect(led.db, 1, record[1]['input_key'], now=clock.wall)['used'] == 0
 
 
+@pytest.mark.parametrize('stage', [
+    'probe_408', 'probe_429', 'probe_422', 'probe_transport', 'partial_probe',
+    'after_probe', 'after_downgrade', 'first_unsent',
+])
+def test_generation_return_requires_no_prior_send(runtime, monkeypatch, stage):
+    led, clock, _ = runtime
+    seed(led)
+    _ready_sources(runtime)
+    llm = refresh.local_llm
+    memory = {llm.resolve(CFG): ('schema', clock.mono)} if stage == 'after_downgrade' else {}
+    monkeypatch.setattr(quality, '_FORMAT_MODES', memory)
+    attempts = []
+
+    def probe(*args, error_out, **kwargs):
+        assert stage != 'after_downgrade'
+        if stage == 'first_unsent':
+            error_out['kind'] = 'not_sent'
+            return None
+        error_out['sent'] = True
+        if stage == 'after_probe':
+            return 'schema'
+        if stage == 'probe_transport':
+            error_out['kind'] = 'transport'
+        elif stage == 'partial_probe':
+            error_out.update(statuses=[422], kind='unreachable')
+        else:
+            error_out['status'] = int(stage[-3:])
+        return None
+
+    def request(*args, **kwargs):
+        attempts.append(kwargs['response_format']['type'])
+        if stage == 'after_downgrade' and len(attempts) == 1:
+            return {'status': 422, 'rejection': 'http_rejection'}
+        return {'status': None, 'admission': 'held'}
+
+    monkeypatch.setattr(llm, 'admitted_probe_format', probe)
+    monkeypatch.setattr(llm, 'admitted_chat', request)
+    assert step(runtime)['status'] == 'deferred'
+    assert attempts == {'after_probe': ['json_schema'],
+                        'after_downgrade': ['json_schema', 'json_object']}.get(stage, [])
+    (_, record), = _records(led)
+    unsent = stage == 'first_unsent'
+    assert record['state'] == ('released' if unsent else 'unknown')
+    decision = quota.inspect(led.db, 1, record['input_key'], now=clock.wall)
+    assert (decision['used'], decision['resume']) == ((0, False) if unsent else (1, True))
+    assert document(led) is None
+
+
 def test_unsent_recovery_does_not_release_a_preexisting_unknown_generation(runtime, monkeypatch):
     led, clock, _ = runtime
     seed(led)
