@@ -33,6 +33,7 @@ import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import HOME, REPO
 
 from update_apply import (
+    ApplyAttempt,
     apply,
     rollback,
 )
@@ -333,9 +334,10 @@ def cmd_check() -> int:
             if tag and cur_sha:                 # what is public now takes its place
                 _publish_offer(tag, sha, cur_tag, cur_sha, newer, state)
             return 1
+        attempt = ApplyAttempt()
         rc = apply(picked["tag"], picked["target_sha"], picked["command_id"], picked["base_sha"],
-                   not_after=picked["not_after"])
-        if rc:
+                   not_after=picked["not_after"], attempt=attempt)
+        if rc and not attempt.child_completed:
             _settle_unstarted(picked)
         return rc
     if picked:

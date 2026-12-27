@@ -506,15 +506,30 @@ def _read_manifest_snapshot(*, deadline=None):
     return snap
 
 
-def _apply_record_success(tag: str, command_id: str | None) -> dict:
-    """Durably record a successful apply in a fresh state view and return it."""
+def _apply_record_success(tag: str, sha: str, command_id: str | None, started: dict | None) -> dict:
+    """Settle only the matching child's done record, never a missing or stale journal."""
     state = journal_store.load_state(STATE_PATH)
-    state.setdefault("executed", {})
+    if (state.get("_corrupt") or state.get("applying") is not None
+            or state.get("restore_consent") or "standalone_restart" in state
+            or not state.get("stages") or state["stages"][-1]["stage"] != "done"
+            or not state.get("applied") or (command_id and command_id in state["executed"])):
+        raise UpdateError("apply_completion_unverified")
+    latest = state["applied"][-1]
+    if (latest.get("tag"), latest.get("sha"), latest.get("command_id")) != (tag, sha, command_id):
+        raise UpdateError("apply_completion_mismatch")
+    if started is not None:
+        # The child appends one entry and may add migration details. It cannot
+        # change earlier history, spend another approval or switch release owners.
+        operation = started["applying"]
+        if (latest.get("prev_sha") != operation["prev_sha"]
+                or state.get("release_ref") != operation.get("release_ref")
+                or latest.get("release_ref") != operation.get("release_ref")
+                or state["applied"][:-1] != started["applied"] or state["executed"] != started["executed"]):
+            raise UpdateError("apply_completion_mismatch")
     if command_id:
         state["executed"][command_id] = {"result": "applied",
                                          "at": time.time()}
     _record_attempt(state, tag, "applied")
-    latest = (state.get("applied") or [{}])[-1]
-    pending_restart(state, latest.get("sha"))
+    pending_restart(state, sha)
     journal_store.save_state(STATE_PATH, state)
     return state

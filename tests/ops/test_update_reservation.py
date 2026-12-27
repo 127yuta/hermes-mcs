@@ -33,8 +33,8 @@ from developers_testkit import every_approver_registered  # noqa: F401  (autouse
 from ledger import Ledger
 from ledger_table_ddl import REQUEST_SCHEMA
 from mcs_update_testkit import PollClock, _apply_env
-from mcs_update_testkit import updater as updater
-from ops_testkit import _git, patch_updater
+from mcs_update_testkit import prepared_run_log as prepared_run_log, updater as updater
+from ops_testkit import _git, in_process_post_merge, patch_updater
 
 JST = timezone(timedelta(hours=9))
 DEV = "tailscale:dev@example.invalid"
@@ -426,6 +426,74 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     if trouble == "disabled":
         assert state["executed"]["reserved"]["detail"] == "update_disabled"
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
+
+@pytest.mark.parametrize("fault", ["once", "persistent", "missing", "corrupt", "other", "no_done", "after_save"])
+def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
+        world, updater, prepared_run_log, monkeypatch, capsys, fault):
+    repo, picked, notices, journal = world
+    _before_the_update(repo, picked)
+    path, marker = Path(updater.STATE_PATH), Path(updater.MARKER_PATH)
+    prior = {"tag": "v1.0.0", "sha": picked["base_sha"], "command_id": "prior"}
+    receipts = {"prior": {"result": "applied", "postcheck": "pending"}}
+    update_journal.save_state(path, {**journal(), "applied": [prior], "executed": receipts})
+    child = in_process_post_merge(updater, monkeypatch)
+    read, save = update_journal.read_control_json, update_journal.save_state
+    kept, reads = [], []
+
+    def parent_read(name):
+        if Path(name) == path:
+            reads.append(name)
+            if fault == "persistent" or (fault == "once" and len(reads) == 1):
+                raise OSError(errno.EIO, "synthetic")
+        return read(name)
+
+    def parent_save(name, state):
+        if fault != "after_save" or len(kept) != 1:
+            pytest.fail("cannot overwrite an unconfirmed journal")
+        save(name, state)
+        kept.append(path.read_bytes())
+        raise OSError(errno.EIO, "synthetic publication failure")
+
+    def complete(*args, **kwargs):
+        assert child(*args, **kwargs) == 0
+        current = journal()
+        assert current["stages"][-1]["stage"] == "done" and current["applied"][0] == prior
+        if fault == "missing":
+            path.unlink()
+        elif fault == "corrupt":
+            path.write_text("{")
+        elif fault == "other":
+            current["applied"][-1]["command_id"] = "different"
+            save(path, current)
+        elif fault == "no_done":
+            current["stages"].pop()
+            save(path, current)
+        kept.append(path.read_bytes() if path.exists() else None)
+        injected.setattr(update_journal, "read_control_json", parent_read)
+        injected.setattr(update_journal, "save_state", parent_save)
+
+    monkeypatch.setattr(update_apply, "_run_post_merge", complete)
+    monkeypatch.setattr(update_apply, "_rollback_tree", lambda *_a, **_k: pytest.fail("already applied"))
+    monkeypatch.setattr(update_cli, "_settle_unstarted", lambda *_a: pytest.fail("already started"))
+    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_k: pytest.fail("not confirmed"))
+    with monkeypatch.context() as injected:
+        assert mcs_update.cmd_check() == 1
+    assert "結果を確定していません" in capsys.readouterr().out
+    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["target_sha"]
+    assert len(notices) == 1 and "更新を適用しました" in notices[0]
+    assert kept[-1] == (path.read_bytes() if path.exists() else None)
+    assert marker.is_file()
+    if fault in ("once", "persistent"):
+        assert reads and journal()["executed"] == receipts
+        assert mcs_update.cmd_check() == 0  # only finish the child's existing done record
+        assert not marker.exists() and journal()["stages"] == []
+        assert len(notices) == 2 and "後処理を完了" in notices[-1]
+    if fault in ("once", "persistent", "after_save"):
+        final = journal()
+        assert final["applied"] == json.loads(kept[0])["applied"]
+        assert final["executed"]["prior"] == receipts["prior"]
+        assert final["executed"]["reserved"]["result"] == "applied"
 
 
 @pytest.mark.parametrize("withdrawn, offered, kept", [

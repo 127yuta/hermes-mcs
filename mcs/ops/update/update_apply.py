@@ -213,10 +213,17 @@ def _stop_before_change(state, command_id) -> int | None:
     return None
 
 
+@dataclass
+class ApplyAttempt:
+    """Remember a completed child even if its journal can no longer be read."""
+    child_completed: bool = False
+
+
 def apply(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
-          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None) -> int:
+          confirm_human: bool = False, reason: str | None = None, not_after: int | None = None,
+          attempt: ApplyAttempt | None = None) -> int:
     """``not_after`` marks a care-board approval: it starts by then or never (see _claim_reservation)."""
     rc = _apply_validate_args(tag, sha, command_id, reinstall, install_args,
                               candidate_sha=candidate_sha, base_sha=base_sha,
@@ -224,7 +231,8 @@ def apply(tag: str | None, sha: str | None, command_id: str | None,
     if rc is not None:
         return rc
     return _call_legacy(_apply_pipeline, tag, sha, command_id, base_sha, reinstall, install_args,
-                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
+                        candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after,
+                        attempt=attempt)
 
 
 def _apply_pre_lock_checks(tag, sha, command_id, base_sha, reinstall,
@@ -295,7 +303,7 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
           base_sha: str | None = None, reinstall: bool = False,
           install_args: tuple = (), *, candidate_sha: str | None = None,
           confirm_human: bool = False, reason: str | None = None, not_after: int | None = None,
-          _release_cap=None) -> int:
+          attempt: ApplyAttempt | None = None, _release_cap=None) -> int:
     """The staged apply pipeline (④).
 
     Lock discipline: update.lock is acquired BEFORE the first journal
@@ -308,7 +316,8 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
     write: a comparison that holds it reads a settled journal. A verified
     release entry instead borrows its already-held gate/update/run locks."""
     run = _ApplyRun(tag, sha, command_id, base_sha, reinstall, install_args,
-                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after)
+                    candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after,
+                    attempt=attempt)
     lifetime = ExitStack()
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
@@ -348,11 +357,11 @@ class _ApplyRun:
     """One apply attempt: its target, held locks, journal view and outcome flags.
 
     The steps run in a fixed order from execute(); a step returns None to
-    continue or the pipeline's return code to stop. bail() settles every
-    refusal and failure, rolling back a merged tree when one exists."""
+    continue or the pipeline's return code to stop. Once the child has
+    completed, a bookkeeping failure must never roll the tree back."""
 
     def __init__(self, tag, sha, command_id, base_sha, reinstall, install_args, *,
-                 candidate_sha, confirm_human, reason, not_after=None):
+                 candidate_sha, confirm_human, reason, not_after=None, attempt=None):
         self.tag = tag
         self.sha = sha
         self.command_id = command_id
@@ -363,6 +372,8 @@ class _ApplyRun:
         self.confirm_human = confirm_human
         self.reason = reason                  # the human approval reason, not a bail reason
         self.not_after = not_after
+        self.attempt = attempt if attempt is not None else ApplyAttempt()
+        self.attempt.child_completed = False
         self.release_owner = None
         self.borrowed = None
         self.candidate = False
@@ -456,8 +467,22 @@ class _ApplyRun:
                 rc = step()
                 if rc is not None or self.delegated:
                     return rc
+            self.attempt.child_completed = True
             return self._record_success()
         except Exception as e:
+            if self.attempt.child_completed:
+                # A terminal save can fail after publication. Leave the fresh
+                # journal to recovery, even if the child already removed the marker.
+                if not self.terminal:
+                    self.rollback_failed = True
+                    _hold_after_interrupt(e)
+                detail = "apply_completion_unverified: " + type(e).__name__
+                if any(note.startswith("update_marker_restore_failed:") for note in getattr(e, "__notes__", ())):
+                    detail += " update_marker_restore_failed"
+                _report("recovery_incomplete", detail)
+                print("更新の後処理を確認できないため、結果を確定していません。"
+                      "更新履歴を削除せず、管理者に確認してください。")
+                return 1
             if self.delegated:
                 raise
             if self.borrowed is not None and isinstance(e, self.release_owner.ReleaseApplyError):
@@ -803,7 +828,7 @@ class _ApplyRun:
         return None
 
     def _record_success(self) -> int:
-        self.state = _apply_record_success(self.tag, self.command_id)
+        self.state = _apply_record_success(self.tag, self.sha, self.command_id, self.state)
         self.terminal = True
         if self.homecare_copy is not None:
             local_backup.rotate_homecare_preupdate()
