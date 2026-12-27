@@ -1,0 +1,20 @@
+{
+  "category": "changed",
+  "title": "画面と設定の名前を、実際の内容にそろえる",
+  "summary": "患者一覧の「MCSの対応付け」から開く画面の見出しを、ボタンと同じ「MCSの対応付け」にします。設定の「出力ファイルの保持日数」は、実際に使う対象に合わせて「取り下げた患者ファイルの保持日数」と表示します。対応付けの操作、保持日数の値、ファイルが消える時期は変わりません。",
+  "upgrade": "追加操作は不要です。保持日数の設定済みの値はそのまま使います。",
+  "details": [
+    "在宅協力の画面から対応付けを開くボタンと、患者一覧が空のときのボタンも「MCSの対応付け」にそろえた。",
+    "保持日数の対象は、取り下げた患者ファイルの中身だけである。印刷・CSVの出力はこの設定の対象ではない。",
+    "移行ファイルの検査の案内文と、旧版からの意味解析の移行を止める処理の説明を、実際の動作に合わせた。動作は変わらない。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/link_intake.js",
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/pharmacy_cooperation.js",
+    "mcs/homecare/core/homecare_settings.py",
+    "mcs/homecare/core/homecare_schema_contract.py",
+    "mcs/semantic/semantic_conversion.py"
+  ],
+  "meaning_contract": "unchanged"
+}

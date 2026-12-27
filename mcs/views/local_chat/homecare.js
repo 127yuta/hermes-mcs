@@ -742,7 +742,7 @@ function patientChoice(person, unified, onChoose, outlookUnreadable = false) {
 }
 function directoryActions(compact = false) {
   const add = el("button", "＋ 患者を登録", compact ? "sidebar-more" : "button button-primary");
-  const bulk = el("button", compact ? "MCS との対応付けをまとめて確認" : "MCSの対応付け", compact ? "sidebar-more" : "button");
+  const bulk = el("button", "MCSの対応付け", compact ? "sidebar-more" : "button");
   const board = el("button", "直近7日の変化", "button", {type: "button",
     onclick: () => setScreen("patients", {section: "board"})});
   if (!compact) for (const [button, symbol, short] of [[add, "plus", "登録"], [bulk, "link", "対応付け"], [board, "visits", "7日間"]]) {
@@ -2227,7 +2227,7 @@ function linkChoice(row, onChange) {
 }
 
 function linkReviewForm(patients, current, loadTime) {
-  const {table, body} = rowTable(["まちそいの患者", "MCSの候補", "対応付け"], {label: "MCSとの対応付け候補", className: "hc-table hc-link-table"});
+  const {table, body} = rowTable(["まちそいの患者", "MCSの候補", "対応付け"], {label: "MCSの対応付けの候補", className: "hc-table hc-link-table"});
   const items = patients.map(row => linkChoice(row, redraw));
   body.append(...items.map(item => item.tr));
   const reason = el("input"); reason.placeholder = "例　導入時の名簿確認"; reason.maxLength = 200; reason.autocomplete = "off";

@@ -71,8 +71,8 @@ CORE_SCHEMA = {
         "implemented": True,
     },
     "core.security.output_retention_days": {
-        "label": "出力ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,
-        "description": "取り下げた患者ファイルの中身を残す日数に使います（暫定）。出力ファイルをこの日数で削除する処理はまだありません",
+        "label": "取り下げた患者ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,
+        "description": "患者ファイルを取り下げてから、中身をこの日数だけ残して削除します。登録と取り下げの記録は残ります。印刷とCSVの出力は対象外です。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },

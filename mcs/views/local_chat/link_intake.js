@@ -366,7 +366,7 @@ function quietCard(quiet, current) {
 // Answers whether this page was drawn; a reader who left it meanwhile gets nothing here.
 async function showLinkReview() {
   const current = hcScreen(); markPatient(null);
-  shell.heading("MCSとの対応付け", "患者情報");
+  shell.heading("MCSの対応付け", "患者情報");
   if (hc.scope !== "all") {
     const all = el("button", "全体に切り替えて候補を見る", "button");
     all.type = "button"; all.onclick = async () => {
