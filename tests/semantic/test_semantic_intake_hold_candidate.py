@@ -748,7 +748,8 @@ def test_summary_root_boundary_uses_bounded_project_epoch(tmp_path, monkeypatch,
         monkeypatch.setattr(semantic_send_gate, 'semantic_render_state',
                             lambda *args: tuple((mid, mid, 'synthetic') for mid in range(1, count + 1)))
         monkeypatch.setattr(notify_sender, 'hermes_free', lambda *args: False)
-        event_id = db.outbox_add('new_messages', 1, {'message_ids': [1], 'source': 'unread'})
+        # The mocked render must refer only to posts covered by this actual arrival.
+        event_id = db.outbox_add('new_messages', 1, {'message_ids': list(range(1, count + 1)), 'source': 'unread'})
         event = db.db.execute('SELECT * FROM notify_outbox WHERE event_id=?', (event_id,)).fetchone()
         original = notify_flush._send_marked
         def unrelated_then_marker(*args, **kwargs):

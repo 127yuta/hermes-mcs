@@ -255,7 +255,7 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
 
     monkeypatch.setattr(setup_wizard, "ask", answer)
     setup_wizard.wizard(cfg)
-    assert cfg["care_team_metadata"] is True
+    assert cfg["care_team_metadata"] is True and "care_team_metadata" not in asked
     assert cfg["metadata_shadow"] is True and cfg["trickle_pages"] == 7
     assert cfg["signals"]["self_organizations"] == ["synthetic"]
     assert cfg["notify"]["card_thread"] is True and cfg["signals"]["digest"] is False
@@ -265,7 +265,7 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
         "notify_bot_profile", "notify_max_age_h", "notify_all_replies", "hermes_bin",
         "daily_digest.hour_jst", "daily_digest.include_names",
         "daily_digest.scope", "metadata_refresh_publish", "metadata_actors",
-        "care_team_metadata", "clinical_metadata", "discover_archived", "job_budget_seconds", "local_llm.url",
+        "clinical_metadata", "discover_archived", "job_budget_seconds", "local_llm.url",
         "local_llm.model", "signals.digest_interval_h", "signals.self_professions",
         "signals.request_targets", "signals.med_exclude_names", "semantic.mode",
         "semantic.extract_qc", "semantic.daily_request_budget",

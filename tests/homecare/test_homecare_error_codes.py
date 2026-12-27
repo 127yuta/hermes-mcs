@@ -22,6 +22,8 @@ WITHHELD = frozenset({
     # configuration and local data
     # The office report marks cooperating pharmacy statistics as unavailable.
     "invalid_cooperation_history",
+    # Only an internal call missing its observation reader. The browser always supplies it.
+    "not_available",
     "bad_route_data", "unknown_importer", "unknown_module", "unknown_system_actor",
 })
 
