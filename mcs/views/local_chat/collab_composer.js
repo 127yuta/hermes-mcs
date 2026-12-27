@@ -131,7 +131,7 @@ function validComposerPatient(row) {
 }
 
 // A suggested patient was not the reader's choice, so one that cannot be read is taken out instead of blocking the send.
-function composerPatient(value, changed, {suggested = false} = {}) {
+function composerPatient(value, changed, {suggested = false, onVerified} = {}) {
   const actor = hc.actor, scope = hc.scope;
   let id = value ? Number(value) : null, verified = !id, request = 0, restoring = null, takenOut = false;
   const label = el("span", "関連患者"), text = el("span");
@@ -162,7 +162,7 @@ function composerPatient(value, changed, {suggested = false} = {}) {
       const page = await api("hc/patients", scopeParams({choices: 1, id}));
       if (!current()) return;
       const row = page?.items?.[0];
-      if (validComposerPatient(row) && row.patient_id === id) {display(row); return;}
+      if (validComposerPatient(row) && row.patient_id === id) {display(row); onVerified?.(); return;}
     } catch {if (!current()) return;}
     if (suggested) {
       takenOut = true; display(null); text.textContent = "患者を選ぶ（候補を確認できませんでした）"; changed(null, true);
@@ -185,7 +185,7 @@ function composerPatient(value, changed, {suggested = false} = {}) {
 
 // Both entry points use these fields. A dialog launched from a patient or a post keeps that context fixed.
 function composerMenu(templates, apply) {
-  const menu = el("select", null, "compose-templates", {"aria-label": "定型文を挿入"},
+  const menu = el("select", null, "compose-templates", {"aria-label": "定型文を挿入", "data-no-draft": "true"},
     new Option("定型文", ""), templates.map((item, i) => new Option(item.label, String(i))));
   menu.onchange = () => {
     if (menu.value === "") return;
@@ -283,9 +283,9 @@ function recipientFilter(recipients, choices, checks) {
 
 function messageEditor(draft, patient, changed) {
   const channels = {general: "事業所全体", patient: "患者連絡（全体）", direct: "個別連絡"};
-  const channel = el("select", null, "", {name: "channel"}, composeOptions(channels));
+  const channel = el("select", null, "", {name: "channel", "data-no-draft": "true"}, composeOptions(channels));
   const audience = el("span", "", "chip chip-info compose-channel", {role: "status"});
-  const priority = el("select", null, "", {name: "priority"}, composeOptions(MSG_PRIORITIES));
+  const priority = el("select", null, "", {name: "priority", "data-draft-change": "true"}, composeOptions(MSG_PRIORITIES));
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 120, autocomplete: "off"});
   const body = el("textarea", null, "", {name: "body", rows: 3, maxLength: 2000, required: true, placeholder: "申し送りや相談内容"});
   const counter = attachCharCounter(body);
@@ -427,11 +427,11 @@ async function taskDueDays() {
 
 function taskEditor(draft, patient, changed) {
   const title = el("input", null, "", {name: "title", type: "text", maxLength: 160, required: true, autocomplete: "off"});
-  const assignee = el("select", null, "", {name: "assignee"}, new Option("未割当", ""),
+  const assignee = el("select", null, "", {name: "assignee", "data-no-draft": "true"}, new Option("未割当", ""),
     collabStaff().map(({id, label}) => new Option(label + (id === hc.actor ? "（自分）" : ""), String(id))));
   const missing = draft.assignee && ![...assignee.options].some(o => o.value === draft.assignee) ? draft.assignee : null;
   if (missing) assignee.append(new Option("在籍未確認（職員ID " + missing + "）", missing));
-  const priority = el("select", null, "", {name: "priority"}, composeOptions(TASK_PRIORITIES));
+  const priority = el("select", null, "", {name: "priority", "data-draft-change": "true"}, composeOptions(TASK_PRIORITIES));
   const date = el("input", null, "", {name: "due_date", type: "date"});
   const dueHint = el("p", "", "hc-quiet", {role: "status", hidden: true});
   const time = el("input", null, "", {name: "due_time", type: "time"});
@@ -529,10 +529,22 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const patient = preset?.patientId ? null : composerPatient(draft.patientId, (id, dropped = false) => {
     if (dropped) initial.patientId = null;
     editor.assign?.(id); changed();
-  }, {suggested: Boolean(initial.patientId)});
+  }, {suggested: Boolean(initial.patientId), onVerified: bindComposer});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
+  // A restored message never picks its audience. Select the same patient and recipients first.
+  let boundTarget;
+  function bindComposer() {
+    if (patient?.value && !patient.ready) return;
+    const target = [task ? "taskNew" : "messageNew", quick, preset?.patientId || patient?.value || null,
+      preset?.projectId, preset?.mcsMessageId, preset?.visitId, preset?.sourceMessageId,
+      task ? draft.assignee : draft.channel, draft.mentions];
+    const key = JSON.stringify(target);
+    if (key === boundTarget) return;
+    boundTarget = key;
+    bindEditorDraft(form, target);
+  }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const dirty = () => Boolean(draft.expired) || draft.dueState === "manual" ||
     Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
@@ -552,6 +564,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     return values;
   }
   function refresh() {
+    bindComposer();
     const modified = dirty();
     if (quick) trackEditor(form, modified, caption);
     else trackPageDraft(draft, modified || draft.pending, caption);
@@ -587,6 +600,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       title: "入力中の下書きを破棄しますか？", fields: [], accept: "破棄する",
     })) return;
     if (!active() || draft.pending) return;
+    clearEditorDraft(form);
     if (quick) {owner.close(); return;}
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
     Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
@@ -611,6 +625,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       if (edited && !reuseKey) {
         for (const key of editor.text) if (draft[key] === current[key]) draft[key] = "";
       } else if (!edited) {
+        clearEditorDraft(form);
         Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
         Object.assign(draft, initial);
         dueRead = null;
@@ -655,6 +670,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!result.saved) {refresh(); status.focus(); return;}
     editor.fill(draft);
     if (!draft.patientId) patient?.reset();
+    if (result.edited) editor.first.dispatchEvent(new Event("input", {bubbles: true}));
     if (!result.edited) {
       if (quick) owner.close();
       else {owner.open = false; owner.firstChild.focus({preventScroll: true});}
@@ -780,6 +796,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     form.append(details, el("div", null, "review-actions", status, resend, help, discard, submit));
     owner.oncancel = event => {event.preventDefault(); discardChanges();};
     owner.append(form); document.body.append(owner);
+    bindComposer();
     owner.showModal();
     const viewport = fitReviewViewport(owner);
     const layout = globalThis.ResizeObserver && fitReview(details, head, content);

@@ -405,7 +405,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     editors, sources});
   let save = null;
   if (editable && editors.size) {
-    head.append(el("p", "自動保存はありません。入力後は「変更を保存」を押してください。", "hc-quiet"));
+    head.append(el("p", "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
     documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
@@ -563,12 +563,15 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
   const spec = [...editors.keys()].map(item => [item, documentLabel(editors.get(item).entry), "text"]);
   const shown = [...editors].map(([item, {entry}]) => [item, documentLabel(entry), text => documentChoiceText(entry, text)]);
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
+  const bindDraft = record => bindEditorDraft(form, ["documentEdit", record.patient_id, record.document_id,
+    record.version, record.kind, record.schema_version, record.visit_id, record.period, documentRecipientKey(record.recipient)]);
   const reset = guardForm(form, "文書", dirty => {
     for (const [item, editor] of editors) editor.updateOrigin(original[item]);
     if (message.textContent && !["done", "draft"].includes(message.dataset.tone)) return;
     message.dataset.tone = "draft";
     message.textContent = dirty ? "未保存の入力があります。確定や作り直しの前に保存してください。" : "";
   });
+  bindDraft(live.record);
   form.addEventListener("input", () => onDirty(form.dataset.unsaved === "true"));
   form.addEventListener("change", () => onDirty(form.dataset.unsaved === "true"));
   form.append(message);
@@ -634,6 +637,7 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
           },
           apply: latest => {
             live.record = latest; original = texts(latest.values);
+            bindDraft(latest);
             for (const [item, output] of outputs) output.textContent = documentValueText(
               latest.form.find(entry => entry.item === item) || {}, latest.values[item]);
           },

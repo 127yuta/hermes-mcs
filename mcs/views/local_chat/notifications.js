@@ -1832,6 +1832,7 @@ function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
         el("label", null, "", el("span", "終了", "sr-only"), quietEnd),
         el("button", "クリア", "text-button", {type: "button", onclick: () => {
           quietStart.value = quietEnd.value = "";
+          quietStart.dispatchEvent(new Event("input", {bubbles: true}));
           draft?.compare();
         }}),
       ),
@@ -1857,6 +1858,7 @@ function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
         "未保存の変更があります。もう一度「設定を保存」を押してください。" : "通知設定を保存しました。";
     };
     const draft = typeof guardForm === "function" ? guardForm(form, "通知設定", reflectDraft) : null;
+    if (draft) bindEditorDraft(form, ["notificationQuietHoursEdit", formActor, pref.version]);
 
     form.onsubmit = async event => {
       event.preventDefault();
@@ -1885,6 +1887,7 @@ function buildNotificationPrefsForm({onSaved = null, signal = null} = {}) {
           saved = true;
           if (acknowledge) acknowledge();
           else reflectDraft(false);
+          if (draft && quietStart.value === values.quiet_start && quietEnd.value === values.quiet_end) clearEditorDraft(form);
         }
         notifState.pollEtag = "";
         broadcastNotifSync();

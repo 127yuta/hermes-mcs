@@ -504,6 +504,7 @@ function notifyLevelForm(project, current) {
   const daysField = reviewField("再確認までの日数（1〜365）", days);
   const syncDays = () => {daysField.hidden = level.value === "all";};
   level.addEventListener("change", syncDays);
+  level.dataset.draftChange = "true";
   syncDays();
   const reason = el("textarea");
   reason.required = true; reason.rows = 2; reason.maxLength = 2000;
@@ -513,6 +514,7 @@ function notifyLevelForm(project, current) {
   const outcome = el("p", null, "request-outcome", {role: "status"});
   form.append(reviewField("通知レベル", level), daysField, reviewField("理由（必須・記録に残ります）", reason), note, submit, outcome);
   const resetDraft = guardForm(form, "通知レベルの設定");
+  bindEditorDraft(form, ["notifyLevelEdit", project]);
   const live = () => current() && form.isConnected && inCurrentChannel(project);
   const inputs = [level, days, reason];
   const lock = locked => {for (const input of inputs) input.disabled = locked;};
@@ -933,6 +935,8 @@ function requestFormPanel({mode, project, sourceMessageId = null, sourceHash = n
   check.hidden = true; check.type = "button";
   form.append(submit, outcome, check);
   const resetDraft = guardForm(form, mode === "create" ? "依頼の作成" : "依頼の編集");
+  bindEditorDraft(form, [mode === "create" ? "requestNew" : "requestEdit", project, source, sourceHash || item?.current_source_hash,
+    item?.request_id, item?.revision, loop?.artifact_id]);
   // `unconfirmed` holds a confirmed payload whose answer was lost; only it may be sent again.
   const request = {mode, project, sourceMessageId, sourceHash, item, loop, loopConfirmed, title, assignee, due, reason, status, submit, check, outcome, unconfirmed: null, resetDraft};
   form.onsubmit = event => {

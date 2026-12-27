@@ -730,11 +730,17 @@ function collabRecordLinks(item) {
   return controls;
 }
 
+function collabDraftTarget(row) {
+  return [row.patient_id, row.project_id, row.mcs_message_id, row.visit_id, row.source_message_id];
+}
+
 // Replies and task notes can outlive their card. Only retry the original request,
 // with its original key and deadline, even when the operator edits the next draft.
-function bindCollabReply({form, input, submit, retry, kind, id, onSaved}) {
+function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
+  const id = kind === "task" ? parent.task_id : parent.message_id;
   const task = kind === "task", op = task ? "task.comment" : "message.create";
   const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
+  bindEditorDraft(form, [task ? "taskCommentNew" : "messageReplyNew", id, parent.version, ...collabDraftTarget(parent)]);
   const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
   const current = () => hc.actor === actor && !closingSession && form.isConnected;
   const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
@@ -1106,6 +1112,7 @@ function buildMessageCard(msg, handlers) {
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
         const resetEdit = guardForm(editForm, "メッセージの編集");
+        bindEditorDraft(editForm, ["messageEdit", msg.message_id, msg.version, ...collabDraftTarget(msg)]);
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = ev => {
           ev.preventDefault();
@@ -1161,6 +1168,8 @@ function buildMessageCard(msg, handlers) {
           });
           rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
           const resetRepEdit = guardForm(rf, "返信の編集");
+          bindEditorDraft(rf, ["messageReplyEdit", msg.message_id, msg.version, rep.message_id, rep.version,
+            ...collabDraftTarget(msg)]);
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = ev => {
             ev.preventDefault();
@@ -1192,7 +1201,7 @@ function buildMessageCard(msg, handlers) {
   replyForm.append(attachMentionAutocomplete(replyInput, participants), mentionQuickBar(replyInput, participants),
     el("div", null, "card-actions", replySubmit, replyResend));
   bindCollabReply({form: replyForm, input: replyInput, submit: replySubmit, retry: replyResend,
-    kind: "message", id: msg.message_id, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
+    kind: "message", parent: msg, onSaved: text => reloadCard({forceThreadOpen: true, sentReplyText: text})});
   thread.append(replyList, replyForm);
 
   card.append(...[head, bodyBox, mentionRow, linkedTasksRow, reactionBar, ackSummary, actionRow, extras, status, thread].filter(Boolean));
@@ -1314,6 +1323,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
     inputs.push(addInput, addBtn);
     addForm.append(addInput, addBtn);
     const resetAdd = guardForm(addForm, "手順の追加");
+    bindEditorDraft(addForm, ["taskStepNew", task.task_id, task.version, ...collabDraftTarget(task)]);
     addForm.onsubmit = ev => {
       ev.preventDefault();
       if (addBtn.disabled || interactiveLocked) return;
@@ -1415,7 +1425,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
   const dueTimeIn = el("input", null, "", {type: "time", name: "due_time", value: task.due_time || "", "aria-label": "期限時刻"});
 
   const itemsState = (task.checklist || []).map(i => ({id: i.id, text: i.text, done: Boolean(i.done)}));
-  const checkListBox = el("div", null, "collab-edit-checklist", {role: "group", "aria-label": "チェックリスト項目の編集"});
+  const checkListBox = el("div", null, "collab-edit-checklist", {role: "group", "aria-label": "チェックリスト項目の編集", "data-no-draft": "true"});
   const checkRevision = el("input", null, "", {type: "hidden", name: "checklist_rev", value: "0"});
   let revCounter = 0;
   let resetEdit = null;
@@ -1502,6 +1512,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
   resetEdit = guardForm(editForm, "タスクの編集");
+  bindEditorDraft(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
   bindCtrlEnterSubmit(detailIn, editForm);
 
   editForm.onsubmit = async ev => {
@@ -1797,7 +1808,7 @@ function buildTaskCard(task, handlers) {
   commentForm.append(attachMentionAutocomplete(commentInput), mentionQuickBar(commentInput),
     el("div", null, "card-actions", commentBtn, commentResend));
   bindCollabReply({form: commentForm, input: commentInput, submit: commentBtn, retry: commentResend,
-    kind: "task", id: task.task_id,
+    kind: "task", parent: task,
     onSaved: text => patchCard(null, {forceCommentsOpen: true, sentCommentText: text})});
   commentBox.append(commentList, commentForm);
 

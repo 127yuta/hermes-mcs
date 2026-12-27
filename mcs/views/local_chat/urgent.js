@@ -15,6 +15,7 @@ function showUrgentStaffing() {
   const form = el("form", null, "urgent-form actor-restricted", save.box);
   const day = el("input", null, "", {type: "date", required: true, value: siteToday()});
   const time = el("input", null, "", {type: "time", required: true, value: urgentStart(day.value)});
+  time.setAttribute("data-draft-clock", "");
   const minutes = el("input", null, "", {type: "number", min: 1, max: 600, step: 1, inputMode: "numeric", value: visitDefault().minutes, required: true});
   const kind = pickList([["", "指定しない"], ...Object.entries(plannedVisitKinds())]);
   const fields = el("div", null, "urgent-fields",

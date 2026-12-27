@@ -387,7 +387,7 @@ async function checkDocumentFieldOrigins() {
     h.answers = [initial];
     const box = await open(h);
     const sources = box.querySelector(".document-materials");
-    assert.match(content(box), /自動保存はありません/);
+    assert.match(content(box), /書面に反映するには「変更を保存」を押してください。/);
     assert.match(content(box), /記録から転記[\s\S]*元の記録に変更あり/);
     const marks = findAll(sources, node => node.textContent === "見比べた印を付ける");
     assert.equal(marks.length, 2, "only the affected source is unavailable");

@@ -198,6 +198,8 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
   const form = el("form", null, "document-provision-form", {noValidate: true});
   const issues = formProblems(form);
   let target = version;
+  const bindDraft = () => bindEditorDraft(form, ["documentProvisionNew", record.patient_id, record.document_id,
+    record.visit_id, target.version, target.confirmed_version, target.digest, documentRecipientKey(target.header?.recipient)]);
   const notice = el("p", "", "hc-caution", {role: "status", tabIndex: -1, hidden: true});
   const about = el("p", "", "hc-quiet");
   const describe = () => {
@@ -209,7 +211,9 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
   // document is being corrected moves only the document's version, which is taken over silently.
   const retarget = next => {
     const moved = next.confirmed_version !== target.confirmed_version || next.digest !== target.digest;
+    const changed = moved || target.version !== next.version;
     target = next;
+    if (changed) bindDraft();
     describe();
     if (moved) {notice.hidden = false; notice.textContent = DOCUMENT_VERSION_MOVED;}
     return moved;
@@ -235,6 +239,7 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
     el("button", "記録内容を確認", "button button-primary", {type: "submit"}));
   form.append(issues.summary, action.box);
   const reset = guardForm(form, "提供の記録");
+  bindDraft();
   // A recorded provision empties the form, so the same handing over is not recorded twice by accident.
   const cleared = () => {
     notice.hidden = true;
