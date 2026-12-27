@@ -2396,6 +2396,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-usage-layout .rx-instruction-meta { gap: var(--space-4); align-items: center; }
   }
   @container rx-main (38rem < width < 48rem) {
+    /* Keep the first drug and its instructions together on a short screen. */
+    .rx-rp .rx-key-next:not([hidden]) { display: none; }
+    .rx-rp:has(.rx-key-next:not([hidden])) .rx-add-drug { display: grid; align-content: center; line-height: 1.2; }
+    .rx-rp:has(.rx-key-next:not([hidden])) .rx-add-drug::after { content: attr(aria-keyshortcuts); font-size: var(--fs-xs); }
     .rx-grid > tbody > tr { row-gap: var(--space-2); padding-block: var(--space-2); }
     .rx-grid > tbody > .rx-drug { grid-template-columns: 2.2em minmax(0, 1fr) minmax(0, 1fr) 7em var(--control); }
     .rx-grid .rx-drug > :is(.rx-c-name, .rx-c-qty, .rx-c-potency, .rx-c-op) { grid-area: auto; }
