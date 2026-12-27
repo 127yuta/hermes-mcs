@@ -1584,7 +1584,8 @@ full mode で skip を認めるのは、PR の変更が portable ownership だ�
 タグ・週次・手動実行では、`pytest-linux` の slice 1 が自分の担当分に合格した後、`perf` を直列で実行します。
 対象ファイルは実行コマンドに列挙し、`tests/meta/test_ci_scope_gates.py` で一覧を照合します。
 その step の JUnit・ログは slice の pytest diagnostics artifact 内の`mcs-pytest-perf-linux/`に shard 報告と分けて残し、
-上流失敗で実行されなかったことも`perf-result.txt`に記録します。perf の失敗や0件収集（pytest の終了コード5）は
+先行する step が失敗して perf を実行できなかった場合も、結果を `perf-result.txt` に記録します。
+実行を取り消した後は、この記録を省きます。perf の失敗や0件収集（pytest の終了コード5）は
 `pytest-linux` と `lint-test` の失敗になります。PR イベントではこの処理を実行しません。
 `scripts/run_tests.sh`・`make test`・`ci_local.sh`はすべて実行します。終了や所有権を時間で確かめるテスト
 （ReDoS 防止・ハングガード等）と、規模での正しさを見るテストには付けません。
@@ -1661,6 +1662,7 @@ runner が警告します。そのファイルを `split` に加えると、複�
 
 時間表の更新には同じ OS で成功した全範囲の実行を使います。macOS では41ファイルも含む実行を選びます。
 各回の「pytest diagnostics」（`pytest-<lane>-<slice>-<attempt>`）から全 slice 分の `shard-*.xml` をそろえてください。
+Linux と macOS の各 slice はテストが失敗しても shard 報告と診断用のログをアップロードします。実行を取り消した後はアップロードを開始しません。
 直列実行の `perf.xml` と root 権限での計測は含めません。失敗を含む計測は既定で拒否します。
 `--also-run` に別の成功回を指定すると、主となる回の表にあるファイルについて、利用できる回の秒数を平均します。
 次の例では最新回を `current/`、もう1回を `previous/` に展開しています。
