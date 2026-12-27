@@ -52,12 +52,12 @@
 | `visit_kinds` | `nursing.regular`・`nursing.emergency`・`nursing.rehab`・`nursing.mental`（精神科訪問看護。第1段に入れるかは未定） |
 | `done_requires` | 上の全種類。`nursing.rehab` はリハビリ職と看護職員 |
 | `visit_limits` | `nursing.weekly_days`（患者の週の日数の目安。単位は `days`） |
-| `outlook_kinds` | `nursing.order_expiry`（指示書の有効期間の終わり） |
+| `received_kinds` | `nursing.order`（訪問看護指示書。`order` を付け、`warn_days` に下の設定を指定する）。期限切れ・期限が近いお知らせと、患者一覧の期限は core が出す |
 | `event_kinds` | `nursing.oncall`（オンコール当番。訪問に出られる予定なので `unavailable_events` には入れない） |
-| `check_rules` | `nursing_order_expired`・`nursing_order_expiring`・`nursing_weekly_days`（週の日数の目安を超える） |
+| `check_rules` | `nursing_weekly_days`（週の日数の目安を超える。`visit_limits` の判定の表示名） |
 | `settings` | `nursing.order.expiry_warning_days` など |
 | 表 | 指示書の訪問看護の項目（`nursing_orders`、装着医療機器・リハ指示。種類・指示医・交付日・有効期間・版は core の指示書の型）、計画書・報告書（薬局の計画書と版の型を踏襲）、訪問記録（訪問1件ごと） |
-| `api` | `read`・`write`・`sheet`（今日の指示書と計画）・`schedule_checks`（指示書の期限。週の日数は `visit_limits` の宣言だけで点検する）・`outlook` |
+| `api` | `read`・`write`・`sheet`（今日の指示書と計画）。指示書の期限のお知らせと週の日数の点検は、上の宣言だけで core が行う |
 | `statistics` | 指示書の期限切れ・計画書と報告書の下書きの件数 |
 | `report_words` | 「看護」「訪看」「バイタル」など（訪問看護の訪問の種類にだけ使う） |
 
