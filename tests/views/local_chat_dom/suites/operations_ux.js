@@ -716,6 +716,52 @@ function checkReviewViewport() {
 // A delayed read or write belongs to the editor that issued it. Saving a temporary draft is not submission.
 async function checkEditorDiscardRecovery() {
   const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
+  for (const audience of [false, true]) {
+    for (const delivery of ["after", "before", "alreadyCleared"]) {
+      let revision = first, value = null, deliver, prior;
+      const calls = [];
+      const stream = sandbox.editorDraftTransport({
+        audience, status() {}, live: () => true,
+        restored(text) {prior = text;},
+        async request(body) {
+          calls.push(body.op);
+          if (body.op === "read") return {version: revision, value};
+          if (body.op === "save") {
+            deliver = () => {
+              if (revision !== body.version) return false;
+              value = body.value;
+              revision = second;
+              return true;
+            };
+            throw new TypeError("合成の応答遅延");
+          }
+          assert.equal(body.version, first);
+          if (delivery === "before") deliver();
+          if (revision !== body.version) throw {status: 409};
+          revision = third;
+          return {version: revision, value: null};
+        },
+      });
+      await stream.start();
+      stream.change("送信した原稿");
+      assert.equal(await stream.flush(), false);
+      if (delivery === "alreadyCleared") revision = third;
+      const ok = await stream.clear({discard: true});
+      if (delivery === "before") {
+        assert.equal(ok, false);
+        assert.equal(await stream.clear({discard: true}), false);
+        assert.equal(prior, "送信した原稿", "the new revision requires a fresh decision");
+        assert.equal(await stream.retire(), false);
+        assert.equal(calls.filter(op => op === "drop").length, 1);
+      } else {
+        assert.equal(ok, true);
+        assert.equal(deliver(), false, "a delayed save cannot resurrect a discarded draft");
+        assert.equal(value, null);
+        assert.equal(calls.filter(op => op === "drop").length, delivery === "alreadyCleared" ? 0 : 1);
+      }
+      stream.stop();
+    }
+  }
   for (const problem of ["read", "save", "conflict", "audience", "newer", "edited", "changed", "forbidden"]) {
     const calls = [];
     let prior, live = true, confirm;

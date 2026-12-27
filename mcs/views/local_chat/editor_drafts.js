@@ -2,7 +2,7 @@
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
 function editorDraftTransport({request, status, live, restored, audience = false}) {
-  let opening, tail, stored, desired, idle, limit, last, version = "";
+  let opening, tail, stored, desired, idle, limit, last, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
   function cancel() {
     clearTimeout(idle);
@@ -12,7 +12,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
   function stop() {
     cancel();
     stopped = true;
-    desired = stored = version = undefined;
+    desired = stored = version = uncertainSave = undefined;
   }
   function current() {
     if (!stopped && !live()) stop();
@@ -55,6 +55,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
           // An explicit discard can check this key again, but a failed read or write
           // never hands a new revision to an automatic save or a pending submission.
           cancel();
+          if (op === "save" && !conflict) uncertainSave = token;
           needsRead = true;
           desired = undefined;
         }
@@ -129,13 +130,17 @@ function editorDraftTransport({request, status, live, restored, audience = false
     opening = Promise.resolve(true);
     if (stored !== null && (version !== token || held)) {
       // The previous decision never covers another tab's copy or an unchosen draft.
+      uncertainSave = undefined;
       held = true;
       needsRead = retireOnly = false;
       show("restore");
       restored(stored, choose);
       return false;
     }
-    if (stored !== null && !await send("drop", null)) return false;
+    // An empty read can overtake a timed-out save. Retire that exact revision so
+    // the delayed request cannot recreate the draft after we report it discarded.
+    if ((stored !== null || version === uncertainSave) && !await send("drop", null)) return false;
+    uncertainSave = undefined;
     if (!current() || revision !== at) return false;
     needsRead = retireOnly = held = false;
     show("cleared");

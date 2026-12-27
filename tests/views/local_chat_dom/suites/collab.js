@@ -47,7 +47,7 @@ async function checkComposerDiscard(run) {
           {settings: {"core.tasks.default_due_days": {version: 1, value: 4}}});});
       };
       sandbox.reviewAction = () => new Promise(resolve => {approve = () => resolve(test !== "reviewCancel");});
-      sandbox.clearEditorDraft = () => stream.clear();
+      sandbox.clearEditorDraft = (_form, options) => stream.clear(options);
       const node = run("buildComposer")(message ? "message" : "task", quick ? {preset: {suggestedPatientId: 7}} : {});
       const drafts = message ? state.msgDraftsByActor : state.taskDraftsByActor;
       try {
@@ -92,6 +92,46 @@ async function checkComposerDiscard(run) {
         node.remove();
         for (const draft of drafts.values()) run("pageDrafts").delete(draft);
         drafts.clear();
+      }
+    }
+    for (const kind of ["message", "task"]) {
+      for (const editFirst of [false, true]) {
+        for (const escape of [false, true]) {
+          const calls = [];
+          let reviews = 0, accept = false;
+          const stream = sandbox.editorDraftTransport({audience: true, live: () => true, status() {}, restored() {},
+            request: async body => {
+              calls.push(body.op);
+              return {version, value: "以前の原稿"};
+            }});
+          Object.assign(hc, original, {meta: {write_level: "nonclinical_write"}});
+          sandbox.clearEditorDraft = (_form, options) => stream.clear(options);
+          sandbox.reviewAction = async () => {reviews++; return accept;};
+          sandbox.api = async () => ({settings: {"core.tasks.default_due_days": {version: 1, value: 4}}});
+          const node = run("buildComposer")(kind, {preset: {}});
+          const cancel = async () => {
+            if (escape) node.oncancel(new StubEvent("cancel"));
+            else await button(node, "キャンセル").onclick();
+            await settle();
+          };
+          try {
+            await stream.start();
+            if (editFirst) {
+              edit(field(node, kind === "message" ? "body" : "title"), value);
+              stream.change(value);
+              await cancel();
+              assert.equal(node.open, true, "declining discard keeps this input");
+            }
+            accept = true;
+            await cancel();
+            assert.equal(node.open, false, "cancel leaves the unselected draft intact");
+            assert.equal(reviews, editFirst ? 2 : 0);
+            assert.deepEqual(calls, ["read"]);
+          } finally {
+            stream.stop();
+            node.remove();
+          }
+        }
       }
     }
   } finally {

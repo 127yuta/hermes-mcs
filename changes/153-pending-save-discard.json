@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "破棄した下書きが通信の遅れで戻る問題を修正",
+  "summary": "一時保存の応答が届かないまま下書きを破棄しても、遅れて届いた保存で原稿が戻らないようにしました。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "別の画面で下書きが変わったときは、破棄を止めて新しい内容を残します。",
+    "前の下書きを選ばずに連絡やタスクの追加を取りやめると、前の下書きを残して閉じます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "mcs/views/local_chat/collab_composer.js"
+  ]
+}

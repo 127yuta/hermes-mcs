@@ -619,7 +619,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
       title: "入力中の下書きを破棄しますか？", fields: [], accept: "破棄する",
     })) return;
     if (check(true)) return;
-    const clearing = clearEditorDraft(form, {discard: true});
+    // Closing the quick dialog leaves any unselected previous draft untouched.
+    const clearing = clearEditorDraft(form, {discard: true, leaving: quick});
     if (clearing && check(await clearing)) return;
     if (quick) {owner.close(); return;}
     // A discarded draft may belong to a previous directory. Start the next input with a fresh read.
