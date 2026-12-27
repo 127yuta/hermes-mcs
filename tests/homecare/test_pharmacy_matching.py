@@ -178,3 +178,48 @@ def test_held_mention_can_only_be_reopened(world, monkeypatch):
         homecare_api.write(db, "pharmacy/matching.review", {"actor": actor, "patient_id": patient,
                            "key": held["key"], "outcome": "ledger"}, **context)
     assert db.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 0
+
+
+def test_source_selection_and_unreadable_course_are_separate_from_mcs_candidates(world):
+    import pharmacy_previsit
+
+    db, actor, patient, _, _, fetch, save = world
+
+    def add(day, institution, name):
+        return rx.create(db, {"patient_id": patient, "issued_on": day, "institution": institution,
+                              "lines": [line(name, days=7)]}, actor=actor)["prescription_id"]
+
+    def diff():
+        return pharmacy_previsit.sheet(db, patient, diff_only=True)["prescription_diff"]
+
+    first = add("2026-01-01", "合成A院", "合成薬A錠5mg")
+    middle = add("2026-01-08", "合成B院", "合成薬B錠5mg")
+    missing = diff()
+    assert missing["state"] == "no_same_source" and missing["items"] == []
+    assert missing["unchosen"]["prescription_id"] == first
+    latest = add("2026-01-15", "合成A院", "合成薬A錠5mg")
+    unchanged = diff()
+    assert unchanged["state"] == "no_change" and unchanged["items"] == []
+    assert [row["prescription_id"] for row in unchanged["evidence"]] == [latest, first]
+    assert all(row["prescription_id"] != middle for row in unchanged["evidence"])
+    before = [tuple(r) for r in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY prescription_id")]
+    candidate, = fetch()["items"]
+    assert candidate["reason"] == "not_listed"
+    save(candidate["key"], "changed")
+    assert [tuple(r) for r in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY prescription_id")] == before
+    assert diff() == unchanged
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":null}', latest))
+    unreadable = diff()
+    assert unreadable["state"] == "unreadable_direction" and unreadable["items"] == []
+    _, lines = matching._course(db, patient)
+    pair = drug_reconciliation.compare_medicine(None, "合成薬A錠5mg", drug_reconciliation.medicine_references(None, lines))
+    assert source._reason({"action": "start"}, pair, "2026-01-16") == "unreadable_direction"
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_a_missing_strength_is_not_a_confirmed_match_or_a_different_strength(action):
+    line = {"name": "合成薬A錠5mg", "mark": "period", "start": "2026-01-01", "end": "2026-01-07"}
+    refs = drug_reconciliation.medicine_references(None, [line])
+    pair = drug_reconciliation.compare_medicine(None, "合成薬A錠", refs)
+    assert source._reason({"action": action}, pair, "2026-01-02") == "strength_unknown"

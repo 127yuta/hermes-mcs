@@ -62,14 +62,19 @@ def _reason(med, matches, date):
         return "ambiguous"
     match = matches[0]
     line = match["structured"]
+    if line.get("unreadable_direction"):
+        return "unreadable_direction"
     if line["mark"] != "period" or not line["start"] <= date <= line["end"]:
         return "period_unknown"
     if match["comparison"]["reasons"]:
         return "surface"
     if med.get("route") and line["route"] and med["route"] != line["route"]:
         return "route"
+    comparison = match["comparison"]
+    strength_unknown = (match["match_basis"] == "textual_base_only" and
+                        (comparison["observed"]["strength"] is None) != (comparison["reference"]["strength"] is None))
     if med["action"] == "stop":
-        return "stop"
+        return "strength_unknown" if strength_unknown else "stop"
     if med.get("dose") and line["dose"] and drug_map.fold(str(med["dose"])) != drug_map.fold(str(line["dose"])):
         return "dose"
     if med.get("days"):
@@ -78,6 +83,8 @@ def _reason(med, matches, date):
             return "days_unknown"
         if int(days[1]) != line["days"]:
             return "days"
+    if strength_unknown:
+        return "strength_unknown"
     return None if med["action"] == "start" else "details_unknown"
 
 
@@ -131,7 +138,8 @@ def mentions(view, projects, *, cfg, since_day, lines):
         for row, binding in zip(batch, bindings):
             row["binding"] = binding
             partial |= not binding
-    held_reasons = {"before_issued", "days_unknown", "time_unknown", "period_unknown", "ambiguous", "no_reference", "details_unknown"}
+    held_reasons = {"before_issued", "days_unknown", "time_unknown", "period_unknown", "ambiguous",
+                    "no_reference", "details_unknown", "strength_unknown", "unreadable_direction"}
     return {"state": "partial" if partial else "ok",
             "items": [r for r in results if r["binding"] and r["reason"] not in held_reasons],
             "held": [r for r in results if r["binding"] and r["reason"] in held_reasons]}

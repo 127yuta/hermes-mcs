@@ -16,6 +16,7 @@ function matchingPanel(patient, label, render) {
 const MENTION_REASON = {
   not_listed: "台帳の処方に見当たらない薬の言及があります", stop: "中止の記載があります",
   surface: "規格・剤形の記載が異なります", dose: "用量の記載が異なります", route: "投与経路の記載が異なります",
+  strength_unknown: "投稿と処方の規格を照合できません", unreadable_direction: "処方の用法を読み取れません",
   days: "処方日数の記載が異なります", days_unknown: "処方日数を確認できません",
   before_issued: "変更日が交付日より前のため、この処方とは照合しません",
   ambiguous: "照合できる処方が複数あります", no_reference: "照合する処方を特定できません",

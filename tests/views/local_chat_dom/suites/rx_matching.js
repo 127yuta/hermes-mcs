@@ -113,6 +113,13 @@ async function heldMedication() {
     rx.version++;
     await prescription.ontoggle();
     assert.doesNotMatch(content(prescription), /合成の用法/);
+    for (const [reason, expected] of [["strength_unknown", /投稿と処方の規格を照合できません/],
+      ["unreadable_direction", /処方の用法を読み取れません/]]) {
+      source.reason = reason;
+      await panel.ontoggle();
+      assert.match(content(panel), expected);
+      assert.equal(button(panel, "照合結果を記録"), null);
+    }
     assert.deepEqual(h.posts, []);
   } finally {panel.remove(); h.restore();}
 }
