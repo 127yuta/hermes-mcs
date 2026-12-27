@@ -1,0 +1,117 @@
+"""両方の原資料を残したまま、同じ観察範囲の相違と別の場面・時点を分ける。"""
+from collections import defaultdict
+from decimal import Decimal, InvalidOperation
+import re
+
+from mcs_util import payload_hash
+
+REASONS = {"conflict": "同じ場面で異なる報告", "other_scope": "観察範囲が違います",
+           "other_time": "別の時点の記録", "quoted": "過去の報告の引用", "unknown": "比較条件が不足しています",
+           "agree": "同じ範囲で一致"}
+_CONDITIONS = ("target", "place", "scene", "role", "condition", "scale", "unit", "denominator")
+_UNOBSERVED = {"", "不明", "未確認", "未観察", "観察なし", "記録なし", "unknown", "unclear"}
+_OPPOSITES = ({"あり", "なし"}, {"有", "無"}, {"set", "empty"}, {"設置", "空"}, {"服用", "未服用"})
+
+
+def moment(row):
+    """Never supply an observation time from when the message arrived."""
+    return (row.get("confirmation") or {}).get("observed_at") or row.get("observed_day") or ""
+
+
+def number(value):
+    if isinstance(value, str) and re.fullmatch(r"[+-]?[0-9]{1,12}(?:\.[0-9]{1,6})?", value):
+        try:
+            return Decimal(value)
+        except InvalidOperation:
+            pass
+    return None
+
+
+def comparable(row):
+    checked = row.get("confirmation") or {}
+    return bool(moment(row) and row["subject"] in ("patient", "family") and row["source_kind"] != "quoted"
+                and row["state"] not in ("plan", "unconfirmed") and not row["needs_review"]
+                and all(checked.get(key, "") not in _UNOBSERVED for key in
+                        ("target", "place", "scene", "informant", "method", "value")))
+
+
+def conditions(row):
+    fields = row.get("confirmation") or {}
+    return (row["item"], row["subject"], *(fields.get(key, "") for key in _CONDITIONS))
+
+
+def measured(row):
+    value = row.get("confirmation") or {}
+    return (number(value.get("value")) is not None and all(value.get(k, "") not in _UNOBSERVED
+            for k in ("scale", "unit", "denominator", "condition")))
+
+
+def classify(first, second):
+    """Symmetric comparison. A different source or profession is never a tie breaker."""
+    if first["source_kind"] == "quoted" or second["source_kind"] == "quoted":
+        return "quoted"
+    if first["subject"] == "unknown" or second["subject"] == "unknown":
+        return "unknown"
+    if (first["subject"], first["item"]) != (second["subject"], second["item"]):
+        return "other_scope"
+    a, b = (row.get("confirmation") or {} for row in (first, second))
+    for key in _CONDITIONS:
+        left, right = a.get(key, ""), b.get(key, "")
+        if left not in _UNOBSERVED and right not in _UNOBSERVED and left != right:
+            return "other_scope"
+    start, end = moment(first), moment(second)
+    if start and end and (start[:10] != end[:10] or len(start) == len(end) == 16 and start != end):
+        return "other_time"
+    if not (comparable(first) and comparable(second)) or start != end:
+        return "unknown"
+    interval = ("starts_on", "ends_on")
+    if any(a.get(key) != b.get(key) for key in interval):
+        return "other_scope" if a.get("starts_on") and b.get("starts_on") else "unknown"
+    if conditions(first) != conditions(second) or (len(start) == 10 and not a.get("starts_on")):
+        return "unknown"
+    left, right = a["value"], b["value"]
+    if measured(first) and measured(second):
+        return "agree" if number(left) == number(right) else "conflict"
+    if {left, right} in _OPPOSITES:
+        return "conflict"
+    if left == right and number(left) is None:
+        return "agree"
+    return "unknown"
+
+
+def _pairs(items):
+    # Keep each same-time disagreement in its own group even after a later report. Only adjacent
+    # observations and one reference per value group are needed; do not expand every pair in a history.
+    groups = defaultdict(list)
+    slots = {}
+    for row in items:
+        groups[row["item"]].append(row)
+    for group in groups.values():
+        ordered = sorted(group, key=lambda r: (moment(r), r["key"]))
+        yield from zip(ordered, ordered[1:])
+        previous = None
+        for row in ordered:
+            if comparable(row):
+                if previous is not None:
+                    yield previous, row
+                previous = row
+                slot = (conditions(row), moment(row), row["confirmation"].get("starts_on"),
+                        row["confirmation"].get("ends_on"))
+                first = slots.setdefault(slot, row)
+                if first is not row:
+                    yield first, row
+
+
+def comparisons(items):
+    result = {}
+    for a, b in _pairs(items):
+        first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))
+        refs = [first["key"], second["key"]]
+        key = payload_hash(["state-pair", sorted(refs)])
+        if key in result:
+            continue
+        relation = classify(first, second)
+        result[key] = dict(key=key, version=1, item=first["item"], label=first["label"], day=moment(second)[:10],
+                           reason=REASONS[relation], relation=relation, rows=refs,
+                           sources=[first["source"], second["source"]])
+    return sorted(result.values(), key=lambda pair: (pair["relation"] == "conflict", pair["day"], pair["key"]), reverse=True)

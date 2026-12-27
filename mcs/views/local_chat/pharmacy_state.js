@@ -142,6 +142,18 @@ function pharmacyStateReview(patientId, current) {
     if (data.available && edit()) node.append(action(row, stateConfirmation(row)));
     return node;
   }
+  function pairRow(pair, rows) {
+    const columns = el("div", null, "state-comparison");
+    for (const key of pair.rows) {
+      const row = rows.get(key), checked = row.confirmation;
+      const basis = [row.subject_label, checked?.informant || row.profession, row.source_label,
+        checked?.place, stateScenes[checked?.scene], checked?.target, checked?.denominator].filter(Boolean);
+      columns.append(el("div", null, "previsit-lines", el("strong", stateWhen(row)),
+        el("p", basis.join("・"), "hc-quiet"), el("p", row.text),
+        checked?.value ? el("p", checked.value + (checked.unit || "")) : null, original(row)));
+    }
+    return el("details", null, "hc-details", el("summary", pair.label + "　" + pair.reason), columns);
+  }
   function display(data, notice) {
     const nodes = [];
     if (notice) nodes.push(el("p", notice, "state-note", {role: "status"}));
@@ -153,6 +165,12 @@ function pharmacyStateReview(patientId, current) {
       for (const note of notes) nodes.push(el("p", note, "hc-quiet"));
     }
     if (!data.available) nodes.push(el("p", "確認履歴を取得できません。画面を更新してください。", "state-note"));
+    const rows = new Map(data.items.map(row => [row.key, row]));
+    if (data.pairs?.length) {
+      nodes.push(el("h4", "観察の違い"));
+      for (const pair of data.pairs) nodes.push(pairRow(pair, rows));
+    }
+    if (data.items.length) nodes.push(el("h4", "観察と確認の記録"));
     nodes.push(...data.items.map(row => report(row, data)));
     body.replaceChildren(...nodes);
   }

@@ -9,6 +9,7 @@ import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
 import patient_state_sources
+import pharmacy_state_comparisons as comparisons
 from pharmacy_staff import require_pharmacist
 from site_time import JST
 from snapshot_access import table_exists
@@ -112,7 +113,9 @@ def _material(db, patient, ctx):
         elif (source["kind"], source["row_key"], source["source_id"], source["link"], row["item"]) in prior:
             row["needs_review"] = True
     data["items"].sort(key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0, row["key"]), reverse=True)
-    data.update(patient_id=patient, available=available, conflicts=[], reviews=[], changes=[])
+    pairs = comparisons.comparisons(data["items"])
+    data.update(patient_id=patient, available=available, pairs=pairs, reviews=[], changes=[],
+                conflicts=[pair for pair in pairs if pair["relation"] == "conflict"])
     return data, events
 
 
@@ -148,6 +151,10 @@ def read(db, params, ctx):
         history = [event for event in _events(db, patient, history=params["history"])
                    if all(source in visible for source in event["sources"])]
         return dict(patient_id=patient, item=params["history"], history=history)
+    # The screen already has these source rows, including their citations. Do not send them twice.
+    data.pop("conflicts")
+    for pair in data["pairs"]:
+        pair.pop("sources")
     return data
 
 
