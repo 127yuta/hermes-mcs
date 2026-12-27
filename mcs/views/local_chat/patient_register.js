@@ -374,7 +374,7 @@ function registerReads(patientId, data, current) {
   let release;
   const ready = new Promise(resolve => {release = resolve;});
   const live = () => current() && scope() && hc.patient === patientId;
-  async function prepare() {
+  async function prepare(apply) {
     if (!live()) return false;
     const actor = hc.actor;
     const params = {patient: patientId, register: "1", register_focus: "rest"};
@@ -386,8 +386,9 @@ function registerReads(patientId, data, current) {
         JSON.stringify(fresh.mcs) !== JSON.stringify(data.mcs)) {
       throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
     }
+    apply?.(fresh);
     release(registerReader(fresh.register));
-    return fresh;
+    return true;
   }
   const read = (...args) => ready.then(reader => {
     if (!live()) throw new DOMException("Patient changed", "AbortError");
@@ -459,17 +460,21 @@ function registerView(patientId, data, current) {
     const entry = hc.modules[module.name];
     return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
   });
-  async function expand() {
-    const fresh = await prepare();
-    if (!fresh || !current()) return false;
-    const sections = registerCore(patientId, fresh, current, readPart);
-    groups.forEach((group, i) => group.forEach((placeholder, j) => {
-      const entry = placeholder.parentNode;
-      entry.insertBefore(sections[i][j], placeholder);
-      placeholder.remove();
-    }));
-    for (const notice of page.querySelectorAll(".rx-allergies")) notice.updatePatient(fresh.patient);
-    return true;
+  function expand() {
+    const versions = new Map(Array.from(page.querySelectorAll(".rx-allergies"), node => [node, node.readVersion()]));
+    return prepare(fresh => {
+      // A more recent clinical read or a newly opened prescription takes precedence.
+      const notices = Array.from(page.querySelectorAll(".rx-allergies"));
+      if (notices.some(node => versions.get(node) !== node.readVersion())) {
+        throw new Error("処方欄でアレルギー情報を読み直しました。もう一度、登録内容を開いてください。");
+      }
+      const sections = registerCore(patientId, fresh, current, readPart);
+      groups.forEach((group, i) => group.forEach((placeholder, j) => {
+        placeholder.before(sections[i][j]);
+        placeholder.remove();
+      }));
+      for (const notice of notices) notice.updatePatient(fresh.patient);
+    });
   }
   const page = registerIndex([
     ["本人・連携", groups[0]], ["療養・生活", groups[1]], ["訪問・会議", groups[2]], ...parts,

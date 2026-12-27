@@ -231,6 +231,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     if (request === turn) notice.updatePatient(data?.patient);
   };
   notice.reload = load;
+  notice.readVersion = () => turn;
   notice.updatePatient = patient => {
     if (patient?.patient_id !== patientId) {
       notice.updateFor(patientId, undefined);

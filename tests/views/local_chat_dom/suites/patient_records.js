@@ -401,7 +401,8 @@ async function checkDeferredRegisterReads() {
     try {
       const draft = sandbox.card("処方"), field = document.createElement("input");
       draft.dataset.registerSection = "prescriptions";
-      draft.append(field);
+      const band = sandbox.prescriptionAllergies(7, {items: []});
+      draft.append(field, band);
       home.meta = {modules: [{name: "demo", label: "薬局"}]};
       home.modules = {demo: {patient: () => [draft]}};
       let rendered;
@@ -418,6 +419,14 @@ async function checkDeferredRegisterReads() {
       await settle();
       assert.match(view.querySelector(".state-note").textContent, /患者情報が変わりました/);
       let release;
+      next = new Promise(resolve => {release = resolve;});
+      button(view, "アレルギー・副作用歴").click();
+      band.updateFor(7, {items: [{kind: "allergy", cause: "合成項目"}]});
+      release(rest);
+      await settle();
+      assert.equal(rendered, undefined);
+      assert.match(content(band), /合成項目/);
+      assert.match(view.querySelector(".state-note").textContent, /もう一度/);
       next = new Promise(resolve => {release = resolve;});
       button(view, "アレルギー・副作用歴").click();
       field.value = "入力中";
