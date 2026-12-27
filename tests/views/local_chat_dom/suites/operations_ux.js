@@ -827,6 +827,23 @@ async function exerciseMemoEditor(run, memo) {
   let reloaded = 0;
   sandbox.reload = async () => {reloaded++;};
   const open = id => run(`memoEditor({visit_id: ${id}, status: "planned", memo: {latest: {body: "既存"}}}, reload)`);
+  const priorMeta = run("hc.meta");
+  try {
+    run('hc.meta = {...hc.meta, write_level: "read_only"}');
+    const view = run('memoEditor({visit_id: 1, status: "planned", memo: {latest: {body: "最新版", written_by: 1}, versions: [{body: "初版"}]}}, reload)');
+    const field = view.querySelector("textarea");
+    assert.equal(field.readOnly, true);
+    assert.equal(field.value, "最新版");
+    assert.match(content(view), /閲覧のみ/);
+    assert.match(content(view), /ページを再読み込み/);
+    assert.match(content(view), /初版/);
+    assert.equal(view.querySelector("button"), null);
+    assert.deepEqual(dirtyEditors(), []);
+    run('hc.meta = {...hc.meta, write_level: "nonclinical_write"}');
+    assert.ok(button(open(1), "メモを保存"));
+    run('hc.meta = {...hc.meta, write_level: "clinical_confirm"}');
+    assert.ok(button(open(1), "メモを保存"));
+  } finally {run("hc").meta = priorMeta;}
   const first = open(1), second = open(2);
   // The save button and its state line are in the editor (they were built into an ignored argument once).
   assert.ok(button(first, "メモを保存"), "save button is present");

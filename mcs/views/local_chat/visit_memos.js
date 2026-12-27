@@ -41,6 +41,13 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     const old = memoHistory(visit.memo);
     history.replaceChildren(...(old ? [old] : []));
   };
+  if (!canWriteNonclinical()) {
+    area.readOnly = true;
+    save.remove();
+    state.textContent = "訪問メモは閲覧のみです。書き込みが許可されたら、ページを再読み込みしてください。";
+    versions();
+    return box;
+  }
   function display() {
     const dirty = area.value.trim() !== savedText;
     trackEditor(area, pending || dirty || checking, label);
