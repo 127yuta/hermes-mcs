@@ -848,7 +848,9 @@ async function checkDirectPatientDirectory() {
   const direct = () => run('setScreen("patients", {patient: 1, tab: "edit", section: "records"})');
   let lists = 0, details = 0, finish, failDirectory;
   try {
-    Object.assign(hc, {enabled: true, actor: null, scope: "all", mode: "visits", people: [{patient_id: 2, name: "合成 二"}]});
+    // This is a trip from an already loaded visits screen. The facilities suite can leave the nav badges cold.
+    Object.assign(hc, {enabled: true, actor: null, scope: "all", mode: "visits", navLoaded: true,
+      people: [{patient_id: 2, name: "合成 二"}]});
     const directoryReads = recordedReads(async (kind, args) => {
       if (kind === "hc/participation") return {unlinked: [], narrow: [], window_days: 30,
         unmeasured: {incomplete: 0, no_posts: 0, profession_unknown: 0, shared_room: 0, out_of_scope: 0}};
