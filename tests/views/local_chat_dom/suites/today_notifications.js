@@ -125,6 +125,29 @@ async function checkCollabRoomTargets(run, byId, openDetail) {
     assert.equal(run("state.project"), null);
     assert(!calls.includes("evidence"));
   } finally {run("hc").actor = actor;}
+  const roundTrip = () => {
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+  };
+  // Returning to the same operator cannot resume an earlier room check or post lookup.
+  for (const room of [true, false]) {
+    let finish;
+    const held = new Promise(resolve => {finish = resolve;});
+    verified = room ? held : channel(pair);
+    evidence = room ? null : held;
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes(room ? "hc/sheet-timeline" : "evidence"));
+    roundTrip();
+    finish(room ? channel(pair) : {message: {project_id: 22, message_id: 9}});
+    await pending;
+    assert.equal(calls.includes("evidence"), !room);
+    assert.deepEqual(opened, [[22, 9], [30, 11]]);
+    assert.equal(run("state.postLookup"), null);
+  }
   // A handover can also happen after the room was verified, while the post is in flight.
   verified = channel(pair);
   for (const field of ["actor", "assignmentRevision"]) {
@@ -239,6 +262,17 @@ async function checkNotificationLinks() {
     assert.deepEqual(lookups, ["a", "b", "c", "a"], "ambiguous links are not looked up");
     await visit(item("d"));
     assert.equal(run("state.project"), null, "an answer for another item is rejected");
+    const actor = run("hc.actor");
+    finish = null;
+    await visit(item("c"));
+    assert.equal(typeof finish, "function");
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+    finish();
+    await tick();
+    assert.equal(run("state.project"), null, "an interrupted notification lookup stays retired");
     run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
     await visit(item("b"));
     assert.equal(run("state.project"), null);

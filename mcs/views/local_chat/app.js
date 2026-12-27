@@ -607,14 +607,25 @@ function visibleChannel(row) {
   const ids = channelIds(row);
   return ids.length > 0 && ids.every(id => Number.isSafeInteger(id) && id > 0 && scopeAllowsProject(id));
 }
-// A panel and its source lookup must still belong to the same reader when their responses arrive.
+// A handover ends this reader's outstanding work, even if the original operator
+// returns before a room, notification, post, or reply reaches the screen.
+let postReader = null;
+function postReadGuard() {
+  if (!postReader?.()) postReader = careScopeGuard();
+  const reader = postReader;
+  return () => reader === postReader && reader();
+}
 function patientReadGuard(project) {
-  const range = careScopeGuard();
+  const range = postReadGuard();
   return () => state.project === project && range();
 }
 // A staff or assignment change also retires already rendered observations and their return points.
 function checkPatientStateScope() {
   if (hc.previsitPlace?.valid && !hc.previsitPlace.valid()) hc.previsitPlace = null;
+  if (postReader && !postReader()) {
+    postReader = null;
+    stopPostLookup();
+  }
   if (state.detailReader && !state.detailReader()) closeDetail();
   if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;
   stopPatientReads();
@@ -1156,7 +1167,7 @@ async function patientApi(kind, values, signal = null, checkSnapshot = null) {
 async function openRoomTarget(project, {current, focused, linked, info} = {}) {
   // A room confirmed on its information screen starts its first page while the directory
   // lookup runs again. The page is shown only after the room matches and passes the timeline check.
-  const sourceCurrent = linked?.sourceProject != null ? careScopeGuard() : null;
+  const sourceCurrent = linked?.sourceProject != null ? postReadGuard() : null;
   let opening = linked && !sourceCurrent ? pendingPage(readPatientRoom(linked))
     : info && visibleChannel(info) ? pendingPage(api("timeline", {project: info.project_id, cursor: null})) : null;
   try {
@@ -2421,7 +2432,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   state.detailProject = project;
   // A reply may finish its own lookup before its parent or thread. Keep the same reader
   // for all subsequent fetches, even in the chat feed where no patient is selected.
-  const sameReader = state.detailReader = careScopeGuard();
+  const sameReader = state.detailReader = postReadGuard();
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
   const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
   const current = () => request === state.detailRequest && sameReader() && linked();

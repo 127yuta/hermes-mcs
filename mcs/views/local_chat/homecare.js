@@ -1523,11 +1523,12 @@ async function openLinkedPatient(projectId, fromPatient = null) {
 }
 
 async function openLinkedMessage(projectId, messageId, fromPatient = null, hit = null) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openLinkedMessage(projectId, messageId, fromPatient, hit));
+  const sameReader = postReadGuard();
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => sameReader() && openLinkedMessage(projectId, messageId, fromPatient, hit));
   const opening = openLinkedPatient(projectId, fromPatient);
   const request = state.patientRequest;
   await opening;
-  if (request === state.patientRequest) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);
+  if (request === state.patientRequest && sameReader()) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);
 }
 
 // One select of ``[value, label]`` pairs, the first entry chosen.
@@ -2910,8 +2911,8 @@ function setMode(mode) {
   return setScreen(legacy.screen, legacy);
 }
 async function loadNotification(item) {
-  const request = state.patientRequest, detail = state.detailRequest;
-  const current = () => request === state.patientRequest && detail === state.detailRequest && !closingSession;
+  const request = state.patientRequest, detail = state.detailRequest, sameReader = postReadGuard();
+  const current = () => request === state.patientRequest && detail === state.detailRequest && sameReader();
   let target, message = "通知の投稿を確認できません。元の通知を開き直すか、一覧から患者を選んでください。";
   try {
     target = await api("item", {item});
