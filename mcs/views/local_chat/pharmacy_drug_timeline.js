@@ -570,7 +570,7 @@ function dtChanges(view) {
     }
     for (const visit of visits) {
       const name = `${dtVisitKind(visit.status)} ${longDay(visit.visit_date)}・${dtPurposeShort(visit.purposes, visit.purpose_note)}`;
-      const go = el("button", `${dayLabel(visit.visit_date)} ${visit.status === "done" ? "実施" : "予定"}の訪問を開く`, "text-button");
+      const go = el("button", `${dayLabel(visit.visit_date)} ${VISIT_STATUS[visit.status]}の訪問を開く`, "text-button");
       go.type = "button";
       go.onclick = () => dtOpenVisit(view, visit.visit_id, visit.visit_date);
       entry.append(el("div", null, "dt-candidate", el("p", name), go,

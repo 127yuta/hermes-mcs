@@ -1,4 +1,4 @@
-"""他の事業所の訪問の予定（#643）。往診・訪問看護・デイサービス/ショートステイ・ヘルパーの4種類から始める。
+"""他の事業所の訪問の予定（#643）。種類は KINDS の4つと、モジュールの宣言（#1179）。
 
 変更の候補は #652 が出す。このモジュールは持ち方と人の入力まで。読取りは入居者に施設の行を既定で載せる。
 """
@@ -15,6 +15,16 @@ RULES = {"": "1回だけ", "weekly": "毎週", "biweekly": "隔週", "monthly": 
 SOURCES = {"manual": "人の入力", "candidate": "候補の採用"}
 
 
+def kinds(registry):
+    """The kinds a new row may have: the core's four, then those of the enabled modules."""
+    return {**KINDS, **registry.external_visit_kinds}
+
+
+def labels(registry):
+    """The name of every kind a stored row may have, including those of a disabled module."""
+    return {**KINDS, **registry.external_visit_labels}
+
+
 def get(db, external_id):
     row = db.execute("SELECT * FROM external_visits WHERE external_id=?", (external_id,)).fetchone()
     if row is None:
@@ -22,7 +32,8 @@ def get(db, external_id):
     return dict(row)
 
 
-def _clean(values):
+def _clean(registry, values, *, held=None):
+    """``held`` is the row's stored kind: it stays valid unchanged after its module is disabled."""
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     bad = []
@@ -30,7 +41,7 @@ def _clean(values):
     if (patient_id is None) == (facility_id is None):
         bad.append("patient_id")
     kind = values.get("kind")
-    if not isinstance(kind, str) or kind not in KINDS:
+    if not isinstance(kind, str) or kind != held and kind not in kinds(registry):
         bad.append("kind")
     rule = values.get("rule") or ""
     if not isinstance(rule, str) or rule not in RULES:
@@ -64,11 +75,11 @@ def _clean(values):
             "start_time": start_time, "end_time": end_time, "note": note, "source": source}
 
 
-def create_tx(db, values, *, actor):
+def create_tx(db, registry, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("external visit write outside transaction")
     records.require_actor(db, actor)
-    row = _clean(values)
+    row = _clean(registry, values)
     db.execute(
         "INSERT INTO external_visits(patient_id,facility_id,organization_id,kind,rule,weekday,start_date,end_date,"
         "start_time,end_time,note,source,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -81,7 +92,7 @@ def create_tx(db, values, *, actor):
     return dict(created)
 
 
-def update_tx(db, external_id, values, *, expected_version, actor, context_patient=None):
+def update_tx(db, registry, external_id, values, *, expected_version, actor, context_patient=None):
     if not db.in_transaction:
         raise RuntimeError("external visit write outside transaction")
     records.require_actor(db, actor)
@@ -95,13 +106,17 @@ def update_tx(db, external_id, values, *, expected_version, actor, context_patie
             raise Conflict("version_conflict")
         if any(key in values and values[key] != before[key] for key in ("patient_id", "facility_id")):
             raise records.InvalidFields(["values"])
-    row = _clean({**before, **values})
+    row = _clean(registry, {**before, **values}, held=before["kind"])
+    active = int(values.get("active", before["active"]))
+    # Reopening an ended row is a new plan, so its kind must be one a new row may have.
+    if active and not before["active"] and row["kind"] not in kinds(registry):
+        raise records.InvalidFields(["active"])
     db.execute(
         "UPDATE external_visits SET patient_id=?,facility_id=?,organization_id=?,kind=?,rule=?,weekday=?,start_date=?,"
         "end_date=?,start_time=?,end_time=?,note=?,source=?,active=?,version=version+1 WHERE external_id=?",
         (row["patient_id"], row["facility_id"], row["organization_id"], row["kind"], row["rule"], row["weekday"],
          row["start_date"], row["end_date"], row["start_time"], row["end_time"], row["note"], row["source"],
-         int(values.get("active", before["active"])), external_id))
+         active, external_id))
     # 実施済みの訪問はこの行を変えても書き換わらない。変わるのは先の予定の展開だけ。
     audit(db, actor, "external_visit.update", external_id, None,
           {"kind": row["kind"], "start_date": row["start_date"], "rule": row["rule"]})

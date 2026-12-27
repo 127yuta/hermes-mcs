@@ -145,7 +145,9 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
         "pharmacy.plan.block_review_overdue", "pharmacy.report.document_form", "pharmacy.report.footer_note", "pharmacy.filing.filed",
         "pharmacy.filing.filed_on", "pharmacy.filing.destination", "pharmacy.filing.reviewed_on",
         "pharmacy.cooperation.default_backup_pharmacy_name", "pharmacy.delivery.default_confirmation_required",
-        "pharmacy.read.enabled", "pharmacy.read.institution_code"}
+        "pharmacy.read.enabled", "pharmacy.read.institution_code",
+        "pharmacy.notices.rx_overdue", "pharmacy.notices.rx_grace_days",
+        "pharmacy.notices.runout_before_visit", "pharmacy.notices.rx_without_visit"}
     assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
 
 

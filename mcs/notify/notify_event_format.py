@@ -13,7 +13,7 @@ import semantic_render
 import structured_view
 from mcs_util import file_sha256, html_to_text
 from mcs_util import positive
-from notify_render import SECTION_RULE, live_notification_rows, thread_stamp_row
+from notify_render import SECTION_RULE, live_notification_rows, standalone_notification_rows, thread_stamp_row
 from notify_preview import extraction_failed
 from notify_signal_text import signal_evidence
 from notify_card_identity import project_display_name, project_identity
@@ -420,8 +420,7 @@ def _message_notice(ledger, ev, payload: dict, config):
     src = payload.get("source", "unread")
     att_map = _attachments_map(ledger, [r["message_id"] for r in rows])
     by_id = {r["message_id"]: r for r in rows}
-    parents = [r for r in rows if not r["parent_id"]
-               or r["parent_id"] not in by_id]
+    parents = standalone_notification_rows(rows)
     kids = {}
     for r in rows:
         if r["parent_id"] and r["parent_id"] in by_id:
@@ -446,7 +445,9 @@ def _message_notice(ledger, ev, payload: dict, config):
                 selected_cfg = _RENDER_CONFIG.get()
                 if selected_cfg is _NO_RENDER_CONFIG:
                     selected_cfg = config()
-                summary_suffix = semantic_render.semantic_summary_block(ledger.db, r, selected_cfg)
+                block = semantic_render.semantic_summary_block(ledger.db, r, selected_cfg)
+                if block and semantic_send_gate.inline_summary_allowed(ledger.db, ev, [r["message_id"]]):
+                    summary_suffix = block
             except Exception:
                 pass  # A config/summary failure cannot break the base notice.
         out.append(_fmt_row(ledger, ev, att_map, r, indent, skipped, stamps=stamps,

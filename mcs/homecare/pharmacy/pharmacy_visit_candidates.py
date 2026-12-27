@@ -12,22 +12,24 @@ import pharmacy_expected
 _UNREVIEWED = object()
 
 
-def _need(width):
+def _need(width, readings):
     """The first possible gap of one patient, over every source whose supply still counts.
 
-    A live pharmacist's correction answers the first gap as a whole. Otherwise the newest issue day leads, and
-    another source only brings the date forward: supply already out by that issue day belongs to a course the
-    newer prescription follows, so it must not read as overdue."""
-    first = width["first_runout"]
-    correction = first.get("human_adjustment")
-    if correction:
-        return {"runout": first["date"], "source": "adjusted", "partial": False, "basis": correction["adjustment_id"]}
-    newest = width["basis"]
-    bases = [newest, *(item["basis"] for item in width["by_source"]
-                       if item["basis"]["first_runout"]["date"] > newest["issued_on"])]
-    first = min((basis["first_runout"] for basis in bases), key=lambda runout: runout["date"])
-    return {"runout": first["date"], "source": first["derivation"], "basis": first["prescription_id"],
-            "partial": any(basis.get("interval_without_end") or basis["counted_without_days"] for basis in bases)}
+    A live pharmacist's correction answers for its own source; lines left uncounted elsewhere are still disclosed.
+    Without a basis of its own the newest prescription was not counted, so the need is never complete."""
+    dates = pharmacy_expected.standing_dates(readings, "runout")
+    if not dates:
+        return None
+    lead = min(dates, key=lambda item: (item["date"], not item["corrected"]))
+    first = lead["reading"]["first_runout"]
+    bases = [item["reading"]["basis"] for item in dates if not item["corrected"]]
+    newest = width and width["basis"]
+    if newest and not width["first_runout"].get("human_adjustment"):
+        bases.append(newest)  # it also counts the lines of a source that has no date of its own
+    return {"runout": first["date"], "source": "adjusted" if lead["corrected"] else first["derivation"],
+            "basis": first["human_adjustment"]["adjustment_id"] if lead["corrected"] else first["prescription_id"],
+            "partial": not newest or any(basis.get("interval_without_end") or basis["counted_without_days"]
+                                        for basis in bases)}
 
 
 def route_needs(db, patients):
@@ -35,13 +37,13 @@ def route_needs(db, patients):
     needs = {}
     ids = sorted(patients)
     for offset in range(0, len(ids), 500):
-        for pid, width in pharmacy_expected.expected_with_width_many(db, ids[offset:offset + 500]).items():
-            if width and width["first_runout"]:
-                needs[pid] = _need(width)
+        for pid, (width, readings) in pharmacy_expected.reception_many(db, ids[offset:offset + 500]).items():
+            if need := _need(width, readings):
+                needs[pid] = need
     return needs
 
 
-def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_version=_UNREVIEWED):
+def candidates(db, registry, prescription_id, *, days=7, minutes=None, expected_version=_UNREVIEWED):
     """Date candidates for the next visit or delivery after a prescription arrived.
 
     Look from the day after issue through the first start, never in the past. Without a
@@ -84,6 +86,8 @@ def candidates(db, registry, prescription_id, *, days=7, minutes=60, expected_ve
     # Windows use whole minutes. The last minute cannot fit a visit before the latest closing time.
     if (now.second or now.microsecond) and now.time() < datetime.time(23, 59):
         now += datetime.timedelta(minutes=1)
+    if minutes is None:
+        minutes = schedule.separate_minutes(db, {"patient_id": patient_id}, first.isoformat()).value
     slots = schedule.free_slots(db, registry, first.isoformat(), minutes, kind="pharmacy.home_visit",
                                 staff_ids=team or None, horizon_days=horizon,
                                 not_before=now.strftime("%H:%M") if first == now.date() else None)

@@ -187,21 +187,26 @@ def _source(db, attachment_id, project_id=None):
 
 
 
-def _source_occurrence(db, source):
-    """Bind one acquisition and parent revision in a borrowed read snapshot."""
+def _source_parent(db, source):
+    """Read the parent revision only while the same attachment is current."""
     import inference_dependency_loss
-    downloaded = source.get("downloaded_at")
-    if not _nonnegative_number(downloaded):
-        return None
     db.execute("SAVEPOINT ocr_source_occurrence")
     try:
         latest = _source(db, source["attachment_id"], source["project_id"])
         if latest != source:
             return None
         parent = inference_dependency_loss.source_binding(db, source["project_id"], source["message_id"])
-        return _hash(json.dumps([source, parent], sort_keys=True, ensure_ascii=False)) if valid_hash(parent) else None
+        return parent if valid_hash(parent) else None
     finally:
         db.execute("RELEASE ocr_source_occurrence")
+
+
+def _source_occurrence(db, source):
+    """Bind one acquisition and parent revision in a borrowed read snapshot."""
+    if not _nonnegative_number(source.get("downloaded_at")):
+        return None
+    parent = _source_parent(db, source)
+    return _hash(json.dumps([source, parent], sort_keys=True, ensure_ascii=False)) if parent else None
 
 
 def _latest_row(db, source):
@@ -770,9 +775,15 @@ def _retry_basis(db, source):
     prior = _latest(db, source)
     if (_matching(prior, source) and prior["state"] == "failed"
             and prior.get("reason") in ("input_limits", "output_limits")
-            and valid_hash(prior.get("input_occurrence"))
-            and prior["input_occurrence"] != _source_occurrence(db, source)):
-        return None
+            and valid_hash(prior.get("input_occurrence"))):
+        import inference_dependency_loss
+        try:
+            occurrence = _source_occurrence(db, source)
+        except inference_dependency_loss.UnbindableSource:
+            # Keep the failure visible. Acknowledgement independently verifies the parent.
+            return prior
+        if prior["input_occurrence"] != occurrence:
+            return None
     return prior
 
 
@@ -836,7 +847,32 @@ _RUNTIME_REASONS = frozenset({
 FAILURE_REASONS = _RUNTIME_REASONS | {"timeout", "local_processing_failed", "output_schema_table_overlap"}
 
 
-def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, retry_failed_before=None):
+class OcrScan:
+    """Transient state for one drain, never written to the cursor or the job report."""
+
+    def __init__(self):
+        self.unbindable = set()
+        self.full_overlap = False
+
+    def binding(self, db, source):
+        import inference_dependency_loss
+        try:
+            # A legacy download has no acquisition time. Guard this attempt with its
+            # parent revision, but never persist that as an acquisition or retry proof.
+            if source.get("downloaded_at") is None:
+                return _source_parent(db, source)
+            return _source_occurrence(db, source)
+        except inference_dependency_loss.UnbindableSource:
+            self.unbindable.add(source["attachment_id"])
+            return None
+
+
+def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, retry_failed_before=None,
+            scan=None, legacy_parent=None):
+    scan = scan or OcrScan()
+    expected = doc.get("input_occurrence")
+    if expected is None:
+        expected = legacy_parent
     while True:
         if (deadline is not None and deadline - time.monotonic() <= 1
                 or writer_lock.updater_state() != generation or generation[0]
@@ -868,8 +904,7 @@ def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, r
                 latest = _source(ledger.db, source["attachment_id"], source["project_id"])
                 if (latest is None or latest["state"] != "downloaded"
                         or any(latest[key] != source[key] for key in ("message_id", "sha256", "bytes"))
-                        or doc.get("input_occurrence") is not None
-                        and doc["input_occurrence"] != _source_occurrence(ledger.db, latest)
+                        or expected is not None and scan.binding(ledger.db, source) != expected
                         or not _due(_retry_basis(ledger.db, latest), latest,
                                     retry_failed_before=retry_failed_before)):
                     return False
@@ -947,8 +982,10 @@ def _advance(cursor, lane, row):
         cursor["after"] = row[0]
 
 
-def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None):
+def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None, scan=None):
     """Run bounded local attachment text extraction without holding the shared writer lock."""
+    scan = scan or OcrScan()
+    scan.full_overlap = False
     counts = {"complete": 0, "empty": 0, "failed": 0, "unsupported": 0, "deferred": 0}
     if config_error(cfg):
         return {**counts, "reason": "config_invalid"}
@@ -984,8 +1021,12 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             # steady flow of new downloads cannot stop it. The second lane runs only when
             # the first one started nothing.
             for lane in ("arrival", "priority") if cursor["turn"] % 2 == 0 else ("history", "arrival"):
-                for row in _lane_rows(ledger.db, cursor, lane):
+                rows = _lane_rows(ledger.db, cursor, lane)
+                for row in rows:
                     yield lane, row
+                # Only a fully consumed priority/history page can mask more work.
+                if len(rows) == 256 and any(row[0] in scan.unbindable for row in rows):
+                    scan.full_overlap = True
                 if used:
                     return
 
@@ -995,8 +1036,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                 break
             previous = dict(cursor)
             _advance(cursor, lane, row)
-            if row[0] in checked:
-                continue  # the first lane of this run already judged and counted it
+            if row[0] in checked or row[0] in scan.unbindable:
+                continue  # already counted in this pass or held for this job
             checked.add(row[0])
             source = _source(ledger.db, row[0])
             if source is None:
@@ -1004,8 +1045,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             prior = _retry_basis(ledger.db, source)
             if not _due(prior, source, retry_failed_before=retry_failed_before):
                 continue
-            occurrence = _source_occurrence(ledger.db, source)
-            if "downloaded_at" in source and source["downloaded_at"] is not None and occurrence is None:
+            binding = scan.binding(ledger.db, source)
+            if binding is None:
                 counts["deferred"] += 1
                 continue
             timeout = settings.get("timeout_seconds", 120)
@@ -1036,6 +1077,9 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                         with open(snapshot, "xb") as stream:
                             os.chmod(snapshot, 0o600)
                             stream.write(blob)
+                        if scan.binding(ledger.db, source) != binding:
+                            counts["deferred"] += 1
+                            continue
                         pages = _runtime(executable, snapshot, private / "result.json", timeout, hf)
                     state, reason = ("complete" if any(page["text"].strip() for page in pages) else "empty"), ""
             except subprocess.TimeoutExpired:
@@ -1043,6 +1087,7 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             except (OSError, ValueError, ImportError) as error:
                 reason = (str(error) if isinstance(error, ValueError) and str(error) in _RUNTIME_REASONS
                           else "local_processing_failed")
+            occurrence = binding if source.get("downloaded_at") is not None else None
             attempts = (prior.get("attempts", 0) if _matching(prior, source)
                         and (occurrence is None or prior.get("input_occurrence") == occurrence) else 0)
             attempts = min(attempts + 1, 3) if type(attempts) is int and 0 <= attempts <= 3 else 1
@@ -1059,7 +1104,8 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
             if reason == "output_limits" and valid_hash(occurrence):
                 doc["output_limit_attempts"] = min(_output_limit_attempts(prior, source, occurrence) + 1, 3)
             if _settle(ledger, source, doc, root, generation, settings, deadline=deadline,
-                       **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {})):
+                       retry_failed_before=retry_failed_before, scan=scan,
+                       legacy_parent=binding if occurrence is None else None):
                 counts[state] += 1
             else:
                 counts["deferred"] += 1

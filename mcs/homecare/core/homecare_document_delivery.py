@@ -91,12 +91,10 @@ def _clean(values):
     if not isinstance(values, dict) or records.unknown_fields(values, FIELDS):
         raise records.InvalidFields(["values"])
     bad = []
-    method, provided_on = values.get("method"), values.get("provided_on")
+    method = values.get("method")
     if not isinstance(method, str) or method not in METHODS:
         bad.append("method")
-    # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
-    if not records.calendar_date(provided_on) or provided_on > visits.site_today():
-        bad.append("provided_on")
+    provided_on = records.past_date(values, bad, "provided_on", visits.site_today())
     note = records.text_field(values, bad, "note", NOTE_LIMIT)
     if bad:
         raise records.InvalidFields(bad)
@@ -167,10 +165,7 @@ def reverse_provision_tx(db, registry, provision_id, *, actor, allowed=None):
     # 記録が無いときも、職員の確認を先にしてから not_found で拒む。
     row, _schema = documents.operable(db, registry, found["document_id"] if found else None, actor=actor, allowed=allowed)
     held = _read(db, row, "p.provision_id=?", (provision_id,))[0]
-    if held["reverses"] is not None:
-        raise Conflict("not_reversible")
-    if held["reversed"]:
-        raise Conflict("already_reversed")
+    records.require_reversible(db, "document_provisions", "provision_id", held)
     return _insert(db, row, held["confirmed_version"], held["method"], held["provided_on"],
                    f"記録 {provision_id} の打ち消し", reverses=provision_id, actor=actor)
 

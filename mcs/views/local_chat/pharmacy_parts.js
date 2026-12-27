@@ -143,7 +143,7 @@ function pharmacyDayFlow(row, origin) {
   const details = el("details", null, "pharmacy-day-flow",
     el("summary", "薬局業務", "", {"aria-label": visitActionLabel("薬局業務", row)}));
   details.ontoggle = () => {
-    if (!details.open || !details.isConnected || !current() || !scopeAllowsPatient(row.patient_id)) return;
+    if (!details.open || !details.isConnected || !current() || explainPatientScope(details, row.patient_id)) return;
     const back = {...origin(), current};
     const target = {patient: row.patient_id, visit: row.visit_id, time: row.start_time, back, ...back.work};
     details.querySelector(".pharmacy-flow")?.remove();

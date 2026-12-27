@@ -64,7 +64,8 @@ function visitReportExcludedInput(entry, value, id, record) {
 
 documentKinds["pharmacy.visit_report"] = {
   confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。"},
-  suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist"},
+  suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
+    clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
   inputs: {prescription_excluded: visitReportExcludedInput},
   evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
@@ -120,7 +121,7 @@ const VISIT_REPORT_KINDS = {regular: "定期", temporary: "臨時", "": "定期�
 // A recipient's line in the answer: nothing was read again here, so these never say so. The line also says how to go on.
 const VISIT_REPORT_RESULT_PROBLEMS = {
   version_conflict: "作っている途中に訪問か記録が変わりました。",
-  selection_changed: "下書きを作った後に、この訪問で載せない処方の選び方が変わりました。",
+  selection_changed: "下書きを作った後に、書面に載せる内容の選び方が変わりました。",
   evidence_corrected: "下書きを作った後に元の記録（処方・保険の登録など）が変わりました。",
   evidence_missing: "下書きの元の記録が見つかりません。",
   visit_changed: "対象の訪問の日付か状態が変わりました。",

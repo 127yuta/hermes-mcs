@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "ガイドの図を更新したときのリリース検査を修正",
+  "summary": "リリース検査で、ガイドの図の原本を更新すると未分類と判定して止まる問題を直しました。まちそいの画面や操作は変わりません。",
+  "upgrade": "利用者の追加操作は不要です。",
+  "details": [
+    "登録済みの図のHTML原本9件は、変更前後がともに実行権限のない通常のファイルであれば文書に分類し、画面の検査を求めます。",
+    "原本の追加や削除、リンクへの置き換え、未登録の図のHTMLは、引き続き未分類として扱います。"
+  ],
+  "refs": ["scripts/development/release_readiness_inventory.py", "tests/release/test_release_readiness.py"]
+}

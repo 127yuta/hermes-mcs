@@ -374,7 +374,7 @@ async function checkChatFlowFromFacilityRounds() {
   const run = code => vm.runInContext(code, sandbox), byId = id => document.getElementById(id);
   const flush = async () => {for (let i = 0; i < 60; i++) await tick();};
   const saved = {api: sandbox.api, hcPost: sandbox.hcPost, opsPost: sandbox.opsPost, actor: run("hc.actor"),
-    readOnly: run("hc.readOnly"), resident: run("hc.resident")};
+    readOnly: run("hc.readOnly"), resident: run("hc.resident"), scopeResolved: run("hc.scopeResolved")};
   const date = run("siteToday()");
   const visit = (id, patient, name, room) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: null,
     staff_id: 7, staff_name: "合成 職員7", status: "planned", kind: null, visit_date: date, round_id: 1, room_label: room});
@@ -382,12 +382,13 @@ async function checkChatFlowFromFacilityRounds() {
   const people = [{patient_id: 5, project_id: 205, mcs_state: "in_scope"},
     {patient_id: 6, project_id: 206, mcs_state: "in_scope", link_kind: "facility_group"}];
   let members = round;
-  const asked = [];
+  const asked = [], scopes = [];
   let writes = 0;
   sandbox.hcPost = async () => {writes += 1; return {};};
   sandbox.opsPost = async () => {writes += 1; return {};};
-  sandbox.api = async kind => {
+  sandbox.api = async (kind, params) => {
     asked.push(kind);
+    if (kind === "hc/schedule" || kind === "hc/rounds") scopes.push([kind, params.scope, params.actor]);
     if (kind === "people") return {items: people};
     if (kind === "hc/schedule") return {visits: round.map(row => ({...row})), events: []};
     if (kind === "hc/rounds") return {items: [{round_id: 1, facility_name: "合成 施設", unit_name: "2階", round_date: date,
@@ -476,12 +477,26 @@ async function checkChatFlowFromFacilityRounds() {
       assert.equal(run("chatWorkspace.activeKey"), "p205", "the shared room does not open");
       assert.match(content(col("p205").querySelector(".chat-flow-ended")), reason);
     }
+    // The server narrows the day. Someone it lists whom today's scope cannot open stays listed with the reason.
+    run('hc.scope = "facility:2"; hc.scopeResolved = {patients: [5], projects: [205]}');
+    members = round;
+    scopes.length = 0;
+    await openRound();
+    assert.ok(pick(31));
+    assert.equal(pick(32), undefined);
+    assert.match(content(sheet().querySelector(".chat-flow-list")), /合成 六郎[\s\S]*いまの範囲に入らない患者です/);
+    pick(31).onclick();
+    sheet().querySelector(".chat-flow-start").onclick();
+    await flush();
+    assert.deepEqual(scopes, ["hc/schedule", "hc/rounds", "hc/schedule", "hc/rounds"].map(kind => [kind, "facility:2", 7]),
+      "the picker and the step both read the selected scope");
     assert.equal(writes, 0, "a flow started from the rounds writes nothing");
   } finally {
     sandbox.api = saved.api;
     sandbox.hcPost = saved.hcPost;
     sandbox.opsPost = saved.opsPost;
-    run(`closeChatFlow({restore: false}); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}`);
+    run(`closeChatFlow({restore: false}); chatFlow = null; chatFlowEnded = null; chatPeopleCache = null; hc.actor = ${JSON.stringify(saved.actor)}; hc.readOnly = ${JSON.stringify(saved.readOnly)}; hc.resident = ${JSON.stringify(saved.resident)}; hc.scope = "all"`);
+    run("hc").scopeResolved = saved.scopeResolved;
     sandbox.location.hash = "";
     await run('setScreen("patients", {view: "mcs"})');
   }

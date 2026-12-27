@@ -26,7 +26,7 @@ function rxPaperAction(label, build) {
   return el("div", null, "", add.button, add.area);
 }
 
-function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {preview = null, inline = null} = {}) {
+function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {preview = null, inline = null, failure = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -59,7 +59,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
     if (typeof body === "string") {actions.message.textContent = body; return;}
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       review: {title: "記録内容の確認", fields, accept: label},
-      failure: inline ? error => "保存できていません。" + error.message : null,
+      failure: inline ? error => "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";

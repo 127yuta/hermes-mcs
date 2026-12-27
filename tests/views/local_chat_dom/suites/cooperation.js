@@ -1,7 +1,7 @@
 "use strict";
 // Cooperation and pharmacy office screens, group links, module rules, professionals and the stale-snapshot band.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, settle, reply} = require("../runtime");
+const {document, sandbox, content, find, button, settle, reply, runTimers} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {direct} = require("../registry");
 
@@ -273,6 +273,15 @@ async function checkModuleCheckRules() {
       /職員の予定 .*1\/1\(金\) 終日/);
     assert.match(run('checkExplanation({rule:"staff_meeting_overlap", detail:{times:[["00:50","01:00"]], dates:["2027-01-01"], travel:[[10,0]]}}, {})'),
       /会議 .*1\/1\(金\) 00:50〜01:00（移動 前10分）/);
+    const counted = detail => run(`checkExplanation({rule: "nursing_visit_frequency", detail: ${JSON.stringify(detail)}}, {})`);
+    assert.equal(counted({period: "week", from: "2026-01-12", count: 4, limit: 3, unit: "days", label: "訪問日数"}),
+      `${run('dayLabel("2026-01-12")')}からの週に期間内で訪問日数 4日 ・ 目安 3日`, "a declared limit is explained without a module script");
+    assert.equal(counted({period: "month", from: "2026-01-01", count: 9, limit: 8, unit: "visits", label: "訪問回数"}),
+      "2026年1月に期間内で訪問回数 9回 ・ 目安 8回");
+    run('var metaBefore = hc.meta; hc.meta = {...hc.meta, qualifications: {"core.clerk": "事務"}, qualification_labels: {"core.clerk": "事務", "core.nurse": "看護師"}}');
+    assert.equal(run('qualificationLabel("core.nurse")'), "看護師", "a held qualification keeps its name while no enabled module uses it");
+    assert.equal(run('recordCheckOptions("qualifications", []).length'), 1, "a name alone does not make it a choice");
+    run("hc.meta = metaBefore");
     assert.equal(explain("nursing_visit_frequency"), "", "an undescribed module kind has no explanation");
     // The suite also runs without the pharmacy scripts: then no pharmacy wording is left in the shared script.
     if (!run("Boolean(hc.modules.pharmacy)")) {
@@ -788,7 +797,7 @@ async function checkPharmacyOfficeScreen() {
     assert.match(content(section("次回処方の見込み日を過ぎた患者")), /傾向の補正は、過去3回分の見込みと処方日のずれの中央値です/);
     assert.ok(!content(section("休日準備")).includes("計算のもと"), "a row without a basis stays bare of provenance");
     assert.match(content(section("次回処方の見込み日を過ぎた患者")),
-      /見込み日を計算できない患者が 1 人います。この表には含まれていません。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
+      /見込み日を計算できない患者が 1 人います（下の「見込み日を計算できない患者」を確認）。[\s\S]*見込み日を計算できない患者（1人）[\s\S]*患者ID 3/);
     assert.match(content(section("休日準備")), /この期間に見込み日が来る患者はいません。ただし見込み日を計算できない患者が 1 人います/);
     assert.match(content(section("休日準備")), /見込み日を計算できない患者（1人）/);
     assert.doesNotMatch(screen, /処方ID/);
@@ -899,7 +908,7 @@ async function checkPharmacyExpectationAndCandidates() {
   try {
     width = new Error("合成の失敗");
     let review = run("previsitReview")(1, () => true, readPart); await settle();
-    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした/);
+    assert.match(content(review.node), /服用期間からの計算日[\s\S]*傾向による目安を読み込めませんでした。薬剤師の補正の有無も確かめられません/);
     assert.ok(button(review.node, "もう一度読み込む"), "the failed trend read can be read again");
     width = {expected: "2026-12-29", adjusted: "2026-12-27", label: "早く来ることが多い",
       basis: {issued_on: "2026-12-01", end: "2026-12-28", interval_without_end: 2, derivation: "started_days"}};
@@ -1052,5 +1061,101 @@ module.exports = [
   direct(checkGroupLinkScreens),
   direct(checkModuleCheckRules),
   direct(checkMcsProfessionals),
+  direct(checkProfessionalDirectory),
   direct(checkStaleSnapshotBand),
 ];
+
+async function checkProfessionalDirectory() {
+  const run = code => vm.runInContext(code, sandbox);
+  const fixture = linkFixture(run, true), home = run("hc");
+  const {mode, officeSection, readOnly} = home;
+  const main = document.getElementById("panel-view");
+  try {
+    Object.assign(home, {mode: "office", readOnly: false, scope: "mine", actor: 1});
+    const row = {name: "合成 あお", profession: "看護師", sender_id: "2305843009213693953",
+      sender_type: "staff", organization: "合成事業所Ａ", observed_at: 1764900001};
+    const items = [row, {...row, organization: "合成訪問室"}, {...row, sender_id: "88", profession: "", observed_at: null}];
+    fixture.respond(() => ({items}));
+    await run('showOffice({section:"professionals"})');
+    assert.deepEqual(fixture.reads, [["hc/professional-directory", {scope: "mine", actor: 1}]]);
+    assert.match(content(main), /2人 ・ 所属 3 \/ 3件/);
+    assert.match(content(main), /職種未取得/);
+    assert.match(content(main), /投稿日時未取得/);
+    assert.match(content(main), /2305843009213693953/);
+    const search = main.querySelector(".professional-directory").querySelector("input");
+    search.dispatchEvent({type: "compositionstart"});
+    search.value = "かん"; search.dispatchEvent({type: "input"}); await runTimers();
+    assert.equal(main.querySelectorAll(".professional-entry").length, 3);
+    search.value = "看護師"; search.dispatchEvent({type: "compositionend"}); await runTimers();
+    assert.equal(main.querySelectorAll(".professional-entry").length, 2);
+    for (const [value, size] of [["訪問室", 1], ["事業所a", 2], ["看護師", 2], ["あお", 3], ["該当なし", 0]]) {
+      search.value = value; search.dispatchEvent({type: "input"}); await runTimers();
+      assert.equal(main.querySelectorAll(".professional-entry").length, size);
+    }
+    assert.match(content(main), /条件に一致/);
+    assert.equal(fixture.reads.length, 1);
+    search.value = ""; search.dispatchEvent({type: "input"}); await runTimers();
+    const toggle = button(main, "参加メンバーの職種");
+    fixture.respond(() => {throw new Error("synthetic");});
+    await toggle.onclick();
+    assert.match(content(main), /参加メンバーの職種を取得できません/);
+    assert.match(content(main), /合成 あお/);
+    fixture.respond(() => ({items: [{organization: "合成診療所", profession: "医師"}],
+      latest_date: "2026-12-22", valid_for_seconds: 60, rooms: {complete: 1, empty: 2, unknown: 3, stale: 4, failed: 5},
+      identity_uncertain: true}));
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(main), /取得失敗 5室/);
+    assert.match(content(main), /同じID/);
+    assert.match(content(main), /合成診療所/);
+    assert.deepEqual(fixture.reads.slice(1), Array(2).fill(["hc/professional-roles", {scope: "mine", actor: 1}]));
+    const job = main.querySelector(".professional-directory").querySelector("select");
+    job.value = "医師"; job.onchange();
+    assert.doesNotMatch(content(main), /合成 あお/);
+    assert.match(content(main), /合成診療所/);
+    await toggle.onclick(); await toggle.onclick();
+    assert.equal(fixture.reads.length, 3);
+    await toggle.onclick();
+    const clock = run("Date"), now = clock.now();
+    clock.now = () => now + 61000;
+    fixture.respond(() => ({items: [], rooms: {stale: 1}, valid_for_seconds: null}));
+    await toggle.onclick();
+    assert.equal(fixture.reads.length, 4);
+    assert.match(content(main), /期限切れ 1室/);
+    assert.doesNotMatch(content(main), /合成診療所/);
+    assert.equal(job.value, "");
+    assert.ok(!content(job).includes("医師"));
+
+    const many = Array.from({length: 81}, (_, i) => ({...row, sender_id: String(i + 1)}));
+    fixture.respond(() => ({items: many}));
+    await run("showProfessionalDirectory()");
+    await button(main, "続きを表示").onclick();
+    const posts = main.querySelector(".professional-directory").querySelector(".staff-rows");
+    const expanded = document.activeElement;
+    assert.ok(posts.contains(expanded));
+    fixture.respond(() => ({items: many, rooms: {complete: 1}, valid_for_seconds: 10}));
+    await button(main, "参加メンバーの職種").onclick();
+    assert.ok(posts.contains(expanded));
+    await button(main, "職種の続きを表示").onclick();
+    assert.ok(main.querySelector(".member-roles").contains(document.activeElement));
+    clock.now = () => now + 80000;
+    await runTimers();
+    assert.equal(document.activeElement, button(main, "もう一度読み込む"));
+    assert.ok(posts.contains(expanded));
+    assert.equal(posts.querySelectorAll(".professional-entry").length, 80);
+    fixture.respond(() => {throw new Error("synthetic");});
+    await run("showProfessionalDirectory()");
+    assert.match(content(main), /取得できません/);
+    fixture.respond(() => ({items: []}));
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(main), /所属を確認できたスタッフはいません/);
+    let finish;
+    fixture.respond(() => new Promise(resolve => {finish = resolve;}));
+    const pending = run("showProfessionalDirectory()");
+    home.actor = 2;
+    finish({items}); await pending;
+    assert.doesNotMatch(content(main), /合成事業所/);
+  } finally {
+    Object.assign(home, {mode, officeSection, readOnly});
+    fixture.restore();
+  }
+}

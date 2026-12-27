@@ -763,12 +763,10 @@ def _admitted_probe_format(client_route: str, endpoint: str, model: str,
     """``probe_format`` through the admission boundary — the probe's
     ladder sends real inference POSTs, so it acquires one class permit
     for the whole bounded probe (≤2 sequential sends, same class) and
-    injects the token into each. Returns the probe mode, ``"plain"``
-    when probing proved every constraint unusable, or ``None`` when
-    nothing was sent — a denied/held admission or a deadline spent
-    before the first send is an unobserved probe, never a plain
-    verdict (callers defer instead of caching; the verdict itself is
-    visible in the permit ledger)."""
+    injects the token into each. Returns the mode from ``probe_format``
+    or ``None`` to defer. A deferral can precede a send or follow a
+    partial probe, including a 408, 429 or 503 reply. Use the probe's
+    send evidence and the permit ledger to distinguish them."""
     broker = _broker(broker_path)
     cls = broker.routes.get(client_route)
     if cls is None:
@@ -1254,7 +1252,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
                                           sent_slot)
     if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
         return {"text": None, "finish_reason": None, "usage": None,
-                "status": status, "rejection": _rejection_kind(status, raw)}
+                "status": status, **_rejection_details(status, raw)}
     # An HTTP 200 proves the backend finished the request even when the
     # body is unusable — report "protocol" so admission retires the
     # permit instead of holding it as an unknown transport failure.
@@ -1295,32 +1293,111 @@ _OVERFLOW_CODE = re.compile(r"exceed_context_size|context_length_exceeded", re.I
 _FORMAT_REFUSAL = re.compile(
     r"grammar|gbnf|schema|response.?format|json_object|structured.?output|guided|"
     r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
+# A format diagnostic may quote multiple sentences. Keep ordinary request
+# labels and provider messages intact, including quotes around a real refusal.
+_FORMAT_EXAMPLE = re.compile(
+    rf"(\b(?:(?:invalid|unsupported|malformed) (?:json[ _-]?)?(?:{_FORMAT_REFUSAL.pattern})|"
+    rf"(?:{_FORMAT_REFUSAL.pattern}) error|grammar|gbnf)\s*:\s*)"
+    r'''(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)''', re.I | re.S)
+_REQUEST_LABEL = re.compile(
+    r"^\s*(?:(?:your|the|for) )?(?:structured[ _-]?output|json[ _-]?(?:schema|object)|response[ _-]?format)"
+    r"(?= requests?\b|\s*[:,–—-])", re.I)
+_NEGATED_LIMIT = re.compile(r"(?:\bnot|n't|\bnever)\s+exceeded\b", re.I)
+# Length and quota complaints can concern unrelated fields. Require a
+# context bound or a prompt/input length complaint before splitting the input.
+_RATE_LIMIT = re.compile(
+    r"\b(?:quota|rate[ _-]?limit(?:ed|ing)?|[rt]p[ms])\b|"
+    r"(?:\bper\s+|/\s*)(?:\d+\s*)?(?:s|sec|second|m|min|minute|h|hr|hour|day|week|month)s?\b",
+    re.I)
+_MODEL_OR_QUOTA_REFUSAL = re.compile(
+    r"\b(?:model[ _-]name (?:is )?too long|(?:quota|rate limit) exceeded|"
+    r"exceeded (?:your |the )?(?:current )?quota|insufficient quota)\b", re.I)
+_TOKEN_RATE = re.compile(
+    r"\b(?:too many (?:input |prompt )?(?:requests?|tokens?)|"
+    r"(?:requests?|token count|tokens?|input length|prompt length)(?: \([\d,]+ tokens?\))? exceeds?|"
+    r"(?:input|prompt) \([\d,]+ tokens?\) (?:is )?too long)\b", re.I)
+_CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
+_TOKEN_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+_CONTEXT_REQUEST = re.compile(
+    rf"\b{_CONTEXT_BOUND} (?:is |of )?({_TOKEN_NUMBER}) tokens?[\s.,;]+"
+    rf"(?:however,? )?(?:you )?requested ({_TOKEN_NUMBER}) tokens?\b",
+    re.I)
 _OVERFLOW_TEXT = re.compile(
-    r"context.{0,20}(?:size|length|window|limit|overflow)|too long|too many tokens|"
-    r"exceed|n_ctx|prompt.*length|input.*length", re.I)
+    rf"\b(?:context overflow|max(?:imum)? {_CONTEXT_BOUND} (?:is |of )?{_TOKEN_NUMBER} tokens?|"
+    rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
+    rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
+    r"(?:input|prompt)(?: length| token count| \([\d,]+ tokens?\))?(?: is)? too long|"
+    r"(?:input|prompt) (?:length|token count)(?: \([\d,]+ tokens?\))? "
+    rf"exceeds? (?:the )?(?:max(?:imum)?|limit|{_TOKEN_NUMBER} tokens?)|"
+    r"too many (?:input|prompt) tokens|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
+    re.I)
+
+
+def _refusal_causes(detail: str):
+    # "Your structured output request ..." can introduce a real refusal.
+    # Keep a diagnostic's quoted examples out of the evidence for both limits.
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", detail):
+        if not _NEGATED_LIMIT.search(sentence):
+            sentence = _REQUEST_LABEL.sub("", sentence, 1)
+        yield _FORMAT_REFUSAL.split(sentence, 1)[0]
+
+
+def _context_overflow(detail: str, causes: tuple[str, ...]) -> bool:
+    if _RATE_LIMIT.search(detail):
+        return False
+    pair = _CONTEXT_REQUEST.search("\n".join(causes))
+    if pair:
+        # A capacity alone can be incidental to a format error. A stated
+        # request above that capacity is direct evidence of an oversized input.
+        try:
+            limit, requested = (int(value.replace(",", "")) for value in pair.groups())
+        except ValueError:
+            return False
+        return requested > limit
+    return not _FORMAT_REFUSAL.search(detail) and bool(_OVERFLOW_TEXT.search(detail))
 
 
 def _rejection_kind(status, raw) -> str | None:
     """Classify a bounded local-server rejection without retaining response text."""
+    return _rejection_details(status, raw)["rejection"]
+
+
+def _rejection_details(status, raw) -> dict:
+    """Keep the persisted rejection categories; only the live call needs retry advice."""
     if status not in (400, 404, 422):
-        return None
+        return {"rejection": None}
     detail = ""
     try:
         body = json.loads(raw.decode("utf-8"))
         if isinstance(body, dict):
-            error = body.get("error")
+            error = body.get("error", body)
             if isinstance(error, dict):
-                detail = " ".join(str(error.get(key) or "") for key in ("code", "message", "type"))
+                # A model or quota code takes precedence over the description of the request.
+                if any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota", "model_not_found")
+                       for key in ("code", "type")):
+                    return {"rejection": "http_rejection", "format_independent": True}
+                detail = "\n".join(str(error.get(key) or "") for key in ("code", "message", "type"))
             elif error is not None:
                 detail = str(error)
             elif body.get("message") is not None:
                 detail = str(body["message"])
     except (UnicodeDecodeError, ValueError, RecursionError):
         detail = ""
-    if _OVERFLOW_CODE.search(detail) or (
-            _OVERFLOW_TEXT.search(detail) and not _FORMAT_REFUSAL.search(detail)):
-        return "context_overflow"
-    return "http_rejection"
+    # Isolate an example before looking for codes, sentences or token counts.
+    detail = _FORMAT_EXAMPLE.sub(r"\1\n", detail)
+    if _OVERFLOW_CODE.search(detail):
+        return {"rejection": "context_overflow"}
+    causes = tuple(_refusal_causes(detail))
+    for cause in causes:
+        if _MODEL_OR_QUOTA_REFUSAL.search(cause) or (_RATE_LIMIT.search(cause) and _TOKEN_RATE.search(cause)):
+            return {"rejection": "http_rejection", "format_independent": True}
+    if _context_overflow(detail, causes):
+        return {"rejection": "context_overflow"}
+    return {"rejection": "http_rejection"}
+
+
+def _format_independent(response: dict) -> bool:
+    return response.get("rejection") == "context_overflow" or response.get("format_independent") is True
 
 
 def _malformed(error_out: dict | None) -> None:
@@ -1368,8 +1445,10 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     deferred by admission (``busy``), whose
     deadline expired before the request was handed to the wire
     (``not_sent``), refused by the connection (``unreachable``) or
-    answered 503 (server not ready) returns ``None`` so callers can
-    defer instead of caching a blind verdict.
+    answered 408, 429 or 503 returns ``None`` so callers can defer.
+    A known context, model-name or quota refusal also defers the body:
+    the server has not established that any format is unsupported.
+    A deadline between candidate formats also leaves the probe incomplete.
     *slot* pins the probe's wire ``id_slot``; ``None`` resolves it via
     :func:`request_slot`, so the per-process ``MCS_LLM_SLOT`` override —
     or the caller's own slot decision — governs probes exactly as it
@@ -1414,12 +1493,12 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     operation_deadline = time.monotonic() + timeout
     if deadline is not None:
         operation_deadline = min(operation_deadline, deadline)
-    attempted = False
     for mode, rf in candidates:
         remaining = operation_deadline - time.monotonic()
         if remaining <= 0:
-            break
-        attempted = True
+            # Earlier replies remain send evidence, never a rejection
+            # of a constraint we had no time to try.
+            return None
         try:
             payload = {"id_slot": id_slot}
             if admission_token is not None:
@@ -1446,9 +1525,11 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             sts = error_out.setdefault("statuses", [])
             if response["status"] not in sts and len(sts) < 8:
                 sts.append(response["status"])
-            if response["status"] == 503:
-                error_out["status"] = 503  # evidence beside kind, never a rewrite
-                return None  # server not ready (model loading): no verdict
+            if response["status"] in (408, 429, 503) or _format_independent(response):
+                # A refusal unrelated to the format cannot establish a
+                # weaker verdict. Defer before any further probe or body.
+                error_out["status"] = response["status"]
+                return None
             if response["status"] != 200:
                 continue
             # endpoint health evidence is a completed answer, not any 200:
@@ -1458,6 +1539,9 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             if acceptance_error(response) is None:
                 error_out["answered"] = True
             else:
+                # A usable answer at the next rung proves the endpoint
+                # alive, but cannot confirm that this format failed.
+                error_out["incomplete"] = True
                 continue
             content = response["text"]
             if (isinstance(content, str) and verify(content)
@@ -1468,9 +1552,7 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             error_out["sent"] = True
             error_out.setdefault("kind", "transport")
             break                   # transport dead — stop probing
-    # a deadline spent before the first send is an unobserved probe —
-    # None defers it like a busy GPU turn, never a cached "plain" verdict
-    return "plain" if attempted else None
+    return "plain"
 
 
 # Shared response-format ladder state. The first rung a caller probes is
@@ -1558,8 +1640,8 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     ``memory`` is keyed by ``(endpoint, model)`` and holds ``(mode, monotonic_ts)``.
     The probe returns ``None`` when it is unobserved or its plain answer is
     unconfirmed by transport, so a stale verdict cannot wave a body through.
-    A plain answer reached past a server error is returned for this call but
-    stored already expired: a 5xx refuses no format, so the next call probes again.
+    A fallback after a server error or a malformed or incomplete answer
+    applies only to this call. It expires immediately so the next call probes again.
     A durable plain rejection short-circuits probing until its cooldown ends."""
     if durable_path is not None and format_key(endpoint, model) in format_rejection_marks(durable_path, retry_s):
         return "plain"
@@ -1597,7 +1679,7 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
         return None
     if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
         return None
-    unproven = mode == "plain" and any(
+    unproven = err_out.get("incomplete") or err_out.get("kind") == "protocol" or any(
         type(status) is int and status >= 500 for status in err_out.get("statuses", ()))
     memory[(endpoint, model)] = (mode, -math.inf if unproven else (clock or time.monotonic)())
     return mode
@@ -1722,8 +1804,7 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
                                        downgrades, sends, str(interruption), probe_err)
             if (response_format is not None and response is not None
                     and response.get("status") in FORMAT_REJECT_STATUSES
-                    # an over-long prompt is refused in every format
-                    and response.get("rejection") != "context_overflow"
+                    and not _format_independent(response)
                     and fmt in NEXT_FORMAT):
                 fmt = NEXT_FORMAT[fmt]
                 downgrades += 1

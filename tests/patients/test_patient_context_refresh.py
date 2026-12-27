@@ -1461,11 +1461,16 @@ def _coarse(payload):
     return scan_wire_testkit.scan_text(payload) == PROSE
 
 
-def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(runtime, monkeypatch):
+@pytest.mark.parametrize("refusal", [
+    {"status": 200, "finish_reason": "length", "text": "{"},
+    {"status": 400, "rejection": "context_overflow"},
+    {"status": 404, "rejection": "context_overflow"},
+    {"status": 422, "rejection": "context_overflow"},
+])
+def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(runtime, monkeypatch, refusal):
     led, _, _ = runtime
     seed(led, body=PROSE)
-    scans = _scan_chat(monkeypatch, lambda p: _quote(p) if not _coarse(p)
-                       else {'status': 200, 'finish_reason': 'length', 'text': '{'})
+    scans = _scan_chat(monkeypatch, lambda p: _quote(p) if not _coarse(p) else refusal)
     finish(runtime)                                  # every unit progresses; nothing is charged
     scan = document(led, patient_context_refresh_state.SCAN)
     assert scan['complete'] and scan['split'] == 1 and scan.get('attempts', 0) == 0
@@ -1473,6 +1478,22 @@ def test_a_length_stopped_scan_is_replanned_finer_instead_of_retried_unchanged(r
     assert len(finer) > 1 and _coarse(scans[0])           # halved by sentences, not retried whole
     assert [scan_wire_testkit.scan_text(p) for p in scans[1:]] == finer
     assert ''.join(scan_wire_testkit.scan_text(p) for p in scans[1:]) == PROSE   # every char covered
+
+
+@pytest.mark.parametrize("rejection,expected", [
+    ("context_overflow", "patient_context_prompt_capacity"),
+    ("http_rejection", "patient_context_incomplete_response"),
+])
+def test_single_sentence_refusal_never_certifies_coverage(runtime, monkeypatch, rejection, expected):
+    led, _, _ = runtime
+    seed(led, body="合成の訪問記録で落ち着いて過ごされていました。")
+    _scan_chat(monkeypatch, lambda p: {"status": 422, "rejection": rejection})
+    for _ in range(12):
+        result = step(runtime)
+        if result["status"] == "failed":
+            break
+    assert result["status"] == "failed" and result["reason"] == expected
+    assert not document(led, patient_context_refresh_state.SCAN).get("complete")
 
 
 def test_a_single_sentence_still_stopping_is_a_recorded_gap_not_a_failure(runtime, monkeypatch):

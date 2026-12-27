@@ -194,16 +194,19 @@ def window(now):
     return {11: "day", 21: "night"}.get(now.astimezone(JST).hour)
 
 
-def _case(code, index, identity, confirm, reason_hash, measure=False, room=None):
+def _case(code, index, identity, confirm, reason_hash, measure=False, room=None, document=False):
     require(confirm is True and type(reason_hash) is str and len(reason_hash) == 64)
     require(code in CORPORA or measure is True or code == "pharmacy.visit_conversation")
     if room is not None:
-        require(not measure and code in CORPORA)
+        require(not measure and not document and code in CORPORA)
         return _cloud_case(code, index, identity, room)
     if measure:
         require(window(datetime.now(JST)) is not None)
     # The child reloads the pinned case. No caller-provided material can bypass the runtime gate.
-    if code == "pharmacy.visit_conversation":
+    if document:
+        import homecare_document_bench
+        purpose, rows, digest = homecare_document_bench.parts(code)
+    elif code == "pharmacy.visit_conversation":
         require(not measure)
         purpose, rows, digest = conversation_parts()
     else:
@@ -226,11 +229,12 @@ def _case(code, index, identity, confirm, reason_hash, measure=False, room=None)
     return result
 
 
-def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, waits=None, room=None):
+def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, waits=None, room=None,
+           document=False):
     human(confirm, reason)
     identity = payload_hash([endpoint, purpose.digest(), digest] + ([] if room is None else [room]))
     raw = canonical(dict(code=code, index=index, identity=identity, confirm=confirm,
-                         reason_hash=payload_hash(reason), measure=waits is not None, room=room)).decode()
+                         reason_hash=payload_hash(reason), measure=waits is not None, room=room, document=document)).decode()
     try:
         result = run_owned([sys.executable, "-I", "-B", __file__, "_case"], contract.LIMIT + 30,
                            inference._environment(Path(HOME)), input_text=raw)
@@ -246,6 +250,12 @@ def invoke(code, index, purpose, row, digest, endpoint, *, confirm, reason, wait
         return "timeout", None
     except (ValueError, TypeError, KeyError, IndexError, RecursionError):
         return "invalid", None
+
+
+def save_report(name, value):
+    path = Path(HOME) / "data/homecare_inference" / name
+    safe_io.make_private_dirs(path.parent)
+    safe_io.atomic_write(path, lambda f: f.write(canonical(value)), mode=0o600, binary=True)
 
 
 def _filename(code, room):
@@ -291,9 +301,7 @@ def evaluate(code, *, mock=False, confirm=False, reason=None, room=None, voices=
                   corpus=digest, criteria=payload_hash(level), cases=len(rows), metrics=metrics,
                   seconds=0 if mock else round(time.monotonic() - start, 3), **extra)
     if not mock:
-        folder = Path(HOME) / "data/homecare_inference/pending"
-        safe_io.make_private_dirs(folder)
-        safe_io.atomic_write(folder / _filename(code, room), lambda f: f.write(canonical(report)), mode=0o600, binary=True)
+        save_report("pending/" + _filename(code, room), report)
     return report
 
 
@@ -324,7 +332,7 @@ def accept(code, expected, *, confirm=False, reason=None, room=None):
         safe_io.publish_new_bytes(path, canonical(receipt))
     except FileExistsError:
         require(contract._report(path)["report"] == receipt["report"])
-    safe_io.atomic_write(folder / _filename(code, room), lambda f: f.write(canonical(approved)), mode=0o600, binary=True)
+    save_report(_filename(code, room), approved)
     return receipt["report"]
 
 

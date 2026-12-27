@@ -34,7 +34,7 @@ def _runtime_home(cfg, paths):
     return mcs_runtime.runtime_home(cfg, root=paths.root) if cfg.get("runtime_mode") == "standalone" else paths.hermes_runtime_home
 
 
-def recovery_owned(*, paths: ServicePaths) -> bool:
+def recovery_owned(*, paths: ServicePaths, tool_only=False) -> bool:
     """Existing private tool, repo pointer and exact command prove ownership."""
     try:
         root = Path(paths.recovery_dir)
@@ -42,7 +42,11 @@ def recovery_owned(*, paths: ServicePaths) -> bool:
         if root.resolve() != root or not stat.S_ISDIR(st.st_mode) or st.st_uid != paths.uid or (stat.S_IMODE(st.st_mode) != 448):
             return False
         contents = {}
-        for name, path, mode in (('tool', root / 'mcs_recover.py', 448), ('pointer', root / 'repo_path', 384), ('plist', Path(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist'), 384)):
+        files = [('tool', root / 'mcs_recover.py', 448), ('pointer', root / 'repo_path', 384)]
+        # Non-macOS installations ship the tool without a launchd job.
+        if not tool_only or paths.platform == 'darwin':
+            files.append(('plist', Path(paths.agents_dir, f'{contract.RECOVERY_LABEL}.plist'), 384))
+        for name, path, mode in files:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             with safe_io.fdopen_owned(fd, 'rb') as stream:
                 st = os.fstat(stream.fileno())
@@ -51,6 +55,8 @@ def recovery_owned(*, paths: ServicePaths) -> bool:
                 contents[name] = stream.read(1048577)
         if Path(contents['pointer'].decode().strip()).resolve() != Path(paths.checkout).resolve():
             return False
+        if 'plist' not in contents:
+            return True
         plist = plistlib.loads(contents['plist'])
         if not isinstance(plist, dict):
             return False

@@ -20,7 +20,7 @@ import generation_store
 import mcs_queries
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
-from mcs_util import locate_quote_span, valid_hash
+from mcs_util import locate_quote_span, sql_trim_whitespace, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
 from patient_allergy_view import allergy_posted_records as allergy_posted_records
@@ -369,6 +369,51 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
+def state_items(db, ev) -> dict:
+    """患者の状態: item rows of the published facts, checked again against the current posts.
+
+    A fact whose post was edited or deleted since is left out and counted. Without a published
+    reading, or when it cannot be projected (``published`` false), the same items are listed from
+    the source records, with no state."""
+    import patient_state_items
+
+    project_id = ev["project_id"]
+    posts = {row[0]: row[1:] for row in db.execute(
+        "SELECT message_id,content_hash,body_state,body_text,profession FROM messages WHERE project_id=?", (project_id,))}
+    professions = {mid: row[3] or None for mid, row in posts.items()}
+    if ev["as_of"] is not None:
+        try:
+            return _published_states(db, ev, posts, professions)
+        except (LookupError, TypeError, ValueError, sqlite3.Error):
+            pass   # the panel says the states are unavailable and lists the source records instead
+    return {"view": "states", "published": False, "replaced": 0, "outdated": 0,
+            "rows": patient_state_items.source_rows(ev["items"], professions=professions)}
+
+
+def _published_states(db, ev, posts, professions):
+    import inference_dependency_loss
+    import patient_state_items
+
+    def current(fact):
+        if fact.get("source", "chat") != "chat":
+            return True   # evidence() has matched these against their own current source
+        content_hash, body_state, body, _ = posts.get(fact.get("message_id"), (None, None, None, None))
+        span = fact.get("evidence_span")
+        return (body_state in (None, "full") and isinstance(body, str) and content_hash == fact.get("content_hash")
+                and bool(span) and body[span[0]:span[1]] == fact.get("evidence"))
+
+    facts = [fact for fact in ev["context_facts"] if current(fact)]
+    found = patient_state_items.project_items(
+        inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
+        professions=professions, dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
+    pages = {item["source_key"]: item for item in ev["items"]
+             if item.get("source") == "attachment_ocr" and item.get("source_key")}
+    for row in found["rows"]:
+        page = pages.get(row["source_key"]) or {}
+        row.update({key: page.get(key) for key in ("parent_message_id", "attachment_id", "page")})
+    return {"view": "states", "published": True, "outdated": len(ev["context_facts"]) - len(facts), **found}
+
+
 def participant_posts(db, project_id, *, source_details=False):
     """Observed sender metadata only. A removed post is never a source for either view."""
     extra = ",sender_type,posted_at_ts" if source_details else ""
@@ -377,6 +422,42 @@ def participant_posts(db, project_id, *, source_details=False):
         f"SELECT sender_id,sender_name,profession,organization,posted_at,message_id{extra} FROM messages "
         "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
         f"AND body_state IS NOT 'deleted' ORDER BY {order} DESC,message_id DESC", (project_id,))
+
+
+def professional_posts(db, projects):
+    """One candidate and independent proof of a job title per sender and batch.
+
+    An earlier post (even one without a station) can establish a user's profession.
+    Its title or station must never fill in a field of the chosen post. A batch
+    without a usable affiliation still contributes identity evidence.
+    """
+    whitespace = sql_trim_whitespace()
+    for start in range(0, len(projects), 400):
+        batch = projects[start:start + 400]
+        marks = ",".join("?" for _ in batch)
+        yield from db.execute(f"""
+            WITH observed AS (
+                SELECT sender_id,trim(sender_type) AS sender_type,sender_name,profession,organization,message_id,
+                       CASE WHEN typeof(posted_at_ts)='integer' AND posted_at_ts BETWEEN 1 AND 253402300799
+                            THEN posted_at_ts END AS observed_at,
+                       typeof(profession)='text' AND trim(profession,?)!='' AND instr(profession,char(0))=0 AS titled,
+                       typeof(sender_name)='text' AND trim(sender_name,?)!='' AND instr(sender_name,char(0))=0
+                       AND typeof(organization)='text' AND trim(organization,?)!=''
+                       AND instr(organization,char(0))=0 AS usable
+                FROM messages
+                WHERE project_id IN ({marks}) AND body_state IS NOT 'deleted'
+                  AND typeof(sender_id)='integer' AND sender_id>0
+                  AND lower(trim(sender_type)) IN ('staff','user')
+            ), ranked AS (
+                SELECT *,max(titled) OVER (PARTITION BY sender_id,sender_type) AS has_title,
+                       row_number() OVER (PARTITION BY sender_id,sender_type
+                                          ORDER BY usable DESC,observed_at DESC,message_id DESC) AS position
+                FROM observed
+            )
+            SELECT sender_id,sender_type,sender_name,profession,CASE WHEN usable THEN organization END AS organization,
+                   message_id,observed_at AS posted_at_ts,has_title
+            FROM ranked WHERE position=1
+        """, (whitespace, whitespace, whitespace + ",", *batch))
 
 
 def participants(db, project_id) -> dict:

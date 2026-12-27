@@ -1,0 +1,387 @@
+"use strict";
+// The visit's draft record as a list of questions that saves by itself (pharmacy_record_checklist.js).
+const assert = require("node:assert/strict"), vm = require("node:vm");
+const {document, sandbox, content, button, settle, runTimers} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {visitParts} = require("./visit_parts");
+
+const VISIT = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-02", version: 2};
+
+// One checklist on the page, with every write recorded. ``answer`` decides what the ledger says to a write.
+async function withChecklist(test, {record = null, choiceData = null, extras = {}} = {}) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const old = {actor: hc.actor, meta: hc.meta};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, visitRecordDraft: sandbox.visitRecordDraft, setTimeout: sandbox.setTimeout};
+  const host = document.createElement("div"), parts = visitParts(), posts = [];
+  document.body.append(host);
+  const h = {host, posts, reads: 0, answer: null, ledger: undefined, decision: null, delays: []};
+  try {
+    hc.actor = 1;
+    hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}};
+    // ``ledger`` is what a read after a lost answer finds: undefined fails the read.
+    sandbox.api = async () => {
+      if (h.ledger === undefined) throw new Error("合成の読取り失敗");
+      return {records: h.ledger ? [h.ledger] : []};
+    };
+    // The draft panels are checked in their own suite. Here they only report what became of a candidate.
+    sandbox.visitRecordDraft = (visit, patient, fields, none, limits, conversation) => ({box: document.createElement("div"),
+      related: document.createElement("div"), decision: () => conversation ? null : h.decision});
+    const schedule = sandbox.setTimeout;
+    sandbox.setTimeout = (step, delay) => {h.delays.push(delay); return schedule(step, delay);};
+    sandbox.hcPost = async (op, body, options) => {
+      posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (h.answer) return h.answer(op, body, options);
+      // The ledger answers with the version after the one the write expected.
+      const data = {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: (body.expected_version || 0) + 1, ...body.values}};
+      assert.ok(options.quiet && options.verify(data), "the saved draft is checked against this visit and the next version");
+      return data;
+    };
+    const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+    h.list = parts.keep(sandbox.visitRecordChecklist(4, VISIT, record, limits, () => {h.reads++;}, choiceData, extras));
+    host.append(h.list);
+    await settle();
+    h.field = name => h.list.querySelector(`[name="${name}"]`);
+    h.type = (name, value, kind = "input") => {
+      const input = h.field(name);
+      if (input.type === "checkbox") input.checked = value; else input.value = value;
+      input.dispatchEvent(new sandbox.Event(kind, {bubbles: true}));
+    };
+    h.status = () => content(h.list.querySelector(".record-check-status"));
+    h.rows = () => h.list.querySelectorAll(".record-check").map(row => content(row.querySelector("summary")));
+    await test(h);
+  } finally {
+    await runTimers();
+    for (const control of sandbox.editingControls(host)) sandbox.trackEditor(control, false);
+    parts.close();
+    host.remove();
+    Object.assign(hc, old); Object.assign(sandbox, saved);
+  }
+}
+
+// A closed row already says what is written in it, in the words of the record itself.
+async function checkRowsSayWhatIsWritten() {
+  const leftover = document.createElement("div");
+  leftover.textContent = "合成の残薬の数";
+  await withChecklist(async h => {
+    const rows = h.list.querySelectorAll(".record-check");
+    assert.equal(rows.length, 9);
+    assert.deepEqual([...h.list.querySelectorAll("textarea, select")].map(input => input.name).sort(),
+      Array.from(vm.runInContext("PHARMACY_RECORD_FIELDS", sandbox), ([key]) => key).sort(), "every field of the record, once");
+    assert.match(content(h.list), /0 \/ 9 項目に記入/);
+    assert.ok(h.rows().slice(0, 8).every(text => /未記入/.test(text)));
+    assert.match(h.rows()[8], /確定時に必須.*患者個別の確認結果・今後の留意点/s);
+    assert.match(content(rows[2]), /残薬・残薬の調整の要否[\s\S]*合成の残薬の数/, "the count sits with the question about leftovers");
+    assert.equal(h.list.querySelector("form"), null, "a part with a form of its own can sit inside a row");
+    h.type("adherence", "合成の\n服用状況");
+    h.type("leftover_adjustment", "needed", "change");
+    h.type("patient_specific", "合成の確認");
+    assert.match(h.rows()[1], /記入あり.*合成の 服用状況/s);
+    assert.match(h.rows()[2], /記入あり.*要る/s);
+    assert.match(h.rows()[8], /記入あり.*合成の確認/s);
+    assert.match(content(h.list), /3 \/ 9 項目に記入/);
+    h.type("leftover_none", true, "change");
+    assert.match(h.rows()[2], /残薬なし/);
+  }, {extras: {leftover}});
+}
+
+// A change is saved as a draft by itself: first a create, then updates against the version just saved.
+async function checkChangesSaveByThemselves() {
+  await withChecklist(async h => {
+    assert.equal(h.status(), "");
+    h.type("adherence", "合成の服用状況");
+    assert.match(h.status(), /自動で保存します/);
+    assert.ok(sandbox.hasEditors(h.host), "the change counts as unsaved until the ledger has it");
+    assert.deepEqual(h.posts, [], "typing waits for a pause");
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    const [op, body] = h.posts[0];
+    assert.equal(op, "pharmacy/visit-record.create");
+    assert.deepEqual([body.values.visit_id, body.values.patient_id, body.expected_visit_version], [3, 4, 2]);
+    assert.equal(body.values.adherence, "合成の服用状況");
+    assert.equal(body.values.leftover_none, 0);
+    assert.ok(!("inference_request" in body) && !("id" in body));
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+    assert.equal(h.reads, 0, "saving never redraws the list under the writer");
+    assert.equal(h.field("adherence").value, "合成の服用状況");
+
+    h.type("guidance", "合成の指導", "change");
+    await runTimers();
+    assert.deepEqual(h.posts[1][0], "pharmacy/visit-record.update");
+    assert.deepEqual([h.posts[1][1].id, h.posts[1][1].expected_version], [9, 1]);
+    h.type("guidance", "合成の指導 2");
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual([h.posts[2][1].expected_version, h.posts[2][1].values.guidance], [2, "合成の指導 2"]);
+    await runTimers();
+    assert.equal(h.posts.length, 3, "nothing is sent when nothing has changed");
+
+    // A sentence still being converted is not sent.
+    h.field("points").dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("points", "ごうせい");
+    await runTimers();
+    assert.equal(h.posts.length, 3);
+    h.field("points").value = "合成";
+    h.field("points").dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts[3][1].values.points, "合成");
+  });
+}
+
+// A contradiction is not saved, and a write whose result is unknown or stale is never sent again.
+async function checkRefusedAndLostSaves() {
+  await withChecklist(async h => {
+    h.type("leftover", "合成の残薬");
+    h.type("leftover_none", true, "change");
+    await runTimers();
+    assert.deepEqual(h.posts, []);
+    assert.match(h.status(), /保存できていません。残薬を記入する場合は「残薬なしを確認」を外してください。/);
+    h.type("leftover_none", false, "change");
+    h.answer = async () => {throw Object.assign(new Error("合成の通信失敗"), {code: "network", fields: []});};
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    assert.match(h.status(), /保存できていません（合成の通信失敗）。入力は残しています。/);
+    assert.ok(sandbox.hasEditors(h.host));
+    assert.equal(h.field("leftover").value, "合成の残薬");
+    h.answer = null;
+    await button(h.list, "もう一度保存").onclick();
+    assert.equal(h.posts.length, 2);
+    assert.match(h.status(), /下書き保存済み/);
+  });
+  for (const [code, text] of [["version_conflict", /記録がほかで変わったため保存していません/]]) {
+    await withChecklist(async h => {
+      h.answer = async () => {throw Object.assign(new Error("合成"), {code, fields: []});};
+      h.type("support", "合成の支援", "change");
+      await runTimers();
+      assert.match(h.status(), text);
+      assert.ok(button(h.list, "画面を更新する"));
+      assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled), "the input stays to be read, not to be sent");
+      assert.equal(h.field("support").value, "合成の支援");
+      h.type("support", "合成の支援 2", "change");
+      await runTimers();
+      await sandbox.settleDrafts(h.host, () => {});
+      assert.equal(h.posts.length, 1);
+      assert.ok(sandbox.hasEditors(h.host));
+    }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2}});
+  }
+}
+
+// A tap is saved with its code beside the prose, as the register's form does.
+async function checkTapsAreSavedWithTheirCodes() {
+  const choiceData = {fields: {adherence: [{code: "ok", label: "飲めている"}, {code: "missed", label: "飲み忘れあり"}]},
+    choices: {}, single: [], conflicts: {}, previous: null};
+  await withChecklist(async h => {
+    button(h.list, "飲み忘れあり").onclick();
+    assert.equal(h.field("adherence").value, "飲み忘れあり");
+    assert.match(h.rows()[1], /記入あり.*飲み忘れあり/s);
+    await runTimers();
+    assert.deepEqual(h.posts[0][1].choices, {adherence: ["missed"]});
+    assert.equal(h.posts[0][1].values.adherence, "飲み忘れあり");
+  }, {choiceData});
+}
+
+// What changed while a write was under way is sent next, even when it went back to what the ledger held before.
+async function checkChangeDuringAWrite() {
+  await withChecklist(async h => {
+    let release;
+    h.answer = (op, body) => new Promise(resolve => {
+      release = () => resolve({record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: h.posts.length, ...body.values}});
+    });
+    h.type("adherence", "合成の誤入力", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    h.type("adherence", "", "change");
+    assert.ok(sandbox.hasEditors(h.host), "a write under way is not yet a saved draft");
+    const settled = sandbox.settleDrafts(h.host, () => "moved on");
+    assert.equal(typeof settled?.then, "function", "leaving waits for the write");
+    release();
+    await settle();
+    assert.equal(h.posts.length, 2, "the field emptied meanwhile is sent, not left as the mistaken text");
+    assert.deepEqual([h.posts[1][1].values.adherence, h.posts[1][1].expected_version], ["", 1]);
+    release();
+    assert.equal(await settled, "moved on");
+    assert.ok(!sandbox.hasEditors(h.host));
+
+    // A sentence that is being converted when a write ends is left alone until the conversion ends.
+    const area = h.field("guidance");
+    h.type("guidance", "合成の文。", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 3);
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("guidance", "合成の文。つぎのb");
+    assert.equal(h.list.getAttribute("aria-busy"), "true", "a write under way is marked for the screen's own leave question");
+    // A write that gets no answer does not hold the screen for ever.
+    const waiting = sandbox.settleDrafts(h.host, () => "asked");
+    release();
+    await runTimers();
+    assert.equal(await waiting, "asked");
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。つぎのb", "leaving sends what is on the screen");
+    release();
+    await settle();
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("points", "合成の留意点", "change");
+    await runTimers();
+    const sent = h.posts.length;
+    h.type("guidance", "合成の文。つぎのぶ");
+    release();
+    await runTimers();
+    release();
+    await settle();
+    assert.equal(h.posts.length, sent, "a save by the clock never carries on into a conversion");
+    h.field("guidance").value = "合成の文。次の文";
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    release();
+    await settle();
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。次の文");
+    assert.equal(h.list.getAttribute("aria-busy"), null);
+  });
+}
+
+// A candidate's text never reaches the ledger without the request it came from.
+async function checkCandidatesAreSavedWithTheirRequest() {
+  await withChecklist(async h => {
+    h.decision = {request: 2, fields: {storage: "accepted"}};
+    h.type("storage", "合成の候補", "input");
+    await runTimers();
+    assert.deepEqual(h.posts[0][1].inference_request, [{request: 2, fields: {storage: "accepted"}}]);
+    assert.equal(h.posts[0][1].values.storage, "合成の候補");
+    // A candidate turned down leaves no text behind; leaving still records it.
+    h.decision = {request: 2, fields: {storage: "accepted", guidance: "rejected"}};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.equal(h.posts.length, 2);
+    assert.equal(h.posts[1][1].inference_request[0].fields.guidance, "rejected");
+    // Filling a closed row from outside the field opens it: the writer sees where the text went.
+    assert.ok(h.list.querySelectorAll(".record-check")[3].open);
+    assert.ok(!h.list.querySelectorAll(".record-check")[0].open);
+  });
+}
+
+// After a lost answer the ledger is read before anything is sent again.
+async function checkLostAnswerIsReadBack() {
+  const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown", fields: []});};
+  // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の支援", "change");
+    await runTimers();
+    assert.match(h.status(), /保存できたか確認できていません。入力は残しています。/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => !set.disabled), "the visit goes on without a signal");
+    h.answer = null;
+    h.type("support", "合成の支援 2", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 1, "nothing more is sent until the ledger has been read");
+    assert.ok(sandbox.hasEditors(h.host));
+    h.ledger = null;
+    await button(h.list, "保存できたか確かめる").onclick();
+    assert.deepEqual(h.posts.map(([op, body]) => [op, body.values.support]),
+      [["pharmacy/visit-record.create", "合成の支援"], ["pharmacy/visit-record.create", "合成の支援 2"]]);
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  });
+  // Going back to the old text does not settle a write whose result is unknown: the ledger may hold the other text.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の誤入力", "change");
+    await runTimers();
+    h.type("support", "元の文", "change");
+    await runTimers();
+    assert.doesNotMatch(h.status(), /下書き保存済み|自動で保存します/);
+    assert.match(h.status(), /保存できたか確かめる/, "the way to check stays on the screen");
+    assert.ok(sandbox.hasEditors(h.host), "leaving still asks");
+    assert.equal(h.posts.length, 1);
+    h.answer = null;
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 6, leftover_none: 0, support: "合成の誤入力"};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual([h.posts.length, h.posts[1][1].values.support, h.posts[1][1].expected_version], [2, "元の文", 6],
+      "the text taken back is sent as the next version");
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2, support: "元の文"}});
+  // The same when the write never arrived: nothing is sent, and the draft is the saved one again.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の誤入力", "change");
+    await runTimers();
+    h.type("support", "元の文", "change");
+    h.answer = null;
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, leftover_none: 0, support: "元の文"};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.equal(h.posts.length, 1);
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2, support: "元の文"}});
+  await withChecklist(async h => {
+    // Nothing arrived: the same draft can be sent again, guarded by the ledger's version.
+    h.answer = lost;
+    h.ledger = null;
+    h.type("support", "合成の支援", "change");
+    await runTimers();
+    assert.match(h.status(), /保存できていません（応答がありませんでした）。入力は残しています。/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => !set.disabled));
+    h.answer = null;
+    await button(h.list, "もう一度保存").onclick();
+    assert.deepEqual(h.posts.map(([op]) => op), ["pharmacy/visit-record.create", "pharmacy/visit-record.create"]);
+    assert.match(h.status(), /下書き保存済み/);
+    // It did arrive: go on from the version the ledger holds, without a second copy.
+    h.answer = lost;
+    h.type("support", "合成の支援 2", "change");
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 2, leftover_none: 0, support: "合成の支援 2"};
+    await runTimers();
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+    h.answer = null;
+    h.type("support", "合成の支援 3", "change");
+    await runTimers();
+    assert.deepEqual([h.posts.length, h.posts.at(-1)[1].expected_version], [4, 2]);
+    // Another writer's text at that version is not taken for ours.
+    h.answer = lost;
+    h.type("support", "合成の支援 4", "change");
+    h.ledger = {...h.ledger, version: 4, support: "合成の別の人の文"};
+    await runTimers();
+    assert.match(h.status(), /保存した内容が台帳の記録と一致しません/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled));
+  });
+}
+
+// Typing waits for a pause; a finished answer is saved at once. Another operator's hands never send this draft.
+async function checkWhenADraftIsSent() {
+  await withChecklist(async h => {
+    const area = h.field("guidance");
+    document.activeElement = area;
+    h.type("guidance", "合成の指導");
+    assert.equal(h.delays.at(-1), 1500);
+    h.type("guidance", "合成の指導。", "change");
+    assert.equal(h.delays.at(-1), 0, "leaving the field");
+    document.activeElement = null;
+    h.type("guidance", "合成の指導。\n合成の選択肢");
+    assert.equal(h.delays.at(-1), 0, "a tap fills the field from outside it");
+    await runTimers();
+    const sent = h.posts.length;
+    // Closing a row ends that question.
+    const row = h.list.querySelectorAll(".record-check")[6];
+    document.activeElement = area;
+    h.type("guidance", "合成の指導 2");
+    row.open = false;
+    row.dispatchEvent(new sandbox.Event("toggle"));
+    await settle();
+    assert.equal(h.posts.length, sent + 1);
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の指導 2");
+    vm.runInContext("hc", sandbox).actor = 2;
+    h.type("guidance", "合成の指導 3", "change");
+    await runTimers();
+    assert.equal(h.posts.length, sent + 1);
+    assert.match(h.status(), /操作者が変わったため保存していません/);
+    document.activeElement = null;
+  });
+}
+
+module.exports = [
+  whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
+  whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
+  whenPharmacy(collected("RC-3 checkRefusedAndLostSaves", checkRefusedAndLostSaves)),
+  whenPharmacy(collected("RC-4 checkTapsAreSavedWithTheirCodes", checkTapsAreSavedWithTheirCodes)),
+  whenPharmacy(collected("RC-5 checkChangeDuringAWrite", checkChangeDuringAWrite)),
+  whenPharmacy(collected("RC-6 checkCandidatesAreSavedWithTheirRequest", checkCandidatesAreSavedWithTheirRequest)),
+  whenPharmacy(collected("RC-7 checkLostAnswerIsReadBack", checkLostAnswerIsReadBack)),
+  whenPharmacy(collected("RC-8 checkWhenADraftIsSent", checkWhenADraftIsSent)),
+];

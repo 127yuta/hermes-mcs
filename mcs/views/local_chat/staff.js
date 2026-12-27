@@ -809,22 +809,24 @@ function csvSafeCell(value) {
 
 // What the device and output tabs record, in the words of the screen; an unknown value is not shown raw.
 const AUDIT_SOURCES = {local: "事業所のMacで操作", enroll: "登録コードで登録", upgrade: "以前の方式から引継ぎ"};
-const AUDIT_FIELDSETS = {standard: "標準", address: "住所つき", contact: "連絡先つき", document: "書面",
-  patient: "患者向け", facility: "施設向け", organization: "関係機関向け",
+const AUDIT_FIELDSETS = {standard: "基本", address: "住所あり", contact: "連絡先あり", document: "書面",
+  patient: "患者向け", message: "連絡文", facility: "施設向け", organization: "関係機関向け",
   full: "処方の全体", diff: "前回との違い", line: "1行だけ", drug_timeline: "年表", chart: "記入のある欄すべて"};
 const AUDIT_FORMATS = {print: "印刷", csv: "CSV"};
 const AUDIT_REPORTS = {"daily-visits": "その日の訪問の一覧", "care-plan-document": "薬学的管理指導計画書",
   "meeting-answer-document": "照会回答書", "schedule-patient": "訪問予定表", "schedule-facility": "訪問予定表",
   "schedule-organization": "訪問予定表", "pharmacy.prescription.copy-text": "処方", "pharmacy.drug-timeline": "薬の年表",
-  "pharmacy.visit-record.chart-text": "訪問記録の薬歴への写し", document: "文書"};
+  "pharmacy.visit-record.chart-text": "訪問記録の薬歴への写し", document: "文書", "contact-text": "相手に伝える文面"};
 // A text to copy is recorded as print before the clipboard is used. A prescription's count covers the whole prescription;
 // a visit record's counts the lines of the text copied to the chart.
 const AUDIT_COPIES = {"pharmacy.prescription.copy-text": rows => `処方全体: ${rows}行`,
-  "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`};
+  "pharmacy.visit-record.chart-text": rows => `写した文: ${rows}行`, "contact-text": rows => `文面: ${rows}行`};
 function auditOutput(row) {
-  const copy = AUDIT_COPIES[row.report];
-  return {title: AUDIT_REPORTS[row.report], format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
-    fields: auditWord(AUDIT_FIELDSETS, row.fieldset), count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
+  const copy = AUDIT_COPIES[row.report], contributed = hc.meta?.known_reports?.[row.report];
+  // A report a module contributed is named by its declaration, and its items by their column names, even while disabled.
+  return {title: AUDIT_REPORTS[row.report] || contributed?.label, format: copy ? "コピー用テキスト" : auditWord(AUDIT_FORMATS, row.format),
+    fields: AUDIT_FIELDSETS[row.fieldset] || contributed?.fieldsets[row.fieldset]?.join("・") || "その他",
+    count: copy ? copy(row.row_count) : `件数: ${row.row_count}件`};
 }
 const AUDIT_TABS = {audit: "監査イベント", output: "出力履歴", device: "端末イベント"};
 const auditWord = (words, value) => words[value] || "その他";
@@ -1065,3 +1067,198 @@ function localAIAllowed() {
 }
 officeScreens.register("staff", {label: "職員", order: 10, show: ({organization, staff} = {}) =>
   organization || staff ? showStaff(organization ? "organizations" : "staff", organization || staff) : showStaff()});
+
+function professionalDirectoryRows(rows, roster = false) {
+  return rows.map(row => ({
+    row, keys: [row.organization, row.name, row.profession].map(directoryKey),
+    jobs: roster ? [row.profession] : row.profession.split(", ").filter(Boolean)
+  }));
+}
+
+function professionalPage(matches, list, more, render, update) {
+  list.replaceChildren();
+  let shown = 0;
+  function next() {
+    const page = matches.slice(shown, shown + 40);
+    let first;
+    for (const {row} of page) {
+      const item = render(row);
+      first ||= item;
+    }
+    if (shown && first) {first.tabIndex = -1; first.focus();}
+    shown += page.length;
+    more.hidden = shown >= matches.length;
+    update(shown);
+  }
+  more.onclick = next;
+  next();
+}
+
+function renderProfessionalPosts(matches, entries, repeatedIds, list, more, count) {
+  const people = new Set(matches.map(({row}) => row.sender_type + ":" + row.sender_id));
+  const groups = new Map();
+  professionalPage(matches, list, more, row => {
+    if (!groups.has(row.organization)) {
+      const rows = el("ul", null, "professional-list", {"aria-label": row.organization});
+      groups.set(row.organization, rows);
+      list.append(card(row.organization, [rows]));
+    }
+    const when = row.observed_at == null ? "投稿日時未取得" : "投稿 " + postTime(row.observed_at);
+    const title = el("div", null, "professional-name", el("strong", row.name), chip(row.profession || "職種未取得"));
+    const kind = repeatedIds.has(row.sender_id) ? "（種別 " + row.sender_type + "）" : "";
+    const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + kind, "hc-quiet");
+    const item = el("li", null, "professional-entry", title, details);
+    groups.get(row.organization).append(item);
+    return item;
+  }, shown => {
+    count.textContent = matches.length ? `投稿者 ${people.size}人 ・ 所属 ${shown} / ${matches.length}件を表示` :
+      entries.length ? "条件に一致するスタッフはいません。" : "この範囲の投稿で所属を確認できたスタッフはいません。";
+  });
+}
+
+function renderMemberRoles(panel, data, matches) {
+  const {complete, empty, unknown, stale, failed} = data.rooms;
+  const summary = [];
+  if (complete) summary.push(`取得済み ${complete}室`);
+  if (empty) summary.push(`参加者0人 ${empty}室`);
+  if (unknown) summary.push(`未取得 ${unknown}室`);
+  if (stale) summary.push(`期限切れ ${stale}室`);
+  if (failed) summary.push(`取得失敗 ${failed}室`);
+  if (data.latest_date) summary.push("最終取得 " + data.latest_date);
+  const list = el("ul", null, "professional-list", {"aria-label": "参加メンバーの事業所と職種"});
+  const more = el("button", "職種の続きを表示", "text-button", {type: "button"});
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const status = el("p", summary.join(" ・ ") || "この範囲に対象の部屋はありません。", "hc-quiet");
+  professionalPage(matches, list, more, row => {
+    const item = el("li", null, "professional-entry professional-name",
+      el("strong", row.organization || "事業所名未取得"), chip(row.profession || "職種未取得"));
+    list.append(item);
+    return item;
+  }, shown => {
+    count.textContent = matches.length ? `事業所と職種の組み合わせ ${shown} / ${matches.length}件` :
+      data.items.length ? "条件に一致する事業所・職種はありません。" :
+      complete ? "表示できる事業所・職種はありません。" :
+      unknown ? "日次取得の設定と、前回の取得状況を確認してください。" : "";
+  });
+  panel.replaceChildren(card("参加メンバーの事業所・職種", [status, count, list, more]));
+}
+
+function displayProfessionalDirectory(root, data, current, active, retry) {
+  const search = el("input", null, "", {type: "search", autocomplete: "off",
+    placeholder: "事業所名・氏名・職種", "aria-label": "他職種を絞り込む"});
+  const jobs = pickList([["", "すべての職種"]]);
+  jobs.setAttribute("aria-label", "職種で絞り込む");
+  const count = el("span", null, "hc-quiet", {role: "status"});
+  const list = el("div", null, "staff-rows");
+  const more = el("button", "続きを表示", "text-button", {type: "button"});
+  const panel = el("div", null, "member-roles", {id: "member-roles", hidden: true});
+  const toggle = el("button", "参加メンバーの職種", "button",
+    {type: "button", "aria-controls": panel.id, "aria-expanded": "false"});
+  const warning = el("p", "自事業所の職員と同じIDで、区別できない人は表示していません。", "hc-quiet");
+  const entries = professionalDirectoryRows(data.items);
+  const types = new Map(), repeatedIds = new Set();
+  for (const {row} of entries) {
+    if (types.has(row.sender_id) && types.get(row.sender_id) !== row.sender_type) repeatedIds.add(row.sender_id);
+    types.set(row.sender_id, row.sender_type);
+  }
+  let roster = null, members = [], query = "", expires = Infinity, timer;
+  current.signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+  const options = () => {
+    const chosen = jobs.value;
+    const titles = new Set([...entries, ...members].flatMap(item => item.jobs).filter(Boolean));
+    const pairs = [...titles].sort((a, b) => a.localeCompare(b, "ja")).map(value => [value, value]);
+    jobs.replaceChildren(...pickList([["", "すべての職種"], ...pairs]).children);
+    jobs.value = titles.has(chosen) ? chosen : "";
+    warning.hidden = !data.identity_uncertain && !roster?.identity_uncertain;
+  };
+  function expire() {
+    if (!roster || Date.now() < expires) return false;
+    clearTimeout(timer);
+    roster = null;
+    members = [];
+    options();
+    const moveFocus = !panel.hidden && panel.contains(document.activeElement);
+    panel.replaceChildren(readProblem("表示の有効期限が切れました。", null, () => toggle.click()));
+    if (moveFocus) panel.querySelector("button")?.focus();
+    return true;
+  }
+  let postKey, postJob;
+  const filter = () => {
+    expire();
+    const key = directoryKey(query);
+    const matches = item => (!jobs.value || item.jobs.includes(jobs.value)) &&
+      (!key || item.keys.some(value => value.includes(key)));
+    if (postKey !== key || postJob !== jobs.value) {
+      renderProfessionalPosts(entries.filter(matches), entries, repeatedIds, list, more, count);
+      postKey = key;
+      postJob = jobs.value;
+    }
+    if (roster && !panel.hidden) renderMemberRoles(panel, roster, members.filter(matches));
+  };
+  async function loadRoles() {
+    if (!active()) return;
+    panel.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    panel.replaceChildren(el("p", "保存済みの職種を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const started = Date.now();
+    const result = await api("hc/professional-roles", scopeParams(), {signal: current.signal}).catch(() => null);
+    if (!active()) return;
+    if (!Array.isArray(result?.items) || !result.rooms) {
+      panel.replaceChildren(readProblem("参加メンバーの職種を取得できませんでした。", null, () => toggle.click()));
+      return;
+    }
+    const ttl = result.valid_for_seconds;
+    expires = Number.isFinite(ttl) ? started + Math.max(0, ttl * 1000) : started;
+    if (!result.rooms.complete && !result.rooms.empty) expires = Infinity;
+    if (Number.isFinite(expires)) {
+      const remaining = expires - Date.now();
+      timer = setTimeout(() => {
+        if (active() && roster === result) {expires = 0; filter();}
+      }, Math.max(0, Math.ceil(remaining)));
+    }
+    roster = result;
+    members = professionalDirectoryRows(result.items, true);
+    options();
+    filter();
+  }
+  bindReadButton(toggle, async () => {
+    if (expire()) filter();
+    if (!roster) return loadRoles();
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) filter();
+  }, active);
+  bindDebouncedSearch(search, () => query, value => {query = value; filter();}, {delay: 0, enabled: active});
+  jobs.onchange = filter;
+  options();
+  filter();
+  root.replaceChildren(el("div", null, "staff-tools", search, jobs, toggle), warning, panel,
+    el("div", null, "professional-tools", el("h3", "投稿で確認したスタッフ"), count),
+    el("p", "選択範囲の個人の部屋で、所属が分かる直近の投稿を表示します。自事業所と判別できた職員は除きます。", "hc-quiet"),
+    list, more);
+  if (retry && document.activeElement === document.body) search.focus();
+}
+
+async function showProfessionalDirectory() {
+  const current = hcScreen(), inScope = careScopeGuard();
+  closeDetail(); markPatient(null);
+  shell.heading("他職種一覧", "MCSの事業所・スタッフ・職種を探す");
+  const root = el("div", null, "professional-directory");
+  hcMain(officePage("professionals", root));
+  const active = () => current() && inScope() && root.isConnected;
+  async function load(retry = false) {
+    if (!active()) return;
+    root.replaceChildren(el("p", "他職種一覧を読み込んでいます…", "state-note is-loading", {role: "status"}));
+    const data = await api("hc/professional-directory", scopeParams(), {signal: current.signal}).catch(() => null);
+    if (!active()) return;
+    if (!Array.isArray(data?.items)) {
+      root.replaceChildren(readProblem("他職種一覧を取得できませんでした。", null, () => load(true)));
+      if (retry && document.activeElement === document.body) root.querySelector("button")?.focus();
+      return;
+    }
+    displayProfessionalDirectory(root, data, current, active, retry);
+  }
+  await load();
+}
+officeScreens.register("professionals", {label: "他職種一覧", order: 15, show: showProfessionalDirectory,
+  available: () => Boolean(hc.enabled && !hc.readOnly)});

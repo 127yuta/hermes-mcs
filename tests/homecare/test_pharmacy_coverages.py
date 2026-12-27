@@ -77,7 +77,7 @@ def test_open_coverage_is_unique_at_the_ledger_level(db):
     actor, patient = _setup(db)
     coverages.create(db, _values(patient, started_on="2026-10-01"), actor=actor)
     with pytest.raises(sqlite3.IntegrityError):
-        db.execute("INSERT INTO pharmacy_patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method) "
+        db.execute("INSERT INTO patient_coverages(patient_id,kind,started_on,confirmed_on,confirmed_method) "
                    "VALUES(?,'medical','2026-11-01','2026-10-30','card')", (patient,))
 
 

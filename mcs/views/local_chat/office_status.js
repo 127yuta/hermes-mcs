@@ -66,17 +66,18 @@ async function showClosingHistory() {
   const bar = el("div", null, "closing-controls", el("div", null, "closing-buttons", previous, latest, next), form);
   const area = el("div", null, "closing-calendar");
   hcMain(officePage("closing", bar, area));
-  let turn = 0, through = today, recordedOnly = false;
+  const reads = panelReads(current.signal);
+  let through = today, recordedOnly = false;
   const load = async end => {
     if (!current()) return;
-    const request = ++turn;
+    const read = reads.begin(current);
     through = end; day.value = end;
     latest.disabled = next.disabled = end === today;
     previous.disabled = end <= "0001-01-14";
     area.replaceChildren(el("p", "締めの履歴を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const data = await api("ops/closing.history", {through: end});
-      if (!current() || request !== turn) return;
+      const data = await api("ops/closing.history", {through: end}, {signal: read.signal});
+      if (!read.current()) return;
       if (!Array.isArray(data.items) || data.end !== end || !data.start || data.start > end || data.start < shiftDay(end, -13)) throw new Error();
       const byDay = new Map(data.items.map(row => [row.close_date, row]));
       const list = el("div", null, "closing-days");
@@ -103,7 +104,7 @@ async function showClosingHistory() {
         el("p", "患者の絞り込みは集計に反映されません。日付を開いて内訳を確認できます。対応が完了したかは各投稿で確認してください。", "hc-quiet"));
       change();
     } catch (error) {
-      if (current() && request === turn) area.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, () => load(end)));
+      if (read.current()) area.replaceChildren(readProblem("締めの履歴を読み込めませんでした。", error, () => load(end)));
     }
   };
   previous.onclick = () => load(shiftDay(through, -14));

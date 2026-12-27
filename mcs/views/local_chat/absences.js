@@ -6,7 +6,10 @@ const ABSENCE_FIELDS = [
   ["kind", "種類（必須）", "select", {"": "選択してください", ...ABSENCE_KINDS}],
   ["started_on", "開始日（必須）", "date"], ["ended_on", "最終日（未定なら空欄）", "date"], ["note", "メモ（200文字まで）", "textarea"],
 ];
+// Shown after a stay ends and after a new resident is registered: what the change itself does not settle.
+const AFTER_RETURN = "確かめること：持参薬、処方の変更、次の訪問の予定。";
 const BATCH_SKIPS = {changed_after_batch: "取り消し後に変更済み、または復元済みです", already_done: "実施済みです",
+  under_way: "進行の記録があるため変更しません",
   round_not_planned: "巡回が実施済みか取り消し済みです",
   restore_staff_unavailable: "元の担当者が在籍していません",
   restore_kind_unavailable: "元の訪問の種類は現在使えません"};
@@ -38,7 +41,7 @@ function endAbsence(patient, row) {
       description: "この日までを不在として記録します。取り消した訪問予定は自動では元に戻りません。",
       controls: [day.node], collect: () => day.input.value, accept: "最終日を記録",
     },
-    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。`,
+    saved: `${ABSENCE_KINDS[row.kind]}の最終日を記録しました。${AFTER_RETURN}`,
   };
 }
 function samePeriod(row, period) {
@@ -62,9 +65,10 @@ async function visitRevertPlan(batchId, count) {
 async function cancelAbsenceVisits(patient, row) {
   const preview = await api("hc/absence-visits", {absence: row.absence_id});
   if (!samePeriod(row, preview.absence)) return changedPeriod();
-  const {visits, count, digest} = preview;
+  const {visits, count, digest} = preview, kept = preview.under_way || [];
   if (!completeVisitPreview(visits ?? [], count)) throw new Error("preview");
-  if (!count) return {notice: "期間内に取り消しの対象となる訪問予定はありません。"};
+  if (!count) return {notice: "期間内に取り消しの対象となる訪問予定はありません。" +
+    (kept.length ? `進行の記録がある${kept.length}件は、訪問ごとに確かめてください。` : "")};
   if (!digest) throw new Error("preview");
   const span = `${dayLabel(preview.first_date)} 〜 ${dayLabel(preview.last_date)}`;
   const scope = preview.open_ended ? `最終日が未定のため、${dayLabel(row.started_on)}以降の訪問予定がすべて対象です。` :
@@ -74,9 +78,9 @@ async function cancelAbsenceVisits(patient, row) {
     review: {
       title: `訪問予定を${count}件取り消しますか`, fields: [...absenceDetails(patient, row), ["対象の訪問日", span]],
       description: `${scope}実施済みの訪問は変わりません。`,
-      controls: [visitReviewList(visits, "取り消す訪問予定")], accept: `${count}件を取り消す`,
+      controls: [visitReviewList(visits, "取り消す訪問予定"), ...underWayVisits(kept)], accept: `${count}件を取り消す`,
     },
-    saved: `期間内の訪問予定を${count}件取り消しました。`,
+    saved: `期間内の訪問予定を${count}件取り消しました。${kept.length ? `進行の記録がある${kept.length}件は残しています。` : ""}`,
   };
 }
 async function restoreAbsenceVisits(patient, row, batch) {

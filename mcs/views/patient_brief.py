@@ -4,11 +4,22 @@ from __future__ import annotations
 from datetime import datetime
 
 import notify_views
+from local_chat_vocabulary import ITEM_STATES, STATE_ITEMS, STATE_SOURCES, STATE_SUBJECTS
 from mcs_queries import JST
+from patient_context import DETAIL_LABELS
 
 # The visit sheet's default order: what to check today, what changed, who the patient is, open contacts.
 VISIT_SECTIONS = ("previsit", "changes", "background", "replies")
-ITEM_KEYS = ("group", "text", "quotes", "source", "message_id")
+ITEM_KEYS = ("group", "text", "quotes", "source", "message_id", "posted_at_ts")
+# How many rows a card found and how many this page shows.
+COUNT_KEYS = ("total", "shown")
+# Sections the care board shows and the chat cards do not: notify_views.CONTEXT_SECTIONS also lists
+# every card's destinations, so an entry there would change the notifications.
+BOARD_SECTIONS = {"states": "患者の状態"}
+# 患者の状態 holds no adverse-event records, but the first heading of these keys would call a
+# plain symptom, its care or its outcome a side effect.
+_STATE_ATTRIBUTES = {**{key: labels[0] for key, labels in DETAIL_LABELS.items()},
+                     "symptom": "症状", "response": "対応内容", "outcome": "転帰"}
 
 
 def prepare_reader():
@@ -24,6 +35,9 @@ def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply
     """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
     ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
     snapshot."""
+    if key in BOARD_SECTIONS:
+        _check_page(role, page)
+        return _state_card(db, project_id, key, cfg=cfg, now=now, page=page, evidence=evidence)
     if evidence is not None or talk is not None or care is not None:
         from patient_context_view import first_changes_baseline
         _check_section(key, role, page)
@@ -53,15 +67,83 @@ def _card(project_id, key, result):
     items = [{**{k: item.get(k) for k in ITEM_KEYS}, "message_id": item.get("message_id") or item.get("parent_message_id")}
              for item in result.get("items") or [] if item.get("project_id", project_id) == project_id]
     return {"key": key, "label": notify_views.CONTEXT_SECTIONS[key],
-            **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages")},
+            **{k: result.get(k) for k in ("title", "head", "empty", "more", "notes", "page", "pages", *COUNT_KEYS)},
             "items": items}
 
 
 def _check_section(key, role, page):
     if key not in notify_views.CONTEXT_SECTIONS or key == "measurements":
         raise ValueError("unknown_section")
+    _check_page(role, page)
+
+
+def _check_page(role, page):
     if role not in notify_views.CONTEXT_ROLES or type(page) is not int or not 0 <= page <= 100000:
         raise ValueError("bad_arguments")
+
+
+def _state_source(row, now):
+    """When it was observed and recorded, about whom, by whom and how, on one line."""
+    def day(text):
+        year, month, date = text.split("-")
+        return f"{month}/{date}" if int(year) == datetime.fromtimestamp(now, JST).year else f"{year}/{month}/{date}"
+
+    at = row["recorded_at"]
+    recorded = day(datetime.fromtimestamp(at, JST).date().isoformat()) if isinstance(at, (int, float)) else "日時未確認"
+    if row["observed_text"]:
+        observed = f"{row['observed_text']}（日付不明）"
+    elif row["observed_day"]:
+        observed = (day(row["observed_from"]) + "〜" if row["observed_from"] else "") + day(row["observed_day"])
+    else:   # a source record without a published reading has no observation day to state
+        observed = "日付不明" if row["state"] else ""
+    where = f"#{row['message_id']}" if row["message_id"] else "連携サマリー"
+    if row["source"] == "attachment_ocr":
+        where = f"添付 #{row['attachment_id']} · {row['page']}ページ" if row.get("page") else "添付資料"
+    return " · ".join(part for part in (
+        observed and f"{'予定' if row['state'] == 'plan' else '観察'} {observed}", f"記録 {recorded}",
+        f"対象 {STATE_SUBJECTS[row['subject']]}", row["profession"], STATE_SOURCES[row["source_kind"]],
+        "推定を含む記載" if row["certainty"] == "inferred" else None, where) if part)
+
+
+def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
+    """患者の状態: each item's records with their own time, person and state."""
+    import patient_context_view
+    from patient_state_items import EXPECTED
+
+    ev = patient_context_view.evidence(db, project_id, cfg=cfg) if evidence is None else evidence
+    view = patient_context_view.state_items(db, ev)
+    rows, incomplete = view["rows"], notify_views.analysis_incomplete(ev)
+    head, notes = [], []
+    if not view["published"]:
+        head.append("状態のまとめを表示できないため、元の記録を新しい順に表示しています。")
+    absent = "、".join(STATE_ITEMS[item] for item in EXPECTED if all(row["item"] != item for row in rows))
+    if rows and absent:
+        head.append(("記載の有無が未確認の項目: " if incomplete else "記載が見つからない項目: ") + absent)
+    if view["replaced"]:
+        notes.append(f"訂正・撤回された記録 {view['replaced']}件は除いています。")
+    if view["outdated"]:
+        notes.append(f"編集・削除された投稿の記録 {view['outdated']}件は除いています。")
+    size = notify_views.CONTEXT_PAGE_SIZE
+    pages = max(1, -(-len(rows) // size))
+    page = min(page, pages - 1)
+    states = []
+    for row in rows[page * size:(page + 1) * size]:
+        values = [f"{_STATE_ATTRIBUTES[value['key']]} {value['value']}{' ' + value['unit'] if value['unit'] else ''}"
+                  for value in row["values"] if value["key"] in _STATE_ATTRIBUTES]
+        states.append({**row, "group": STATE_ITEMS[row["item"]], "state_label": ITEM_STATES.get(row["state"]),
+                       "attributes": values, "quotes": [row["text"]], "source": _state_source(row, now),
+                       "message_id": row["message_id"] or row.get("parent_message_id")})
+    if pages > 1:
+        head.append(f"全{len(rows)}件中 {page * size + 1}〜{page * size + len(states)}件目")
+    label = BOARD_SECTIONS[key]
+    # ``items`` is the plain form every panel has; ``states`` keeps the fields apart.
+    items = [{**{k: row.get(k) for k in ITEM_KEYS},
+              "group": " · ".join(part for part in (row["group"], row["state_label"]) if part)} for row in states]
+    return {"key": key, "label": label, "title": f"{notify_views.patient_label(db, project_id)} — {label}",
+            "head": head, "items": items, "states": states, "more": None,
+            "notes": notes + notify_views.context_status_lines(db, project_id, ev, now=now, next_run=True),
+            "empty": ("解析が完了していないため、該当する記録の有無は未確認です" if incomplete
+                      else "この範囲で該当する記録は見つかりません"), "page": page, "pages": pages}
 
 
 def open_signals(db, project_id, *, limit=50) -> dict:
@@ -88,7 +170,7 @@ def open_signals(db, project_id, *, limit=50) -> dict:
     if found["errors"]:
         notes.append("一部のシグナルの状態を読み取れません。")
     return {"key": "signals", "label": "未解消のシグナル", "title": "未解消のシグナル", "head": [],
-            "items": items, "notes": notes,
+            "items": items, "notes": notes, "total": found.get("total"), "shown": len(items),
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 

@@ -221,9 +221,10 @@ def test_audit_kind_labels_never_show_the_internal_code():
     assert homecare_history.kind_label("session.revoke_staff") == "全端末ログアウト"
     assert homecare_history.kind_label("allergy.create") == "アレルギーの登録"
     assert homecare_history.kind_label("import.mcs_patient.create") == "MCSの患者の登録"
-    assert homecare_history.kind_label("pharmacy.prescription.void") == "処方の取消し"
+    assert homecare_history.kind_label("pharmacy.prescription.void", homecare_testkit.REGISTRY) == "処方の取消し"
     for unknown in ("synthetic.unheard_of", "nodot", "", None):
         assert homecare_history.kind_label(unknown) == "その他の操作"
+        assert homecare_history.kind_label(unknown, homecare_testkit.REGISTRY) == "その他の操作"
 
 
 def test_every_document_operation_has_a_name():

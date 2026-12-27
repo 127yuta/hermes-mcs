@@ -393,18 +393,42 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
         os.close(fd)
 
 
-def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interruption", ["published", "same_tick", "prune", "readback"])
+def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch, interruption):
     import os
+    import provider_settings_files
     root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
+    original = provider_settings._identity(config.stat())
+    if interruption == "same_tick":
+        def identity(info):
+            found = provider_settings._identity(info)
+            return found[:-1] + original[-1:] if found[:2] == original[:2] else found
+        monkeypatch.setattr(provider_settings_files, "_identity", identity)
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
     replace, calls = provider_settings._replace, []
     def full_disk(*args):
         result = replace(*args)
         calls.append(True)
-        if len(calls) == 2:
+        if len(calls) == 2 and interruption in ("published", "same_tick"):
             raise OSError('synthetic interruption')
         return result
+    if interruption == "readback":
+        read_back = provider_settings_files._read_back
+        def fail_read_once(parent, name, *args, **kwargs):
+            if name == "config.json":
+                monkeypatch.setattr(provider_settings_files, "_read_back", read_back)
+                raise OSError("synthetic read failure")
+            return read_back(parent, name, *args, **kwargs)
+        monkeypatch.setattr(provider_settings_files, "_read_back", fail_read_once)
+    if interruption == "prune":
+        unlink = os.unlink
+        def fail_once(name, *args, **kwargs):
+            if name == "config":
+                monkeypatch.setattr(os, "unlink", unlink)
+                raise OSError("synthetic interruption")
+            return unlink(name, *args, **kwargs)
+        monkeypatch.setattr(os, "unlink", fail_once)
     monkeypatch.setattr(provider_settings, '_replace', full_disk)
     config_before = config.read_bytes()
     try:
@@ -413,13 +437,71 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         assert config.read_bytes() == config_before
         assert set(os.listdir(data)) == {'update.lock', '.provider-bootstrap-fresh.json'}
         monkeypatch.setattr(provider_settings, '_replace', replace)
-        # The rollback restores bytes, not the ctime-bearing identity the old proof pinned.
+        # Restoring on the same clock tick must also invalidate the old proof.
+        assert provider_settings._identity(config.stat())[:2] != original[:2]
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified') as stale:
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
         assert stale.value.__cause__.args == ('fresh_config_changed',)
         retaken = json.dumps({'identity': provider_settings._identity(config.stat()),
                               'sha256': hashlib.sha256(config.read_bytes()).hexdigest()})
         assert install_options.bootstrap_fresh(config, data / 'install_options.json', retaken, token, fd) == 0
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("phase", ["readback", "readback_error", "published", "rollback", "cleanup"])
+def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, phase):
+    import os
+    import provider_settings_files
+    root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
+    monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
+    monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
+    replace, calls = provider_settings._replace, []
+    read_back, rename, unlink = provider_settings_files._read_back, os.rename, os.unlink
+    late = root / 'late'
+    other = []
+
+    def substitute():
+        late.write_bytes(config.read_bytes())
+        late.chmod(0o600)
+        late.replace(config)
+        other.append(config.stat().st_ino)
+
+    def at_readback(parent, name, *args, **kwargs):
+        if phase in ("readback", "readback_error") and name == "config.json" and not other:
+            substitute()
+            if phase == "readback_error":
+                raise OSError("synthetic read failure")
+        return read_back(parent, name, *args, **kwargs)
+
+    def at_cleanup(name, *args, **kwargs):
+        if phase == "cleanup" and name == provider_settings.CHANGE_RECORD:
+            substitute()
+        return unlink(name, *args, **kwargs)
+
+    def at_rollback(src, dst, *args, **kwargs):
+        if phase == "rollback" and dst == "rollback-config":
+            substitute()
+        return rename(src, dst, *args, **kwargs)
+
+    def interrupt(*args):
+        result = replace(*args)
+        calls.append(True)
+        if len(calls) == 2:
+            if phase == "published":
+                substitute()
+            raise OSError('synthetic interruption')
+        return result
+
+    monkeypatch.setattr(provider_settings, '_replace', interrupt)
+    monkeypatch.setattr(provider_settings_files, '_read_back', at_readback)
+    monkeypatch.setattr(os, 'rename', at_rollback)
+    monkeypatch.setattr(os, 'unlink', at_cleanup)
+    try:
+        with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
+            install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
+        assert other == [config.stat().st_ino] and config.stat().st_nlink == 1
+        assert (data / '.provider-settings-pending.json').exists()
     finally:
         os.close(fd)
 

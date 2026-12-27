@@ -140,6 +140,80 @@ def test_many_facts_are_asked_in_parts_and_joined(tmp_path):
         db.close()
 
 
+@pytest.mark.parametrize("status", [400, 404, 422])
+@pytest.mark.parametrize("case", [
+    "split", "single", "other", "empty", "model_name", "minute", "rate_code", "length", "window", "comma",
+    "quota_detail", "context_window", "model_code", "quota_prefix", "window_prefix",
+])
+def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, status, case):
+    import local_llm
+    _no_failure(monkeypatch)
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    monkeypatch.setattr(semantic_transport, "_SUMMARY_FMT_CACHE", {})
+    monkeypatch.setattr(semantic_transport, "_FMT_PATH", str(tmp_path / "formats.json"))
+    monkeypatch.setattr(semantic_transport, "_LONG_PATH", str(tmp_path / "long.json"))
+    sent = []
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        numbers = _numbers(body["messages"][-1]["content"])
+        sent.append(numbers)
+        if case == "empty":
+            return status, {}, b""
+        if case in ("rate_code", "model_code"):
+            error = ({"code": "rate_limit_exceeded", "message": "rate limit for structured output"}
+                     if case == "rate_code" else {"code": "model_not_found"})
+            return status, {}, json.dumps({"error": error}).encode()
+        if case in ("single", "other", "model_name", "minute", "quota_detail", "quota_prefix") or len(numbers) > 1:
+            messages = {
+                "other": "unrelated",
+                "model_name": "model name is too long",
+                "minute": "input token count exceeds maximum of 60000 tokens per minute",
+                "length": "total input length (10000 tokens) exceeds the maximum allowed length (8192 tokens)",
+                "window": "The input (10000 tokens) is too long for this context window (8192 tokens).",
+                "comma": "This model's maximum context length is 8,192 tokens",
+                "quota_detail": "You exceeded your current quota. The request used structured output.",
+                "quota_prefix": "Your structured output request was rejected because you exceeded your current quota.",
+                "window_prefix": "The request used structured output. The maximum context window is 8,192 tokens. "
+                                 "However, you requested 10,000 tokens.",
+                "context_window": "This model's maximum context window is 8,192 tokens. "
+                                  "However, you requested 10,000 tokens.",
+            }
+            error = {"message": messages[case]} if case in messages else {"code": "context_length_exceeded"}
+            return status, {}, json.dumps({"error": error}).encode()
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": _answer(numbers)}, "finish_reason": "stop"}]}).encode()
+
+    monkeypatch.setattr(local_llm, "bounded_request", send)
+    db, bundle = _bundle(tmp_path)
+    try:
+        with semantic_transport.inference_targets():
+            semantic_transport.set_inference_target(1, "summary")
+            summary = semantic_llm.summarize(
+                semantic_transport.llm_chat, bundle, 1, _facts(1 if case == "single" else 2), {})
+        if case in ("model_name", "minute", "rate_code", "quota_detail", "model_code", "quota_prefix"):
+            assert sent == [[0, 1]]
+            assert summary is None and semantic_transport.last_llm_failure() == "http_status"
+            assert not semantic_transport._format_marks()
+            assert not semantic_transport._SUMMARY_FMT_CACHE
+        elif case in ("other", "empty"):
+            assert sent == [[0, 1]] * 3 + ([[0]] if status == 400 else [])
+            if status == 400:
+                assert summary["_input_oversize"] is True and summary["claims"] == []
+            else:
+                assert summary is None and semantic_transport.last_llm_failure() == "http_status"
+            assert len(semantic_transport._format_marks()) == 1
+        elif case == "single":
+            assert not semantic_transport._format_marks()
+            assert sent == [[0]]
+            assert summary["_input_oversize"] is True and summary["claims"] == []
+        else:
+            assert not semantic_transport._format_marks()
+            assert sent == [[0, 1], [0], [1]]
+            assert [claim["fact_refs"] for claim in summary["claims"]] == [[0], [1]]
+    finally:
+        db.close()
+
+
 def test_one_part_holding_every_fact_is_labelled_whole(tmp_path):
     db, bundle = _bundle(tmp_path)
     try:

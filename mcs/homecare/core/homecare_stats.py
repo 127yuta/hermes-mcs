@@ -33,7 +33,7 @@ def _scalar(db, sql, params=()):
     return row[0] if row else 0
 
 
-def _visit_stats(db, today):
+def _visit_stats(db, registry, today):
     """今日・今週・今月の訪問の数。状態別・種類別・緊急と取消しの分。"""
     day = today.isoformat()
     week_start, week_end = _week(today)
@@ -58,7 +58,7 @@ def _visit_stats(db, today):
         if row["status"] != "done":
             continue
         by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
-        if "emergency" in row["kind"]:
+        if row["kind"] in registry.urgent_kinds:
             emergency += 1
     done_month = sum(1 for row in month_rows if row["status"] == "done")
     cancelled_month = sum(1 for row in month_rows if row["status"] == "cancelled")
@@ -82,23 +82,24 @@ def _weekly_guides(registry):
     return guides
 
 
-def _staff_counts(db, week, kinds=()):
-    """1週間の実施と予定の職員ごとの件数。同一 round_id（施設巡回）は1件にまとめる。"""
+def _staff_counts(db, week, kinds=(), *, joined=False):
+    """1週間の実施と予定の職員ごとの件数。同一 round_id（施設巡回）は1件にまとめる。``joined`` は同行した訪問も数える。"""
     only = f"AND kind IN ({','.join('?' for _ in kinds)}) " if kinds else ""
     return {row["staff_id"]: row["c"] for row in db.execute(
         "SELECT staff_id, COUNT(DISTINCT CASE WHEN round_id IS NOT NULL "
         "THEN 'r:' || round_id ELSE 'v:' || visit_id END) AS c "
-        f"FROM {visits.CARE_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
-        f"{only}GROUP BY staff_id", (*week, *sorted(kinds)))}
+        f"FROM {visits.STAFF_VISITS} WHERE visit_date>=? AND visit_date<=? AND status IN ('planned','done') "
+        f"AND {visits.CARE_KIND} {'' if joined else 'AND companion=0 '}{only}GROUP BY staff_id", (*week, *sorted(kinds)))}
 
 
 def _staff_load(db, registry, today):
     """職員ごとの今週の件数と稼働の目安。週40回の確認の目安は請求の判断ではない。
 
     件数は週の残りに入っている予定も数える — 負荷の確認は週の途中でこそ意味がある。
+    稼働の件数は1日の目安と同じく同行を含み、週40回の確認は担当した訪問だけを数える。
     稼働の目安は月曜〜日曜、週40回の確認はモジュールが宣言した週で数える（#1342）。
     """
-    counts = _staff_counts(db, _week(today))
+    counts = _staff_counts(db, _week(today), joined=True)
     guides = [(_week(today, first_day), kinds) for first_day, kinds in sorted(_weekly_guides(registry).items())]
     guides = guides or [(_week(today), set())]
     guide_counts = [_staff_counts(db, week, kinds) for week, kinds in guides]
@@ -302,7 +303,7 @@ def overview(db, registry, today=None, *, now_hhmm=None):
     effective_hhmm = observed.strftime("%H:%M") if now_hhmm is None else now_hhmm
     parts = _module_parts(db, registry, day)
     return {"date": day.isoformat(),
-            "visits": _visit_stats(db, day),
+            "visits": _visit_stats(db, registry, day),
             "staff_load": _staff_load(db, registry, day),
             "patients": _patient_stats(db, day, parts["patients"]),
             "records": _record_stats(db, day, parts["records"]),

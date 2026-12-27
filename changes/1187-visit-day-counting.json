@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "訪問を日数で数える予定チェックの仕組みを追加",
+  "summary": "職種の機能が「週に3日まで」のような目安を宣言すると、予定チェックが超えた週・月を表示します。日数では、同じ日の2回の訪問を1日と数えます。薬局の機能はこの目安を使わないため、薬局だけを使う環境では予定チェックと統計の結果は変わりません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "中止した訪問は数えない。翌日に終わる訪問は開始日に数える。",
+    "期間の端にかかる週・月は、選んだ期間内の訪問だけを数える。",
+    "目安を超えても予定の登録は止めない。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_counting.py",
+    "mcs/homecare/core/homecare_checks.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/views/local_chat/schedule_checks.js"
+  ]
+}

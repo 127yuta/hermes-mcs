@@ -38,16 +38,16 @@ async function seriesDecision(patient, row, action) {
     return {op: "series.generate", body: {...body, expected_days: preview.days},
       review: generationReview(patient, row, preview.days, false), saved: `訪問予定を${preview.days.length}件追加しました。`};
   }
-  const count = preview.future.length;
+  const count = preview.future.length, kept = preview.under_way || [];
   return {
     op: "series.stop", body: {...body, expected_digest: preview.digest},
     review: {
       title: "繰り返しを終了しますか", fields: [...seriesFields(patient, row), ["中止する予定", `${count}件`]],
       description: `${dayLabel(preview.today)}以降のこの繰り返しを終了します。実施済みの訪問と昨日までの記録は残ります。`,
-      controls: count ? [visitReviewList(preview.future, "中止する訪問予定")] : [],
+      controls: [...(count ? [visitReviewList(preview.future, "中止する訪問予定")] : []), ...underWayVisits(kept)],
       accept: count ? `${count}件を中止して終了` : "繰り返しを終了",
     },
-    saved: `繰り返しを終了しました。訪問予定の中止は${count}件です。`,
+    saved: `繰り返しを終了しました。訪問予定の中止は${count}件です。${kept.length ? `進行の記録がある${kept.length}件は残しています。` : ""}`,
   };
 }
 async function patientSeries(box, patient, reload, current, readPart = api) {

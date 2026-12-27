@@ -1,4 +1,5 @@
 """訪問の進みと同行の記録。後の作業は受取・指図・記録・報告から毎回読み直す。"""
+import homecare_contacts
 import homecare_external_visits as external
 import homecare_links as links
 import homecare_records as records
@@ -15,7 +16,7 @@ _JOINT = ("pharmacy.physician_joint", "pharmacy.emergency_joint")
 _TIMES = ("house_call_time", "joined_time", "left_time")
 _EMPTY = dict(external_id=None, organization_id=None, organization="", doctor="", house_call_time="",
               joined_time="", left_time="", absence="", absence_note="")
-_FIELDS = {"progress": ("to",), "save": ("accompany", "receipt"), "block": ("reason",), "finish": ("values",)}
+_FIELDS = {"progress": ("to",), "save": ("accompany", "receipt"), "block": ("reason",), "finish": ("values", "contact_skip")}
 
 
 def _calls(db, patient, day):
@@ -204,6 +205,8 @@ def write(db, body, op, ctx):
             _save(db, episode, run, body, ctx.actor)
         elif action == "finish":
             visit = _finish(db, ctx, episode, run, body.get("values"))
+            if "contact_skip" in body:
+                homecare_contacts.skip_tx(db, visit["visit_id"], body["contact_skip"], actor=ctx.actor)
             result["record"] = visit
         else:
             target = "blocked" if action == "block" else body.get("to")

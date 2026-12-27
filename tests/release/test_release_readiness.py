@@ -215,6 +215,29 @@ class InventoryTest(unittest.TestCase):
         self.assertTrue(first["reapply"])
         self.assertEqual(second["categories"], {"documentation": 1})
 
+    def test_existing_diagram_sources_need_fresh_frontend_checks(self):
+        paths = {"docs/assets/diagrams/flow-overview.html", "docs/assets/diagrams/runtime-topology.html"}
+        files = {path: ("100644", OLD, 10) for path in paths}
+        with (patch.object(inventory.git, "changed", return_value=paths),
+              patch.object(inventory.git, "tree", return_value=files)):
+            diff = inventory.classify(ROOT, OLD, NEW)
+            self.assertEqual(diff["categories"], {"documentation": 2})
+            self.assertIn("frontend", diff["extra_checks"])
+            self.assertTrue(inventory._affected(ROOT, OLD, NEW, "frontend"))
+
+    def test_unknown_or_replaced_diagram_still_blocks(self):
+        path = "docs/assets/diagrams/flow-overview.html"
+        files = {path: ("100644", OLD, 10)}
+        for invalid in ({}, {path: ("120000", NEW, 10)}, {path: ("100755", NEW, 10)}):
+            for before, after in ((files, invalid), (invalid, files)):
+                with (self.subTest(before=before, after=after),
+                      patch.object(inventory.git, "changed", return_value={path}),
+                      patch.object(inventory.git, "tree", side_effect=[before, after])):
+                    self.assertEqual(inventory.classify(ROOT, OLD, NEW)["categories"], {"unclassified": 1})
+        with patch.object(inventory.git, "changed", return_value={
+                "docs/assets/diagrams/unknown.html", "docs/flow-overview.html", "docs/assets/diagrams/x/flow-overview.html"}):
+            self.assertEqual(inventory.classify(ROOT, OLD, NEW)["categories"], {"unclassified": 3})
+
     def test_unknown_or_unrelated_change(self):
         with (patch.object(inventory.git, "commit"), patch.object(inventory.git, "is_ancestor", return_value=False),
               patch.object(inventory, "manifest_matches", return_value=False),

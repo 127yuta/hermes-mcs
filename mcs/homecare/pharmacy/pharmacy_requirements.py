@@ -124,7 +124,7 @@ def distance_km(db, patient_id, office):
     return round(locations.distance_km((lat, lon), office), 2)
 
 
-def check(db, registry, patient_id, month, *, office=None, patients=None):
+def check(db, registry, patient_id, month, *, patients=None):
     """The confirmation items of one patient for one month — facts and cautions, never a billing decision."""
     import pharmacy_module
     decl = pharmacy_module.MODULE
@@ -155,9 +155,8 @@ def check(db, registry, patient_id, month, *, office=None, patients=None):
         items.append({"code": "building_unconfirmed", "level": "note",
                       "label": f"同一建物の可能性がある患者が{len(unconfirmed)}人います。確かめは人が行います",
                       "candidates": unconfirmed})
-    if office is None:
-        import homecare_settings as settings
-        office = settings.office_coordinates(db, registry)
+    import homecare_settings as settings
+    office = settings.office_coordinates(db, registry)
     distance = distance_km(db, patient_id, office)
     if distance is None:
         distance_status = "unknown"

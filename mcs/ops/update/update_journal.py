@@ -146,6 +146,17 @@ def has_release_ref(state):
     return any("release_ref" in row for row in records)
 
 
+def completion_digest(state, *, done=False, stage_count=None):
+    """Bind immutable facts on both sides of the child, without copying private contents."""
+    operation = state["applied"][-1] if done else state["applying"]
+    history = state["applied"][:-1] if done else state["applied"]
+    fields = ("tag", "sha", "prev_sha", "command_id", "plugin_changed", "release_ref")
+    facts = [{key: operation.get(key) for key in fields}, history, state["executed"],
+             state["stages"][:stage_count], state.get("release_ref")]
+    raw = json.dumps(facts, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("ascii")).hexdigest()
+
+
 class RollbackAttempt:
     """One invocation, including the interval between its last read and receipt settlement."""
 

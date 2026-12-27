@@ -1251,6 +1251,10 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
         result["collection_skipped"] = "account_mismatch"
         _drain_human_commands(adapter, ledger, cfg, result, deadline)
         return
+    # A later job may reauthenticate. Keep the proven session local to this
+    # tick, never in the result or a persisted account diagnostic.
+    checked_session = (adapter._token if cfg.get("care_team_metadata") is True
+                       and result.get("collection_account_check") == "matched" else None)
     ack_exclusions = set()
     # Human commands are local writes and validate against the live ledger. Apply them
     # before the network collection so a queued confirmation does not wait for the tick.
@@ -1270,6 +1274,7 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                notify_max_age_s, ack_exclusions)
     _require_closed_transaction(ledger, result)
     _drain_after_jobs(ledger, cfg, result, deadline)
+    return checked_session
 
 
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
@@ -1286,8 +1291,8 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
         import derive_inputs
         jobs_input_fingerprint = derive_inputs.fingerprint(ledger.db)
         with derive_inputs.input_write_probe(ledger.db) as probe:
-            _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
-                              seed_on, notify_max_age_s)
+            checked_session = _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
+                                                 seed_on, notify_max_age_s)
             jobs_input_written = probe.wrote_input()
     else:
         _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
@@ -1337,11 +1342,13 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                    adapter, ledger, result, deadline, cfg,
                    manual=args.metadata_shadow, no_notify=args.no_notify, stop_sql=ledger.db)
         _require_closed_transaction(ledger, result)
-    if args.jobs_only and cfg.get("clinical_metadata") is True and not _code_changed(result) \
-            and not result.get("account_mismatch"):
+    clinical = cfg.get("clinical_metadata") is True
+    members = cfg.get("care_team_metadata") is True
+    if args.jobs_only and (clinical or members) and not _code_changed(result) and not result.get("account_mismatch"):
         import project_metadata
-        result["clinical_metadata"] = project_metadata.sync_clinical_metadata(
-            ledger, adapter, enabled=True, deadline=deadline)
+        result.update(project_metadata.sync_scheduled_metadata(
+            ledger, adapter, clinical=clinical, members=members, deadline=deadline,
+            checked_session=checked_session, current=lambda: not _code_changed(result)))
     _require_closed_transaction(ledger, result)
     # optional, but a slow MCS can spend every tick's budget on unread
     # — once the daily backup is overdue it runs past the deadline

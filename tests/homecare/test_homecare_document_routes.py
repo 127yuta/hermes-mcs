@@ -231,6 +231,29 @@ def test_a_bundle_records_nothing_when_one_document_has_changed(world):
     assert outputs(db) == 0
 
 
+@pytest.mark.parametrize("op", ["document.output", "document.output-bundle"])
+def test_a_previewed_version_is_not_output_once_the_launch_or_the_person_may_not(world, op):
+    db, admin, pid = world
+    printer = records.create(db, "staff", {"name": "合成 印刷"}, actor=admin, registry=REGISTRY)
+    plan = confirmed_plan(db, admin, pid)
+    check = read(db, "document-review", id=plan["document_id"], confirmed_version=1)["digest"]
+    entry = {**bundled(plan), "expected_check": check}
+    body = {"documents": [entry]} if op == "document.output-bundle" else entry
+
+    def refused_unchanged(allowed):
+        before = list(db.iterdump())
+        answer = refused(ValueError, lambda: write(db, printer["staff_id"], op, allowed=allowed, **body))
+        assert list(db.iterdump()) == before
+        return answer["error"]
+
+    assert refused_unchanged({12}) == "project_not_allowed"
+    write(db, printer["staff_id"], op, allowed={11}, **body)  # 同じ要求は、範囲の中では出力できる
+    assert outputs(db) == 1
+    records.update(db, "staff", printer["staff_id"], {"active": False}, expected_version=printer["version"],
+                   actor=admin, registry=REGISTRY)
+    assert refused_unchanged({11}) == "actor_required"
+
+
 @pytest.mark.parametrize("shape", ["empty", "too_many", "duplicate", "extra_key", "not_a_list"])
 def test_a_bundle_of_the_wrong_shape_is_refused(world, shape):
     db, actor, pid = world

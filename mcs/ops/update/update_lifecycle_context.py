@@ -41,7 +41,7 @@ import cloud_inference  # noqa: E402,F401 - rollback cloud-contract validation
 from mcs_util import HOME, REPO
 from writer_lock import RUN_LOCK_POLL_S, UPDATE_MARKER_NAME, acquire_run_lock
 from safe_io import atomic_write  # noqa: E402
-from safe_io import fsync_dir, fdopen_owned  # noqa: E402
+from safe_io import fsync_dir, fdopen_owned, read_regular_nofollow  # noqa: E402
 
 
 try:
@@ -50,7 +50,7 @@ except ImportError:
     _release_legacy_scope = None  # Preserve diagnostic startup; never reload from a switched tree.
 
 
-def _load_gateway_restart(*, with_standalone=False):
+def _load_gateway_restart(*, with_standalone=False, with_watchdog=False):
     """Capture the independent restart helper before apply/rollback changes
     the tree. An older launcher's copy lacks the helper's support files, so
     the installed checkout's helper is the fallback. A missing/broken helper
@@ -59,15 +59,47 @@ def _load_gateway_restart(*, with_standalone=False):
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     for root in dict.fromkeys(os.path.realpath(path) for path in (here, REPO)):
         try:
-            helpers = runpy.run_path(os.path.join(root, "deployment", "recovery", "mcs_recover.py"))
+            entry = os.path.join(root, "deployment", "recovery", "mcs_recover.py")
+            helpers = runpy.run_path(entry)
             gateway = helpers["request_gateway_restart"]
+            if with_watchdog:
+                watchdog = (read_regular_nofollow(entry, 1048576, ValueError), helpers.get("_verified_support"))
+                return gateway, helpers.get("StandaloneRestart"), watchdog
             return (gateway, helpers.get("StandaloneRestart")) if with_standalone else gateway
         except Exception:  # noqa: BLE001 — any load failure is the same "unavailable"
             continue
+    if with_watchdog:
+        return None, None, None
     return (None, None) if with_standalone else None
 
 
-_request_gateway_restart, _standalone_restart = _load_gateway_restart(with_standalone=True)
+_request_gateway_restart, _standalone_restart, _watchdog = _load_gateway_restart(with_watchdog=True)
+
+
+def _completion_watchdog_ready():
+    """Only an installed watcher must understand the new hold. Never run installed code."""
+    paths = _service_paths()
+    entry = os.path.join(paths.recovery_dir, "mcs_recover.py")
+    try:
+        try:
+            os.lstat(entry)
+        except FileNotFoundError:
+            # A missing executable is optional only without a deployed job.
+            try:
+                os.lstat(os.path.join(paths.agents_dir, "org.mcs.recovery.plist"))
+            except FileNotFoundError:
+                return True
+            return False
+        if not _watchdog or not service_management.service_runtime_gate.recovery_owned(paths=paths, tool_only=True):
+            return False
+        expected, verify = _watchdog
+        if not verify or read_regular_nofollow(entry, 1048576, ValueError) != expected:
+            return False
+        _, folder, _, _ = verify(paths.recovery_dir)
+        info = os.lstat(folder)
+        return stat.S_ISDIR(info.st_mode) and info.st_uid == paths.uid and not info.st_mode & 0o022
+    except (ValueError, OSError, TypeError):
+        return False
 
 
 try:
@@ -256,7 +288,16 @@ def _release_legacy_blocked(state):
         return True
 
 
+def _completion_hold():
+    if settings_migration_receipt.completion_pending(DATA):
+        print('更新の後処理を確認できません。記録を削除せず、mcs update status で状態を確認し、管理者に連絡してください。')
+        return True
+    return False
+
+
 def _release_legacy_hold(state):
+    if _completion_hold():
+        return True
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return True
@@ -327,6 +368,8 @@ def _run_with_lifetime(argv, *, deadline=None, **kwargs):
 def _legacy_entry(function):
     @wraps(function)
     def guarded(*args, **kwargs):
+        if _completion_hold():
+            return 2
         return _call_legacy(function, *args, **kwargs)
     return guarded
 

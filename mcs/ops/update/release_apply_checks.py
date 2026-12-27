@@ -337,6 +337,10 @@ def _native_preflight(control, *, runtime_home, repository, deadline):
             or control.root != _control_root(runtime_home)
             or os.path.realpath(local_backup.BACKUP_DIR) != os.path.realpath(Path(runtime_home) / 'data/backups')):
         raise ReleaseApplyError('PREFLIGHT_HOLD')
+    import settings_migration_receipt
+    from update_lifecycle_context import _completion_watchdog_ready
+    if settings_migration_receipt.completion_pending(Path(runtime_home) / 'data') or not _completion_watchdog_ready():
+        raise ReleaseApplyError('PREFLIGHT_HOLD')
     observed_at = int(time.time() * 1000)
     provider = _initial_provider_source(control, repository, deadline=deadline)
     _require_settled_install_options(runtime_home, repository, deadline)

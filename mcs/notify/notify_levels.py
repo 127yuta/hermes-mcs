@@ -1,6 +1,8 @@
 """Patient notification levels and the fail-open immediate-delivery gate."""
 from __future__ import annotations
 
+import json
+
 import addressee
 import clinical_urgency
 import mcs_queries
@@ -18,6 +20,16 @@ def current_level(db, project_id: int) -> str:
         return DEFAULT_LEVEL
     level = row[0]
     return level if level in LEVELS else DEFAULT_LEVEL
+
+
+def current_changes(db, project_ids) -> dict[int, tuple[int, str]]:
+    """``{project_id: (change_id, level)}`` of the rooms that have a recorded level; malformed ones read as all."""
+    rows = db.execute(
+        """SELECT project_id,change_id,level FROM patient_notify_levels WHERE change_id IN (
+             SELECT max(change_id) FROM patient_notify_levels
+             WHERE project_id IN (SELECT value FROM json_each(?)) GROUP BY project_id)""",
+        (json.dumps(list(project_ids)),))
+    return {row[0]: (row[1], row[2] if row[2] in LEVELS else DEFAULT_LEVEL) for row in rows}
 
 
 def review_due(db, now: float) -> list[tuple[int, float]]:

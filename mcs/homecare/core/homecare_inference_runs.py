@@ -17,6 +17,7 @@ import homecare_inference_contract as contract
 import homecare_links as links
 import homecare_records as records
 import homecare_store as store
+import homecare_suggestions as suggestions
 import local_llm
 from mcs_util import HOME, load_config_checked, payload_hash, positive
 
@@ -402,18 +403,41 @@ def _decision_counts(db):
     return counts
 
 
+def _suggestion_counts(db):
+    """Count every candidate by kind, state and rejection reason. Never select who decided or which patient.
+
+    A staff proposal carries free text as its kind, so all of them share one fixed heading."""
+    counts = {}
+    for kind, status, reason, count in db.execute(
+            "SELECT CASE mechanism WHEN ? THEN ? ELSE kind END AS heading,status,decision_reason,count(*) "
+            "FROM suggestions GROUP BY heading,status,decision_reason ORDER BY heading,status,decision_reason",
+            (suggestions.MANUAL, suggestions.MANUAL)):
+        row = counts.setdefault(kind, {})
+        row[status] = row.get(status, 0) + count
+        if status == "rejected":
+            row.setdefault("reasons", {})[reason] = count
+    return counts
+
+
+def _unrestricted_admin(db, params, ctx):
+    """Totals cover the whole office, so only an administrator outside any launch scope may read them."""
+    if not params.get("actor") or ctx.allowed is not None:
+        return False
+    actor = records.record_id(params["actor"])
+    staff = (ctx.actor_context or {}).get("staff_id")
+    return staff in (None, actor) and records.actor_is_admin(db, actor)
+
+
 def purposes(db, params, ctx):
+    details = params.get("details") == "1"
+    admin = details and _unrestricted_admin(db, params, ctx)
+    # Rules can propose candidates without any inference purpose, so these totals do not depend on one.
+    totals = {"suggestions": _suggestion_counts(db)} if admin else {}
     if not getattr(ctx, "inference_runs", None) or not ctx.registry.inferences:
-        return {"purposes": []}
+        return {"purposes": [], **totals}
     cfg = load_config_checked(wait=False)
     root = ctx.inference_runs.root
-    details = params.get("details") == "1"
-    counts = {}
-    if details and params.get("actor") and ctx.allowed is None:
-        actor = records.record_id(params["actor"])
-        staff = (ctx.actor_context or {}).get("staff_id")
-        if staff in (None, actor) and records.actor_is_admin(db, actor):
-            counts = _decision_counts(db)
+    counts = _decision_counts(db) if admin else {}
     rows = []
     for code, purpose in ctx.registry.inferences.items():
         numbers = {}
@@ -434,7 +458,7 @@ def purposes(db, params, ctx):
             state = contract.report_readiness(engine.CODE, engine.Protocol, root=root, resolve=lambda: (
                 None, contract._report(Path(root) / "data/homecare_transcription/manifest.json")))
         rows.append(dict(code=engine.CODE, label="訪問会話の文字起こし", state=state))
-    return {"purposes": rows}
+    return {"purposes": rows, **totals}
 
 
 def read(db, params, ctx):
