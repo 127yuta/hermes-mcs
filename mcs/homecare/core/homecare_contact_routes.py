@@ -1,6 +1,7 @@
 """連絡の記録・文面と訪問前の連絡の経路（#655・#1205）。"""
 from datetime import date, timedelta
 
+import homecare_contact_topics as topics
 import homecare_contacts as contacts
 import homecare_links as links
 import homecare_registry
@@ -61,7 +62,8 @@ def write_text(db, body, op, ctx):
         return contacts.text_tx(db, ctx.registry, _id(body.get("patient")), body.get("values"), actor=body.get("actor"))
 
 
-READS = {"patient-contacts": homecare_registry.read(read_patient_contacts, subject="patient"),
+READS = {"contact-topics": homecare_registry.read(topics.read, subject="patient"),
+         "patient-contacts": homecare_registry.read(read_patient_contacts, subject="patient"),
          "contact-followups": homecare_registry.read(read_followups, subject="office"),
          "visit-contacts": homecare_registry.read(read_visit_contacts, subject="office")}
 WRITES = {

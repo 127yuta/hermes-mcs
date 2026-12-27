@@ -546,7 +546,7 @@ function patientContactsCard(patient, sheetCurrent) {
     const nodes = data.items.map(entry);
     if (canWriteNonclinical()) {
       const add = contactAdder("連絡を記録", patient, {current, saved: load});
-      nodes.unshift(add.button, add.area);
+      nodes.unshift(add.button, add.area, contactTopics(patient, data, {current, saved: load}));
     }
     if (!data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
     if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
