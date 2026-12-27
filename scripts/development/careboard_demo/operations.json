@@ -542,7 +542,8 @@
     "POST api/hc/inference.cancel",
     "POST api/hc/inference.start",
     "POST api/hc/pharmacy/prescription.scan",
-    "POST api/hc/pharmacy/prescription.scan-discard"
+    "POST api/hc/pharmacy/prescription.scan-discard",
+    "POST api/hc/pharmacy/prescription.scan-start"
   ],
   "deny": [
     "GET api/hc/file",
