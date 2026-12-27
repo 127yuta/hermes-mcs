@@ -198,7 +198,7 @@ function withCollection(base, source) {
   const {collection_state, run_state, run_at, missing_rooms, review_rooms} = source;
   return {...base, collection_state, run_state, run_at, missing_rooms, review_rooms};
 }
-async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null} = {}) {
+async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal = null, checkSnapshot = null} = {}) {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(values)) if (value != null && value !== "") params.set(key, value);
   // Browser errors (offline, a stopped server, a non-JSON reply) are worded for the reader, not passed through.
@@ -250,6 +250,8 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
   }
   if (!data.snapshot) return data;
+  // A late first read can otherwise choose the generation for an entirely different screen.
+  checkSnapshot?.(data);
   if (state.generation && data.snapshot.generation_id !== state.generation) {
     throw Object.assign(new Error(errorTexts.cursor_scope_or_generation_changed), {code: "cursor_scope_or_generation_changed"});
   }
@@ -1103,15 +1105,15 @@ function combineSignals(first, second) {
     second.removeEventListener?.("abort", forwardSecond);
   }};
 }
-async function patientApi(kind, values, signal = null) {
+async function patientApi(kind, values, signal = null, checkSnapshot = null) {
   const reads = patientReads;
   const merged = combineSignals(reads?.controller.signal, signal);
-  if (!reads) return api(kind, values, {signal: merged.signal});
+  if (!reads) return api(kind, values, {signal: merged.signal, checkSnapshot});
   ++reads.pending;
   try {
     if (reads.ready) await reads.ready;
     if (merged.signal?.aborted || closingSession) throw merged.signal?.reason || new DOMException("Patient changed", "AbortError");
-    return await api(kind, values, {signal: merged.signal});
+    return await api(kind, values, {signal: merged.signal, checkSnapshot});
   } finally {
     merged.release();
     --reads.pending;

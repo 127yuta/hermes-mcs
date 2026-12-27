@@ -2437,17 +2437,37 @@ async function checkDayScheduleAndOutput() {
     const closed = {...done, time_confirmed: true};
     assert.doesNotMatch(content(board([closed], [closed]).querySelector(".round-patient")), /時刻連絡済み/);
     assert.equal(board([done, cancelled], [cancelled, done]).querySelector(".day-planned-jump"), null);
-    let refreshed = false;
+    let refreshed = false, finishBadge;
+    const countStarts = [];
+    run("Date.now = () => Date.UTC(2026, 5, 14, 3)");
     sandbox.api = async (kind, params) => {
       if (kind === "hc/schedule") return {visits: [refreshed ? done : one, two], events: []};
       if (kind === "hc/rounds") return rounds([done, two]);
+      if (kind === "hc/days") {
+        countStarts.push(params.from);
+        const planned = refreshed ? 2 : 1;
+        if (!refreshed) await new Promise(resolve => {finishBadge = resolve;});
+        return {days: Array.from({length: 7}, (_, i) => ({
+          date: run("shiftDay")(params.from, i), planned, done: 0, cancelled: 0}))};
+      }
       return scheduleApi(kind, params);
     };
-    await run("showDay")(day);
+    const badge = run("refreshNavBadges({force: true, followups: false})");
+    const opening = run("showDay")(day, {from: "2026-06-14", weekOpen: true});
+    await settle();
+    assert.deepEqual(countStarts, ["2026-06-14"], "share the initial navigation read");
     const retry = page().querySelector(".day-board").querySelector(".read-problem").querySelector("button");
     refreshed = true;
-    await retry.onclick();
+    const retrying = retry.onclick();
+    await settle();
+    finishBadge();
+    await Promise.all([opening, badge, retrying]);
+    run("Date.now = () => Date.UTC(2026, 5, 16, 14, 59)");
+    assert.deepEqual(countStarts, ["2026-06-14", "2026-06-14"], "retry takes fresh counts for the same week");
     assert.equal(run("hc.day"), day);
+    assert.equal(page().querySelectorAll(".week-day")[2].getAttribute("aria-current"), "date");
+    assert.match(page().querySelectorAll(".week-day")[2].getAttribute("aria-label"), /予定2件/);
+    assert.equal(page().querySelector(".day-week").getAttribute("aria-expanded"), "true");
     assert.match(content(page().querySelector(".day-filters")), /実施 1/);
     assert.match(content(page().querySelector(".round-card")), /実際 23:40〜翌 00:25/);
     assert.ok(page().querySelector(".output-form"));

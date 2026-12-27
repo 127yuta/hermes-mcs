@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle} = require("../runtime");
+const {document, sandbox, content, button, settle, realApi, reply} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -537,6 +537,20 @@ async function checkRunResiduals() {
     await submit(first);
     assert.equal(writes.length, 0);
     const decrease = button(first, "−");
+    const nativeKey = (key, options = {}) => input.dispatchEvent(Object.assign(
+      new sandbox.Event("keydown", {bubbles: true, cancelable: true}), {key, ...options}));
+    assert.equal(nativeKey("ArrowDown"), false, "down must not turn an unknown quantity into a counted zero");
+    assert.equal(nativeKey("ArrowDown", {repeat: true}), false);
+    assert.ok(nativeKey("ArrowUp"));
+    assert.ok(nativeKey("ArrowDown", {isComposing: true}));
+    assert.ok(nativeKey("ArrowDown", {keyCode: 229}));
+    input.validity = {badInput: true};
+    assert.equal(nativeKey("ArrowDown"), false);
+    assert.equal(nativeKey("ArrowUp"), false, "preserve a partially typed decimal");
+    assert.ok(nativeKey("ArrowLeft"));
+    button(first, "＋").click();
+    assert.equal(input.value, "");
+    input.validity = {badInput: false};
     for (let i = 0; i < 10; i++) decrease.click();
     assert.equal(input.value, "", "a medicine that has not been counted must stay blank");
     assert.equal(document.activeElement, input);
@@ -546,6 +560,8 @@ async function checkRunResiduals() {
     assert.equal(writes.length, 0);
     button(first, "＋").click();
     assert.equal(input.value, "1");
+    assert.ok(nativeKey("ArrowDown"), "allow a counted quantity to reach zero");
+    assert.ok(nativeKey("ArrowUp"));
     decrease.click();
     assert.equal(input.value, "0");
     button(second, "＋").click();
@@ -569,10 +585,155 @@ async function checkRunResiduals() {
   }
 }
 
+async function checkPreparationPosts(host, open) {
+  const state = vm.runInContext("state", sandbox), generation = state.generation, api = sandbox.api;
+  const snapshot = {generation_id: "visit-1"};
+  const mcs = {project_id: 17, since: null, kind: "facility_group"};
+  const data = {snapshot, since: null, sections: [{key: "replies", title: "合成の返信待ち", items: []},
+    {key: "background", title: "合成の別の欄", items: []}]};
+  const result = {patient_id: 7, snapshot, mcs, data};
+  const start = async () => {
+    await open();
+    const posts = host.querySelector(".sheet-brief").closest("details");
+    assert.equal(posts.closest(".visit-run").dataset.keepSnapshot, "1", "reconnection must preserve the open visit");
+    posts.open = true;
+    return posts;
+  };
+  let briefs = 0, response;
+  sandbox.api = async (route, params) => {
+    if (route !== "hc/sheet-brief") return api(route, params);
+    briefs++;
+    assert.deepEqual([params.patient, params.project], [7, 17]);
+    return response();
+  };
+  try {
+    state.generation = snapshot.generation_id;
+    const posts = await start(), summary = posts.querySelector("summary");
+    assert.equal(briefs, 0);
+    response = () => {throw new TypeError("offline");};
+    await posts.ontoggle();
+    assert.equal(briefs, 1);
+    assert.match(content(posts), /投稿を確認できません/);
+    const retry = button(posts, "投稿だけ読み直す");
+    assert.ok(retry, "a failed preparation read must offer a local retry");
+    retry.focus();
+    let resume;
+    response = () => new Promise(resolve => {resume = resolve;});
+    const reading = retry.onclick();
+    assert.equal(document.activeElement, summary);
+    assert.equal(posts.querySelector("[aria-busy]"), null);
+    let prevented = false;
+    summary.onkeydown({key: "Enter", repeat: true, preventDefault() {prevented = true;}});
+    assert.ok(prevented);
+    posts.open = false; await posts.ontoggle();
+    posts.open = true; await posts.ontoggle();
+    assert.equal(briefs, 2);
+    resume(result); await reading;
+    await posts.ontoggle();
+    assert.equal(briefs, 2);
+    assert.match(content(posts), /合成の返信待ち/);
+    assert.doesNotMatch(content(posts), /合成の別の欄/);
+    assert.equal(content(posts).split("施設で共有する").length, 2);
+    const other = button(host, "閉じる");
+    other.focus();
+    state.generation = "visit-2";
+    for (const broken of [result, {}, {...result, patient_id: "7"}, {...result, snapshot: null},
+      {...result, snapshot: {generation_id: "visit-2"}}, {...result, snapshot: {generation_id: "visit-2"},
+        data: {...data, snapshot: {generation_id: "visit-2"}, sections: [null]}}]) {
+      response = () => broken;
+      await posts.ontoggle();
+      assert.doesNotMatch(content(posts), /合成の返信待ち|施設で共有する/);
+      assert.ok(button(posts, "投稿だけ読み直す"));
+    }
+    state.generation = snapshot.generation_id;
+    response = () => ({...result, data: {...data, since: 1}});
+    await posts.ontoggle();
+    assert.doesNotMatch(content(posts), /合成の返信待ち/);
+    response = () => result;
+    await button(posts, "投稿だけ読み直す").onclick();
+    assert.equal(document.activeElement, other);
+    assert.match(content(posts), /合成の返信待ち/);
+    assert.equal(content(posts).split("施設で共有する").length, 2);
+    await other.onclick();
+    for (const refused of [() => ({...result, patient_id: 8}), () => ({...result, mcs: {...mcs, project_id: 18}}),
+      () => {throw Object.assign(new Error(), {code: "project_not_allowed"});}]) {
+      const stopped = await start(), before = briefs;
+      response = refused;
+      await stopped.ontoggle();
+      await stopped.ontoggle();
+      assert.equal(briefs, before + 1);
+      assert.doesNotMatch(content(stopped), /合成の返信待ち|投稿だけ読み直す/);
+      assert.match(content(stopped), /訪問を開き直し/);
+      await button(host, "閉じる").onclick();
+    }
+    const fetch = sandbox.fetch, stub = sandbox.api;
+    try {
+      // Go through the shared decoder: a bad first reply must not pin the whole screen to its generation.
+      const closed = await start();
+      sandbox.api = realApi;
+      state.generation = null;
+      let release;
+      sandbox.fetch = () => new Promise(resolve => {release = resolve;});
+      const pending = closed.ontoggle();
+      await settle();
+      await button(host, "閉じる").onclick();
+      release(reply(result)); await pending;
+      assert.equal(state.generation, null, "a closed visit cannot choose the next visit's snapshot");
+      for (const invalid of [{...result, patient_id: 8}, {...result, mcs: {...mcs, project_id: 18}},
+        {...result, data: {...data, sections: [{...data.sections[0], items: [{project_id: 18, text: "合成の別室"}]}]}},
+        {...result, data: {...data, project_ids: [17, 23]}},
+        {...result, mcs: {...mcs, project_ids: [17, 19]}, data: {...data, project_ids: [17, 23]}}]) {
+        sandbox.api = stub;
+        const discarded = await start();
+        sandbox.api = realApi;
+        sandbox.fetch = async () => reply(invalid);
+        await discarded.ontoggle();
+        assert.equal(state.generation, null, "check the patient and the rendered rooms before adopting a snapshot");
+        assert.match(content(discarded), /丸い矢印/);
+        assert.doesNotMatch(content(discarded), /合成の別室|投稿だけ読み直す/);
+        await button(host, "閉じる").onclick();
+      }
+      sandbox.api = stub;
+      const newer = await start();
+      sandbox.api = realApi;
+      for (const id of [3, " ", "different"]) {
+        sandbox.fetch = async () => reply({...result, snapshot: {generation_id: id}});
+        await newer.ontoggle();
+        assert.equal(state.generation, null);
+        assert.ok(button(newer, "投稿だけ読み直す"));
+      }
+      state.generation = "visit-2";
+      sandbox.fetch = async () => reply({error: "cursor_scope_or_generation_changed"}, false, 409);
+      await newer.ontoggle();
+      assert.ok(button(newer, "投稿だけ読み直す"));
+      let reads = 0;
+      sandbox.fetch = async () => {reads++; return reply(result);};
+      await newer.ontoggle(); await newer.ontoggle();
+      assert.equal(reads, 1);
+      assert.match(content(newer), /「更新」/);
+      assert.doesNotMatch(content(newer), /合成の返信待ち|投稿だけ読み直す/);
+      state.generation = snapshot.generation_id;
+      await newer.ontoggle();
+      assert.equal(reads, 2);
+      assert.match(content(newer), /合成の返信待ち/);
+    } finally {sandbox.api = stub; sandbox.fetch = fetch;}
+    await button(host, "閉じる").onclick();
+    const reopened = await start(), before = briefs;
+    response = () => null;
+    await reopened.ontoggle();
+    reopened.open = false; await reopened.ontoggle();
+    response = () => result;
+    reopened.open = true; await reopened.ontoggle();
+    await reopened.ontoggle();
+    assert.equal(briefs, before + 2);
+    assert.match(content(reopened), /合成の返信待ち/);
+  } finally {sandbox.api = api; state.generation = generation;}
+}
+
 async function checkPharmacyRun() {
   const sample = require("../../../fixtures/visit_run_reply.json");
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
+  const keys = ["api", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
     "documentOpener", "openRegisterSearchHit", "setScreen", "indexedDB", "caches"];
   const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(sandbox, key)]));
   const uses = require("../runtime").storageUses, count = uses.length;
@@ -720,22 +881,7 @@ async function checkPharmacyRun() {
     assert.equal(host.querySelector(".visit-run"), null);
     run = {...sample, episode: null, missing: ["accompany", "receipt"], accompany: {state: "unknown"}};
     const priorWrites = writes.length;
-    let briefs = 0;
-    sandbox.readSheetBrief = async (patient, project) => {
-      briefs++;
-      return {patient_id: patient, mcs: {project_id: project, since: null, kind: "individual"},
-        data: {since: null, sections: [{key: "replies", title: "合成の返信待ち", items: []},
-          {key: "background", title: "合成の別の欄", items: []}]}};
-    };
-    await open();
-    assert.equal(briefs, 0);
-    const posts = host.querySelector(".sheet-brief").closest("details");
-    posts.open = true;
-    await posts.ontoggle();
-    await posts.ontoggle();
-    assert.equal(briefs, 1);
-    assert.match(content(posts), /合成の返信待ち/);
-    assert.doesNotMatch(content(posts), /合成の別の欄/);
+    await checkPreparationPosts(host, open);
     await tap("記録せずに次へ");
     await tap("現地へ");
     assert.ok(button(host, "到着を記録"));

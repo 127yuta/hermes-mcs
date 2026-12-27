@@ -1797,6 +1797,7 @@
   {
    "name": "visit_run.js",
    "provides": [
+    "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
     "visitRunCompletion"
@@ -1809,7 +1810,8 @@
      "readProblem"
     ],
     "app.js": [
-     "api"
+     "api",
+     "state"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
@@ -1854,6 +1856,7 @@
      "kindLabel",
      "ledgerPatient",
      "ledgerPatients",
+     "patientScopeDenied",
      "recordActions",
      "refreshAfterWrite",
      "scopeAllowsProject",
@@ -1861,7 +1864,9 @@
     ],
     "patient_sheet.js": [
      "readSheetBrief",
-     "sheetBrief"
+     "sheetBrief",
+     "sheetBriefMatches",
+     "validSheetBriefPanel"
     ]
    },
    "needs_at_load": {}
@@ -3000,6 +3005,7 @@
     "meetingEntry",
     "meetingFacts",
     "meetingForm",
+    "meetingOrganizations",
     "meetingSection",
     "meetingTravelText",
     "meetingTravelTotal",
@@ -3012,6 +3018,7 @@
      "bindReadButton",
      "chip",
      "el",
+     "holdFocus",
      "kv",
      "readProblem"
     ],
@@ -3041,6 +3048,7 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
+     "careRangeGuard",
      "dayLabel",
      "hc",
      "kindLabel",
@@ -3969,11 +3977,13 @@
     "restoreSheetDetails",
     "roomName",
     "sheetBrief",
+    "sheetBriefMatches",
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",
     "sheetOverview",
     "sheetStamp",
+    "validSheetBriefPanel",
     "visitChangeValue",
     "visitHistoryEntry",
     "visitItem"

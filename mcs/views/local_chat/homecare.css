@@ -4454,6 +4454,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .residual-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: end; gap: var(--space-4); }
 .residual-stepper .button { padding-inline: 0; }
 .residual-stepper input { text-align: center; width: 100%; }
+/* The adjacent controls already step the count. Scrolling to the next medicine must not step it too. */
+.residual-stepper input::-webkit-inner-spin-button { display: none; }
 .residual-counter .work-fields > span { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600; }
 
 /* 薬の年表（#1425）: the server returns dates and lanes; the stylesheet places them by ratio (--from, --span). */
