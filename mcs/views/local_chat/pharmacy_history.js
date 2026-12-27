@@ -741,7 +741,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     }
   }, {doFrom: source, fromList: Boolean(source), receipt: selectedReceipt})} : null);
   const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
-  flow.after(receipt);
+  flow.after(receipt, rxMentionReview(patientId));
   if (!writable) return section;
   rxScanEntry(section, patientId, current, (area, drafts, close, active) =>
     rxReadQueue(area, drafts, close, active, patientId, rx => {

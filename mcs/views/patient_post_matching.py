@@ -1,0 +1,137 @@
+"""公開済みの本人の部屋だけで投稿の版と薬への言及を確かめる。"""
+from datetime import datetime
+import json
+
+from clinical_dates import absolute_date
+import drug_map
+import drug_reconciliation
+import drug_timeline
+from inference_dependency_loss import source_bindings
+from mcs_util import positive
+from site_time import JST
+
+_POST_LIMIT = 25
+
+
+def posts(view, projects, *, pairs=None, full=False, cfg=None):
+    """Read a bounded set of (room, post) pairs, or the latest posts, on one verified snapshot."""
+    if full and (pairs is None or len(pairs) != 1):
+        raise ValueError("bad_request")
+    if pairs is not None:
+        if len(pairs) > _POST_LIMIT or any(not positive(pid) or not positive(mid) for pid, mid in pairs):
+            raise ValueError("bad_request")
+        clause = " AND (project_id,message_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))"
+        params = (json.dumps(list(pairs)),)
+    else:
+        clause, params = "", ()
+    rows = list(view.db.execute(
+        "SELECT project_id,message_id,posted_at_ts,content_hash,substr(body_text,1,180) AS text FROM messages "
+        "WHERE project_id IN (SELECT value FROM json_each(?)) AND body_state='full' "
+        "AND posted_at_ts IS NOT NULL AND content_hash IS NOT NULL" + clause +
+        " ORDER BY posted_at_ts DESC,message_id DESC LIMIT ?", (json.dumps(projects), *params, _POST_LIMIT + 1)))
+    keys = [(row["project_id"], row["message_id"]) for row in rows[:_POST_LIMIT]]
+    bindings = source_bindings(view.db, keys)
+    items = [{**dict(row), "binding": binding} for row, binding in zip(rows, bindings) if binding]
+    if full and items:
+        item = items[0]
+        item["text"] = original(view, projects, item={**item, "post_id": item["message_id"]})["body_text"]
+    partial = len(items) < (len(rows) if pairs is None else len(pairs))
+    return {"state": "partial" if partial else "ok", "posts": items}
+
+
+def _observed(item, day):
+    """Only explicit completed changes to the patient's own current medication qualify."""
+    med, change = item["mention"], item["change"]
+    when = absolute_date(change.get("event_time"))
+    temporal = change["time_scope"]
+    if temporal == "unknown" and med.get("validation_status") == "verified":
+        temporal = med.get("valid_time")
+    if (item["subject_bucket"] != "patient" or med.get("unverified") or med.get("negated")
+            or med.get("name_state") in ("unknown", "ambiguous") or not drug_map.valid_text(med.get("name"))
+            or temporal != "current" or change["polarity"] != "affirmed"
+            or change["implementation"] != "performed_report"
+            or change["action"] not in ("start", "stop", "change", "increase", "decrease")):
+        return False
+    return not when or day <= when
+
+
+def _reason(med, matches, date):
+    if not matches:
+        return "not_listed" if med["action"] == "start" else "no_reference"
+    if len(matches) > 1:
+        return "ambiguous"
+    match = matches[0]
+    line = match["structured"]
+    if line["mark"] != "period" or not line["start"] <= date <= line["end"]:
+        return "period_unknown"
+    if match["comparison"]["reasons"]:
+        return "surface"
+    if med.get("route") and line["route"] and med["route"] != line["route"]:
+        return "route"
+    if med["action"] == "stop":
+        return "stop"
+    if med.get("dose") and line["dose"] and drug_map.fold(str(med["dose"])) != drug_map.fold(str(line["dose"])):
+        return "dose"
+    return None if med["action"] == "start" else "details_unknown"
+
+
+def mentions(view, projects, *, cfg, since_day, lines):
+    """Compare the latest page per personal room, leaving unavailable material visible as a gap."""
+    since = int(datetime.fromisoformat(since_day).replace(tzinfo=JST).timestamp())
+    dictionary, state = drug_map.active_dictionary(view.db, cfg)
+    refs = drug_reconciliation.medicine_references(dictionary, lines)
+    partial = False
+    found = {}
+    for project in projects:
+        page = drug_timeline.timeline(view, project, since=since, limit=50, cfg=cfg)
+        coverage = page["coverage"]
+        partial |= bool(page["next_cursor"] or any(coverage.get(k) for k in (
+            "incomplete_bodies", "incomplete_reply_roots", "no_current_extraction", "failed_fetch_jobs",
+            "withdrawn_time_unknown")) or not coverage.get("history_complete"))
+        for item in page["items"]:
+            if not _observed(item, since_day) or item.get("source_kind") == "attachment_ocr":
+                continue
+            med, change = item["mention"], item["change"]
+            day = datetime.fromtimestamp(item["posted_at_ts"], JST).date().isoformat()
+            event = absolute_date(change.get("event_time")) or day
+            if event > day:
+                partial = True
+                continue
+            matches = drug_reconciliation.compare_medicine(dictionary, med["name"], refs)
+            live = [r for r in matches if r["structured"]["mark"] == "period"
+                    and r["structured"]["start"] <= event <= r["structured"]["end"]]
+            if live:
+                matches = live
+            reason = _reason(med, matches, event)
+            if change.get("event_time") and not absolute_date(change["event_time"]):
+                reason = "time_unknown"
+            if not reason:
+                continue
+            codes = sorted({r["structured"]["drug_code"] for r in matches if r["structured"]["drug_code"]})
+            key = (project, item["message_id"], reason, codes[0] if len(codes) == 1 else drug_map.fold(med["name"]))
+            found[key] = {"project_id": project, "post_id": item["message_id"], "date": day,
+                          "artifact": item["source_artifact_id"], "name": med["name"], "dose": med.get("dose"),
+                          "action": change["description"], "reason": reason, "event_day": absolute_date(change.get("event_time")),
+                          "dictionary": getattr(dictionary, "sha256", None),
+                          "name_only": state != "active" or not codes or not any(
+                              r["match_basis"] == "single_identity_candidate" for r in matches),
+                          "matches": [m["structured"] for m in matches]}
+    results = list(found.values())
+    for offset in range(0, len(results), 64):
+        batch = results[offset:offset + 64]
+        bindings = source_bindings(view.db, [(r["project_id"], r["post_id"]) for r in batch])
+        for row, binding in zip(batch, bindings):
+            row["binding"] = binding
+            partial |= not binding
+    return {"state": "partial" if partial else "ok", "items": [r for r in results if r["binding"]]}
+
+
+def original(view, projects, *, item, cfg=None):
+    """Reopen only the exact occurrence compared, without following a cross-room post identifier."""
+    from local_chat_view import review_posts
+
+    project, message = item["project_id"], item["post_id"]
+    if project not in projects or source_bindings(view.db, [(project, message)])[0] != item["binding"]:
+        return None
+    post = review_posts(view, set(projects), project, str(message))["items"][0]
+    return {k: post[k] for k in ("project_id", "message_id", "posted_at_ts", "sender_name", "body_text")}
