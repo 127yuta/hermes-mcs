@@ -237,8 +237,15 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       if (title?.matches("h4")) title.hidden = fallback.hidden;
     }
   };
+  const reconcile = data => {
+    shown.clear();
+    if (data && canConfirmClinical() && !data.missing.some(k => ["carryover", "methods", "outcome"].includes(k))) {
+      for (const row of data.items) if (row.source === "carryover" && displayed.has(row.key)) shown.add(String(row.id));
+    }
+    dedupe();
+  };
   const clear = panel.refreshActor = panel.refreshActorRead = () => {
-    turn++; last = ""; shown.clear(); displayed.clear(); dedupe(); panel.replaceChildren();
+    turn++; last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
   };
   const read = async () => {
     const data = await api("hc/pharmacy/onsite-checks", params);
@@ -260,11 +267,13 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     let data;
     try {data = await read();}
     catch (error) {
+      if (request === turn) reconcile();
       if (!valid() || visitAccessLost(error) || [401, 403].includes(error?.status) ||
           ["version_conflict", "not_found"].includes(error?.code)) clear();
       return "最新の記録を取得できません。入力は保存していません。";
     }
     if (request !== turn || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
+    reconcile(data);
     const next = data.items.find(item => item.key === row.key);
     if (next?.revision === row.revision && !data.missing.includes("methods")) return "";
     const diff = onsiteAnswer(next) || "確認の対象や記録が変わりました。";
@@ -284,8 +293,9 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       const data = await read();
       if (request !== turn || !valid()) return;
       const revision = JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
-      if (last === revision && !focus) return;
+      if (last === revision && !focus) return reconcile(data);
       if (preserveEditors(panel, () => load(true), "確認すること")) {
+        reconcile();
         holdProfile();
         const updates = new Map(data.items.map(row => [row.key, row]));
         for (const [key, line] of displayed) line.updateAnswer(updates.get(key));
@@ -324,8 +334,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       }
       if (intro) panel.append(intro.after, intro.timeline);
       last = revision;
-      for (const row of data.items) if (row.source === "carryover" && canConfirmClinical()) shown.add(row.id);
-      dedupe();
+      reconcile(data);
       if (focus) (target || title).focus();
     } catch (error) {
       if (request !== turn) return;
@@ -336,6 +345,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         panel.append(el("p", "担当や訪問の内容を確認できません。画面を更新してください。", "state-note", {role: "status"}));
         return;
       }
+      reconcile();
       if (preserveEditors(panel, () => load(true), "確認すること", true)) return holdProfile();
       clear();
       panel.append(readProblem("訪問で確かめることを読み込めませんでした。", error, () => load(true)));

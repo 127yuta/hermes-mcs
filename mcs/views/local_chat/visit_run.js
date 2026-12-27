@@ -566,9 +566,16 @@ function visitRunCarryovers(visit, current, preview = false) {
         if (unresolved) box.append(unresolved);
         return;
       }
-      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" :
+      status.textContent = open.some(item => !item.separate_checks) ?
+        "申し送りに印を付けると、その場で「確かめた」と記録します。" : open.length ? "" :
         unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
+        if (item.separate_checks) {
+          box.append(el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+            el("p", item.from_visit_date + "　" + item.body), carryoverReview(item),
+            el("p", "「訪問で確かめること」で範囲ごとに確認してください。", "hc-quiet")));
+          continue;
+        }
         const input = el("input", null, "", {type: "checkbox", checked: false});
         const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
           input, el("span", item.from_visit_date + "　" + item.body), carryoverReview(item));

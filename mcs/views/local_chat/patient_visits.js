@@ -293,6 +293,10 @@ function carryoverActions(item, visit, update, current = () => true) {
     !hc.readOnly && level === hc.meta?.write_level && version === visit.version;
   let busy = false;
   for (const [action, label] of source ? [["withdrawn", "取り下げる"]] : [["checked", "確かめた"], ["carried", "持ち越す"]]) {
+    if (action === "checked" && item.separate_checks) {
+      group.append(el("p", "訪問で確かめることを開き、範囲ごとに確認してください。", "hc-quiet"));
+      continue;
+    }
     if (action === "carried" && item.marks?.some(mark =>
       !mark.recheck && mark.visit_id === visit.visit_id && mark.action === action)) continue;
     const button = el("button", label, "button", {type: "button"});

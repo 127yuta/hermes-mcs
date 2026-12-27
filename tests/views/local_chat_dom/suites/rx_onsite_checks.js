@@ -89,7 +89,48 @@ async function partialReply() {
   });
 }
 
+async function fallbackRefresh() {
+  await withVisit(async ({patient, visit, data}) => {
+    const fallback = sandbox.el("div"), original = sandbox.el("div", "未確認の申し送り");
+    original.setAttribute("data-onsite-carryover", "12");
+    // The small DOM implements only a subset of CSS attribute selectors.
+    const matches = original.matches.bind(original);
+    original.matches = selector => selector === "[data-onsite-carryover]" ? original.dataset.onsiteCarryover != null : matches(selector);
+    fallback.append(original);
+    const item = {...data.items[0], source: "carryover", id: "12", revision: "v1"};
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {handoff: true, fallback});
+    const mount = sandbox.el("div", null, "", panel, sandbox.el("h4", "前回の申し送り"), fallback);
+    document.body.append(mount);
+    const good = {...data, items: [item], missing: []};
+    sandbox.api = async () => good;
+    try {
+      await settle();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => ({...good, items: [], missing: ["carryover"]});
+      await panel.resumeChecks();
+      assert.equal(original.hidden, false);
+      assert.equal(fallback.hidden, false);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => {throw new Error("synthetic");};
+      await panel.resumeChecks();
+      assert.equal(original.hidden, false);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => ({...good, items: []});
+      await panel.resumeChecks();
+      assert.equal(original.hidden, false);
+      const actions = sandbox.carryoverActions({separate_checks: true, from_visit_id: 1}, visit, () => {});
+      assert.doesNotMatch(content(actions), /確かめた/);
+      assert.match(content(actions), /範囲ごと/);
+    } finally {mount.remove();}
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("onsite partial reads restore unresolved carryovers and protect split checks", fallbackRefresh)),
   whenPharmacy(collected("onsite reply reversal wins over old response", reverseOrder)),
   whenPharmacy(collected("onsite partial reply keeps evidence and typed residuals", partialReply)),
   whenPharmacy(collected("onsite grouped questions and single scoped read", group)),
