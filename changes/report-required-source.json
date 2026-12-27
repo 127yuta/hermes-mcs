@@ -1,0 +1,18 @@
+{
+  "category": "fixed",
+  "title": "訪問の報告書の空欄から元の訪問記録へ",
+  "summary": "「患者個別の確認結果」が空欄のとき、下書きの冒頭から該当する訪問記録を直接開けます。書面に載らない項目は「記載なし」と表示し、元の記録の有無と区別します。",
+  "upgrade": "画面を更新してください。聞き取りに登録した文は自動で報告書に載りません。",
+  "details": [
+    "転記元を1件に特定できたときだけ案内します。入力中に移動を取りやめると、入力は残ります。",
+    "見比べる際の案内は紙面に印刷されません。宛先別の採用、報告書の確定と出力前の点検はこれまでどおりです。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/document_editor.js",
+    "mcs/views/local_chat/document_paper.js",
+    "mcs/views/local_chat/document_review.js",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "mcs/views/local_chat/homecare.css",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

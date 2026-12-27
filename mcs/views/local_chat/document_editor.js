@@ -4,7 +4,7 @@
 // and is never kept in browser storage.
 
 // A profession names the records a kind cites (evidence: {code: {label}}) and the lines its own heading adds to the
-// paper (paper: {date, lines}, document_paper.js): documentKinds[kind] = {evidence, paper, open, note, inputs, confirmation, suggestion}.
+// paper (paper: {date, lines, empty}, document_paper.js). A missingRule may point back to one cited record.
 // A kind can require a qualification specifically to confirm. Starting or cancelling a correction only needs sign-in.
 // suggestion = {purpose, qualification, label, clear, waiting, choose}: who may ask for candidates, and the words
 // for them where they differ from DOCUMENT_SUGGESTION.
@@ -369,7 +369,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       editors.set(entry.item, {entry, input, node: own?.node, sync: own?.sync});
     } else {
       // A rule item is read, never typed: it changes when its record changes and the draft is made again.
-      const output = el("p", documentValueText(entry, value), "document-value", {id, tabIndex: -1});
+      const output = el("p", documentValueText(entry, value, record), "document-value", {id, tabIndex: -1});
       wrap.append(el("span", label, "", {id: `${id}-label`}), output);
       output.setAttribute("aria-labelledby", `${id}-label`);
       outputs.set(entry.item, output);
@@ -382,18 +382,22 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     grid.append(wrap);
   }
   const layout = el("div", null, "document-layout", materials, form);
+  const live = {record, saving: false, operating: false};
   const missing = record.missing || [];
+  const remedy = editable && documentKinds[record.kind]?.missingRule?.(record);
   const missingJump = el("button", `未記入の必須項目 ${missing.length}か所`, "text-button", {type: "button"});
   // A missing rule item is marked too: it is filled from its record, so the mark says where to look.
   const markMissing = (items = missing) => problems.show(items.map(item => {
     if (editors.has(item)) return {input: editors.get(item).input, text: "確定する前に入力してください。"};
     const output = outputs.get(item);
-    return output && {input: output, text: "記録から作る欄です。元の記録を確かめてから「下書きを作り直す」を押してください。"};
+    return output && {input: output, text: remedy?.item === item && !sources.get(item)?.warning ? remedy.detail :
+      "記録から作る欄です。元の記録を確かめてから「下書きを作り直す」を押してください。"};
   }).filter(Boolean));
   missingJump.onclick = () => markMissing();
-  if (editable && missing.length) nodes.push(missingJump);
+  const recovery = remedy && documentRuleRecovery(live, sources.get(remedy.item), remedy, here, intent);
+  if (recovery) nodes.push(recovery.box);
+  if (editable && missing.length && (!recovery || missing.length > 1)) nodes.push(missingJump);
   let save = null;
-  const live = {record, saving: false, operating: false};
   const removals = editable && record.kind === "pharmacy.visit_report" && typeof hearingRemovals === "function" &&
     Object.values(record.evidence || {}).flat().some(([code]) => code === "pharmacy.hearing") ?
     hearingRemovals(form, record, key => editors.get(key)?.input,
@@ -416,7 +420,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     onChanged?.(data ? null : {documentId: record.document_id, uncertain: true});
   };
   const {onDirty, retireReview} = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, intent,
-    editors, sources});
+    editors, sources, recovery});
   if (editable && editors.size) {
     head.append(el("p", "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
@@ -541,14 +545,36 @@ function documentMaterials(record, sources, editable) {
 function documentSourceRow(record, declared, row) {
   const text = el("span", `${declared?.label || "元の記録"}（記録 ${row}）`, "hc-quiet");
   if (typeof declared?.open !== "function") return text;
-  const open = el("button", "記録の画面で開く", "text-button", {type: "button",
-    "aria-label": `${declared.label || "元の記録"}（記録 ${row}）を記録の画面で開く`});
-  open.onclick = () => {
-    const allowed = documentIntent(record.patient_id);
-    return leaveEditors(hc.page || document.body, () => declared.open(row, record),
-      {current: () => open.isConnected && allowed()}).catch(fail);
-  };
+  const open = documentSourceButton(record, declared, row, "記録の画面で開く");
+  open.setAttribute("aria-label", `${declared.label || "元の記録"}（記録 ${row}）を記録の画面で開く`);
   return el("span", null, "document-source", text, open);
+}
+function documentSourceButton(record, declared, row, label, current = () => true, intent = () => documentIntent(record.patient_id)) {
+  const owner = patientWriteGuard(record.patient_id);
+  const open = el("button", label, "text-button", {type: "button"});
+  open.onclick = () => {
+    const allowed = intent();
+    return leaveEditors(hc.page || document.body, () => declared.open(row, record),
+      {current: () => open.isConnected && owner() && current() && allowed()}).catch(fail);
+  };
+  return open;
+}
+
+// Give a missing, read-only rule item a way forward without asking the writer to type in it.
+function documentRuleRecovery(live, source, {item, ref: [code, row], reason, detail, label}, here, intent) {
+  const {record} = live, declared = documentKinds[record.kind]?.evidence?.[code];
+  if (!source || source.warning || typeof declared?.open !== "function") return null;
+  const active = () => here() && live.record === record && !source.warning && canDraftClinical();
+  const open = documentSourceButton(record, declared, row, label, () => active() && !live.saving && !live.operating, intent);
+  const id = `document-help-${++recordControlId}`;
+  const description = el("div", null, "", {id}, el("strong", reason), el("p", detail));
+  open.setAttribute("aria-describedby", id);
+  const box = el("div", null, "document-rule-help", description, open);
+  return {box, reason, applies: items => items.length === 1 && items[0] === item && box.isConnected && active(),
+    focus: () => {
+      open.focus({preventScroll: true});
+      box.scrollIntoView?.({block: "center"});
+    }};
 }
 // 「元の記録」 opens the material row; 「欄へ戻る」 returns to the mark. Neither reaches paper, which is built apart.
 function documentSourceLink({item, details}, input = null) {
@@ -667,7 +693,7 @@ function documentSaving({live, form, editors, removals, save, problems, outputs,
             live.record = latest; original = texts(latest.values);
             bindDraft(latest);
             for (const [item, output] of outputs) output.textContent = documentValueText(
-              latest.form.find(entry => entry.item === item) || {}, latest.values[item]);
+              latest.form.find(entry => entry.item === item) || {}, latest.values[item], latest);
           },
           onSaved: async () => {
             // Nothing left unsaved: draw the latest document whole. Input left: the operations now hold the latest
@@ -983,7 +1009,8 @@ function documentCandidates(live, {action, belongs, load, guarded, dirty, unsave
 // Confirm, correct, stop correcting, withdraw and make the draft again. One main button per state. Each reads the
 // version it sends from `live` at the moment it is pressed, so a comparison that moved the draft on is honoured.
 // Returns what the form calls when its unsaved state changes.
-function documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, intent, editors, sources}) {
+function documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, intent,
+  editors, sources, recovery}) {
   if (!canDraftClinical()) return {};
   const record = live.record;
   const button = (text, primary = false) => el("button", text, primary ? "button button-primary" : "button", {type: "button"});
@@ -1013,6 +1040,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
   };
   const proposals = documentCandidates(live, {action, belongs, load, guarded, dirty, unsaved, suggestion, here, intent, editors, sources});
   function retireReview(resetAll = true) {
+    recovery?.box.remove();
     proposals?.cancel();
     proposals?.panel.remove();
     if (resetAll) for (const source of sources.values()) source.reset?.();
@@ -1054,6 +1082,10 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       return {notice: "表示の後に文書が変わりました。表示を更新してから確定してください。", stale: true};
     }
     if (fresh.missing?.length) {
+      if (recovery?.applies(fresh.missing)) {
+        afterHold = recovery.focus;
+        return {notice: recovery.reason};
+      }
       // The form is held until this answer ends; the summary takes the focus once it is released.
       afterHold = () => markMissing(fresh.missing);
       return {notice: DOCUMENT_PROBLEMS.document_incomplete};

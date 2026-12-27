@@ -20,12 +20,12 @@ function carePaper({title, head, rows, watermark = "", className = "pharmacy-doc
   return paper;
 }
 
-// A blank item reads differently by who fills it: a rule item had nothing in the record, a person has not written yet.
+// A blank rule item can also result from withholding a sentence from this recipient.
 function documentBlank(value) {
   return value == null || typeof value === "string" && !value.trim() || Array.isArray(value) && !value.length;
 }
-function documentValueText(entry, value) {
-  if (documentBlank(value)) return entry.method === "rule" ? "記録なし" : "未記入";
+function documentValueText(entry, value, record) {
+  if (documentBlank(value)) return entry.method === "rule" ? documentKinds[record?.kind]?.paper?.empty || "記録なし" : "未記入";
   if (typeof value === "boolean") return value ? "はい" : "いいえ";
   if (Array.isArray(value)) return value.join("\n");
   return String(value);
@@ -87,7 +87,7 @@ function documentRows(record) {
     }
     if (entry.group && entry.group !== group) rows.push({group: entry.group});
     group = entry.group;
-    rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item])]);
+    rows.push([documentLabel(entry), documentValueText(entry, record.values?.[entry.item], record)]);
   }
   return rows;
 }

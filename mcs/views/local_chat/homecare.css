@@ -3028,6 +3028,10 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
 .visit-report-reading ul { margin: var(--space-4) 0 0; padding-left: 1.2em; }
 .document-head { display: grid; gap: var(--space-4); }
 .document-head h3 { margin: 0; }
+.document-rule-help { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); padding: var(--space-8) var(--space-12); background: var(--warn-bg); overflow-wrap: anywhere; }
+.document-rule-help > div { flex: 1 1 32em; min-width: 0; }
+.document-rule-help strong { color: var(--warn-ink); }
+.document-rule-help p { margin: var(--space-4) 0 0; }
 .document-layout { display: grid; grid-template-columns: minmax(14rem, 1fr) minmax(0, 2fr); gap: var(--space-16); align-items: start; }
 .document-materials ul { margin: var(--space-8) 0 0; padding-left: 1.2em; }
 .document-materials li { display: grid; gap: var(--space-2); margin-bottom: var(--space-8); overflow-wrap: anywhere; }

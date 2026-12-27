@@ -90,7 +90,7 @@ const documentReview = (() => {
             group.append(el("p", issue.against, "hc-quiet"));
             if (field?.label && field.paper !== "none" && documentFinal(version)) {
               group.append(el("details", null, "output-breakdown", el("summary", "確定版の「" + field.label + "」を見る"),
-                el("p", documentValueText(field, version.values?.[field.item]), "document-value")));
+                el("p", documentValueText(field, version.values?.[field.item], version), "document-value")));
             }
           }
         } else if (kind === "source_changed") group.append(el("p", issue.found));

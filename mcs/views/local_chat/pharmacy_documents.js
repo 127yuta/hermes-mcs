@@ -156,8 +156,23 @@ function visitReportCopies(record, onChanged, intent) {
   return panel;
 }
 
+// An empty report field is not evidence of an empty visit record. Only offer the
+// shortcut for one current, cited visit record. Never infer what was withheld.
+function visitReportMissingFinding(record) {
+  const item = "patient_specific", refs = record.evidence?.[item];
+  if (!record.generated || !record.missing?.includes(item) || !documentBlank(record.values?.[item]) ||
+      !record.form?.some(field => field.item === item && field.method === "rule" && field.required) ||
+      !Array.isArray(refs) || refs.length !== 1 || refs[0]?.[0] !== "pharmacy.visit_record" ||
+      !Number.isSafeInteger(refs[0][1]) || refs[0][1] <= 0 || !Array.isArray(record.changed) || record.problems?.length ||
+      documentEvidenceCheck(record)(refs)) return null;
+  return {item, ref: refs[0], reason: "「患者個別の確認結果」が空欄です。",
+    detail: "聞き取りに登録した文は自動で載りません。必要に応じて訪問記録を訂正し、「下書きを作り直す」を押してください。",
+    label: "訪問記録を確認する"};
+}
+
 documentKinds["pharmacy.visit_report"] = {
   history: visitReportCopies,
+  missingRule: visitReportMissingFinding,
   confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。", notice: visitReportPeriodCheck},
   suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
     clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
@@ -176,7 +191,7 @@ documentKinds["pharmacy.visit_report"] = {
   // The report's own heading (header.drafter, fixed at confirmation): the pharmacist who visited under the office, the
   // care manager in charge on the visit day after the patient, and the office's fixed note after the body. An older
   // version without these, or a blank one, adds nothing.
-  paper: {date: "報告日", lines: header => {
+  paper: {date: "報告日", empty: "記載なし", lines: header => {
     const drafter = header.drafter || {}, manager = drafter.care_manager;
     const managerText = manager?.organization ? `${manager.organization}${manager.contact ? `（${manager.contact}）` : ""}` : "";
     return {issuer: [["訪問した薬剤師", drafter.pharmacist]], patient: [["担当ケアマネジャー", managerText]],
@@ -725,7 +740,11 @@ function visitReportSetName(row) {
 function visitReportSetReasons(row, record) {
   if (!record) return row.message ? [row.message] : [];
   const reasons = (record.problems || []).map(code => DOCUMENT_PROBLEMS[code] || documentNotices(record) || code);
-  if (record.missing?.length) reasons.push(`未記入の必須項目が${record.missing.length}か所あります。`);
+  if (record.missing?.length) {
+    const finding = visitReportMissingFinding(record);
+    if (finding) reasons.push(finding.reason);
+    if (!finding || record.missing.length > 1) reasons.push(`未記入の必須項目が${record.missing.length}か所あります。`);
+  }
   if (!record.generated) reasons.push("まだ記録から作っていません。");
   return [...new Set(reasons)];
 }
