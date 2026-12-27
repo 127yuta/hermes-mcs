@@ -95,11 +95,13 @@ const fetch = (() => {
       button.disabled = button.hidden;
     }
     const omitted = [...choices].filter(button => button.hidden).map(button => button.querySelector("strong").textContent);
+    // A board without dated visit targets cannot confirm which memo is open.
+    course.hidden = course.disabled = typeof matchDayVisit !== "function" || typeof patientVisitTarget !== "function";
+    if (course.disabled) omitted.push("訪問の流れの案内");
     const versionNote = byId("demo-omitted");
     versionNote.hidden = omitted.length === 0;
-    versionNote.textContent = omitted.length ? "この版には次の機能がありません。「" + omitted.join("」「") + "」" : "";
+    versionNote.textContent = omitted.length ? "この版では次の操作を試せません。「" + omitted.join("」「") + "」" : "";
     byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
-    course.disabled = false;
     byId("demo-retry").hidden = true;
     byId("demo-close").hidden = false;
     byId("demo-open").hidden = false;
@@ -211,7 +213,7 @@ const fetch = (() => {
   byId("demo-close").onclick = () => welcome.close();
   byId("demo-open").onclick = () => welcome.close();
   help.onclick = () => {
-    course.hidden = step >= 0;
+    course.hidden = course.disabled || step >= 0;
     byId("demo-open").textContent = step >= 0 ? "案内に戻る" : "画面に戻る";
     welcome.showModal();
     welcome.scrollTop = 0;
@@ -258,7 +260,7 @@ const fetch = (() => {
     }
     return openBriefFeed(path, patient, path === "tasks" ? example.task : example.handover);
   }
-  function openMemo() {
+  async function openMemo(landing) {
     const {patient, visit, date} = example;
     const onFound = row => {
       if (row.visit_id !== visit || row.patient_id !== patient || row.visit_date !== date) return;
@@ -269,16 +271,19 @@ const fetch = (() => {
         if (hc.patient !== patient || !toggle?.matches(".hc-toggle[aria-expanded=true]")) return;
         const title = toggle.closest("tr")?.nextElementSibling?.querySelector(".hc-memo .memo-heading");
         if (!title || !hc.page?.contains(title)) return;
+        if (landing) landing.memo = title.closest(".hc-memo").querySelector(".hc-memo-text");
         title.tabIndex = -1;
         title.focus({preventScroll: true});
         title.scrollIntoView({block: "center"});
       });
     };
-    return setScreen("patients", {patient, tab: "visits", section: {visit, date, onFound}});
+    const opened = await setScreen("patients", {patient, tab: "visits", section: {visit, date, onFound}});
+    if (opened !== false && landing) await hc.page?.querySelector(".card")?.registerReady;
+    return opened;
   }
-  function navigate(path, guided) {
+  function navigate(path, landing) {
     const {patient, project, message, date} = example;
-    if ((guided || !["patient", "visit", "today", "facilities", "professionals"].includes(path)) &&
+    if ((landing || !["patient", "visit", "today", "facilities", "professionals"].includes(path)) &&
         (!scopeAllowsPatient(patient) || path === "request" && !scopeAllowsProject(project))) {
       announce("unavailable", "unavailable", "見本の患者が表示範囲にいません。「患者の範囲」を「全体」に戻してからお試しください。");
       return false;
@@ -292,8 +297,9 @@ const fetch = (() => {
       case "inquiry": return prescriptionPart("提案・照会");
       case "residual": return prescriptionPart("残薬");
       case "summary": return setScreen("patients", {patient, tab: "sheet"});
-      case "visit": return setScreen("visits", {date: guided ? date : siteToday()});
-      case "memo": return openMemo();
+      case "visit": return setScreen("visits", landing ?
+        {date, focusHeading: true, todayTarget: {date, current: careScopeGuard(), allStaff: true}} : {date: siteToday()});
+      case "memo": return openMemo(landing);
       case "request": return openLinkedMessage(project, message);
       case "messages": case "tasks": return feed(path);
       case "today": case "facilities": return setScreen(path);
@@ -308,6 +314,50 @@ const fetch = (() => {
   const intro = course.textContent;
   const steps = ["request", "summary", "rx", "visit", "memo"];
   let step = -1, resume = 0, moving = false;
+  // Keep the hint only while the board still shows the exact item it opened.
+  // A paused guide may resume in place, even with a partially entered memo.
+  function destination(path, landing) {
+    const {patient, project, message, visit, date} = example;
+    if (!scopeAllowsPatient(patient)) return;
+    if (path === "request") {
+      const info = byId("message-info"), row = info?.initialRow;
+      if (state.detailProject === project && row?.project_id === project && row.message_id === message &&
+          scopeAllowsProject(project)) return info;
+    } else if (path === "visit") {
+      if (hc.mode !== "visits" || hc.day !== date) return;
+      const row = hc.page?.querySelector(`.day-entries .day-planned-target[data-visit-id="${visit}"]`);
+      if (row?.dayRecord?.patientId === patient && row.dayRecord.visitId === visit) return row;
+    } else if (hc.mode === "patients" && hc.patient === patient && hc.page) {
+      if (path === "summary") return hc.page.querySelector(".hc-sheet");
+      if (path === "rx") return hc.page.querySelector('[data-register-section="prescriptions"]');
+      if (path === "memo" && landing.memo && hc.page.contains(landing.memo)) return landing.memo;
+    }
+  }
+  let destinationView = null, guideWatch;
+  function onTarget() {
+    return destinationView?.current() && destinationView.node.isConnected && !destinationView.node.closest("[hidden]");
+  }
+  function checkDestination() {
+    if (!destinationView || onTarget()) return;
+    const closedPost = !moving && destinationView.post && destinationView.current() && !detail.classList.contains("open");
+    forgetTarget();
+    if (step >= 0) stopGuide(step, false);
+    if (closedPost && document.activeElement === document.body) help.focus({preventScroll: true});
+  }
+  function forgetTarget() {
+    guideWatch?.disconnect();
+    destinationView = null;
+  }
+  function follow(target, active) {
+    forgetTarget();
+    const area = target?.closest("#detail-content, #panel-view");
+    if (!area) return false;
+    destinationView = {current: hcViewReads.follow(active), node: target, post: area.id === "detail-content"};
+    if (!onTarget()) { forgetTarget(); return false; }
+    guideWatch ??= new MutationObserver(checkDestination);
+    guideWatch.observe(area, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+    return true;
+  }
   // A narrow post opens as a modal. Its siblings are inert until it closes,
   // so the same controls must travel with it, including on rotation.
   const detail = byId("detail");
@@ -334,9 +384,10 @@ const fetch = (() => {
     prev.disabled = step === 0;
     next.textContent = step + 1 === steps.length ? "案内を終える" : "次へ";
   }
-  function stopGuide(at, restore = true) {
-    resume = at;
-    course.textContent = at ? `訪問の流れを再開する（${at + 1} / ${steps.length}）` : intro;
+  function stopGuide(at = null, restore = true) {
+    if (at === null) forgetTarget();
+    resume = at ?? 0;
+    course.textContent = at === null ? intro : `訪問の流れを再開する（${at + 1} / ${steps.length}）`;
     showStep(-1);
     if (!restore) return;
     if (detail?.getAttribute("aria-modal") === "true") byId("close-detail").focus({preventScroll: true});
@@ -347,11 +398,35 @@ const fetch = (() => {
     moving = help.disabled = true;
     guide.setAttribute("aria-busy", "true");
     const previous = step;
+    const keyboard = document.activeElement?.matches(":focus-visible");
     welcome.close();
     try {
-      if (await navigate(path, index >= 0) === false || !loaded) return;
-      if (index < 0 && previous >= 0) stopGuide(previous, false);
-      else showStep(index);
+      if (index >= 0 && previous < 0 && index === resume && onTarget()) {
+        showStep(index);
+        next.focus({preventScroll: true});
+        return;
+      }
+      const landing = index < 0 ? null : {};
+      const active = landing && careScopeGuard();
+      if (await navigate(path, landing) === false || !loaded) return;
+      if (!landing) {
+        if (previous >= 0) stopGuide(previous, false);
+        return;
+      }
+      if (!follow(active() ? destination(path, landing) : null, active)) {
+        stopGuide(index, false);
+        const text = path === "visit" || path === "memo" ?
+          "見本の訪問を確認できません。予定の日付と担当を確かめてから、「試し方」で再開してください。" :
+          "見本を確認できないため案内を中断しました。「試し方」で再開できます。";
+        announce("unavailable", "unavailable", text);
+        return;
+      }
+      announce("unavailable", null);
+      showStep(index);
+      if (keyboard && (canFocusCareTarget({allowPanel: true}) || document.activeElement === byId("close-detail") ||
+          guide.contains(document.activeElement) || document.activeElement?.matches(".memo-heading, h3"))) {
+        next.focus({preventScroll: true});
+      }
     } catch {
       if (loaded) announce("unavailable", "unavailable", "画面を開けませんでした。「試し方」からもう一度お試しください。");
     } finally {
@@ -365,7 +440,7 @@ const fetch = (() => {
   prev.onclick = () => go(steps[step - 1], step - 1);
   next.onclick = () => {
     if (moving) return;
-    if (step + 1 === steps.length) stopGuide(0);
+    if (step + 1 === steps.length) stopGuide();
     else return go(steps[step + 1], step + 1);
   };
   pause.onclick = () => { if (!moving) stopGuide(step); };

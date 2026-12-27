@@ -8,7 +8,7 @@ const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", 
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
-const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ"};
+const entered = {name: "見本 つばさ", phone: "000-0000-0000", memo: "見本の訪問メモ", clinic: "見本外来クリニック"};
 export const contextOptions = {viewport: {width: 1366, height: 850}, locale: "ja-JP", timezoneId: "Asia/Tokyo", serviceWorkers: "block"};
 const narrow = {width: 390, height: 844};
 const startup = 95000;
@@ -152,11 +152,41 @@ export function board(page, version, release = version.tag) {
     await openMemo(entered.memo);
     await page.setViewportSize(contextOptions.viewport);
   }
+  async function reviewColleague() {
+    await button("MCSの所属から選ぶ").click();
+    const candidate = id => page.locator(`.professional-picker button[aria-label*="MCS送信者ID ${id}"]`);
+    await candidate(102).waitFor();
+    await candidate(101).click();
+    const dialog = page.locator("dialog[open]");
+    const details = await dialog.innerText();
+    assert.match(details, /デモ 花子（患者ID 1）/);
+    assert.match(details, /合成デモ事業所/);
+    assert.match(details, /MCS送信者ID\s+101\b/);
+    await dialog.getByRole("button", {name: "戻る", exact: true}).click();
+    await candidate(101).waitFor();
+    await candidate(102).waitFor();
+  }
+  async function recordReceipt() {
+    const details = page.locator(".rx-estimate-source[open]").filter({has: page.locator('[name="channel"]')});
+    const dialog = page.locator("dialog[open]");
+    await button("受取を記録").click();
+    await details.locator('[name="channel"]').selectOption({label: "FAX"});
+    const clinic = details.locator('[name="institution"]');
+    await clinic.fill(entered.clinic);
+    const submit = details.getByRole("button", {name: "受取を記録", exact: true}).last();
+    await submit.click();
+    await dialog.getByRole("button", {name: "戻る", exact: true}).click();
+    assert.equal(await clinic.inputValue(), entered.clinic, "returning from the preview lost the clinic");
+    assert.equal(await button("受取を取り消す").count(), 0, "preview saved the receipt");
+    await submit.click();
+    await dialog.getByRole("button", {name: "受取を記録", exact: true}).click();
+    await button("受取を取り消す").waitFor();
+  }
   // A previous release can run inside the new shell. A previously deployed
   // site can still have the original three shortcuts and no guide.
   async function practice() {
     const control = id => page.locator("#demo-" + id);
-    if (!shows("practice", release) && !await control("course").count()) return;
+    if (!shows("practice", release) && !await control("course").isVisible()) return;
     await page.setViewportSize(narrow);
     const advance = async (action, index) => {
       await control(action).press("Enter");
@@ -165,6 +195,16 @@ export function board(page, version, release = version.tag) {
     };
     await advance("course", 1);
     const source = page.locator("#detail .post").filter({hasText: "次の訪問で朝の薬の残り"}).first();
+    await source.waitFor();
+    assert(await control("next").evaluate(node => node === document.activeElement), "lost keyboard focus on the first step");
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await control("guide").waitFor({state: "hidden"});
+    if (await page.locator('#detail[aria-modal="true"]').count()) await page.keyboard.press("Escape");
+    await page.locator("#demo-help:focus").waitFor();
+    await page.keyboard.press("Enter");
+    await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
+    await advance("course", 1);
     await source.getByText("原文", {exact: true}).click();
     await source.getByText(/次の訪問で残薬の確認をお願いします/).waitFor();
     await advance("next", 2);
@@ -179,15 +219,22 @@ export function board(page, version, release = version.tag) {
     await advance("next", 3);
     await prescriptions(3);
     await advance("next", 4);
-    await page.getByRole("button", {name: /09:30/}).first().waitFor();
+    await page.locator(".day-entries .day-planned-target").filter({hasText: "デモ 花子"}).first().waitFor();
     await advance("next", 5);
     await memo.fill(entered.memo);
+    await control("pause").click();
+    await help();
+    await advance("course", 5);
+    assert.equal(await memo.inputValue(), entered.memo, "resuming the guide replaced the unsaved memo");
     await control("prev").click();
     await visible("未保存の入力があります").waitFor();
     await page.getByRole("button", {name: "戻る", exact: true}).last().click();
     await control("hint").filter({hasText: "5 / 5"}).waitFor();
     await control("next").click();
     await control("guide").waitFor({state: "hidden"});
+    await help();
+    await control("course").filter({hasText: "訪問の流れを試す"}).waitFor();
+    await control("open").click();
     assert.equal(await memo.inputValue(), entered.memo, "leaving the guide lost the memo");
     await button("メモを保存").click();
     await visible("保存済み").waitFor();
@@ -202,9 +249,17 @@ export function board(page, version, release = version.tag) {
     await open("messages");
     await visible("朝の薬が何錠残っているか、訪問後にここへ返信してください。").waitFor();
     await button("返信を送信").waitFor();
+    await open("team");
+    await reviewColleague();
+    await open("receipt");
+    await recordReceipt();
     await open("memo");
     await memo.waitFor();
     assert.equal(await memo.inputValue(), entered.memo, "the guide opened another visit");
+    await open("receipt");
+    await page.getByText(/FAX・未入力/).first().waitFor();
+    await page.getByText(entered.clinic, {exact: false}).first().waitFor();
+    assert.equal(await page.getByRole("button", {name: "受取を取り消す", exact: true}).count(), 1);
     await page.setViewportSize(contextOptions.viewport);
   }
   async function showMap() {
