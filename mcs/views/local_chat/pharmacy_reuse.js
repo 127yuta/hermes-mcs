@@ -8,7 +8,7 @@ function hearingRequestOwner(patient) {
   return () => scope() && hc.patient === selected && scopeAllowsPatient(patient) &&
     hc.resident === resident && canConfirmClinical() && rxProfession() === clinical;
 }
-function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels, button}) {
+function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels, button, onState}) {
   const details = el("details", null, "hc-details hearing-reuse", el("summary", "使う欄を選ぶ"));
   const body = el("div"), status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   details.append(body, status);
@@ -36,10 +36,11 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     if (hearingRequests.get(key)?.op === op) hearingRequests.delete(key);
   };
   let loading = false, loaded = false;
-  const dirty = input => {
+  const dirty = (input, state = "未保存") => {
     trackEditor(details, Boolean(input), "聞き取りの反映");
     if (input) changedField.set(details, input);
     else changedField.delete(details);
+    onState?.(input ? state : "");
   };
   const describe = item => [labels[item.purpose], item.office, item.contact, item.label,
     item.valid_from && item.valid_from + "から", item.target_id ? "番号 " + item.target_id + " ・ 第" + item.target_version + "版" :
@@ -94,24 +95,34 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       result.textContent = [target.value, quote, addition.value.trim()].filter(Boolean).join("\n") || "未入力";
       const changed = range || addition.value;
       picker.disabled = Boolean(changed);
-      dirty(changed && (range ? addition : source));
+      if (doubt) dirty(notice, "保存結果を確認");
+      else dirty(changed && (range ? addition : source));
     };
     const choose = (start, end) => {
       if (!current()) return;
       if (!target.ranges.some(([a, b]) => a <= start && start < end && end <= b) ||
           ![...fact.quote].slice(start, end).join("").trim()) {
         status.textContent = external ? "確定記録にある範囲から選んでください。" : "原文から使う部分を選んでください。";
+        partial.open = true;
         source.focus();
         return;
       }
       status.textContent = "";
       range = [start, end];
       update();
+      partial.open = false;
+      addition.focus();
     };
     const pick = button("選択した範囲を引用", () =>
       choose(...[source.selectionStart, source.selectionEnd].map(n => [...fact.quote.slice(0, n)].length)));
-    const choices = target.ranges.map(([a, b]) => button("引用する　" + [...fact.quote].slice(a, b).join(""), () => choose(a, b)));
-    const left = el("div", null, "hearing-source", el("label", "原文", "hc-field", source), pick, ...choices);
+    const words = [...fact.quote];
+    const choices = target.ranges.map(([a, b]) => button(a === 0 && b === words.length ?
+      "選んだ箇所を全文引用する" : "引用する　" + words.slice(a, b).join(""), () => choose(a, b)));
+    const partial = el("details", null, "hc-details", el("summary", "原文から一部分を引用"),
+      el("label", "原文", "hc-field", source), pick);
+    partial.open = !choices.length;
+    const left = el("div", null, "hearing-source", el("strong", external ? "確定記録から引用できる箇所" : "引用できる箇所"),
+      ...choices, partial);
     const right = el("div", null, "hearing-selection", el("strong", "現在の内容"),
       el("p", target.value || "未入力", "hc-memo-old"), el("strong", "引用する部分"), chosen,
       el("label", "職員の加筆", "hc-field", addition), el("strong", "反映後の内容"), result);
@@ -125,8 +136,12 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       picker.focus();
       status.textContent = "";
     };
-    const controls = el("div", null, "hearing-source", button("選択を取り消す", reset));
-    editor.replaceChildren(el("p", describe(target), "hc-quiet"), el("div", null, "hearing-compare", left, right), controls);
+    const controls = el("div", null, "hearing-actions", button("選択を取り消す", reset));
+    const effect = external ? "この宛先の下書きにだけ追記します。送信はしません。" :
+      target.purpose === "profile" ? "患者情報の選んだ欄に直接追記します。" :
+      target.purpose === "carryover" ? "次回の確認事項を追加します。" : "選んだ下書きに追記します。確定はしません。";
+    editor.replaceChildren(el("p", describe(target), "hearing-destination"),
+      el("div", null, "hearing-compare", left, right), el("p", effect, "hearing-scope"), controls);
     let pending = false, doubt = null;
     const notice = el("p", "", "state-note", {role: "status", tabIndex: -1});
     const checklist = () => details.closest(".visit-run")?.querySelector(".record-checklist");
@@ -153,6 +168,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     }
     function unknown(op) {
       doubt = op;
+      dirty(notice, "保存結果を確認");
       invalidate();
       notice.replaceChildren("保存結果が分かりません。入力は残しています。", button("保存結果を確認する", verify));
       notice.focus();
@@ -220,7 +236,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     }
     function decide(decision) {
       if (!current() || pending || doubt) return;
-      if (!range) {notice.textContent = "原文から使う部分を選んでください。"; source.focus(); return;}
+      if (!range) {notice.textContent = "原文から使う部分を選んでください。"; (choices[0] || source).focus(); return;}
       const duplicate = (dataHistory || []).some(r => !r.removed && r.status === "saved" && r.purpose === target.purpose &&
         (target.purpose === "carryover" || r.target_id === target.target_id) && r.field === target.field &&
         r.start === range[0] && r.end === range[1]);
@@ -230,8 +246,10 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       return send({...params, expected_visit_version: visit.version, expected_version: fact.version, operation_id: operation,
         target: target.token, start: range[0], end: range[1], addition: decision === "saved" ? addition.value.trim() : "", decision});
     }
-    controls.prepend(button(target.purpose === "profile" ? "患者情報に追記" : target.purpose === "carryover" ?
-      "次回確認を追加" : "下書きに追記", () => decide("saved")), button("この欄では見送る", () => decide("rejected")));
+    const save = button(target.purpose === "profile" ? "患者情報に追記" : target.purpose === "carryover" ?
+      "次回確認を追加" : "下書きに追記", () => decide("saved"));
+    save.classList.add("button-primary");
+    controls.prepend(save, button("この欄では見送る", () => decide("rejected")));
     editor.append(notice);
     if (resume) {
       range = [resume.start, resume.end];
@@ -240,7 +258,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       invalidate();
     }
     update();
-    (resume ? notice : source).focus();
+    (resume ? notice : choices[0] || source).focus();
   }
   function display(data, resume) {
     const targets = data.targets.filter(t => !t.link);
@@ -293,7 +311,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     try {
       if (recovery) {
         invalidate();
-        if (!recovery.historyOnly) dirty(status);
+        if (!recovery.historyOnly) dirty(status, "保存結果を確認");
         const {op, target} = recovery;
         const response = await verifyReceipt(op);
         if (!current() || hearingRequests.get(key) !== recovery || receiptOnly(recovery, response)) return;

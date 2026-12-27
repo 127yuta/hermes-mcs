@@ -46,12 +46,15 @@ async function compareOnly() {
     const [source, extra] = view.querySelectorAll("textarea");
     const preview = view.querySelector(".hearing-selection");
     assert.match(content(preview), /以前の入力/);
+    assert.match(content(view.querySelector(".hearing-scope")), /この宛先の下書き.*送信はしません/);
+    assert.match(content(view.querySelector(".hearing-destination")), /医師.*医院/);
     assert.doesNotMatch(content(preview), /朝に支援|勤務|居宅への追記/);
     source.selectionStart = 0; source.selectionEnd = 5;
     button(view, "選択した範囲を引用").onclick();
     assert.match(content(view), /確定記録にある範囲/);
     source.selectionStart = source.value.indexOf("朝"); source.selectionEnd = source.value.length;
     button(view, "選択した範囲を引用").onclick();
+    assert.equal(document.activeElement, extra);
     extra.value = "再訪時に確認";
     extra.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     assert.match(content(preview), /以前の入力\n朝に支援\n再訪時に確認/);
