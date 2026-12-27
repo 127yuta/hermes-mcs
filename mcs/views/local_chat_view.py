@@ -857,8 +857,32 @@ def review_posts(view, allowed, project, messages):
                       for mid in ids]}
 
 
-def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None, side=False):
+def _latest_posts(view, project, options):
+    """Match patient_sheet.js: chronological(first timeline page).slice(-3).reverse()."""
+    page = view.read("timeline", project=project, query="", limit=3, **options)
+    # SQL ties NULL with INT64_MIN. The browser puts NULL last and compares numbers as doubles.
+    # Only a page crossing an ambiguous boundary needs the original 50 candidates from this same view.
+    if page["next_cursor"] and any(
+            type(row["posted_at_ts"]) not in (int, float) or abs(row["posted_at_ts"]) >= 2**53
+            or abs(row["message_id"]) >= 2**53 for row in page["items"]):
+        page = view.read("timeline", project=project, query="", limit=50, **options)
+        rows = page["items"]
+        # Preserve the existing browser comparison for malformed, non-numeric legacy timestamps.
+        if all(row["posted_at_ts"] is None or type(row["posted_at_ts"]) in (int, float) for row in rows):
+            def chronological(row):
+                at = row["posted_at_ts"]
+                return (float(at) if at is not None else -math.inf, float(row["message_id"]))
+            # Retain source order for stable browser ties (distinct IDs can round to one number).
+            selected = {row["message_id"] for row in sorted(rows, key=chronological)[-3:]}
+            page["items"] = [row for row in rows if row["message_id"] in selected]
+    page["next_cursor"] = None
+    return page
+
+
+def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None, side=False, latest=False):
     require_project(project, allowed)
+    if latest and (kind != "timeline" or cursor is not None or query or message_id is not None):
+        raise ValueError("bad_arguments")
     if side and kind != "context":
         raise ValueError("bad_arguments")
     if kind == "context":
@@ -902,7 +926,10 @@ def read(view, allowed, kind, project, *, query="", cursor=None, message_id=None
     options = {"channel_projects": projects} if combined else {}
     if kind in ("timeline", "search", "senders", "thread"):
         options["chat_page"] = True
-    result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
+    if latest:
+        result = _latest_posts(view, project, options)
+    else:
+        result = view.read(kind, project=project, query=query, cursor=cursor, message_id=message_id, limit=50, **options)
     if kind in ("timeline", "search", "thread", "senders", "evidence"):
         rows = [result["message"]] if kind == "evidence" else result["items"]
         reads = _PageReads(view, rows)

@@ -385,8 +385,7 @@ function mcsCard(link, current, patientId, pending) {
   const group = link.kind === "facility_group";
   return card(`MCS のやりとり · ${roomName(link)}${group ? `（${groupLabel(link.residents)}）` : ""}`, [...mcsRoomNotices(link), posts, brief], {wide: true, actions: [open]});
 }
-// The posts themselves, beside what was drawn from them. One page of the timeline carries up to 50 whole posts and is
-// a recorded view of the room, so it is read when the reader opens the section, not with every sheet.
+// This is a recorded view of the room. Request the three newest parent posts only on expansion.
 const LATEST_POSTS = 3;
 function latestPosts(link, current, patientId) {
   const list = el("div", null, "sheet-posts-list");
@@ -397,7 +396,7 @@ function latestPosts(link, current, patientId) {
     list.replaceChildren(el("p", "投稿を読込中…", "state-note is-loading", {role: "status"}));
     let timeline, problem = null;
     try {
-      timeline = await readPatientRoom(linkedRoom(patientId, link));
+      timeline = await readPatientRoom(linkedRoom(patientId, link), "latest");
     } catch (error) {
       if (active() && patientScopeDenied(error)) return invalidatePatient();
       problem = error;

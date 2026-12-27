@@ -177,7 +177,7 @@ async function checkSheetLatestPosts() {
   try {
     Object.assign(home, {scope: "all", scopeResolved: null, user: null, patient: 7, actor: 1});
     sandbox.api = async (kind, params) => {
-      assert.deepEqual([kind, params.patient, params.project], ["hc/sheet-timeline", 7, 101]);
+      assert.deepEqual([kind, params.patient, params.project, params.shortcut], ["hc/sheet-timeline", 7, 101, "latest"]);
       reads++; return answer();
     };
     sandbox.openLinkedMessage = async (project, message, from) => opened.push([project, message, from.patient, from.expandOriginal]);

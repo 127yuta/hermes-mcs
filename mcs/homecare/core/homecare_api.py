@@ -785,7 +785,7 @@ def _read_sheet_timeline(db, params, ctx):
     if cursor is not None and (not cursor or expected is None):
         raise ValueError("bad_request")
     shortcut = "shortcut" in params
-    if shortcut and (params["shortcut"] != "1" or cursor is not None or expected is None):
+    if shortcut and (params["shortcut"] not in ("1", "latest") or cursor is not None or expected is None):
         raise ValueError("bad_request")
     # Echo only the caller's own identifier until the current room has been verified.
     missing = {"patient": {"patient_id": patient_id} if "patient" in params else {}, "mcs": {"project_id": None}}
@@ -796,7 +796,7 @@ def _read_sheet_timeline(db, params, ctx):
         project = channel.get("project_id")
         if not project or expected is not None and project != expected:
             return missing
-        timeline = render(channel, timeline=True, cursor=cursor)
+        timeline = render(channel, timeline=True, cursor=cursor, latest=params.get("shortcut") == "latest")
         patient = {"patient_id": patient_id}
         if not cursor and not shortcut:
             row = records.get(db, "patient", patient_id)

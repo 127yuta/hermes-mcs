@@ -335,7 +335,7 @@ def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
     @contextmanager
     def read(projects):
         with (closing(View(snapshot)) if pinned is None else nullcontext(pinned)) as view:
-            def render(link, *, timeline=False, cursor=None, section=None, page=None,
+            def render(link, *, timeline=False, latest=False, cursor=None, section=None, page=None,
                        part=None, source=None, message=None, review=False):
                 from patient_brief import VISIT_SECTIONS
                 project, since = link["project_id"], link["since"]
@@ -349,7 +349,7 @@ def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
                 if review:
                     return local_chat_view.care_review(view, scope, project)
                 if timeline:
-                    return local_chat_view.read(view, scope, "timeline", project, cursor=cursor)
+                    return local_chat_view.read(view, scope, "timeline", project, cursor=cursor, latest=latest)
                 if part is not None:
                     # A post id from the other half of a merged channel must not redirect this read.
                     local_chat_view.require_project(source, scope)

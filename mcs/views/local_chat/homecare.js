@@ -2843,11 +2843,11 @@ function linkedRoom(patient, room, target = "") {
 function openPatientRoom(patient, room, target = "") {
   return openMcs(room.project_id, linkedRoom(patient, room, target));
 }
-async function readPatientRoom(linked) {
+async function readPatientRoom(linked, shortcut = 1) {
   // This is a patient shortcut, not an independent MCS room selection. The link may have changed.
   if (!Number.isSafeInteger(linked.patient) || linked.patient <= 0 ||
       !visibleChannel(linked) || !scopeAllowsPatient(linked.patient)) return null;
-  const data = await api("hc/sheet-timeline", scopeParams({patient: linked.patient, project: linked.project_id, shortcut: 1}));
+  const data = await api("hc/sheet-timeline", scopeParams({patient: linked.patient, project: linked.project_id, shortcut}));
   if (data.patient?.patient_id !== linked.patient || !sameChannel(data.mcs, linked) ||
       data.mcs.kind !== linked.kind || !timelineMatches(linked, data.timeline)) return null;
   return data.timeline;
