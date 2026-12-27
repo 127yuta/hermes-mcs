@@ -12,6 +12,8 @@
     "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
     "mcs/homecare/pharmacy/pharmacy_copy.py",
     "mcs/homecare/pharmacy/pharmacy_registration.py",
+    "mcs/views/local_chat/pharmacy_registration.js",
+    "tests/views/local_chat_dom/suites/rx_registration.js",
     "tests/homecare/test_pharmacy_registration.py",
     "tests/homecare/test_pharmacy_registration_race.py"
   ]

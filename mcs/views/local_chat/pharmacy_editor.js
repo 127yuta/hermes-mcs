@@ -853,7 +853,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return result;
   };
   const comparisonParts = (data, reviewing = false) => {
-    if (reviewing && !data.previous) return [];
+    if (reviewing && !data.previous && data.comparison_state !== "unreadable_direction") return [];
     const parts = [];
     if (data.previous) {
       const source = [dayLabel(data.previous.issued_on), data.previous.institution, data.previous.department].filter(Boolean).join(" ");
@@ -1562,7 +1562,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const confirmable = !current && hc.resident && canConfirmClinical() && rxProfession() &&
         input.lines.length > 0 && input.lines.every(line => line.started_on);
       const box = confirmable ? el("input", null, "", {type: "checkbox", name: "confirm_periods", checked: true}) : null;
+      const decision = current ? null : rxRegistrationReview(patientId, checked, () =>
+        stillReviewing() && before === snapshot() && (!box?.checked || (hc.resident && canConfirmClinical() && rxProfession())));
       const accept = () => {
+        if (decision) return (removed.length ? "項目を外して" : "") + "別処方として登録" + (box?.checked ? "・期間確定" : "");
         if (removed.length) return current ? "項目を外して保存" : box?.checked ? "項目を外して登録・期間確定" : "項目を外して登録";
         return current ? "変更を保存" : box?.checked ? "登録して服用期間を確定" : "処方を登録";
       };
@@ -1589,7 +1592,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
           const instruction = [mix.members.map(member => member.name).join("、"), mix.ratio_text, mix.note].filter(Boolean).join("　");
           details.push([`元の混合${mix.mix_no}`, `${reason}${instruction}`]);
         }
-        controls.unshift(el("p", "混合を続けるには「戻る」を押し、元の薬剤を同じ剤に元の順で並べてください。"),
+        controls.unshift(el("p", `混合を続けるには「${decision?.cancel || "戻る"}」を押し、元の薬剤を同じ剤に元の順で並べてください。`),
           el("label", null, "rx-confirm-periods", release, el("span", "上記の混合指示を解除し、対象薬の混合の印も外す")));
       }
       const prepReason = el("input", null, "", {name: "prep_reason", maxLength: 200});
@@ -1598,8 +1601,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
       choice = await reviewAction({
         prescriptionPages: true,
         title: current ? "処方の変更を確認" : "処方の登録を確認", fields: details, controls,
-        accept: accept(),
-        collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked, prepReason: prepReason.value.trim()},
+        accept: accept(), decision,
+        collect: () => {
+          if ((release && !release.checked) || (carry && !carry.checked)) return null;
+          const registration = decision?.collect();
+          if (decision && !registration) return null;
+          return {confirm: box?.checked, prepReason: prepReason.value.trim(), registration};
+        },
       });
       const unchanged = scope.visible() && canUseRead() && before === snapshot();
       const patientUnchanged = samePatient();
@@ -1619,7 +1627,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
         ...asRequest(input), expected_patient_version: review.expected_patient_version,
         ...(review.expected_allergies_digest ? {expected_allergies_digest: review.expected_allergies_digest} : {}),
       };
-      body.expected_digest = checked.digest;
+      if (decision) {
+        if (!choice.registration) throw new Error("別処方として登録する理由を確認してください。");
+        Object.assign(body, choice.registration);
+      } else body.expected_digest = checked.digest;
       if (choice.prepReason) body.prep_reason = choice.prepReason;
       if (sample) body.entry_stats = sample;
       if (!current && choice?.confirm) body.confirm_periods = true;
@@ -1648,7 +1659,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (current) await rxResolveConflict(current, active, message, openLatest, recheckPatient, true);
       else recheckPatient();
     }
-    if (error.fields?.includes("expected_digest")) {
+    if (error.fields?.includes("expected_digest") || error.fields?.includes("registration_choice")) {
       message.textContent = "処方内容・薬品の照合結果・比較先のいずれかが変わりました。入力を残しています。もう一度確認してください。";
       changed();
     }

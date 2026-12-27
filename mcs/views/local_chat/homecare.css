@@ -1119,9 +1119,23 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-10); margin-bottom: var(--space-4); }
 .rx-entry-info { margin: var(--space-4) 0 var(--space-8); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .rx-patient-caution { margin: 0 0 var(--space-8); padding: var(--space-8) var(--space-10); border-inline-start: 4px solid var(--warn-ink); background: var(--warn-bg); font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; }
+.rx-registration-count { text-wrap: pretty; display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-4) var(--space-12); }
+.rx-registration-count strong { color: var(--ink); }
+.rx-registration-match { background: var(--bg-hover); text-wrap: balance; }
+.rx-registration-match .lookup-id { color: var(--accent-ink); font-weight: 600; }
+.rx-registration-reason {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-8);
+  margin-inline-end: auto; min-width: 0; font-size: var(--fs-sm);
+}
+.rx-registration-reason select { min-height: var(--size-44); max-width: 100%; }
+@media (max-width: 560px) {
+  .rx-registration-reason { flex-basis: 100%; }
+  .rx-registration-reason select { flex: auto; }
+}
 /* Use the available desktop width for the seven columns in prescription reviews. */
 .action-review:has(.rx-table) { width: min(66rem, calc(100% - 24px)); }
 @container review (min-width: 50rem) {
+  .rx-registration-match .lookup-name { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-12); }
   .action-review:has(.rx-table) .kv { grid-template-columns: repeat(2, minmax(4em, max-content) minmax(0, 1fr)); }
   .action-review:has(.rx-table) .kv dt { max-width: 12em; }
 }

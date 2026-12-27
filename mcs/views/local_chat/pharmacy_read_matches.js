@@ -28,6 +28,12 @@ function rxMatchSummary(match, issued) {
     el("small", kind + "ID " + match.id + "・第" + match.version + "版"));
 }
 
+function rxMatchScope(patientId, trigger, current) {
+  const scope = careScopeGuard();
+  return () => trigger.isConnected && !document.hidden && current() && scope() &&
+    hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
+}
+
 function rxMatchButton(patientId, data, current) {
   if (!Array.isArray(data?.matches) || !data.matches.length) return null;
   const trigger = el("button", null, "text-button rx-match-button", {type: "button", "aria-haspopup": "dialog"});
@@ -39,9 +45,7 @@ function rxMatchButton(patientId, data, current) {
       issued: Boolean(next?.record?.issued_on || next?.header?.issued_on)};
     trigger.hidden = !matches.length;
     trigger.textContent = matches.some(match => match?.conflict) ? "候補を確認" : "候補を見る";
-    const scope = careScopeGuard();
-    const valid = () => trigger.isConnected && !document.hidden && current() && scope() &&
-      hc.patient === patientId && scopeAllowsPatient(patientId) && hc.staff.some(row => row.staff_id === hc.actor && row.active);
+    const valid = rxMatchScope(patientId, trigger, current);
     trigger.onclick = () => {
       if (!trigger.hidden && valid()) rxMatchDialog(patientId, comparison, trigger, valid);
     };
@@ -50,10 +54,11 @@ function rxMatchButton(patientId, data, current) {
   return trigger;
 }
 
-function rxMatchDialog(patientId, {matches, more, reading, issued}, trigger, valid) {
-  const title = reading ? "読み取り時の内容と比較" : "入力内容と比較";
+function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, onMismatch}, trigger, valid) {
+  // In a registration review the candidates are already listed. Open one directly for reading only.
+  const title = target ? "既存の処方" : reading ? "読み取り時の内容と比較" : "入力内容と比較";
   const dialog = el("dialog", null, "action-review patient-lookup rx-match-dialog", {"aria-label": title});
-  const close = el("button", "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
+  const close = el("button", target ? "登録確認に戻る" : "閉じる", "text-button", {type: "button", onclick: () => dialog.close()});
   const patient = rxPatient(patientId)[1];
   const head = el("div", null, "lookup-head", el("h2", title), el("p", patient, "state-note"), close);
   const list = el("div", null, "lookup-list", {role: "group", "aria-label": "候補一覧"});
@@ -68,7 +73,7 @@ function rxMatchDialog(patientId, {matches, more, reading, issued}, trigger, val
 
   const open = (match, row) => {
     if (!active() || list.hidden) return;
-    const back = el("button", "候補一覧に戻る", "text-button", {type: "button", onclick: () => {
+    const back = target ? null : el("button", "候補一覧に戻る", "text-button", {type: "button", onclick: () => {
       if (!active()) return;
       reads.cancel();
       detail.hidden = true;
@@ -88,6 +93,7 @@ function rxMatchDialog(patientId, {matches, more, reading, issued}, trigger, val
         if (!Array.isArray(data?.items) || data.items.length !== 1 || rx?.patient_id !== patientId ||
             rx.prescription_id !== match.id || rx.version !== match.version || rx.voided_at !== null ||
             rx.issued_on !== match.issued_on || (rx.dispensed_on ?? null) !== (match.dispensed_on ?? null)) {
+          onMismatch?.();
           view.replaceChildren(readProblem("候補の処方を照合できません。最新の処方歴を確認してください。"));
           return;
         }
@@ -101,7 +107,7 @@ function rxMatchDialog(patientId, {matches, more, reading, issued}, trigger, val
     detail.replaceChildren(el("div", null, "hc-inline", back,
       el("h3", "処方ID " + match.id + "　" + rxSourceName(match), "lookup-name")), view);
     detail.scrollTop = 0;
-    back.focus();
+    (back || close).focus();
     load();
   };
 
@@ -136,5 +142,7 @@ function rxMatchDialog(patientId, {matches, more, reading, issued}, trigger, val
     const form = trigger.closest("form");
     restoreFocus(trigger, form?.querySelector('[name="issued_on"]'), form?.querySelector(".rx-next"));
   };
-  (list.querySelector("button") || close).focus();
+  if (target) open(target, trigger);
+  else (list.querySelector("button") || close).focus();
+  return dialog;
 }

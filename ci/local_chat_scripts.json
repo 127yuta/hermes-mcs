@@ -6713,6 +6713,7 @@
    "provides": [
     "rxMatchButton",
     "rxMatchDialog",
+    "rxMatchScope",
     "rxMatchSummary"
    ],
    "needs": {
@@ -6814,6 +6815,27 @@
      "rxPrepDetails",
      "rxShownForm",
      "rxUsageDetails"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_registration.js",
+   "provides": [
+    "rxRegistrationReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxLabeled",
+     "rxSelect"
+    ],
+    "pharmacy_read_matches.js": [
+     "rxMatchDialog",
+     "rxMatchScope",
+     "rxMatchSummary"
     ]
    },
    "needs_at_load": {}
@@ -6963,6 +6985,9 @@
     ],
     "pharmacy_read_focus.js": [
      "rxReadFocus"
+    ],
+    "pharmacy_registration.js": [
+     "rxRegistrationReview"
     ],
     "pharmacy_history.js": [
      "rxAdministration",

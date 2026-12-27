@@ -533,7 +533,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
 }
 
 function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
-  owner = reviewOwner(), prescriptionPages = false}) {
+  owner = reviewOwner(), prescriptionPages = false, decision = null}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -556,6 +556,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   const details = el("div", null, "review-details", {role: "region", "aria-label": "確認内容"}, header);
   const evidence = el("div", null, "review-content");
   details.append(evidence);
+  if (decision) evidence.append(...decision.evidence);
   if (estimate) evidence.append(estimate);
   if (fields.length) evidence.append(kv(fields));
   if (description) evidence.append(el("p", description));
@@ -573,7 +574,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   cancel.onclick = () => dialog.close();
   details.tabIndex = -1;
   details.autofocus = true;
-  form.append(el("div", null, "review-actions", cancel, send));
+  const actions = el("div", null, "review-actions", cancel, send);
+  if (decision) {
+    cancel.textContent = decision.cancel;
+    decision.bind(send);
+    form.append(el("div", null, "review-actions", decision.field, actions));
+  } else form.append(actions);
   dialog.append(form);
   document.body.append(dialog);
   return new Promise(resolve => {
@@ -586,6 +592,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     form.onsubmit = event => {
       event.preventDefault();
+      if (send.disabled) return;
       if (input) input.oninput();
       // One problem per radio group: every radio of an unanswered group reports itself.
       const refused = [...form.querySelectorAll("input, textarea, select")]

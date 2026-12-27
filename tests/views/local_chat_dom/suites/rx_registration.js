@@ -1,0 +1,260 @@
+"use strict";
+// The same review owns the preview, the decision and the write for all three entry routes.
+const assert = require("node:assert/strict");
+const {sandbox, Element, document, content, button, settle} = require("../runtime");
+const {rxWorkspaceHarness, rxElectronicLine, rxFillLine, rxChecked, rxPreviousRecord, RX_TEST_AM} = require("../rx_support");
+const {whenPharmacy, collected} = require("../registry");
+
+const preview = "pharmacy/prescription.preview", create = "pharmacy/prescription.create", history = "hc/pharmacy/prescriptions";
+const day = "2026-12-19";
+const existing = rxPreviousRecord({issued_on: day, prescription_id: 21});
+const match = {kind: "prescription", id: 21, version: 3, issued_on: day, date_basis: "issued", dispensed_on: null,
+  institution: existing.institution, department: existing.department, conflict: true, reason: "same_source",
+  differences: {drug: "different", usage: "different", days: "different"}};
+const reference = {...match, reason: "same_drugs", conflict: false, institution: "合成別医院", id: 99};
+const digests = {additional: "c".repeat(64), other_department: "d".repeat(64), distinct: "e".repeat(64)};
+const registration = {review: "a".repeat(64), count: 1, digests};
+const conflict = {registration, matches: [match, reference], more_matches: false};
+const submit = form => form.onsubmit({preventDefault() {}});
+const reasonOf = dialog => dialog.querySelector('[name="registration_reason"]');
+
+async function withRegistration(test, route = "manual", pharmacist = false) {
+  const {reviewAction, ResizeObserver} = sandbox, {showModal, close} = Element.prototype, focus = document.activeElement;
+  const h = rxWorkspaceHarness({pharmacist}), dialogs = [];
+  const data = {read_id: "synthetic", source_kind: "techo", source_version: "08", date_basis: "dispensed", dispensed_on: "2026-12-20",
+    record: {issued_on: "", institution: existing.institution, department: "", prescriber: "", prescription_kind: "",
+      lines: [rxElectronicLine("合成錠", {selection_digest: "f".repeat(64)})], product_units: {"1": "錠"},
+      direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}, checks: []};
+  const read = route === "read";
+  let form;
+  try {
+    sandbox.reviewAction = reviewAction;
+    sandbox.ResizeObserver = class {observe() {} disconnect() {}};
+    Element.prototype.showModal = function() {this.open = true; dialogs.push(this);};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    const previous = rxPreviousRecord();
+    if (route === "copy") h.answers[history] = {items: [previous], previous: [previous], more: false};
+    h.writes[preview] = sent => rxChecked(sent, conflict);
+    if (read) h.writes[create] = ({values}) => ({ok: true, data: {record: {...values, prescription_id: 88, version: 1,
+      entry_method: "read", dispensed_on: data.dispensed_on, issued_on_basis: "manual", read_source_kind: "techo",
+      read_source_version: "08", rp_numbers: [1]}}});
+    form = h.run("rxForm")(1, read ? data.record : null, () => {}, read ? {origin: {kind: "read", label: "お薬手帳"}, read: data} : {});
+    await settle();
+    if (route === "copy") {await form.querySelector(".rx-do").onclick(); await settle();}
+    h.type(form, day, form.querySelector('[name="issued_on"]'));
+    if (route === "manual") {
+      h.type(form, existing.institution, form.querySelector('[name="institution"]'));
+      await rxFillLine(h, form, rxElectronicLine("別の合成薬"));
+    }
+    const open = async () => {
+      const before = dialogs.length, done = submit(form);
+      await settle();
+      assert.equal(dialogs.length, before + 1, content(form.querySelector(".rx-next")));
+      const dialog = dialogs.at(-1), action = dialog.querySelector(".button-primary");
+      const reason = reasonOf(dialog);
+      const choose = value => {reason.value = value; reason.onchange();};
+      return {dialog, done, action, reason, choose, confirm: () => submit(dialog.querySelector("form"))};
+    };
+    await test({h, form, open, dialogs});
+  } finally {
+    for (const dialog of dialogs.reverse()) if (dialog.open) dialog.close();
+    form?.remove();
+    sandbox.ResizeObserver = ResizeObserver;
+    Object.assign(Element.prototype, {showModal, close});
+    document.activeElement = focus;
+    h.restore();
+  }
+}
+
+async function separateRegistration() {
+  for (const [route, reason] of [["manual", "distinct"], ["copy", "other_department"], ["read", "additional"]]) {
+    await withRegistration(async ({h, open, dialogs}) => {
+      const review = await open();
+      assert.match(content(review.dialog), /同じ交付日の処方.*1件.*処方と調剤作業が各1件/s);
+      assert.match(content(review.dialog), /薬・用法・日数は異なる.*既存を開く/s);
+      assert.doesNotMatch(content(review.dialog), /合成別医院/);
+      assert.equal(review.dialog.querySelectorAll(".button-primary").length, 1);
+      assert.equal(review.action.textContent, "別処方として登録");
+      assert.equal(review.reason.value, "");
+      assert.ok(review.action.disabled);
+      review.confirm();
+      review.choose("unknown");
+      review.confirm();
+      assert.ok(review.dialog.open);
+      assert.equal(h.created().length, 0);
+      review.choose(reason);
+      assert.equal(review.action.disabled, false);
+      review.confirm();
+      await review.done;
+      assert.equal(dialogs.length, 1);
+      assert.equal(h.created().length, 1);
+      const body = h.created()[0][1];
+      assert.deepEqual(body.registration_choice, {action: "separate", reason, review: registration.review});
+      assert.equal(body.expected_digest, digests[reason]);
+      assert.equal(body.expected_patient_version, 2);
+      assert.equal(body.values.registration_choice, undefined);
+      assert.equal(body.values.registration_reason, undefined);
+      if (route === "copy") {
+        assert.equal(body.values.copied_from, 7);
+        assert.equal(body.expected_source_version, 3);
+      }
+      if (route === "read") assert.deepEqual(body.read, {id: "synthetic", row_ids: [1], excluded: []});
+    }, route);
+  }
+}
+
+async function openExistingRegistration() {
+  await withRegistration(async ({h, form, open, dialogs}) => {
+    const review = await open();
+    const row = review.dialog.querySelector(".rx-registration-match");
+    h.answers[history] = {items: [existing]};
+    const before = h.reads.length;
+    review.choose("additional");
+    row.focus(); row.click();
+    await settle();
+    const view = dialogs.at(-1);
+    assert.deepEqual(h.reads.slice(before), [[history, {patient: 1, id: 21}]]);
+    assert.match(content(view), /見本錠A 5mg/);
+    assert.equal(view.querySelector("form"), null);
+    assert.equal(review.reason.value, "");
+    assert.ok(review.action.disabled);
+    review.confirm();
+    assert.ok(review.dialog.open);
+    button(view, "登録確認に戻る").click();
+    assert.equal(document.activeElement, row);
+    assert.equal(review.reason.value, "");
+    assert.ok(review.action.disabled);
+    button(review.dialog, "中止").click();
+    await review.done;
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "別の合成薬");
+    assert.equal(h.created().length, 0);
+    assert.equal(h.updated().length, 0);
+  });
+}
+
+async function changedRegistration() {
+  await withRegistration(async ({h, form, open, dialogs}) => {
+    h.answers[history] = {items: [{...existing, version: 4, note: "変更後のメモ"}]};
+    const first = await open();
+    first.dialog.querySelector(".rx-registration-match").click();
+    await settle();
+    const view = dialogs.at(-1);
+    assert.match(content(view), /照合できません/);
+    assert.doesNotMatch(content(view), /変更後のメモ/);
+    view.close();
+    assert.match(content(first.dialog), /もう一度確認してください/);
+    first.choose("distinct");
+    first.confirm();
+    assert.ok(first.action.disabled);
+    first.dialog.close();
+    await first.done;
+    assert.equal(h.created().length, 0);
+    h.writes[create] = () => ({ok: false, data: {error: "invalid_fields", fields: ["expected_digest"], request_key_unused: true}});
+    const second = await open();
+    second.choose("additional");
+    second.confirm();
+    await second.done;
+    assert.equal(h.created().length, 1);
+    assert.match(content(form.querySelector(".rx-next")), /入力を残しています。もう一度確認/);
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "別の合成薬");
+    const third = await open();
+    assert.equal(third.reason.value, "");
+    assert.ok(third.action.disabled);
+    third.confirm();
+    third.dialog.close();
+    await third.done;
+    assert.equal(h.created().length, 1);
+  });
+}
+
+async function registrationEvidence() {
+  await withRegistration(async ({h, form, open, dialogs}) => {
+    const matches = Array.from({length: 5}, (_, i) => ({...match, id: 21 + i, reason: "same_institution"}));
+    const all = {...conflict, matches, more_matches: true, registration: {...registration, count: 7}};
+    for (const fields of [{...conflict, registration: undefined}, {...conflict, registration: {...registration, review: ""}},
+      {...conflict, registration: {...registration, digests: {...digests, distinct: "invalid"}}}, {...all, more_matches: false},
+      {...conflict, matches: [{...match, version: 0}]}, {...conflict, matches: [{...match, issued_on: "2026-12-15"}]}]) {
+      h.writes[preview] = sent => rxChecked(sent, fields);
+      await submit(form);
+      assert.equal(dialogs.length, 0);
+      assert.match(content(form.querySelector(".rx-next")), /同じ交付日の処方を照合できません/);
+    }
+    h.writes[preview] = sent => rxChecked(sent, {...all, previous: null, comparison_state: "unreadable_direction"});
+    const review = await open();
+    assert.match(content(review.dialog), /前回の処方の用法を読み取れないため/);
+    assert.doesNotMatch(content(review.dialog), /比べる前回の処方はありません/);
+    assert.match(content(review.dialog), /7件のうち5件を表示.*診療科は未確認/s);
+    assert.equal(review.dialog.querySelectorAll(".rx-registration-match").length, 5);
+    assert.equal(review.dialog.querySelectorAll('[name="registration_reason"]').length, 1);
+    review.choose("distinct");
+    h.model.actor = 2;
+    const before = h.reads.length;
+    review.dialog.querySelector(".rx-registration-match").click();
+    assert.equal(h.reads.length, before);
+    review.confirm();
+    if (review.dialog.open) review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function registrationPeriods() {
+  await withRegistration(async ({h, form, open}) => {
+    h.type(form, day, form.querySelector('[name="start_all"]'));
+    const review = await open();
+    const box = review.dialog.querySelector('[name="confirm_periods"]');
+    assert.ok(box.checked);
+    assert.match(review.action.textContent, /別処方として登録・期間確定/);
+    box.checked = false;
+    box.onchange();
+    assert.equal(review.action.textContent, "別処方として登録");
+    assert.ok(review.action.disabled);
+    box.checked = true;
+    box.onchange();
+    review.choose("additional");
+    h.model.staff[0].qualifications = [];
+    review.confirm();
+    assert.ok(review.action.disabled);
+    assert.match(content(review.dialog), /もう一度確認/);
+    review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length, 0);
+  }, "manual", true);
+}
+
+async function lateRegistrationRead() {
+  await withRegistration(async ({h, open, dialogs}) => {
+    const review = await open();
+    let release;
+    h.answers[history] = () => new Promise(resolve => {release = resolve;});
+    review.dialog.querySelector(".rx-registration-match").click();
+    const view = dialogs.at(-1);
+    assert.match(content(view), /読み込んでいます/);
+    view.close();
+    release({items: [existing]});
+    await settle();
+    assert.equal(view.querySelector(".rx-read"), null);
+    assert.ok(review.action.disabled);
+    review.dialog.close();
+    await review.done;
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function referenceOnlyRegistration() {
+  await withRegistration(async ({h, open}) => {
+    h.writes[preview] = sent => rxChecked(sent, {matches: [reference], more_matches: false});
+    const review = await open();
+    assert.equal(review.reason, null);
+    assert.equal(review.action.textContent, "処方を登録");
+    review.confirm();
+    await review.done;
+    const body = h.created()[0][1];
+    assert.equal(body.expected_digest, "b".repeat(64));
+    assert.equal(body.registration_choice, undefined);
+  });
+}
+
+module.exports = [separateRegistration, openExistingRegistration, changedRegistration, registrationEvidence,
+  registrationPeriods, lateRegistrationRead, referenceOnlyRegistration]
+  .map(test => whenPharmacy(collected("1610 " + test.name, test)));
