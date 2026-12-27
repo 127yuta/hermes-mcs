@@ -1435,7 +1435,8 @@ async function checkRowAfterVisitDone() {
     assert.ok(wrap.querySelector(".visit-run"), "what follows the visit stays open");
     assert.equal(wrap.querySelector(".visit-card"), card, "the card itself stays, with the links to it");
     assert.match(content(card), /実施[\s\S]*実際 10:05〜10:40/);
-    assert.doesNotMatch(content(card), /予定|連絡済み/);
+    assert.match(content(card.querySelector(".visit-time")), /予定\s*10:00/);
+    assert.doesNotMatch(content(card.querySelector(".visit-body")), /予定|連絡済み/);
     assert.match(card.className, /visit-done/);
     assert.equal(wrap.querySelector(".visit-move-toggle"), null, "a visit that is done is not moved from here");
     assert.ok(sandbox.hasEditors(host) && typing.isConnected);
@@ -1719,7 +1720,7 @@ async function checkVisitSplitHistory() {
     assert.equal(checks.closest("form"), null);
     assert.equal(document.activeElement, checks);
     for (const key of ["31", "32"]) {
-      const detail = find(checks, n => n.tagName === "summary" && n.textContent.includes("使用回" + key)).parentNode;
+      const detail = find(checks, n => n.tagName === "summary" && content(n).includes("使用回" + key)).parentNode;
       detail.open = true;
       detail.ontoggle();
       const mode = detail.querySelector('[name="action"]');
@@ -1893,6 +1894,11 @@ async function checkVisitActualTimesDisplay() {
     const box = run('el("div")');
     const items = [{...base, visit_id: 21, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1},
       {...base, visit_id: 22, actual_start_time: null, actual_end_time: null, actual_end_next_day: null}];
+    assert.match(card(items[0]), /予定\s*23:30[\s\S]*実際 23:40〜翌 00:25/);
+    const grid = sandbox.timeGrid(base.visit_date, items, [], []);
+    const slots = grid.querySelectorAll(".time-grid-visit");
+    assert.match(content(slots[0]), /予定 23:30[\s\S]*実際 23:40〜翌 00:25/);
+    assert.doesNotMatch(content(slots[1]), /実際|予定 23:30/);
     assert.match(content(sandbox.visitItem(items[0])), /予定 23:30[\s\S]*実際 23:40〜翌 00:25/);
     assert.doesNotMatch(content(sandbox.visitItem(items[1])), /実際|予定 23:30/);
     const withoutPlan = content(sandbox.visitItem({...items[0], start_time: null}));
@@ -3208,6 +3214,7 @@ async function checkVisitPeriods(visit) {
     assert.equal(requests[0][1].from, "2028-02-01");
     assert.equal(requests[0][1].kind, kind);
     assert.equal(last().get("owner"), "mine");
+    assert.match(content(page().querySelector(".week-summary")), /合成 一の月計[\s\S]*予定 2件/);
     assert.match(cell().getAttribute("aria-label"), /予定 2件/);
     assert.doesNotMatch(content(page()), /中止 1件/);
     const owner = page().querySelector(".day-staff").querySelector("select");
@@ -3272,6 +3279,18 @@ async function checkVisitPeriods(visit) {
     await cell().onclick();
     assert.equal(page().querySelector(".day-visits").selectedStaff(), "all");
     assert.equal(page().querySelectorAll(".visit-card").length, 1);
+    // On desktop the default month includes staff other than the operator. A day must keep that selection.
+    home.dayStaff = null;
+    const regular = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/schedule" ? {events: [], visits: [
+      visit(1, "09:00", null, day), {...visit(2, "09:00", null, day), staff_id: 2, staff_name: "合成 二"}]} : regular(path, params);
+    await run("showDay")(day, {period: {mode: "month", kind, hideCancelled: true}});
+    assert.equal(page().querySelector(".day-staff").querySelector("select").value, "all");
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), "all");
+    assert.equal(page().querySelectorAll(".visit-card").length, 2);
+    assert.equal(last().get("kind"), kind);
+    assert.equal(last().get("cancelled"), "hide");
     sandbox.api = async () => ({days: days.slice(0, 28)});
     await run("showDay")(day, {period});
     assert.match(content(page()), /この月の訪問件数を取得できませんでした/);
@@ -3752,6 +3771,7 @@ async function checkDayScheduleAndOutput() {
     const tabs = page().querySelector(".day-staff").querySelectorAll("button");
     const selectTab = name => tabs.find(item => item.textContent === name).onclick();
     await selectTab("合成 二");
+    assert.match(dates[0].getAttribute("aria-label"), /合成 二 件数を読込中/);
     finish(); await shown;
     assert.match(content(summary), /合成 二の7日間.*予定 3件.*実施 1件.*中止 1件/s);
     assert.match(dates[0].getAttribute("aria-label"), /合成 二 予定0件 実施1件/);

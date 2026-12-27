@@ -116,21 +116,24 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
   const month = calendarMonthOf(date), from = calendarStart(month);
   const days = Array.from({length: Number(calendarEnd(month).slice(-2))}, (_, i) => ({date: shiftDay(from, i)}));
   shell.heading("訪問予定", "", [], [], calendarTitle(month));
-  const open = (next, key) => change(next, {...period, mode: "day", from: next}, key);
+  const held = heldVisitStaff(), roster = visitStaffOptions(held);
+  const owner = pickList([["all", "全員"], ...roster, ["none", "担当未定"]]);
+  // The month can default to all staff while the day would otherwise open on the operator.
+  const selectedStaff = () => ["all", "none"].includes(owner.value) ? owner.value : Number(owner.value);
+  const open = (next, key) => change(next, {...period, mode: "day", from: next,
+    owner: owner.disabled ? period.owner : visitOwnerKey(selectedStaff())}, key);
   const move = (next, key) => change(next, period, key);
   const step = (label, offset) => {
     const next = sameDayOfMonth(date, offset);
     return el("button", label, "button", {type: "button", disabled: !CALENDAR_MONTH.test(calendarMonthOf(next)),
       onclick: () => move(next, "month-day")});
   };
-  const held = heldVisitStaff(), roster = visitStaffOptions(held);
-  const owner = pickList([["all", "全員"], ...roster, ["none", "担当未定"]]);
   owner.setAttribute("aria-label", "月の訪問件数を担当で絞る");
   const nav = el("div", null, "calendar-moves", step("前の月", -1),
     el("button", "今月", "button", {type: "button", onclick: () => move(siteToday(), "month-day")}), step("次の月", 1),
     el("button", dayLabel(date) + "の予定", "button", {type: "button", onclick: () => open(date, "day-date")}),
     visitPeriodFilters(period, next => change(date, next, "period-filter")));
-  const status = el("p", "月の件数を読み込んでいます。", "hc-quiet", {role: "status"});
+  const status = el("p", "月の件数を読み込んでいます。", "week-summary", {role: "status", "aria-atomic": "true"});
   const body = el("div");
   owner.disabled = true;
   nav.append(el("div", null, "day-staff", owner));
@@ -169,14 +172,18 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
     }
     const grid = monthCalendar({month, months: 1, today: siteToday(), marks, selected: date,
       pick: next => open(next, "day-date"), show: (_, next) => move(next, "month-day")});
-    status.textContent = Object.entries(sums).filter(([key]) => !period.hideCancelled || key !== "cancelled")
-      .map(([key, n]) => VISIT_STATUS[key] + " " + n + "件").join("・") + "。日付を選ぶと予定を開きます。";
+    const who = selectedStaff();
+    const label = who === "all" ? "全員" : who === "none" ? "担当未定" : staffLabel(who);
+    status.replaceChildren(el("strong", label + "の月計"),
+      ...Object.entries(sums).filter(([key]) => !period.hideCancelled || key !== "cancelled")
+        .map(([key, n]) => el("span", VISIT_STATUS[key] + " " + n + "件", "week-" + key)),
+      el("span", "日付を選ぶと予定を開きます。", "sr-only"));
     body.replaceChildren(grid);
     if (keep) grid.focusDay(date);
   };
   owner.onchange = () => {
     if (!current()) return;
-    chooseVisitOwner(period, keys.has(owner.value) ? Number(owner.value) : owner.value);
+    chooseVisitOwner(period, selectedStaff());
     draw(false);
   };
   draw(focus === "month-day" && document.activeElement === document.body);
@@ -477,12 +484,13 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   let rows = days, busy = loading, who = "all", name = "全員";
   const draw = () => {
     const detailed = who !== "all" && rows[0]?.by_staff != null;
-    const owner = detailed ? (who === "none" ? "担当未定" : name) : "全員";
+    const scoped = detailed || (who !== "all" && rows[0]?.planned == null);
+    const owner = scoped ? (who === "none" ? "担当未定" : name) : "全員";
     const caption = owner + "の訪問件数・7日間";
     strip.setAttribute("aria-label", caption);
     const counts = ["planned", "done"].map(status => [status, VISIT_STATUS[status]]);
     if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", VISIT_STATUS.cancelled]);
-    const keyLabel = detailed ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
+    const keyLabel = scoped ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
     labels.replaceChildren(el("span", keyLabel), ...counts.map(([, word]) => el("span", word)));
     const sums = counts.map(() => 0);
     rows.forEach((day, index) => {
@@ -500,7 +508,7 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
       button.setAttribute("aria-label", `${when} ${owner} ${busy ? "件数を読込中" : totals.join(" ")}`);
     });
     if (busy) summary.textContent = "7日分の件数を読み込んでいます。";
-    else if (!sums.every(Number.isSafeInteger)) summary.textContent = "7日分の件数は未取得です。";
+    else if (!sums.every(Number.isSafeInteger)) summary.textContent = owner + "の7日分の件数は未取得です。";
     else summary.replaceChildren(el("strong", owner + "の7日間"),
       ...counts.map(([key, word], i) => el("span", word + " " + sums[i] + "件", "week-" + key)));
     strip.setAttribute("aria-busy", String(busy));
@@ -508,7 +516,7 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   strip.showCounts = records => {rows = records; busy = false; draw();};
   strip.pickStaff = (key, label) => {
     who = key; name = label;
-    if (!busy) draw();
+    draw();
   };
   draw();
   return strip;
@@ -672,7 +680,10 @@ function visitCard(visit) {
   if (visit.absence_kind) body.append(el("span", {hospital: "入院中", overnight: "外泊中", short_stay: "短期入所中", pause: "休止中"}[visit.absence_kind] || "不在期間", "visit-caution"));
   if (visit.caution_note) body.append(el("span", `⚠ ${visit.caution_note}`, "visit-caution"));
   if (visit.note) body.append(el("span", visit.note.split("\n")[0], "visit-note"));
-  box.append(el("span", visit.start_time || "時刻未定", visit.start_time ? "visit-time" : "visit-time visit-time-none"), body);
+  const clock = el("span", null, visit.start_time ? "visit-time" : "visit-time visit-time-none");
+  if (actual) clock.append(el("span", "予定", "visit-time-none"), el("br"));
+  clock.append(visit.start_time || "時刻未定");
+  box.append(clock, body);
   return box;
 }
 
@@ -1514,7 +1525,7 @@ function revealTimeCell(button, block = "nearest") {
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id + (v.joined ? ":" + v.staff_id : ""),
-      gridTime: gridVisitTime(v), label: visitIdentity(v),
+      gridTime: gridVisitTime(v), actual: visitActualText(v), label: visitIdentity(v),
       gridState: [VISIT_STATUS[v.status] || v.status, v.joined && "同行", visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
@@ -1574,7 +1585,9 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
         dayChartLink(link, item);
       } else link = el("span", null, "time-grid-event");
       link.gridKey = item.gridKey;
-      if (time) link.append(el("b", time, "time-grid-range"));
+      if (item.actual) link.append(el("b", "予定 " + (time || "時刻未定"), "time-grid-range"),
+        el("span", item.actual, "visit-actual-time"));
+      else if (time) link.append(el("b", time, "time-grid-range"));
       link.append(el("span", item.label));
       if (item.gridState?.length) link.append(el("span", null, "time-grid-state",
         item.gridState.map(text => el("span", text))));
