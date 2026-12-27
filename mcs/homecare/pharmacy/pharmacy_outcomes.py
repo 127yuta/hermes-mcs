@@ -18,7 +18,7 @@ PAGE = 25
 
 # Replacing prescription lines may reuse a position for a different drug. Even an unchanged
 # position belongs to its original edition until reviewed again by a pharmacist.
-_PROPOSALS = """
+_PROPOSAL_ROWS = """
 SELECT i.patient_id,i.inquiry_id,i.version AS inquiry_version,i.channel,i.status,i.sent_at,i.target_drug,
        i.content,i.rationale,i.answered_at,i.answer,i.answer_source,i.reflected_scope,
        i.prescription_id,i.reflected_prescription_id,i.reflected_version,
@@ -27,8 +27,9 @@ SELECT i.patient_id,i.inquiry_id,i.version AS inquiry_version,i.channel,i.status
 FROM pharmacy_inquiries i
 LEFT JOIN pharmacy_prescriptions t ON i.prescription_id=t.prescription_id AND i.patient_id=t.patient_id
 LEFT JOIN pharmacy_prescriptions r ON i.reflected_prescription_id=r.prescription_id AND i.patient_id=r.patient_id
-WHERE i.patient_id=? AND i.kind='proposal' AND i.sent_at IS NOT NULL
+WHERE i.kind='proposal' AND i.sent_at IS NOT NULL
 """
+_PROPOSALS = _PROPOSAL_ROWS + " AND i.patient_id=? "
 
 
 _LIVE = """
@@ -39,6 +40,30 @@ _LIVE = """
         WHERE NOT p.cancelled AND NOT EXISTS (
             SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id))
 """
+
+
+_PENDING = _LIVE + """,
+    reviewable AS (
+        SELECT x.* FROM live x WHERE x.use_id IS NULL OR EXISTS (
+            SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct')),
+    pending AS (
+        SELECT x.* FROM reviewable x LEFT JOIN pharmacy_prescription_lines l
+        ON l.prescription_id=x.prescription_id AND l.position=x.position
+        WHERE NOT EXISTS (SELECT 1 FROM reviewable a
+            WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
+            AND a.position IS x.position AND a.kind='assessment'
+            AND CASE WHEN l.line_kind='prn' AND x.kind='use' AND x.result='used' AND x.source_kind='direct'
+                     THEN a.use_id=x.outcome_id ELSE 1 END))
+"""
+
+
+def pending_reviews(db, patients):
+    """Dated items for the caller's patient scope, without loading each patient's proposal history."""
+    clause, args = homecare_links.patients_clause(patients, "i.patient_id")
+    return [dict(row) for row in db.execute(f"""
+        WITH proposals AS ({_PROPOSAL_ROWS}{clause} AND i.status!='rejected'), {_PENDING}
+        SELECT patient_id,outcome_id,version,inquiry_id,inquiry_version,review_on
+        FROM pending WHERE review_on!='' ORDER BY review_on,outcome_id""", args)]
 
 
 def direct_uses(db, patient):
@@ -134,13 +159,7 @@ def read(db, params, ctx):
         # A quote or second-hand account does not create another use awaiting assessment.
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
-             EXISTS (SELECT 1 FROM reviewable x LEFT JOIN pharmacy_prescription_lines l
-                 ON l.prescription_id=x.prescription_id AND l.position=x.position
-                 WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
-                 SELECT 1 FROM reviewable a WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
-                 AND a.position IS x.position AND a.kind='assessment'
-                 AND CASE WHEN l.line_kind='prn' AND x.kind='use' AND x.result='used' AND x.source_kind='direct'
-                          THEN a.use_id=x.outcome_id ELSE 1 END)))""",
+             EXISTS (SELECT 1 FROM pending x WHERE x.inquiry_id=p.inquiry_id))""",
     }
     selected = params.get("filter", "all")
     condition = conditions.get(selected) if isinstance(selected, str) else None
@@ -169,10 +188,7 @@ def read(db, params, ctx):
         args.append(json.dumps([item["carryover_id"] for item in plans]))
     offset = page_offset(params)
     items = [dict(row) for row in db.execute(f"""
-        WITH proposals AS ({_PROPOSALS}{where}), {_LIVE},
-        reviewable AS (
-            SELECT x.* FROM live x WHERE x.use_id IS NULL OR EXISTS (
-                SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct'))
+        WITH proposals AS ({_PROPOSALS}{where}), {_PENDING}
         SELECT p.*,count(*) OVER () AS total FROM proposals p WHERE {condition}
         ORDER BY p.inquiry_id DESC LIMIT ? OFFSET ?""", (*args, PAGE, offset))]
     count = items[0]["total"] if items else 0

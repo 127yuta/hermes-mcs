@@ -172,6 +172,10 @@ def test_review_date_is_independent_of_postponement_and_completion(db, case):
     upcoming = kit.visits.create(db, kit.REGISTRY, dict(fields, visit_date="2026-12-11"), actor=actor)
     append(db, case, 0, dict(USE, result="unknown", review_on="2026-12-11"), carryover_id=carry)
     assert not read(db, pid, filter="undated")["items"]
+    assert not pharmacy_outcomes.pending_reviews(db, set())
+    due, = pharmacy_outcomes.pending_reviews(db, {pid})
+    assert due["patient_id"] == pid and due["review_on"] == "2026-12-11"
+    assert pharmacy_outcomes.pending_reviews(db, None) == [due]
     kit.visits.update(db, kit.REGISTRY, upcoming["visit_id"], {"visit_date": "2026-12-22"},
                       expected_version=upcoming["version"], actor=actor)
     for _ in range(2):
@@ -180,6 +184,7 @@ def test_review_date_is_independent_of_postponement_and_completion(db, case):
         assert (event["result"], event["review_on"], event["observed_at"]) == ("unknown", "2026-12-11", USE["observed_at"])
     assert not db.execute("SELECT 1 FROM visit_carryover_marks WHERE carryover_id=?", (carry,)).fetchone()
     append(db, case, 1, dict(REVIEW, review_on="2026-12-29"))
+    assert not pharmacy_outcomes.pending_reviews(db, {pid})
     rows = read(db, pid, planned="1")["items"][0]["history"]
     assert [r["review_on"] for r in rows] == ["2026-12-11", "2026-12-29"]
     assert rows[-1]["observed_at"] == REVIEW["observed_at"] and not rows[-1]["carryover_id"]

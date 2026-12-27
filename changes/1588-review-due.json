@@ -1,0 +1,6 @@
+{
+  "category": "changed",
+  "title": "確認期限のある未評価の記録をまとめて照合",
+  "summary": "当日の確認と提案の履歴で、未評価と判断する条件をそろえました。頓用は同じ使用回に結んだ評価だけを反映します。確認予定日のない記録や閲覧できない患者は期限の一覧に含みません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_outcomes.py"]
+}
