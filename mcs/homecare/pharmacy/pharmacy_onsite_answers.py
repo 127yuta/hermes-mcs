@@ -48,6 +48,10 @@ def attach(row, phones, missing):
                            and not row["recheck"] and row["order"] == "earlier")
 
 
+def siblings(row, peers):
+    return (item for item in peers.values() if item["source"] == "carryover" and item["id"] == row["id"])
+
+
 def _handover(db, visit, row, action, note, peers):
     """Reuse the open handover. Its final mark covers all scopes, never the first of several uses."""
     actor = visit["staff_id"]
@@ -55,21 +59,22 @@ def _handover(db, visit, row, action, note, peers):
     if row["source"] != "carryover":
         previous = row.get("carryover_id")
         if previous or checked:
-            return previous
+            return previous, None
         return homecare_carryovers.add(db, visit["visit_id"], {
-            "body": note, "expected_visit_version": visit["version"]}, actor=actor)["carryover_id"]
+            "body": note, "expected_visit_version": visit["version"]}, actor=actor)["carryover_id"], None
     key = int(row["id"])
     if row["order"] != "earlier":
         raise records.InvalidFields(["visit"])
     if checked and row.get("multiple") and any(
-            other["key"] != row["key"] and other["source"] == "carryover" and other["id"] == row["id"]
-            and other.get("action") != "checked" for other in peers.values()):
-        return key
+            other["key"] != row["key"] and other.get("action") != "checked" for other in siblings(row, peers)):
+        return key, None
     if checked or not row["carried_here"]:
-        homecare_carryovers.mark(db, key, visit["visit_id"], {
+        mark = homecare_carryovers.mark(db, key, visit["visit_id"], {
             "action": "checked" if checked else "carried", "expected_source_version": row["from_version"],
             "expected_visit_version": visit["version"], "expected_version": row["mark_version"], "note": note}, actor=actor)
-    return key
+        if checked and row.get("multiple"):
+            return key, mark["mark_id"]
+    return key, None
 
 
 def decide(db, visit, row, values, peers):
@@ -86,6 +91,7 @@ def decide(db, visit, row, values, peers):
     note = records.text_field(values, bad, "note", 200, required=True)
     if bad:
         raise records.InvalidFields(bad)
-    ident = row.get("carryover_id") if action == "reopen" else _handover(db, visit, row, action, note, peers)
+    ident, mark_id = ((row.get("carryover_id"), None) if action == "reopen" else
+                      _handover(db, visit, row, action, note, peers))
     return dict(action=action, methods=row["methods"], reason=row["reason"], note=note,
-                completed=row["methods"] if action == "checked" else [], carryover_id=ident)
+                completed=row["methods"] if action == "checked" else [], carryover_id=ident), mark_id

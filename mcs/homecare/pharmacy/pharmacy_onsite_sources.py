@@ -1,4 +1,5 @@
 """Resolve open visit questions from the original, already authorized sources. No inferred matches."""
+import json
 import sqlite3
 
 import homecare_carryovers
@@ -21,6 +22,13 @@ def _question(kind, ident, version, title, text, day, *, scope=None, physical=Fa
 
 def _carryovers(db, patient, visit):
     rows = homecare_carryovers.for_patient(db, patient, target_id=visit["visit_id"])
+    # A corrected contributor invalidates the final mark, but not another visit's valid scope.
+    # Keep the reset for old closures whose contributing checks were never recorded.
+    rechecks = [m["mark_id"] for r in rows if r["state"] == "open" for m in r["marks"]
+                if m["recheck"] and m["action"] == "checked"]
+    traced = {r[0] for r in db.execute(
+        "SELECT DISTINCT mark_id FROM pharmacy_onsite_mark_checks WHERE mark_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(rechecks),))} if rechecks else set()
     for row in rows:
         if row["state"] != "open" or row["order"] == "exclude" or row["from_visit_status"] == "cancelled":
             continue
@@ -41,7 +49,8 @@ def _carryovers(db, patient, visit):
             old = payload_hash([row["from_visit_version"], row["target_version"], prior.get("mark_id", 0),
                                 row["version"] - 1, row["order"], bool(prior.get("recheck"))])
             question["prior_key"] = _question("carryover", row["carryover_id"], old, "", "", "")["key"]
-        question["_recheck_id"] = next((m["mark_id"] for m in reversed(marks) if m["recheck"]), 0)
+        question["_recheck_id"] = next((m["mark_id"] for m in reversed(marks) if m["recheck"]
+                                        and m["mark_id"] not in traced and m["action"] != "carried"), 0)
         yield question
 
 

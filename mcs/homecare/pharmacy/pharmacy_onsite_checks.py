@@ -52,9 +52,24 @@ def _visit(db, params, ctx, *, writing=False):
     return {key: visit[key] for key in ("patient_id", "visit_id", "visit_date", "start_time", "kind", "staff_id", "status", "version")}
 
 
+# An initial completion may add actual times. A later correction, changed day, kind or operator
+# cannot reuse that exception. Both the same appointment and the next one apply this rule.
+_SAME_VISIT = """(v.version=c.visit_version OR (v.status='done' AND v.version=c.visit_version+1 AND EXISTS (
+                SELECT 1 FROM audit_events a WHERE a.kind='visit.update' AND a.entity_id=c.visit_id
+                    AND json_extract(a.before_json,'$.version')=c.visit_version
+                    AND json_extract(a.before_json,'$.status')='planned'
+                    AND json_extract(a.before_json,'$.visit_date')=v.visit_date
+                    AND json_extract(a.before_json,'$.staff_id')=v.staff_id
+                    AND json_extract(a.before_json,'$.kind')=v.kind
+                    AND json_extract(a.after_json,'$.version')=v.version
+                    AND json_extract(a.after_json,'$.status')='done')))"""
+
+
 def _decisions(db, visit):
-    rows = db.execute("""
-        SELECT c.*,s.name AS actor_name FROM pharmacy_onsite_checks c JOIN staff s ON s.staff_id=c.actor
+    rows = db.execute(f"""
+        SELECT c.*,s.name AS actor_name, {_SAME_VISIT} AS current_visit
+        FROM pharmacy_onsite_checks c JOIN staff s ON s.staff_id=c.actor
+        JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
         WHERE c.patient_id=? AND c.visit_id=? AND NOT EXISTS (
             SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
                 AND n.scope_key=c.scope_key AND n.version>c.version)
@@ -68,19 +83,12 @@ def _previous_scopes(db, visit, questions):
     if not keys:
         return {}
     target = homecare_visits.visit(db, visit["visit_id"])
-    rows = db.execute("""
+    rows = db.execute(f"""
         SELECT c.*,s.name AS actor_name,v.visit_date,v.status,v.actual_start_time,
                v.actual_end_time,v.actual_end_next_day FROM pharmacy_onsite_checks c
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
             AND v.staff_id=c.actor AND v.status!='cancelled'
-            AND (v.version=c.visit_version OR (v.status='done' AND v.version=c.visit_version+1 AND EXISTS (
-                SELECT 1 FROM audit_events a WHERE a.kind='visit.update' AND a.entity_id=c.visit_id
-                    AND json_extract(a.before_json,'$.version')=c.visit_version
-                    AND json_extract(a.before_json,'$.status')='planned'
-                    AND json_extract(a.before_json,'$.visit_date')=v.visit_date
-                    AND json_extract(a.before_json,'$.staff_id')=v.staff_id
-                    AND json_extract(a.after_json,'$.version')=v.version
-                    AND json_extract(a.after_json,'$.status')='done')))
+            AND {_SAME_VISIT}
         JOIN staff s ON s.staff_id=c.actor
         WHERE c.patient_id=? AND c.visit_id!=? AND c.source_kind='carryover'
             AND c.scope_key IN (SELECT value FROM json_each(?))
@@ -93,7 +101,7 @@ def _previous_scopes(db, visit, questions):
     return prior
 
 
-def _material(db, visit, ctx):
+def _material(db, visit, ctx, *, proofs=None):
     patient = visit["patient_id"]
     questions, missing, support = sources.material(db, patient, visit, ctx)
     try:
@@ -118,7 +126,13 @@ def _material(db, visit, ctx):
             row["previous_day"] = old["visit_date"]
             previous = old
         if previous:
-            if "previous_day" in row or (previous["visit_version"] == visit["version"] and previous["actor"] == visit["staff_id"]):
+            same_version = previous["visit_version"] == visit["version"]
+            usable = same_version or (row.get("multiple") and previous.get("current_visit"))
+            if "previous_day" in row or (usable and previous["actor"] == visit["staff_id"]):
+                if row.get("multiple") and previous["action"] == "checked":
+                    row["recheck"] = False
+                    if proofs is not None:
+                        proofs[key] = previous["check_id"]
                 row.update(methods=json.loads(previous["methods"]), reason=previous["reason"],
                            action=previous["action"], carryover_id=previous["carryover_id"],
                            note=previous["note"], recorded_by=previous["actor_name"], recorded_at=previous["created_at"])
@@ -161,7 +175,9 @@ def _choice(row, values):
 
 
 def _append(db, body, ctx, visit):
-    current, missing, _ = _material(db, visit, ctx)
+    proofs = {}
+    current, missing, _ = _material(db, visit, ctx, proofs=proofs)
+    mark_id = None
     key = body.get("key")
     row = current.get(key) if isinstance(key, str) else None
     if not row or "methods" in missing or body.get("revision") != row["revision"]:
@@ -178,7 +194,7 @@ def _append(db, body, ctx, visit):
     else:
         if row["source"] == "carryover" and "outcome" in missing:
             raise Conflict("version_conflict")
-        decision = answers.decide(db, visit, row, values, current)
+        decision, mark_id = answers.decide(db, visit, row, values, current)
     fields = dict(patient_id=visit["patient_id"], visit_id=visit["visit_id"], visit_version=visit["version"],
                   actor=ctx.actor, scope_key=key, source_kind=row["source"], source_id=row["id"],
                   source_version=row["source_version"], version=row["version"] + 1, created_at=time.time(), **decision)
@@ -186,6 +202,10 @@ def _append(db, body, ctx, visit):
         fields[name] = json.dumps(fields[name])
     ident = db.execute(f"INSERT INTO pharmacy_onsite_checks({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
                        tuple(fields.values())).lastrowid
+    if mark_id is not None:
+        proofs[key] = ident
+        db.executemany("INSERT INTO pharmacy_onsite_mark_checks(mark_id,check_id) VALUES(?,?)",
+                       ((mark_id, proofs[item["key"]]) for item in answers.siblings(row, current)))
     result = dict(check_id=ident, patient_id=visit["patient_id"], visit_id=visit["visit_id"], version=fields["version"],
                   action=fields["action"], carryover_id=fields["carryover_id"])
     audit(db, ctx.actor, "pharmacy.onsite.save", ident, None, result)

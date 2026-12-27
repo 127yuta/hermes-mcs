@@ -1,5 +1,5 @@
 """訪問前の方法指定と回答を、署名済みの担当薬剤師本人と対象範囲に限る。"""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import sqlite3
 import time
 from unittest.mock import patch
@@ -8,6 +8,7 @@ from uuid import uuid4
 import homecare_api
 import homecare_carryovers
 import homecare_records as records
+import homecare_store
 from homecare_store import Conflict
 import homecare_testkit as kit
 import homecare_visits
@@ -336,6 +337,12 @@ def test_completed_visit_preserves_one_checked_use_without_a_carried_mark(db):
     assert not homecare_carryovers.for_patient(db, params["patient"])[0]["marks"]
     done = homecare_visits.update(db, kit.REGISTRY, params["visit"], {"status": "done"},
                                   actor=params["actor"], expected_version=params["version"])
+    with _reject(Conflict):
+        _read(db, params)
+    same = {**params, "version": done["version"]}
+    checked, pending = _read(db, same)["items"]
+    assert checked["action"] == "checked" and checked["note"] == "昼だけ本人に確認"
+    assert not checked.get("previous_day") and not checked["recheck"] and not pending.get("action")
     later = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=params["patient"], staff_id=params["actor"],
                                     visit_date="2026-12-03", kind="pharmacy.home_visit"), actor=params["actor"])
     future = {**params, "visit": later["visit_id"], "version": later["version"]}
@@ -370,11 +377,8 @@ def test_completed_visit_keeps_each_reason_until_the_remaining_use_is_confirmed(
 
 
 def test_uninstalled_module_does_not_block_a_core_check(db):
-    from contextlib import closing
     from pathlib import Path
     from tempfile import TemporaryDirectory
-
-    import homecare_store
 
     inactive = kit.homecare_modules.Registry([], bundled=kit.REGISTRY.bundled)
     with TemporaryDirectory() as folder, closing(homecare_store.connect(Path(folder) / "core.db", inactive.modules)) as core:
@@ -385,3 +389,101 @@ def test_uninstalled_module_does_not_block_a_core_check(db):
         result = homecare_api.read(core, "visit-carryovers", {"patient": patient, "target": visits[1]}, registry=inactive)
         assert not result["items"][0].get("separate_checks")
         assert _generic_check(core, dict(visit=visits[1], actor=actor), key, inactive)["mark"]["action"] == "checked"
+
+
+def _check_use(db, params, index):
+    row = _read(db, params)["items"][index]
+    _write(db, params, _body(params, row, action="plan", methods=["self"]))
+    current = _read(db, params)["items"][index]
+    return _write(db, params, _body(params, current, action="checked", note=("昼", "夕")[index] + "を確認"))["record"]
+
+
+def _change(db, params, **values):
+    visit = homecare_visits.update(db, kit.REGISTRY, params["visit"], values, actor=params["actor"],
+                                   expected_version=params["version"])
+    return {**params, "version": visit["version"]}
+
+
+def test_partial_check_correction_reopens_only_its_scope_after_closure(db):
+    first, key = _two_uses(db)
+    noon = _check_use(db, first, 0)
+    first = _change(db, first, status="done", actual_start_time="12:00", actual_end_time="12:15")
+    later = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=first["patient"], staff_id=first["actor"],
+                                    visit_date="2026-12-03", kind="pharmacy.home_visit"), actor=first["actor"])
+    second = {**first, "visit": later["visit_id"], "version": later["version"]}
+    evening = _check_use(db, second, 1)
+    second = _change(db, second, status="done", actual_start_time="18:00", actual_end_time="18:20")
+
+    def overview():
+        item, = homecare_carryovers.for_patient(db, first["patient"])
+        page = [{"visit_id": item["from_visit_id"]}]
+        homecare_carryovers.attach(db, first["patient"], page)
+        summary, = page[0]["carryovers"]
+        assert summary["state"] == item["state"] and summary["recheck"] == item["recheck"]
+        return item
+
+    def links():
+        return {row[0] for row in db.execute("SELECT check_id FROM pharmacy_onsite_mark_checks WHERE mark_id=?",
+                                              (overview()["marks"][-1]["mark_id"],))}
+
+    assert overview()["state"] == "checked" and not _read(db, second)["items"]
+    assert links() == {noon["check_id"], evening["check_id"]}
+    first = _change(db, first, actual_start_time="12:05")
+    assert overview()["state"] == "open" and overview()["recheck"]
+    a, b = _read(db, second)["items"]
+    assert not a.get("action") and a["recheck"]
+    assert b["action"] == "checked" and b["note"] == "夕を確認" and not b["recheck"]
+    with _reject(Conflict):
+        _generic_check(db, second, key, kit.REGISTRY)
+    first = _change(db, first, actual_start_time="12:00")
+    assert not _read(db, second)["items"][0].get("action")
+    assert db.execute("SELECT count(*) FROM visit_carryover_rechecks").fetchone()[0] == 1
+    fresh = _check_use(db, second, 0)
+    assert links() == {fresh["check_id"], evening["check_id"]}
+    _change(db, first, status="cancelled")
+    assert overview()["state"] == "checked" and not overview()["recheck"]
+    second = _change(db, second, actual_end_time="18:25")
+    assert all(not row.get("action") for row in _read(db, second)["items"])
+    assert [mark["recheck"] for mark in overview()["marks"]] == ["corrected", "corrected"]
+    with _reject(sqlite3.IntegrityError):
+        db.execute("DELETE FROM pharmacy_onsite_mark_checks")
+
+
+def test_old_multi_scope_closure_is_rechecked_once_without_guessing_links(tmp_path):
+    import pharmacy_onsite_answers as answers
+
+    core, pharmacy = kit.REGISTRY.modules
+    old = kit.through(pharmacy, "onsite_mark_checks", tmp_path / "old", before=True)
+    path = tmp_path / "old.db"
+    with closing(homecare_store.connect(path, (core, old))) as db:
+        params, key = _two_uses(db)
+        _check_use(db, params, 0)
+        decide = answers.decide
+
+        def legacy(*args):
+            # The old ledger saved the mark and both checks, but no reference between them.
+            return decide(*args)[0], None
+
+        with patch.object(answers, "decide", legacy):
+            _check_use(db, params, 1)
+        item, = homecare_carryovers.for_patient(db, params["patient"])
+        assert item["state"] == "checked"
+        source = item["from_visit_id"]
+        plain = homecare_carryovers.add(db, source, {"body": "別の用件"}, actor=params["actor"])["carryover_id"]
+        _generic_check(db, params, plain, kit.REGISTRY)
+    for _ in range(2):
+        with closing(homecare_store.connect(path, kit.REGISTRY.modules)) as db:
+            items = {r["carryover_id"]: r for r in homecare_carryovers.for_patient(db, params["patient"])}
+            assert items[plain]["state"] == "checked" and items[key]["state"] == "open"
+            assert items[key]["marks"][0]["action"] == "checked" and items[key]["recheck"]
+            assert not db.execute("SELECT 1 FROM pharmacy_onsite_mark_checks").fetchone()
+            assert db.execute("SELECT count(*) FROM visit_carryover_rechecks").fetchone()[0] == 1
+            assert all(not row.get("action") for row in _read(db, params)["items"])
+
+
+def test_completion_with_a_changed_day_does_not_keep_the_old_scope(db):
+    params, _ = _two_uses(db)
+    _check_use(db, params, 0)
+    changed = _change(db, params, status="done", visit_date="2026-12-03")
+    noon, evening = _read(db, changed)["items"]
+    assert noon["recheck"] and not noon.get("action") and not evening.get("action")
