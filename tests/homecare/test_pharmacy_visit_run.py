@@ -585,3 +585,40 @@ def test_day_work_read_does_not_start_or_complete_reassigned_visits(desk):
         registry=REGISTRY, actor_context={"staff_id": actor, "auth_method": "session", "resident": True})
     assert result["visits"] == 2 and result["items"] == []
     assert desk.db.total_changes == version and read(desk, row["visit_id"]) == before
+
+
+def test_void_and_restore_reconcile_active_receipts_without_rewriting_their_history(desk):
+    w = desk
+    rid = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                      "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    vid = write(w, start(w), "progress", to="departed")["run"]["visit"]["visit_id"]
+    rows = [w.write("receipt.record", {"values": {"patient_id": w.patient, "visit_id": vid,
+                    "channel": channel, "received_at": "2026-11-24T10:20"}}, actor=w.clerk)
+            for channel in ("visit_physician", "visit_family", "visit_family")]
+    linked = [w.write("receipt.link", {"id": row["receipt_id"], "expected_version": 1, "prescription": rid},
+                      actor=w.clerk) for row in rows]
+    w.write("receipt.cancel", {"id": linked[-1]["receipt_id"], "expected_version": linked[-1]["version"],
+                               "reason": "合成の重複受取"}, actor=w.clerk)
+
+    def history():
+        return [tuple(row) for row in w.db.execute("SELECT * FROM pharmacy_rx_receipts ORDER BY receipt_id")]
+
+    def check(waiting, states):
+        run = read(w, vid)
+        assert run["receipt"] == {"state": "yes", "count": 2, "waiting": waiting}
+        assert run["followup"][0]["state"] == ("open" if waiting else "done")
+        assert sorted(r["status"] for r in episodes.work_items(w.db) if r["kind"] == "entry") == states
+        pending = receipts.listing(w.db, {}, allowed=None, pending=True)["items"]
+        assert [r["receipt_id"] for r in pending] == [r["receipt_id"] for r in linked[:waiting]]
+        assert all(r["prescription_id"] == rid and r["voided_at"] for r in pending)
+        assert history() == original
+
+    original = history()
+    check(0, ["done"])
+    voided = prescriptions.void(w.db, rid, "duplicate", "", expected_version=2, actor=w.clerk)
+    check(2, ["done", "open"])
+    with pytest.raises(store.Conflict):
+        prescriptions.restore(w.db, rid, "合成の復元", expected_version=2, actor=w.clerk)
+    check(2, ["done", "open"])
+    prescriptions.restore(w.db, rid, "合成の復元", expected_version=voided["version"], actor=w.clerk)
+    check(0, ["done", "done"])

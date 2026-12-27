@@ -85,8 +85,7 @@ def _run(db, visit, ctx, *, change=None):
     details = db.execute("SELECT * FROM pharmacy_visit_run_details WHERE episode_id=?", (eid,)).fetchone()
     accompany = {key: details[key] for key in _EMPTY} if details else _EMPTY.copy()
     accompany["state"] = "yes" if visit["kind"] in _JOINT else episode["accompanying"] if episode else "unknown"
-    receipts = db.execute("SELECT receipt_id,prescription_id FROM pharmacy_rx_receipts WHERE patient_id=? "
-                          "AND visit_id=? AND cancelled_at IS NULL ORDER BY receipt_id", (patient, vid)).fetchall()
+    receipts = episodes.entry_receipts(db, vid, patient)
     state = "yes" if receipts else "no" if details and details["no_receipt"] else "unknown"
     keys = ("episode_id", "version", "phase", "departed_at", "onsite_at", "visit_finished_at", "blocked_reason")
     result.update(episode={key: episode[key] for key in keys} if episode else None, accompany=accompany,

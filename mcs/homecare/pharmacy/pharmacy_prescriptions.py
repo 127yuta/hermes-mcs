@@ -14,6 +14,7 @@ from homecare_records import (InvalidFields, calendar_date, clock_time, get, req
 from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
+import pharmacy_episodes as episodes
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_sources as sources
@@ -856,6 +857,7 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
                (time.time(), actor, kind, note, superseded_by, time.time(), prescription_id, expected_version))
     after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
+    episodes.settle_prescription_entries(db, prescription_id, actor=actor)
     return after
 
 
@@ -893,6 +895,7 @@ def restore_tx(db, prescription_id, note, *, expected_version, actor,
                (time.time(), prescription_id, expected_version))
     after = prescription(db, prescription_id, for_review=True)
     audit(db, actor, "pharmacy.prescription.restore", prescription_id, before, {**after, "reason": note})
+    episodes.settle_prescription_entries(db, prescription_id, actor=actor)
     return after
 
 
