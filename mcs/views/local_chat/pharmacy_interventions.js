@@ -204,7 +204,7 @@ function myInterventions(day) {
         if (!valid()) return;
         // Only a transport failure can resume the exact page and patient at the same revision.
         const {from, to, as_of, filter, closure} = params;
-        const resume = error?.code === "connection_failed" || error?.name === "TimeoutError";
+        const resume = error?.status == null && (error?.code === "connection_failed" || error?.name === "TimeoutError");
         const retry = resume ? () => load(params, returnTo) : () => load({from, to, as_of, filter, closure});
         const message = params.detail ? resume ? "介入の詳細を読み込めませんでした。" :
           "介入の詳細を確認できません。一覧を更新して選び直してください。" : "介入の集計を読み込めませんでした。";

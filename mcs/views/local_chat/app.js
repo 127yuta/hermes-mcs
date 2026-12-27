@@ -226,12 +226,14 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
   // ``status`` marks an error the server (or a proxy in front of it) answered, unlike a failed connection.
   try {data = await reply.json();}
   catch (err) {
-    // A cancelled or dropped body is a lost connection, not an answer. Only a body that is not JSON is one.
+    // Cancelling a read is separate from losing the body after the server has already rejected it.
     if (err?.name === "AbortError" || signal?.aborted) throw signal?.reason || err;
     if (err?.name !== "SyntaxError") {
       // The header already reached reachServer as a success, so the band never starts retrying otherwise.
       connectionFailed(true);
-      throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
+      const failure = Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
+      if (reply.status >= 400) failure.status = reply.status;
+      throw failure;
     }
     throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」を押してください。"), {status: reply.status});
   }

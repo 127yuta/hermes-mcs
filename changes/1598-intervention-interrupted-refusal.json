@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "通信断の直前に届いた閲覧拒否や版の変更を再試行にも反映",
+  "summary": "介入の詳細を開くとき、閲覧できないことや記録の変更を知らせる応答が途中で切れても、再試行では以前の患者や介入を指定せず、期間と絞り込み条件を保って一覧に戻ります。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "ほかの画面でも、サーバーが読取りを拒否した場合は応答が途中で切れても拒否を認識します。応答前の通信断や、正常な応答が途中で切れた場合の扱いは変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/app.js",
+    "mcs/views/local_chat/pharmacy_interventions.js",
+    "tests/views/local_chat_dom/suites/resident_session.js",
+    "tests/views/local_chat_dom/suites/rx_interventions.js"
+  ]
+}

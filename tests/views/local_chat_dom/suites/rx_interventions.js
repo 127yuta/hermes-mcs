@@ -123,7 +123,8 @@ async function positionInReview(mode) {
     await press(button(panel, "次の20回"));
     if (mode === "focus") assert.match(content(document.activeElement), /21〜21回目/);
     else failure = {offline: {code: "connection_failed"}, changed: {code: "version_conflict", status: 409},
-      forbidden: {status: 403}, "wrong-version": "wrong-version"}[mode];
+      forbidden: {status: 403}, "wrong-version": "wrong-version",
+      "denied-cut": {status: 403, code: "connection_failed"}, "changed-cut": {status: 409, code: "connection_failed"}}[mode];
     await press(panel.querySelector(".round-item"));
     if (failure) {
       const retry = button(panel, "もう一度読み込む");
@@ -154,7 +155,8 @@ async function positionInReview(mode) {
 }
 module.exports = [whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview)),
   whenPharmacy(collected("1598 same name, distinct IDs, pending deadlines and closures", distinguishPatientsAndDeadlines))];
-for (const mode of ["focus", "moved", "period", "date", "offline", "changed", "forbidden", "wrong-version"]) {
+for (const mode of ["focus", "moved", "period", "date", "offline", "changed", "forbidden", "wrong-version",
+  "denied-cut", "changed-cut"]) {
   module.exports.push(whenPharmacy(collected("1598 絞り込んだ介入のページと移動先を区別する " + mode,
     () => positionInReview(mode))));
 }
