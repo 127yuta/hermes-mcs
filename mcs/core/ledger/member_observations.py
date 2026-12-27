@@ -133,7 +133,7 @@ def _absences(db, pid, rows):
 
 
 def _advance(db, pid, basis, payload):
-    changes, paused = compare(basis, payload)
+    changes, paused, contact_versions = compare(basis, payload)
     present = []
     for change in changes:
         uid = change["id"]
@@ -144,7 +144,7 @@ def _advance(db, pid, basis, payload):
             if change["kind"] == "returned" and not change["continued"]:
                 db.execute("DELETE FROM member_directory_missing WHERE project_id=? AND member_id=?", (pid, uid))
             present.append(change)
-    return present, paused
+    return present, paused, contact_versions
 
 
 def _scope(payload):
@@ -213,12 +213,12 @@ def finish_tx(db, payload, claim, aid):
             data.update(state="held", reason=reason, pending_zero=reason == "empty_unconfirmed"
                         and payload["explicit_zero"])
         else:
-            changes, paused = _advance(db, pid, previous, payload) if previous else ([], [])
+            changes, paused, versions = _advance(db, pid, previous, payload) if previous else ([], [], {})
             basis_id = (basis or {}).get("basis_id") or payload["attempt_id"]
             data.update(state="compared" if basis else "baseline", gap=bool(basis and gap),
                         previous_at=basis["last_success_at"] if basis else None,
                         basis=dict(rows=payload["rows"], last_success_at=payload["attempted_at"],
-                                   basis_id=basis_id, changes=changes, paused=paused))
+                                   basis_id=basis_id, changes=changes, paused=paused, contact_versions=versions))
     _put(db, pid, aid, data)
 
 
@@ -345,6 +345,7 @@ def read_team(db, rooms, *, now, generation=None):
         if basis:
             row["last_success_at"] = basis["last_success_at"]
             row["basis_id"] = basis.get("basis_id")
+            row["contact_versions"] = basis.get("contact_versions", {})
             row["suspended_changes"] = [item["change"] for item in basis.get("paused", ()) if item["change"]]
         if data["state"] in ("baseline", "compared"):
             if age >= _DAY:

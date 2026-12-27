@@ -390,6 +390,36 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         world.write(world.check()["items"][0], "verify_phone")
         self.assertEqual(world.check()["phone_warnings"], [])
 
+    def test_invisible_membership_episode_does_not_restore_phone(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person(), person(52))
+        link, contact = world.bind_phone()
+        warning = [{"link_id": link, "contact_id": contact}]
+        world.collect(person(52))
+        world.collect(person(jobs=None), person(52))
+        world.collect(person(52))
+        self.assertEqual(world.check()["phone_warnings"], warning)
+
+    def test_resolved_station_change_requires_new_phone_confirmation(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person())
+        link, contact = world.bind_phone()
+        world.collect(person(org="乙"))
+        world.collect(person())
+        self.assertEqual(world.check()["phone_warnings"], [{"link_id": link, "contact_id": contact}])
+        world.write(world.check()["items"][0], "bind", link_id=link, contact_id=contact)
+        world.write(world.check()["items"][0], "verify_phone")
+        world.collect(person())
+        self.assertEqual(world.check()["phone_warnings"], [])
+
     def test_return_after_absence_needs_fresh_person_and_number_confirmation(self):
         from test_team_scenarios import TeamScenarios, person
 

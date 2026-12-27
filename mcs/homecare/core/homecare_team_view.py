@@ -250,7 +250,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
                 post = None
             item = _registration_item(patient, r, post, eligible)
             item["_phone_basis"] = [observation.get("basis_id"), version,
-                                    membership.get((sid, kind)) if multiple else None]
+                                    membership.get((sid, kind)), observation.get("contact_versions", {}).get(str(sid))]
             item["_phone_unavailable"] = uncertain or (sid, kind) in suspended or not eligible
             origin = post["origin"] if item["kind"] == "post" else None
             yield _seal(item, [origin, item["after"]], versions, attempt)

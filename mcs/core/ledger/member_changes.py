@@ -38,6 +38,9 @@ def compare(previous, current):
     prior = {(c["id"], c["kind"]): c for c in previous["changes"]}
     paused = {(v["member"]["id"], v["field"]): v for v in previous.get("paused", ())}
     changes, pending = [], []
+    # Phone evidence must not return to a previous state when a visible change resolves.
+    # Keep one opaque revision per present member, independent of the displayed differences.
+    contact_versions = {}
 
     def record(kind, before, after, old=None, previous_at=None):
         person = after or before
@@ -55,6 +58,9 @@ def compare(previous, current):
     for uid in sorted(then.keys() | now.keys()):
         before, after = then.get(uid), now.get(uid)
         missing = prior.get((uid, "missing"))
+        if after:
+            prior_version = previous.get("contact_versions", {}).get(str(uid))
+            contact_versions[str(uid)] = prior_version if before else current["attempt_id"]
         if not after:
             record("missing", before, None)
         elif not before:
@@ -72,6 +78,8 @@ def compare(previous, current):
                 old = held["change"] if held else prior.get((uid, field))
                 past = _value(reference, field)
                 new = _value(after, field)
+                if field == "facility" and new is not None and new != past:
+                    contact_versions[str(uid)] = current["attempt_id"]
                 if past is None:
                     continue
                 if new is None:
@@ -81,4 +89,4 @@ def compare(previous, current):
                         record(field, old["before"], after, old, observed)
                 elif not old or _value(old["before"], field) != new:
                     record(field, reference, after, previous_at=observed)
-    return changes, pending
+    return changes, pending, contact_versions
