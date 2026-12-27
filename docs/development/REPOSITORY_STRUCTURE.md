@@ -74,7 +74,7 @@
 | `mcs/ops/setup/` | 設定対話、APIキー入力、設定の保存・退避、安全な導入時I/O |
 | `mcs/ops/update/` | 更新方針、版の探索、起動、移行、journalと移行receipt |
 | `mcs/ops/update/release_auto_ids.py` | v3 release自動化のretry-safeな決定論的request識別子 | ownerとwireが同じUUID生成を共有し、状態遷移・通信・署名は持たない |
-| `mcs/ops/backup/` | バックアップ設定、記録の照合、同意待ちの新規配置、復元準備と人承認の証明 |
+| `mcs/ops/backup/` | 記録の照合、同意待ちの新規配置、復元準備と人承認の証明。バックアップ設定の検証は `mcs/core/backup_config.py` で行います。 |
 | `mcs/ops/diagnostics/` | 添付・クラウド・環境・実行状態の読取り診断 |
 | `mcs/ops/commands/` | 操作・依頼・失敗ジョブのCLIと共通契約 |
 | `mcs/ops/services/` | 常駐処理の構成と照合・適用 |
@@ -124,7 +124,9 @@ SDKチェックは`scripts/development/`、オフライン評価の実行コー�
 
 ### coreから上位の領域へのimport
 
-`core`から他領域へのimportは、`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に取込先ごとの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportを指します。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。2026-12-26時点では60件で、`intended`が29件、`compat`が2件、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
+`core`から他領域へのimportは、`tests/meta/test_module_layout.py`の`CORE_UPWARD_IMPORTS`に取込先ごとの区分と理由を記録します。`intended`は、設定の検証・台帳の取引・保守・更新と復旧のように、`core`が複数の領域にまたがる処理をまとめ、判断を担当領域に問い合わせるimportを指します。`compat`は既存の入口を保つために残します。`violation`は、`core`の共通の読取りが上位の領域の解釈に依存しているimportで、減らす対象です。
+
+2026-12-27時点で、`core`から他領域へのimportは58件です。このうち起動時に読み込むものは10件です。区分別では`intended`が27件、`compat`が2件、`violation`が29件です。一覧にない取込先、区分のない取込先、3つ以外の区分があると検査が失敗します。`violation`には候補指紋に含まれるmoduleがあるため、移動は設定や解析の契約を変える版で行います。
 
 ## 統括に残す状態と互換入口
 

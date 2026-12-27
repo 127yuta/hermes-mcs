@@ -10,6 +10,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULES = {
+    'backup_config': 'core/backup_config.py',
     'anthropic_client': 'llm/providers/anthropic_client.py',
     'openai_client': 'llm/providers/openai_client.py',
     'cloud_client': 'llm/transport/cloud_client.py',
@@ -116,7 +117,7 @@ CORE_UPWARD_IMPORTS = {
     # Cleanup asks OCR which downloaded payloads it still needs.
     'maintenance': {'attachment_ocr': 'intended'},
     # Configuration validation collects each area's own check in one place.
-    'mcs_config': {'attachment_ocr': 'intended', 'backup_config': 'intended', 'cloud_policy': 'intended',
+    'mcs_config': {'attachment_ocr': 'intended', 'cloud_policy': 'intended',
                    'drug_map': 'intended', 'notify_digest': 'intended', 'notify_urgent': 'intended',
                    'semantic_policy': 'intended', 'stamp_contract': 'intended', 'upgrade_scope': 'intended'},
     # The shared queries build patient context, OCR and semantic summaries with the feature areas' rules.
@@ -142,8 +143,6 @@ CORE_UPWARD_IMPORTS = {
     'provider_settings_write': {'cloud_policy': 'intended'},
     # The update and recovery boundary measures the release tree with the updater's rule.
     'quarantine_bootstrap': {'release_quarantine': 'intended'},
-    # The job contract validates the backup settings it schedules.
-    'scheduled_jobs': {'backup_config': 'intended'},
     # The writer lock checks the holder's process and the restore hold before anything writes.
     'writer_lock': {'environment_diagnostics': 'intended', 'notify_spool': 'intended'},
 }
