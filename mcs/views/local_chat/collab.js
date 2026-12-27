@@ -747,14 +747,14 @@ function collabDraftAudience() {
   function bind(form, identity) {
     bindEditorDraft(form, [...identity, seen], current);
   }
-  function checkTarget(unchanged) {
+  function checkTarget(unchanged, action = "送信") {
     const allowed = careScopeGuard(), patient = hc.patient;
     return retired => {
       if (!retired) {
-        return "一時保存の終了を確認できないため、送信していません。入力を残したまま、下書きの状態を確認してください。";
+        return "一時保存の終了を確認できないため、" + action + "していません。入力を残したまま、下書きの状態を確認してください。";
       }
       if (!allowed() || patient !== hc.patient || !current() || !unchanged()) {
-        return "入力内容または宛先が変わったため、送信していません。内容と宛先を確認してください。";
+        return "入力内容または宛先が変わったため、" + action + "していません。内容と宛先を確認してください。";
       }
       return "";
     };
@@ -1118,34 +1118,51 @@ function buildMessageCard(msg, handlers) {
   });
   actionRow.append(quoteBtn, taskFromMsgBtn, more);
 
-  // The write returns the saved message or reply, including the authoritative version.
-  // Apply it before another editor can open, even when a subsequent read would be offline.
-  const saveEdit = async (item, values, form, button, reset, box) => {
-    if (button.disabled) return;
-    const reply = item !== msg;
-    const unlock = lockCollabEdit(form, button);
-    let saved;
-    try {
-      const res = await hcPost("message.update", {
-        message_id: item.message_id, values: {...values, version: item.version},
-      }, {quiet: true, verify: data => {
-        const record = data?.record;
-        return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
-          record.version > item.version && typeof record.body === "string" &&
-          (reply ? record.parent_id === msg.message_id : Array.isArray(record.replies));
-      }});
-      saved = res.record;
-    } catch (err) {
-      status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
-      unlock();
-      return;
-    }
-    reset();
-    box.replaceChildren(renderRichMessageBody(saved.body, {compact: reply}));
-    collabChanged();
-    if (onRecordPatched) return onRecordPatched(msg.message_id, saved, {editedReply: reply, forceThreadOpen: reply});
-    return reloadCard({forceThreadOpen: reply});
-  };
+  function bindEdit(item, form, button, box, input, read) {
+    const reply = item !== msg, audience = collabDraftAudience();
+    const identity = reply ? ["messageReplyEdit", msg.message_id, msg.version, item.message_id, item.version]
+      : ["messageEdit", msg.message_id, msg.version];
+    const bind = () => audience.bind(form, [...identity, ...collabDraftTarget(msg)]);
+    const reset = guardForm(form, reply ? "返信の編集" : "メッセージの編集");
+    bind();
+    bindCtrlEnterSubmit(input, form);
+    const actor = hc.actor, version = item.version, parentVersion = msg.version;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (button.disabled || actor !== hc.actor) return;
+      const values = read();
+      const check = audience.checkTarget(() => form.isConnected && item.version === version &&
+        msg.version === parentVersion && JSON.stringify(read()) === JSON.stringify(values), "保存");
+      const unlock = lockCollabEdit(form, button);
+      let saved, retired = false;
+      try {
+        if (form.dataset.draftBound) {
+          retired = await retireEditorDraft(form).catch(() => false);
+          const problem = check(retired);
+          if (problem) throw new Error(problem);
+        }
+        const res = await hcPost("message.update", {
+          message_id: item.message_id, values: {...values, version: item.version},
+        }, {quiet: true, verify: data => {
+          const record = data?.record;
+          return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
+            record.version > item.version && typeof record.body === "string" &&
+            (reply ? record.parent_id === msg.message_id : Array.isArray(record.replies));
+        }});
+        saved = res.record;
+      } catch (err) {
+        status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
+        unlock();
+        if (retired && form.isConnected) bind();
+        return;
+      }
+      reset();
+      box.replaceChildren(renderRichMessageBody(saved.body, {compact: reply}));
+      collabChanged();
+      if (onRecordPatched) return onRecordPatched(msg.message_id, saved, {editedReply: reply, forceThreadOpen: reply});
+      return reloadCard({forceThreadOpen: reply});
+    };
+  }
 
   if (msg.author_staff_id === hc.actor) {
     const editBtn = el("button", null, "text-button", icon("edit"), el("span", "編集"), {
@@ -1161,13 +1178,7 @@ function buildMessageCard(msg, handlers) {
           onclick: () => cancelCollabEdit(editForm, () => bodyBox.replaceChildren(renderRichMessageBody(msg.body))),
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
-        const resetEdit = guardForm(editForm, "メッセージの編集");
-        collabDraftAudience().bind(editForm, ["messageEdit", msg.message_id, msg.version, ...collabDraftTarget(msg)]);
-        bindCtrlEnterSubmit(bIn, editForm);
-        editForm.onsubmit = ev => {
-          ev.preventDefault();
-          return saveEdit(msg, {title: tIn.value.trim(), body: bIn.value.trim()}, editForm, saveBtn, resetEdit, bodyBox);
-        };
+        bindEdit(msg, editForm, saveBtn, bodyBox, bIn, () => ({title: tIn.value.trim(), body: bIn.value.trim()}));
         bodyBox.replaceChildren(editForm);
         bIn.focus();
       },
@@ -1217,14 +1228,7 @@ function buildMessageCard(msg, handlers) {
             onclick: () => cancelCollabEdit(rf, () => repBodyWrap.replaceChildren(renderRichMessageBody(rep.body, {compact: true}))),
           });
           rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
-          const resetRepEdit = guardForm(rf, "返信の編集");
-          collabDraftAudience().bind(rf, ["messageReplyEdit", msg.message_id, msg.version, rep.message_id, rep.version,
-            ...collabDraftTarget(msg)]);
-          bindCtrlEnterSubmit(rb, rf);
-          rf.onsubmit = ev => {
-            ev.preventDefault();
-            return saveEdit(rep, {body: rb.value.trim()}, rf, rs, resetRepEdit, repBodyWrap);
-          };
+          bindEdit(rep, rf, rs, repBodyWrap, rb, () => ({body: rb.value.trim()}));
           repBodyWrap.replaceChildren(rf);
           rb.focus();
         },

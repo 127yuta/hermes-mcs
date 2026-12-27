@@ -538,6 +538,33 @@ async function checkCollabWriteSafety(run) {
         assert.deepEqual(posted[1], posted[0]);
         composer.remove();
 
+        // Restored message and reply edits check the same audience again before committing.
+        for (const reply of [false, true]) {
+          const row = id => ({message_id: id, title: "合成の連絡", body: "合成の本文",
+            author_staff_id: run("hc.actor"), channel: "general", priority: "normal", version: 1, mentions: []});
+          const card = run("buildMessageCard")({...row(31), replies: [{...row(32), parent_id: 31}]}, {staffName});
+          host.append(card);
+          const where = card.querySelector(reply ? ".collab-reply-actions" : ".collab-message-extras");
+          where.querySelectorAll("button").find(b => content(b).trim() === "編集").onclick();
+          const form = card.querySelector(".collab-edit-form"), input = form.querySelector("textarea");
+          input.value = "@合成係 編集";
+          const save = () => form.onsubmit({preventDefault() {}});
+          const replaced = save();
+          run("hc.staff.at(-1).staff_id = 712");
+          release(true);
+          await replaced;
+          assert.equal(posted.length, 2);
+          assert.equal(input.value, "@合成係 編集");
+          assert.match(content(card), /保存していません/);
+          run("hc.staff.at(-1).staff_id = 711");
+          const failed = save();
+          release(false);
+          await failed;
+          assert.equal(posted.length, 2);
+          assert.equal(input.value, "@合成係 編集");
+          card.remove();
+        }
+
         // A changed patient or an unconfirmed drop must also stop replies and task notes.
         for (const kind of ["message", "task"]) {
           const form = document.createElement("form"), input = document.createElement("textarea");
