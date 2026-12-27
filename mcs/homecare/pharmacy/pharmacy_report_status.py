@@ -63,10 +63,17 @@ def read(db, params, ctx):
                AND c.reverses IS NULL
                AND NOT EXISTS (SELECT 1 FROM pharmacy_chart_copies x WHERE x.reverses=c.copy_id)
                ORDER BY c.copy_id DESC LIMIT 1)""" if copies else "NULL"
+    reports = table_exists(db, "pharmacy_report_copies")
+    report_mark = """(SELECT m.created_at FROM pharmacy_report_copies m
+                      WHERE m.document_id=a.document_id AND m.patient_id=r.patient_id
+                      AND m.confirmed_version=a.confirmed_version AND m.reverses IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM pharmacy_report_copies x WHERE x.reverses=m.copy_id)
+                      ORDER BY m.copy_id DESC LIMIT 1)""" if reports else "NULL"
     rows = db.execute(f"""
         SELECT v.visit_id,v.visit_date,v.start_time,v.patient_id,p.name AS patient_name,r.record_id,
                a.report_id,a.document_id,a.recipient_kind,a.recipient,a.organization_id,a.contact_id,
-               a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at
+               a.status,a.version,a.confirmed_version,a.digest,a.provided_on,o.output_version,{mark} AS copied_at,
+               {report_mark} AS report_copied_at
         FROM {CARE_VISITS} v JOIN patients p ON p.patient_id=v.patient_id
         JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id
         LEFT JOIN {visit_report.report_rows(db)} a ON a.record_id=r.record_id AND a.patient_id=v.patient_id
@@ -84,5 +91,8 @@ def read(db, params, ctx):
         at = item.pop("copied_at")
         item["chart_copied"] = at is not None if copies else None
         item["chart_copied_on"] = datetime.fromtimestamp(at, SITE_TIME).date().isoformat() if at is not None else None
+        stamp = item.pop("report_copied_at")
+        if reports and item["document_id"] and item["confirmed_version"]:
+            item["report_copied_on"] = datetime.fromtimestamp(stamp, SITE_TIME).date().isoformat() if stamp is not None else None
         items.append({**item, "state": status, "message": message})
     return {"from": start, "to": end, "items": items, "missing_visit_count": len(missing)}

@@ -66,7 +66,98 @@ function visitReportExcludedInput(entry, value, id, record) {
   return {node, input: holder, sync};
 }
 
+// The report's own mark is independent of the visit note, printing and provision.
+// Opening the report alone never reads this history or writes a decision.
+function visitReportCopies(record, onChanged, intent) {
+  const id = record.document_id, patient = record.patient_id;
+  const list = el("div", null, "document-provisions", {tabIndex: -1});
+  const panel = el("details", null, "report-copy output-breakdown actor-restricted",
+    el("summary", "この報告書を薬歴へ写した記録"), list);
+  const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
+  const valid = state => state?.patient_id === patient && state.document_id === id && state.version === record.version &&
+    state.confirmed_version === record.confirmed_version && state.digest === (record.confirmed?.digest || record.digest) &&
+    state.recipient && state.revision && Array.isArray(state.marks);
+  let saving = false;
+  async function load(focus = false) {
+    if (saving) return;
+    const active = intent();
+    const {current, signal} = reads.begin(() => panel.open && panel.isConnected && active());
+    list.replaceChildren(el("p", "記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const {record: state} = await api("hc/pharmacy/report-copy", {id}, {signal});
+      if (!current()) return;
+      if (!valid(state)) {
+        list.replaceChildren(el("p", "報告書の版が変わりました。文書を開き直してください。", "hc-caution"));
+        return;
+      }
+      draw(state, current);
+      if (focus) list.focus();
+    } catch (error) {
+      if (current()) list.replaceChildren(readProblem("転記の記録を読み込めませんでした。", error, () => load(true)));
+    }
+  }
+  function draw(state, current) {
+    const signed = () => state.actor && state.actor === hc.actor && canWriteNonclinical();
+    const update = async () => {if (current()) {onChanged?.(); await load(true);}};
+    const action = recordActions("報告書の転記の記録", update);
+    const revoked = new Set(state.marks.map(mark => mark.reverses));
+    const recipient = documentRecipientText(state.recipient);
+    const rows = [];
+    const decide = mark => {
+      const number = mark?.confirmed_version || state.confirmed_version;
+      const body = {id, confirmed_version: number, expected_version: state.version, expected_digest: state.digest,
+        expected_revision: state.revision, ...(mark ? {copy_id: mark.copy_id} : {token: state.token})};
+      const name = mark?.patient_name || state.patient_name || record.header.patient.name;
+      const fields = [["患者", `${name}（ID ${patient}）`], ["宛先", mark?.recipient ? documentRecipientText(mark.recipient) : recipient],
+        ["文書", `${id} ・ 確定 第${number}版`]];
+      if (mark) fields.push(["記録番号", String(mark.copy_id)], ["記録した日時", postTime(mark.created_at)]);
+      return action.submit({op: mark ? "pharmacy/report-copy.reverse" : "pharmacy/report-copy.mark", body,
+        review: {title: mark ? "この転記の記録を打ち消しますか" : "この報告書を薬歴へ写しましたか", fields,
+          description: mark ? "元の記録を残し、打ち消したことを記録します。薬歴の内容は変わりません。" :
+            "ご自身がこの版を薬歴へ写した場合だけ記録してください。電子薬歴への書き込みや、提供の記録は行いません。",
+          controls: mark ? [] : [documentPaper(record)], accept: mark ? "記録を打ち消す" : "写したことを記録する"},
+        verify: data => data?.record?.document_id === id && data.record.confirmed_version === number &&
+          data.record.reverses === (mark?.copy_id ?? null) && Number.isSafeInteger(data.record.copy_id),
+        hold: () => {saving = true; return () => {saving = false;};},
+        saved: mark ? "転記の記録を打ち消しました。" : "この報告書を薬歴へ写したことを記録しました。"},
+      {guard: () => current() && signed(), pending: "報告書の転記の記録"});
+    };
+    for (const mark of state.marks) {
+      const by = hc.staff.find(person => person.staff_id === mark.actor_staff_id);
+      const reversed = revoked.has(mark.copy_id);
+      const text = mark.reverses ? `記録 ${mark.reverses} の打ち消し` :
+        `記録 ${mark.copy_id} ・ 転記${reversed ? "（打ち消し済み）" : ""}`;
+      rows.push(el("li", [`第${mark.confirmed_version}版`, text, postTime(mark.created_at),
+        by ? staffRef(by)[1] : "職員ID " + mark.actor_staff_id].join(" ・ ")));
+      if (!mark.reverses && !reversed && signed() && mark.actor_staff_id === state.actor) {
+        action.controls.append(el("button", `第${mark.confirmed_version}版の記録 ${mark.copy_id} を打ち消す`,
+          "text-button", {type: "button", onclick: () => decide(mark)}));
+      }
+    }
+    const number = state.confirmed_version;
+    list.replaceChildren(el("p", `${recipient} ・ 第${number}版` +
+      (state.current ? "の転記記録があります。" : "の転記記録は見つかりません。")));
+    if (rows.length) list.append(el("ul", null, "document-provision-list", rows));
+    if (signed() && state.token && !state.current && record.status === "confirmed") {
+      action.controls.prepend(el("button", "薬歴へ写したことを記録", "button", {type: "button", onclick: () => decide(null)}));
+    } else if (!state.current && canWriteNonclinical()) {
+      list.append(el("p", signed() ? "確定版の宛先と元の記録を確認してください。訂正中は新たに記録できません。" :
+        "転記を記録するには職員としてログインしてください。", "hc-quiet"));
+    }
+    if (action.controls.children.length) list.append(action.box);
+  }
+  panel.ontoggle = () => {
+    if (saving) return;
+    if (panel.open) return load();
+    reads.cancel();
+    list.replaceChildren();
+  };
+  panel.refreshActor = () => {panel.open = false; reads.cancel(); list.replaceChildren();};
+  return panel;
+}
+
 documentKinds["pharmacy.visit_report"] = {
+  history: visitReportCopies,
   confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。", notice: visitReportPeriodCheck},
   suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
     clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
@@ -750,6 +841,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       const reasons = row.status === "confirmed" ? (row.message ? [row.message] : []) : visitReportSetReasons(row, record);
       return el("li", null, "visit-report-set-row", {"data-document-id": String(row.document_id)},
         el("strong", visitReportSetName(row)), el("span", `${visitReportSetStage(row)} ・ ${version} ・ 文書 ${row.document_id}`),
+        ...(row.report_copied_on ? [el("p", "この版を薬歴へ写した記録 " + row.report_copied_on, "hc-quiet")] : []),
         ...reasons.map(text => el("p", text, "hc-caution")));
     }));
     // The tools are drawn again only when a document moved: the focus and a provision being typed stay otherwise.

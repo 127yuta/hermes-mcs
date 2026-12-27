@@ -38,7 +38,7 @@ function pharmacyReportOutputs(month, target = null) {
     const item = el("div", null, "month-visit",
       el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
       el("div", (row.report_id ? "旧様式　" : "") + recipient),
-      el("div", state, row.message ? "hc-caution" : "hc-quiet"), el("small", copy, "hc-quiet"));
+      el("div", state, row.message ? "hc-caution" : "hc-quiet"), el("small", "訪問記録の要点　" + copy, "hc-quiet"));
     if (row.document_id || row.report_id) item.append(reportDocumentLink(row));
     return item;
   }
@@ -146,6 +146,7 @@ function pharmacyReportOutputs(month, target = null) {
 function reportOutputState(row) {
   const printed = row.document_id && row.confirmed_version > 0 && row.confirmed_version === row.output_version;
   return [printed && "出力の記録あり", row.provided_on && "提供の記録 " + row.provided_on,
+    row.report_copied_on && `報告書 第${row.confirmed_version}版の転記記録 ${row.report_copied_on}`,
     row.message].filter(Boolean).join(" ・ ");
 }
 

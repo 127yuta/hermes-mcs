@@ -423,6 +423,8 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
   if (record.confirmed_version > 0 && ["confirmed", "correcting"].includes(record.status)) {
     nodes.push(documentDelivery(record, {kept, onChanged}));
+    const history = documentKinds[record.kind]?.history;
+    if (history) nodes.push(history(record, onChanged, intent));
   } else if (kept) nodes.push(kept);
   return {nodes, heading, save, retireReview};
 }

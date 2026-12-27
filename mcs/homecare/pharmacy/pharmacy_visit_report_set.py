@@ -58,6 +58,12 @@ def _links(db, patient_id, today):
         "ORDER BY p.relation,p.link_id", (patient_id, today, today))]
 
 
+def current_recipients(db, patient_id, today):
+    """担当者なしも含め、報告書の宛先は現在の事業所・担当者・関係の組と一致させる。"""
+    return {Recipient(link["organization_id"], link["contact_id"], link["relation"])
+            for link in _links(db, patient_id, today) if link["relation"] in RELATIONS}
+
+
 def _initial(registry, visit, coverage):
     """初期に選ぶ宛先とその理由の符号。緊急の訪問と保険が未登録のときは選ばない。"""
     if visit["kind"] in registry.urgent_kinds:
@@ -211,9 +217,8 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     # 宛先は、材料の読取りが見せる今の候補と、事業所・担当者・関係が完全に一致するものだけ。共通の基盤（上の検査。
     # 取り下げた事業所などはそこで断る）は担当者が未登録の結びつきに担当者つきの宛先を許すが、報告書では、担当者の
     # 無い結びつきに担当者を付けた宛先も、担当者のいる結びつきに担当者の無い宛先も断る（宛先違いの報告書を作らない）。
-    current = {(link["organization_id"], link["contact_id"], link["relation"])
-               for link in _links(db, record["patient_id"], today) if link["relation"] in RELATIONS}
-    if any((recipient.organization_id, recipient.contact_id, recipient.relation) not in current for recipient in wanted):
+    current = current_recipients(db, record["patient_id"], today)
+    if not current.issuperset(wanted):
         raise context.ContextError("unlinked_recipient")
     old = _old_reports(db, record, tuple(recipient.relation for recipient in wanted))
     if sorted(report["report_id"] for report in old) != sorted(seen_old_reports):

@@ -4399,6 +4399,68 @@ async function checkVisitReportRecordLink() {
   });
 }
 
+async function checkReportCopyHistory() {
+  await withReportMaker(async h => {
+    const header = {patient: {name: "合成 花子"}, recipient: {organization: "合成 診療所"}};
+    h.drafts[16] = {status: "confirmed", confirmed_version: 2, header, digest: "合成の版2"};
+    let state = {patient_id: 3, document_id: 16, version: 2, confirmed_version: 2, digest: "合成の版2",
+      actor: 1, recipient: header.recipient, token: "新しい判断", revision: "履歴1", current: null,
+      marks: [{copy_id: 8, confirmed_version: 1, actor_staff_id: 2, created_at: 123, reverses: null}]};
+    let reads = 0;
+    const previous = sandbox.api;
+    sandbox.api = async (route, params) => {
+      if (route !== "hc/pharmacy/report-copy") return previous(route, params);
+      reads++;
+      assert.equal(params.id, 16);
+      return {record: structuredClone(state)};
+    };
+    const box = run("documentEditor")(16, {patientId: 3});
+    document.body.append(box);
+    await settle();
+    assert.equal(reads, 0);
+    const panel = box.querySelector(".report-copy");
+    const open = async () => {panel.open = true; await panel.ontoggle(); await settle();};
+    const mark = () => button(panel, "薬歴へ写したことを記録");
+    try {
+      await open();
+      assert.match(content(panel), /第2版の転記記録は見つかりません/);
+      assert.equal(button(panel, "第1版の記録 8 を打ち消す"), null);
+      h.review = () => false;
+      await mark().onclick();
+      assert.equal(h.posts.length, 0);
+      assert.match(JSON.stringify(h.reviews.at(-1).fields), /合成 診療所.*第2版/);
+      assert.match(content(h.reviews.at(-1).controls[0]), /文書 16・確定 第2版/);
+      h.review = () => true;
+      h.write = (op, body) => {
+        state = {...state, revision: "履歴2", current: 9, token: null, marks: [
+          {copy_id: 9, actor_staff_id: 1, confirmed_version: 2, created_at: 124, reverses: null}, ...state.marks]};
+        throw Object.assign(new Error("成否不明"), {code: "outcome_unknown"});
+      };
+      const save = mark();
+      await save.onclick();
+      await save.onclick();
+      assert.deepEqual(h.posts, [["pharmacy/report-copy.mark", {id: 16, confirmed_version: 2, expected_version: 2,
+        expected_digest: "合成の版2", expected_revision: "履歴1", token: "新しい判断"}]]);
+      await button(panel, "画面を更新する").onclick();
+      await settle();
+      assert.equal(mark(), null);
+      assert.match(content(panel), /第2版の転記記録があります/);
+      const undo = button(panel, "第2版の記録 9 を打ち消す");
+      assert.ok(undo);
+      h.review = () => {run("hc.actor = 2"); return true;};
+      await undo.onclick();
+      assert.equal(h.posts.length, 1);
+      run("hc.actor = 1");
+      panel.open = false;
+      panel.ontoggle();
+      state = {...state, document_id: 15};
+      await open();
+      assert.match(content(panel), /文書を開き直してください/);
+      assert.equal(mark(), null);
+    } finally {box.remove();}
+  });
+}
+
 async function checkVisitReportPeriodReview() {
   await withReportMaker(async h => {
     const notice = {state: "since_previous", previous_done_on: "2026-06-05", previous_visit_on: "2026-05-27",
@@ -4881,6 +4943,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportRecordLink)),
   whenPharmacy(each(checkExcludedAfterComparison)),
   whenPharmacy(each(checkVisitReportPeriodReview)),
+  whenPharmacy(each(checkReportCopyHistory)),
   whenPharmacy(each(checkVisitReportSetConfirmsInOrder)),
   whenPharmacy(each(checkVisitReportSetFollowsOneDocument)),
   whenPharmacy(each(checkVisitReportSetKeepsEachProvision)),
