@@ -43,3 +43,26 @@ def test_one_due_item_preserves_the_use_date_and_the_round_date(db):
     assert [r["review_on"] for r in pharmacy_outcomes.pending_reviews(db, {w.patient})] == ["2026-12-11"]
     w.record(ident, [use], old=row, state="cancelled")
     assert [r["review_on"] for r in pharmacy_outcomes.pending_reviews(db, {w.patient})] == ["2026-12-16"]
+
+
+def test_round_exclusion_keeps_improvement_on_the_use_and_reopens_only_the_round(db):
+    w = Rounds(db)
+    ident = w.proposal()
+    use = w.outcome(ident)
+    original = w.record(ident, [use], review_on="2026-12-11")
+    assessment = w.evaluate(ident, use, 1)
+    assert not w.read("outcomes", filter="pending")["items"]
+    changed = w.record(ident, [use], old=original, effective_on="2026-12-11", review_on="2026-12-12",
+                       excluded_assessments=[assessment["outcome_id"]])
+    before = db.total_changes
+    for options in ({}, {"planned": "previsit"}):
+        proposal, = w.read("outcomes", filter="pending", **options)["items"]
+        taken, observation = proposal["history"]
+        assert (taken["review_on"], taken["round_review_on"]) == ("", "2026-12-12")
+        assert (observation["use_id"], observation["result"]) == (use["outcome_id"], "better")
+        assert not observation.get("round_review_on")
+    reminder, = pharmacy_outcomes.pending_reviews(db, {w.patient})
+    assert (reminder["outcome_id"], reminder["review_on"]) == (use["outcome_id"], "2026-12-12")
+    assert db.total_changes == before
+    w.record(ident, [use], old=changed, effective_on="2026-12-12", review_on="2026-12-12", excluded_assessments=[])
+    assert not w.read("outcomes", filter="pending")["items"]
