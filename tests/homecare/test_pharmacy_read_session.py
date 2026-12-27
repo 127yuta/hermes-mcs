@@ -201,6 +201,63 @@ def test_scan_reads_mappings_once_and_keeps_versions_even_when_not_applied(world
     assert read_mappings.versions(db, [active, removed]) == {active: 1, removed: 2}
 
 
+def test_removing_a_mapping_requires_new_confirmation_on_another_scan(world, monkeypatch):
+    from test_pharmacy_read_register import READ_USAGE, TWICE, preview, register, reviewed
+
+    db = world["db"]
+    monkeypatch.setattr(read_session, "STORE", world["store"])
+    with homecare_store.transaction(db):
+        read_mappings.remember_tx(db, READ_USAGE, TWICE, actor=world["clerk"], expected_version=None)
+    old = reviewed(world, scan(world, [encode(example())])["drafts"][0])
+    confirmed = preview(world, *old)
+    assert confirmed["remember"] == []
+    saved = read_mappings.applicable(db, [READ_USAGE])[READ_USAGE]
+    read_mappings.remove(db, saved["mapping_id"], expected_version=saved["version"], actor=world["clerk"])
+    # 同じ撮影で他の人の変更を上書きしない条件は変わらない。
+    assert preview(world, *old)["digest"] == confirmed["digest"]
+    fresh = reviewed(world, scan(world, [encode(example())])["drafts"][0])
+    assert old[0] == fresh[0]
+    shown = preview(world, *fresh)
+    assert shown["remember"] == [{"read": READ_USAGE, "usage": master.get(TWICE)["name"]}]
+    assert shown["digest"] != confirmed["digest"]
+    with pytest.raises(InvalidFields) as caught:
+        register(world, *fresh, digest=confirmed["digest"])
+    assert caught.value.fields == ["expected_digest"] and not read_mappings.applicable(db, [READ_USAGE])
+    assert register(world, *fresh, digest=shown["digest"])["record"]["entry_method"] == "read"
+    assert read_mappings.applicable(db, [READ_USAGE])[READ_USAGE]["code"] == TWICE
+
+
+def test_direct_api_requires_at_least_one_original_row_and_accounts_for_every_position(world, monkeypatch):
+    from test_pharmacy_read_register import count, preview, register, reviewed
+
+    monkeypatch.setattr(read_session, "STORE", world["store"])
+    draft, = scan(world, [encode(example())])["drafts"]
+    values, read = reviewed(world, draft, selected_usage_rows=[])
+    first, = values["lines"]
+    for positions, excluded, error in (
+        ([], [1, 2, 3], "read_rows"), ([None], [1, 2, 3], "read_rows"),
+        ([1, 1], [2, 3], "read_rows"), ([1], [2], "read_rows"),
+        ([0], [2, 3], "read_rows"), ([4], [2, 3], "read_rows"),
+        ([True], [2, 3], "invalid_fields"), ([2], [True, 3], "invalid_fields"),
+    ):
+        edited = {**values, "lines": [first] * len(positions)}
+        submitted = {**read, "row_ids": positions, "excluded": excluded}
+        with pytest.raises(ValueError) as shown:
+            preview(world, edited, submitted)
+        with pytest.raises(ValueError) as saved:
+            register(world, edited, submitted, digest="0" * 64)
+        for failure in (shown.value, saved.value):
+            assert homecare_api.error_body(failure)["error"] == error
+            if error == "invalid_fields":
+                assert failure.fields == ["read"]
+        assert read["id"] in world["store"]._reads
+    assert count(world) == count(world, "write_requests") == 0
+    # 元行を一つ残せば、新しい行も同じ入力で追加できる。
+    edited = {**values, "lines": [first, {**first, "rp_no": 2}]}
+    record = register(world, edited, {**read, "row_ids": [1, None]})["record"]
+    assert record["entry_method"] == "read" and len(record["lines"]) == 2
+
+
 def test_parts_are_held_until_complete_and_then_dropped(world):
     first, second = split(example(), 4)
     waiting = scan(world, [first, b"https://example.invalid/"])
@@ -332,6 +389,62 @@ def test_after_completion_same_number_is_idempotent_only_for_the_same_content(wo
     assert not store._scans and not store._reads
 
 
+def _papers_with_conflicting_codes():
+    from rx_origin_cases import cases
+
+    paper = cases(lambda rows: encode(rows, eof=True))["paper"].symbols[0][0]
+    return [paper.replace(b"111,1,1,,", b"111,1,2," + code + b",")
+            for code in (b"1012040400000000", b"1013044400000000")]
+
+
+@pytest.mark.parametrize("additional", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_papers_with_the_same_old_key_but_conflicting_codes_are_never_coalesced(world, additional, reverse):
+    papers = _papers_with_conflicting_codes()
+    if reverse:
+        papers.reverse()
+    key = scan(world, papers[:1])["scan_id"] if additional else None
+    result = scan(world, papers[1:] if additional else papers, scan_id=key)
+    assert result["reason"] == "mixed" and result["unreadable"] == 1 and not result["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
+def test_separate_papers_keep_the_old_registration_key_but_not_the_same_review_conditions(world, monkeypatch):
+    from rx_origin_cases import lookup
+
+    monkeypatch.setattr(products, "_lookup", lookup)
+    one, other = _papers_with_conflicting_codes()
+    # 旧キーにも原本の用法等にも影響しない住所の違いでは同じ候補を二つにしない。
+    first, = scan(world, [one, one.replace(b"Q01ADDR", b"Q01OTHER")])["drafts"]
+    second, = scan(world, [other])["drafts"]
+    values = {"patient_id": world["patient"], "lines": first["record"]["lines"]}
+    checked = [read_session.verify(world["db"], REGISTRY, {"id": item["read_id"], "row_ids": [1]}, values,
+                                   staff_id=world["clerk"], allowed=None, store=world["store"])
+               for item in (first, second)]
+    assert checked[0]["read_key"] == checked[1]["read_key"]
+    assert checked[0]["terms"] != checked[1]["terms"]
+
+
+@pytest.mark.parametrize("form", ["book_split", "eof"])
+def test_reencoded_completed_book_releases_all_its_parts_while_waiting_for_a_paper(world, form):
+    from rx_origin_cases import cases
+
+    originals = cases(lambda rows: encode(rows, eof=True))
+    book = originals["book"].symbols[0][0]
+    repeated = originals["book_split"].symbols if form == "book_split" else [(book + b"\x1a", None)]
+    head, tail = originals["paper_joined"].symbols
+    first = scan(world, [book])
+    key, source = first["scan_id"], first["drafts"][0]["source_ref"]
+    held = world["store"]._scans[key]
+    raws, appends = zip(*repeated, tail)
+    waiting = scan(world, raws, appends=appends, scan_id=key)
+    assert waiting["needs_head"] and not waiting["drafts"] and not world["store"]._reads
+    assert waiting["logical_count"] == 2 + len(repeated)
+    assert len(held.pieces) == 1 and held.pieces[0].raw == tail[0]
+    done = scan(world, [head[0]], appends=[head[1]], scan_id=key)
+    assert len(done["drafts"]) == 2 and done["drafts"][0]["source_ref"] == source and not held.pieces
+
+
 def test_a_completed_paper_is_never_held_again_while_waiting_for_a_book(world):
     from rx_origin_cases import cases, joined
 
@@ -348,7 +461,7 @@ def test_a_completed_paper_is_never_held_again_while_waiting_for_a_book(world):
     done = scan(world, [last], scan_id=key)
     assert done["reason"] == "complete" and len(done["drafts"]) == 2 and not held.pieces
     world["store"].discard(key, staff_id=world["clerk"])
-    assert not held.fingerprints and not held.book_parts and not held.assembled
+    assert not held.fingerprints and not held.book_parts and not held.assembled and not held.paper_sources
 
 
 @pytest.mark.parametrize("size", [8191, 8192, 8193])
@@ -396,6 +509,27 @@ def test_a_different_version_or_output_class_cannot_supply_a_missing_911_part(wo
     result = scan(world, [first, head], appends=[None, (0, 2, 17)])
     assert result["reason"] == "too_large" and not result["missing_unknown"] and not result["drafts"]
     assert not world["store"]._scans and not world["store"]._reads
+
+
+@pytest.mark.parametrize("control, possible", [
+    ("12345678901235,2,2", False), ("12345678901234,62,2", False), ("12345678901234,63,1", False),
+    ("12345678901234,63,2", True), (" 12345678901234　, 63,2 ", True)])
+def test_a_complete_911_tail_can_only_supply_its_own_missing_slot(world, control, possible):
+    from rx_origin_cases import joined
+
+    first = encode([*example(), "911,12345678901234,63,1"])
+    _, (tail, position) = joined(encode(["JAHISTC08,1", "998,合成", f"911,{control}"], eof=True))
+    result = scan(world, [first, tail], appends=[None, position])
+    assert result["reason"] == ("needs_head" if possible else "too_large")
+    assert result["missing_unknown"] is possible and not result["drafts"] and not world["store"]._reads
+    assert bool(world["store"]._scans) is possible
+
+
+def test_two_tails_for_one_known_slot_do_not_shrink_the_minimum_twice(world):
+    first = encode([*example(), "911,12345678901234,62,1"])
+    tail = encode(["911,12345678901234,62,2"])
+    result = scan(world, [first, tail, tail], appends=[None, (1, 2, 17), (1, 2, 18)])
+    assert result["reason"] == "too_large" and not world["store"]._scans
 
 
 def test_two_unfinished_appends_cannot_both_fill_one_matching_911_position(world):
