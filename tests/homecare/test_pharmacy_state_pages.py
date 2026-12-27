@@ -1,25 +1,31 @@
 """患者状態の初回表示と原文照合。未解決の項目や比較相手をページ境界で変えない。"""
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
 
+import homecare_links
 import homecare_store
 import patient_state_sources as sources
 import pharmacy_state_comparisons as comparisons
-from state_review_testkit import World, conditions, observation
+import pharmacy_state_review as review
+from state_review_testkit import World, conditions, home_case, home_save, observation
 
 
-def _indexed(world, monkeypatch):
+def _indexed(world, monkeypatch, rooms=(11,)):
     view = SimpleNamespace(db=world.db, meta=world.snapshot)
     original = world.reader.patient_read
 
     def read(patient, reader, **options):
         if reader is sources.original:
             return original(patient, reader, **options)
-        return reader(view, (11,), cfg={}, **options)
+        return reader(view, rooms, cfg={}, **options)
 
-    monkeypatch.setattr(sources, "_room", lambda *_: original(world.patient, sources.reports) | {
-        "fresh": world.fresh, "partial": False})
+    def room(view, project, cfg):
+        rows = [deepcopy(row) for row in world.posts if row["source"]["row_key"] == project]
+        return {"items": rows, "fresh": world.fresh.copy(), "partial": False}
+
+    monkeypatch.setattr(sources, "_room", room)
     world.reader.patient_read = read
 
 
@@ -89,3 +95,95 @@ def test_current_ocr_correction_reopens_only_the_identifiable_comparison(db):
     world.posts = [observation(2)]
     remaining, = world.read()["items"]
     assert not remaining.get("counterpart_missing")
+
+
+def _same_page(world, rooms):
+    first = world.read()
+    full = world.read(archive="1")
+    expected = deepcopy(full)
+    review._first(expected)
+    assert first == expected
+    assert first["view_key"] == world.read(detail=first["items"][0]["key"])["view_key"]
+    ctx = SimpleNamespace(allowed=world.allowed, care_events=world.reader)
+    brief = dict(snapshot=world.snapshot)
+    review.supplement(world.db, ctx, world.patient, {"project_ids": rooms}, brief)
+    assert full.pop("snapshot") == brief["snapshot"]
+    assert brief["state_comparison"] == review._brief(full)
+    material, _ = review._material(world.db, world.patient, ctx)
+    assert review.summary(world.db, world.patient, ctx) == {
+        key: material[key] for key in ("status", "conflicts", "reviews", "changes")}
+    return first
+
+
+@pytest.mark.parametrize("two_rooms", [False, True])
+def test_first_page_preserves_old_basis_unchecked_dates_and_changed_evidence(db, monkeypatch, two_rooms):
+    world = World(db)
+    rooms = [11]
+    if two_rooms:
+        db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at) "
+                   "VALUES(11,80,'medical',1),(12,80,'patient',1)")
+        world.allowed.add(12)
+        rooms.append(12)
+    _indexed(world, monkeypatch, rooms)
+    world.posts = [observation(i, f"2026-01-0{i}") for i in (1, 2, 3)]
+    if two_rooms:
+        world.posts[1]["source"].update(row_key=12, project_id=12)
+    for i, value in enumerate(("8", "8", "3"), 1):
+        world.confirm(i, f"2026-01-0{i}T08:00", value, "self")
+    group, = world.read()["baselines"]
+    selected = [dict(key=k, version=2) for k in group["candidates"][:2]]
+    world.write(group, "baseline", "selected", dict(starts_on="2026-01-01", ends_on="", observations=selected), "合成基準")
+    world.posts.extend(dict(observation(i, "2026-01-07", source_kind="quoted"), recorded_at=i) for i in range(5, 115))
+    if two_rooms:
+        for row in world.posts[4::2]:
+            row["source"].update(row_key=12, project_id=12)
+    assert _same_page(world, rooms)["changes"][0]["comparison"] == "changed"
+    world.confirm(3, "2026-01-03T08:00", "8", "self")
+    assert _same_page(world, rooms)["changes"][0]["comparison"] == "same"
+    missing = observation(4, None)
+    world.posts.append(missing)
+    assert _same_page(world, rooms)["changes"][0]["comparison"] == "unconfirmed"
+    old = next(r for r in world.read(archive="1")["items"] if r["source"]["message_id"] == 4)
+    world.write(old, "confirm", "self", conditions("", "8"))
+    assert _same_page(world, rooms)["changes"][0]["undated"] == [old["key"]]
+    world.confirm(4, "2026-01-03T08:00", "4", "self")
+    conflict, = [pair for pair in _same_page(world, rooms)["pairs"] if pair["pending"]]
+    world.write(conflict, "resolve", "corrected", {}, "合成の整理")
+    world.posts[-1] = observation(4, None, revision=2)
+    home_save(world, home_case(world))
+    result = _same_page(world, rooms)
+    assert any(row["needs_review"] for row in result["items"])
+    rooms.reverse()
+    world.posts.reverse()
+    assert _same_page(world, rooms) == result
+    if two_rooms:
+        rooms.remove(12)
+        narrow = _same_page(world, rooms)
+        assert narrow["view_key"] != result["view_key"] and "合成基準" not in str(narrow)
+        assert all(row["source"]["row_key"] != 12 for row in narrow["items"])
+        rooms.append(12)
+    homecare_links.unlink(db, world.patient, 11, actor=world.actor)
+    homecare_links.link(db, world.patient, 11, actor=world.actor)
+    assert not _same_page(world, rooms)["changes"]
+
+
+def test_first_page_does_not_decode_every_post_for_one_check_or_witness(db, monkeypatch):
+    world = World(db)
+    _indexed(world, monkeypatch)
+    world.confirm(1, "2026-01-03T10:00", "3")
+    home_save(world, home_case(world))
+    world.posts.extend(observation(i, "2026-01-04") for i in range(2, 1001))
+    calls = []
+    loads = sources.json.loads
+
+    def decode(value):
+        calls.append(len(value))
+        return loads(value)
+
+    monkeypatch.setattr(sources, "json", SimpleNamespace(loads=decode, dumps=sources.json.dumps))
+    for _ in range(2):
+        calls.clear()
+        data = world.read()
+        assert data["total"] == 1001 and 20 <= len(calls) <= 22
+    calls.clear()
+    assert len(world.read(archive="1")["items"]) == 1001 and len(calls) == 1000

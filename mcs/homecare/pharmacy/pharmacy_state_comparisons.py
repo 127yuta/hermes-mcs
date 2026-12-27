@@ -122,7 +122,7 @@ def classify(first, second):
     return "unknown"
 
 
-def _pairs(items):
+def _pairs(items, adjacent):
     # Keep each same-time disagreement in its own group even after a later report. Only adjacent
     # observations and one reference per value group are needed; do not expand every pair in a history.
     groups = defaultdict(list)
@@ -131,7 +131,9 @@ def _pairs(items):
         groups[row["item"]].append(row)
     for group in groups.values():
         ordered = sorted(group, key=lambda r: (moment(r), r["key"]))
-        yield from zip(ordered, ordered[1:])
+        for first, second in zip(ordered, ordered[1:]):
+            if adjacent is None or adjacent(first["item"], (moment(first), first["key"]), (moment(second), second["key"])):
+                yield first, second
         previous = None
         for row in ordered:
             if comparable(row):
@@ -169,7 +171,7 @@ def post_replacements(items):
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 
 
-def _with_previous(items, decisions, successors):
+def _with_previous(items, decisions, successors, adjacent):
     by_key = {row["key"]: row for row in items}
     replaced = successors if successors is not None else {
         row["replaces"]: row for row in items if row.get("replaces")}
@@ -180,14 +182,14 @@ def _with_previous(items, decisions, successors):
                  for key, src in zip(event["scope"]["rows"], event["sources"], strict=True)]
         if all(found) and found[0] is not found[1]:
             yield found[0], found[1], True
-    for first, second in _pairs(items):
+    for first, second in _pairs(items, adjacent):
         yield first, second, False
 
 
-def comparisons(items, events=(), *, visible=None, successors=None):
+def comparisons(items, events=(), *, visible=None, successors=None, adjacent=None):
     decisions = {e["subject_key"]: e for e in events if e["kind"] == "resolve"}
     result = {}
-    for a, b, reopened in _with_previous(items, decisions, successors):
+    for a, b, reopened in _with_previous(items, decisions, successors, adjacent):
         if visible is not None and (a["key"] not in visible or b["key"] not in visible):
             continue
         first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))

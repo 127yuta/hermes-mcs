@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "「普段と今回」の再表示で読み込む記録を絞ります",
+  "summary": "過去の投稿が多い患者でも、直近20件と、未解決の相違や再確認、普段との比較に必要な記録を優先して読み込みます。同じ患者の部屋が二つある場合や、手元の薬の確認記録がある場合にも適用します。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "公表済みの資料を初めて読み取るときに、部屋ごとに原資料と観察日の索引を作ります。閲覧範囲と確認内容は表示のたびに照合します。",
+    "日付が分からない報告や後から届いた引用も区別し、全件表示と同じ順序で比較します。残りの観察はこれまでどおり全件表示できます。"
+  ],
+  "refs": ["mcs/views/patient_state_sources.py", "mcs/homecare/pharmacy/pharmacy_state_review.py", "mcs/homecare/pharmacy/pharmacy_state_comparisons.py"]
+}

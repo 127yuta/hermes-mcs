@@ -1,6 +1,11 @@
 """訪問前の確認用に、閲覧可能な部屋の状態と原資料の版、取得時点を分けて返す。"""
+from bisect import bisect_right
+from collections import defaultdict
+from dataclasses import dataclass
+import heapq
 from itertools import islice
 import json
+from types import MappingProxyType
 
 import generation_store
 from inference_dependency_loss import SOURCE_BINDING_COLUMNS, source_binding_from_columns
@@ -74,36 +79,88 @@ def _room(view, project, cfg):
             or len(result) != len(states["rows"]) or bool(evidence["unanalysed_posts"])}
 
 
+@dataclass(frozen=True, slots=True)
+class _Index:
+    """Immutable publication facts only. No confirmation, visibility decision or decoded record is shared."""
+    rows: MappingProxyType
+    newest: tuple
+    sources: MappingProxyType
+    ordered: MappingProxyType
+    unchecked: MappingProxyType
+    edition: str
+
+    def __deepcopy__(self, memo):
+        # reuse_projection copies the room. All nested index entries are strings, numbers or tuples.
+        return self
+
+
+def _ordered(groups, *, reverse=False):
+    return MappingProxyType({key: tuple(sorted(values, reverse=reverse)) for key, values in groups.items()})
+
+
 def _indexed_room(view, project, cfg, patient, link):
-    """Index one verified publication. Decoding a row gives callers a private, editable copy."""
     room = _room(view, project, cfg)
     if not room or patient is None:
         return room
-    rows = room.pop("items")
-    for row in rows:
-        row["source"]["link"] = link
-        row["key"] = payload_hash([patient, row["source"]])
-    # Retain the actual neighbour of each unconfirmed observation. The first page is ordered
-    # by recording time within a day, whereas comparisons use the observation day and identity.
-    last = {}
-    previous = {}
-    for row in sorted(rows, key=lambda r: (r["observed_day"] or "", r["key"])):
-        previous[row["key"]] = last.get(row["item"])
-        last[row["item"]] = row["key"]
-    rows.sort(key=lambda r: (r["observed_day"] or "", r["recorded_at"] or 0, r["key"]), reverse=True)
-    room["index"] = {r["key"]: json.dumps(r, ensure_ascii=False) for r in rows}
-    room["previous"] = previous
-    room["edition"] = payload_hash(sorted(previous))
+    rows, newest = {}, []
+    sources, ordered, unchecked = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in room.pop("items"):
+        source = row["source"]
+        source["link"] = link
+        key = row["key"] = payload_hash([patient, source])
+        item, day = row["item"], row["observed_day"] or ""
+        duplicate = key in rows
+        rows[key] = json.dumps(row, ensure_ascii=False)
+        if duplicate:
+            continue
+        newest.append((day, row["recorded_at"] or 0, key))
+        sources[source["kind"], source["source_id"], item].append(key)
+        ordered[item].append((day, key))
+        if row["source_kind"] != "quoted":
+            unchecked[item, row["subject"]].append((not day, day, key))
+    room["index"] = _Index(MappingProxyType(rows), tuple(sorted(newest, reverse=True)), _ordered(sources),
+                           _ordered(ordered), _ordered(unchecked, reverse=True), payload_hash(sorted(rows)))
     return room
 
 
-def reports(view, projects, *, cfg, ledger_patient=None, link_heads=None, limit=None, detail=None):
+def _page(indexes, links, limit, references, confirmed):
+    """Only checked or witnessed observations can conflict. Preserve source replacements and unknown dates."""
+    newest = heapq.merge(*(index.newest for index in indexes.values()), reverse=True)
+    selected = {key for _, _, key in islice(newest, limit)}
+    for project, link, kind, ident, item in references:
+        if project in indexes and links.get(project, 0) == link:
+            selected.update(indexes[project].sources.get((kind, ident, item), ()))
+    if not selected.isdisjoint(confirmed):
+        # changes() checks for any undated or more recent unconfirmed report per subject and item.
+        for index in indexes.values():
+            for group in index.unchecked.values():
+                for _, _, key in group:
+                    if key not in confirmed:
+                        selected.add(key)
+                        break
+
+    def adjacent(item, start, end):
+        # Selected rows may move when a pharmacist supplies a more precise time. Their new
+        # order is handled by the comparator. Only an omitted report can break this adjacency.
+        for index in indexes.values():
+            order = index.ordered.get(item, ())
+            pos = bisect_right(order, start)
+            while pos < len(order) and order[pos] < end:
+                if order[pos][1] not in selected:
+                    return False
+                pos += 1
+        return True
+
+    return selected, adjacent
+
+
+def reports(view, projects, *, cfg, ledger_patient=None, link_heads=None, limit=None, detail=None,
+            references=(), confirmed=()):
     """Run only under the patient-scoped publication reader; clinical judgements are never cached."""
     patient = ledger_patient
-    items, rooms = [], {}
+    items, rooms, indexes = [], {}, {}
     partial = False
     links = link_heads(projects) if link_heads else {}
-    editions, previous, total = {}, {}, 0
     for project in projects:
         link = links.get(project, 0)
         with patient_context_room_links.reading():
@@ -118,24 +175,24 @@ def reports(view, projects, *, cfg, ledger_patient=None, link_heads=None, limit=
         if patient is None:
             items.extend(room["items"])
         else:
-            index = room["index"]
-            total += len(index)
-            editions[project] = room["edition"]
-            if detail is not None:
-                if detail in index:
-                    items.append(json.loads(index[detail]))
-            elif limit and len(projects) == 1 and len(index) > limit:
-                for key in islice(index, limit):
-                    items.append(json.loads(index[key]))
-                    previous[key] = room["previous"][key]
-            else:
-                items.extend(map(json.loads, index.values()))
+            indexes[project] = room["index"]
         partial |= room["partial"] or room["fresh"]["analysis"] not in ("complete", "empty", "excluded")
+    total = sum(len(index.rows) for index in indexes.values())
     status = "unavailable" if not rooms else "partial" if partial else "ok" if items or total else "empty"
     out = {"items": items, "rooms": rooms, "status": status, "snapshot": view.meta}
     if patient is not None:
-        out.update(editions=editions, previous=previous, total=total,
+        out.update(editions={p: index.edition for p, index in indexes.items()}, total=total,
                    links={p: links[p] for p in rooms if p in links})
+        selected = None
+        if detail is not None:
+            selected = (detail,)
+        elif limit and total > limit:
+            selected, out["adjacent"] = _page(indexes, links, limit, references, confirmed)
+        for index in indexes.values():
+            if selected is None:
+                items.extend(map(json.loads, index.rows.values()))
+            else:
+                items.extend(json.loads(index.rows[key]) for key in selected if key in index.rows)
     return out
 
 

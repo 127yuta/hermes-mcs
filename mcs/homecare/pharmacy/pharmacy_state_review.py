@@ -49,11 +49,15 @@ def _events(db, patient, *, history=None):
     return [_event(r) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
 
 
-def _publication(db, patient, ctx, *, limit=None, detail=None):
+def _publication(db, patient, ctx, *, limit=None, detail=None, events=()):
     read = getattr(ctx.care_events, "patient_read", None)
     if read:
+        references = {(source["row_key"], source["link"], source["kind"], source["source_id"], event["item"])
+                      for event in events for source in event["sources"] if source["kind"] != "observation"}
+        confirmed = {event["subject_key"] for event in events if event["kind"] == "confirm"}
         try:
             found = read(patient, patient_state_sources.reports, ledger_patient=patient, limit=limit, detail=detail,
+                         references=references, confirmed=confirmed,
                          link_heads=lambda projects: homecare_links.channel_history_heads(db, projects))
         except (OSError, sqlite3.Error):
             found = None
@@ -109,8 +113,7 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
     if available and reference:
         head = db.execute("SELECT MAX(review_id) FROM pharmacy_state_reviews WHERE patient_id=?", (patient,)).fetchone()[0]
     physical = list(witnesses.observations(db, patient, observations))
-    limit = 20 if first and not head and not physical else None
-    data = _publication(db, patient, ctx, limit=limit, detail=detail)
+    data = _publication(db, patient, ctx, limit=20 if first else None, detail=detail, events=events if first else ())
     links = data.pop("links", None)
     if links is None:
         links = homecare_links.channel_history_heads(db, data["rooms"])
@@ -153,10 +156,8 @@ def _material(db, patient, ctx, *, observations=None, first=False):
     if first and not events and len(data["items"]) > 20:
         visible = {row["key"] for row in data["items"][:20]}
         visible.update(row["key"] for row in data["items"] if "witness" in row)
-    pairs = comparisons.comparisons(data["items"], events, visible=visible, successors=successors)
-    previous = data.pop("previous", {})
-    if previous:
-        pairs = [pair for pair in pairs if previous[pair["rows"][1]] == pair["rows"][0]]
+    pairs = comparisons.comparisons(data["items"], events, visible=visible, successors=successors,
+                                    adjacent=data.pop("adjacent", None))
     data.update(pairs=pairs, conflicts=[pair for pair in pairs if pair["pending"]])
     data["reviews"] = rechecks.pending(data["items"], data["periods"], events, prior)
     disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
@@ -178,7 +179,7 @@ def _selected(rows, key):
 
 def summary(db, patient, ctx, *, observations=None):
     """Only current, scoped references for visit preparation and problem candidates."""
-    data, _ = _material(db, patient, ctx, observations=observations)
+    data, _ = _material(db, patient, ctx, observations=observations, first=True)
     return {k: data[k] for k in ("status", "conflicts", "reviews", "changes")}
 
 
@@ -261,7 +262,7 @@ def supplement(db, ctx, patient, channel, data):
     if not getattr(ctx.care_events, "patient_read", None) or not data.get("snapshot"):
         return
     try:
-        material, _ = _material(db, patient, ctx)
+        material, _ = _material(db, patient, ctx, first=True)
     except (sqlite3.OperationalError, OSError):
         data["state_comparison"] = {"patient_id": patient, "status": "unavailable"}
         return
