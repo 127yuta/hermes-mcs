@@ -13,10 +13,13 @@
     "実画面は、合成データだけの事業所でまちそい全体を起動し、Chromeの幅320px・390px・1440pxで確かめました。出発と到着の記録、残薬の数の自動保存と台帳への反映、実際の開始への入力、未保存の確認が出ないことを同じ画面で確かめました。実機のSafari、読み上げは未確認です。"
   ],
   "refs": [
-    "mcs/views/local_chat/pharmacy_record_checklist.js",
     "mcs/views/local_chat/visit_run.js",
+    "mcs/views/local_chat/pharmacy_visit_run.js",
+    "mcs/views/local_chat/pharmacy_residuals.js",
+    "mcs/views/local_chat/pharmacy_receipts.js",
     "mcs/views/local_chat/pharmacy_records.js",
+    "mcs/views/local_chat/pharmacy.js",
     "mcs/views/local_chat/record_forms.js",
-    "mcs/views/local_chat/pharmacy_conversation.js"
+    "mcs/views/local_chat/homecare.css"
   ]
 }
