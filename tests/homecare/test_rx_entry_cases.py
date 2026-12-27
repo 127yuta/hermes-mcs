@@ -33,7 +33,7 @@ def test_synthetic_observations_are_not_staff_trials():
     conditions = SHEET["conditions"]
     assert conditions["field_trials"] is None and SHEET["prototype"]["source"] == "prototype"
     assert conditions["clock"] == "2026-12-20T10:15:00+09:00"
-    assert set(CASES) == {"A", "B", "C", "D", "E7", "E14", "F", "G", "H", "I"}
+    assert set(CASES) == {"A", "B", "C", "D", "E7", "E14", "F", "G", "H", "I", "J"}
     assert set(SHEET["outcomes"]) == {"correct", "wrong", "interrupted", "failed", "unreachable", "not_run"}
     assert {"prior_patient", "history_failed", "history_empty", "long_strength", "read_only"} <= SHEET["states"].keys()
     assert {v[0] for v in conditions["viewport_css_px"]} == {
@@ -45,15 +45,16 @@ def test_synthetic_observations_are_not_staff_trials():
         else:
             assert 0 < table <= manual <= width
     for name, case in CASES.items():
-        assert case["medium"] == ("manual" if name == "D" else "copy" if name in ("E7", "E14") else "handbook")
-        assert case["goal"] == ("link" if name == "I" else "create")
+        assert case["medium"] == ("manual" if name in ("D", "J") else "copy" if name in ("E7", "E14") else "handbook")
+        assert case["goal"] == {"I": "link", "J": "edit"}.get(name, "create")
         assert case["role"] == ("pharmacist" if name in ("F", "G", "I") else "clerk")
         assert all(case[field] for field in ("start", "route", "edit", "preserve", "expected", "baseline"))
         for observation in case["baseline"]:
             assert observation["device"] in conditions["devices"] and "elapsed_ms" not in observation
             blocked = name in ("I", "G") or (name == "C" and observation["device"] == "phone")
             assert observation["reviews"] == (0 if blocked else 1)
-            assert observation["create_requests"] == (0 if blocked else 2 if name == "H" else 1)
+            assert observation["create_requests"] == (0 if blocked or name == "J" else 2 if name == "H" else 1)
+            assert observation.get("update_requests", 0) == int(name == "J")
             assert observation["result"].endswith("_stub") != blocked
 
 
@@ -228,7 +229,10 @@ def test_b_does_not_accept_the_other_strength_the_old_days_or_a_dropped_row(coun
 
 
 def test_g_changes_only_the_verified_flow():
-    assert CASES["G"]["expected"]["complex"] == "u01.G"
+    expected = CASES["G"]["expected"]
+    assert expected["complex"] == "u01.G"
+    assert expected["issued_on"] == origin.ISSUED < origin.DISPENSED == expected["dispensed_on"]
+    assert expected["issued_on_basis"] == "manual"
     flow = COMPLEX["u01"]["G"]
     assert flow["case"] == CASES["G"]["expected"]["source"] == "continuous_rescue"
     assert flow["changed"] == ["flow"] and flow["unit"] == "mL/h" and flow["before"] != flow["after"]
@@ -245,3 +249,33 @@ def test_i_requires_both_originals_and_zero_new_prescriptions_and_orders():
         assert [row.drug_code, row.amount, row.unit, row.days] == expected[field]
     assert CASES["I"]["edit"] == ["link"]
     assert SHEET["conditions"]["link"] == {"prescriptions": 0, "orders": 0, "links": 1, "dispensing_documents": 1}
+
+
+def test_j_corrects_an_existing_record_without_another_order(counter, monkeypatch):
+    monkeypatch.setattr(products, "_lookup", _lookup)
+    case = CASES["J"]
+    expected, changes = case["expected"], SHEET["conditions"][case["goal"]]
+    previous, member = SOURCE[expected["original"]], counter[case["role"]]
+    request = _manual_or_previous(counter, "D", member)
+    request["values"].update(issued_on=previous["issued_on"], received_at=previous["received_at"])
+    shown = write(counter, "prescription.preview", request, member=member)
+    before = write(counter, "prescription.create", dict(
+        request, expected_digest=shown["digest"], request_key=key()), member=member)["record"]
+    rx_id = before["prescription_id"]
+    orders = count(counter, "pharmacy_dispensing_orders")
+    assert orders == count(counter) == 1
+    assert before["issued_on"] == "2026-12-13" and expected["issued_on"] == "2026-12-12"
+    assert case["edit"] == ["issued_on"] and expected["issued_on_basis"] == "corrected"
+    edit = {"id": rx_id, "expected_version": before["version"], "values": {"issued_on": expected["issued_on"]}}
+    preview = write(counter, "prescription.preview", edit, member=member)
+    assert prescriptions.prescription(counter["db"], rx_id)["issued_on"] == before["issued_on"]
+    amended = write(counter, "prescription.update", dict(edit, expected_digest=preview["digest"]), member=member)
+    stored = prescriptions.prescription(counter["db"], rx_id)
+    for row in (amended["record"], stored):
+        assert row["prescription_id"] == rx_id and row["version"] == before["version"] + changes["version_delta"]
+        assert row["issued_on"] == expected["issued_on"] and row["received_at"] == previous["received_at"]
+        assert row["entry_method"] == before["entry_method"] == expected["entry_method"]
+        assert row["dispensed_on"] == expected["dispensed_on"] is None
+        _assert_oral(expected, row)
+    assert count(counter) - 1 == changes["prescriptions"] == 0
+    assert count(counter, "pharmacy_dispensing_orders") - orders == changes["orders"] == 0

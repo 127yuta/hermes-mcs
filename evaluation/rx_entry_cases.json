@@ -6,11 +6,12 @@
     "clock": "2026-12-20T10:15:00+09:00",
     "locale": "ja-JP",
     "start": "合成患者を選び、登録内容の処方見出しにフォーカス。入力方法を選ぶ直前から測る。",
-    "finish": {"create":"正しい処方の登録結果を表示し、再表示値と調剤作業を照合", "link":"正しい既存処方と調剤資料の関連を表示し、双方の明細と件数を照合"},
+    "finish": {"create":"正しい処方の登録結果を表示し、再表示値と調剤作業を照合", "link":"正しい既存処方と調剤資料の関連を表示し、双方の明細と件数を照合", "edit":"訂正した処方の版と再表示値を照合し、処方と作業の総数が増えていないことを確認"},
     "permissions": {"clerk":"core.clerk・非臨床の入力", "pharmacist":"pharmacy.pharmacist・臨床確認可", "scope":"全体・常駐・同じ合成患者"},
     "before_commit": {"prescriptions":0, "orders":0, "links":0},
     "create": {"prescriptions":1, "orders":1, "links":0, "reviews":1, "confirm_periods":false},
     "link": {"prescriptions":0, "orders":0, "links":1, "dispensing_documents":1},
+    "edit": {"prescriptions":0, "orders":0, "links":0, "reviews":1, "version_delta":1},
     "unchanged": "指定の変更欄以外は原本に一致。患者、剤と行順、薬品・規格、量・単位、用法・日数、個別指示、未記載を全行照合。元行の重複・脱落、過去記録の書換えは不可。",
     "handbook": "調剤日だけでは交付日を埋めない。同日を原本で確認した新規受付では1操作で明示。照合だけのIは交付日入力なし。",
     "evidence": "旧版の実画面をオフラインChromeで操作。撮影・復号・通信・保存応答はスタブ。到達と送信内容を記録し、職員の正答率や時間、実機やDBの検証とは分ける。",
@@ -123,9 +124,9 @@
     },
     "G": {
       "medium":"handbook", "goal":"create", "role":"pharmacist", "input":"mouse",
-      "start":"X01の持続注射・希釈液・別剤のレスキュー。別紙で確認した流量だけを変更。",
+      "start":"X01の持続注射・希釈液・別剤のレスキュー。処方せんの交付日を確認し、薬剤の指示は別紙で確認した流量だけを変更。",
       "edit":["issued_on","mix1.flow"], "preserve":"時間基準、単位、経路、希釈液、別剤の頓用、未記載情報。補足から設定値を推定しない。",
-      "expected":{"source":"continuous_rescue","entry_method":"read","dispensed_on":"2026-12-20","issued_on_basis":"same_as_dispensed","complex":"u01.G"},
+      "expected":{"source":"continuous_rescue","entry_method":"read","issued_on":"2026-12-17","dispensed_on":"2026-12-18","issued_on_basis":"manual","complex":"u01.G"},
       "route":"QR→写真→剤1の詳細。経路と指示はあるが流量の構造化欄なし。自由文で代用せず中止。",
       "baseline":[{"device":"desktop","keys":0,"clicks":3,"taps":0,"scroll_px":151,"reviews":0,"create_requests":0,"result":"no_flow_control"}]
     },
@@ -144,6 +145,14 @@
       "expected":{"source":"paper","linked":"book","issued_on":"2026-12-17","dispensed_on":"2026-12-18","prescribed":["690000011","2","錠",14],"dispensed":["690000012","2","錠",10]},
       "route":"QR→写真。旧画面には調剤資料だけを関連付ける入口がないため登録せず中止。",
       "baseline":[{"device":"desktop","keys":0,"clicks":2,"taps":0,"scroll_px":151,"reviews":0,"create_requests":0,"result":"no_link_control"}]
+    },
+    "J": {
+      "medium":"manual", "goal":"edit", "role":"clerk", "input":"mouse",
+      "start":"手入力で登録済みの前回の3剤6薬。交付日の転記違いを原本で確認した。",
+      "edit":["issued_on"], "preserve":"受付日時、同じ処方ID、手入力の区分、薬品と用法の全行。新しい受付や調剤作業を作らない。",
+      "expected":{"source":"six","original":"previous","entry_method":"manual","issued_on":"2026-12-12","issued_on_basis":"corrected","dispensed_on":null},
+      "route":"12月13日の処方を展開→直す→処方日を12月12日に変更→確認→訂正。",
+      "baseline":[{"device":"desktop","keys":9,"tabs":1,"clicks":5,"taps":0,"scroll_px":0,"reviews":1,"create_requests":0,"update_requests":1,"result":"corrected_stub"}]
     }
   },
   "states": {

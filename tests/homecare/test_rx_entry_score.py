@@ -1,6 +1,7 @@
 """Q19・U01の合成試行。失敗を除いた分母や合成時間による達成表示を防ぐ。"""
 from io import StringIO
 import json
+from pathlib import Path
 import sys
 
 import pytest
@@ -14,7 +15,9 @@ def trial(case="B", **changes):
                input="keyboard", phase="first", order="AB", version="before", outcome="correct", elapsed_ms=50000,
                wait_ms=2000, corrected_fields=2, keys=5, characters=4, taps=0, reviews=1, safety_checks=0,
                scrolls=2, reentries=0, hesitations=0, fatigue=1, retakes=0, extra_pages=0)
-    if row["medium"] in scoring.QR:
+    if case == "C":
+        row.update(reason="camera_denied", fallback=True)
+    elif row["medium"] in scoring.QR:
         row.update(complete_ms=5000, corrected_ms=15000, matched_after=0)
     return {**row, **changes}
 
@@ -124,9 +127,9 @@ def test_a_better_median_does_not_cancel_regressions(problem):
 
 
 def test_case_defaults_and_other_input_routes_stay_separate():
-    rows = [trial(case) for case in ("A", "B", "C", "D", "E7", "E14", "F", "G", "H", "I")]
-    assert [row["medium"] for row in rows] == ["handbook"] * 3 + ["manual", "copy", "copy"] + ["handbook"] * 4
-    assert [row["goal"] for row in rows] == ["create"] * 9 + ["link"]
+    rows = [trial(case) for case in ("A", "B", "C", "D", "E7", "E14", "F", "G", "H", "I", "J")]
+    assert [row["medium"] for row in rows] == ["handbook"] * 3 + ["manual", "copy", "copy"] + ["handbook"] * 4 + ["manual"]
+    assert [row["goal"] for row in rows] == ["create"] * 9 + ["link", "edit"]
     rows.extend([trial(medium="paper"), trial(device="phone", width=390, height=844, input="touch"),
                  trial(phase="practiced"), trial(input="assistive"), trial(source="field"), trial(browser="safari")])
     assert len(scoring.summarize(rows)) == len(rows)
@@ -156,3 +159,53 @@ def test_cli_blank_form_valid_stream_and_malformed_or_duplicate_keys(monkeypatch
         assert scoring.main([]) == 2
         out, err = capsys.readouterr()
         assert not out and "Q19PRIVATE" not in err
+
+
+def test_denied_camera_can_end_in_manual_success_or_started_failure_but_not_qr_success():
+    finished = trial("C", fallback=True, reason="camera_denied", elapsed_ms=90000, wait_ms=30000)
+    failed = trial("C", fallback=False, reason="camera_denied", outcome="failed", elapsed_ms=40000)
+    group, = scoring.summarize([finished, failed])
+    assert group["started"] == 2 and group["outcomes"]["failed"] == 1
+    assert group["fallbacks"] == 1 and group["correct_rate"] == .5
+    assert group["qr"]["first"] == group["qr"]["correct_without_fallback"] == group["qr"]["correct_rate"] == 0
+    assert group["correct_ms"]["values"] == [90000] and group["other_ms"]["values"] == [40000]
+    with pytest.raises(ValueError, match="invalid observation 1"):
+        scoring.report([{**finished, "fallback": False}])
+
+
+@pytest.mark.parametrize("row", [
+    trial("C", matched_after=0), trial("C", retakes=1), trial("C", complete_ms=5000), trial("C", extra_pages=1),
+    trial("C", reason="unreadable"), trial("C", medium="manual"), trial("C", outcome="unreachable", fallback=False),
+    trial("A", complete_ms=None, matched_after=None), trial("B", matched_after=False), trial("B", matched_after=2, retakes=1),
+    trial("D", reason="camera_denied"), trial("E14", medium="manual"), trial("D", extra_pages=1),
+    trial("H", fallback=True, reason="network"), trial("I", fallback=True, reason="camera_denied", matched_after=None,
+                                                       complete_ms=None),
+    trial("I", create_requests=1), trial("J", goal="create"), trial("J", medium="copy"),
+    trial("J", update_requests=0), trial("J", create_requests=1), trial("D", goal="edit"),
+    trial("F", selects="1"), trial("F", clicks=True), trial("F", scroll_px=-1), trial("F", tabs=1800000000000),
+])
+def test_invalid_route_or_optional_measurement_is_rejected(row):
+    with pytest.raises(ValueError, match="invalid observation 1"):
+        scoring.summarize([row])
+
+
+def test_old_browser_counts_and_saved_edit_survive_without_treating_missing_as_zero():
+    sheet = json.loads((Path(__file__).resolve().parents[2] / "evaluation/rx_entry_cases.json").read_text(encoding="utf-8"))
+    for case, spec in sheet["cases"].items():
+        blank = scoring.template(case)
+        assert (blank["medium"], blank["goal"]) == (spec["medium"], spec["goal"])
+    old, = sheet["cases"]["F"]["baseline"]
+    values = {k: v for k, v in old.items() if k in scoring.COUNTS}
+    row = trial("F", source="browser", role="pharmacist", input="mouse", scrolls=None, **values)
+    legacy = {k: v for k, v in row.items() if k not in scoring.ADDED_COUNTS}
+    measured, = scoring.summarize([legacy, row])
+    assert measured["correct_rate"] == 1 and measured["started"] == 2
+    for field, expected in (("clicks", 13), ("selects", 1), ("scroll_px", 26713)):
+        stat = measured["workload"][field]
+        assert stat["missing"] == 1 and stat["values"] == [expected]
+    assert measured["workload"]["scrolls"]["missing"] == 2
+    assert measured["workload"]["keys"]["values"] == [12, 12]
+    assert "clicks" not in legacy
+    edited, = scoring.summarize([trial("J", create_requests=0, update_requests=1)])
+    assert edited["goal"] == "edit" and edited["medium"] == "manual" and edited["qr"] is None
+    assert edited["workload"]["update_requests"]["values"] == [1]
