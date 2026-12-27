@@ -80,6 +80,7 @@ export async function check(home, {site = null, fetcher = fetch} = {}) {
       if (status !== 200) return expect(false, "status");
       expect(sha256(body) === digest, "content");
       expect(essence(headers.get("content-type")) === live.type(name), "type");
+      if (live.type(name) === "application/gzip") expect(!headers.get("content-encoding"), "content_encoding");
       expect(directives(headers.get("cache-control")) === directives(cacheRule(role, name)), "cache_control");
       expect(headers.get("content-security-policy") === (role === "worker" ? workerPolicy : framing), "content_security_policy");
       for (const [key, value] of Object.entries(security)) expect(headers.get(key) === value, key.replaceAll("-", "_"));
