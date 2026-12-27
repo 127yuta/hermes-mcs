@@ -961,7 +961,7 @@ class SemanticRevival(unittest.TestCase):
                 self.assertTrue(clear(src, [1]))
             self.assertEqual(clear(event, [1], degraded=True, registering=True), state == "not_sent")
 
-    def check_swapped_batch_receipt(self, group):
+    def check_swapped_batch_receipt(self, group, *, release_all=False):
         import notify_batch
         settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
         cfg = {"notify": {"batch": {"enabled": True}}}
@@ -969,8 +969,10 @@ class SemanticRevival(unittest.TestCase):
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
                 batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings, cfg)
-            with patch.object(notify_batch, "split_immediate", return_value=([1], [2])):
-                self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), 1)
+            self.ledger.outbox_mark(self.add_bound_notice(batch), "accepted", accepted_ref="synthetic")
+            split = ([1, 2], []) if release_all else ([1], [2])
+            with patch.object(notify_batch, "split_immediate", return_value=split):
+                self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), len(split[0]))
             immediate = semantic_notice.origin_event_id(self.db, 1, [1])
             self.assertGreater(immediate, batch)
             notice = self.add_bound_notice(immediate)
@@ -989,6 +991,12 @@ class SemanticRevival(unittest.TestCase):
 
     def test_accepted_summary_cannot_switch_to_a_facility_batch(self):
         self.check_swapped_batch_receipt(("facility", 11))
+
+    def test_accepted_summary_cannot_switch_to_a_fully_released_patient_batch(self):
+        self.check_swapped_batch_receipt(None, release_all=True)
+
+    def test_accepted_summary_cannot_switch_to_a_fully_released_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11), release_all=True)
 
     def test_accepted_summary_does_not_block_immediate_release_from_an_open_batch(self):
         import notify_batch

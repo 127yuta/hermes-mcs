@@ -174,8 +174,9 @@ def _origin_fields():
 
 def _arrival_row(db, project_id, event_id):
     return db.execute(
-        f"SELECT event_id,{_origin_fields()} FROM notify_outbox "
-        "WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
+        f"SELECT event_id,{_origin_fields()},"
+        "state='accepted' AND accepted_ref GLOB 'patient_batch_release:*' AS released_batch "
+        "FROM notify_outbox WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
 
 
 def _merged_batch(project_id, ids, payload, *, released=False):
@@ -207,18 +208,22 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
 
 def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accepted_notice=None):
     """Compare a one-hop delivery rescue with its origin without rewriting either event."""
+    released = False
     if payload is None:
         row = _arrival_row(db, project_id, event_id)
         payload = _origin_payload(row) if row is not None else None
+        released = row is not None and row["released_batch"]
     ids = _arrival_ids(payload)
     if not ids or len(set(ids)) != len(ids):
         return None
-    # A partial release removes posts from the original scheduled batch.
-    # Only an already delivered summary can consume that historical pair.
-    # Holds, enrollment and send-time checks still require current membership.
-    if not set(targets).issubset(ids):
-        if (accepted_notice is not None and _merged_batch(project_id, ids, payload, released=True)
-                and held_receipt_matches(db, project_id, accepted_notice)):
+    # Partial release shrinks coverage. Full release retains the original
+    # payload and records the replacement events in accepted_ref instead.
+    covered = set(targets).issubset(ids)
+    if accepted_notice is not None and (released or not covered):
+        if not held_receipt_matches(db, project_id, accepted_notice):
+            return None
+    if not covered:
+        if accepted_notice is not None and _merged_batch(project_id, ids, payload, released=True):
             return event_id
         return None
     rescue = payload.get("rescue_of")
