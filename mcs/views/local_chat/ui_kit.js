@@ -522,7 +522,7 @@ function holdFocus(container) {
 
 // Disabling or replacing a control can return focus to body. Remember any intervening
 // interaction, even if the new target also disappears before the request finishes.
-function watchActionFocus(origin, {reading = false, owner = null} = {}) {
+function watchActionFocus(origin, {reading = false, owner = null, onCancel = null} = {}) {
   // A reader may scroll or activate a menu without moving focus.
   const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
     : ["focusin", "pointerdown"];
@@ -539,6 +539,7 @@ function watchActionFocus(origin, {reading = false, owner = null} = {}) {
   function cancel() {
     moved = true;
     if (owner) finish();
+    onCancel?.();
   }
   function changed(event) {
     if (event.type === "focusin" && event.target === document.body) return;
@@ -1002,6 +1003,7 @@ function afterReconnect(missed) {
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
       if (hc.mode === "chats") return retryChatAfterReconnect(current);
+      if (hc.page?.querySelector(".hc-today")?.holdForRecord?.()) return;
       const reading = rereadScreen();
       const restoredView = hc.view;
       const timeline = hc.mode === "patients" && hc.patientView === "mcs" && !state.panel && !state.query;

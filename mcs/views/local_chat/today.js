@@ -98,6 +98,7 @@ async function recordToday({kind, body, button, status, approve, applied, failur
   const label = button.textContent;
   button.disabled = true;
   status.textContent = "対象を確認しています…";
+  status.dataset.keepSnapshot = "record";
   let done = false;
   try {
     const run = await runOpsCommand(kind, body, async preview => {
@@ -137,6 +138,8 @@ async function recordToday({kind, body, button, status, approve, applied, failur
     status.textContent = `${failure}。${recordError(error.code || error.message)}`;
     return false;
   } finally {
+    delete status.dataset.keepSnapshot;
+    status.closest(".hc-today")?.refreshRecordGuard?.();
     if (!done) {
       button.textContent = label;
       button.disabled = false;
@@ -713,6 +716,7 @@ function noticeRow(card, row, undo) {
     outcome.tabIndex = -1;
     if (document.activeElement === act || document.activeElement === document.body) outcome.focus({preventScroll: true});
     act.disabled = true;
+    act.dataset.keepSnapshot = "notice";
     try {
       const verify = data => {
         const record = data?.record;
@@ -732,7 +736,11 @@ function noticeRow(card, row, undo) {
         if (document.activeElement === outcome) reload.focus();
       }
       return;
-    } finally {card.saving = false;}
+    } finally {
+      card.saving = false;
+      if (!act.disabled || actor !== hc.actor || scope !== hc.scope || !line.isConnected) delete act.dataset.keepSnapshot;
+      card.closest(".hc-today")?.refreshRecordGuard?.();
+    }
     if (!line.isConnected || actor !== hc.actor || scope !== hc.scope) return;
     const message = undo ? `${patient}の確認を取り消しました。` : `${patient}の確認を記録しました。`;
     await loadNotices(card, {showAcked: undo, message, from: line});
@@ -944,6 +952,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
   } finally {
     if (current()) {
       card.removeAttribute("aria-busy");
+      card.closest(".hc-today")?.refreshRecordGuard?.();
       if (keepFocus && card.isConnected) focusNoticeTitle(card, Boolean(message));
     }
   }
@@ -1299,7 +1308,7 @@ function todayHeaderReads() {
 }
 
 async function showToday({focusRound = false, focusFilter = false, focusNotices = false, noticeTarget = null,
-                          focusQueue = false, focusUncounted = false, focusHeading = false, retryItem = null} = {}, header = todayHeaderReads()) {
+                          focusQueue = false, focusUncounted = false, focusHeading = false, retry = null} = {}, header = todayHeaderReads()) {
   const current = hcTurn(), {signal} = current;
   // A patient opened from the board comes back to the board's own line, not to a notice.
   const boardTarget = noticeTarget?.row ? noticeTarget : null;
@@ -1325,6 +1334,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     adoption = null;
   }
   const host = el("div", null, "hc-page hc-today");
+  // A retry (including reconnect) can replace this queue. The next screen never inherits its receipts.
+  const scope = careScopeGuard();
+  const recent = $("panel-view").querySelector(".hc-today")?.recentRecords?.() || new Map();
+  host.recentRecords = () => scope() && host.isConnected ? recent : null;
   const queue = el("section", null, "today-queue");
   const heading = el("h3", "MCSの確認項目");
   const toolbar = el("div", null, "today-toolbar",
@@ -1367,8 +1380,38 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   filter.append(new Option("すべて", ""));
   for (const [kind, label] of Object.entries(labels)) filter.append(new Option(label, kind));
   filter.value = hc.todayKind || "";
+  // A retry must keep both a pending write and the control for checking an uncertain outcome.
+  function pendingRecord() {
+    if (notices?.saving || notices?.querySelector('[data-keep-snapshot="notice"]')) {
+      return "「台帳のお知らせ」で記録の結果を確認してください。";
+    }
+    if (host.querySelector('[data-keep-snapshot="record"]')) return "記録の結果を確認してください。";
+    return "";
+  }
+  const holdNote = el("p", null, "state-note", {role: "status"});
+  function holdForRecord(container) {
+    const message = pendingRecord();
+    if (!message) return false;
+    holdNote.textContent = message + "その後、もう一度操作してください。";
+    container.append(holdNote);
+    return true;
+  }
+  host.refreshRecordGuard = () => {
+    if (holdNote.isConnected && !holdForRecord(holdNote.parentElement)) holdNote.remove();
+  };
+  host.holdForRecord = () => {
+    if (!holdForRecord(controls)) return false;
+    holdNote.tabIndex = -1;
+    focusReadingStart(holdNote);
+    return true;
+  };
   const chooseKind = (kind, focus) => {
     if (!current() || !host.isConnected) return;
+    if (holdForRecord(controls)) {
+      filter.value = hc.todayKind || "";
+      delete filter.dataset.snapshotDirty;
+      return;
+    }
     cancelAdoption();
     hc.todayKind = kind;
     return showToday(focus, header.current() ? header : undefined);
@@ -1492,7 +1535,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (missingRecords.has(key)) return;
     missingRecords.set(key, text);
     readWarnings.replaceChildren(readProblem([...missingRecords.values()].join(" "), null,
-      () => showToday({focusQueue: true})));
+      () => !holdForRecord(readWarnings) && showToday({focusQueue: true})));
   }
 
   let cursor = null;
@@ -1538,13 +1581,30 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         const action = confirmation.state === "deferred_to_summary" ? "deferred" : confirmation.state;
         const current = (roundsByMessage[row.message_id] ||= {})[action];
         if (!current || confirmation.at > current.marked_at) {
-          (roundsByMessage[row.message_id] ||= {})[action] = {action, marked_at: confirmation.at, actor: confirmation.actor};
+          (roundsByMessage[row.message_id] ||= {})[action] = {action, marked_at: confirmation.at,
+            actor: confirmation.actor, commandId: confirmation.command_id};
         }
       }
     }
     return {data, marksByItem, roundsByMessage, warnings, preview, reader};
   }
 
+  // An item can have several reasons on different pages. They all refer to the same MCS post.
+  const posts = new Map();
+  function postFor(item) {
+    const key = item.message_id ? `${item.project_id}:${item.message_id}` : `item:${item.item_id}`;
+    if (!posts.has(key)) posts.set(key, {key, rows: [], uncertain: false, saving: false});
+    return posts.get(key);
+  }
+  function unverified(post, saved = null) {
+    post.uncertain = true;
+    for (const row of post.rows) {
+      if (row.item === saved) continue;
+      row.showRecord("一部の記録を取得できません", "state-note");
+      row.card.querySelector(".card-actions")?.remove();
+    }
+    if (recent.has(post.key)) missing("recent", "直前の記録を照合できません。該当する項目は巡回の対象外です。");
+  }
   let lineNumber = 0;
   function drawRows(data) {
     const rows = [];
@@ -1584,8 +1644,10 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
         record.textContent = `状態: ${text}`;
         record.className = ("hc-quiet work-item-state " + tone).trim();
       };
-      if (incomplete) {
-        showRecord("一部の記録を取得できません", "state-note");
+      const post = postFor(item);
+      post.rows.push({item, card, showRecord});
+      if (post.uncertain || incomplete) {
+        unverified(post);
         continue;
       }
       const opened = item.opened_at ?? item.last_seen_at ?? item.first_seen_at ?? 0;
@@ -1596,6 +1658,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           if (Number.isFinite(mark.marked_at) && mark.marked_at >= opened &&
               (!mergedMarks[mark.action] || mark.marked_at > mergedMarks[mark.action].marked_at)) mergedMarks[mark.action] = mark;
         }
+      }
+      // Only a fresh mark can verify the last action. An older mark of the same kind cannot.
+      if ([...recent.get(post.key) || []].some(([action, id]) => !id || mergedMarks[action]?.commandId !== id)) {
+        unverified(post);
+        continue;
       }
       showRecord(workItemState(mergedMarks), Object.keys(mergedMarks).length ? "has-record" : "");
       if (opsAvailable() && item.item_id && (item.message_id || item.external_target)) {
@@ -1627,7 +1694,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
           button.dataset.followupAction = `${item.item_id}:${action}`;
           button.onclick = async event => {
             event.stopPropagation();
-            if (button.disabled || actions.inert) return;
+            if (button.disabled || actions.inert || !button.isConnected || !current()) return;
+            if (post.saving) {holdForRecord(card); return;}
+            post.saving = true;
             cancelAdoption();
             const controls = [...actions.querySelectorAll("button")].filter(control => !control.disabled);
             for (const control of controls) control.disabled = true;
@@ -1636,12 +1705,19 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
               result = action === "external_done" ? await submitExternalDoneAction(item, button, status)
                 : await submitRoundAction(item, action, button, status);
             } finally {
+              post.saving = false;
               for (const control of controls) control.disabled = control === button && Boolean(result?.applied);
             }
             if (!card.isConnected) return;
             if (result?.applied) {
+              if (action !== "external_done") {
+                if (!recent.has(post.key)) recent.set(post.key, new Map());
+                recent.get(post.key).set(action, result.commandId);
+                if (post.rows.length > 1) unverified(post, item);
+              }
               showRecord(recordedLabels[action], "has-record");
-              if (action === "confirmed") {confirmedItems.add(item); updateRound();}
+              if (action === "confirmed") confirmedItems.add(item);
+              updateRound();
               if (document.activeElement === document.body) {status.tabIndex = -1; status.focus();}
             } else if (document.activeElement === document.body) button.focus();
           };
@@ -1658,10 +1734,13 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   // The round walks the open items; those whose 確認 is already on record are not offered again.
   const roundItems = [], confirmedItems = new Set();
-  const pendingRound = () => roundItems.filter(item => item.item_id && item.message_id && !confirmedItems.has(item));
+  let readingMore = false;
+  const readingQueue = () => readingMore || loading.isConnected;
+  const pendingRound = () => roundItems.filter(item => item.item_id && item.message_id &&
+    !confirmedItems.has(item) && !postFor(item).uncertain);
   function updateRound() {
     const count = pendingRound().length;
-    roundStart.disabled = !count;
+    roundStart.disabled = readingQueue() || !count;
     if (missingRecords.size) {
       remaining.textContent = count ? `照合できた項目のうち巡回対象 ${count}件` : "巡回対象の件数を確定できません";
       return;
@@ -1669,6 +1748,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
   roundStart.onclick = () => {
+    if (readingQueue() || roundStart.disabled || holdForRecord(controls)) return;
     cancelAdoption();
     return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"});
   };
@@ -1714,11 +1794,43 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   // A failed return belongs to the retry on this screen, never to a later visit to Today.
   let retryButton, resumeItem;
+  const invalidCursor = error => error?.code === "cursor_scope_or_generation_changed";
   function itemReadProblem(label, error) {
-    const problem = readProblem(label, error, () => {
-      if (!current() || !host.isConnected || !problem.isConnected) return;
-      return showToday({retryItem: resumeItem && sameReader() && sameScope() ? resumeItem : null});
-    });
+    const stale = invalidCursor(error);
+    const generation = state.generation, range = careScopeGuard();
+    const active = () => current() && host.isConnected && problem.isConnected && list.contains(problem);
+    const ready = () => active() && !pendingRecord() && range() && sameReader() && state.generation === generation &&
+      !connection.newer && !hasEditors(hc.page) && !snapshotEditing();
+    const problem = readProblem(stale ? "一覧が変わりました。「もう一度読み込む」で先頭から更新します。" : label, stale ? null : error, async () => {
+      if (holdForRecord(problem)) return;
+      const retry = {item: resumeItem && sameReader() && sameScope() ? resumeItem : null};
+      if (!stale) return showToday({retry});
+      // A cursor from the older publication cannot be appended to a new one.
+      // A manual retry must not start a notification check or redraw the status band on another screen.
+      if (!ready()) {
+        problem.problemLabel.textContent = "このままでは一覧を更新できません。入力内容を確かめ、画面上部の「更新」を押してください。";
+        return;
+      }
+      let latest = pendingSnapshotGeneration;
+      if (!latest) {
+        const waiting = watchActionFocus(retryButton, {reading: true, owner: problem});
+        let failed = false;
+        try {latest = await generationProbe({readOnly: true});}
+        catch {failed = true;}
+        if (!waiting() || !ready() || readerMoved(retryButton)) return;
+        if (pendingSnapshotGeneration) {
+          problem.problemLabel.textContent = "新しい内容があります。もう一度読み込んでください。";
+          return;
+        }
+        if (failed) {
+          problem.problemLabel.textContent = "更新の有無を確認できませんでした。もう一度読み込んでください。";
+          return;
+        }
+      }
+      if (!latest || latest.generation_id === generation) return showToday({retry});
+      pendingSnapshot(latest);
+      return setScreen("today", {retry, focusHeading: true});
+    }, active);
     retryButton = problem.querySelector("button");
     return problem;
   }
@@ -1731,16 +1843,51 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
     else if (!data.items.length && !data.next_cursor) list.append(el("p", "この条件に合う確認項目は見つかりませんでした。", "empty"));
 
-    if (!cursor) return;
+    if (!cursor || invalidCursor(reread)) return;
     const more = el("button", "さらに表示", "load-more"), feedback = el("div");
     more.setAttribute("aria-label", "確認項目をさらに表示");
     paging.append(feedback, more);
-    listContinuation({more, feedback, valid: current}, readItems, next => {
+    function replacePaging(next, error = null) {
+      const fromRetry = retryButton && document.activeElement === retryButton && !readerMoved(retryButton);
+      retryButton?.closest(".read-problem").remove();
+      retryButton = null;
+      if (!cursor || error) more.remove();
+      if (error) list.append(itemReadProblem("続きを読み込めませんでした。", error));
+      const target = retryButton || next || (cursor ? more : listEnd(feedback, "表示できる確認項目はここまでです。"));
+      if (fromRetry) focusReadingStart(target);
+      return target;
+    }
+    function onError(error) {
+      if (invalidCursor(error)) return replacePaging(null, error);
+      // A second failure at the same cursor does not need another error and retry button.
+      if (!retryButton) return null;
+      retryButton.closest(".read-problem").problemLabel.textContent = "続きを更新できませんでした。";
+      return more;
+    }
+    // After a scroll, avoid putting an unseen patient's button under the Enter key.
+    function resumeReading() {
+      const area = list.getBoundingClientRect?.();
+      const middle = area && (Math.max(0, area.top) + Math.min(globalThis.innerHeight, area.bottom)) / 2;
+      const card = [...list.querySelectorAll(".card")].find(node => node.getBoundingClientRect?.().bottom > middle);
+      const anchor = card || queue;
+      anchor.tabIndex = -1;
+      anchor.focus({preventScroll: true});
+    }
+    listContinuation({more, feedback, valid: current, onError, resumeReading}, async () => {
+      // A later page can change the records of a post already in this list.
+      readingMore = true;
+      updateRound();
+      try {return await readItems();}
+      finally {
+        readingMore = false;
+        if (current()) updateRound();
+      }
+    }, next => {
       const first = updateQueue(() => appendPage(next));
       pages++;
       next.reader.pages = pages;
-      if (!cursor) more.remove();
-      return first || (cursor ? more : listEnd(feedback, "表示できる確認項目はここまでです。"));
+      resumeItem = null;
+      return replacePaging(first);
     }, "続きの確認項目を読み込めませんでした。");
   }
 
@@ -1795,11 +1942,26 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (returning && total != null) focusReturnedNotice(notices, noticeTarget);
     else focusNoticeTitle(notices, true);
   });
-  const opened = !noticeJump && !focusRound && !focusFilter && !focusQueue && !focusUncounted &&
-    (place.opened || retryItem);
-  const sameScope = opened && careScopeGuard();
+  const opened = place.opened || retry?.item;
+  const resuming = !noticeJump && !focusRound && !focusFilter && !focusQueue && !focusUncounted && (opened || retry);
+  const sameScope = resuming && careScopeGuard();
+  // Rows above the queue arrive independently. Keep the return visible only until the reader moves.
+  function focusReturn(target) {
+    target.focus({preventScroll: true});
+    const reveal = () => target.scrollIntoView?.({block: "center", inline: "nearest"});
+    reveal();
+    if (!globalThis.ResizeObserver) return;
+    const layout = new ResizeObserver(() => {
+      if (!current() || !sameReader() || !sameScope() || document.activeElement !== target || readerMoved(target)) {
+        layout.disconnect();
+        stop();
+      } else reveal();
+    });
+    const stop = watchActionFocus(target, {reading: true, owner: target, onCancel: () => layout.disconnect()});
+    layout.observe(host);
+  }
   let finishFocus, canReturn = false;
-  if (opened) {
+  if (resuming) {
     place.opened = null;
     // Start just after navigation itself focuses the page heading.
     Promise.resolve().then(() => {
@@ -1820,6 +1982,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   finally {
     canReturn = finishFocus?.();
     updateQueue(() => loading.remove());
+    if (loaded && current()) updateRound();
   }
   if (!current()) return;
   if (noticeJump) return noticeJump;
@@ -1842,12 +2005,18 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const match = cards.find(row => row.dataset.todayItem === opened);
     if (!match && retryButton) {
       resumeItem = opened;
-      retryButton.focus();
+      focusReturn(retryButton);
       return;
     }
-    // Only a complete read can tell us the item is gone.
-    const card = match || (cursor ? null : cards[0]);
-    const head = card?.querySelector(".work-item-head");
-    if (head) {head.focus({preventScroll: true}); head.scrollIntoView?.({block: "center"});}
+    // Priorities can change between pages. Never return to an unrelated first item.
+    if (!match) {
+      if (!cursor || retry || focusHeading) {
+        heading.tabIndex = -1;
+        focusReturn(heading);
+      }
+      return;
+    }
+    const head = match.querySelector(".work-item-head");
+    if (head) focusReturn(head);
   }
 }

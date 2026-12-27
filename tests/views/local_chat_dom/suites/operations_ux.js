@@ -24,13 +24,18 @@ async function checkDailyWorkUx() {
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
-  let failFirstPage = false, failSecondPage = false, waiting = null, longQueue = false;
+  let failFirstPage = false, failSecondPage = false, waiting = null, longQueue = false, invalidCursor = false;
+  let failRoundMarks = false;
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
     if (kind === "hc/schedule") return {visits: [], events: []};
     if (kind === "followups" && waiting) await waiting;
+    if (kind === "ops/round.marks" && failRoundMarks) throw new Error("合成の照合失敗");
+    if (kind === "followups" && invalidCursor && params.cursor) {
+      throw Object.assign(new Error("合成の一覧変更"), {code: "cursor_scope_or_generation_changed"});
+    }
     if (kind === "followups" && longQueue) {
       const at = Number(params.cursor || 1);
       return {items: [item(String(at))], next_cursor: at < 11 ? String(at + 1) : null, not_counted: []};
@@ -151,6 +156,100 @@ async function checkDailyWorkUx() {
     assert.equal(work().querySelectorAll(".work-item-head").length, 11);
     longQueue = false;
     run("todayPlace().pages = 3");
+    // A successful continuation owns the old failure too. A changed cursor cannot be appended.
+    failSecondPage = true;
+    await run("showToday()");
+    const oldRetry = again();
+    failSecondPage = false;
+    await button(page, "さらに表示").onclick();
+    assert.equal(work().querySelector(".read-problem"), null);
+    const loadedPages = reads.length;
+    await oldRetry.onclick();
+    assert.equal(reads.length, loadedPages);
+    invalidCursor = true;
+    await button(page, "さらに表示").onclick();
+    assert.equal(button(page, "さらに表示"), null);
+    assert.match(content(work()), /一覧が変わりました/);
+    invalidCursor = false;
+    const previousProbe = sandbox.generationProbe;
+    try {
+      let probes = 0;
+      sandbox.generationProbe = async options => {assert.ok(options.readOnly); probes++; return null;};
+      await again().onclick();
+      assert.equal(probes, 1);
+      assert.equal(work().querySelector(".read-problem"), null);
+      assert.equal(document.activeElement, page.querySelector(".today-queue").querySelector("h3"));
+    } finally {sandbox.generationProbe = previousProbe;}
+    // Do not start a round from the first half of a post's records.
+    const start = button(page, "巡回をはじめる");
+    assert.equal(start.disabled, false);
+    let releasePage;
+    waiting = new Promise(resolve => {releasePage = resolve;});
+    const moreItems = button(page, "さらに表示").onclick();
+    assert.equal(start.disabled, true);
+    const saveDuringRead = sandbox.runOpsCommand;
+    try {
+      sandbox.runOpsCommand = async () => ({answer: {receipt: {command_id: "synthetic-overlap"}},
+        preview: {payload: {}}, receipt: {outcome: "applied"}});
+      await button(work().querySelectorAll(".card")[1], "自分が担当する").onclick({stopPropagation() {}});
+      assert.equal(start.disabled, true, "a receipt cannot start a round before a later page settles");
+      await start.onclick();
+      assert.equal(document.body.querySelector(".round-screen"), null);
+    } finally {sandbox.runOpsCommand = saveDuringRead;}
+    failRoundMarks = true;
+    releasePage();
+    await moreItems;
+    waiting = null;
+    failRoundMarks = false;
+    assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
+    assert.match(content(page.querySelector(".today-count")), /照合できた項目のうち巡回対象 1件/);
+    assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
+    run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
+    // Two reasons for the same post must not become a second submission while a receipt is outstanding.
+    run("todayPlace().pages = 3");
+    failSecondPage = true;
+    await run("showToday()");
+    const command = sandbox.runOpsCommand;
+    try {
+      let calls = 0;
+      sandbox.runOpsCommand = async () => {
+        calls++;
+        return {answer: {receipt: {command_id: "synthetic"}}, preview: {payload: {}},
+          uncertain: true, receipt: {outcome: "unknown"}, read: async () => ({outcome: "applied"})};
+      };
+      const original = work();
+      const saving = button(original, "自分が担当する").onclick({stopPropagation() {}});
+      await tick();
+      const check = button(original, "処理結果を確認");
+      assert.ok(check);
+      await again().onclick();
+      const pick = byId("followup-filter");
+      pick.value = "urgent";
+      pick.dataset.snapshotDirty = "1";
+      await pick.onchange();
+      assert.equal(pick.value, "");
+      assert.equal(pick.dataset.snapshotDirty, undefined);
+      await button(page, "巡回をはじめる").onclick();
+      assert.equal(document.body.querySelector(".round-screen"), null);
+      assert.equal(work(), original);
+      assert.equal(button(original, "処理結果を確認"), check);
+      failSecondPage = false;
+      await button(page, "さらに表示").onclick();
+      await button(original.querySelectorAll(".card").at(-1), "自分が担当する").onclick({stopPropagation() {}});
+      assert.equal(calls, 1);
+      await check.onclick();
+      await saving;
+      assert.match(content(original.querySelector(".work-item-state")), /担当あり/);
+      assert.match(content(original.querySelectorAll(".work-item-state").at(-1)), /一部の記録を取得できません/);
+      assert.match(content(page.querySelector(".today-count")), /照合できた項目のうち巡回対象 1件/);
+      await button(page.querySelector(".today-read-warnings"), "もう一度読み込む").onclick();
+      assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
+      assert.equal(work().querySelector(".card").querySelector(".card-actions"), null);
+      await run("showToday()");
+      assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
+      assert.equal(calls, 1);
+    } finally {sandbox.runOpsCommand = command;}
+    document.body.focus();
     // One patient's two rooms are one patient by the room pair or the ledger patient; a ledger patient number never
     // matches a room number, and rooms with neither stay one person each.
     run("todayNames.clear(); todayLabels.clear()");
