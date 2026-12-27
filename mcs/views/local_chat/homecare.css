@@ -2170,6 +2170,7 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-period-text:empty, .rx-direction-code:empty, .rx-usage-status:empty, .rx-direction-warning:empty { display: none; }
 .rx-usage-status, .rx-direction-warning { margin: 3px 0 0; color: var(--warn-ink); font-size: var(--fs-sm); }
 .rx-usage-picker, .rx-instructions > * { min-width: 0; }
+.rx-usage-full { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .rx-usage-choice { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2) var(--space-8); min-height: var(--size-36);
   padding: 5px var(--space-8); border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
 .rx-usage-choice small { font-variant-numeric: tabular-nums; font-size: var(--fs-xs); color: var(--muted); }
@@ -2380,9 +2381,10 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   }
   @container rx-main (width > 38rem) {
     .rx-usage-layout:not(:has(.rx-supplements[open], .rx-read-text, .field-problem, .rx-diff, .rx-period-text:not(:empty), .rx-days:not([hidden]) + .rx-times:not([hidden]))) {
-      display: flex; align-items: center; gap: var(--space-4);
+      display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4);
     }
-    .rx-usage-layout .rx-instructions { flex: 1 1 0; min-width: 0; }
+    .rx-usage-layout .rx-instructions { flex: 1 1 max-content; min-width: 0; }
+    .rx-grid .rx-instructions input[name=usage] { field-sizing: content; width: auto; min-width: 100%; max-width: 100%; }
     .rx-usage-layout .rx-instruction-meta { gap: var(--space-4); align-items: center; }
   }
   @container rx-main (38rem < width < 48rem) {
@@ -2392,7 +2394,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-drug > .rx-c-prep { grid-row: 2; }
     .rx-grid .rx-amount:not(:has(.rx-long-unit)) { grid-template-columns: auto minmax(0, 1fr) minmax(var(--size-44), .8fr) fit-content(7em); }
     .rx-grid .rx-amount-meta { flex-wrap: wrap; }
-    .rx-grid .rx-instructions { grid-template-columns: auto minmax(0, 1fr) minmax(0, 7em) auto; }
+    .rx-grid .rx-instructions { grid-template-columns: auto minmax(0, 1fr) minmax(0, 6em) auto; column-gap: var(--space-4); }
+    .rx-form .rx-grid .rx-instructions > select { padding-inline: var(--space-2); }
+    .rx-grid .rx-instructions input:not([type=checkbox]) { padding-inline: var(--space-4); }
     .rx-grid .rx-instructions:has(.rx-days:not([hidden]) + .rx-times:not([hidden])) { grid-template-columns: auto minmax(0, 1fr) 7em 7em auto; }
     .rx-grid .rx-usage-picker { grid-area: auto; }
   }

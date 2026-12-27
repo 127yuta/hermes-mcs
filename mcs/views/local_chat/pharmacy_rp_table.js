@@ -467,6 +467,16 @@ function rxGrid(record, options = {}) {
     usageRow.hidden = pending;
     rp.append(usageRow, detail);
     rp.usageRow = usageRow;
+    // Keep the editable combobox. Only repeat text that cannot fit on a single line.
+    const fullUsage = document.createTextNode("");
+    const continued = el("span", null, "rx-usage-full", {"aria-hidden": "true"});
+    continued.append(fullUsage);
+    usageRow.querySelector(".rx-usage-layout").after(continued);
+    rp.fitUsage = () => {
+      const text = usage.clientWidth && usage.scrollWidth > usage.clientWidth ? usage.value : "";
+      if (fullUsage.data !== text) fullUsage.data = text;
+    };
+    usage.addEventListener("input", rp.fitUsage);
     rp.detail = detail;
     rp.expand = expand;
     rp.directions = directions;
@@ -1099,6 +1109,7 @@ function rxTablePages(form, grid, controls) {
     let first, number = 0;
     for (const rp of table.children) {
       if (rxTag(rp) !== "tbody") continue;
+      rp.fitUsage();
       const group = [];
       for (const row of rp.children) {
         const bounds = row.getBoundingClientRect();
