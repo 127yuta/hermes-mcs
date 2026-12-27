@@ -1032,8 +1032,9 @@ function resetDetail() {
 }
 function closeDetail() {
   const columnTitle = state.detailPatient?.cs?.headEls?.title;
-  resetDetail();
+  // Reset hides the reply jump and removes the search back button.
   const hadFocus = $("detail").contains(document.activeElement);
+  resetDetail();
   $("detail").classList.remove("open");
   syncDetail();
   $("close-detail").hidden = true;
@@ -2227,28 +2228,37 @@ function replySection({source, project, current, render, read = api, selected = 
   thread.append(older, feedback, list);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
-  // A late attachment can expand above or below the active reply. Only discount the scroll
-  // adjustment made by that render, not a move the reader made before or after it.
-  let heldReply = null, adjustment = 0;
-  const position = () => scrollPanel().scrollTop - adjustment;
+  // While another part of the detail is still arriving, follow a visible target
+  // only until the reader scrolls, selects text or takes another action.
+  let held = null, infoPending = detail;
+  function watchReply(target) {
+    held?.finish();
+    held = target && {target, top: scrollPanel().scrollTop,
+      finish: watchActionFocus(target, {reading: true, owner: thread})};
+  }
+  function stillReading() {
+    const previous = held;
+    held = null;
+    return previous?.finish() && document.activeElement === previous.target && !readerMoved(previous.target) &&
+      Math.abs(scrollPanel().scrollTop - previous.top) < 2;
+  }
   function holdReply() {
-    const active = document.activeElement;
-    if (!heldReply || active !== heldReply || readerMoved(active)) return;
-    const panel = scrollPanel(), anchor = visibleListAnchor(panel, [active], node => node);
+    if (!stillReading()) return;
+    const panel = scrollPanel(), active = document.activeElement;
+    const anchor = visibleListAnchor(panel, [active], node => node);
     if (!anchor) return;
-    const before = panel.scrollTop;
     return () => {
       if (active !== document.activeElement) return;
       anchor.restore(active, panel);
-      adjustment += panel.scrollTop - before;
+      watchReply(active);
     };
   }
-  // The detail's Tab loop must include a heading while it holds focus, but not add permanent stops.
-  function focusReplyHeading(heading, block) {
-    heading.tabIndex = 0;
-    heading.addEventListener("blur", () => heading.removeAttribute("tabindex"), {once: true});
-    heading.focus({preventScroll: true});
-    heading.scrollIntoView({block, inline: "nearest"});
+  // A selected reply can fill the detail. Keep the waiting message next to the reader.
+  function focusReplyTarget(target, block) {
+    target.tabIndex = 0;
+    target.addEventListener("blur", () => target.removeAttribute("tabindex"), {once: true});
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block, inline: "nearest"});
   }
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
@@ -2256,13 +2266,10 @@ function replySection({source, project, current, render, read = api, selected = 
     ready?.(false);
     const trigger = feedback.querySelector("button") || older;
     const retry = detail && !cursor && trigger !== older && document.activeElement === trigger;
-    const heading = thread.firstElementChild;
-    heldReply = retry ? heading : null;
-    if (retry) focusReplyHeading(heading, "nearest");
+    const waiting = selected ? feedback : thread.firstElementChild;
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
-    const follow = retry && watchActionFocus(heading, {reading: true, owner: thread});
-    const start = retry && position();
-    const stayed = () => retry && Math.abs(position() - start) < 2;
+    if (retry) focusReplyTarget(waiting, "nearest");
+    watchReply(retry ? waiting : null);
     let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
@@ -2287,12 +2294,12 @@ function replySection({source, project, current, render, read = api, selected = 
         fragment.append(entry);
       }
       const restore = reader?.();
-      if (stayed()) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
+      if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
       older.onclick = () => readReplies(page.next_cursor);
-      if (!list.children.length && !selected && !page.next_cursor) {
+      if (!list.children.length && (!selected || retry) && !page.next_cursor) {
         feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
       }
       if (restore) restore();
@@ -2304,20 +2311,27 @@ function replySection({source, project, current, render, read = api, selected = 
       older.hidden = true;
       const problem = readProblem("返信を取得できませんでした。", error, () => readReplies(cursor),
         detail && !cursor ? () => current() && problem.isConnected && feedback.firstElementChild === problem : null);
-      if (stayed()) arrival = problem.querySelector("button");
+      if (retry && stillReading()) arrival = problem.querySelector("button");
       feedback.replaceChildren(problem);
       if (restore) restore();
       else if (cursor) feedback.querySelector("button").focus();
     } finally {
       older.disabled = false;
-      if (follow && follow() && arrival && current() && document.activeElement === heading && !readerMoved(heading)) {
-        heldReply = arrival;
+      if (arrival && current() && document.activeElement === waiting && !readerMoved(waiting)) {
         if (arrival === older || feedback.contains(arrival)) arrival.focus();
-        else focusReplyHeading(arrival, "start");
+        else focusReplyTarget(arrival, "start");
+        if (infoPending) watchReply(arrival);
+      } else if (retry && current() && document.activeElement === feedback && !feedback.firstChild) {
+        // Scrolling or selecting text keeps focus here. Do not leave an empty Tab stop.
+        feedback.append(el("p", "返信の読み込みが終わりました。", "side-note"));
       }
     }
   };
-  return {thread, readReplies, holdReply};
+  function infoReady() {
+    infoPending = false;
+    if (!older.disabled) watchReply(null);
+  }
+  return {thread, readReplies, holdReply, infoReady};
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
@@ -2394,7 +2408,8 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       focusSearchTarget(position);
     } else if (selected && !match && !focusAttachments) selected.scrollIntoView({block: "nearest"});
     await Promise.all([replies?.readReplies(null, opening),
-      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, {...access, focusAttachments})]);
+      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, {...access, focusAttachments})
+        .finally(replies?.infoReady)]);
     return current();
   } catch (error) {
     if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() &&

@@ -163,15 +163,16 @@ async function checkReplyDetailSelection() {
     run("closeDetail()");
   }
 
-  // An attachment may arrive while a retry is pending. A selected reply has its attachments
-  // below the heading, a parent post above it. Neither case is a manual scroll.
+  // An attachment can move the waiting message after retry. A wheel gesture,
+  // even at the edge of the panel, must stop any automatic adjustment.
   const panel = byId("detail"), oldRect = panel.getBoundingClientRect;
   const originalTop = panel.scrollTop, originalHeight = panel.scrollHeight;
   const oldHeight = sandbox.innerHeight;
   panel.getBoundingClientRect = () => ({top: 0, bottom: 600, height: 600});
   sandbox.innerHeight = 600;
   try {
-    for (const selected of [false, true]) {
+    for (const mode of ["post", "selected", "scrolled"]) {
+      const selected = mode !== "post", scrolled = mode === "scrolled";
       let files, replies, tries = 0;
       sandbox.api = async kind => {
         if (kind === "evidence") return {message: root};
@@ -184,21 +185,30 @@ async function checkReplyDetailSelection() {
       await tick();
       const retry = button(detail, "もう一度読み込む");
       panel.scrollTop = 100; panel.scrollHeight = 700;
-      const retrying = retry.onclick(), heading = document.activeElement;
-      assert.equal(heading.textContent, "返信");
+      const retrying = retry.onclick(), waiting = document.activeElement;
+      assert.equal(content(waiting).trim(), selected ? "返信を読み込んでいます…" : "返信");
+      assert.equal(waiting.tabIndex, 0);
+      if (selected) assert.equal(waiting.getAttribute("role"), "status");
+      if (scrolled) {
+        for (const handler of [...listeners.wheel]) handler({type: "wheel", target: panel});
+      }
       const info = byId("message-info");
-      heading.getBoundingClientRect = () => {
-        const extra = !selected && content(info).includes("合成の添付") ? 180 : 0;
+      waiting.getBoundingClientRect = () => {
+        const extra = content(info).includes("合成の添付") ? 180 : 0;
         const top = 400 + extra - panel.scrollTop;
         return {top, bottom: top + 22};
       };
       panel.scrollHeight += 180;
       files({items: [{name: "合成の添付", state: "failed", attachment_id: 7}]});
       await opening;
-      assert.equal(heading.getBoundingClientRect().top, 300, "a late file must not push the retry out of view");
+      assert.equal(waiting.getBoundingClientRect().top, scrolled ? 480 : 300, "keep the retry in place until the reader scrolls");
       replies({items: [row(41), row(42)]});
       await retrying;
-      assert.equal(document.activeElement.textContent, selected ? "返信 42" : "返信 41");
+      if (scrolled) {
+        assert.equal(document.activeElement, waiting);
+        assert.equal(content(waiting).trim(), "返信の読み込みが終わりました。");
+        assert.equal(panel.scrollTop, 100);
+      } else assert.equal(document.activeElement.textContent, selected ? "返信 42" : "返信 41");
       run("closeDetail()");
     }
   } finally {
