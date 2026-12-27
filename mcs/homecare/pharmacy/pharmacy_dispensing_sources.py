@@ -86,7 +86,6 @@ def _line(row, position, edition):
         raise InvalidFields(["source_lines"])
     values = {name: getattr(row, name) for name in _LINE}
     values["line_digest"] = line_digest(values)
-    values["unknown_reasons"] = json.dumps(row.unknown_reasons)
     return values
 
 
@@ -143,20 +142,29 @@ def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=No
     return result
 
 
+def verified_section(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
+                     store=None, start=False):
+    """Check the same server-held section for review and storage. Looking at it need not end the scan."""
+    scope = None if allowed is None else frozenset(allowed)
+    patient, generation = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=scope)
+    require_same_version(patient, expected_patient_version)
+    store = session.STORE if store is None else store
+    read = store.read(session.token(read_id), staff_id=actor, patient_id=patient_id, allowed=scope, start=start)
+    if (type(read) is not context.Read or read.patient_id != patient_id or read.staff_id != actor
+            or read.allowed != scope or read.generation != generation):
+        raise Conflict("version_conflict")
+    return read, _section(read)
+
+
 def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
               read_source_id=None, store=None):
     """Retain one verified section. The caller consumes the read only after the outer transaction commits."""
     require_write_target(db, actor, "patient", patient_id)
     require_level("nonclinical_write")
-    scope = None if allowed is None else frozenset(allowed)
-    patient, generation = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=scope)
-    require_same_version(patient, expected_patient_version)
-    store = session.STORE if store is None else store
-    read = store.read(session.token(read_id), staff_id=actor, patient_id=patient_id, allowed=scope, start=True)
-    if (type(read) is not context.Read or read.patient_id != patient_id or read.staff_id != actor
-            or read.allowed != scope or read.generation != generation):
-        raise Conflict("version_conflict")
-    rows = _section(read)
+    read, rows = verified_section(db, registry, patient_id, read_id, actor=actor, allowed=allowed,
+                                  expected_patient_version=expected_patient_version, store=store, start=True)
+    for row in rows:
+        row["unknown_reasons"] = json.dumps(row["unknown_reasons"])
     now = time.time()
     source_id = _origin_tx(db, read, read_source_id, now)
     db.execute(f"""
@@ -169,7 +177,7 @@ def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_pat
     return _seal_tx(db, source_id, patient_id, 1, "pending", actor, now)
 
 
-def _edges(pairs, source_positions, target):
+def checked_edges(pairs, source_positions, target):
     """Require an explicit edge or an explicit unmatched reason for every row on both sides."""
     if not isinstance(pairs, (list, tuple)) or not 1 <= len(pairs) <= prescriptions.MAX_LINES ** 2:
         raise InvalidFields(["pairs"])
@@ -196,22 +204,28 @@ def _edges(pairs, source_positions, target):
     return rows
 
 
-def _link(db, header, prescription_id, version, pairs):
+def comparison_target(db, patient_id, dispensed_on, prescription_id, version):
+    """Read the reviewed patient's effective prescription and its actual positions in the same snapshot."""
     if not _number(prescription_id):
         raise InvalidFields(["prescription_id"])
     current = db.execute("""SELECT version FROM pharmacy_prescriptions
         WHERE prescription_id=? AND patient_id=? AND voided_at IS NULL AND issued_on<=?""",
-                         (prescription_id, header["patient_id"], header["dispensed_on"])).fetchone()
+                         (prescription_id, patient_id, dispensed_on)).fetchone()
     if current is None:
         raise Conflict("version_conflict")
     require_same_version(current, version)
     rx = prescriptions.for_ids(db, [prescription_id])[prescription_id]
-    source = {row[0] for row in db.execute("SELECT position FROM pharmacy_dispensing_source_lines WHERE read_source_id=?",
-                                           (header["read_source_id"],))}
     positions = [row[0] for row in db.execute("SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? "
                                               "ORDER BY position", (prescription_id,))]
     target = {pos: line_digest(line) for pos, line in zip(positions, rx["lines"], strict=True)}
-    return rx, _edges(pairs, source, target)
+    return rx, target
+
+
+def _link(db, header, prescription_id, version, pairs):
+    rx, target = comparison_target(db, header["patient_id"], header["dispensed_on"], prescription_id, version)
+    source = {row[0] for row in db.execute("SELECT position FROM pharmacy_dispensing_source_lines WHERE read_source_id=?",
+                                           (header["read_source_id"],))}
+    return rx, checked_edges(pairs, source, target)
 
 
 def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowed, expected_patient_version,
