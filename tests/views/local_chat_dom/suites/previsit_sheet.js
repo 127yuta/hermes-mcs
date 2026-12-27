@@ -39,7 +39,8 @@ async function withCheck(check) {
       if (!answers[kind]) throw new Error(`unexpected ${kind}`);
       return answers[kind](params);
     };
-    const show = async ({project = 11, visit = null, open = true} = {}) => {
+    const show = async (options = {}) => {
+      const {project, visit = null, open = true} = {project: 11, ...options};
       const box = run("previsitCheck")({patient_id: 7, name: "合成 花子"}, visit, project, () => true);
       host.replaceChildren(box);
       if (open || box.open) {box.open = true; await box.ontoggle(); await settle();}
@@ -89,8 +90,15 @@ const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answe
   assert.match(content(box), /前回なし（直近7日）/);
   assert.doesNotMatch(content(box), /前回の訪問より/);
   // A visit that does not know its room asks for the current one.
-  answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: first});
-  assert.match(content(await show({project: undefined})), /合成の変化/);
+  const current = {...first, project_id: 12};
+  calls.length = 0;
+  answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: current});
+  answers["hc/sheet-brief"] = () => brief(current);
+  const unknown = await show({project: undefined});
+  assert.deepEqual(calls.filter(([kind]) => kind !== "hc/visit-carryovers")
+    .map(([kind, params]) => [kind, params.patient, params.part, params.project]),
+    [["hc/sheet", 7, "overview", undefined], ["hc/sheet-brief", 7, undefined, 12]]);
+  assert.match(content(unknown), /合成の変化/);
 });
 
 const checkPrevisitFailuresStayApart = () => withCheck(async ({show, answers}) => {
