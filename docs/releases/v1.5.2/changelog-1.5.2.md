@@ -1,4 +1,4 @@
-## [1.5.2] — 2026-12-26
+## [1.5.2] — 2026-12-27
 
 **まちそいで患者の記録をまとめて検索、訪問の順番を地図で確認**
 
@@ -503,6 +503,8 @@
 
 **ローカルAIとクラウドの設定**
 
+- **TypeSafe Jevの支払いエラーが続いたとき**は、送信の間隔を5分、15分、最長1時間と延ばします。`mcs doctor pipelines` でJevに `payment_required` と表示されたら、TypeSafeの契約と残高を確認してください。支払いの問題が解消しても、待ち時間が終わるまで送信を再開しない場合があります。
+
 - ローカルモデルの比較の復旧記録が残っているMacでは、「元のモデルに復旧」を終えるまで更新と `install.sh` を始められません。比較を使うMacで `mcs_setup.py check` が定期処理の差分を表示した場合は、比較の前に `mcs_setup.py services` を実行してください。実行するまで、毎日4時のAIサーバーの再起動は比較中でも見送られません。v1.5.1以前へ戻す前には、Qwenに切り替えてください。順番は[Inklingの手引き](https://github.com/127yuta/hermes-mcs/blob/v1.5.2/docs/guides/INKLING_SWITCH.md)にあります。
 
 - モデルの切替用フォルダーを確認できずに導入や更新が止まった場合、復旧記録を消さずに `~/.mcs-llm-switch` の保存場所、所有者、書き込み権限を確認してください。
@@ -522,6 +524,10 @@
 - クラウドで処理する患者の記録が続けて見つからない場合は、直前の確認にかかった時間を上限に最長120秒待ち、設定などの変化は10秒ごとに確かめます。2回目の抽出を終える対象がないと確かめた後は、最長5分間、同じ確認を省きます。新しい試行が始まれば次の処理で確認します。送信条件は変わりません。
 
 **収集と通知**
+
+- **大きな台帳をお使いの場合**は、初回の起動時に検索用の索引を3つ作るため、時間がかかることがあります。患者ごとの再集計や通知の送信状況の確認で、読み込む記録を減らしました。時間内に送信を確認できない場合は、引き続き「未確認」と表示します。
+
+- 閲覧用コピーの検証に必要な時間が足りないときは、別の処理に更新を引き継ぎます。引き継げるのは、前回の検証済みコピーが新しく、急ぎの変更がない場合です。新着投稿や患者情報の変更は従来どおり優先します。
 
 - 直前の未読取得で取得しきれなかった理由は、収集のエラーを知らせる異常通知を、すぐ送るか続くまで待つかの判定にも使います。収集と既読化の動作は変わりません。
 
@@ -4384,5 +4390,30 @@
 - 差分検査で新しい任意の固定寸法を報告し、画面変更の前に設計契約と共通の寸法を確認する手順を追加する。
 - 実画面の検証は引き続き必要で、この記録は見た目の改善や実機確認の完了を意味しない。
 - 根拠: #1560、mcs/views/local_chat/homecare.css、mcs/views/local_chat/mcs.css、mcs/views/local_chat/patient_profile.css、mcs/views/local_chat/style.css、mcs/views/local_chat/visit_map.css、scripts/development/check_design_tokens.py、tests/views/test_design_tokens.py
+
+#### Jevの支払いエラーが続くときの再試行を削減
+
+- 最初は従来どおり、通信エラーなどを含む6回の連続失敗で5分待ちます。支払いを理由に待った直後も同じ応答が返ると、次の待ち時間に移ります。再起動しても待ち時間を引き継ぎます。
+- 送信に成功すると失敗回数をリセットします。別の通信エラーに変わった場合は通常の数え方に戻ります。クラウドLLMの支払いによる停止と再開の手順は変わりません。
+- 根拠: mcs/llm/admission/cloud_circuit.py、mcs/ops/diagnostics/pipeline_doctor.py、tests/semantic/test_semantic_circuit.py、tests/ops/test_pipeline_doctor.py、docs/guides/COLLECTION_DIAGNOSTICS.md
+
+#### 通知の送信状況を調べる処理の負荷を軽減
+
+- 各カードの最新版について、送信記録がない場合と、一部の送信が未完了の場合、結果が不明の場合を区別して集計します。全カードの本文と添付を一時表で並べ直す処理を省きました。
+- 過去の未送信分の確認では照合に必要な項目だけを読みます。保存済みの確認記録と、現在の送信先や後続の送信記録との照合は続けます。
+- 添付を未送信とした承認記録を照合するときは、以前の送信先での識別子が旧形式の送信記録だけに残っている場合も、その識別子を確認します。
+- 根拠: mcs/notify/notify_delivery_health.py、mcs/notify/notify_tracking_ack.py、tests/notify/test_notification_completion_query.py、tests/notify/test_incomplete_parts_observation_phases.py、tests/notify/test_notification_tracking_file_ack.py
+
+#### 患者ごとの再集計で調べる記録を絞り込み
+
+- 患者番号と投稿番号から別々に行を探し、重複を除いて元の順序で入力を照合します。古い台帳で両者が一致しない場合も、どちらかで該当すれば対象に含めます。
+- 本文が空の取得済み投稿がないときは、空の本文を確かめるための再読込を省きます。索引がない従来の閲覧用コピーでも同じ判定を行います。
+- 根拠: mcs/core/ledger_schema.py、mcs/patients/rollup_source_signature.py、tests/patients/test_rollup_publication_concurrency.py
+
+#### 大きな台帳の閲覧用コピーが検証の途中で時間切れになるのを抑制
+
+- 有効な閲覧用コピーがあり、通常の追加分などを別の更新処理が扱える場合に限り、台帳の大きさに応じた検証時間と、書き込みの再開や公開に必要な時間を確保できるか確かめます。
+- コピーが古い場合や、別の更新処理が再試行の待ち時間に入っている場合は、この理由で更新を延期しません。延期だけで更新時刻や変更の記録を書き換えることもありません。
+- 根拠: mcs/core/maintenance.py、tests/core/test_snapshot_commands_retry.py
 
 </details>

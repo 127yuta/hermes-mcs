@@ -446,21 +446,23 @@ def _delivery_completion(db, cfg, now, observation=None, *, latency=True):
         observation["phase"] = "completion_counts"
     retired = retired_transports(cfg)
     live = f" AND r.transport NOT IN ({','.join('?' * len(retired))})" if retired else ""
+    # Look up only the current plan's parts. MAX is NULL for a missing plan,
+    # 0 for delivered only, 1 for unfinished, and 2 if any outcome is unknown.
+    # This avoids sorting all parts and joining a temporary table back to each head.
     row = db.execute(
         "WITH heads AS MATERIALIZED (SELECT card_id,MAX(render_rev) render_rev "
         "FROM notification_renders WHERE card_id IS NOT NULL GROUP BY card_id), "
         "latest AS MATERIALIZED (SELECT r.delivery_id,r.state,r.parts_state FROM heads h "
         "CROSS JOIN notification_renders r ON r.card_id=h.card_id AND r.render_rev=h.render_rev "
         "WHERE r.card_id IS NOT NULL AND r.op IN ('create','update')" + live + "), "
-        "parts AS (SELECT p.delivery_id,COUNT(*) n,SUM(p.state!='delivered') unfinished,"
-        "SUM(p.state='unknown') unknown FROM latest l CROSS JOIN notification_render_parts p "
-        "ON p.delivery_id=l.delivery_id GROUP BY p.delivery_id) "
-        "SELECT COUNT(*) total,COALESCE(SUM(l.state='delivered'),0) primary_delivered,"
-        "COALESCE(SUM(l.state='delivered' AND l.parts_state='complete' AND p.n>0 "
-        "AND p.unfinished=0),0) all_parts_delivered,"
-        "COALESCE(SUM(l.state='unknown' OR COALESCE(p.unknown,0)>0),0) unknown,"
-        "COALESCE(SUM(l.state='delivered' AND p.n IS NULL),0) parts_unobserved "
-        "FROM latest l LEFT JOIN parts p ON p.delivery_id=l.delivery_id", retired).fetchone()
+        "parts AS MATERIALIZED (SELECT l.state,l.parts_state,"
+        "(SELECT MAX(CASE p.state WHEN 'delivered' THEN 0 WHEN 'unknown' THEN 2 ELSE 1 END) "
+        "FROM notification_render_parts p WHERE p.delivery_id=l.delivery_id) AS receipt FROM latest l) "
+        "SELECT COUNT(*) total,COALESCE(SUM(state='delivered'),0) primary_delivered,"
+        "COALESCE(SUM(state='delivered' AND parts_state='complete' AND receipt=0),0) all_parts_delivered,"
+        "COALESCE(SUM(state='unknown' OR receipt=2),0) unknown,"
+        "COALESCE(SUM(state='delivered' AND receipt IS NULL),0) parts_unobserved "
+        "FROM parts", retired).fetchone()
     complete = row['all_parts_delivered']
     sample = {}
     if latency:

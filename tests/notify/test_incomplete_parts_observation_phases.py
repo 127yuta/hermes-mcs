@@ -8,6 +8,7 @@ without wall-clock threshold assertions. Audit JSON goes to
 """
 import json
 import os
+import sqlite3
 import time
 from collections import Counter
 from pathlib import Path
@@ -320,6 +321,35 @@ def test_receipt_sweep_scales_the_indexing_phase(tmp_path, monkeypatch):
             ledger.close()
     _dump("receipt_sweep.json", {"budget_s": health_report.NOTIFICATION_OBSERVATION_S,
                                  "runs": results})
+
+
+def test_tracking_recheck_does_not_read_unrelated_spec_or_ui_payload(db):
+    targets = _ack_scene(db, 1, 2)
+    with db:
+        db.execute("UPDATE notification_renders SET spec_json=?", (json.dumps({'text': 'x' * 65536}),))
+        db.execute("UPDATE notification_cards SET ui_state=?", (json.dumps({'text': 'y' * 65536}),))
+    reads = set()
+
+    def record(action, table, column, *_):
+        if action == sqlite3.SQLITE_READ:
+            reads.add((table, column))
+        return sqlite3.SQLITE_OK
+
+    db.set_authorizer(record)
+    try:
+        for item in targets:
+            assert notify_tracking_ack.target(db, item['delivery_id'], item['part_id'], cfg=SLACK,
+                                              successor_id=item['successor_id']) == item
+    finally:
+        db.set_authorizer(None)
+    assert ('notification_renders', 'payload_hash') in reads
+    assert ('notification_renders', 'spec_json') not in reads
+    assert ('notification_cards', 'ui_state') not in reads
+    with db:
+        db.execute("UPDATE notification_renders SET payload_hash=? WHERE render_rev=2", ('f' * 64,))
+    first = targets[0]
+    assert notify_tracking_ack.target(db, first['delivery_id'], first['part_id'], cfg=SLACK,
+                                      successor_id=first['successor_id'])['proof'] != first['proof']
 
 
 def test_ack_hit_reproof_scales_per_target(tmp_path, monkeypatch):
