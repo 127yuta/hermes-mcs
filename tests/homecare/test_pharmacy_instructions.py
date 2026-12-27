@@ -76,8 +76,9 @@ def test_create_update_reorder_remove_and_content_digest_follow_instruction_vers
     db, actor, pid = env["db"], env["actor"], env["patient"]
     first = _crush(1)
     base_values = _two_lines(pid, instructions=[first])
-    with pytest.raises(InvalidFields, match="expected_digest"):
+    with pytest.raises(InvalidFields) as err:
         prescriptions.create(db, base_values, actor=actor)
+    assert err.value.fields == ["expected_digest"]
     created = _create_confirmed(db, base_values, actor=actor)
     assert created["version"] == 1
     assert created["instructions"] == [first]
@@ -108,9 +109,10 @@ def test_create_update_reorder_remove_and_content_digest_follow_instruction_vers
 
     # instructions を変える更新は事前確認ダイジェストが必須。
     moved = _crush(2, origin={"kind": "prescription", "id": created["prescription_id"], "version": 2})
-    with pytest.raises(InvalidFields, match="expected_digest"):
+    with pytest.raises(InvalidFields) as err:
         prescriptions.update(db, created["prescription_id"], {**swapped_payload, "instructions": [moved]},
                              expected_version=2, actor=actor)
+    assert err.value.fields == ["expected_digest"]
 
     preview = prescriptions.draft(db, {**swapped_payload, "instructions": [moved]},
                                   prescription_id=created["prescription_id"])

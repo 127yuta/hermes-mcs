@@ -250,6 +250,8 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   const controller = globalThis.AbortController ? new AbortController() : null;
   const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
   if (step) syncSearchSteps();
+  const stateRow = hit && typeof hit === "object" &&
+    ("source_revision" in hit || (hit.item && (state.panel === "states" || "observed_day" in hit)));
   const sameReader = patientReadGuard(state.project);
   const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && sameReader() &&
     (!opener || opener.isConnected);
