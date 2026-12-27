@@ -129,9 +129,11 @@ async function editWish(mode) {
       query.push(p);
       if (p.id && mode === "denied") throw Object.assign(new Error(), {status: 403});
       const current = mode === "stale" || mode === "withdraw" || mode === "overlap" && p.select ||
+        mode === "closed-stale" && p.select || mode === "late-stale" && p.id && !p.select ||
         mode === "reopen" && query.length > 2 ? stale : own;
       const data = {patient_id: 1, revision: 8, items: p.select ? [fact] : [p.id ? current : own], current: p.id ? current : null};
-      if (mode === "overlap" && p.select || mode === "late" && p.id && !p.select) {
+      if ((mode === "overlap" || mode === "closed-stale") && p.select ||
+          (mode === "late" || mode === "late-stale") && p.id && !p.select) {
         return new Promise(resolve => {release = () => resolve(data);});
       }
       return data;
@@ -140,7 +142,19 @@ async function editWish(mode) {
     await panel.ontoggle();
     const row = panel.querySelector(".rx-record");
     row.open = true;
-    if (mode === "overlap" || mode === "late") {
+    if (mode === "closed-stale") {
+      const edit = button(row, "希望を変更");
+      edit.click();
+      edit.click();
+      assert.equal(row.querySelectorAll("form").length, 0);
+      release();
+      await settle();
+      assert.doesNotMatch(content(panel), /自分で管理したい|本人の希望の要約/);
+      assert.match(content(panel), /原記録が変わり/);
+      assert.equal(panel.querySelectorAll("form").length, 0);
+      return;
+    }
+    if (mode === "overlap" || mode === "late" || mode === "late-stale") {
       button(row, "希望を撤回").click();
       await settle();
       if (mode === "overlap") assert.ok(row.querySelector('[name="reason"]'));
@@ -161,6 +175,7 @@ async function editWish(mode) {
         assert.equal(row.querySelectorAll("form").length, 1);
         assert.ok(row.querySelector('[name="summary"]') === edited);
         assert.equal(edited.value, "新しい入力");
+        if (mode === "late-stale") assert.match(content(panel), /原記録が変わりました。入力を確認してから画面を更新してください/);
       }
       return;
     }
@@ -226,6 +241,6 @@ async function editWish(mode) {
 module.exports = [whenPharmacy(collected("1594 wish sources invalidate on actor change", checkWishSources)),
   whenPharmacy(collected("1594 本人・家族の直接の希望と伝聞を原文の重複なしで比較", compareWishes)),
   whenPharmacy(collected("1594 selection cannot broaden permissions", wishSelection))];
-for (const mode of ["input", "restored", "own-summary", "stale", "withdraw", "denied", "busy", "overlap", "late", "reopen"]) {
+for (const mode of ["input", "restored", "own-summary", "stale", "withdraw", "denied", "busy", "overlap", "late", "closed-stale", "late-stale", "reopen"]) {
   module.exports.push(whenPharmacy(collected("1594 編集時に発言と共有範囲を再照合 " + mode, () => editWish(mode))));
 }
