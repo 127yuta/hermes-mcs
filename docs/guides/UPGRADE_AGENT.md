@@ -218,8 +218,7 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 オーナー承認のうえ、checkout 外にある既存の安全な独立 Python の絶対パスを `recovery_python` として保存する。
 1.0.13 以降が入っていれば `mcs setup init --yes --recovery-python <path>` と `mcs setup services` で反映する。
 1.0.12 以前から更新する場合は init にこのオプションが無いため、`~/.mcs/config.json` に
-`"recovery_python": "<path>"` を手で追記してから `plan` を再実行する。所有済みで停止中の watchdog は
-merge 後の `services` が置き換える。`reinstall` 経路では `--install-arg=--no-recovery` を付けて apply する
+`"recovery_python": "<path>"` を手で追記してから `plan` を再実行する。v1.5.3以降の更新ツールを使う場合は、独立復旧ツール自体の事前照合にも合格する必要がある。不一致なら§2の案内に従い、適用前に止める。事前照合に合格した場合に限り、所有済みで停止中の watchdog を merge 後の `services` が置き換える。`reinstall` 経路では `--install-arg=--no-recovery` を付けて apply する
 （install.sh は不一致の watchdog を置き換えずに停止するため）。ただし、提供元設定の保存形式を変更する際に旧い復旧監視が入っている場合は §3-A の手順を優先する。自動で別 Python へは切り替えない。
 
 `${TAG}:scripts/mcs_upgrade.py` が無い（v1.0.10 以前を移行先にした）場合は、その版へはこの手順で更新できない。
@@ -292,7 +291,7 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | `reinstall_incomplete` | 前回の再導入が install.sh の途中で中断した。Python実行環境の移行を伴わない場合は `status` を示し **【ユーザー確認】** の上で `cd "$REPO" && ./install.sh <前回と同じ opt-out（plan の install_args）> --no-services` → `"$PY" mcs/ops/mcs_setup.py services` → `"$PY" mcs/ops/mcs_update.py reinstall-done`（HEAD が再導入した版のときだけ完了を記録し、残りの後処理を復旧処理で完了）→ `check`。Python実行環境の移行を伴う場合はこの再導入手順を使わず、`runtime_migration_pending` の案内に従う。復旧処理は install.sh を無人で再実行しない |
 | `reinstall_requires_upgrade_tool` | 1.0.29 以前の `mcs/ops/mcs_update.py` を直接実行して再導入を指定したため、更新の排他制御を引き継げず、再導入を始める前に止めて元の版への復元を試みた。`status` と復旧の結果を確認し、復元できていれば §7 の移行先版の更新ツール（`scripts/mcs_upgrade.py apply --reinstall`）で再実行する |
 | `install_options_unverified` | 承認後の変更か、古い更新記録に照合の根拠がないため、再導入を開始していない。記録を削除せず、現在の状態と導入内容を担当者に確認してもらう |
-| `recovery_incomplete`（復旧レポート） | 抽出処理の起動確認が未完了。中断記録を保持するため、起動失敗の原因を修復して `recover` を再実行する。通常の再開では起動済みの処理を停止し直さない。実行環境の移行を巻き戻す場合は、復元前に再び停止することがある |
+| `recovery_incomplete`（復旧レポート） | まず `mcs update status` と復旧レポートの `detail` を確認する。`update_completion_pending` が有効な場合や `apply_completion_unverified` で始まる場合は、復旧を始めず[§7](#update-completion-hold)で管理者が照合する。抽出処理の起動確認だけが未完了なら、起動失敗の原因を修復して `recover` を再実行する。通常の再開では起動済みの処理を停止し直さない。実行環境の移行を巻き戻す場合は、復元前に再び停止することがある |
 | `update_state_corrupt`（更新判定）、`corrupt_state`（復旧レポート） | `data/update_state.json` が読めない。内容を変えずに報告し、ユーザー判断を待つ |
 | `tag_not_fetched` | `git fetch --tags origin` が失敗している。ネットワーク・タグ名を確認 |
 | `validate_config_failed` / `preflight_failed: …` | 現在 / 移行先コードで設定検証が実行できない。出力を報告 |
@@ -342,7 +341,7 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 
 ### 3-A. 提供元設定の保存形式が変わるときの復旧監視
 
-この手順は、旧形式から初めて移行する施設と、提供元別の3ファイルを1つの `config.json` に集約する施設のうち、旧い `org.mcs.recovery` が入っているMacに適用します。旧い復旧監視は集約途中の状態を判定できません。更新には§2の手順で移行先から取り出した `scripts/mcs_upgrade.py` を使います。`--installed-standalone` は旧版の更新処理を使うため指定せず、代わりに移行先の更新プログラムを使う `--target-standalone` を `plan`・`apply`・`guide` に付けてください。通常の `mcs update` ではこのオプションを使いません。移行後の完了確認で保留された場合は、同じ更新を再実行する前に、移行先の `mcs_update.py recover` で更新記録を確認します。
+この手順は、旧形式から初めて移行する施設と、提供元別の3ファイルを1つの `config.json` に集約する施設のうち、旧い `org.mcs.recovery` が入っているMacに適用します。旧い復旧監視は集約途中の状態を判定できません。更新には§2の手順で移行先から取り出した `scripts/mcs_upgrade.py` を使います。`--installed-standalone` は旧版の更新処理を使うため指定せず、代わりに移行先の更新プログラムを使う `--target-standalone` を `plan`・`apply`・`guide` に付けてください。通常の `mcs update` ではこのオプションを使いません。移行後の完了確認で保留された場合は、`mcs update status` で状態を確認します。更新の再実行や `recover` は行わず、[§7](#update-completion-hold)に沿って管理者が記録を照合してください。
 
 1. 初めて移行する場合は、橋渡し版 B を通常の更新経路で適用し、HEAD・更新記録・稼働状態を読み直して B の適用を確認します。すでに3ファイルへ分離済みの場合は、更新計画で現在の版が移行元として検証済みであることを確認します。この手順ではその版を B とします。検証できない版では停止します。続く候補 C の `plan` と事前検査のエラーは解消し、無視して進めません。
 2. C を適用する前に、既存の `org.mcs.recovery` の所有先と状態を確認し、実行中でないことを確かめた上で、この監視だけを計画的に停止します。対象の停止には `launchctl bootout "gui/$(id -u)/org.mcs.recovery"` を使います。失敗した場合や停止を確認できない場合は更新を始めません。
