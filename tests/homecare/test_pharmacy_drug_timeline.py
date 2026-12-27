@@ -590,7 +590,7 @@ def test_the_query_count_with_twenty_drugs_does_not_grow(world):
         _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     small = _queries(db, pid)
     for week in range(3, 9):
-        day = f"2026-{7 + week // 2:02d}-{1 + 14 * (week % 2):02d}"
+        day = f"2026-{7 + week // 2:02d}-{2 + 14 * (week % 2):02d}"
         saved = _rx(db, actor, pid, day, *course(day, amount=str(1 + week % 2)))
         _context(db, actor, pid, saved, _visit(db, actor, pid, day))
     assert _queries(db, pid) == small

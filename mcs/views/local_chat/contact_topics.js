@@ -3,7 +3,7 @@
 const topicActor = () => hc.actor == null ? {} : {actor: hc.actor};
 function topicDenied(error) {
   return patientScopeDenied(error) || [401, 403].includes(error?.status) || ["forbidden", "auth_required", "actor_required",
-    "not_qualified", "pharmacist_required", "role_not_allowed", "staff_inactive"].includes(error?.code);
+    "not_qualified", "role_not_allowed", "staff_inactive"].includes(error?.code);
 }
 function topicStaff(row) {
   if (row.next_staff_name && !hc.staff.some(person => person.staff_id === row.next_staff_id)) {

@@ -26,7 +26,8 @@ from rx_testkit import line
 
 PAPER, BOOK = origin.legacy_key("legacy"), origin.legacy_key("book")
 PRIVATE = ("read_key", "read_key_version", "legacy_read_key", "read_source_id", "released_at")
-ADDED = {"read_source_kind", "read_source_version", "issued_on_basis", "read_key_version", "legacy_read_key"}
+ADDED = {"read_source_kind", "read_source_version", "issued_on_basis", "read_key_version", "legacy_read_key",
+         "instruction_version"}
 
 
 @pytest.fixture(autouse=True)

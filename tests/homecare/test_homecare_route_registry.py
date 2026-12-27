@@ -53,10 +53,12 @@ def test_non_atomic_and_idempotent_and_bootstrap_ops_are_marked_correctly():
     assert not writes["inference.start"]["transactional"] and not writes["inference.cancel"]["transactional"]
     # 同じ重複鍵の候補登録は再利用で済む（冪等）
     assert writes["suggestion.propose"]["idempotent"] is True
-    # 発行時刻つきの受付番号を使うのは、処方の登録だけ
-    assert [op for op, entry in pharmacy_api.WRITES.items() if entry["dated_request_key"]] == ["prescription.create"]
+    # 発行時刻つきの受付番号を使う操作を明示的に固定する
+    dated = {"life-rule.save", "life-event.save", "life-exception.save", "onsite.save",
+             "home-observation.save", "prescription.create"}
+    assert {op for op, entry in pharmacy_api.WRITES.items() if entry["dated_request_key"]} == dated
     assert not any(entry["dated_request_key"] for entry in writes.values())
-    assert REGISTRY.dated_ops == {"pharmacy/prescription.create"}
+    assert REGISTRY.dated_ops == {f"pharmacy/{op}" for op in dated}
     # 最初の職員だけ実行者なしで作れる
     assert writes["staff.create"]["actor"] == "first_optional"
     assert writes["patient.create"]["actor"] == "required"

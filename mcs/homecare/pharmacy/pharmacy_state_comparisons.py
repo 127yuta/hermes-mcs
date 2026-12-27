@@ -172,14 +172,14 @@ def post_replacements(items, *, include_facts=False):
             grouped[key].append(row)
             # OCR requires an unambiguous page even if the same text reappears.
             if include_facts and source["kind"] == "post":
-                grouped[(*key, source["fact_id"])].append(row)
+                grouped[key + (source["fact_id"],)].append(row)
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 
 
 def replacement(source, item, posts, *, was_single):
     """A changed fact id requires a single observation on both sides of the correction."""
     key = (source_identity(source), item)
-    exact = posts.get((*key, source["fact_id"]))
+    exact = posts.get(key + (source["fact_id"],))
     if exact:
         return exact
     row = posts.get(key)

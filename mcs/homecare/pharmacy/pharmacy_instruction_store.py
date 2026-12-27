@@ -85,15 +85,15 @@ def attach(db, owner, records):
     for row in rows:
         key = row["owner_id"]
         if row["patient_id"] != by_id[key]["patient_id"] or row["version"] > by_id[key]["version"]:
-            raise ValueError("invalid_instruction_owner")
+            raise RuntimeError("invalid_instruction_owner")
         items = result.setdefault((key, row["version"]), [])
         counts[key] = row["instruction_count"]
         if row["ordinal"] is not None:
             if row["ordinal"] != len(items) + 1:
-                raise ValueError("invalid_instruction_order")
+                raise RuntimeError("invalid_instruction_order")
             items.append(_decode(row))
     if owner == "prescription" and len(result) != len(wanted):
-        raise ValueError("missing_instruction_version")
+        raise RuntimeError("missing_instruction_version")
     if not result:
         return
     targets = db.execute("""
@@ -104,16 +104,16 @@ def attach(db, owner, records):
     for row in targets:
         items = result[row["owner_id"], row["version"]]
         if not 1 <= row["ordinal"] <= len(items):
-            raise ValueError("invalid_instruction_reference")
+            raise RuntimeError("invalid_instruction_reference")
         refs = items[row["ordinal"] - 1]["targets"]
         if row["target_no"] != len(refs) + 1:
-            raise ValueError("invalid_instruction_target_order")
+            raise RuntimeError("invalid_instruction_target_order")
         ref = {"scope": row["scope"]}
         if row["number"]:
             ref["number"] = row["number"]
         refs.append(ref)
     for (key, _), items in result.items():
         if counts[key] != len(items) or not all(item["targets"] for item in items):
-            raise ValueError("missing_instruction_targets")
+            raise RuntimeError("missing_instruction_targets")
         if items:
             by_id[key]["instructions"] = items

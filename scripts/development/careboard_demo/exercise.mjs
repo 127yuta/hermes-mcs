@@ -128,14 +128,20 @@ export function board(page, version, release = version.tag) {
   async function addPrescription() {
     await openPrescriptions(3);
     await page.getByRole("button", {name: /処方を受け付ける/}).click();
+    const linesTab = page.getByRole("tab", {name: "処方内容"});
+    const receptionTab = page.getByRole("tab", {name: "受付・処方元"});
+    if (await linesTab.count()) await linesTab.click();
     const medicine = page.getByPlaceholder("薬品名・規格", {exact: true}).first();
     await medicine.fill("見本");
     await page.getByRole("listbox", {name: "薬剤の候補"}).getByRole("option").nth(7).waitFor();
     await medicine.fill("");
+    if (await receptionTab.count()) await receptionTab.click();
     await page.getByRole("button", {name: /前回Do/}).first().click();
     // Copying checks the patient and prescription asynchronously. An edit during that read cancels the copy.
     await page.locator(".rx-origin-note").filter({hasText: /^前回 .+ から作成$/}).waitFor({state: "attached"});
+    if (await linesTab.count()) await linesTab.click();
     assert((await medicine.inputValue()).trim(), "previous prescription was not copied");
+    if (await receptionTab.count()) await receptionTab.click();
     await page.getByLabel("処方日（必須）").first().fill(today);
     await button("登録").click();
     await button("処方を登録").click();

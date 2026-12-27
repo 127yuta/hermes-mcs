@@ -144,7 +144,7 @@ def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=No
     result = {"read_source_id": source_id, "patient_id": patient_id, "version": version, "state": state}
     if rx:
         result.update(prescription_id=target[0], prescription_version=target[1])
-    audit(db, actor, "pharmacy.dispensing-source." + state, source_id, before, {**result, "reason": reason})
+    audit(db, actor, f"pharmacy.dispensing-source.{state}", source_id, before, {**result, "reason": reason})
     return result
 
 

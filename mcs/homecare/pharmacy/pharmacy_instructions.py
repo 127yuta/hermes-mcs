@@ -5,7 +5,7 @@ import json
 
 from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
-from pharmacy_instruction_fields import clean_quantity, clean_targets
+from pharmacy_instruction_fields import FieldValueError, clean_quantity, clean_targets
 import pharmacy_rp as rp
 
 MAX_INSTRUCTIONS = 240
@@ -34,19 +34,19 @@ def positions(targets, lines, groups):
 
 def _origin(value, before, copied_from, read):
     if not isinstance(value, dict):
-        raise ValueError("origin")
+        raise FieldValueError("origin")
     kind = value.get("kind")
     if kind in ("manual", "corrected"):
         if value.keys() != {"kind"} or (kind == "corrected" and not (read or before or copied_from)):
-            raise ValueError("origin")
+            raise FieldValueError("origin")
         return {"kind": kind}
     if kind not in ("prescription", "dispensing") or value.keys() != {"kind", "id", "version"}:
         # The reader, never the submitted form, supplies an unedited original.
-        raise ValueError("origin")
+        raise FieldValueError("origin")
     if any(type(value[field]) is not int or not 0 < value[field] < 2**63 for field in ("id", "version")):
-        raise ValueError("origin")
+        raise FieldValueError("origin")
     if kind == "prescription" and value["id"] not in (copied_from, (before or {}).get("prescription_id")):
-        raise ValueError("origin")
+        raise FieldValueError("origin")
     return dict(value)
 
 
@@ -70,39 +70,39 @@ def _period(raw):
     for name in ("starts_on", "ends_on"):
         if name in raw:
             if not calendar_date(raw[name]):
-                raise ValueError(name)
+                raise FieldValueError(name)
             result[name] = raw[name]
     if result.get("starts_on", "") > result.get("ends_on", "9999-12-31"):
-        raise ValueError("ends_on")
+        raise FieldValueError("ends_on")
     if "timings" in raw:
         errors = []
         slots = rp.clean_timings(raw["timings"], errors)
         if errors or not slots or len(slots) != len(raw["timings"]):
-            raise ValueError("timings")
+            raise FieldValueError("timings")
         result["timings"] = slots
     return result
 
 
 def _preparation(kind, value, scope, selected, lines, groups, targets):
     if not isinstance(value, dict) or value.keys() - {"method", "quantity"}:
-        raise ValueError("value")
+        raise FieldValueError("value")
     method = value.get("method")
     if method not in _METHODS[kind]:
-        raise ValueError("method")
+        raise FieldValueError("method")
     if scope == "group" and any(groups[ref["number"] - 1]["kind"] != method for ref in targets):
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     if scope == "mix" and kind != "mixing":
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     if method == "one_pack" and any(lines[n - 1].get("pack_exclusion") for n in selected):
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     if method == "excluded" and any(lines[n - 1].get("one_pack") for n in selected):
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     if method == "compound" and (scope != "mix" or len(targets) != 1):
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     result = {"method": method}
     if "quantity" in value:
         if kind == "packing" or (kind == "processing" and len(selected) != 1):
-            raise ValueError("quantity")
+            raise FieldValueError("quantity")
         result["quantity"] = clean_quantity(
             value["quantity"], units=_UNITS, bases=_BASES,
             meanings=("single", "day", "total") if kind == "processing" else ("container", "preparation"),
@@ -112,23 +112,23 @@ def _preparation(kind, value, scope, selected, lines, groups, targets):
 
 def _one(raw, lines, groups, mixes, before, copied_from, read):
     if not isinstance(raw, dict) or raw.keys() - _FIELDS:
-        raise ValueError("fields")
+        raise FieldValueError("fields")
     kind = raw.get("kind")
     if not isinstance(kind, str) or kind not in _METHODS:
-        raise ValueError("kind")
+        raise FieldValueError("kind")
     status = raw.get("status")
     if status not in _STATES:
-        raise ValueError("status")
+        raise FieldValueError("status")
     targets = clean_targets(raw.get("targets"), lines, groups, mixes)
     selected = positions(targets, lines, groups)
     if not selected:
-        raise ValueError("targets")
+        raise FieldValueError("targets")
     origin = _origin(raw.get("origin"), before, copied_from, read)
     item = {"kind": kind, "status": status, "origin": origin, "targets": targets, **_period(raw)}
     if status == "confirmed":
         item["value"] = _preparation(kind, raw.get("value"), targets[0]["scope"], selected, lines, groups, targets)
     elif "value" in raw:
-        raise ValueError("value")
+        raise FieldValueError("value")
     return item
 
 
@@ -143,7 +143,7 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
             key = (item["kind"], tuple(sorted((t["scope"], t.get("number", 0)) for t in item["targets"])),
                    tuple(item.get("timings", [])), item.get("starts_on"), item.get("ends_on"))
             if key in seen:
-                raise ValueError("duplicate")
+                raise FieldValueError("duplicate")
             seen.add(key)
             origin = item["origin"]
             if "id" in origin:
