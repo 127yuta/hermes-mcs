@@ -266,3 +266,39 @@ def test_day_only_and_timed_uses_keep_separate_ids_and_reposts_need_a_source(db,
     latest = _read(db, pid, NEXT, NEXT)
     assert latest["summary"]["reposted"] == 0 and latest["summary"]["review_needed"] == 2
     assert all(r["use_id"] is None and r["use_observed_at"] is None and r["use_version"] is None for r in latest["items"])
+
+
+def test_prescriber_correction_keeps_two_uses_apart_from_the_new_edition(db, events):
+    import pharmacy_outcomes
+
+    actor, patient, prescription, append = events
+    first = append(0, observed_at=DAY + "T18:30")
+    old = append(1)
+    second = append(2, supersedes=old, observed_at=DAY + "T22:00", reason="合成の時刻訂正")
+
+    def daily():
+        return pharmacy_api.read(db, "life-timeline", dict(patient=patient, day=DAY),
+                                 registry=kit.REGISTRY, allowed={11})
+
+    before = _read(db, patient)
+    assert before["summary"]["confirmed"] == len(daily()["items"][0]["uses"]) == 2
+    prior = next(r["reference"] for r in before["items"] if r.get("outcome_id") == first)
+    for version, changes in enumerate(({"prescriber": "合成の処方医"},
+                                       {"lines": [line("合成別薬", form="2", times=2)], "prep_groups": [], "mixes": []}), 1):
+        pharmacy_prescriptions.update(db, prescription, changes, expected_version=version, actor=actor)
+        total = db.total_changes
+        timeline, data = daily(), _read(db, patient)
+        assert not timeline["items"][0]["uses"] and not data["summary"]["confirmed"]
+        assert data["summary"]["review_needed"] == 2
+        assert not pharmacy_outcomes.live_history(db, patient, DAY, NEXT)
+        assert not pharmacy_outcomes.direct_uses(db, patient)
+        detached = [e["record"] for e in timeline["unmatched"] if e["kind"] == "outcome"]
+        assert [r["outcome_id"] for r in detached] == [first, second]
+        assert all(r["stale"] and r["target_version"] == 1 and not r["line_kind"] for r in detached)
+        review = [r for r in data["items"] if r["review_needed"]]
+        assert [r["outcome_id"] for r in review] == [first, second]
+        assert all(r["excluded"] == "stale" and r["drug_name"] == "合成頓用薬" and not r["drug_key"] for r in review)
+        assert _read(db, patient, detail=review[0]["reference"])["text"] == "合成の使用確認"
+        with pytest.raises(homecare_store.Conflict):
+            _read(db, patient, detail=prior)
+        assert db.total_changes == total

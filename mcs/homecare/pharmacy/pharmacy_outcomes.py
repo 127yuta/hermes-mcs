@@ -101,19 +101,29 @@ def direct_uses(db, patient):
         ORDER BY x.outcome_id DESC""", (record_id(patient),))]
 
 
-def live_history(db, patient, start, end, *, by_use=False):
+def live_history(db, patient, start, end, *, by_use=False, include_stale=False):
     """Timeline for an already scoped patient. An unknown date stays unknown even on the recording day."""
     if not calendar_date(start) or not calendar_date(end) or end < start:
         raise InvalidFields(["from", "to"])
     # Keep the actual report date. Only an explicit link to a live use moves it to that day's comparison.
+    # A timeline may also show the uncorrected observations that lost their prescription binding.
+    # They must never inherit a drug, a route or a usage link from the new edition at that position.
+    history = "SELECT x.*,0 AS stale FROM live x"
+    if include_stale:
+        history = """
+            SELECT o.*,x.outcome_id IS NULL AS stale
+            FROM proposals p JOIN pharmacy_intervention_outcomes o
+              ON o.inquiry_id=p.inquiry_id AND o.patient_id=p.patient_id
+            LEFT JOIN live x ON x.outcome_id=o.outcome_id
+            WHERE NOT EXISTS (SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id)"""
     anchor = "coalesce(substr(nullif(u.observed_at,''),1,10),day)" if by_use else "day"
     return [dict(row) for row in db.execute(f"""
-        WITH proposals AS ({_PROPOSALS}), {_LIVE}
+        WITH proposals AS ({_PROPOSALS}), {_LIVE}, history AS ({history})
         SELECT x.*,l.line_kind,l.route,l.drug_code,l.code_system,u.outcome_id IS NOT NULL AS use_valid,
                u.observed_at AS use_observed_at,u.precision AS use_precision,u.version AS use_version,
                coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
-        FROM live x LEFT JOIN live u ON u.outcome_id=x.use_id
-        LEFT JOIN pharmacy_prescription_lines l ON l.prescription_id=x.prescription_id AND l.position=x.position
+        FROM history x LEFT JOIN live u ON NOT x.stale AND u.outcome_id=x.use_id
+        LEFT JOIN pharmacy_prescription_lines l ON NOT x.stale AND l.prescription_id=x.prescription_id AND l.position=x.position
         WHERE x.kind IN ('use','assessment') AND {anchor} BETWEEN ? AND ? ORDER BY day,x.observed_at,x.outcome_id""",
         (record_id(patient), start, end))]
 

@@ -31,6 +31,8 @@ def _visit_rows(db, patient, start, end):
 
 
 def _exclude(row):
+    if row.get("stale"):
+        return "stale"
     if row["kind"] == "assessment":
         return None
     if row["source_kind"] in ("quote", "reported"):
@@ -51,14 +53,14 @@ def _exclude(row):
 def _interventions(db, patient, start, end):
     import pharmacy_outcomes
 
-    for row in pharmacy_outcomes.live_history(db, patient, start, end):
+    for row in pharmacy_outcomes.live_history(db, patient, start, end, include_stale=True):
         yield {key: row[key] for key in (
             "kind", "result", "source_kind", "observed_at", "precision", "day", "version", "outcome_id",
             "patient_id", "inquiry_id", "inquiry_version", "informant", "item", "scale", "value", "unit", "drug_name", "route", "line_kind", "prescription_id",
-            "position", "use_observed_at", "use_precision", "use_version")} | dict(
+            "position", "target_version", "reflection_version", "use_observed_at", "use_precision", "use_version")} | dict(
                 source="outcome", recorded_at=row["created_at"], text=row["evidence"],
-                drug_key=pharmacy_drug_timeline.drug_key(row) if row["prescription_id"] else None,
-                use_id=row["use_id"] if row["use_valid"] else None,
+                drug_key=pharmacy_drug_timeline.drug_key(row) if row["prescription_id"] and not row["stale"] else None,
+                use_id=row["use_id"] if row["use_valid"] or row["stale"] else None,
                 invalid_use=bool(row["use_id"] and not row["use_valid"]), excluded=_exclude(row))
 
 
@@ -92,7 +94,7 @@ def _posts(ctx, patient, start, end):
 def _review_needed(row):
     if row["excluded"] in ("quote", "reported"):
         return not row.get("use_id")
-    return row["excluded"] in ("unknown", "unidentified", "undated", "mention")
+    return row["excluded"] in ("unknown", "unidentified", "undated", "mention", "stale")
 
 
 def _aggregate(rows):
@@ -136,7 +138,8 @@ def read(db, params, ctx):
         # The same source can be viewed across midnight or on one day. Its identity is independent
         # of the visible bars (which may group products together or omit an earlier prescription).
         row["reference"] = payload_hash([patient, row])
-        row["drug_key"] = groups.get((row.get("prescription_id"), row.get("position")), row.get("drug_key"))
+        if row["excluded"] != "stale":
+            row["drug_key"] = groups.get((row.get("prescription_id"), row.get("position")), row.get("drug_key"))
     if "detail" in params:
         selected = next((r for r in rows if r["reference"] == params["detail"]), None)
         if not selected:

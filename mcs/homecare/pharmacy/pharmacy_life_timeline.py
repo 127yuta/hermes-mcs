@@ -98,8 +98,7 @@ def _key(row):
 
 
 def _matches(use, item):
-    # live_history has already checked both prescription versions on the proposal.
-    return (item["prescription_id"] == use["prescription_id"] and item["position"] == use["position"]
+    return (not use["stale"] and item["prescription_id"] == use["prescription_id"] and item["position"] == use["position"]
             and use["kind"] == "use" and use["source_kind"] == "direct" and use["result"] == "used"
             and not use["use_id"] and use["precision"] in ("day", "minute") and use["day"] == item["day"])
 
@@ -133,8 +132,8 @@ def _attach(db, result):
                 found.add(key)
         if not found or len(found) < len(observation["targets"]):
             unmatched.append(dict(kind="observation", record=observation))
-    history = pharmacy_outcomes.live_history(db, patient, day, day, by_use=True)
-    uses = {u["outcome_id"]: u for u in history if u["kind"] == "use"}
+    history = pharmacy_outcomes.live_history(db, patient, day, day, by_use=True, include_stale=True)
+    uses = {u["outcome_id"]: u for u in history if u["kind"] == "use" and not u["stale"]}
     events = [dict(e) for e in db.execute("""SELECT e.*,s.name AS actor_name,n.event_id AS replaced_by
         FROM pharmacy_life_events e JOIN staff s ON e.actor_staff_id=s.staff_id
         LEFT JOIN pharmacy_life_events n ON n.supersedes=e.event_id
@@ -172,7 +171,7 @@ def _attach(db, result):
     result.update(unmatched=unmatched, revision=payload_hash([
         patient, day, list(rows), [(r["rule_id"], r["version"], r["unconfirmed"]) for r in result["rules"]],
         [c["exception_id"] for c in result["exceptions"]], [e["event_id"] for e in events],
-        [o["observation_id"] for o in observations], [r["outcome_id"] for r in history]]))
+        [o["observation_id"] for o in observations], [(r["outcome_id"], r["stale"]) for r in history]]))
 
 
 def _store(db, patient, body, ctx, op):
