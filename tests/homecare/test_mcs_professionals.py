@@ -2,6 +2,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from datetime import datetime
+import json
 import tempfile
 import time
 from types import SimpleNamespace
@@ -20,9 +22,19 @@ import local_chat_homecare as chat
 import patient_channels
 import patient_context_view
 import self_identity
+import mcs_local_chat
+from project_metadata_contract import ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND
+from project_metadata_view import directory_rosters, get_project_metadata
+from site_time import JST
 
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
+
+
+def _member(sender, facility="合成 事業所", professions=("看護師",), kind="medical", **extra):
+    return {"id": sender, "type": kind, "facility": facility,
+            "professions": None if professions is None else list(professions),
+            "is_director": False, "is_self": False, **extra}
 
 
 class ProfessionalTest(unittest.TestCase):
@@ -193,6 +205,113 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(replies[-1][1]["items"][0]["sender_id"], "53")
         handler._audit = lambda *args, **kwargs: False
         chat.handle(handler, "GET", "professional-directory", "")
+        self.assertEqual(errors, [(503, "access_log_unavailable")])
+        self.assertEqual(len(replies), 2)
+
+    def roster(self, project, rows, *, kind=CARE_TEAM_DIRECTORY_KIND, raw=None, **changes):
+        room = self.source.execute("SELECT karte_id,project_type FROM patients WHERE project_id=?", (project,)).fetchone()
+        record = {"contract": "project-metadata/1", "dataset": "care_team", "scope": "project",
+                  "entity_id": project, "item_id": None, "scheduled": True, "attempted_at": time.time() - 60,
+                  "karte_id": room[0], "project_type": room[1], "names_retained": False,
+                  "complete": True, "reason": None, "rows": rows, "pages": 1,
+                  "timestamp": None, "http_status": None, "definition": None, **changes}
+        with self.source:
+            self.source.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) VALUES(?,?,?,'{}',?)",
+                                (kind, project, json.dumps(record) if raw is None else raw, time.time()))
+
+    def roles(self, query=""):
+        return chat.answer(self.server, "GET", "professional-roles", query=query)
+
+    def test_roles_use_only_current_anonymous_pairs_and_known_external_members(self):
+        now = time.time() - 600
+        with self.source:
+            self_identity.record_self_profile(self.source, {"sender_id": 50, "organizations": ["合成 自社"],
+                                              "stations": [{"id": 1, "name": "合成 支店"}, {"id": 2, "name": "合成 本店"}]})
+            self_identity.record_station_staff(self.source, [{"staff_id": 51}])
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "52", actor=self.actor)
+        self.roster(11, [_member(n, "非表示") for n in (50, 51, 52, 53)] + [
+            _member(54, "合成 自社"), _member(55, "合成 支店"), _member(56, "合成 本店"),
+            _member(57, "合成 別室", is_self=True), _member(58, "合成 甲", ("医師", "看護師", "医師", None)),
+            _member(59, None, ("薬剤師",), "user"), _member(60, "合成 乙", None, "staff"),
+            _member(61, "非表示", None, "user"), _member(62, None, ()),
+            *[_member(n, "非表示", kind=k) for n, k in enumerate(("patient", "family", "system", "other", None), 70)]],
+            attempted_at=now - 200)
+        self.roster(22, [_member(53, is_self=True), _member(51, kind="staff"), _member(59, "合成 甲", ("医師",))],
+                    attempted_at=now)
+        self.roster(33, [], attempted_at=now - 30)
+        self.roster(33, [_member(200, "手動", first_name="名前")], kind=ARTIFACT_KIND, names_retained=True)
+        self.post(1, 33, sender=59, org="投稿", name="合成 氏名")
+        self.publish()
+        result = self.roles()
+        self.assertEqual(result["rooms"], {"complete": 2, "empty": 1, "unknown": 0, "stale": 0, "failed": 0})
+        self.assertEqual(result["latest_date"], datetime.fromtimestamp(now, JST).date().isoformat())
+        self.assertTrue(result["identity_uncertain"])
+        self.assertEqual(result["items"], [{"organization": org, "profession": job} for org, job in
+                         [("", "薬剤師"), ("合成 乙", ""), ("合成 甲", "医師"), ("合成 甲", "看護師")]])
+        self.assertEqual(get_project_metadata(self.source, 11, "care_team")["state"], "unknown")
+        self.assertEqual(self.roles(f"scope=person:{self.other}")["items"], [])
+
+    def test_roles_do_not_revive_old_members_after_invalid_incomplete_or_reassigned_observations(self):
+        rooms = {11: {"project_id": 11, "karte_id": 71, "project_type": "medical"}}
+        now = 1700000000
+        self.roster(11, [_member(1)], attempted_at=now - 86400)
+        self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("complete", now - 86400, [_member(1)])])
+        self.assertEqual(list(directory_rosters(self.source, rooms, now=now + 1)), [("stale", None, ())])
+        for change in ({"complete": False, "pages": 0, "reason": "fetch_error", "rows": []},
+                       {"reason": "snapshot_missing"}, {"http_status": 500}, {"raw": "{"},
+                       {"karte_id": 72}, {"project_type": "patient"}, {"entity_id": 33}, {"scheduled": 1},
+                       {"attempted_at": now + 1}, {"names_retained": True}, {"rows": [_member(1, last_name="秘密")]},
+                       {"rows": [_member(1), _member(1)]}, {"rows": [_member(1, professions=None, is_self=1)]}):
+            with self.subTest(change=change):
+                self.roster(11, [_member(1)], attempted_at=now - 60)
+                self.roster(11, **{"rows": [_member(2)], "attempted_at": now, **change})
+                self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("failed", None, ())])
+
+    def test_roles_keep_failure_stale_and_missing_distinct_and_apply_scope_before_reading(self):
+        self.roster(11, [_member(1)], attempted_at=time.time() - 86401)
+        self.roster(22, [_member(2)])
+        self.roster(22, [], complete=False, pages=0, reason="fetch_error")
+        self.roster(33, [_member(3)], kind=ARTIFACT_KIND)
+        self.roster(44, [_member(4)])
+        self.publish()
+        result = self.roles()
+        self.assertEqual(result["rooms"], {"complete": 0, "empty": 0, "unknown": 1, "stale": 1, "failed": 1})
+        self.assertIsNone(result["latest_date"])
+        self.assertEqual(result["items"], [])
+        self.server.allowed = {22, 33, 44}
+        self.assertEqual(self.roles(f"scope=person:{self.patient}")["projects"], [22])
+        with self.db:
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason='inactive' WHERE project_id=22")
+        self.assertEqual(self.roles()["projects"], [33])
+        for query in ("scope=mine", "project=22", "scope=home&scope=all", "scope=bad", "actor=bad", "show_names=1"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                self.roles(query)
+
+    def test_roles_keep_resident_auth_scope_and_audit_even_when_not_fetched(self):
+        endpoint = "api/hc/professional-roles"
+        self.assertNotIn(endpoint, mcs_local_chat.UNAUTHENTICATED_ROUTES)
+        self.assertFalse(mcs_local_chat.reader_route(endpoint, write=False))
+        self.roster(33, [_member(43)])
+        self.publish()
+        with self.db:
+            self.db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) "
+                            "VALUES(?,?,'pharmacy.lead',0,?)", (self.patient, self.actor, self.actor))
+        self.server.tailnet_host = "synthetic.invalid"
+        logs, replies, errors = [], [], []
+        handler = SimpleNamespace(server=self.server, user={"staff_id": self.actor}, _cookie_header=lambda: "",
+                                  _audit=lambda *args, **kwargs: logs.append((args, kwargs)) or True,
+                                  _json=lambda *args: replies.append(args), _error=lambda *args: errors.append(args))
+        chat.handle(handler, "GET", "professional-roles", "scope=mine&actor=9999")
+        self.assertEqual(logs, [(("view", "homecare.professional_roles"),
+                                 {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
+        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False, "latest_date": None,
+                                 "rooms": {"complete": 0, "empty": 0, "unknown": 2, "stale": 0, "failed": 0}})])
+        chat.handle(handler, "GET", "professional-roles", f"scope=person:{self.other}")
+        self.assertEqual(logs[-1][1]["patients"], [33])
+        self.assertEqual(set(replies[-1][1]), {"items", "rooms", "identity_uncertain", "latest_date"})
+        self.assertEqual(replies[-1][1]["items"], [{"organization": "合成 事業所", "profession": "看護師"}])
+        handler._audit = lambda *args, **kwargs: False
+        chat.handle(handler, "GET", "professional-roles", "")
         self.assertEqual(errors, [(503, "access_log_unavailable")])
         self.assertEqual(len(replies), 2)
 

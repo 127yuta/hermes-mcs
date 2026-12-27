@@ -1,4 +1,5 @@
 """Observed MCS professionals and the contacts explicitly selected for each patient."""
+from datetime import datetime
 import time
 
 import homecare_links as links
@@ -6,6 +7,7 @@ import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash, positive, valid_hash
 from self_identity import normalize_sender_id
+from site_time import JST
 
 
 def active(db, patient_id, *, allowed):
@@ -75,7 +77,7 @@ def directory(db, patients, *, allowed, observe):
                 evidence.add((sender, kind))
             yield row
 
-    with observe(projects, directory=True) as (visible, posts, own):
+    with observe(projects, directory="posts") as (visible, posts, own):
         excluded = _staff_ids(db).union(own)
         latest = _latest_senders(observations(posts), excluded)
     # The stored comma-separated string does not preserve station boundaries.
@@ -85,6 +87,48 @@ def directory(db, patients, *, allowed, observe):
              for (sender, kind), row in latest.items() if (sender, kind) in evidence]
     items.sort(key=lambda item: (item["organization"], item["name"], item["sender_id"], item["sender_type"]))
     return {"projects": visible, "items": items, "identity_uncertain": _identity_collision(kinds, excluded)}
+
+
+def _role_summary(rosters, excluded, profile):
+    """Aggregate pairs, not people. Never fill a missing job or station from another observation."""
+    stations = {_text(name) for name in profile.get("organizations") or ()}
+    stations.update(_text(station.get("name")) for station in profile.get("stations") or () if isinstance(station, dict))
+    stations.discard("")
+    by_sender, kinds = {}, {}
+    counts = dict.fromkeys(("complete", "empty", "unknown", "stale", "failed"), 0)
+    latest = None
+    for state, fetched, rows in rosters:
+        counts[state] += 1
+        if fetched is None:
+            continue
+        latest = fetched if latest is None else max(latest, fetched)
+        for row in rows:
+            sender, kind = row["id"], _text(row["type"])
+            kinds.setdefault(sender, set()).add(kind)
+            if row["is_self"] is True:
+                excluded.add(sender)
+            org = _text(row["facility"])
+            jobs = {_text(job) for job in row["professions"] or ()} - {""}
+            if (org in stations or not (org or jobs)
+                    or not (kind.casefold() in {"medical", "staff"} or kind.casefold() == "user" and jobs)):
+                continue
+            by_sender.setdefault(sender, set()).update((org, job) for job in jobs or {""})
+    # A later room can identify the same numeric ID as ours. Only now discard IDs.
+    pairs = {pair for sender, values in by_sender.items() if sender not in excluded for pair in values}
+    return {"items": [{"organization": org, "profession": job} for org, job in sorted(pairs)],
+            "rooms": counts, "identity_uncertain": _identity_collision(kinds, excluded),
+            "latest_date": datetime.fromtimestamp(latest, JST).date().isoformat() if latest is not None else None}
+
+
+def roles(db, patients, *, allowed, observe):
+    """Anonymous roles from the daily directory only, without reading chat posts or manual rosters."""
+    if observe is None:
+        raise ValueError("not_available")
+    projects = _directory_projects(db, patients, allowed)
+    with observe(projects, directory="roles") as (visible, rosters, own, profile):
+        result = _role_summary(rosters, _staff_ids(db).union(own), profile)
+    result["rooms"]["unknown"] = len(visible) - sum(result["rooms"].values())
+    return {**result, "projects": visible}
 
 
 def candidates(db, patient_id, *, allowed, observe):

@@ -389,10 +389,14 @@ def _read_professional_candidates(db, params, ctx):
                                              observe=ctx.professional_posts)
 
 
-def _read_professional_directory(db, params, ctx):
+def _read_professional_directory(db, params, ctx, *, collect=homecare_professionals.directory):
     scope, actor = _ledger_scope(params)
     patients = homecare_scope.visit_filter(db, scope, actor=actor)
-    return homecare_professionals.directory(db, patients, allowed=ctx.allowed, observe=ctx.professional_posts)
+    return collect(db, patients, allowed=ctx.allowed, observe=ctx.professional_posts)
+
+
+def _read_professional_roles(db, params, ctx):
+    return _read_professional_directory(db, params, ctx, collect=homecare_professionals.roles)
 
 
 def _read_monthly_review(db, params, ctx):
@@ -1352,6 +1356,7 @@ READS = {
     "organizations": homecare_registry.read(_read_organizations, subject="office"),
     "organization": homecare_registry.read(_read_organization, subject="office"),
     "patient-organizations": homecare_registry.read(_read_patient_organizations, subject="patient"),
+    "professional-roles": homecare_registry.read(_read_professional_roles, subject="office"),
     "professional-directory": homecare_registry.read(_read_professional_directory, subject="office"),
     "professional-candidates": homecare_registry.read(_read_professional_candidates, subject="self"),
     "monthly-review": homecare_registry.read(_read_monthly_review, subject="office"),

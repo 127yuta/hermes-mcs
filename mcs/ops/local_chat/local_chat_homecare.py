@@ -21,6 +21,8 @@ import homecare_links
 import homecare_mcs_import
 import patient_channels
 from patient_context_view import participant_posts, professional_posts
+from project_metadata_view import directory_rosters
+from self_identity import latest_self_profile
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
@@ -379,18 +381,18 @@ def _directory_projects(db, view, allowed, projects):
     rooms = patient_channels.rooms(view.db, allowed)
     identified, _ = patient_channels.charts(rooms)
     held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified)
-    eligible = {room["project_id"] for chart in identified.values() for room in chart} - held
-    return sorted(eligible if projects is None else eligible.intersection(projects))
+    return {room["project_id"]: room for chart in identified.values() for room in chart
+            if room["project_id"] not in held and (projects is None or room["project_id"] in projects)}
 
 
 def professional_reader(db, snapshot, allowed, *, record_access=None):
     """Open a single publication for the visible rooms, without reading message bodies."""
     @contextmanager
-    def read(projects, *, directory=False):
+    def read(projects, *, directory=None):
         with closing(View(snapshot)) as view:
             if directory:
-                visible = _directory_projects(db, view, allowed, projects)
-                posts = professional_posts(view.db, visible)
+                rooms = _directory_projects(db, view, allowed, projects)
+                visible = sorted(rooms)
             else:
                 requested = set(projects) if allowed is None else set(projects).intersection(allowed)
                 rooms = _related_rooms(view, allowed, requested)
@@ -398,13 +400,19 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
                             if room["project_id"] in requested and patient_channels.eligible(room)}
                 held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
                 visible = [pid for pid in projects if pid in eligible and pid not in held]
-                posts = ({**row, "project_id": project} for project in visible
-                         for row in participant_posts(view.db, project, source_details=True))
             for project in visible:
                 if record_access and not record_access(project):
                     raise AccessLogError("access_log_unavailable")
             own_id, colleagues = view._identity()
-            yield visible, posts, colleagues.union((own_id,))
+            own = colleagues.union((own_id,))
+            if directory == "roles":
+                yield visible, directory_rosters(view.db, rooms, now=time.time()), own, latest_self_profile(view.db)
+            elif directory == "posts":
+                yield visible, professional_posts(view.db, visible), own
+            else:
+                posts = ({**row, "project_id": project} for project in visible
+                         for row in participant_posts(view.db, project, source_details=True))
+                yield visible, posts, own
     return read
 
 
@@ -1004,7 +1012,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("participation", "professional-candidates", "professional-directory"):
+    if method == "GET" and route in ("participation", "professional-candidates", "professional-directory", "professional-roles"):
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
         return (None, ids) if ids else None
     if method == "GET" and route == "patient-organizations":
@@ -1092,6 +1100,7 @@ _READ_FIELDS = {
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-directory": frozenset({"scope", "actor"}),
+    "professional-roles": frozenset({"scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({
@@ -1271,7 +1280,7 @@ def clear_session_headers():
 _MCS_IMPORT_ROUTES = frozenset({
     "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
-    "scope", "mcs-context", "participation", "professional-candidates", "professional-directory",
+    "scope", "mcs-context", "participation", "professional-candidates", "professional-directory", "professional-roles",
     "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
     "patient.create", "patient.update", "output",
 })
@@ -1420,8 +1429,11 @@ def handle(handler, method, route, query=None, body=None):
                                     query):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
-            elif method == "GET" and route == "professional-directory":
-                handler._json(200, {"items": result["items"], "identity_uncertain": result["identity_uncertain"]})
+            elif method == "GET" and route in ("professional-directory", "professional-roles"):
+                data = {"items": result["items"], "identity_uncertain": result["identity_uncertain"]}
+                if route == "professional-roles":
+                    data.update(rooms=result["rooms"], latest_date=result["latest_date"])
+                handler._json(200, data)
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([
                     result.get("latest_id"), result.get("has_more_new"), result.get("dismissal_revision"),
