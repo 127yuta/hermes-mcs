@@ -160,13 +160,23 @@ def _review(db, body, op, ctx):
         return {"record": record}
 
 
-def _latest_link(db, patient, inquiry):
-    row = db.execute(
-        "SELECT suggestion_id,json_extract(evidence_json,'$.origin') FROM suggestions "
-        "WHERE patient_id=? AND kind='pharmacy.inquiry_link' AND status='adopted' AND mechanism='pharmacy.matching' "
-        "AND json_extract(evidence_json,'$.inquiry_id')=? ORDER BY suggestion_id DESC LIMIT 1",
-        (patient, inquiry)).fetchone()
-    return tuple(row) if row else (None, None)
+def _inquiry_links(db, patient, inquiry):
+    """One current origin per inquiry. A phone answer must not redirect a later reply to a second inquiry."""
+    rows = db.execute(
+        "WITH latest AS (SELECT json_extract(evidence_json,'$.inquiry_id') AS id,max(suggestion_id) AS sid "
+        "FROM suggestions WHERE patient_id=? AND kind='pharmacy.inquiry_link' AND status='adopted' "
+        "AND mechanism='pharmacy.matching' GROUP BY id) "
+        "SELECT i.inquiry_id,i.sent_at,i.target_drug,i.to_whom,s.suggestion_id,"
+        "json_extract(s.evidence_json,'$.origin') AS origin,json_extract(s.evidence_json,'$.project_id') AS project_id,"
+        "json_extract(s.evidence_json,'$.post_id') AS post_id FROM latest "
+        "JOIN suggestions s ON s.suggestion_id=latest.sid JOIN pharmacy_inquiries i ON i.inquiry_id=latest.id "
+        "WHERE i.patient_id=? AND i.channel='ict' AND i.sent_at IS NOT NULL", (patient, patient))
+    links = {r["inquiry_id"]: dict(r) for r in rows}
+    own = links.pop(inquiry, None)
+    if not own:
+        return None, None, []
+    others = [r for r in links.values() if r["project_id"] == own["project_id"]]
+    return own["suggestion_id"], own["origin"], others
 
 
 def _saved_source(db, patient, inquiry):
@@ -208,9 +218,9 @@ def _inquiry_posts(db, patient, inquiry, version, actor, ctx, *, saved=False):
             return {"state": "changed"}
         version = source["version"]
     history = homecare_links.history_heads(db, patient_id=patient).get(patient)
-    link_id, link = _latest_link(db, patient, inquiry)
+    link_id, link, others = _inquiry_links(db, patient, inquiry)
     result = _publication(ctx, patient, inquiry_reply_view.inquiry_posts,
-                          inquiry={**dict(row), "version": version, "link_version": history}, link=link)
+                          inquiry={**dict(row), "version": version, "link_version": history}, link=link, others=others)
     if saved:
         return _saved_reply(result, source)
     if not result:
@@ -220,6 +230,7 @@ def _inquiry_posts(db, patient, inquiry, version, actor, ctx, *, saved=False):
         choice["selection"] = payload_hash([revision, choice["key"]])
     for item in result["items"]:
         item["key"] = payload_hash([revision, link, item])
+    result["answer_count"] = sum(item["kind"] == "answer" for item in result["items"])
     result["days"] = (date.fromisoformat(homecare_visits.site_today()) - date.fromisoformat(row["sent_at"][:10])).days
     return result
 

@@ -124,7 +124,8 @@ function inquiryReplyEvidence(row) {
   return matchingPanel(row.patient_id, "回答の原文を確認", async read => {
     const data = await read({inquiry: row.inquiry_id, version: row.version, saved: "1"});
     if (data.inquiry_id !== row.inquiry_id || data.version !== row.version) throw new Error("照会が更新されました。");
-    if (data.state === "manual") return el("p", "MCSの投稿に結んだ回答はありません。");
+    if (data.state === "manual") return el("p", row.status === "sent" ?
+      "手入力の回答です。内容を直すときは「回答を訂正」で訂正理由を入力してください。" : "MCSの投稿に結んだ回答はありません。");
     if (data.state !== "ok") return el("p", "記録した回答と現在の投稿を照合できません。回答の根拠を確認してください。");
     return inquiryPost(data.item);
   });
@@ -198,7 +199,9 @@ function inquiryReplyPicker(row, reload, context, spec, showSaved) {
     }
     result.append(el("strong", "元の投稿"), inquiryPost(data.origin));
     if (data.choices.length > 1) result.append(el("details", null, "hc-details", el("summary", "投稿を選び直す"), choices));
-    if (!data.items.length && data.state === "ok") result.append(el("p", "MCSに返事の記載が見つかりません。"));
+    if (data.ambiguous) result.append(el("p", "どの照会への返事か特定できない投稿は、回答の候補から除いています。"));
+    if (!data.items.length && !data.ambiguous && data.state === "ok") result.append(el("p", "MCSに返事の記載が見つかりません。"));
+    if (data.answer_count > 1) result.append(el("p", "回答の候補　" + data.answer_count + "件", "hc-quiet"));
     for (const item of data.items) {
       const label = {receipt: "受け取りの記載あり", unknown: "返事の種類を確認できません", answer: "回答の候補"}[item.kind];
       result.append(el("strong", label), inquiryPost(item));

@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta
 import json
 
+import drug_map
 import drug_timeline
 from inference_dependency_loss import source_bindings
 from mcs_queries import incomplete_reply_roots
@@ -40,34 +41,51 @@ def _typed_reply(view, row, cfg):
     return ("answer" if kind in ("answer", "done") else "unknown"), source[0]
 
 
-def _replies(view, root, inquiry, orgs, cfg):
+def _addresses(inquiry, sender, folded):
+    drug = drug_map.fold(inquiry["target_drug"])
+    return bool(sender and sender == inquiry["to_whom"] and drug and drug in folded)
+
+
+def _replies(view, root, inquiry, orgs, cfg, others):
     project, mid, stamp = root["project_id"], root["message_id"], root["posted_at_ts"]
     minimum = datetime.fromisoformat(inquiry["sent_at"]).replace(tzinfo=JST).timestamp()
     where, params = inquiry_reply_filter(project, mid, stamp, orgs)
     other, extra = _self_author_pred(orgs, "reply")
+    # Reserve the bounded window for direct replies first, then restore chronological display.
     rows = view.db.execute(
         "SELECT reply.* FROM messages reply, messages m WHERE " + where + other +
         " AND reply.posted_at_ts>=? AND reply.sender_id IS NOT m.sender_id AND TRIM(COALESCE(reply.organization,''))<>'' "
         "AND (reply.parent_id=m.message_id OR reply.parent_id IS NULL) "
-        "ORDER BY reply.posted_at_ts,reply.message_id LIMIT ?", (*params, *extra, minimum, _LIMIT + 1)).fetchall()
+        "ORDER BY reply.parent_id IS NULL,reply.posted_at_ts DESC,reply.message_id DESC LIMIT ?",
+        (*params, *extra, minimum, _LIMIT + 1)).fetchall()
     covered = view.db.execute(
         "SELECT 1 FROM patients WHERE project_id=? AND fetch_state='complete' "
         "AND (history_floor=-1 OR history_floor BETWEEN 1 AND ?)", (project, stamp)).fetchone()
     partial = not covered or len(rows) > _LIMIT or bool(incomplete_reply_roots(view.db, project))
     items = []
+    ambiguous = False
     own_id, colleagues = view._identity()
-    bindings = source_bindings(view.db, [(project, r["message_id"]) for r in rows[:_LIMIT]])
+    rows = sorted(rows[:_LIMIT], key=lambda r: (r["posted_at_ts"], r["message_id"]))
+    bindings = source_bindings(view.db, [(project, r["message_id"]) for r in rows])
     for row, binding in zip(rows, bindings):
         if not binding or row["body_state"] != "full" or not row["body_text"]:
             partial = True
             continue
         if not positive(row["sender_id"]) or row["sender_id"] == own_id or row["sender_id"] in colleagues:
             continue
+        # A standalone post needs a unique addressed subject. A telephone answer cannot redirect
+        # a late response to another inquiry, and a shared thread alone cannot identify one of them.
+        standalone = row["parent_id"] is None
+        body = drug_map.fold(row["body_text"]) if standalone else ""
+        sender, at = row["sender_name"], _minute(row["posted_at_ts"])
+        if standalone and not _addresses(inquiry, sender, body):
+            continue
         kind, artifact = _typed_reply(view, row, cfg)
-        # A new thread needs both the addressed doctor and an explicit subject. Other threads never qualify.
-        if row["parent_id"] is None and (kind == "unknown" or not inquiry["target_drug"]
-                or inquiry["target_drug"] not in row["body_text"]
-                or not row["sender_name"] or row["sender_name"] != inquiry["to_whom"]):
+        if standalone and kind == "unknown":
+            continue
+        if any(other["sent_at"] <= at and (other["post_id"] == mid or
+               (standalone and _addresses(other, sender, body))) for other in others):
+            ambiguous = True
             continue
         if not artifact:
             partial = True
@@ -76,10 +94,10 @@ def _replies(view, root, inquiry, orgs, cfg):
         if kind == "answer":
             item.update(answered_at=item["at"], answer_source=f"MCS 投稿 {row['message_id']}（{item['by'][:100]}）")
         items.append(item)
-    return {"state": "partial" if partial else "ok", "items": items}
+    return {"state": "partial" if partial else "ok", "items": items, "ambiguous": ambiguous}
 
 
-def inquiry_posts(view, projects, *, inquiry, link, cfg):
+def inquiry_posts(view, projects, *, inquiry, link, cfg, others=()):
     """An explicit root selection precedes any reading of reply candidates."""
     orgs, _, _ = self_sets(cfg.get("signals"), view.db)
     if not orgs:
@@ -105,7 +123,7 @@ def inquiry_posts(view, projects, *, inquiry, link, cfg):
     result = {"state": "partial" if len(rows) > _LIMIT else "ok", "choices": choices, "items": []}
     if selected:
         row, result["origin"] = selected
-        result.update(_replies(view, row, inquiry, orgs, cfg))
+        result.update(_replies(view, row, inquiry, orgs, cfg, others))
         if len(rows) > _LIMIT:
             result["state"] = "partial"
     elif link:

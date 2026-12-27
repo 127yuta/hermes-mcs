@@ -99,7 +99,7 @@ def case(tmp_path, room):
 def test_no_implicit_link_or_save_and_nonanswer_does_not_prefill(case):
     db, store, patient, _, write, base, fetch, link = case
     found = link()
-    assert found["state"] == "partial"
+    assert found["state"] == "partial" and found["answer_count"] == 2
     by_id = {item["post_id"]: item for item in found["items"]}
     assert {mid: row["kind"] for mid, row in by_id.items()} == {
         11: "receipt", 12: "answer", 18: "receipt", 19: "unknown", 20: "answer"}
@@ -182,3 +182,49 @@ def test_late_mcs_reply_cannot_replace_a_phone_answer(case):
     assert tuple(db.execute("SELECT answer,answered_at,answer_source,version FROM pharmacy_inquiries").fetchone()) == (
         "合成の電話回答", "2026-02-03T10:15", "電話", saved["version"])
     assert [r[0] for r in db.execute("SELECT result FROM contact_logs ORDER BY contact_id")] == ["waiting", "replied"]
+
+
+def test_two_inquiries_one_room_receipt_then_phone_and_late_threaded_reply(case):
+    db, store, patient, _, write, base, fetch, link = case
+    # A separate post naming the same physician and drug ceases to identify a single inquiry.
+    unthreaded = next(item for item in link()["items"] if item["post_id"] == 20)
+    store.save_messages([
+        replace(message(12, ""), body_state="deleted"),
+        message(30, "合成薬Aの別の照会です。", own=True, parent=None, stamp="10:00"),
+        message(31, "承知しました。", parent=30),
+    ])
+    draft = write("inquiry.save", values={"patient_id": patient, "kind": "inquiry", "category": "other",
+                  "content": "合成薬の別の照会", "target_drug": "合成薬A", "rationale": "別の合成の根拠",
+                  "channel": "ict", "to_whom": "合成医師"})
+    second = write("inquiry.send", id=draft["inquiry_id"], expected_version=1, sent_at="2026-02-03T10:00")
+    other = {"inquiry": second["inquiry_id"], "version": second["version"]}
+    origin = next(choice for choice in fetch(**other)["choices"] if choice["post_id"] == 30)
+    write("matching.link", patient_id=patient, id=other["inquiry"], expected_version=other["version"],
+          selection=origin["selection"])
+    for result in (fetch(), fetch(**other)):
+        assert result["ambiguous"] and result["answer_count"] == 0
+        assert all(item["kind"] in {"receipt", "unknown"} for item in result["items"])
+        assert all(item["post_id"] != 20 for item in result["items"])
+    with pytest.raises(ValueError, match="version_conflict"):
+        fetch(key=unthreaded["key"])
+    phone = write("inquiry.answer", **base, answered_at="2026-02-03T10:15", answer_source="電話", answer="合成の電話回答")
+    before = db.total_changes
+    store.save_messages([message(32, "合成薬Aの先の照会への回答です。", stamp="11:00")])
+    assert fetch(**other)["answer_count"] == 0
+    assert fetch(saved="1", version=phone["version"])["state"] == "manual"
+    store.save_messages([message(100 + i, "合成の別件です。", parent=None, stamp="10:55") for i in range(29)])
+    store.save_messages([message(33, "合成薬Aの別の照会への回答です。", parent=30, stamp="11:01")])
+    result = fetch(**other)
+    assert result["state"] == "partial" and result["answer_count"] == 1
+    assert [(item["post_id"], item["kind"]) for item in result["items"]] == [(31, "receipt"), (33, "answer")]
+    assert db.total_changes == before
+    assert [tuple(r) for r in db.execute(
+        "SELECT status,answer,reflected_prescription_id FROM pharmacy_inquiries ORDER BY inquiry_id")] == [
+        ("sent", "合成の電話回答", None), ("sent", "", None)]
+    correction = {"id": phone["inquiry_id"], "expected_version": phone["version"], "answered_at": phone["answered_at"],
+                  "answer_source": "電話", "answer": "合成の訂正回答"}
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write("inquiry.answer", **correction, reason="")
+    corrected = write("inquiry.answer", **correction, reason="合成の訂正理由")
+    assert corrected["status"] == "sent" and corrected["reason"] == "合成の訂正理由"
+    assert db.execute("SELECT count(*) FROM contact_logs WHERE result='replied'").fetchone()[0] == 1

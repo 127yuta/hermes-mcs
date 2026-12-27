@@ -146,9 +146,9 @@ function inquiryEntry(row, reload) {
   if (row.channel === "ict" && row.answered_at) node.append(inquiryReplyEvidence(row));
   const base = {id: row.inquiry_id, expected_version: row.version};
   const clinical = control => restrictToActor(control, () => hc.resident && rxProfession());
-  const action = (label, op, spec, defaults = {}) => {
+  const action = (label, op, spec, defaults = {}, options) => {
     const control = rxPaperAction(label, () =>
-    rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context));
+      rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context, options));
     node.append(op === "withdraw" && row.status === "sent" ? clinical(control) : control);
   };
   if (row.status === "draft") {
@@ -161,8 +161,13 @@ function inquiryEntry(row, reload) {
   if (row.status === "sent") {
     const spec = [["answered_at", "回答日時（必須）", "datetime-local"], ["answer", "回答要点（必須）", "textarea"],
       ["answer_source", "回答者・確認方法（必須）"]];
-    if (row.answered_at) spec.push(["reason", "訂正理由（必須）"]);
-    action(row.answered_at ? "回答を訂正" : "回答を記録", "answer", spec, {...row, answered_at: row.answered_at || rxReceivedNow()});
+    if (row.answered_at) {
+      const preview = values => [["answered_at", "回答日時"], ["answer", "回答要点"], ["answer_source", "回答者・確認方法"]]
+        .filter(([key]) => values[key] !== row[key])
+        .map(([key, name]) => [name + "の訂正", row[key] + " → " + values[key]]);
+      spec.push(["reason", "訂正理由（必須）"]);
+      action("回答を訂正", "answer", spec, {...row, reason: ""}, {preview});
+    } else action("回答を記録", "answer", spec, {...row, answered_at: rxReceivedNow()});
     if (!row.answered_at && row.channel === "ict") {
       const showSaved = (saved, notice) => {
         if (!node.isConnected || hasEditors(node)) return false;

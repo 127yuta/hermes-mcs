@@ -162,7 +162,58 @@ async function phoneAnswerRace() {
   }
 }
 
+async function existingAnswerCorrection() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const root = sandbox.inquiryEntry({...row, version: 4, answered_at: "2026-02-03T10:31",
+    answer_source: "電話", answer: "合成の電話回答", reason: "前回の訂正理由"}, () => {});
+  document.body.append(root);
+  try {
+    assert.equal(button(root, pick), null);
+    button(root, "回答を訂正").click();
+    await settle();
+    const form = root.querySelector("form");
+    const reason = form.querySelector('[name="reason"]');
+    assert.equal(reason.value, "");
+    form.querySelector('[name="answer"]').value = "合成の訂正回答";
+    await form.onsubmit({preventDefault() {}});
+    assert.deepEqual(h.reviews, []);
+    assert.equal(document.activeElement, reason);
+    reason.value = "合成の聞き違い";
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(h.reviews.length, 1);
+    const fields = Object.fromEntries(h.reviews[0].fields);
+    assert.equal(fields["回答要点の訂正"], "合成の電話回答 → 合成の訂正回答");
+    assert.equal(fields["訂正理由（必須）"], reason.value);
+    assert.equal(fields["回答日時の訂正"], undefined);
+    assert.deepEqual(h.posts, []);
+  } finally {root.remove(); h.restore();}
+}
+
+async function uncertainReplyCount() {
+  const h = rxWorkspaceHarness({pharmacist: true}), root = sandbox.inquiryEntry(row, () => {});
+  document.body.append(root);
+  try {
+    const panel = root.querySelector(".review-evidence");
+    const unknown = {kind: "unknown", at: item.at, by: item.by, text: "合成の未解析投稿"};
+    h.answers[route] = {...linked, ambiguous: true, items: [linked.items[0], unknown], answer_count: 0};
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /どの照会への返事か特定できない/);
+    assert.match(content(panel), /受け取りの記載あり/);
+    assert.doesNotMatch(content(panel), /回答の候補　[0-9]+件|返事の記載が見つかりません/);
+    assert.equal(button(panel, pick), null);
+    h.answers[route] = {...linked, items: [...linked.items, unknown, {...item, key: "b"}], answer_count: 2};
+    await panel.ontoggle();
+    assert.match(content(panel), /回答の候補　2件/);
+    assert.equal(panel.querySelectorAll("button").filter(b => content(b) === pick).length, 2);
+    assert.deepEqual(h.posts, []);
+  } finally {root.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("717 unknown targets outside the answer count", uncertainReplyCount)),
+  whenPharmacy(collected("717 correction reason and changed fields", existingAnswerCorrection)),
   whenPharmacy(collected("717 current phone answer replaces late candidate", phoneAnswerRace)),
   whenPharmacy(collected("715 held evidence without adoption", heldMedication)),
   whenPharmacy(collected("717 reply source and chart guard", replyForm)),
