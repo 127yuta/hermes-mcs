@@ -2218,7 +2218,7 @@ function detailReply(row, access, info, selected) {
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
 function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null, inline = false,
-                       scrollPanel = () => $("detail")}) {
+                       detail = false, scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
@@ -2227,12 +2227,25 @@ function replySection({source, project, current, render, read = api, selected = 
   thread.append(older, feedback, list);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // The detail's Tab loop must include a heading while it holds focus, but not add permanent stops.
+  function focusReplyHeading(heading, block) {
+    heading.tabIndex = 0;
+    heading.addEventListener("blur", () => heading.removeAttribute("tabindex"), {once: true});
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block, inline: "nearest"});
+  }
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
     const trigger = feedback.querySelector("button") || older;
+    const retry = detail && !cursor && trigger !== older && document.activeElement === trigger;
+    const heading = thread.firstElementChild;
+    if (retry) focusReplyHeading(heading, "nearest");
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    const follow = retry && watchActionFocus(heading, {reading: true, owner: thread});
+    const start = retry && scrollPanel().scrollTop;
+    let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
       // The review flow still verifies the thread separately before allowing a record.
@@ -2265,15 +2278,26 @@ function replySection({source, project, current, render, read = api, selected = 
       }
       if (restore) restore();
       else if (cursor) focusPostStart(first || thread);
+      else if (retry) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
       ready?.(true);
     } catch (error) {
       if (!current()) return;
       const restore = reader?.();
       older.hidden = true;
-      feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      const problem = readProblem("返信を取得できませんでした。", error, () => readReplies(cursor),
+        detail && !cursor ? () => current() && problem.isConnected && feedback.firstElementChild === problem : null);
+      feedback.replaceChildren(problem);
       if (restore) restore();
       else if (cursor) feedback.querySelector("button").focus();
-    } finally {older.disabled = false;}
+      else if (retry) arrival = problem.querySelector("button");
+    } finally {
+      older.disabled = false;
+      if (follow && follow() && arrival && current() && document.activeElement === heading &&
+          !readerMoved(heading) && scrollPanel().scrollTop === start) {
+        if (arrival === older || feedback.contains(arrival)) arrival.focus();
+        else focusReplyHeading(arrival, "start");
+      }
+    }
   };
   return {thread, readReplies};
 }
@@ -2331,7 +2355,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
     const noReplies = !selected && !source.parent_id && source.stored_replies === 0 && source.reply_count === 0;
     const replies = noReplies ? null : replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
-      render: reply => detailReply(reply, access, info, false)});
+      detail: true, render: reply => detailReply(reply, access, info, false)});
     if (replies) {
       content.replaceChildren(original, replies.thread);
       const jump = $("detail-replies");

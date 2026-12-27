@@ -121,7 +121,7 @@ async function checkReplyDetailSelection() {
       if (kind === "evidence") return new Promise(resolve => {release = resolve;});
       assert.equal(kind, "thread");
       tries++;
-      if (mode === "threadFailed" && tries === 1) throw new Error("合成の返信取得エラー");
+      if (mode === "threadFailed" && tries <= 2) throw new Error("合成の返信取得エラー");
       return {project_id: mode === "wrongRoom" ? 102 : 101, items: [row(43)]};
     };
     const opening = run("openDetail")(posted);
@@ -133,8 +133,22 @@ async function checkReplyDetailSelection() {
     await opening;
     if (mode === "threadFailed") {
       assert.match(content(detail), /合成の元の投稿[\s\S]*返信を取得できませんでした/);
-      await button(detail, "もう一度読み込む").onclick();
-      assert.equal(tries, 2);
+      const firstRetry = button(detail, "もう一度読み込む");
+      const second = firstRetry.onclick();
+      assert.equal(document.activeElement.textContent, "返信");
+      assert.equal(document.activeElement.tabIndex, 0, "the modal's Tab order includes the focused heading");
+      await second;
+      const retry = button(detail, "もう一度読み込む");
+      assert.notEqual(retry, firstRetry);
+      assert.equal(document.activeElement, retry);
+      await retry.onclick();
+      assert.equal(tries, 3);
+      assert.equal(document.activeElement, detail.querySelector(".thread-reply").firstElementChild);
+      assert.equal(document.activeElement.tabIndex, 0);
+      const last = document.activeElement;
+      await firstRetry.onclick();
+      assert.equal(tries, 3, "a replaced retry cannot fetch the same page again");
+      assert.equal(document.activeElement, last);
     } else assert.equal(tries, 1);
     if (mode === "ok" || mode === "threadFailed") assert.equal(content(detail).split("合成の返信43").length, 2);
     else assert.doesNotMatch(content(detail), /合成の返信43/);

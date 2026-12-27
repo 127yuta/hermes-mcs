@@ -737,7 +737,7 @@ function bindReadButton(button, read, current = null) {
   };
 }
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
-function readProblem(label, error, retry) {
+function readProblem(label, error, retry, current = null) {
   const notice = el("div", null, "read-problem"), message = el("div");
   message.setAttribute("role", "alert");
   notice.problemLabel = el("p", label);
@@ -746,7 +746,7 @@ function readProblem(label, error, retry) {
   notice.append(message);
   if (retry) {
     const button = el("button", "もう一度読み込む", "text-button");
-    bindReadButton(button, () => retry());
+    bindReadButton(button, () => retry(), current);
     notice.append(button);
   }
   return notice;
