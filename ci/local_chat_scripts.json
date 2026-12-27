@@ -2129,6 +2129,7 @@
     "deviceGuideButton",
     "deviceModeLabel",
     "deviceSteps",
+    "displayProfessionalDirectory",
     "dutyFields",
     "dutyTime",
     "identityFields",
@@ -2136,7 +2137,11 @@
     "localAIAllowed",
     "loginSettings",
     "operatorLabel",
+    "professionalDirectoryRows",
+    "professionalPage",
     "renderAuditLog",
+    "renderMemberRoles",
+    "renderProfessionalPosts",
     "renderStaffDirectory",
     "renderStaffWorkspace",
     "showDeviceGuide",
@@ -2156,6 +2161,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindReadButton",
      "boardTools",
      "captureTabStripFocus",
      "card",

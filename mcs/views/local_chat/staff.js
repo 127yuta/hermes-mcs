@@ -1066,10 +1066,151 @@ function localAIAllowed() {
 officeScreens.register("staff", {label: "職員", order: 10, show: ({organization, staff} = {}) =>
   organization || staff ? showStaff(organization ? "organizations" : "staff", organization || staff) : showStaff()});
 
+function professionalDirectoryRows(rows, roster = false) {
+  return rows.map(row => ({
+    row, keys: [row.organization, row.name, row.profession].map(directoryKey),
+    jobs: roster ? [row.profession] : row.profession.split(", ").filter(Boolean)
+  }));
+}
+
+function professionalPage(matches, list, more, render, update) {
+  list.replaceChildren();
+  let shown = 0;
+  function next() {
+    const page = matches.slice(shown, shown + 40);
+    let first;
+    for (const {row} of page) {
+      const item = render(row);
+      first ||= item;
+    }
+    if (shown && first) {first.tabIndex = -1; first.focus();}
+    shown += page.length;
+    more.hidden = shown >= matches.length;
+    update(shown);
+  }
+  more.onclick = next;
+  next();
+}
+
+function renderProfessionalPosts(matches, entries, repeatedIds, list, more, count) {
+  const people = new Set(matches.map(({row}) => row.sender_type + ":" + row.sender_id));
+  const groups = new Map();
+  professionalPage(matches, list, more, row => {
+    if (!groups.has(row.organization)) {
+      const rows = el("ul", null, "professional-list", {"aria-label": row.organization});
+      groups.set(row.organization, rows);
+      list.append(card(row.organization, [rows]));
+    }
+    const when = row.observed_at == null ? "投稿日時未取得" : "投稿 " + postTime(row.observed_at);
+    const title = el("div", null, "professional-name", el("strong", row.name), chip(row.profession || "職種未取得"));
+    const kind = repeatedIds.has(row.sender_id) ? "（種別 " + row.sender_type + "）" : "";
+    const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + kind, "hc-quiet");
+    const item = el("li", null, "professional-entry", title, details);
+    groups.get(row.organization).append(item);
+    return item;
+  }, shown => {
+    count.textContent = matches.length ? `投稿者 ${people.size}人 ・ 所属 ${shown} / ${matches.length}件を表示` :
+      entries.length ? "条件に一致するスタッフはいません。" : "この範囲の投稿で所属を確認できたスタッフはいません。";
+  });
+}
+
+function renderMemberRoles(panel, data, matches) {
+  const {complete, empty, unknown, stale, failed} = data.rooms;
+  const summary = [];
+  if (complete) summary.push(`取得済み ${complete}室`);
+  if (empty) summary.push(`参加者0人 ${empty}室`);
+  if (unknown) summary.push(`未取得 ${unknown}室`);
+  if (stale) summary.push(`期限切れ ${stale}室`);
+  if (failed) summary.push(`取得失敗 ${failed}室`);
+  if (data.latest_date) summary.push("最終取得 " + data.latest_date);
+  const list = el("ul", null, "professional-list", {"aria-label": "参加メンバーの事業所と職種"});
+  const more = el("button", "職種の続きを表示", "text-button", {type: "button"});
+  const count = el("p", null, "hc-quiet", {role: "status"});
+  const status = el("p", summary.join(" ・ ") || "この範囲に対象の部屋はありません。", "hc-quiet");
+  professionalPage(matches, list, more, row => {
+    const item = el("li", null, "professional-entry professional-name",
+      el("strong", row.organization || "事業所名未取得"), chip(row.profession || "職種未取得"));
+    list.append(item);
+    return item;
+  }, shown => {
+    count.textContent = matches.length ? `事業所と職種の組み合わせ ${shown} / ${matches.length}件` :
+      data.items.length ? "条件に一致する事業所・職種はありません。" :
+      complete ? "表示できる事業所・職種はありません。" :
+      unknown ? "日次取得の設定と、前回の取得状況を確認してください。" : "";
+  });
+  panel.replaceChildren(card("参加メンバーの事業所・職種", [status, count, list, more]));
+}
+
+function displayProfessionalDirectory(root, data, current, active, retry) {
+  const search = el("input", null, "", {type: "search", autocomplete: "off",
+    placeholder: "事業所名・氏名・職種", "aria-label": "他職種を絞り込む"});
+  const jobs = pickList([["", "すべての職種"]]);
+  jobs.setAttribute("aria-label", "職種で絞り込む");
+  const count = el("span", null, "hc-quiet", {role: "status"});
+  const list = el("div", null, "staff-rows");
+  const more = el("button", "続きを表示", "text-button", {type: "button"});
+  const panel = el("div", null, "member-roles", {id: "member-roles", hidden: true});
+  const toggle = el("button", "参加メンバーの職種", "button",
+    {type: "button", "aria-controls": panel.id, "aria-expanded": "false"});
+  const warning = el("p", "自事業所の職員と同じIDで、区別できない人は表示していません。", "hc-quiet");
+  const entries = professionalDirectoryRows(data.items);
+  const types = new Map(), repeatedIds = new Set();
+  for (const {row} of entries) {
+    if (types.has(row.sender_id) && types.get(row.sender_id) !== row.sender_type) repeatedIds.add(row.sender_id);
+    types.set(row.sender_id, row.sender_type);
+  }
+  let roster = null, members = [];
+  const options = () => {
+    const chosen = jobs.value;
+    const titles = new Set([...entries, ...members].flatMap(item => item.jobs).filter(Boolean));
+    const pairs = [...titles].sort((a, b) => a.localeCompare(b, "ja")).map(value => [value, value]);
+    jobs.replaceChildren(...pickList([["", "すべての職種"], ...pairs]).children);
+    jobs.value = chosen || "";
+    warning.hidden = !data.identity_uncertain && !roster?.identity_uncertain;
+  };
+  const filter = () => {
+    const key = directoryKey(search.value);
+    const matches = item => (!jobs.value || item.jobs.includes(jobs.value)) &&
+      (!key || item.keys.some(value => value.includes(key)));
+    renderProfessionalPosts(entries.filter(matches), entries, repeatedIds, list, more, count);
+    if (roster && !panel.hidden) renderMemberRoles(panel, roster, members.filter(matches));
+  };
+  async function loadRoles() {
+    if (!active()) return;
+    panel.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    panel.replaceChildren(el("p", "保存済みの職種を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const result = await api("hc/professional-roles", scopeParams(), {signal: current.signal}).catch(() => null);
+    if (!active()) return;
+    if (!Array.isArray(result?.items) || !result.rooms) {
+      panel.replaceChildren(readProblem("参加メンバーの職種を取得できませんでした。", null, () => toggle.click()));
+      return;
+    }
+    roster = result;
+    members = professionalDirectoryRows(result.items, true);
+    options();
+    filter();
+  }
+  bindReadButton(toggle, async () => {
+    if (!roster) return loadRoles();
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) filter();
+  }, active);
+  search.oninput = jobs.onchange = filter;
+  options();
+  filter();
+  root.replaceChildren(el("div", null, "staff-tools", search, jobs, toggle), warning, panel,
+    el("div", null, "professional-tools", el("h3", "投稿で確認したスタッフ"), count),
+    el("p", "選択範囲の個人の部屋で、所属が分かる直近の投稿を表示します。自事業所と判別できた職員は除きます。", "hc-quiet"),
+    list, more);
+  if (retry && document.activeElement === document.body) search.focus();
+}
+
 async function showProfessionalDirectory() {
   const current = hcScreen(), inScope = careScopeGuard();
   closeDetail(); markPatient(null);
-  shell.heading("他職種一覧", "MCSの投稿から事業所とスタッフを探す");
+  shell.heading("他職種一覧", "MCSの事業所・スタッフ・職種を探す");
   const root = el("div", null, "professional-directory");
   hcMain(officePage("professionals", root));
   const active = () => current() && inScope() && root.isConnected;
@@ -1083,56 +1224,7 @@ async function showProfessionalDirectory() {
       if (retry && document.activeElement === document.body) root.querySelector("button")?.focus();
       return;
     }
-    const search = el("input", null, "", {type: "search", autocomplete: "off",
-      placeholder: "事業所名・氏名・職種", "aria-label": "他職種を絞り込む"});
-    const count = el("span", null, "hc-quiet", {role: "status"});
-    const list = el("div", null, "staff-rows");
-    const more = el("button", "続きを表示", "text-button", {type: "button"});
-    const entries = data.items.map(row => ({row, keys: [row.organization, row.name, row.profession].map(directoryKey)}));
-    const types = new Map(), repeatedIds = new Set();
-    for (const {row} of entries) {
-      if (types.has(row.sender_id) && types.get(row.sender_id) !== row.sender_type) repeatedIds.add(row.sender_id);
-      types.set(row.sender_id, row.sender_type);
-    }
-    const filter = () => {
-      const key = directoryKey(search.value);
-      const matches = key ? entries.filter(item => item.keys.some(value => value.includes(key))) : entries;
-      const people = new Set(matches.map(({row}) => row.sender_type + ":" + row.sender_id));
-      const groups = new Map();
-      list.replaceChildren();
-      let shown = 0;
-      function appendPage() {
-        const page = matches.slice(shown, shown + 40);
-        let first;
-        for (const {row} of page) {
-          if (!groups.has(row.organization)) {
-            const rows = el("ul", null, "professional-list", {"aria-label": row.organization});
-            groups.set(row.organization, rows);
-            list.append(card(row.organization, [rows]));
-          }
-          const when = row.observed_at == null ? "投稿日時未取得" : "投稿 " + postTime(row.observed_at);
-          const title = el("div", null, "professional-name", el("strong", row.name), chip(row.profession || "職種未取得"));
-          const kind = repeatedIds.has(row.sender_id) ? "（種別 " + row.sender_type + "）" : "";
-          const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + kind, "hc-quiet");
-          const item = el("li", null, "professional-entry", title, details);
-          groups.get(row.organization).append(item);
-          first ||= item;
-        }
-        if (shown && first) {first.tabIndex = -1; first.focus();}
-        shown += page.length;
-        more.hidden = shown >= matches.length;
-        count.textContent = matches.length ? `${people.size}人 ・ 所属 ${shown} / ${matches.length}件を表示` :
-          entries.length ? "条件に一致するスタッフはいません。" : "この範囲の投稿で所属を確認できたスタッフはいません。";
-      }
-      more.onclick = appendPage;
-      appendPage();
-    };
-    search.oninput = filter;
-    filter();
-    root.replaceChildren(el("div", null, "staff-tools", search, count),
-      el("p", "選択範囲の個人の部屋で、所属が分かる直近の投稿をもとに表示します。複数の所属がある場合は各事業所に同じ職種を表示します。自事業所と判別できた職員は除いています。", "hc-quiet"),
-      list, more);
-    if (retry && document.activeElement === document.body) search.focus();
+    displayProfessionalDirectory(root, data, current, active, retry);
   }
   await load();
 }

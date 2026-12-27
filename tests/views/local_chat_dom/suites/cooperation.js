@@ -1080,6 +1080,26 @@ async function checkProfessionalDirectory() {
     }
     assert.match(content(main), /条件に一致/);
     assert.equal(fixture.reads.length, 1);
+    search.value = ""; search.oninput();
+    const toggle = button(main, "参加メンバーの職種");
+    fixture.respond(() => {throw new Error("synthetic");});
+    await toggle.onclick();
+    assert.match(content(main), /参加メンバーの職種を取得できません/);
+    assert.match(content(main), /合成 あお/);
+    fixture.respond(() => ({items: [{organization: "合成診療所", profession: "医師"}],
+      latest_date: "2026-12-22", rooms: {complete: 1, empty: 2, unknown: 3, stale: 4, failed: 5},
+      identity_uncertain: true}));
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(main), /取得失敗 5室/);
+    assert.match(content(main), /同じID/);
+    assert.match(content(main), /合成診療所/);
+    assert.deepEqual(fixture.reads.slice(1), Array(2).fill(["hc/professional-roles", {scope: "mine", actor: 1}]));
+    const job = main.querySelector(".professional-directory").querySelector("select");
+    job.value = "医師"; job.onchange();
+    assert.doesNotMatch(content(main), /合成 あお/);
+    assert.match(content(main), /合成診療所/);
+    await toggle.onclick(); await toggle.onclick();
+    assert.equal(fixture.reads.length, 3);
     fixture.respond(() => {throw new Error("synthetic");});
     await run("showProfessionalDirectory()");
     assert.match(content(main), /取得できません/);
