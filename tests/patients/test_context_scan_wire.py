@@ -373,10 +373,12 @@ def _payload(body):
             'units': [[i, text] for i, text in enumerate(units)]}
 
 
-@pytest.mark.parametrize('message', [
-    'model name is too long', 'input token count exceeds maximum of 60000 tokens per minute',
+@pytest.mark.parametrize('error', [
+    {'message': 'model name is too long'},
+    {'message': 'input token count exceeds maximum of 60000 tokens per minute'},
+    {'code': 'rate_limit_exceeded', 'message': 'rate limit for structured output'},
 ])
-def test_scan_does_not_resend_or_forget_schema_for_a_model_or_rate_refusal(monkeypatch, message):
+def test_scan_does_not_resend_or_forget_schema_for_a_model_or_rate_refusal(monkeypatch, error):
     llm = context_refresh.local_llm
     endpoint = ('http://127.0.0.1:8080', 'synthetic')
     entry = ('schema', state.time.monotonic())
@@ -384,7 +386,7 @@ def test_scan_does_not_resend_or_forget_schema_for_a_model_or_rate_refusal(monke
 
     def request(endpoint, method, body, timeout, deadline):
         sent.append(body.get('response_format', {}).get('type'))
-        return 422, {}, json.dumps({'error': {'message': message}}).encode()
+        return 422, {}, json.dumps({'error': error}).encode()
 
     monkeypatch.setattr(controller, '_FORMAT_MODES', {endpoint: entry})
     monkeypatch.setattr(llm, 'resolve', lambda cfg: endpoint)

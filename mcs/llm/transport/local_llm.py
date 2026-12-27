@@ -1307,13 +1307,14 @@ _TOKEN_RATE = re.compile(
     r"(?:requests?|token count|tokens?|input length|prompt length)(?: \([\d,]+ tokens?\))? exceeds?|"
     r"(?:input|prompt) \([\d,]+ tokens?\) (?:is )?too long)\b", re.I)
 _CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
+_TOKEN_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
 _OVERFLOW_TEXT = re.compile(
-    r"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?\d+ tokens?|"
+    rf"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?{_TOKEN_NUMBER} tokens?|"
     rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
     rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
     r"(?:input|prompt)(?: length| token count| \([\d,]+ tokens?\))?(?: is)? too long|"
     r"(?:input|prompt) (?:length|token count)(?: \([\d,]+ tokens?\))? "
-    r"exceeds? (?:the )?(?:max(?:imum)?|limit|\d+ tokens?)|"
+    rf"exceeds? (?:the )?(?:max(?:imum)?|limit|{_TOKEN_NUMBER} tokens?)|"
     r"too many (?:input|prompt) tokens|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
     re.I)
 
@@ -1328,15 +1329,16 @@ def _rejection_details(status, raw) -> dict:
     if status not in (400, 404, 422):
         return {"rejection": None}
     detail = ""
-    limited = False
     try:
         body = json.loads(raw.decode("utf-8"))
         if isinstance(body, dict):
             error = body.get("error", body)
             if isinstance(error, dict):
+                # An explicit quota code takes precedence over a description of the rejected request.
+                if any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota")
+                       for key in ("code", "type")):
+                    return {"rejection": "http_rejection", "format_independent": True}
                 detail = " ".join(str(error.get(key) or "") for key in ("code", "message", "type"))
-                limited = any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota")
-                              for key in ("code", "type"))
             elif error is not None:
                 detail = str(error)
             elif body.get("message") is not None:
@@ -1347,7 +1349,7 @@ def _rejection_details(status, raw) -> dict:
         return {"rejection": "context_overflow"}
     if not _FORMAT_REFUSAL.search(detail):
         rate = _RATE_LIMIT.search(detail)
-        if limited or _MODEL_OR_QUOTA_REFUSAL.search(detail) or (rate and _TOKEN_RATE.search(detail)):
+        if _MODEL_OR_QUOTA_REFUSAL.search(detail) or (rate and _TOKEN_RATE.search(detail)):
             return {"rejection": "http_rejection", "format_independent": True}
         if not rate and _OVERFLOW_TEXT.search(detail):
             return {"rejection": "context_overflow"}

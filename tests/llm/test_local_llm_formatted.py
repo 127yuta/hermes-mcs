@@ -210,6 +210,10 @@ def _rejecting_wire(sent, message):
     ("invalid grammar: model name is too long", ["json_schema", "json_object", "plain"], "http_rejection"),
     ("The input (10000 tokens) is too long for this context window (8192 tokens).",
      ["json_schema"], "context_overflow"),
+    ("This model's maximum context length is 8,192 tokens", ["json_schema"], "context_overflow"),
+    ("maximum context size of 1,048,576 tokens", ["json_schema"], "context_overflow"),
+    ("input token count exceeds 8,192 tokens", ["json_schema"], "context_overflow"),
+    ("maximum context length is 8,19 tokens", ["json_schema", "json_object", "plain"], "http_rejection"),
     ("request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it",
      ["json_schema"], "context_overflow"),
     ("number of repetitions exceeds sane defaults, please reduce the number of repetitions",
@@ -230,6 +234,9 @@ def test_formatted_chat_steps_down_only_for_a_refused_format(monkeypatch, messag
 @pytest.mark.parametrize("status", [400, 404, 422])
 @pytest.mark.parametrize("error", [
     {"code": "rate_limit_exceeded"}, {"type": "insufficient_quota"},
+    {"code": "rate_limit_exceeded", "message": "rate limit for structured output"},
+    {"type": "insufficient_quota", "message": "schema requests exceed available quota"},
+    {"message": "maximum context length is 8,192 tokens"},
     {"message": "model name is too long"},
     {"message": "input token count exceeds maximum of 60000 tokens per minute"},
     {"code": "context_length_exceeded", "message": "schema"},
