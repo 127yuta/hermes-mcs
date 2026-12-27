@@ -1068,11 +1068,13 @@ function planDocumentAction(patientId, plan, reload) {
       if (!action.box.isConnected || !pending.current()) return;
       if (receipt === null) {
         // A delayed first write may still arrive. The next decision reuses its key.
-        action.message.textContent = "発行記録はまだありません。同じ内容で再度、発行を確認できます。";
+        if (pending.reload) return reload();
+        action.message.textContent = "発行記録はまだありません。現在の資料で書面を確認できます。";
         action.controls.disabled = false;
         print.focus();
-      } else if (receipt?.output_id && receipt.digest === pending.digest) {
-        action.message.textContent = `発行済みです（記録 ${receipt.output_id}）。印刷や提供の結果は確認できません。`;
+      } else if (receipt?.output_id && pending.attempts.has(receipt.digest)) {
+        const prior = receipt.digest !== pending.digest ? "資料が変わる前の内容で" : "";
+        action.message.textContent = `${prior}発行済みです（記録 ${receipt.output_id}）。印刷や提供の結果は確認できません。`;
         action.message.focus();
       } else throw new Error("receipt");
     } catch {
@@ -1088,7 +1090,12 @@ function planDocumentAction(patientId, plan, reload) {
     if (pending && !pending.current()) return {notice: "操作する職員か範囲が変わりました。発行履歴を確認してください。"};
     const doc = await read();
     if (closed()) return {notice: "計画を閉じたため、発行していません。"};
-    if (!doc || (pending && pending.digest !== doc.digest)) return {notice: stale, stale: true};
+    if (!doc || (pending && !doc.review)) {
+      if (pending) pending.reload = true;
+      return {notice: stale, stale: true};
+    }
+    // Only a negative receipt lookup unlocks this retry. Bind a fresh decision to the same key.
+    const changed = pending && pending.digest !== doc.digest;
     const key = pending?.key || doc.issue_key, actor = hc.actor;
     const request = {
       op: "pharmacy/care-plan-document.issue",
@@ -1096,12 +1103,13 @@ function planDocumentAction(patientId, plan, reload) {
       blocked: () => closed() || !current() || !canWriteNonclinical() ? "対象が変わったため、発行していません。" : "",
       failure: error => {
         if (!key || error.code !== "outcome_unknown") return error.message;
-        pending = {key, actor, current, digest: doc.digest};
+        const attempts = pending?.attempts || new Set();
+        pending = {key, actor, current, digest: doc.digest, attempts: attempts.add(doc.digest)};
         return "発行したか確認できません。画面を更新して先に発行記録を確認してください。";
       },
       review: {controls: [], title: draft ? "下書きの書面を確認" : "計画書の内容を確認",
         fields: [rxPatient(patientId), ["対象", planRef(plan)], ...doc.fields.map(([k, v]) => [k === "患者" ? "書面の氏名" : k, v])],
-        description: source + (doc.as_of ? "資料の基準日 " + doc.as_of + "。" : "") +
+        description: (changed ? "前回の確認後に資料が変わりました。" : "") + source + (doc.as_of ? "資料の基準日 " + doc.as_of + "。" : "") +
           "印刷を取り消しても発行記録は残ります。印刷・PDF保存や提供の完了は記録しません。",
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",

@@ -666,6 +666,34 @@ async function checkElementAttributes() {
         run("hc.actor = 1");
         sandbox.showNotice(priorNotice?.text, priorNotice?.tone);
       }
+      // A negative lookup after a lost response unlocks a fresh review, even if the insurance changed.
+      const again = preview(), attempts = [], questions = [];
+      let digest = "a".repeat(64), lookups = 0;
+      const checkedDoc = () => ({...documentFor(1), digest, issue_key: digest.slice(0, 32),
+        review: {issues: [], notices: [], digest}});
+      sandbox.api = async (path, query) => {
+        if (!query.issue_key) return {document: checkedDoc()};
+        lookups++;
+        assert.equal(query.issue_key, attempts[0].issue_key);
+        return {receipt: null};
+      };
+      sandbox.reviewAction = async review => {questions.push(review.description); return true;};
+      sandbox.hcPost = async (path, body) => {
+        attempts.push(body);
+        if (attempts.length === 1) throw Object.assign(new Error(), {code: "outcome_unknown"});
+        return {document: {...checkedDoc(), output_id: 7}};
+      };
+      await button(again, "下書きの書面を確認").onclick();
+      await button(again, "画面を更新する").onclick();
+      assert.equal(lookups, 1);
+      assert.equal(attempts.length, 1);
+      digest = "b".repeat(64);
+      await button(again, "下書きの書面を確認").onclick();
+      assert.equal(attempts.length, 2);
+      assert.equal(attempts[1].issue_key, attempts[0].issue_key);
+      assert.equal(attempts[1].expected_digest, digest);
+      assert.equal(attempts[1].expected_check, digest);
+      assert.match(questions[1], /前回の確認後に資料が変わりました/);
     } finally {Object.assign(sandbox, overrides);}
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
