@@ -29,7 +29,8 @@ const ctx = vm.createContext({
   chip: text => el("span", text), kv: () => el("dl"), longDay: day => day,
   allergyCheck: () => el("button"), allergyEntry: (_, row) => el("article", row.cause),
   newAllergy: (_, markers, saved) => form(saved), renderConditions: () => [],
-  canOpenPatientFiles: () => true, sharedPdfNotice: () => "", fileForm: (_, rules, saved) => form(saved),
+  canOpenPatientFiles: () => true, canUploadPatientFiles: () => true,
+  sharedPdfNotice: () => "", fileForm: (_, rules, saved) => form(saved),
 });
 for (const [file, names] of Object.entries({
   homecare: ["adder", "sectionAdder"], record_forms: ["preserveEditors", "patientRecordSection"],
