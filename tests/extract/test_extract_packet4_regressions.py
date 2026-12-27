@@ -125,6 +125,64 @@ def test_revival_does_not_count_a_blocked_body_or_stop_its_sibling(db, fault):
     assert not db.db.in_transaction
 
 
+@pytest.mark.parametrize("legacy_spent,current_spent,copies", [(5, 0, 1), (0, 5, 1), (0, 0, 40)])
+def test_revival_keeps_hashless_budget_separate_from_current_body(db, legacy_spent, current_spent, copies):
+    db.save_messages([_message(mid=1)])
+    _revival_seed(db, 1, copies=copies, auto_retry=legacy_spent)
+    with db.db:
+        db.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.hash') WHERE kind='extract_llm'")
+    query = "SELECT meta FROM artifacts WHERE kind='extract_llm' ORDER BY artifact_id"
+    legacy = db.db.execute(query).fetchall()
+    _revival_seed(db, 1, auto_retry=current_spent)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    capped = current_spent == extract_llm.REVIVE_PER_INPUT
+    assert extract_llm.revive_failed(db, now) == {"revived": int(not capped), "skipped_cap": int(capped)}
+    rows = db.db.execute(query).fetchall()
+    assert rows[:-1] == legacy
+    assert json.loads(rows[-1][0])["auto_retry"] == (current_spent if capped else current_spent + 1)
+    assert _worker_retries(db, now).get(1) == (None if capped else 4)
+
+
+@pytest.mark.parametrize("payload", ["CAST(x'FF' AS TEXT)", "CAST(zeroblob(4096) AS TEXT)", "'{'", "x'00'"])
+def test_only_retry_checkpoint_recovers_from_invalid_payload(db, payload):
+    db.save_messages([_message(mid=1)])
+    _revival_seed(db, 1)
+    with db.db:
+        for kind in ("extract_retry_scan", "extract_stale_gc"):
+            db.db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id,payload,state) "
+                          f"VALUES(?,0,0,{payload},'done')", (kind,))
+    query = "SELECT CAST(payload AS BLOB) FROM fetch_jobs WHERE kind=?"
+    original = db.db.execute(query, ("extract_stale_gc",)).fetchone()
+    assert extract_llm.revive_failed(db, extract_llm.REVIVE_COOLDOWN_S + 1)["revived"] == 1
+    assert db.db.execute(query, ("extract_stale_gc",)).fetchone() == original
+    assert json.loads(db.db.execute(query, ("extract_retry_scan",)).fetchone()[0]) == {
+        "version": 1, "cursor": 0, "highwater": 0}
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("overflow", ["bytes", "rows"])
+def test_revival_rechecks_physical_bounds_during_update(db, when, overflow):
+    db.save_messages([_message(mid=1), _message(mid=2)])
+    _revival_seed(db, 1)
+    _revival_seed(db, 2)
+    original = db.db.execute("SELECT meta FROM artifacts WHERE message_id=1").fetchone()[0]
+    # All the additional rows concern a *different* body. A LIMIT after the hash filter misses them.
+    count = 256 if overflow == "rows" else 1
+    extra = "hex(zeroblob(65536))" if overflow == "bytes" else "''"
+    with db.db:
+        db.db.execute(f"""
+            CREATE TRIGGER grow {when} UPDATE OF meta ON artifacts WHEN NEW.message_id=1 BEGIN
+            INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at)
+            SELECT 'extract_llm',1,1,'{{}}',json_set(NEW.meta,'$.hash','old','$.padding',{extra}),0
+            FROM (WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<{count})
+                  SELECT n FROM rows);
+            END""")
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    assert [r[0] for r in db.db.execute("SELECT meta FROM artifacts WHERE message_id=1")] == [original]
+    assert _worker_retries(db, now).get(2) == 4
+
+
 def test_revival_uses_highest_body_count_and_preserves_room_for_other_posts(db):
     db.save_messages([_message(mid=1), _message(mid=2)])
     _revival_seed(db, 1, copies=extract_llm.REVIVE_MAX - 1)

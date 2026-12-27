@@ -207,13 +207,13 @@ def _revival_window(db, now, after, highwater, *, limit=32768):
     ids = {}
     with contextlib.closing(db.execute(
             "SELECT artifact_id, CASE WHEN created_at<=? AND typeof(message_id)='integer' "
-            "AND typeof(meta)='text' AND length(CAST(meta AS BLOB))<=131072 "
-            f"AND json_extract({json_or_null('meta')},'$.error')=1 "
+            "AND typeof(meta)='text' AND octet_length(meta)<=131072 THEN CASE "
+            f"WHEN json_extract({json_or_null('meta')},'$.error')=1 "
             "AND json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
             "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
             f"AND json_extract(meta,'$.extract_version')={EXTRACT_VERSION} "
             f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
-            f"AND {_revival_source_sql()} THEN message_id END FROM artifacts WHERE kind='{KIND}' "
+            f"AND {_revival_source_sql()} THEN message_id END END FROM artifacts WHERE kind='{KIND}' "
             "AND artifact_id>? AND artifact_id<=? ORDER BY artifact_id LIMIT ?",
             (now - REVIVE_COOLDOWN_S, after, highwater, limit))) as cursor:
         for after, mid in cursor:
@@ -229,25 +229,36 @@ def _revival_window(db, now, after, highwater, *, limit=32768):
     return ids, after, highwater
 
 
+def _revival_history_sql(*, limit=256):
+    """Count a raw index prefix before any JSON work. No result means hold the whole post."""
+    return ("SELECT COUNT(*) FROM artifacts WHERE artifact_id IN "
+            f"(SELECT artifact_id FROM artifacts WHERE kind='{KIND}' AND message_id=? LIMIT {limit + 1}) "
+            f"HAVING COUNT(*)<={limit} AND COALESCE(MAX(octet_length(meta)),0)<=131072")
+
+
 def _revival_snapshot(db, mid):
-    """Read matching failure siblings as bytes. Never let sqlite3 decode damaged TEXT."""
+    """Prefer exact body matches. Only fall back to hashless history when no such failure exists."""
+    # Bind the indexed lookup to a size check in the SAME statement, also inside
+    # the write transaction before the worker's retry aggregates are evaluated.
     rows = db.execute(
         "SELECT artifact_id,project_id,CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, "
-        "CASE WHEN typeof(content)='text' AND length(CAST(content AS BLOB))<=1048576 "
-        "THEN CAST(content AS BLOB) END, "
-        "CASE WHEN typeof(model)='text' AND length(CAST(model AS BLOB))<=131072 THEN CAST(model AS BLOB) END, "
-        "CASE WHEN typeof(meta)='text' AND length(CAST(meta AS BLOB))<=131072 "
-        f"AND {_AUTO_RETRY_SQL}>=0 "
-        "AND (model IS NULL OR (typeof(model)='text' AND length(CAST(model AS BLOB))<=131072)) "
-        "THEN CAST(meta AS BLOB) END "
-        "FROM artifacts WHERE kind=? AND message_id=? "
-        f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
-        "AND json_extract(meta,'$.error')=1 AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
+        "CASE WHEN typeof(content)='text' AND octet_length(content)<=1048576 THEN CAST(content AS BLOB) END, "
+        "CASE WHEN typeof(model)='text' AND octet_length(model)<=131072 THEN CAST(model AS BLOB) END, "
+        f"CASE WHEN typeof(meta)='text' AND {_AUTO_RETRY_SQL}>=0 "
+        "AND (model IS NULL OR (typeof(model)='text' AND octet_length(model)<=131072)) "
+        "THEN CAST(meta AS BLOB) END, json_type(meta,'$.hash') IS NULL AS legacy "
+        f"FROM artifacts WHERE kind=? AND message_id=CASE WHEN ({_revival_history_sql()})>0 THEN ? END "
+        f"AND CASE WHEN {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} THEN "
+        "json_extract(meta,'$.error')=1 AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
         "AND json_extract(meta,'$.extract_version')=? AND " + _revival_source_sql()
-        + " ORDER BY artifact_id LIMIT ?", (KIND, mid, EXTRACT_VERSION, REVIVE_MAX + 1))
+        + " END ORDER BY legacy, artifact_id LIMIT ?", (KIND, mid, mid, EXTRACT_VERSION, REVIVE_MAX + 1))
     snapshot = []
     try:
-        for aid, pid, created, content, model, raw in rows:
+        for aid, pid, created, content, model, raw, legacy in rows:
+            if not snapshot:
+                first_legacy = legacy
+            elif legacy != first_legacy:
+                break
             if created is None or content is None or raw is None:
                 return []
             snapshot.append((aid, pid, created, content.decode(),
@@ -281,7 +292,8 @@ def _plan_revival(rows, now):
         for aid, meta in exhausted.items():
             meta.update(attempts=4, next_try=now, auto_retry=spent + 1)
             updates[aid] = json.dumps(meta, ensure_ascii=False)
-            updates[aid].encode("utf-8")  # Reject an escaped lone surrogate before opening the transaction.
+            if len(updates[aid].encode("utf-8")) > 131072:
+                return {}, 0
         return updates, 0
     except (ValueError, TypeError, RecursionError):
         return {}, 0
@@ -292,16 +304,20 @@ def _revive_body(db, mid, rows, updates, now):
     with db:
         if not _writer_current(full=True):
             return 0
-        witness = ("artifact_id=? AND kind=? AND message_id=? AND project_id IS ? "
-                   "AND created_at IS ? AND content IS ? AND model IS ? AND meta IS ? AND " + _revival_source_sql())
+        witness = ("kind=? AND message_id=? AND project_id IS ? "
+                   "AND created_at IS ? AND content IS ? AND model IS ? AND meta IS ? "
+                   "AND CASE WHEN octet_length(meta)<=131072 THEN " + _revival_source_sql() + " END")
         expected = []
         for aid, pid, created, content, model, raw in rows:
             updated = updates.get(aid, raw)
             expected.append((aid, pid, created, content, model, updated))
             if aid not in updates:
                 continue
-            cur = db.execute("UPDATE artifacts SET meta=? WHERE " + witness,
-                             (updated, aid, KIND, mid, pid, created, content, model, raw))
+            # A writer may have appended history after planning. Guard the first
+            # write itself, then verify all siblings again before committing.
+            cur = db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND "
+                             f"CASE WHEN ({_revival_history_sql()})>0 THEN {witness} END",
+                             (updated, aid, mid, KIND, mid, pid, created, content, model, raw))
             if cur.rowcount != 1:
                 db.rollback()
                 return 0
@@ -312,7 +328,7 @@ def _revive_body(db, mid, rows, updates, now):
             # its own postcondition is still a hard integrity failure.
             for aid, pid, created, content, model, updated in expected:
                 if aid in updates and not db.execute(
-                        "SELECT 1 FROM artifacts WHERE " + witness,
+                        "SELECT 1 FROM artifacts WHERE artifact_id=? AND " + witness,
                         (aid, KIND, mid, pid, created, content, model, updated)).fetchone():
                     raise RuntimeError("extract_revive_unverified")
             db.rollback()
@@ -333,19 +349,16 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     if not _writer_current() or db.in_transaction:
         return out
     # The retry walk has its own checkpoint and never advances stale-artifact cleanup.
-    cursor_kind, history_limit = "extract_retry_scan", 256
-    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind)
+    cursor_kind = "extract_retry_scan"
+    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
     ids, after, highwater = _revival_window(db, now, after, highwater)
     # Prefer single records over duplicate sets. Bound each sibling probe before
     # applying source filters, including a history made up of superseded rows.
     groups = []
     for mid, first in ids.items():
-        count = db.execute(
-            "SELECT COUNT(*) FROM artifacts WHERE artifact_id IN "
-            "(SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? LIMIT ?)",
-            (KIND, mid, history_limit + 1)).fetchone()[0]
-        if count <= history_limit:
-            groups.append((count, first, mid))
+        size = db.execute(_revival_history_sql(), (mid,)).fetchone()
+        if size is not None:
+            groups.append((size[0], first, mid))
     for _count, first, mid in sorted(groups):
         if not _writer_current(full=True):
             return out

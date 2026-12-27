@@ -449,6 +449,11 @@ def _stale_gc_scan_candidate(row) -> bool:
     return _sqlite_is_not(meta.get('hash'), row['source_hash'])
 
 
+def _cursor_bytes_sql():
+    """Read or compare one bounded checkpoint without decoding damaged SQLite TEXT."""
+    return "CASE WHEN typeof(payload)='text' AND octet_length(payload)<=1024 THEN CAST(payload AS BLOB) END"
+
+
 def _write_artifact_cursor(db, kind, state_exists: bool, old_payload, next_payload: str) -> None:
     """Write the durable scan cursor in the caller's transaction."""
     now = time.time()
@@ -457,8 +462,11 @@ def _write_artifact_cursor(db, kind, state_exists: bool, old_payload, next_paylo
             "INSERT OR IGNORE INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
             "VALUES(?,0,0,?,'done',0,?,?)", (kind, next_payload, now, now))
     else:
+        # A corrupted retry checkpoint is replaceable only while the same bounded
+        # bytes (or an unreadable value) remain. Never overwrite a valid successor.
+        match = 'payload=?' if isinstance(old_payload, str) else f'{_cursor_bytes_sql()} IS ?'
         cur = db.execute('UPDATE fetch_jobs SET payload=?,updated_at=? '
-                         'WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
+                         f'WHERE kind=? AND project_id=0 AND message_id=0 AND {match}',
                          (next_payload, now, kind, old_payload))
     if cur.rowcount != 1 or db.execute(
             'SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
@@ -466,26 +474,27 @@ def _write_artifact_cursor(db, kind, state_exists: bool, old_payload, next_paylo
         raise RuntimeError('extract_gc_cursor_unverified')
 
 
-def _read_artifact_cursor(db, kind):
-    """(row exists, stored payload, cursor, highwater) of the durable scan cursor; a malformed one raises."""
-    state_row = db.execute(
-        "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
-        "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
-        "WHERE kind=? AND project_id=0 AND message_id=0", (kind,)).fetchone()
-    state_exists = state_row is not None
-    old_payload = state_row[0] if state_exists else None
-    if not state_exists:
-        return state_exists, old_payload, 0, 0
+def _read_artifact_cursor(db, kind, *, restart_invalid=False):
+    """GC refuses malformed checkpoints. Retry scans may restart without changing retry budgets."""
+    value = (_cursor_bytes_sql() if restart_invalid else
+             "CASE WHEN typeof(payload)='text' AND length(payload)<=1024 AND instr(payload,char(0))=0 THEN payload END")
+    row = db.execute(f"SELECT {value} FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0",
+                     (kind,)).fetchone()
+    if row is None:
+        return False, None, 0, 0
+    old_payload = row[0]
     try:
-        state = strict_json(old_payload)
-    except (TypeError, ValueError, RecursionError) as exc:
-        raise ValueError('extract_gc_cursor_invalid') from exc
+        state = strict_json(old_payload.decode() if isinstance(old_payload, bytes) else old_payload)
+    except (TypeError, ValueError, RecursionError):
+        state = None
     if (not isinstance(state, dict) or set(state) != {'version', 'cursor', 'highwater'}
             or type(state['version']) is not int or state['version'] != 1
             or type(state['cursor']) is not int or type(state['highwater']) is not int
             or not 0 <= state['cursor'] <= state['highwater'] < 2**63):
+        if restart_invalid:
+            return True, old_payload, 0, 0
         raise ValueError('extract_gc_cursor_invalid')
-    return state_exists, old_payload, state['cursor'], state['highwater']
+    return True, old_payload, state['cursor'], state['highwater']
 
 
 def _stale_gc_reconcile(ledger, row, work_deadline) -> bool:
