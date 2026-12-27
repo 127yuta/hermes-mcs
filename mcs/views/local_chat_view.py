@@ -1753,17 +1753,33 @@ def source_search(view, allowed, project, query, *, cursor=None):
 
 
 _MEASUREMENT_PAGE_SIZE = 20
+_MEASUREMENTS_REUSE_S = generation_store.PROJECTION_REUSE_S
+_MEASUREMENTS_KEPT = generation_store.PROJECTION_KEPT
 SEARCH_ALL_SECONDS = 2.0
 SEARCH_ALL_COVERAGE_SECONDS = 0.5
 
 
 def verified_measurements(view, project, cfg, *, checkpoint=None):
-    """The measurement card and search use the same source, subject and correction checks."""
+    """The measurement card and search use the same source, subject and correction checks.
+
+    Without a checkpoint, a completed read on one published snapshot may be reused briefly;
+    checkpointed or witnessed reads keep their caller's bounds and are never stored."""
+    cfg = cfg or {}
+    if checkpoint is not None:
+        return _verified_measurements(view, project, cfg, checkpoint=checkpoint)
+    return generation_store.reuse_projection(
+        view.db, "local_chat_measurements", project, cfg,
+        lambda: _verified_measurements(view, project, cfg),
+        ttl_s=_MEASUREMENTS_REUSE_S, limit=_MEASUREMENTS_KEPT,
+        now=lambda: time.monotonic())
+
+
+def _verified_measurements(view, project, cfg, *, checkpoint=None):
     import measurement_reader
 
     if not measurement_reader.patient_scope_valid(view.db, project):
         return {}
-    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg or {}, checkpoint=checkpoint)
+    raw = measurement_reader.read_measurements(view.db, project, cfg=cfg, checkpoint=checkpoint)
     coverage = raw.get("coverage") or {}
     proj_cov = raw.get("projection_coverage") or {}
     if coverage.get("reader_state") != "bounded" or coverage.get("scope_state") != "observed":
