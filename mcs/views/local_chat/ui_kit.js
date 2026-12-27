@@ -1000,16 +1000,17 @@ function afterReconnect(missed) {
     // A directory retry owns its pending read and cannot retire other missed reads.
     const retry = directory();
     if (retry) return retry(current).catch(fail);
+    const canReload = todayReloadGuard(hc.mode);
+    if (!canReload()) return;
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
       if (hc.mode === "chats") return retryChatAfterReconnect(current);
-      if (hc.page?.querySelector(".hc-today")?.holdForRecord?.()) return;
       const reading = rereadScreen();
       const restoredView = hc.view;
       const timeline = hc.mode === "patients" && hc.patientView === "mcs" && !state.panel && !state.query;
       await reading;
       if (!timeline && restoredView === hc.view) screenReadSucceeded(recovery);
-    }, {current}).catch(fail);
+    }, {current: () => current() && canReload()}).catch(fail);
   };
   connectionBand(editing ? "接続が戻りました。入力中の内容はそのまま残しています。" : "接続が戻りました。", again);
   // readingSnapshot cannot see a chat column's own scroll position. The deck's periodic check can:

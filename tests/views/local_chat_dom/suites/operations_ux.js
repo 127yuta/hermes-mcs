@@ -205,6 +205,9 @@ async function checkDailyWorkUx() {
     assert.match(content(page.querySelector(".today-count")), /照合できた項目のうち巡回対象 1件/);
     assert.doesNotMatch(content(page.querySelector(".today-read-warnings")), /直前の記録/);
     run('hcMain(el("div"))'); // A new trip to Today does not keep the previous screen's receipts.
+    // Reconnection checks the whole document, while navigation checks the active page.
+    const mounted = document.body.contains(page);
+    if (!mounted) document.body.append(page);
     // Two reasons for the same post must not become a second submission while a receipt is outstanding.
     run("todayPlace().pages = 3");
     failSecondPage = true;
@@ -235,9 +238,13 @@ async function checkDailyWorkUx() {
           sandbox.leaveEditors = () => assert.fail("do not offer to discard a draft before checking the receipt");
           const rooms = run('setScreen("today", {focusUncounted: true})');
           assert.equal(await rooms.catch(assert.fail), false);
+          run("connectionFailed(true); connectionRestored(); afterReconnect(true)");
+          await button(byId("connection-band"), "もう一度読み込む").onclick();
+          assert.equal(button(work(), "処理結果を確認"), check, "recovery must leave the receipt available");
           assert.equal(sandbox.hasEditors(run("hc.page")), true, "a blocked navigation never clears the draft guard");
           assert.equal(draft.value, "合成の未保存メモ");
         } finally {
+          run("screenReadSucceeded(connection.recovery)");
           sandbox.leaveEditors = leave;
           sandbox.trackEditor(draft, false);
           draft.remove();
@@ -261,6 +268,35 @@ async function checkDailyWorkUx() {
       assert.equal(calls, 1);
       await check.onclick();
       await saving;
+      // Recheck before accepting a discard: the notice may start saving while the question is open.
+      const draft = document.createElement("textarea"), review = sandbox.reviewAction, actor = run("hc.actor");
+      const notice = page.querySelector(".hc-notices");
+      original.append(draft);
+      sandbox.trackEditor(draft, true, "連絡を記録");
+      try {
+        run('hc.mode = "today"; connectionFailed(true); connectionRestored(); afterReconnect(true)');
+        const refresh = button(byId("connection-band"), "もう一度読み込む");
+        for (const reopen of [() => run('setScreen("today")'), () => refresh.onclick()]) {
+          sandbox.reviewAction = async () => {notice.saving = true; return true;};
+          assert.equal(await reopen(), false);
+          assert.equal(notice.saving, true);
+          assert.equal(sandbox.hasEditors(run("hc.page")), true);
+          assert.match(content(page.querySelector(".today-controls")), /台帳のお知らせ/);
+          notice.saving = false;
+          sandbox.reviewAction = async () => {run("hc.actor++"); return true;};
+          assert.equal(await reopen(), false);
+          assert.notEqual(run("hc.actor"), actor);
+          assert.equal(sandbox.hasEditors(run("hc.page")), true, "an obsolete approval cannot release the draft");
+          run("hc").actor = actor;
+        }
+        assert.equal(calls, 1);
+      } finally {
+        run("screenReadSucceeded(connection.recovery)");
+        Object.assign(run("hc"), {actor, mode});
+        sandbox.reviewAction = review;
+        sandbox.trackEditor(draft, false);
+        draft.remove();
+      }
       assert.match(content(original.querySelector(".work-item-state")), /担当あり/);
       assert.match(content(original.querySelectorAll(".work-item-state").at(-1)), /一部の記録を取得できません/);
       assert.match(content(page.querySelector(".today-count")), /照合できた項目のうち巡回対象 1件/);
@@ -270,7 +306,10 @@ async function checkDailyWorkUx() {
       await run("showToday()");
       assert.match(content(work().querySelector(".work-item-state")), /一部の記録を取得できません/);
       assert.equal(calls, 1);
-    } finally {sandbox.runOpsCommand = command;}
+    } finally {
+      if (!mounted) page.remove();
+      sandbox.runOpsCommand = command;
+    }
     const outsideApi = sandbox.api, submitOutside = sandbox.submitExternalDoneAction;
     try {
       run('hcMain(el("div")); todayPlace().pages = 1');

@@ -180,7 +180,8 @@
     "homecare.js": [
      "hc",
      "restoreScreenFromHash",
-     "showNotice"
+     "showNotice",
+     "todayReloadGuard"
     ],
     "chat.js": [
      "retryChatAfterReconnect"
@@ -4363,6 +4364,7 @@
     "syncPatientSort",
     "syncScopeName",
     "telLink",
+    "todayReloadGuard",
     "unlinkedPatientsCard",
     "updateAccountMenu",
     "validBoardRow",

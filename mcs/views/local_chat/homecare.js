@@ -2788,13 +2788,17 @@ function syncPatientSort(kind) {
     pick.value = kind === "unified" ? "name" : "activity";
   }
 }
+// A receipt may become pending while the discard dialog is open. Check again before clearing any draft.
+function todayReloadGuard(next) {
+  if (next !== "today" || hc.mode !== "today") return () => true;
+  const page = hc.page, inScope = careScopeGuard();
+  return () => page === hc.page && hc.mode === "today" && inScope() && !page?.querySelector(".hc-today")?.holdForRecord?.();
+}
 function setScreen(key, options = {}) {
   const resolved = screenRequest(key, options);
-  // Reopening Today from the menu or a collection warning must preserve a pending receipt.
-  if (resolved.screen === "today" && hc.mode === "today" && hc.page?.querySelector(".hc-today")?.holdForRecord?.()) {
-    return Promise.resolve(false);
-  }
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options));
+  const current = todayReloadGuard(resolved.screen);
+  if (!current()) return Promise.resolve(false);
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options), {current});
   if (pendingSnapshotGeneration) invalidateNavBadges();
   usePendingSnapshot();
   key = resolved.screen; options = resolved.options;
