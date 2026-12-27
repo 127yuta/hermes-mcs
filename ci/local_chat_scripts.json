@@ -298,6 +298,7 @@
     "patientNoResults",
     "patientReadGuard",
     "patientReads",
+    "patientRoomReturn",
     "patientRoomUnavailable",
     "patientRowBlock",
     "patientTitle",
@@ -1953,7 +1954,8 @@
     "contactTopics",
     "patientContactsCard",
     "topicActor",
-    "topicCallForm"
+    "topicCallForm",
+    "verifiedTopicCall"
    ],
    "needs": {
     "ui_kit.js": [
@@ -2415,7 +2417,8 @@
     "visitRunCarryovers",
     "visitRunCompletion",
     "visitRunContact",
-    "visitRunNext"
+    "visitRunNext",
+    "visitRunReturn"
    ],
    "needs": {
     "ui_kit.js": [
@@ -2479,6 +2482,7 @@
     ],
     "schedule.js": [
      "dayVisitRef",
+     "matchDayVisit",
      "scheduleDayRows",
      "visitIdentity",
      "visitWork"
@@ -4197,6 +4201,7 @@
     "focusScheduleEntry",
     "gridCardButton",
     "gridVisitTime",
+    "heldVisitStaff",
     "keepRoundActuals",
     "matchDayVisit",
     "meetingCard",
@@ -4260,6 +4265,7 @@
      "boardTools",
      "chip",
      "el",
+     "fail",
      "icon",
      "readProblem",
      "reviewAction",
@@ -4390,6 +4396,7 @@
      "recordActions",
      "refreshAfterWrite",
      "sameNameLabels",
+     "scopeAllowsPatient",
      "scopeLabel",
      "setScreen",
      "sharedBoardRead",
@@ -4962,7 +4969,8 @@
     "roomIds",
     "roomLevels",
     "roomTitle",
-    "showLinkReview"
+    "showLinkReview",
+    "staleQuietChange"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6037,7 +6045,6 @@
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
-     "patientScopeDenied",
      "recordActions",
      "scopeAllowsPatient"
     ],
@@ -7553,12 +7560,14 @@
     "canReadChangeWork",
     "changeWorkAction",
     "changeWorkContact",
+    "changeWorkGaps",
     "changeWorkKey",
     "changeWorkLabel",
     "readChangeWork",
     "scheduleWorkDay",
     "scheduledWork",
-    "todayChangeWork"
+    "todayChangeWork",
+    "verifyChangeEditors"
    ],
    "needs": {
     "ui_kit.js": [
@@ -7572,7 +7581,8 @@
     ],
     "record_forms.js": [
      "canWriteNonclinical",
-     "hasEditors"
+     "hasEditors",
+     "leaveEditors"
     ],
     "contacts.js": [
      "contactAdder"
@@ -7618,7 +7628,8 @@
     "rxReasonEntry",
     "rxReasonForm",
     "rxReasonHistory",
-    "rxReasonName"
+    "rxReasonName",
+    "rxReasonObservations"
    ],
    "needs": {
     "ui_kit.js": [
@@ -8310,6 +8321,7 @@
     "stateButton",
     "stateConfirmation",
     "stateDetails",
+    "stateEdition",
     "stateMethods",
     "stateResolutions",
     "stateRoles",
@@ -8418,6 +8430,7 @@
      "careScopeGuard",
      "dayLabel",
      "hc",
+     "kindLabel",
      "longDay",
      "patientScopeDenied",
      "patientWriteGuard",
@@ -9307,6 +9320,7 @@
      "careRangeGuard",
      "careScopeGuard",
      "hc",
+     "ledgerPatient",
      "patientWriteGuard",
      "recordActions",
      "registerCard",
@@ -9314,6 +9328,9 @@
      "scopeAllowsPatient",
      "setScreen",
      "visitWhen"
+    ],
+    "patient_evidence_search.js": [
+     "patientEvidenceSearch"
     ],
     "pharmacy_parts.js": [
      "isDayValue",
