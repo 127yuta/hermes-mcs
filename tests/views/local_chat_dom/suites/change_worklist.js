@@ -770,13 +770,37 @@ async function draftDuringWorkRead(mode, schedule = false) {
         finish(); await settle();
         field.value = "";
         emit("input");
-        const refresh = readAgain("verified");
         await settle();
+        // A drop already sent must still get its receipt during verification.
         assert.ok(finishDrop);
+        const refresh = readAgain("verified");
         emit("change");
         release(); await refresh; await settle();
         assert.ok(sandbox.hasEditors(group));
         finishDrop(); await settle();
+        assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
+        assert.ok(!sandbox.hasEditors(group));
+        return;
+      }
+      if (mode.startsWith("waiting-")) {
+        const outcome = mode.slice("waiting-".length);
+        field.value = "";
+        emit("input"); emit("focusout");
+        const refresh = readAgain(outcome);
+        const waiting = () => {
+          assert.ok(sandbox.hasEditors(group) && !group.verified);
+          assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save"]);
+        };
+        if (outcome === "early") {finish(); await settle(); waiting();}
+        release(); await refresh;
+        if (outcome !== "early") finish();
+        await settle();
+        if (outcome === "revised" || outcome === "failed") {
+          waiting();
+          if (outcome === "revised") return;
+          const retry = readAgain("verified");
+          release(); await retry; await settle();
+        }
         assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
         assert.ok(!sandbox.hasEditors(group));
         return;
@@ -927,7 +951,7 @@ for (const mode of ["verified", "revised", "failed", "actor", "patient", "staff"
 for (const schedule of [false, true]) {
   for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending",
     "erase-verified", "erase-late", "erase-failed", "erase-revised", "erase-retake", "erase-again", "erase-first",
-    "restore-erase", "erase-actor", "erase-retype"]) {
+    "restore-erase", "erase-actor", "erase-retype", "waiting-early", "waiting-verified", "waiting-revised", "waiting-failed"]) {
     module.exports.push(whenPharmacy(collected("1588 再照合中の追記 " + (schedule ? "予定 " : "今日 ") + mode,
       () => draftDuringWorkRead(mode, schedule))));
   }

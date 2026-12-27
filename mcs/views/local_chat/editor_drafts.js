@@ -346,18 +346,20 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         signature === JSON.stringify(now.map(draftFieldSignature));
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
-    let ownCopy = false, pendingRemoval = false;
+    let id, refreshChoice, queued = false, deferred = false, ownCopy = false, pendingRemoval = false;
     const request = async body => {
-      const id = await key;
+      // Only the first read awaits the key. Dispatch an already verified
+      // change in the same turn as its final ownership check.
+      id ??= await key;
       if (!sameOwner()) throw new Error();
       // An obsolete version may still need an explicit read and drop of its own draft.
       if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
       if (body.op === "save") ownCopy = true;
+      if (body.op === "drop") queued = false;
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
-    let refreshChoice, queued = false, deferred = false;
     // Use the same explicit-edit rule for recovery, replacement and every subsequent save.
     const changes = () => fields.flatMap((f, i) => {
       const changed = f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
@@ -466,7 +468,12 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (invalid) {stream.pause(); return false;}
       retainRemoval(!values.length);
       if (values.length) stream.change(JSON.stringify(values));
-      else stream.clear();
+      else {
+        // A removal queued behind a save is still an unsent edit. Verification
+        // can pause it until the save returns and the same task is confirmed.
+        queued = pendingRemoval;
+        stream.clear();
+      }
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
