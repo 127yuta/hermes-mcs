@@ -205,8 +205,8 @@ PINNED = {
     # response parsing and stored fields are unchanged on both backends.
     # A request without a permit is timed in a marker file just before the POST: nothing sent or
     # stored changes.
-    # Model/quota refusals stop before another request. Successful payloads,
-    # accepted response formats and the extraction schema are unchanged.
+    # Model/quota refusals stop retries and incomplete probes defer work. Successful requests,
+    # response formats, parsing and stored fields are unchanged.
     ('local_llm', 'chat'): 'd392845f0cf186590003321125bda2b4b313f2ee5b41f4c2b0a0dca0b505fc31',
     ('local_llm', 'probe_format'): '72d5b803c6d6deaee03bbdc826b3db38df62283e0b430f4a1879fdd7219b28dd',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',

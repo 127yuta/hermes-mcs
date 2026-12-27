@@ -22,8 +22,6 @@ WITHHELD = frozenset({
     # configuration and local data
     # The office report marks cooperating pharmacy statistics as unavailable.
     "invalid_cooperation_history",
-    # Only an internal call missing its observation reader. The browser always supplies it.
-    "not_available",
     "bad_route_data", "unknown_importer", "unknown_module", "unknown_system_actor",
 })
 
@@ -70,6 +68,11 @@ def test_every_raised_code_is_shown_or_withheld_on_purpose():
 def test_the_withheld_list_names_only_codes_still_raised_and_not_shown():
     assert not WITHHELD - _raised().keys()
     assert not WITHHELD & _shown()
+
+
+def test_professional_data_unavailable_is_distinct_from_a_bad_request():
+    assert homecare_api.error_body(ValueError("not_available")) == {"error": "not_available"}
+    assert homecare_api.error_body(ValueError("not_available: synthetic")) == {"error": "bad_request"}
 
 
 def test_browser_error_body_withholds_invalid_cooperation_history():

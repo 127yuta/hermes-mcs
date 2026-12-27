@@ -1189,6 +1189,18 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert report["result"] == "recovery_incomplete"
     assert report["detail"] == "apply_completion_unverified: " + expected
+    # The child returned before verification failed. Its writes cannot safely be rolled back
+    # as an ordinary failed attempt or retried as a fresh update.
+    assert state['applying']['sha'] == sha
+    marker = Path(updater.DATA).parent / settings_migration_receipt.COMPLETION_NAME
+    receipt = json.loads(marker.read_bytes())
+    assert receipt['kind'] == 'update-completion' and receipt['phase'] == 'post_merge'
+    assert receipt['start_digest'] == updater.journal_store.completion_digest(state)
+    assert legacy.read_bytes() == original
+    evidence = (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes())
+    assert updater.apply('v1.2.0', sha, None) == 2
+    assert updater.rollback() == 2
+    assert (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes()) == evidence
     assert legacy.read_bytes() == original
 
 
