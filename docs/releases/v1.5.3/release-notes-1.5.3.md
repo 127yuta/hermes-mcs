@@ -78,6 +78,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 下書きから送る直前にも職員の名簿を照合
+
+- 患者情報では、主な病名に終了日を入力した途中でも、ほかの項目と一緒に下書きを復元できます。正式に保存する前に病名の指定を修正してください。
+- 根拠: mcs/homecare/core/homecare_api.py、mcs/views/local_chat/clinical.js、mcs/views/local_chat/collab.js
+
 #### 頓用薬の未評価の記録を使用回ごとに確認
 
 - 使用回を指定しなかった再評価は「使用回未特定」と表示します。引用や伝聞で未評価の使用記録は増えません。
