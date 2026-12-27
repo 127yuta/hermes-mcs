@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle, realApi, reply} = require("../runtime");
+const {document, sandbox, content, button, settle, realApi, reply, listeners} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -269,6 +269,111 @@ async function checkMemoDraft() {
   }
 }
 
+async function checkDraftVisibility() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, setTimeout: sandbox.setTimeout,
+    MutationObserver: sandbox.MutationObserver, AbortController: sandbox.AbortController};
+  const old = {actor: hc.actor, scope: hc.scope}, hidden = document.hidden;
+  const host = document.createElement("div"), watchers = new Set(), timers = [], reads = [], writes = [];
+  const observed = () => [...watchers].forEach(watch => watch());
+  const visibility = listeners.visibilitychange?.length || 0;
+  const tab = value => {
+    document.hidden = value;
+    for (const next of (listeners.visibilitychange || []).slice(visibility)) next();
+  };
+  const memo = {memo_id: 8, body: "合成"};
+  const row = {visit_id: 3, patient_id: 4, memo: {latest: memo}};
+  const input = document.createElement("textarea");
+  const draft = visit => {
+    const {box} = sandbox.visitRecordDraft(visit, 4, new Map([["storage", input]]), {}, {storage: 100}, false, true);
+    host.append(box);
+    return box;
+  };
+  const start = box => button(box, "メモを項目に分ける").onclick();
+  const job = {run: "synthetic", request: 9, state: "running"};
+  const done = {...job, state: "done", value: {storage: [{start: 0, end: 2, text: "合成"}]}};
+  const released = () => {
+    assert.equal(watchers.size, 0);
+    assert.equal(listeners.visibilitychange.length, visibility);
+  };
+  document.body.append(host);
+  try {
+    document.hidden = false;
+    hc.actor = 1;
+    sandbox.AbortController = AbortController;
+    sandbox.MutationObserver = class {
+      constructor(watch) {this.watch = watch;}
+      observe(node, options) {assert.ok(!options.subtree); watchers.add(this.watch);}
+      disconnect() {watchers.delete(this.watch);}
+    };
+    sandbox.setTimeout = step => timers.push(step);
+    sandbox.hcPost = async op => {writes.push(op); return job;};
+    let marks = 0;
+    sandbox.api = async (route, params, options) => {
+      if (route === "hc/visits") return {items: [row]};
+      if (route === "hc/pharmacy/conversation-marks") {marks++; return {};}
+      return new Promise(resolve => reads.push({route, params: {...params}, signal: options?.signal, resolve}));
+    };
+    const abandoned = draft({visit_id: 3, patient_id: 4});
+    abandoned.remove();
+    await settle();
+    assert.equal(marks, 0, "a detached memo does not trigger a dictionary lookup");
+    const editor = draft(row);
+    await start(editor);
+    assert.equal(reads.length, 1);
+    host.hidden = true; observed();
+    reads[0].resolve(done);
+    await settle();
+    assert.equal(input.value, "", "a late reply cannot fill an invisible form");
+    assert.ok(reads[0].signal.aborted);
+    assert.equal(timers.length, 0);
+    assert.equal(reads.length, 1);
+    host.hidden = false; observed(); await settle();
+    assert.equal(reads.length, 2);
+    tab(true); tab(false);
+    reads[1].resolve(done);
+    await settle();
+    assert.equal(input.value, "", "even a quick switch back needs a fresh read");
+    assert.equal(reads.length, 3);
+    reads[2].resolve(job); await settle();
+    assert.equal(timers.length, 1);
+    tab(true);
+    timers.shift()(); await settle();
+    assert.equal(reads.length, 3);
+    assert.equal(timers.length, 0, "no repeated hidden timers");
+    tab(false); await settle();
+    assert.equal(reads.length, 4);
+    for (const {route, params} of reads) {
+      assert.equal(route, "hc/inference-run");
+      assert.deepEqual(params, {actor: 1, patient: 4, run: job.run});
+    }
+    reads[3].resolve(done); await settle();
+    assert.equal(input.value, "合成");
+    assert.deepEqual(writes, ["inference.start"]);
+    released();
+    for (const cause of ["remove", "scope", "stop"]) {
+      const box = draft(row);
+      await start(box);
+      reads.at(-1).resolve(job); await settle();
+      assert.equal(timers.length, 1);
+      if (cause === "remove") box.remove();
+      if (cause === "scope") hc.scope = "person:77";
+      if (cause === "stop") button(box, "やめる").onclick();
+      observed();
+      released();
+      hc.scope = old.scope;
+      timers.shift()(); await settle();
+    }
+    assert.equal(reads.length, 7);
+    assert.deepEqual(writes, [...Array(4).fill("inference.start"), "inference.cancel"]);
+  } finally {
+    host.remove();
+    Object.assign(hc, old);
+    document.hidden = hidden;
+    Object.assign(sandbox, saved);
+  }
+}
+
 async function checkConversationDraft() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const old = {actor: hc.actor, meta: hc.meta};
@@ -385,6 +490,7 @@ async function checkConversationDraft() {
 }
 
 module.exports = [
+  whenPharmacy(collected("hidden drafts pause and revalidate the same inference", checkDraftVisibility)),
   whenPharmacy(collected("visit records respect the launch level before editing", checkRunAccess)),
   whenPharmacy(collected("visit progress, missing fields and protected writes", checkPharmacyRun)),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
@@ -406,8 +512,8 @@ async function checkRunAccess() {
   document.body.append(host);
   try {
     Object.assign(hc, {meta: {...hc.meta, write_level: "nonclinical_write"}, readOnly: false});
-    sandbox.api = async route => {
-      requests.push(route);
+    sandbox.api = async (route, params) => {
+      requests.push([route, structuredClone(params)]);
       if (route === "hc/pharmacy/visit-records") return {records: [record]};
       if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3,
         prescription_diff: {state: "ok", items: ["合成の処方差分"]}}};
@@ -422,7 +528,10 @@ async function checkRunAccess() {
     assert.match(content(host), /下書き保存済み.*合成の記録.*ログイン/s);
     assert.equal(host.querySelector("form"), null);
     assert.equal(host.querySelector("input"), null);
-    assert.deepEqual(requests, ["hc/pharmacy/visit-records", "hc/pharmacy/previsit-sheet"]);
+    assert.deepEqual(requests, [
+      ["hc/pharmacy/visit-records", {patient_id: 3, visit: 7}],
+      ["hc/pharmacy/previsit-sheet", {patient: 3, part: "prescription_diff"}],
+    ]);
     visit.created_at = 120;
     record.visit_created_at = 121;
     await draw();

@@ -18,20 +18,27 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const existing = conversation && visitTranscriptFor(visitId);
   const transcript = conversation && (existing || visitTranscript({...visit, patient_id: visit.patient_id ?? patient}, {patient_id: patient}));
   const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
-  const stillInScope = initialVisit && careScopeGuard();
+  const stillInScope = careScopeGuard();
+  function shown() {
+    if (document.hidden) return false;
+    for (let node = box; node; node = node.parentElement) {
+      if (node.hidden || node.inert || (node.tagName === "DETAILS" && !node.open)) return false;
+    }
+    return true;
+  }
   let displayed = null, failedOpening = false;
   function recoverMemo(row) {
     // Only a validated visit retry may repair the initial display. A newer memo check owns its result.
-    if (!failedOpening || !current(0) || !stillInScope?.()) return;
+    if (!failedOpening || !current(0)) return;
     failedOpening = false;
     display(row.memo?.latest);
   }
   function display(memo) {
     displayed = memo;
     source.replaceChildren(el("span", memo?.body || "この訪問に保存済みのメモは見つかりません。"));
-    if (!memo) return;
+    if (!memo || !shown()) return;
     api("hc/pharmacy/conversation-marks", {patient, visit: visitId, memo: memo.memo_id}).then(data => {
-      if (actor !== hc.actor || displayed !== memo || data.memo_id !== memo.memo_id || !data.marks?.length) return;
+      if (!current() || !shown() || displayed !== memo || data.memo_id !== memo.memo_id || !data.marks?.length) return;
       source.replaceChildren(transcriptText(memo.body, data.marks),
         el("small", "波線の語は処方と辞書に見つからない語です。", "hc-quiet"));
     }).catch(() => {}); // 照合できなくても原文を残す。
@@ -42,12 +49,14 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     return row.memo?.latest;
   }
   const choices = new Map(), beforeInsert = new Map();
-  let generation = 0, run = null, request = null;
-  const current = id => box.isConnected && generation === id && hc.actor === actor;
+  let generation = 0, run = null, request = null, stopWatching = null;
+  const current = (id = generation) => box.isConnected && generation === id && stillInScope() &&
+    visit.visit_id === visitId && (visit.patient_id ?? patient) === patient;
   const cancel = token => {
     if (token && hc.actor === actor) hcPost("inference.cancel", {patient, run: token}, {quiet: true}).catch(() => {});
   };
   const finish = message => {
+    stopWatching?.();
     status.textContent = message;
     start.disabled = false;
     stop.hidden = true;
@@ -170,8 +179,67 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     finish(choices.size ? instruction : "追加できる候補はありません。");
     start.hidden = true;
   }
+  // A run can be shared by another device. Pause this reader, never the job, when leaving the form.
+  function monitor(id, memo, job) {
+    const reads = panelReads();
+    let wake = null, closed = false;
+    const observer = typeof MutationObserver === "function" ? new MutationObserver(changed) : null;
+    function close() {
+      closed = true;
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", changed);
+      reads.cancel();
+      wake?.();
+      stopWatching = null;
+    }
+    function changed() {
+      if (closed) return;
+      if (!current(id)) return close();
+      if (!shown()) reads.cancel();
+      else wake?.();
+    }
+    stopWatching = close;
+    // Only direct changes along this form's ancestor chain can hide or remove it.
+    for (let node = box; node; node = node.parentElement) {
+      observer?.observe(node, {childList: true, attributes: true, attributeFilter: ["hidden", "inert", "open"]});
+    }
+    document.addEventListener("visibilitychange", changed);
+    pollUntil(async attempt => {
+      while (!closed && current(id)) {
+        if (!shown()) {
+          await new Promise(resolve => {wake = resolve;});
+          wake = null;
+          continue;
+        }
+        const read = reads.begin(() => current(id) && shown());
+        try {
+          const result = await api("hc/inference-run", {patient, actor, run: job.run}, {signal: read.signal});
+          if (!read.current()) continue;
+          if (result.state !== "gone" && (result.run !== job.run || result.request !== job.request)) {
+            problem();
+            return true;
+          }
+          if (result.state === "running" && attempt < 110) {
+            if (result.total) status.textContent = "下書きを作っています　" + result.completed + " / " + result.total;
+            return false;
+          }
+          if (result.state === "done") show(memo, result);
+          else {
+            if (result.state === "running") cancel(job.run);
+            problem(result.state);
+          }
+        } catch {
+          if (!read.current()) continue;
+          problem();
+        }
+        return true;
+      }
+      if (!closed) close();
+      return true;
+    }, 2000);
+  }
   start.onclick = async () => {
-    if (start.disabled || actor !== hc.actor) return;
+    if (start.disabled || !current() || !shown()) return;
     const id = ++generation;
     start.disabled = true; stop.hidden = false;
     try {
@@ -180,31 +248,19 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
         status.textContent = "保存済みのメモを確認しています…";
         memo = await savedMemo();
         if (!current(id)) return;
+        if (!shown()) return finish("メモを確認し直してから、もう一度分けてください。");
         display(memo);
         if (!memo) return finish("この訪問に保存済みのメモは見つかりません。");
       }
       status.textContent = conversation ? "会話から下書きを作っています…" : "メモを項目に分けています…";
       const job = await hcPost("inference.start", {purpose, patient, id: conversation ? visitId : memo.memo_id}, {quiet: true});
-      if (!current(id)) {cancel(job.run); return;}
+      if (!current(id)) {
+        if (generation !== id) cancel(job.run); // Explicit stop while the start receipt was in flight.
+        return;
+      }
       if (job.state !== "running" || !job.run) return problem(job.state);
       run = job.run;
-      pollUntil(async attempt => {
-        if (!current(id)) {if (run === job.run) cancel(job.run); return true;}
-        try {
-          const result = await api("hc/inference-run", {patient, actor, run: job.run});
-          if (!current(id)) return true;
-          if (result.state === "running" && attempt < 110) {
-            if (result.total) status.textContent = "下書きを作っています　" + result.completed + " / " + result.total;
-            return false;
-          }
-          if (result.state === "done" && result.request === job.request && result.run === job.run) show(memo, result);
-          else {
-            if (result.state === "running") cancel(job.run);
-            problem(result.state);
-          }
-        } catch {if (current(id)) problem();}
-        return true;
-      }, 2000);
+      monitor(id, memo, job);
     } catch {if (current(id)) problem();}
   };
   function decision() {
@@ -225,13 +281,13 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   }
   if (!conversation) {
     box.append(el("h5", "保存済みの訪問メモ"), source);
-    if (visit.memo?.latest) display(visit.memo.latest);
+    if (visit.memo?.latest) Promise.resolve().then(() => {if (current(0)) display(visit.memo.latest);});
     else {
       source.replaceChildren("メモを読み込んでいます…");
       savedMemo(initialVisit).then(memo => {
-        if (!generation && actor === hc.actor) display(memo);
+        if (current(0)) display(memo);
       }).catch(() => {
-        if (!generation) {
+        if (current(0)) {
           failedOpening = true;
           source.replaceChildren("保存済みのメモを読み込めませんでした。");
         }
