@@ -394,7 +394,8 @@ function pharmacyRunDiff(visit, current, form) {
         let added = false;
         check.onchange = () => {
           if (!current() || !form.isConnected || input.closest("fieldset.record-actions")?.disabled ||
-              form.getAttribute("aria-busy") === "true") {check.checked = !check.checked; return;}
+              // A list that saves by itself takes a change made during its write; a form being submitted does not.
+              form.getAttribute("aria-busy") === "true" && !form.dataset.autosave) {check.checked = !check.checked; return;}
           const lines = input.value ? input.value.split("\n") : [];
           if (check.checked) {
             added = !lines.includes(line);

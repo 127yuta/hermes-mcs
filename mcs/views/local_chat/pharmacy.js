@@ -385,7 +385,7 @@ hc.modules.pharmacy = {
     open: pharmacyVisitRun,
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
     onsite: (row, current) => row.kind.startsWith("pharmacy.") ?
-      el("div", null, "", pharmacyRunRecord(row, current), visitResiduals(row, current), visitSupplyDays(row, current)) : null,
+      el("div", null, "", pharmacyRunRecord(row, current, visitResiduals(row, current), visitRecordChecklist), visitSupplyDays(row, current)) : null,
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,

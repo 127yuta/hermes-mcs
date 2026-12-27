@@ -4719,6 +4719,23 @@ div.visit-run-work { padding-inline: var(--space-12); }
 
 .visit-run-options { display: grid; gap: var(--space-8); min-width: 0; }
 .visit-run-options button { white-space: normal; }
+/* Allergies and the caution stay above every stage of the visit. */
+.visit-run-safety { grid-column: 1 / -1; display: grid; gap: var(--space-2); padding: var(--space-6) var(--space-10); border: 1px solid var(--warn-line); border-radius: var(--radius-sm); background: var(--warn-bg); }
+.visit-run-safety > p { margin: 0; }
+/* The record of a visit as a list of questions. A closed row already says what is written in it. */
+.record-check-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-12); }
+.record-check-head h4 { margin: 0; }
+/* What was not saved stays in sight while the rows below it are filled in. */
+/* The scrolling body has its own padding above the line; the shadow keeps rows from showing through it. */
+.record-check-status { position: sticky; top: 0; z-index: 1; margin: 0; padding-block: var(--space-4); background: var(--bg); box-shadow: 0 calc(var(--space-12) * -1) var(--bg); }
+.record-check-status:empty { display: none; }
+.record-check > summary { align-items: center; min-height: var(--size-44); }
+.record-check > summary .chip { flex: none; }
+.record-check-title { display: grid; flex: 1; min-width: 0; }
+.record-check-brief { overflow: hidden; font-size: var(--fs-sm); font-weight: 400; color: var(--ink-2); text-overflow: ellipsis; white-space: nowrap; }
+.record-check[open] .record-check-brief { white-space: normal; overflow-wrap: anywhere; }
+.record-check-fields { display: grid; gap: var(--space-10); min-width: 0; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.record-check-rows > .record-check:last-child { border-bottom: 1px solid var(--line); }
 @media (min-width: 1200px), (min-width: 700px) and (max-height: 500px) {
   .visit-run { display: grid; max-width: 70rem; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
     grid-template-rows: minmax(0, 1fr) auto; }

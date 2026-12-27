@@ -64,6 +64,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     const button = el("button", label, "text-button", {type: "button"});
     button.onclick = () => {
       if (!box.isConnected || hc.actor !== actor) return;
+      if (input) revealEditorField(input);
       (input || button).focus();
       return transcript.open(ref);
     };
@@ -87,6 +88,8 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       choice.rejected = true;
       add.disabled = reject.disabled = true;
       note.textContent = "見送りました。";
+      // The field can sit in a closed row of the visit's list: open the way to it before the focus moves there.
+      revealEditorField(input);
       input.focus();
     };
     function insert(focus) {
@@ -105,7 +108,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
       choice.added = true;
       add.disabled = reject.disabled = true;
       note.textContent = focus ? "追加しました。" : "下書きに入れました。";
-      if (focus) input.focus();
+      if (focus) {
+        revealEditorField(input);
+        input.focus();
+      }
     }
     add.onclick = () => insert(true);
     const item = el("div", null, "note-memo-item", el("strong", label));
