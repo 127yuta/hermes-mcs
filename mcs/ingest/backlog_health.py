@@ -21,17 +21,27 @@ def jev_block_reason(db) -> str | None:
 
     Only an assessment can raise the alert. A readable assessment found by
     time therefore bounds the id scan, including any later QC recovery."""
-    from semantic_qc import JEV_REQUESTS_POSITIVE_SQL, KIND_JEV_HEALTH_RECOVERY
+    from semantic_qc import EXTERNAL_JUDGE_SQL, JEV_REQUESTS_POSITIVE_SQL, KIND_JEV_HEALTH_RECOVERY
+
+    # Use the same predicate in both scans. Local answers and carried/skipped
+    # verdicts must not move the lower bound past an unresolved external block.
+    blocks = ",".join("?" for _ in _JEV_BLOCK_KINDS)
+    assessment = (
+        f"({EXTERNAL_JUDGE_SQL} AND (json_extract(meta,'$.error_kind') IN ({blocks}) OR "
+        "(json_extract(meta,'$.technical_status') IS NOT 'skipped' "
+        "AND json_extract(meta,'$.skipped') IS NULL AND "
+        f"(json_type(meta,'$.jev_requests') IS NULL OR ({JEV_REQUESTS_POSITIVE_SQL})))))")
 
     row = db.execute(
         "SELECT CASE WHEN kind='semantic_assess' THEN json_extract(meta,'$.error_kind') END "
         "FROM artifacts NOT INDEXED WHERE artifact_id>=("
         "SELECT artifact_id FROM artifacts INDEXED BY idx_artifacts_kind_created "
-        "WHERE kind='semantic_assess' AND json_valid(meta) ORDER BY created_at DESC LIMIT 1) "
+        f"WHERE kind='semantic_assess' AND json_valid(meta) AND {assessment} ORDER BY created_at DESC LIMIT 1) "
         "AND kind IN ('semantic_assess','extract_qc',?) AND json_valid(meta) "
-        "AND (kind='semantic_assess' OR ((kind=? OR json_extract(meta,'$.qc')='done') "
+        f"AND ((kind='semantic_assess' AND {assessment}) OR (kind!='semantic_assess' "
+        f"AND {EXTERNAL_JUDGE_SQL} AND (kind=? OR json_extract(meta,'$.qc')='done') "
         f"AND {JEV_REQUESTS_POSITIVE_SQL})) ORDER BY artifact_id DESC LIMIT 1",
-        (KIND_JEV_HEALTH_RECOVERY, KIND_JEV_HEALTH_RECOVERY)).fetchone()
+        (*_JEV_BLOCK_KINDS, KIND_JEV_HEALTH_RECOVERY, *_JEV_BLOCK_KINDS, KIND_JEV_HEALTH_RECOVERY)).fetchone()
     kind = row[0] if row else None
     return kind if kind in _JEV_BLOCK_KINDS else None
 
@@ -179,7 +189,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
       a configured provider or Jev is not being used.
     - card_delivery_stalled: a queued render on the active interactive
       transport not picked up for CARD_STALL_S (worker down/denied).
-    - local_llm_down: local-model work (semantic jobs or pending legacy
+    - local_llm_down: local-model work (semantic jobs, local QC or pending legacy
       extraction) is due while the LLM lane's own health record says the
       local LLM has been down for LOCAL_LLM_DOWN_S (deferred jobs never
       fail, so nothing else would say so).
@@ -270,18 +280,20 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     window = now - BACKLOG_STALL_S
     scfg, errors = semantic_policy.runtime_config(cfg)
 
+    local_judge = not errors and semantic_policy.local_judge(scfg)
+
     def llm_due() -> bool:
-        """Work that needs the local model is waiting: due semantic jobs
-        (a reader of their results enabled) or legacy extraction pending (fact_source not
-        canonical — the default semantic-off install has no fetch_jobs
-        for it). extract_qc is Jev-only and never counts. Evaluated
-        lazily: the legacy probe walks eligible messages."""
-        # due "now or within the slack": a deferring drainer keeps pushing
-        # next_try a minute ahead, which must still read as waiting work
+        """Check runnable local-model work before the legacy extraction scan."""
         _phase("llm_due_semantic")
-        if not errors and semantic_policy.primary_verdicts_consumed(scfg) and _semantic_due(db, now):
+        if errors:
+            return False
+        if semantic_policy.primary_verdicts_consumed(scfg) and _semantic_due(db, now):
             return True
-        if errors or scfg["fact_source"] == "canonical":
+        if local_judge and semantic_policy.QC_JOB_KIND in semantic_policy.drain_kinds(scfg):
+            from semantic_qc import qc_work_due
+            if qc_work_due(db, scfg, now, now + DUE_SLACK_S, checkpoint=checkpoint):
+                return True
+        if scfg["fact_source"] == "canonical":
             return False
         # extract_llm's own pending predicate, minus exhausted rows
         import extract_llm
@@ -311,7 +323,7 @@ def backlog_stalls(db, cfg, now: float, *, carried_since, marks: dict | None = N
     if errors:
         return reasons   # reported as stage errors; admission is closed
     _phase("jev_block")
-    blocked = jev_block_reason(db) if scfg["mode"] != "off" else None
+    blocked = jev_block_reason(db) if scfg["mode"] != "off" and not local_judge else None
     if blocked:
         # the cause is known and external — name it. A live drainer keeps
         # touching due jobs while it waits, so the generic stall below

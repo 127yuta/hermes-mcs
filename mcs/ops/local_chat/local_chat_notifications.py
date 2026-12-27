@@ -507,19 +507,26 @@ def _read_bounded_json(path, max_bytes=1024 * 1024):
     return data if isinstance(data, dict) else None
 
 
+# Keep legacy 402 and budget markers alongside the current Jev reasons.
+# A stop on another cloud provider is not evidence of a Jev payment failure.
+_JEV_ALERT_REASONS = (
+    "semantic_jev_payment_required", "semantic_jev_budget_exceeded",
+    "http_402", "HTTP 402", "402", "jev_402", "jev_budget", "jev_budget_exceeded", "jev_budget_exhausted",
+)
+_LEGACY_BUDGET_STATES = ("budget", "budget_exceeded", "budget_exhausted")
+
+
 def _has_jev_budget_or_402(health):
     reasons = health.get("state_reasons")
-    if isinstance(reasons, list):
-        for r in reasons:
-            if isinstance(r, str) and ("402" in r or "jev_budget" in r):
-                return True
+    if isinstance(reasons, list) and any(reason in _JEV_ALERT_REASONS for reason in reasons):
+        return True
     for key in ("jev", "cloud", "cloud_circuit"):
         section = health.get(key)
         if not isinstance(section, dict):
             continue
         for field in ("state", "reason", "last_error", "code", "status"):
             val = section.get(field)
-            if isinstance(val, str) and ("402" in val or "budget" in val):
+            if val in _JEV_ALERT_REASONS or val in _LEGACY_BUDGET_STATES:
                 return True
         if section.get("budget_exhausted") is True or section.get("http_402") is True:
             return True

@@ -624,7 +624,8 @@ def test_urgent_repeat_late_sent_marker_catchup_and_dismiss_not_confirmed(db):
     assert row["read_at"] is None
 
 
-def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
+@pytest.mark.parametrize("reason", ["http_402", "semantic_jev_payment_required", "semantic_jev_budget_exceeded"])
+def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path, reason):
     import local_chat_notifications
 
     s1, s2, _s3, _p1 = _setup_tenant(db)
@@ -632,7 +633,7 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
     data_dir.mkdir()
     (data_dir / "health.json").write_text(json.dumps({
         "run_status": "session_expired",
-        "state_reasons": ["session_expired", "run_failed", "http_402"],
+        "state_reasons": ["session_expired", "run_failed", reason],
         "stall_marks": {"llm_down_since": 1_800_000_000.0},
     }), encoding="utf-8")
     (data_dir / "local_chat_status.json").write_text(json.dumps({
@@ -652,6 +653,24 @@ def test_system_alerts_deliver_only_to_admins_and_dedupe(db, tmp_path):
     non_admin_items = homecare_notifications.listing(db, actor=s2, category="system_alert")["items"]
     assert len(admin_items) == 5
     assert non_admin_items == []
+
+
+@pytest.mark.parametrize(("health", "expected"), [
+    ({"state_reasons": ["cloud_llm_payment_required", "cloud_llm_provider_payment_required"]}, False),
+    ({"state_reasons": ["semantic_jev_auth_error", "other_4021", "jev_budget_available", {}, None]}, False),
+    ({"state_reasons": "semantic_jev_payment_required"}, False),
+    ({"state_reasons": ["jev_budget_exceeded"]}, True),
+    ({"jev": {"state": "budget_exhausted"}}, True),
+    ({"cloud": {"http_402": True}}, True),
+    ({"cloud_circuit": {"last_error": "http_402"}}, True),
+    ({"jev": {"status": "HTTP 402"}}, True),
+    ({"jev": {"budget_exhausted": True}}, True),
+    ({"cloud": {"status": "budget_available", "code": "other_4021", "http_402": 1}}, False),
+])
+def test_jev_system_alert_uses_fixed_reasons_and_legacy_records(health, expected):
+    import local_chat_notifications
+
+    assert local_chat_notifications._has_jev_budget_or_402(health) is expected
 
 
 def test_system_alerts_detect_the_current_llm_down_reason_code(db, tmp_path):

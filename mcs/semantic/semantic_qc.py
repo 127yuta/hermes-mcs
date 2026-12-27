@@ -18,6 +18,7 @@ import sys
 import time
 from collections import deque
 from contextlib import suppress
+from typing import NamedTuple
 
 import mcs_util
 from mcs_util import load_config, strict_json
@@ -25,6 +26,7 @@ from extraction_predicates import current_qc_pred, qc_source_id
 import semantic_jev as jev
 import semantic_runtime as runtime
 import semantic_jev_window
+from semantic_local_jev import LOCAL_MODEL_PREFIX
 from semantic_policy import QC_ARTIFACT, QC_JOB_KIND, runtime_config, waits_for_jev_quota, local_judge
 
 QC_MAX_ITEMS = 16
@@ -34,6 +36,10 @@ QC_WAIT_KIND = "extract_qc_wait"
 KIND_JEV_HEALTH_RECOVERY = "semantic_jev_health_recovery"
 JEV_REQUESTS_POSITIVE_SQL = ("json_type(meta,'$.jev_requests')='integer' "
                              "AND json_extract(meta,'$.jev_requests')>0")
+# Legacy external assessments may have no judge label or model name.
+EXTERNAL_JUDGE_SQL = ("json_extract(meta,'$.judge') IS NOT 'local' "
+                      f"AND COALESCE(model,'') NOT GLOB '{LOCAL_MODEL_PREFIX}*' "
+                      f"AND COALESCE(json_extract(meta,'$.model'),'') NOT GLOB '{LOCAL_MODEL_PREFIX}*'")
 # Audited sections in round-robin order; allergies come last so earlier
 # extractions (which carry none) keep their exact question layout.
 _QC_SECTIONS = ("vitals", "meds", "symptoms", "labs", "events", "allergies")
@@ -114,7 +120,7 @@ def _drop_stale_qc(ledger, mid: int, current_hash: str, *, new_requests=0) -> No
             "UPDATE artifacts SET kind=?,project_id=NULL,message_id=NULL,content='{}',model='',"
             "meta=json_object('jev_requests',json_extract(meta,'$.jev_requests')) "
             f"WHERE artifact_id=(SELECT artifact_id FROM artifacts WHERE {stale} AND "
-            f"json_extract(meta,'$.qc')='done' AND {JEV_REQUESTS_POSITIVE_SQL} "
+            f"json_extract(meta,'$.qc')='done' AND {JEV_REQUESTS_POSITIVE_SQL} AND {EXTERNAL_JUDGE_SQL} "
             "ORDER BY artifact_id DESC LIMIT 1)", (KIND_JEV_HEALTH_RECOVERY, *params))
         if saved.rowcount:
             ledger.db.execute(
@@ -352,6 +358,99 @@ def recorded_questions(ex: dict, record: dict) -> tuple[dict, list, dict]:
     return _qc_questions(ex, with_requests=asked)
 
 
+class _QCInput(NamedTuple):
+    art: tuple
+    extraction: dict
+    questions: dict
+    layout: list
+    state: dict
+    binding: dict
+    answered: dict
+
+
+class _MalformedQCInput(ValueError):
+    """Only invalid extraction JSON and question construction fail the job."""
+
+
+def _qc_input(db, job, now) -> _QCInput | None:
+    """Read current extraction and resumable answers without claiming the job."""
+    import extract_llm
+
+    pid, mid = job["project_id"], job["message_id"]
+    scope, scope_params = qc_scope_sql(now)
+    msg = db.execute(
+        f"SELECT content_hash,body_text,{scope} AS qc_eligible FROM messages m"
+        " WHERE message_id=?", (*scope_params, mid)).fetchone()
+    if msg is None:
+        return None
+    # A queued job whose post aged past the window is
+    # completed without evaluation rather than audited late.
+    if not msg["qc_eligible"]:
+        return None
+    source = db.execute(
+        "SELECT a.artifact_id,a.content,json_extract(a.meta,'$.hash') AS hash "
+        "FROM messages m JOIN artifacts a ON a.artifact_id="
+        f"{qc_source_id(version=extract_llm.EXTRACT_VERSION)} "
+        "WHERE m.message_id=?", (mid,)).fetchone()
+    if source is None:
+        return None
+    art = (source["content"], source["hash"], source["artifact_id"])
+    payload = runtime.parse_payload(job)
+    if not is_current(payload) or payload.get("source_artifact_id") != art[2] \
+            or payload.get("hash") != art[1] \
+            or payload.get("ver") != extract_llm.EXTRACT_VERSION:
+        return None  # the seed pass will queue the new extraction
+    try:
+        ex = json.loads(art[0] or "{}")
+        if not isinstance(ex, dict):
+            return None
+        questions, layout, ctx_items = _qc_questions(ex)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise _MalformedQCInput from error
+    state = {"target": {"id": f"m{mid}", "role": "target",
+                        "text": msg["body_text"]},
+             "context": [{"id": qid, "role": "extracted_item",
+                          "text": text}
+                         for qid, text in ctx_items.items()]}
+
+    # Answers kept from an earlier window that Jev stopped; only the rest is asked.
+    binding = {"hash": art[1], "source_artifact_id": art[2],
+               "extract_version": extract_llm.EXTRACT_VERSION,
+               "questions": mcs_util.payload_hash({"questions": questions, "state": state})}
+    answered = _wait_answers(db, pid, mid, binding, questions)
+
+    return _QCInput(art, ex, questions, layout, state, binding, answered)
+
+
+def qc_work_due(db, scfg, now, due_by, *, checkpoint=None):
+    """Whether a pending QC would ask the judge at least one question."""
+    from mcs_queries import paused
+
+    projects = scfg["project_ids"]
+    scope, scope_params = qc_scope_sql(now)
+    jobs = db.execute(
+        "SELECT j.project_id,j.message_id,j.payload,j.attempts FROM fetch_jobs j "
+        "JOIN messages m ON m.message_id=j.message_id AND m.project_id=j.project_id "
+        f"WHERE j.kind=? AND j.state='pending' AND j.next_try<=? AND {scope}",
+        (QC_JOB_KIND, due_by, *scope_params))
+    for job in jobs:
+        if checkpoint is not None:
+            checkpoint()
+        if projects is not None and job["project_id"] not in projects:
+            continue
+        if not 0 <= job["attempts"] < runtime.attempt_limit(runtime.parse_payload(job)):
+            continue
+        try:
+            prepared = _qc_input(db, job, now)
+        except (TypeError, ValueError, RecursionError, OverflowError):
+            continue
+        if prepared is None:
+            continue
+        if prepared.questions.keys() - prepared.answered.keys() and not paused(db, job["project_id"]):
+            return True
+    return False
+
+
 def _process_qc_job(ledger, scfg: dict, job, jev_client,
                     deadline: float, reserve_fn=None,
                     cfg_path: str | None = None,
@@ -374,44 +473,13 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
         return "done" if runtime.transition(ledger, token, "done") \
             else "stale"
 
-    scope, scope_params = qc_scope_sql(time.time())
-    msg = ledger.db.execute(
-        f"SELECT content_hash,body_text,{scope} AS qc_eligible FROM messages m"
-        " WHERE message_id=?", (*scope_params, mid)).fetchone()
-    if msg is None:
-        return done()
-    # A queued job whose post aged past the window is
-    # completed without evaluation rather than audited late.
-    if not msg["qc_eligible"]:
-        return done()
-    source = ledger.db.execute(
-        "SELECT a.artifact_id,a.content,json_extract(a.meta,'$.hash') AS hash "
-        "FROM messages m JOIN artifacts a ON a.artifact_id="
-        f"{qc_source_id(version=extract_llm.EXTRACT_VERSION)} "
-        "WHERE m.message_id=?", (mid,)).fetchone()
-    if source is None:
-        return done()
-    art = (source["content"], source["hash"], source["artifact_id"])
-    payload = runtime.parse_payload(job)
-    if not is_current(payload) or payload.get("source_artifact_id") != art[2] \
-            or payload.get("hash") != art[1] \
-            or payload.get("ver") != extract_llm.EXTRACT_VERSION:
-        return done()  # the seed pass will queue the new extraction
     try:
-        ex = json.loads(art[0] or "{}")
-    except (ValueError, TypeError, RecursionError):
+        prepared = _qc_input(ledger.db, job, time.time())
+    except _MalformedQCInput:
         return "failed"
-    if not isinstance(ex, dict):
+    if prepared is None:
         return done()
-    try:
-        questions, layout, ctx_items = _qc_questions(ex)
-    except (TypeError, ValueError, RecursionError):
-        return "failed"
-    state = {"target": {"id": f"m{mid}", "role": "target",
-                        "text": msg["body_text"]},
-             "context": [{"id": qid, "role": "extracted_item",
-                          "text": text}
-                         for qid, text in ctx_items.items()]}
+    art, ex, questions, layout, state, binding, answered = prepared
 
     def guard(stage):
         if skip_reason is not None and not local_judge(scfg):
@@ -431,12 +499,6 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
             load_cfg=load_config, parse_cfg=runtime_config,
             source_fingerprint=f"{art[1]}:{art[2]}", current_source=current_source,
             stage=stage)
-
-    # Answers kept from an earlier window that Jev stopped; only the rest is asked.
-    binding = {"hash": art[1], "source_artifact_id": art[2],
-               "extract_version": extract_llm.EXTRACT_VERSION,
-               "questions": mcs_util.payload_hash({"questions": questions, "state": state})}
-    answered = _wait_answers(ledger.db, pid, mid, binding, questions)
 
     def drop_wait():
         ledger.db.execute("DELETE FROM artifacts WHERE kind=? AND project_id=? AND message_id=?",
@@ -468,7 +530,8 @@ def _process_qc_job(ledger, scfg: dict, job, jev_client,
                 QC_ARTIFACT, json.dumps(content, ensure_ascii=False),
                 project_id=pid, message_id=mid, model=jev.model_in_use(scfg),
                 meta=meta)
-            _drop_stale_qc(ledger, mid, art[1], new_requests=meta.get("jev_requests") if qc == "done" else 0)
+            external_requests = meta.get("jev_requests") if qc == "done" and not local_judge(scfg) else 0
+            _drop_stale_qc(ledger, mid, art[1], new_requests=external_requests)
             if not runtime.transition_tx(ledger, token, "done"):
                 raise runtime.RuntimeStale("qc:write")
 
