@@ -1067,6 +1067,7 @@
     "saveFailed",
     "saveRecord",
     "setFormRequirements",
+    "settleDrafts",
     "staffLabel",
     "staffLoginIssue",
     "staffOptionLabel",
@@ -2197,6 +2198,7 @@
      "leaveEditors",
      "recordProblems",
      "restrictToActor",
+     "settleDrafts",
      "staffLabel",
      "trackEditor",
      "visitActualGroup",
@@ -6939,6 +6941,50 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_record_checklist.js",
+   "provides": [
+    "RECORD_CHECK_ROWS",
+    "RECORD_SAVE_DELAY",
+    "visitRecordChecklist"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt",
+     "reviewField"
+    ],
+    "record_forms.js": [
+     "changedField",
+     "leaveEditors",
+     "trackEditor"
+    ],
+    "homecare.js": [
+     "HC_ERRORS",
+     "hc",
+     "hcPost",
+     "refreshAfterWrite"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxSelect"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatientHeading"
+    ],
+    "pharmacy_visit_choices.js": [
+     "pharmacyChoiceField"
+    ],
+    "pharmacy_conversation.js": [
+     "visitRecordDraft"
+    ],
+    "pharmacy_records.js": [
+     "PHARMACY_RECORD_FIELDS",
+     "RECORD_WRITE_STALE",
+     "recordVisitLabel"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_chart_copy.js",
    "provides": [
     "CHART_COPY_CORRECTED",
@@ -7731,6 +7777,9 @@
     ],
     "pharmacy_routes.js": [
      "pharmacyRouteSuggestions"
+    ],
+    "pharmacy_record_checklist.js": [
+     "visitRecordChecklist"
     ],
     "pharmacy_report_outputs.js": [
      "pharmacyReportOutputs"

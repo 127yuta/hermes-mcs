@@ -129,7 +129,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
       if (!pending && root.hidden) return readBack();
     };
-    const close = switching => leaveEditors(root, () => {
+    // A draft that saves by itself is sent before the question about unsaved input.
+    const close = switching => Promise.resolve(settleDrafts(root, () => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       settling?.disconnect();
@@ -158,7 +159,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (row.version !== startVersion) return reload();
       // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
       if (root.outdated && !switching) return reload(true);
-    }, {current: () => root.isConnected}).catch(fail);
+    }, {current: () => root.isConnected}))).catch(fail);
     root.closeRun = () => close(true);
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");
@@ -172,6 +173,11 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       state,
       el("button", "閉じる", "text-button", {type: "button", onclick: () => close(false)}));
     if (details.children.length > 1) head.append(details);
+    // Allergies and the caution stay in sight at every stage, not only while preparing.
+    const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
+    const caution = row.caution_note || person.caution_note;
+    if (allergy || caution) head.append(el("div", null, "visit-run-safety", {role: "note", "aria-label": "アレルギーと注意事項"},
+      allergy, caution && el("p", "注意事項　" + caution, "visit-caution")));
     if (!row.manual_destination) head.append(visitTagLine(row, current));
     const body = el("div", null, "visit-run-body");
     const foot = el("div", null, "visit-run-foot");
@@ -242,8 +248,6 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (!index) {
           if (handovers) section.append(el("h4", "訪問の目的"), el("p", visitPurposeText(row)), handovers);
           section.append(kv([...contacts, ["予定のメモ", row.note]]));
-          const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
-          if (allergy) section.append(allergy);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
@@ -300,16 +304,16 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: () => show(1)}));
       }
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || stages[index+1].label + "へ", "button button-primary", {
-        type: "button", onclick: () => {
+        type: "button", onclick: () => settleDrafts(section, () => {
           if (held(section)) {
             status.textContent = unsaved;
             clearWhenSaved(section);
             return;
           }
-          if (!active()) return;
+          if (!active() || section.hidden) return;
           if (!index && flow?.depart()) return flow.departNow(() => show(index+1));
           show(index+1);
-        }}));
+        })}));
       body.scrollTop = 0;
       heading.focus();
     };
@@ -398,8 +402,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   const reset = guardForm(form, title, dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });
-  form.onsubmit = event => {
-    event.preventDefault();
+  const record = () => {
     if (!active() || !allowed() || actions.controls.disabled) return;
     if (flow?.incomplete()) {
       actions.message.textContent = "足りない記録を確かめてください。";
@@ -455,6 +458,11 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
       // The shared action keeps the controls locked on an unknown outcome or a stale version.
       return setCompleting(false, actions.controls.disabled);
     });
+  };
+  // A draft that saves by itself is in the ledger before this asks whether other input is unsaved.
+  form.onsubmit = event => {
+    event.preventDefault();
+    return settleDrafts(root, record);
   };
   return area;
 }

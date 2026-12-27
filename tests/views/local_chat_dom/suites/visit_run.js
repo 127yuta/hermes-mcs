@@ -45,12 +45,17 @@ async function checkVisitRun() {
       control: (row, reload, afterSave) => {updated = afterSave; return null;},
       review: async () => null,
     });
-    const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子", phone: "000-1111"});
+    const start = run("visitRunButton")(visit, () => {}, {name: "合成 花子", phone: "000-1111", caution_note: "合成の注意",
+      allergies: {items: []}});
     box.append(start);
     await start.onclick();
     parts.keep(box.querySelector(".visit-voice"));
     await settle();
     assert.match(content(box), /合成 花子/);
+    // Allergies and the caution belong to the head: they stay in sight at every stage.
+    const safety = box.querySelector(".visit-run-head").querySelector(".visit-run-safety");
+    assert.match(content(safety), /アレルギー・副作用：確認の記録なし[\s\S]*注意事項　合成の注意/, "an unrecorded check is said, not left out");
+    assert.equal(box.querySelector(".visit-run-body").querySelector(".visit-run-safety"), null);
     assert.match(content(box), /合成の目的、合成の一言/);
     assert.match(content(box), /合成の申し送り/);
     assert.match(content(box), /電話\s*000-1111/);

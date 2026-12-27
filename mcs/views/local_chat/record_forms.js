@@ -111,6 +111,14 @@ function restrictToActor(control, allowed) {
 }
 
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
+// Parts that save by themselves finish their pending save before a screen asks about unsaved input.
+// With nothing pending the screen moves on in the same turn, as it does without such a part.
+function settleDrafts(root, proceed) {
+  const pending = [...(root?.querySelectorAll?.('[data-autosave="true"]') || [])]
+    .filter(part => part.dataset.unsaved === "true" && part.saveNow);
+  return pending.length ? Promise.all(pending.map(part => part.saveNow())).then(proceed) : proceed();
+}
+
 function guardForm(form, label, onChange = null) {
   const inputs = () => [...form.querySelectorAll("input, select, textarea")];
   const value = input => input.type === "checkbox" || input.type === "radio" ? input.checked : input.value;

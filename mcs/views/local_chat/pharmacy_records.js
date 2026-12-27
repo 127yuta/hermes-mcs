@@ -527,7 +527,9 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
 function visitRecordLogin() {
   return el("p", "訪問記録の下書きを作るには、常駐モードでログインしてください。", "hc-quiet");
 }
-function pharmacyRunRecord(visit, current) {
+// ``residuals`` is the count of each medicine. ``checklist`` draws the open draft as the visit's list of questions and
+// puts the count with the question about leftovers; without it the draft is the register's form.
+function pharmacyRunRecord(visit, current, residuals = null, checklist = null) {
   const patientId = visit.patient_id;
   const editable = canDraftClinical();
   return pharmacyPart("訪問記録", current, () => Promise.all([
@@ -541,11 +543,16 @@ function pharmacyRunRecord(visit, current) {
       if (candidates.length > 1 || (record && !matches(record)) ||
           (editable && (!matches(data) || data.record_version !== (record?.version ?? null))))
         return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
-      if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
+      if (record?.status === "confirmed")
+        return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record), residuals);
       if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),
-        record && el("div", null, "", el("p", "下書き保存済み"), pharmacyRecordContents(record)), visitRecordLogin());
+        record && el("div", null, "", el("p", "下書き保存済み"), pharmacyRecordContents(record)), visitRecordLogin(), residuals);
+      if (checklist) {
+        const list = checklist(patientId, visit, record, limits, reload, data, {leftover: residuals});
+        return el("div", null, "", pharmacyRunDiff(visit, current, list), list);
+      }
       const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
       if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
-      return el("div", null, "", pharmacyRunDiff(visit, current, form), form);
+      return el("div", null, "", pharmacyRunDiff(visit, current, form), form, residuals);
     }).box;
 }

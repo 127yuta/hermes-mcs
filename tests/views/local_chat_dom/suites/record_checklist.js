@@ -1,0 +1,178 @@
+"use strict";
+// The visit's draft record as a list of questions that saves by itself (pharmacy_record_checklist.js).
+const assert = require("node:assert/strict"), vm = require("node:vm");
+const {document, sandbox, content, button, settle, runTimers} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {visitParts} = require("./visit_parts");
+
+const VISIT = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-02", version: 2};
+
+// One checklist on the page, with every write recorded. ``answer`` decides what the ledger says to a write.
+async function withChecklist(test, {record = null, choiceData = null, extras = {}} = {}) {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc");
+  const old = {actor: hc.actor, meta: hc.meta};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const host = document.createElement("div"), parts = visitParts(), posts = [];
+  document.body.append(host);
+  const h = {host, posts, reads: 0, answer: null};
+  try {
+    hc.actor = 1;
+    hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}};
+    sandbox.api = async () => ({});
+    let version = record?.version || 0;
+    sandbox.hcPost = async (op, body, options) => {
+      posts.push([op, JSON.parse(JSON.stringify(body))]);
+      if (h.answer) return h.answer(op, body, options);
+      const data = {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: ++version, ...body.values}};
+      assert.ok(options.quiet && options.verify(data), "the saved draft is checked against this visit and the next version");
+      return data;
+    };
+    const limits = Object.fromEntries(run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+    h.list = parts.keep(sandbox.visitRecordChecklist(4, VISIT, record, limits, () => {h.reads++;}, choiceData, extras));
+    host.append(h.list);
+    await settle();
+    h.field = name => h.list.querySelector(`[name="${name}"]`);
+    h.type = (name, value, kind = "input") => {
+      const input = h.field(name);
+      if (input.type === "checkbox") input.checked = value; else input.value = value;
+      input.dispatchEvent(new sandbox.Event(kind, {bubbles: true}));
+    };
+    h.status = () => content(h.list.querySelector(".record-check-status"));
+    h.rows = () => h.list.querySelectorAll(".record-check").map(row => content(row.querySelector("summary")));
+    await test(h);
+  } finally {
+    await runTimers();
+    for (const control of sandbox.editingControls(host)) sandbox.trackEditor(control, false);
+    parts.close();
+    host.remove();
+    Object.assign(hc, old); Object.assign(sandbox, saved);
+  }
+}
+
+// A closed row already says what is written in it, in the words of the record itself.
+async function checkRowsSayWhatIsWritten() {
+  const leftover = document.createElement("div");
+  leftover.textContent = "合成の残薬の数";
+  await withChecklist(async h => {
+    const rows = h.list.querySelectorAll(".record-check");
+    assert.equal(rows.length, 9);
+    assert.deepEqual([...h.list.querySelectorAll("textarea, select")].map(input => input.name).sort(),
+      Array.from(vm.runInContext("PHARMACY_RECORD_FIELDS", sandbox), ([key]) => key).sort(), "every field of the record, once");
+    assert.match(content(h.list), /0 \/ 9 項目に記入/);
+    assert.ok(h.rows().slice(0, 8).every(text => /未記入/.test(text)));
+    assert.match(h.rows()[8], /確定時に必須.*患者個別の確認結果・今後の留意点/s);
+    assert.match(content(rows[2]), /残薬・残薬の調整の要否[\s\S]*合成の残薬の数/, "the count sits with the question about leftovers");
+    assert.equal(h.list.querySelector("form"), null, "a part with a form of its own can sit inside a row");
+    h.type("adherence", "合成の\n服用状況");
+    h.type("leftover_adjustment", "needed", "change");
+    h.type("patient_specific", "合成の確認");
+    assert.match(h.rows()[1], /記入あり.*合成の 服用状況/s);
+    assert.match(h.rows()[2], /記入あり.*要る/s);
+    assert.match(h.rows()[8], /記入あり.*合成の確認/s);
+    assert.match(content(h.list), /3 \/ 9 項目に記入/);
+    h.type("leftover_none", true, "change");
+    assert.match(h.rows()[2], /残薬なし/);
+  }, {extras: {leftover}});
+}
+
+// A change is saved as a draft by itself: first a create, then updates against the version just saved.
+async function checkChangesSaveByThemselves() {
+  await withChecklist(async h => {
+    assert.equal(h.status(), "");
+    h.type("adherence", "合成の服用状況");
+    assert.match(h.status(), /自動で保存します/);
+    assert.ok(sandbox.hasEditors(h.host), "the change counts as unsaved until the ledger has it");
+    assert.deepEqual(h.posts, [], "typing waits for a pause");
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    const [op, body] = h.posts[0];
+    assert.equal(op, "pharmacy/visit-record.create");
+    assert.deepEqual([body.values.visit_id, body.values.patient_id, body.expected_visit_version], [3, 4, 2]);
+    assert.equal(body.values.adherence, "合成の服用状況");
+    assert.equal(body.values.leftover_none, 0);
+    assert.ok(!("inference_request" in body) && !("id" in body));
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+    assert.equal(h.reads, 0, "saving never redraws the list under the writer");
+    assert.equal(h.field("adherence").value, "合成の服用状況");
+
+    h.type("guidance", "合成の指導", "change");
+    await runTimers();
+    assert.deepEqual(h.posts[1][0], "pharmacy/visit-record.update");
+    assert.deepEqual([h.posts[1][1].id, h.posts[1][1].expected_version], [9, 1]);
+    h.type("guidance", "合成の指導 2");
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual([h.posts[2][1].expected_version, h.posts[2][1].values.guidance], [2, "合成の指導 2"]);
+    await runTimers();
+    assert.equal(h.posts.length, 3, "nothing is sent when nothing has changed");
+
+    // A sentence still being converted is not sent.
+    h.field("points").dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("points", "ごうせい");
+    await runTimers();
+    assert.equal(h.posts.length, 3);
+    h.field("points").value = "合成";
+    h.field("points").dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts[3][1].values.points, "合成");
+  });
+}
+
+// A contradiction is not saved, and a write whose result is unknown or stale is never sent again.
+async function checkRefusedAndLostSaves() {
+  await withChecklist(async h => {
+    h.type("leftover", "合成の残薬");
+    h.type("leftover_none", true, "change");
+    await runTimers();
+    assert.deepEqual(h.posts, []);
+    assert.match(h.status(), /保存できていません。残薬を記入する場合は「残薬なしを確認」を外してください。/);
+    h.type("leftover_none", false, "change");
+    h.answer = async () => {throw Object.assign(new Error("合成の通信失敗"), {code: "network", fields: []});};
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    assert.match(h.status(), /保存できていません（合成の通信失敗）。入力は残しています。/);
+    assert.ok(sandbox.hasEditors(h.host));
+    assert.equal(h.field("leftover").value, "合成の残薬");
+    h.answer = null;
+    await button(h.list, "もう一度保存").onclick();
+    assert.equal(h.posts.length, 2);
+    assert.match(h.status(), /下書き保存済み/);
+  });
+  for (const [code, text] of [["outcome_unknown", /保存できたか確認できません/], ["version_conflict", /記録がほかで変わったため保存していません/]]) {
+    await withChecklist(async h => {
+      h.answer = async () => {throw Object.assign(new Error("合成"), {code, fields: []});};
+      h.type("support", "合成の支援", "change");
+      await runTimers();
+      assert.match(h.status(), text);
+      assert.ok(button(h.list, "画面を読み直す"));
+      assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled), "the input stays to be read, not to be sent");
+      assert.equal(h.field("support").value, "合成の支援");
+      h.type("support", "合成の支援 2", "change");
+      await runTimers();
+      await sandbox.settleDrafts(h.host, () => {});
+      assert.equal(h.posts.length, 1);
+      assert.ok(sandbox.hasEditors(h.host));
+    }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2}});
+  }
+}
+
+// A tap is saved with its code beside the prose, as the register's form does.
+async function checkTapsAreSavedWithTheirCodes() {
+  const choiceData = {fields: {adherence: [{code: "ok", label: "飲めている"}, {code: "missed", label: "飲み忘れあり"}]},
+    choices: {}, single: [], conflicts: {}, previous: null};
+  await withChecklist(async h => {
+    button(h.list, "飲み忘れあり").onclick();
+    assert.equal(h.field("adherence").value, "飲み忘れあり");
+    assert.match(h.rows()[1], /記入あり.*飲み忘れあり/s);
+    await runTimers();
+    assert.deepEqual(h.posts[0][1].choices, {adherence: ["missed"]});
+    assert.equal(h.posts[0][1].values.adherence, "飲み忘れあり");
+  }, {choiceData});
+}
+
+module.exports = [
+  whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
+  whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
+  whenPharmacy(collected("RC-3 checkRefusedAndLostSaves", checkRefusedAndLostSaves)),
+  whenPharmacy(collected("RC-4 checkTapsAreSavedWithTheirCodes", checkTapsAreSavedWithTheirCodes)),
+];
