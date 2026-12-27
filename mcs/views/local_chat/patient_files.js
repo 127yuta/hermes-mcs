@@ -103,6 +103,7 @@ function fileForm(patient, rules, reload, documentTitle = "") {
     source, info, kinds, title, day, el("button", "登録内容を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const clearDraft = guardForm(form, "写真・書類の登録");
+  bindEditorDraft(form, ["fileMetadata", patient.patient_id, patient.version, documentTitle]);
   form.onsubmit = event => {
     event.preventDefault();
     const file = picker.files[0];

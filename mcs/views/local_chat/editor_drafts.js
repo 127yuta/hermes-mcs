@@ -113,7 +113,7 @@ function editorDraftTransport({request, status, live, restored}) {
 // Keep recovery separate from the ledger. Only explicitly bound editors can send a draft.
 // No key, value or receipt is written to browser storage, a URL or analytics.
 const editorDrafts = new WeakMap();
-const draftSelector = 'textarea, select:not([multiple]), input[type=checkbox][data-draft-choice], input:is([type=text],[type=tel],[type=date],[type=time],[type=datetime-local],[type=number],[type=email],:not([type]))';
+const draftSelector = 'textarea, input[type=hidden][data-draft-dates], select:not([multiple]), input[type=checkbox][data-draft-choice], input:is([type=text],[type=tel],[type=date],[type=time],[type=datetime-local],[type=number],[type=email],:not([type]))';
 function draftFields(form) {
   return [...form.querySelectorAll(draftSelector)].filter(field =>
     field.closest("[data-draft-bound]") === form && !field.readOnly &&
@@ -195,6 +195,7 @@ function bindEditorDraft(form, identity) {
           const [i, text] = pair, field = fields[i];
           return Number.isInteger(i) && field && !field.matches(":disabled") &&
             (field.type === "checkbox" ? typeof text === "boolean" : typeof text === "string") &&
+            (!field.draftAccept || field.draftAccept(text)) &&
             (!field.options || [...field.options].some(o => !o.disabled && o.value === text));
         });
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
@@ -270,4 +271,5 @@ function bindEditorDraft(form, identity) {
     else active?.stream.stop();
     note.remove();
   }});
+  if (form.contains(document.activeElement)) begin();
 }
