@@ -9132,6 +9132,7 @@
     "messageMatchesActiveFilters",
     "mountHandoverTab",
     "mountNotificationsTab",
+    "offerMentionDirectory",
     "openBriefFeed",
     "openTaskView",
     "patientCollabCard",
@@ -9387,6 +9388,7 @@
      "collabState",
      "freshMessageDraft",
      "getActorMessageDraft",
+     "offerMentionDirectory",
      "refreshActiveCollabTab",
      "textMentions"
     ]
