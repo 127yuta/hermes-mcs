@@ -345,3 +345,57 @@ def test_unverified_origins_and_pending_papers_are_not_missing_arrivals(world):
     assert _tallies(db, "2026-12-15", patients=[first]) == {RECEIVED: (1, 0)}
     _receive(db, actor, imported, "2026-12-16", "合成医院")
     assert _tallies(db, "2026-12-17", patients=[imported]) == {RECEIVED: (1, 0)}
+
+
+def test_runout_ack_is_bound_to_prescription_version_and_both_dates(world):
+    db, actor, pid = world
+    today = "2026-12-05"
+    key = _issue(db, actor, pid, "2026-12-01", 14)
+    _enable(db, RUNOUT)
+    visit = _visit(db, actor, pid, "2026-12-17")
+
+    def active():
+        return [row["notice_id"] for row in notices.listing(db, REGISTRY, today)["items"] if row["rule"] == RUNOUT]
+
+    def mark():
+        notice, = active()
+        notices.ack(db, {"notice_id": notice, "note": "合成の理由", "_registry": REGISTRY, "today": today}, actor=actor)
+        assert not active()
+        return notice
+
+    original = mark()
+    later = _visit(db, actor, pid, "2026-12-25")
+    visits.update(db, REGISTRY, later["visit_id"], {"visit_date": "2026-12-26"}, expected_version=1, actor=actor)
+    assert not active()
+    visits.update(db, REGISTRY, visit["visit_id"], {"visit_date": "2026-12-20"}, expected_version=1, actor=actor)
+    with pytest.raises(ValueError, match="not_found"):
+        notices.ack(db, {"notice_id": original, "note": "合成の遅着", "_registry": REGISTRY, "today": today}, actor=actor)
+    moved = mark()
+    pharmacy_supply.adjust(db, {"patient_id": pid, "kind": "runout", "adjusted_on": "2026-12-13",
+                                "reason": "合成の変更", "basis_prescription_id": key}, actor=actor, registry=REGISTRY)
+    corrected = mark()
+    prescriptions.void(db, key, "duplicate", "", expected_version=1, actor=actor)
+    assert not active()
+    prescriptions.restore(db, key, "合成の復元", expected_version=2, actor=actor)
+    restored, = active()
+    assert len({original, moved, corrected, restored}) == 4
+
+
+def test_voided_link_suppresses_overdue_until_the_paper_is_reconciled(world):
+    db, actor, pid = world
+    today = "2026-12-20"
+    _enable(db, OVERDUE)
+    for source in ("合成A院", "合成B院"):
+        _issue(db, actor, pid, "2026-12-01", 14, hospital=source)
+    newer = _issue(db, actor, pid, "2026-12-19", 14, hospital="合成A院")
+    for _ in range(2):
+        paper = _receive(db, actor, pid, "2026-12-19")
+        with transaction(db):
+            pharmacy_receipts.link_tx(db, paper["receipt_id"], newer, expected_version=1, actor=actor)
+    assert _rules(db, today).count(OVERDUE) == 1
+    prescriptions.void(db, newer, "duplicate", "", expected_version=2, actor=actor)
+    assert OVERDUE not in _rules(db, today)
+    assert _tallies(db, today) == {"受取あり・処方元未照合": (1, 0)}
+    prescriptions.restore(db, newer, "合成の復元", expected_version=3, actor=actor)
+    assert _rules(db, today).count(OVERDUE) == 1
+    assert "受取あり・処方元未照合" not in _tallies(db, today)
