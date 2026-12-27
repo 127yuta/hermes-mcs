@@ -91,6 +91,8 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
     result = {'local_done': 0, 'local_deferred': 0}
     active = {'local': True, 'ocr': True}
     local_blocked = False
+    scan = attachment_ocr.OcrScan()
+    skipped_overlap = False
     limited = False
     while any(active.values()) and time.monotonic() < deadline - 5:
         if writer_lock.restart_intent_active(DATA):
@@ -159,14 +161,21 @@ def _drain_stages(ledger, cfg, generation, deadline, reasons, observed, *, live_
                 else:
                     with writer_lock.capture_writer_refusal() as ocr_diagnostic:
                         stage_diagnostic = ocr_diagnostic
-                        raw = attachment_ocr.run_pending(ledger, cfg, limit=1, deadline=deadline - 5,
+                        previous = len(scan.unbindable)
+                        raw = attachment_ocr.run_pending(ledger, cfg, limit=1, deadline=deadline - 5, scan=scan,
                             **({"retry_failed_before": retry_failed_before} if retry_failed_before is not None else {}))
                     for key, value in raw.items():
                         if key == 'reason' and value is None and result.get('reason') is not None:
                             continue
                         result[key] = result.get(key, 0) + value if key in _RAW_COUNTS else value
-                    active['ocr'] = (any(raw.get(key, 0) for key in ('complete', 'empty', 'failed', 'unsupported'))
-                                     and not raw.get('deferred') and raw.get('reason') is None)
+                    added = len(scan.unbindable) - previous
+                    progress = added or any(raw.get(key, 0) for key in ('complete', 'empty', 'failed', 'unsupported'))
+                    # The history lane can repeat the priority lane's entire page.
+                    # Allow just one such empty pass between advances, never an ordinary deferral.
+                    skipped_overlap = (not progress and not skipped_overlap and scan.full_overlap
+                                       and raw.get('queue_status') == 'partial')
+                    active['ocr'] = bool((progress or skipped_overlap) and raw.get('deferred', 0) == added
+                                         and raw.get('reason') is None)
                     if raw.get('complete') and not local_blocked:
                         active['local'] = True
             except Exception as stage_error:
