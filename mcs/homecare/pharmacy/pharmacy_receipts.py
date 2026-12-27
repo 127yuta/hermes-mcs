@@ -169,6 +169,15 @@ def change_tx(db, op, body, *, actor):
     return after
 
 
+def entry_candidate(db, patient, receipt, version):
+    """Only the selected unlinked receipt at its reviewed version, without files, notes or instructions."""
+    rows = db.execute(
+        "SELECT receipt_id,patient_id,version,institution,prescriber,received_at,issued_on,channel "
+        "FROM pharmacy_rx_receipts WHERE receipt_id=? AND patient_id=? AND version=? "
+        "AND prescription_id IS NULL AND cancelled_at IS NULL", (receipt, patient, version))
+    return {"items": [dict(row) for row in rows]}
+
+
 def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:

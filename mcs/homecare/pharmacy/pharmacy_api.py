@@ -451,6 +451,17 @@ def _read_inquiry_timeline(db, params, ctx):
 
 
 def _read_receipts(db, params, ctx):
+    if "id" in params or "version" in params:
+        if params.keys() - {"patient", "id", "version", "scope", "actor"}:
+            raise ValueError("bad_request")
+        patient, receipt, version = (_id(params.get(key)) for key in ("patient", "id", "version"))
+        actor = (ctx.actor_context or {}).get("staff_id") or _optional_id(params.get("actor"))
+        if actor is not None:
+            require_actor(db, actor)
+        selected = homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor)
+        if selected is not None and patient not in selected:
+            return {"items": []}
+        return receipts.entry_candidate(db, patient, receipt, version)
     return receipts.listing(db, params, allowed=ctx.allowed, pending=False)
 
 
