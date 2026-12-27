@@ -5,11 +5,12 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 from mcs_util import payload_hash
-from pharmacy_state_comparisons import moment
+from pharmacy_state_comparisons import moment, source_identity
 
 _REASONS = {"closed": "通所休業のため持参先を確認", "change": "支援者の変更に伴う役割の確認",
             "absent": "支援者不在時の分担を確認", "away": "外泊先での支援を確認",
-            "discharge": "退院後の管理方法を確認", "move": "転居後の管理場所を確認"}
+            "discharge": "退院後の管理方法を確認", "readmission": "再入院後の管理方法を確認",
+            "move": "転居後の管理場所を確認"}
 
 
 def applies(row, event):
@@ -21,7 +22,7 @@ def applies(row, event):
         return False
     if not moment(row) or moment(row)[:10] > event["day"]:
         return False
-    if event["kind"] in ("discharge", "move"):
+    if event["kind"] in ("discharge", "readmission", "move"):
         return row["item"] in ("medication", "assistance") and c["role"] not in ("unknown", "none")
     if (c["role"] in ("unknown", "none") or c["scene"] == "unknown" or
             (c["role"], c["scene"], c["place"]) != (event["role"], event["scene"], event["place"])):
@@ -29,34 +30,52 @@ def applies(row, event):
     return event["kind"] != "closed" or c["role"] == "carry"
 
 
-def _targets(items, event):
-    by_scope = defaultdict(list)
+def _scopes(items, events):
+    # A corrected source can still need the same checks. Never copy its prior confirmation into the view.
+    previous = {}
+    for event in events:
+        if event["kind"] == "confirm":
+            previous.setdefault((source_identity(event["sources"][0]), event["item"]), event["scope"])
     for row in items:
-        if applies(row, event):
-            c = row["confirmation"]
+        if row["confirmation"]:
+            yield row, row
+        elif row["needs_review"]:
+            scope = previous.get((source_identity(row["source"]), row["item"]))
+            if scope:
+                yield row, dict(row, confirmation=scope)
+
+
+def _targets(scopes, event):
+    by_scope = defaultdict(list)
+    for row, basis in scopes:
+        if applies(basis, event):
+            c = basis["confirmation"]
             identity = (row["item"], row["subject"], c["target"], c["role"], c["scene"], c["place"])
-            by_scope[identity].append(row)
+            by_scope[identity].append((moment(basis), row))
     for candidates in by_scope.values():
-        latest = max(map(moment, candidates))
-        yield sorted((row for row in candidates if moment(row) == latest), key=lambda row: row["key"])
+        latest = max(stamp for stamp, _ in candidates)
+        yield sorted((row for stamp, row in candidates if stamp == latest), key=lambda row: row["key"])
 
 
 def pending(items, periods, events):
     resolved = {e["subject_key"] for e in events if e["kind"] == "review"}
     today = homecare_visits.site_today()
     checks = []
+    scopes = list(_scopes(items, events)) if periods else []
     for event in periods:
         if event["kind"] not in _REASONS:
             continue
-        for rows in _targets(items, event):
+        origin = ("transition_id",) if "transition_id" in event else ("exception_id", "rule_id", "rule_version")
+        premise = {k: event[k] for k in (*origin, "version", "kind", "day")}
+        for rows in _targets(scopes, event):
             row = rows[0]
-            premise = {k: event[k] for k in ("exception_id", "version", "rule_id", "rule_version", "kind", "day")}
             key = payload_hash(["state-review", premise, [(r["key"], r["version"]) for r in rows]])
             if key in resolved:
                 continue
             planned = event["status"] == "planned"
             future = event["day"] > today
-            status = "stale" if event["stale"] else "future" if future else "planned" if planned else "due"
+            stale = event["stale"] or any(r["needs_review"] for r in rows)
+            status = "stale" if stale else "future" if future else "planned" if planned else "due"
             checks.append(dict(key=key, version=1, reason=_REASONS[event["kind"]], item=row["item"], label=row["label"],
                                day=event["day"], premise=premise, status=status, planned=planned,
                                rows=[r["key"] for r in rows], sources=[r["source"] for r in rows]))

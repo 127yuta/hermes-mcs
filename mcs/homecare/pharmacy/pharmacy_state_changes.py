@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from mcs_util import payload_hash
+from pharmacy_state_baselines import needs_check
 from pharmacy_state_comparisons import comparable, conditions, measured, moment, number
 
 
@@ -31,7 +32,7 @@ def _evaluate(group, basis, latest, complete):
         return ("no_baseline" if group["unset"] else "not_comparable"), group["reason"], None
     if not latest:
         return "unconfirmed", "基準より後の観察は未確認です", None
-    if latest.get("disputed") or latest.get("recheck") or latest.get("counterpart_cancelled"):
+    if needs_check(latest):
         return "unconfirmed", "観察の違いと前提を確認してください", None
     if not comparable(latest):
         return "unconfirmed", "今回の観察は未確認です", None
@@ -60,10 +61,15 @@ def changes(data):
         members = [index[key] for key in group["members"]]
         candidates = [r for r in members if moment(r) > last and r["source_kind"] != "quoted"]
         current = max(candidates, key=lambda r: (moment(r), r["key"]), default=None)
-        # A known minute cannot put an observation after a date-only report on the same day.
-        if current and moment(current)[:10] == last:
+        # A minute does not order another observation known only to the day, including a basis that day.
+        unordered = event and current and len(moment(current)) > 10 and any(
+            r["source_kind"] != "quoted" and moment(r) == moment(current)[:10] for r in members)
+        complete = data["available"] and data["status"] == "ok"
+        if unordered:
             current = None
-        decision, reason, delta = _evaluate(group, basis, current, data["available"] and data["status"] == "ok")
+        decision, reason, delta = _evaluate(group, basis, current, complete)
+        if unordered and complete:
+            reason = "同日の観察の順番を確認してください"
         if current and any(row is not current and moment(row) == moment(current) and
                            (row["confirmation"]["value"] != current["confirmation"]["value"] or
                             conditions(row) != conditions(current)) for row in candidates):

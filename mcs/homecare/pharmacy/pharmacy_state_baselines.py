@@ -6,7 +6,6 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 import pharmacy_life
-from snapshot_access import table_exists
 from mcs_util import payload_hash
 from pharmacy_state_comparisons import comparable, conditions, measured, moment, number
 
@@ -18,7 +17,21 @@ def periods(db, patient):
     result = [dict(kind="hospital", day=row["started_on"], through=row["ended_on"] or "9999-12-31",
                  id=row["absence_id"], version=row["version"]) for row in homecare_absences.for_patient(db, patient)
             if row["kind"] == "hospital"]
-    if table_exists(db, "pharmacy_life_exceptions") and db.execute(
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' "
+                                       "AND name IN ('pharmacy_discharge_entries','pharmacy_life_exceptions')")}
+    if "pharmacy_discharge_entries" in tables:
+        for row in db.execute("""
+                SELECT coalesce(e.original_id,e.entry_id) AS transition_id,e.version,
+                       json_extract(e.details,'$.discharged_on') AS discharged,
+                       json_extract(e.details,'$.readmitted_on') AS readmitted
+                FROM pharmacy_discharge_entries e WHERE e.patient_id=? AND e.transition_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries n WHERE n.previous_id=e.entry_id)
+                  AND coalesce(json_extract(e.details,'$.cancelled_on'),'')=''""", (patient,)):
+            for field, kind in (("discharged", "discharge"), ("readmitted", "readmission")):
+                if row[field]:
+                    result.append(dict(kind=kind, day=row[field], transition_id=row["transition_id"],
+                                       version=row["version"], current=True, status="confirmed", stale=False))
+    if "pharmacy_life_exceptions" in tables and db.execute(
             "SELECT 1 FROM pharmacy_life_exceptions WHERE patient_id=? LIMIT 1", (patient,)).fetchone():
         result.extend(row for row in pharmacy_life.exceptions(db, patient)
                       if row["current"] and row["status"] != "cancelled")
@@ -28,7 +41,7 @@ def periods(db, patient):
 def affected(row, event):
     if row["item"] not in _PERIOD_ITEMS:
         return False
-    if event["kind"] in ("hospital", "discharge"):
+    if event["kind"] in ("hospital", "discharge", "readmission"):
         return True
     scope = row.get("confirmation") or {}
     if event["kind"] == "move":
@@ -47,14 +60,20 @@ def boundary(row, periods, start, end):
         if event.get("status") == "planned" or event.get("stale"):
             continue
         if start < event["day"] <= end:
-            return "療養の条件が変わりました"
+            return {"discharge": "退院後のため基準を再確認してください",
+                    "readmission": "再入院後のため基準を再確認してください"}.get(event["kind"], "療養の条件が変わりました")
     return ""
+
+
+def needs_check(row):
+    """Apply the same unresolved-evidence rule to the basis and the observation compared against it."""
+    return any(row.get(flag) for flag in ("disputed", "recheck", "counterpart_cancelled", "counterpart_missing"))
 
 
 def _eligible(row):
     scope = row["confirmation"] or {}
-    return (comparable(row) and not row.get("disputed") and not row.get("recheck") and row["state"] != "conflicting" and scope.get("condition") not in ("", "不明")
-            and (number(scope["value"]) is None or measured(row)))
+    return (comparable(row) and not needs_check(row) and row["state"] != "conflicting"
+            and scope.get("condition") not in ("", "不明") and (number(scope["value"]) is None or measured(row)))
 
 
 def _identity(row):
@@ -116,19 +135,43 @@ def choose(group, values, decision, periods):
     return group["item"], [r["source"] for r in rows], scope
 
 
+def _visible_streams(visible, events):
+    """Older keys included all rooms. Reuse a stream only through visible, originally selected evidence."""
+    latest = {}
+    for event in events:
+        if event["kind"] != "baseline":
+            continue
+        saved = [visible.get(ref["key"]) for ref in event["scope"]["observations"]]
+        if not saved or not all(saved) or [row["source"] for row in saved] != event["sources"]:
+            continue
+        identity = _identity(saved[0])
+        if all(_identity(row) == identity for row in saved):
+            latest.setdefault(identity, event)  # newest first, including withdrawals
+    return latest
+
+
 def groups(patient, items, events, periods, links):
     """Only visible rows enter the candidates. Never return the saved value of a changed source."""
+    visible = {row["key"]: row for row in items if row["confirmation"]
+               and row["source"]["link"] == links.get(row["source"]["row_key"], 0)}
     buckets = defaultdict(list)
-    for row in items:
-        if row["confirmation"]:
-            buckets[_identity(row)].append(row)
-    latest = {e["subject_key"]: e for e in events if e["kind"] == "baseline"}
+    for row in visible.values():
+        buckets[_identity(row)].append(row)
+    latest = _visible_streams(visible, events)
+    used = {event["subject_key"] for event in events if event["kind"] == "baseline"}
     result = []
     today = homecare_visits.site_today()
     for identity, rows in buckets.items():
-        key = payload_hash(["state-baseline", patient, sorted(links.items()), *identity])
+        event = latest.get(identity)
+        if event:
+            key = event["subject_key"]
+        else:
+            # A later selection in a wider scope may have moved the old stream to different evidence.
+            # Do not expose its version or append to it. Each row key already pins that room's link.
+            key = payload_hash(["state-baseline", patient, *identity, sorted(row["key"] for row in rows)])
+            while key in used:
+                key = payload_hash(["state-baseline", key])
         candidates = sorted((row for row in rows if _eligible(row)), key=lambda row: (moment(row), row["key"]))
-        event = latest.get(key)
         active = None
         reason = "普段の基準は未設定" if candidates else "比較条件が不足しています"
         if event and event["decision"] != "withdrawn":
