@@ -854,6 +854,90 @@ class SemanticRevival(unittest.TestCase):
                 self.db.execute("UPDATE messages SET parent_id=NULL WHERE message_id=1")
                 check({}, 3, other)
 
+    def rescue_arrival(self):
+        import notify_flush
+        first = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
+        row = self.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (first,)).fetchone()
+        notify_flush.hold_event(self.ledger, row, {}, reason="pre_send_failure")
+        rescue = self.db.execute("SELECT max(event_id) FROM notify_outbox WHERE kind='new_messages'").fetchone()[0]
+        self.assertGreater(rescue, first)
+        return first, rescue
+
+    def test_rescue_inherits_the_hold_but_preserves_other_targets_and_real_arrivals(self):
+        first, rescue = self.rescue_arrival()
+        origin = partial(semantic_notice.origin_event_id, self.db, 1)
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1)
+        self.assertEqual(origin([1]), rescue)
+        self.assertTrue(clear(rescue, [1, 2]))
+        self.ledger.outbox_hold(self.add_bound_notice(first), "send_outcome_unknown")
+        for strict in (False, True):
+            self.assertIsNone(origin([1], for_revival=strict))
+            self.assertEqual(origin([2], for_revival=strict), rescue)
+        self.assertFalse(clear(rescue, [1, 2]))
+        self.assertTrue(clear(rescue, [2]))
+        other = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        self.assertEqual(origin([1]), other)
+        self.assertTrue(clear(other, [1]))
+
+    def test_a_hold_on_the_rescue_blocks_the_original_when_its_transport_reopens(self):
+        first, rescue = self.rescue_arrival()
+        self.ledger.outbox_hold(self.add_bound_notice(rescue, degraded=True), "send_outcome_unknown")
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET state='pending',progress=NULL,next_try=0 WHERE event_id=?",
+                            (first,))
+        self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, first, [2]))
+        self.assertIsNone(semantic_notice.unconsumed_arrival(
+            self.db, 1, [1], for_revival=True, recorded_origin={"event_id": first, "source": "unread"}))
+
+    def test_changed_rescue_reference_cannot_become_an_independent_arrival(self):
+        earlier = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
+        first, rescue = self.rescue_arrival()
+        query = "SELECT payload FROM notify_outbox WHERE event_id=?"
+        payload = json.loads(self.db.execute(query, (rescue,)).fetchone()[0])
+        original = json.loads(self.db.execute(query, (first,)).fetchone()[0])
+
+        def blocked():
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+            self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, rescue, [1]))
+
+        with self.db:
+            for altered in (original, {**payload, "rescue_of": earlier}, {**payload, "rescue_of": False},
+                            {**payload, "rescue_of": rescue}, {**payload, "source": "probe"},
+                            {**payload, "message_ids": [1]}, {**payload, "notification_free": True}):
+                self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (json.dumps(altered), rescue))
+                blocked()
+            self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (json.dumps(payload), rescue))
+            for edit in ({"rescue_of": earlier}, {"source": "probe"}, {"message_ids": [2]}, {"notification_free": True}):
+                self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?",
+                                (json.dumps({**original, **edit}), first))
+                blocked()
+            self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (json.dumps(original), first))
+            self.db.execute("DELETE FROM notification_outbox_idempotency WHERE event_id=?", (rescue,))
+            blocked()
+
+    def test_unsent_card_dispatch_failure_preserves_the_summary_origin(self):
+        import notify_flush
+        for raised in (False, True):
+            with self.subTest(raised=raised):
+                event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+                with self.db:
+                    self.db.execute("UPDATE notify_outbox SET attempts=? WHERE event_id=?",
+                                    (notify_flush.PRE_SEND_MAX_ATTEMPTS, event))
+                query = "SELECT * FROM notify_outbox WHERE event_id=?"
+                row = self.db.execute(query, (event,)).fetchone()
+                notify_flush._record_dispatch_failure(self.ledger, row, {"failed": 0}, raised=raised, sealed=None)
+                for strict in (False, True):
+                    self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict), event)
+                self.assertTrue(semantic_notice.delivery_hold_clear(self.db, 1, event, [1]))
+                held = json.loads(self.db.execute(query, (event,)).fetchone()["progress"])
+                for damage in ({"sent": ["42"], "next": 1}, {"sending": 1}, {"invalid_progress": "bad"},
+                               {"hold_reason": "send_outcome_unknown"}):
+                    with self.db:
+                        self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?",
+                                        (json.dumps({**held, **damage}), event))
+                    self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+                    self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, event, [1]))
+
     def test_held_receipt_database_errors_propagate(self):
         event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
         notice = self.add_bound_notice(event)
