@@ -747,12 +747,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const targets = data => Object.entries(data || {}).filter(([key]) => key.endsWith("_id") || key === "version");
-  if (kind !== "communication-confirmation" && kind !== "series") {
+  function bindCurrentDraft() {
+    if (kind === "communication-confirmation" || kind === "series") return;
+    const source = current;
     const allowed = () => kind !== "visit" ||
-      ((record?.status !== "done" || canChangeDoneVisit(record.kind)) &&
+      ((source?.status !== "done" || canChangeDoneVisit(source.kind)) &&
         (form.querySelector('[name="status"]').value !== "done" || canChangeDoneVisit(form.querySelector('[name="kind"]').value)));
-    bindEditorDraft(form, ["record", kind, record ? "edit" : "new", targets(record), targets(fixed), targets(defaults)], allowed);
+    bindEditorDraft(form, ["record", kind, source ? "edit" : "new", targets(source), targets(fixed), targets(defaults)], allowed);
   }
+  bindCurrentDraft();
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;
   if (actions) form.append(actions);
@@ -852,7 +855,15 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     }
     pendingCreate = null;
     current = data.record;
-    if (kind === "patient") syncRequirements?.();
+    if (kind === "patient") {
+      // The retained form must match the next read, including text normalized by the server.
+      const saved = patientFields(current);
+      for (const [key] of spec) {
+        const field = form.querySelector(`[name="${key}"]`);
+        if (saved && field && Object.hasOwn(saved, key)) field.value = saved[key];
+      }
+      syncRequirements?.();
+    }
     // A successful status change clears the stored times. A failed refresh can
     // leave this editor mounted: never bring those old times back on the next edit.
     if (kind === "visit") {
@@ -870,6 +881,8 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     }
     if (creating && !arrange) for (const editor of editors) editor.node.remove();
     resetDraft();
+    // Clear the previous revision before binding edits to the saved one.
+    bindCurrentDraft();
     const close = form.closest?.(".hc-adder")?.querySelector(":scope > .text-button");
     if (close) close.textContent = "閉じる";
     if (!data.warnings?.length && form.isConnected) showNotice(creating ? "登録しました。" : "保存しました。", "done");

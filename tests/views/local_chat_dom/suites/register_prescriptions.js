@@ -731,7 +731,8 @@ async function checkRxPatientCaution() {
 async function checkPatientEditComparison() {
   const run = code => vm.runInContext(code, sandbox);
 
-  const original = {fetch: sandbox.fetch, api: sandbox.api, reviewAction: sandbox.reviewAction};
+  const original = {fetch: sandbox.fetch, api: sandbox.api, reviewAction: sandbox.reviewAction, bindEditorDraft: sandbox.bindEditorDraft};
+  const bindings = [];
   const before = {...Object.fromEntries(run("PATIENT_FORM").map(([key]) => [key, ""])), name: "合成 患者", patient_id: 1,
     version: 3, preferred_contact: "patient", phone: "000-001", status: "active", birth_date: null, caution_note: "変更前"};
   const saved = {...before, version: 4, phone: "000-002", address: "試験町", preferred_contact: "other", contact_phone: "000-005",
@@ -745,12 +746,16 @@ async function checkPatientEditComparison() {
     clock.now = () => Date.UTC(2026, 11, 17, 16);
     Object.assign(home, {scope: "all", scopeResolved: null, enabled: true, actor: 1, csrf: "synthetic",
       navLoaded: true, navCounts: {today: 0, visits: 0}});
+    sandbox.bindEditorDraft = (form, identity, allowed) => {
+      bindings.push([Object.fromEntries(identity[3]).version, form.querySelector('[name="phone"]').value]);
+      return original.bindEditorDraft(form, identity, allowed);
+    };
     sandbox.fetch = async (url, init) => {
       urls.push(url);
       const body = JSON.parse(init.body);
       writes.push(body);
       if (body.expected_version !== 4) return reply({error: "version_conflict"}, false, 409);
-      return reply({record: {...saved, ...body.values, version: 5}});
+      return reply({record: {...saved, ...body.values, phone: body.values.phone.trim(), version: 5}});
     };
     sandbox.api = async (path, params) => {
       reads.push([path, structuredClone(params)]);
@@ -815,6 +820,7 @@ async function checkPatientEditComparison() {
     assert.equal(writes.length, 1, "review never writes");
     const comparisons = Array(6).fill(["hc/patient", {patient: 1}]);
     assert.deepEqual(reads, comparisons);
+    type("phone", " 000-004 ");
     await save();
     await run("pendingBadges?.done");
     assert.deepEqual(reads, [...comparisons, ["followups", {badge: "counts"}], ["hc/days", {from: "2026-12-18", view: "badge"}]]);
@@ -823,6 +829,9 @@ async function checkPatientEditComparison() {
     assert.deepEqual(writes.map(row => [row.id, row.expected_version]), [[1, 3], [1, 4]]);
     assert.equal(writes[1].values.caution_note, "");
     assert.equal(refreshed[1].version, 5);
+    assert.deepEqual(bindings[0], [3, "000-001"]);
+    assert.deepEqual(bindings.at(-1), [5, "000-004"], "rebind the retained form to the saved version and normalized input");
+    assert.equal(input("phone").value, "000-004");
     assert.ok(!form.dataset.unsaved);
   } finally {
     clock.now = now;
