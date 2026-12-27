@@ -14,7 +14,7 @@ from clinical_chunking import PLAN_VERSION
 import local_llm
 from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select
 import mcs_util
-from mcs_queries import (current_extract_pred,
+from mcs_queries import (ELIGIBLE_MESSAGE, current_extract_pred,
                          json_or_null)
 from mcs_util import loads_dict
 from writer_lock import acquire_run_lock
@@ -192,7 +192,7 @@ def _revival_source_sql() -> str:
     return ("EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
             "AND (artifacts.project_id IS NULL OR "
             "(typeof(artifacts.project_id)='integer' AND artifacts.project_id=m.project_id)) "
-            "AND m.body_state IS NOT 'deleted' "
+            f"AND {ELIGIBLE_MESSAGE} "
             f"AND (json_type({safe},'$.hash') IS NULL OR json_extract({safe},'$.hash')=m.content_hash))")
 
 
@@ -236,13 +236,15 @@ def _revival_metadata(raw, created, now):
 
 
 def _revival_group(db, mid, size, now, encoding, deadline):
-    """Preflight the same decoding and update as the writer, retaining only counts."""
+    """Preflight the planned update and retain costs and counts without the payload."""
+    before = time.monotonic()
     rows = _revival_snapshot(db, mid, encoding, deadline)
+    read_cost = time.monotonic() - before
     plan = _plan_revival(rows, now, encoding, deadline)
     if plan is None:
         return None
     preferred, capped, updates = plan
-    return size, preferred, capped, len(updates)
+    return size, preferred, capped, len(updates), read_cost
 
 
 def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768, history_limit=256):
@@ -294,13 +296,13 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
             decision = decisions[mid]
             if decision is None:
                 continue
-            count, preferred, capped, needed = decision
+            count, preferred, capped, needed, read_cost = decision
             if source != preferred:
                 continue
             if capped:
                 skipped += 1
                 continue
-            candidates.setdefault(mid, (count > 1, aid, mid, needed))
+            candidates.setdefault(mid, (count > 1, aid, mid, needed, read_cost))
             if len(candidates) >= REVIVE_MAX * 4:
                 break
     # The captured high-water row might have been removed since the previous visit.
@@ -310,7 +312,7 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
         after = highwater
     # Singletons can use residual space. Among larger histories, avoid
     # repeatedly postponing the first undecided post behind smaller ones.
-    groups = [(needed, aid, mid) for _, aid, mid, needed in sorted(candidates.values())]
+    groups = [(needed, aid, mid, cost) for _, aid, mid, needed, cost in sorted(candidates.values())]
     return groups, after, highwater, skipped
 
 
@@ -461,23 +463,46 @@ def revive_failed(ledger, now: float | None = None, *, started: float | None = N
     return out
 
 
+def _defer_revival_head(db, after, highwater, finish):
+    """Defer only the leading run of one post until the next sweep, without reading its JSON."""
+    head = None
+    with contextlib.closing(db.execute(
+            "SELECT artifact_id, CASE WHEN typeof(message_id)='integer' THEN message_id END "
+            f"FROM artifacts WHERE kind='{KIND}' AND artifact_id>? AND artifact_id<=? "
+            "ORDER BY artifact_id LIMIT 256", (after, highwater))) as rows:
+        for aid, mid in rows:
+            _check_revival_time(finish)
+            if mid is None or (head is not None and mid != head):
+                break
+            head, after = mid, aid
+    return after
+
+
 def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
     """Reserve separate time for writes and the last fully classified scan position."""
     _check_revival_time(scan_deadline)
     cursor_kind = "extract_retry_scan"
     exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
+    previous = after, highwater
     _check_revival_time(scan_deadline)
     with db:
         db.execute("BEGIN")
         groups, after, highwater, out["skipped_cap"] = _revival_window(
             db, now, after, highwater, deadline=scan_deadline)
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
-    for index, (needed, first, mid) in enumerate(groups):
+    deferred = False
+    for index, (needed, first, mid, read_cost) in enumerate(groups):
         try:
             _check_revival_time(write_deadline)
             # Use the estimate only to defer. A fresh plan still governs
             # every write, including growth since the scan transaction.
             if out["revived"] + needed > REVIVE_MAX:
+                after = min(after, first - 1)
+                continue
+            # Budget for the same snapshot before and after the write.
+            # Do not start an expensive transaction at the expense of its checkpoint.
+            if time.monotonic() + 2 * read_cost >= write_deadline:
+                deferred = True
                 after = min(after, first - 1)
                 continue
             if not _writer_current(full=True):
@@ -498,8 +523,15 @@ def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
         except _RevivalDeadline:
             # Singletons were processed first. An earlier multi-row post
             # may still be pending even when the current ID is larger.
-            after = min(after, min(aid for _, aid, _ in groups[index:]) - 1)
+            after = min(after, min(aid for _, aid, _, _ in groups[index:]) - 1)
+            deferred = True
             break
+    # Retry an interrupted position first. If the same fixed sweep stalls
+    # again, give later posts a turn. Resetting the sweep revisits this one.
+    if (not out["revived"] and after < highwater and (after, highwater) == previous
+            and (deferred or time.monotonic() >= scan_deadline)):
+        _check_revival_time(finish)
+        after = _defer_revival_head(db, after, highwater, finish)
     if after >= highwater:
         after = highwater = 0
     if exists or highwater:
