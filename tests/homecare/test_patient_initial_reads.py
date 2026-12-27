@@ -5,6 +5,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from types import SimpleNamespace
+from urllib.parse import quote
 from unittest.mock import patch
 
 import homecare_api
@@ -18,6 +20,7 @@ import homecare_store
 import homecare_team
 import homecare_visits
 import local_chat_homecare
+import local_chat_search
 import pharmacy_api
 import pharmacy_coverages
 import pharmacy_prescriptions
@@ -163,13 +166,40 @@ class PatientInitialReadsTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "invalid_initial_read"):
                 self.read("patient", params)
 
-    def test_contact_sources_still_respect_scope_and_are_logged_after_unlinking(self):
-        homecare_links.link(self.db, 1, 22, actor=self.actor)
+    def _professional(self, project=22, *, decision=None):
+        if decision is None:
+            decision = homecare_links.history_heads(self.db, patient_id=1)[1]
         self.db.execute(
             "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
-            "organization,linked_by,linked_at) VALUES(1,22,50,'staff','合成 他職種','看護師','合成 訪問室',?,1)",
-            (self.actor,))
+            "organization,linked_by,linked_at,patient_link_id) "
+            "VALUES(1,?,?,'staff','合成 他職種','看護師','合成 訪問室',?,9999999999,?)",
+            (project, project + 50, self.actor, decision))
+
+    def _search_contacts(self, rooms, *, allowed=None, projects=None, patients=None, reads=1):
+        server = SimpleNamespace(tailnet_host=None, homecare=self.path, homecare_registry=self.registry,
+                                 allowed=allowed, snapshot="synthetic")
+        with patch.object(local_chat_homecare, "mcs_patients", return_value=rooms) as load:
+            answer = local_chat_search.grouped(server, "group=contacts", [quote("訪問室")],
+                                               user=None, projects=projects, patients=patients)
+        self.assertEqual(load.call_count, reads)
+        self.assertEqual(answer["missing"], [])
+        self.assertEqual(len(answer["groups"]), 1)
+        self.assertEqual(answer["groups"][0]["count"], len(answer["items"]))
+        return answer
+
+    def test_contact_sources_still_respect_scope_and_are_logged_after_unlinking(self):
+        homecare_links.link(self.db, 1, 22, actor=self.actor)
+        self._professional()
         params = {"patient": "1", "register": "1"}
+        rooms = [{"project_id": 22, "karte_id": 2, "project_type": "medical", "is_archived": 0,
+                  "patient_name": "合成 同名"}]
+        initial = homecare_api.read(self.db, "patient", params, registry=self.registry, mcs_patients=lambda: rooms)
+        self.assertIn("合成 他職種", repr(initial))
+        self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, initial), (22, [22]))
+        self.assertEqual([r["title"] for r in self._search_contacts(rooms)["items"]], ["合成 他職種"])
+        for wrong in ({"is_archived": 1}, {"fetch_state": "forbidden"}, {"project_type": "group"}):
+            self.assertEqual(self._search_contacts([{**rooms[0], **wrong}])["items"], [])
+        self.assertEqual(self._search_contacts([])["groups"][0]["problem"], "incomplete")
         homecare_links.unlink(self.db, 1, 22, actor=self.actor)
         for scope in ({11}, {22}):
             answer = self.read("patient", params, allowed=scope)
@@ -178,14 +208,63 @@ class PatientInitialReadsTest(unittest.TestCase):
             self.assertNotIn("合成 他職種", repr(answer))
             self.assertIsNone(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer))
 
+        # A visible history still needs an audit entry even though it confers no contact access.
         answer = self.read("patient", params)
-        self.assertIn("合成 他職種", repr(answer))
+        self.assertNotIn("合成 他職種", repr(answer))
         self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer), (22, [22]))
+        self.assertEqual(self._search_contacts(rooms, reads=0)["items"], [])
+        for project in (11, 22):
+            homecare_links.link(self.db, 1, project, actor=self.actor)
+            for scope in ({11}, {11, 22}):
+                answer = homecare_api.read(self.db, "patient", params, registry=self.registry,
+                                           allowed=scope, mcs_patients=lambda: rooms)
+                self.assertNotIn("合成 他職種", repr(answer))
+                self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer),
+                                 (22, [22]) if 22 in scope else None)
+                self.assertEqual(self._search_contacts(rooms, allowed=scope, projects=scope, reads=0)["items"], [])
+            homecare_links.unlink(self.db, 1, project, actor=self.actor)
 
-        # A different active room restores patient access. The old contact still
-        # requires its own source in scope, even when no MCS history is visible.
-        homecare_links.link(self.db, 1, 11, actor=self.actor)
-        for scope, subject in (({11}, None), ({11, 22}, (22, [22]))):
-            answer = self.read("patient", params, allowed=scope)
-            self.assertEqual(local_chat_homecare.mcs_subject("GET", "patient", "patient=1", None, answer), subject)
-            self.assertEqual("合成 他職種" in repr(answer), subject is not None)
+    def test_contact_search_checks_the_original_room_of_an_automatic_pair(self):
+        rooms = []
+        for project, kind, patient in ((11, "medical", 1), (22, "patient", None)):
+            self.db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,"
+                            "registered_patient_id,created_at) VALUES(?,2,?,?,1)", (project, kind, patient))
+            rooms.append(dict(project_id=project, karte_id=2, project_type=kind, is_archived=0))
+        self._professional()
+        self._professional(11, decision=0)
+        self._professional(33)
+        rooms.append(dict(project_id=33, karte_id=3, project_type="medical", is_archived=0))
+        self.assertEqual([r["project_id"] for r in self._search_contacts(rooms)["items"]], [22])
+        for allowed, projects, patients in (({11}, None, None), (None, {11}, {1}), (None, {22}, {2})):
+            self.assertEqual(self._search_contacts(rooms, allowed=allowed, projects=projects,
+                                                   patients=patients, reads=0)["items"], [])
+        self.assertEqual(self._search_contacts([rooms[0]])["items"], [])
+        self.assertEqual(self._search_contacts([*rooms, {**rooms[1], "project_id": 44}])["items"], [])
+        self.db.execute("UPDATE patient_professionals SET ended_by=?,ended_at=1", (self.actor,))
+        self.assertEqual(self._search_contacts(rooms, reads=0)["items"], [])
+
+    def test_contact_search_never_infers_an_older_ledgers_missing_link_from_time(self):
+        homecare_links.link(self.db, 1, 22, actor=self.actor)
+        self._professional()
+        # The pre-0067 shape cannot establish the registration's decision.
+        self.db.execute("DROP INDEX patient_professional_active")
+        self.db.execute("ALTER TABLE patient_professionals DROP COLUMN patient_link_id")
+        result = self._search_contacts([], reads=0)
+        self.assertEqual(result["items"], [])
+        self.assertEqual(result["groups"][0]["problem"], "incomplete")
+
+    def test_contact_search_uses_same_publication_for_mixed_results(self):
+        homecare_links.link(self.db, 1, 22, actor=self.actor)
+        self._professional()
+        server = SimpleNamespace(tailnet_host=None, homecare=self.path, homecare_registry=self.registry,
+                                 allowed={22}, snapshot="synthetic")
+        rooms = [{"project_id": 22, "karte_id": 2, "project_type": "medical", "is_archived": 0}]
+        with patch.object(local_chat_search, "View") as view, patch.object(
+                local_chat_search.care_search_view.SnapshotSearch, "run", return_value={}), patch.object(
+                local_chat_search.local_chat_view, "patient_names", return_value=rooms) as names, patch.object(
+                local_chat_homecare, "mcs_patients") as reopen:
+            answer = local_chat_search.grouped(server, "group=all", [quote("訪問室")],
+                                               user=None, projects={22}, patients=None)
+            names.assert_called_once_with(view.return_value, {22})
+            reopen.assert_not_called()
+        self.assertEqual([r["title"] for r in answer["items"] if r["source"] == "contacts"], ["合成 他職種"])

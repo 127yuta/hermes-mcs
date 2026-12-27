@@ -9,6 +9,7 @@ import care_search_records
 import care_search_view
 import homecare_search
 import local_chat_homecare as hc
+import local_chat_view
 from mcs_view import View
 
 HEADER = "X-MCS-Search"
@@ -70,13 +71,22 @@ def grouped(server, query, headers, *, user, projects, patients):
                 pass
         if snapshot is None and read_snapshot:
             missing.append("snapshot")
+
+        def mcs_patients():
+            # Reuse the same publication for a mixed search. A contacts-only search opens it lazily.
+            if snapshot is not None:
+                return local_chat_view.patient_names(snapshot.view, projects)
+            if not read_snapshot:
+                return hc.mcs_patients(server.snapshot, projects)
+            return None
+
         if ledger is not None and results.group not in SNAPSHOT:
             try:
                 with hc.directory_snapshot(ledger) as db:
                     homecare_search.LedgerSearch(
                         db, results, registry=server.homecare_registry, allowed=server.allowed, patients=patients,
                         projects=projects, actor=actor, resident=resident,
-                        visible_posts=snapshot.visible_posts if snapshot else None).run()
+                        visible_posts=snapshot.visible_posts if snapshot else None, mcs_patients=mcs_patients).run()
             except (OSError, sqlite3.Error):
                 missing.append("ledger")
             if actor is None and results.group == "all":

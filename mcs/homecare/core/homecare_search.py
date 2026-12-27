@@ -8,8 +8,10 @@ import homecare_external_visits
 import homecare_links as links
 import homecare_notifications as notifications
 import homecare_organizations
+import homecare_professionals as professionals
 import homecare_profile_fields
 import homecare_records as records
+from homecare_store import in_values
 import homecare_tasks
 import sql_deadline
 
@@ -23,7 +25,8 @@ def _text(*parts):
 class LedgerSearch:
     """One read-only ledger transaction. Both launch scope and the current patient filter apply."""
 
-    def __init__(self, db, results, *, registry, allowed, patients, projects, actor, resident=False, visible_posts=None):
+    def __init__(self, db, results, *, registry, allowed, patients, projects, actor, resident=False,
+                 visible_posts=None, mcs_patients=None):
         self.db = db
         self.results = results
         self.registry = registry
@@ -37,6 +40,7 @@ class LedgerSearch:
         self.actor = actor
         self.resident = resident
         self.visible_posts = visible_posts
+        self.mcs_patients = mcs_patients
         self.deadline = time.monotonic() + LEDGER_SECONDS
 
     def rows(self, sql, args=()):
@@ -128,12 +132,7 @@ class LedgerSearch:
             self.patient_item("contacts", row, _text(relation, row["name"]), row["contact"], row["phone"],
                               row["started_on"], row["ended_on"], row["note"], at=row["updated_at"],
                               section="organizations", ended_on=row["ended_on"])
-        for row in self.patient_rows("patient_professionals", "x.project_id,x.name,x.profession,x.organization,"
-                                     "x.linked_at", where="x.ended_at IS NULL"):
-            if self.projects is not None and row["project_id"] not in self.projects:
-                continue
-            self.patient_item("contacts", row, row["name"], row["profession"], row["organization"],
-                              at=row["linked_at"], project_id=row["project_id"], section="organizations")
+        self._professionals()
         for row in self.patient_rows(
                 "patient_residencies", "x.room_label,x.started_on,x.ended_on,x.note,f.name,u.name AS unit_name",
                 join="JOIN facilities f ON f.facility_id=x.facility_id "
@@ -141,6 +140,38 @@ class LedgerSearch:
             self.patient_item("contacts", row, _text(row["name"], row["unit_name"], row["room_label"]),
                               row["started_on"], row["ended_on"], row["note"], at=row["started_on"],
                               section="basic", ended_on=row["ended_on"])
+
+    def _professionals(self):
+        """Only read names after checking the decision and the published owner of each source."""
+        if not any(r[1] == "patient_link_id" for r in self.db.execute("PRAGMA table_info(patient_professionals)")):
+            self.results.problem("contacts", "incomplete")
+            return
+        allowed = links.compose_scope(self.allowed, self.projects)
+        scope, args = self.patient_clause
+        candidates = [(pid, project, key) for pid, project, key in self.rows(
+            "SELECT p.patient_id,x.project_id,x.professional_id FROM patient_professionals x "
+            "JOIN patients p ON p.patient_id=x.patient_id WHERE x.ended_at IS NULL "
+            f"AND {professionals.current_link_sql('x')} {scope}", args)
+            if allowed is None or project in allowed]
+        if not candidates:
+            return
+        try:
+            rooms = self.mcs_patients() if self.mcs_patients else None
+        except (OSError, ValueError, sqlite3.Error):
+            rooms = None
+        if not rooms:
+            self.results.problem("contacts", "incomplete")
+            return
+        owners = professionals.verified_owners(
+            self.db, self.patients, {project for _, project, _ in candidates}, allowed=allowed, mcs_patients=lambda: rooms)
+        visible = [key for pid, project, key in candidates if owners.get(project) == pid]
+        if not visible:
+            return
+        marks, params = in_values(visible)
+        for row in self.patient_rows("patient_professionals", "x.project_id,x.name,x.profession,x.organization,"
+                                     "x.linked_at", where=f"x.professional_id IN ({marks})", args=params):
+            self.patient_item("contacts", row, row["name"], row["profession"], row["organization"],
+                              at=row["linked_at"], project_id=row["project_id"], section="organizations")
 
     def files(self):
         for row in self.patient_rows("patient_files", "x.file_id, x.title, x.format, x.taken_on, x.added_at",
