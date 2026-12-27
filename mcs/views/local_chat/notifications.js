@@ -665,7 +665,7 @@ function showNotifToast(item, extra = 0) {
     if (!toast.contains(event.relatedTarget)) startTimer(3500);
   });
   close.onclick = dismissToast;
-  body.onclick = () => {dismissToast(); openNotificationTarget(item, body);};
+  body.onclick = () => openNotificationTarget(item, body, dismissToast);
   head.append(close);
   toast.append(head, body);
   if (extra > 0) {
@@ -1302,7 +1302,7 @@ async function toggleItemBookmark(itemType, itemId) {
   return res;
 }
 
-async function openNotificationTarget(item, source = null) {
+async function openNotificationTarget(item, source = null, onLeave = null) {
   const actor = hc.actor;
   if (item.recipient_staff_id !== actor) return;
   // The same notification can also be opened from the page, a toast or the browser.
@@ -1315,6 +1315,8 @@ async function openNotificationTarget(item, source = null) {
   } finally {
     restoreFocus = finishFocus && finishFocus();
   }
+  // Returning to the settings draft must leave the alert available until its normal expiry.
+  onLeave?.();
   // Accepting the discard prompt releases the draft guard even if the page stays open.
   let section;
   if (item.entity_type === "mcs_message" && item.project_id && item.mcs_message_id) section = "mcs";
@@ -2114,6 +2116,10 @@ function renderNotifDrawer() {
     notifState.nextBefore = null;
     const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm({signal}));
     page.replaceChildren(head, body);
+    if (signal) globalThis.addEventListener?.("resize", () => {
+      const active = document.activeElement;
+      if (body.contains(active)) active.scrollIntoView({block: "nearest", inline: "nearest"});
+    }, {signal});
     return;
   }
 

@@ -1762,6 +1762,15 @@ async function checkNotificationPrefsDraft(run, findBtn) {
       assert.equal(run("notifState.open"), true);
     }
     assert.deepEqual(decisions.slice(1), ["未保存の入力があります", "未保存の入力があります"]);
+    const initialWrites = writes.length;
+    run('showNotifToast({recipient_staff_id:hc.actor, category:"message", severity:"urgent", title:"合成の再通知"})');
+    const alert = drawer.querySelector(".notif-toast");
+    await alert.querySelector(".notif-toast-body").onclick();
+    assert.equal(decisions.at(-1), "未保存の入力があります");
+    assert.ok(prefs(drawer) === drawerForm && sandbox.hasEditors(drawerForm));
+    assert.ok(drawer.contains(alert) && !alert.classList.contains("leaving"), "returning to settings retains the alert");
+    assert.equal(writes.length, initialWrites);
+    alert.remove();
     discard = true;
     await findBtn(drawer, "一覧へ").onclick();
     assert.equal(prefs(drawer), null);
