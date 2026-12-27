@@ -1475,9 +1475,11 @@ def _write_prescription_create(db, body, op, ctx):
     body = dict(body)
     sample = body.pop("entry_stats", None)
     if "request_key" not in body:
-        answer = _register_prescription(db, body, ctx, sample)
-        _consume_read(db, body)
-        return answer
+        # A read can expire before we know whether its registration committed.
+        # Only the dated receipt can establish that outcome without a second write.
+        if body.get("read") is not None:
+            raise InvalidFields(["request_key"])
+        return _register_prescription(db, body, ctx, sample)
     actor, staff_id = ctx.actor, ctx.staff_id
     if (staff_id is not None and (type(staff_id) is not int or staff_id != actor)
             or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
