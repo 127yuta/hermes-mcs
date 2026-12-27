@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "全体検索で同名の施設や関係機関を区別しやすくしました",
+  "summary": "同じ名前のユニットや担当者が並んでも、検索結果の施設IDや事業所IDを見てから目的の行を選べます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "施設一覧の見出しを読み上げるときも、施設名に続いて施設IDを伝えます。",
+    "検索する範囲と一致箇所の強調は変わりません。"
+  ],
+  "refs": ["mcs/views/local_chat/search_all.js", "mcs/views/local_chat/facilities.js"]
+}

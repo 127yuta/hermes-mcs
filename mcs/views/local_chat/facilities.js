@@ -214,7 +214,8 @@ function sortFacilityRows(rows, key) {
 // return from a resident's chart.
 function facilityCard(facility, patients, initial = "people", waiting = undefined, back = null) {
   const box = el("details", null, "card facility-card");
-  const label = el("div", null, "facility-name", el("strong", facility.name), el("span", `施設ID ${facility.facility_id}`, "hc-quiet"));
+  const identifier = `施設ID ${facility.facility_id}`;
+  const label = el("div", null, "facility-name", el("strong", facility.name), el("span", identifier, "hc-quiet"));
   if (!facility.active) label.append(chip("利用終了"));
   const away = facility.residencies.filter(stay => stay.absence_kind && stay.started_on <= siteToday());
   const head = el("summary", null, "facility-heading", label);
@@ -223,8 +224,8 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
   if (facility.absent) counts.append(chip(`今日不在 ${facility.absent}人`, "warn"));
   const future = facility.residencies.filter(stay => stay.started_on > siteToday()).length;
   if (future) counts.append(chip(`入居予定 ${future}件`));
-  // The heading is read out as the facility and its waiting count only; the address and other counts follow inside.
-  const named = text => head.setAttribute("aria-label", [facility.name, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
+  // Keep the visible identity in the spoken name when the waiting count changes.
+  const named = text => head.setAttribute("aria-label", [facility.name, identifier, facility.active ? "" : "利用終了", text].filter(Boolean).join("　"));
   named("");
   if (waiting !== undefined) {
     const slot = el("span", null, "facility-waiting");

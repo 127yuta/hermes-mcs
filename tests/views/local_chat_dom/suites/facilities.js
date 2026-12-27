@@ -844,8 +844,13 @@ async function checkFacilityBoard() {
   assert.match(cardText, /確認項目あり 1人（2件）・未集計 1人[\s\S]*次の施設訪問　予定なし/);
   assert.match(cardText, /合成 花子（201）/);
   assert.ok(card.querySelector(".board-panel"), "the board reuses the patient board's one-person-per-row phone layout");
-  // The heading reads out the facility and its waiting count only.
-  assert.equal(card.querySelector("summary").getAttribute("aria-label"), "見本ホーム　確認項目あり 1人（2件）・未集計 1人");
+  // Keep the same identifier as in search, including while the waiting count changes.
+  assert.equal(card.querySelector("summary").getAttribute("aria-label"), "見本ホーム　施設ID 2　確認項目あり 1人（2件）・未集計 1人");
+  const other = run('facilityCard({...facility, facility_id: 3, active: false}, [], null, "pending")');
+  const heading = other.querySelector("summary");
+  assert.equal(heading.getAttribute("aria-label"), "見本ホーム　施設ID 3　利用終了　確認項目 読み込み中");
+  other.showWaiting(null);
+  assert.equal(heading.getAttribute("aria-label"), "見本ホーム　施設ID 3　利用終了　確認項目 未取得");
   // The board's snapshot time, and the next round as plain text when none is planned.
   assert.match(content(card.querySelector(".facility-board-summary")), /次の施設訪問　予定なし/);
   assert.ok(!card.querySelector(".facility-next-round"));
