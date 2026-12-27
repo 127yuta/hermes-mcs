@@ -885,3 +885,75 @@ def test_commands_housekeeping_yields_run_lock_to_queued_tick(
     assert result["housekeeping_deferred"] is not None
     assert set(result["stage_elapsed_s"]) == {
         "cmd_recover", "cmd_drain", "cmd_int_drain", "cmd_int_drain_again"}
+
+
+@pytest.mark.parametrize("case", [
+    "ready", "expired", "restore", "journal", "update", "source", "config", "type_change", "regular", "busy", "open_tx",
+])
+def test_command_arriving_during_jobs_can_finish_before_derive(tmp_path, monkeypatch, case):
+    """Keep the collector lock, use the actual queue and verify the receipt before derive."""
+    from contextlib import nullcontext
+
+    import mcs_requests
+    import notify_spool
+
+    data = _point_run_check_at(tmp_path, monkeypatch)
+    _patch_run_check(monkeypatch, "CONF_PATH", str(tmp_path / "config.json"))
+    (data / "cmd").mkdir()
+    monkeypatch.setattr(command_drain, "drain_commands", lambda *args: None)
+    monkeypatch.setattr(run_check, "_collection_account_ok", lambda *args: True)
+    monkeypatch.setattr(run_check, "_stage_fetch", lambda *args: None)
+    monkeypatch.setattr(run_check, "_issue_periodic_summary", lambda *args: None)
+    monkeypatch.setattr(run_check, "_entry_code_current", lambda: case != "source")
+    source_hash = "ab" * 32
+    command_id = "00000000-0000-4000-8000-000000000013"
+    request = {"version": 1, "cmd": "ops.round_confirmation", "command_id": command_id,
+               "actor": "homecare:1", "human_confirmed": True, "project_id": 1,
+               "message_id": 100, "state": "confirmed", "source_hash": source_hash,
+               "reason": "合成の確認"}
+    now = [100.0]
+    monkeypatch.setattr(run_check.time, "monotonic", lambda: now[0])
+
+    def jobs(adapter, store, *args):
+        mcs_requests.enqueue(request, str(data / "cmd_int"))
+        if case == "expired":
+            now[0] = 580.0
+        elif case == "restore":
+            notify_spool.mark_restored(str(data), phase="awaiting_consent")
+        elif case == "journal":
+            (data / "update_state.json").write_text("invalid", encoding="utf-8")
+        elif case == "type_change":
+            (tmp_path / "config.json").write_text('{"deep_history":1}', encoding="utf-8")
+        elif case == "update":
+            (data / run_check.UPDATE_MARKER_NAME).touch()
+        elif case == "config":
+            (tmp_path / "config.json").write_text('{"deep_history":false}', encoding="utf-8")
+        elif case == "regular":
+            (data / "cmd" / "operator.json").touch()
+        elif case == "open_tx":
+            store.db.execute("BEGIN")
+
+    monkeypatch.setattr(run_check, "_run_jobs", jobs)
+    result = {"errors": []}
+    writer = mcs_requests.queue_lock(str(data / "cmd")) if case == "busy" else nullcontext()
+    with closing(ledger.Ledger(run_check.DB)) as store, writer:
+        with store.db:
+            store.db.execute("INSERT INTO messages(message_id,project_id,content_hash,body_state) VALUES(100,1,?,'full')",
+                             (source_hash,))
+        try:
+            cfg = {"deep_history": True} if case == "type_change" else {}
+            run_check._collect_or_drain(None, store, SimpleNamespace(), cfg, result, 580.0, 1, False, None)
+        except run_stage_budget.TickTransactionOpen:
+            assert case == "open_tx" and store.db.in_transaction
+            store.db.rollback()
+        else:
+            assert case != "open_tx"
+        receipts = store.db.execute("SELECT outcome FROM command_receipts WHERE command_id=?", (command_id,)).fetchall()
+        assert [row[0] for row in receipts] == (["applied"] if case == "ready" else [])
+        assert bool(list((data / "cmd_int").glob("*.json"))) == (case != "ready")
+        if case == "ready":
+            assert not result["errors"] and result["commands"] == 1
+            mcs_requests.enqueue(request, str(data / "cmd_int"))
+            run_check._drain_tick_commands(store, {}, result, 580.0)
+            assert store.db.execute("SELECT count(*) FROM command_receipts").fetchone()[0] == 1
+            assert store.db.execute("SELECT count(*) FROM round_confirmations").fetchone()[0] == 1

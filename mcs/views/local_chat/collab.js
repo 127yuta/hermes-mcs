@@ -1226,7 +1226,7 @@ function buildChecklistSection(task, statusLine, onRecordPatched) {
   };
   const drain = () => {
     const waiters = idleWaiters.splice(0);
-    if (blocked || changed) onRecordPatched(blocked ? null : currentTask, sentStepText ? {sentStepText} : {});
+    if (blocked || changed) onRecordPatched(blocked ? null : currentTask, {savedChecklist: !blocked, sentStepText});
     changed = false;
     sentStepText = null;
     for (const wake of waiters) wake();

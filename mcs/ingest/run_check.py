@@ -426,6 +426,10 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     _require_closed_transaction(ledger, result)
     command_drain.drain_commands(ledger, result)
     _require_closed_transaction(ledger, result)
+    _drain_interactions(ledger, cfg, result, root, deadline)
+
+
+def _drain_interactions(ledger, cfg, result, root, deadline):
     try:
         # interactive-notification command channel: plugin receipts
         # and card actions apply mid-tick, not just via the watcher
@@ -438,6 +442,38 @@ def _drain_tick_commands(ledger, cfg, result, deadline):
     except Exception as e:
         result["errors"].append(f"cmd_int: {type(e).__name__}")
     _require_closed_transaction(ledger, result)
+
+
+def _drain_after_jobs(ledger, cfg, result, deadline):
+    """Pick up interactions queued during slow history/attachment jobs, before derive.
+
+    The collector still owns the writer. Leave regular work (including operator
+    resolutions) and dependent interactions together for the normal ordered pass.
+    Never apply an interaction with a configuration superseded since tick entry.
+    """
+    import mcs_requests
+    import notify_spool
+    from mcs_util import canonical, load_config_checked
+
+    if time.monotonic() >= deadline:
+        return
+    root = notify_spool.data_root(ledger)
+    try:
+        if not any(name.endswith(".json") for name in os.listdir(notify_spool.notify_dirs(root)["cmd_int"])):
+            return
+        if (_entry_update_pending() or not _entry_code_current()
+                or notify_spool.restore_pending(root) is not None
+                or notify_spool.restore_writer_hold(root) is not None
+                or canonical(load_config_checked(CONF_PATH, missing_ok=True, wait=False)) != canonical(cfg)):
+            return
+        regular = os.path.join(root, "cmd")
+        with mcs_requests.queue_lock(regular, wait=False) as locked:
+            if not locked or any(name.endswith(".json") for name in os.listdir(regular)):
+                return
+    except (OSError, ValueError, TypeError, RecursionError):
+        return  # An unreadable queue or marker cannot justify an extra pass.
+    _run_stage(result, "jobs_interactions", deadline, _drain_interactions,
+               ledger, cfg, result, root, deadline)
 
 
 def _drain_human_commands(adapter, ledger, cfg, result, deadline):
@@ -1233,6 +1269,7 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
                adapter, ledger, args, cfg, result, deadline, seed_on,
                notify_max_age_s, ack_exclusions)
     _require_closed_transaction(ledger, result)
+    _drain_after_jobs(ledger, cfg, result, deadline)
 
 
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,

@@ -1275,6 +1275,51 @@ async function checkCollabPinDuringEdit(run) {
   }
 }
 
+async function checkTaskStepRefresh(run) {
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const state = run("collabState"), previous = {...state}, active = document.activeElement;
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    Object.assign(state, {tab: "tasks", focusId: null});
+    run("resetTaskFilters()");
+    const task = {task_id: 88, status: "in_progress", assignee_staff_id: 1, version: 1, title: "合成タスク",
+      checklist: [{id: 1, text: "合成手順", done: false}], checklist_total: 1, checklist_done: 0, comments: []};
+    const checked = {...task, version: 2, checklist: [{...task.checklist[0], done: true}], checklist_done: 1};
+    const note = () => host.querySelector(".collab-completion-note");
+    for (const refreshed of [null, 2, 3]) {
+      state.focusId = null;
+      let current = task, finish;
+      sandbox.api = async () => ({items: [current, {...task, task_id: 89}], counts: {}});
+      sandbox.hcPost = () => new Promise(resolve => {finish = resolve;});
+      await run("mountCollabFeed")(host, "tasks");
+      const check = host.querySelector(".collab-check-item").querySelector("input");
+      check.checked = true;
+      const pending = check.onchange();
+      await tick();
+      if (refreshed) {
+        current = {...checked, version: refreshed, bookmarked: true};
+        await state.reloadList();
+      }
+      note().value = "保存中に入力した完了メモ";
+      note().focus();
+      finish({record: checked});
+      await pending;
+      assert.match(content(host.querySelector(".feed-row")), /手順 1\/1/);
+      if (refreshed) assert.match(content(host.querySelector(".feed-card")), /しおり解除/, "a late checklist receipt cannot undo the bookmark");
+      assert.equal(note().value, "保存中に入力した完了メモ");
+      assert.equal(document.activeElement, note());
+      host.querySelectorAll(".feed-row")[1].onclick();
+      assert.equal(note().value, "", "a different task never inherits the memo");
+    }
+  } finally {
+    host.remove();
+    Object.assign(state, previous);
+    Object.assign(sandbox, saved);
+    document.activeElement = active;
+  }
+}
+
 async function checkFeedWriteOrder(run) {
   const api = sandbox.api, post = sandbox.hcPost, changed = sandbox.collabChanged;
   const state = run("collabState"), previous = {...state};
@@ -2052,6 +2097,7 @@ async function checkTenantCollabAndNotifications() {
     await checkCollabCardEditing(run);
     await checkCollabPinDuringEdit(run);
     await checkFeedWriteOrder(run);
+    await checkTaskStepRefresh(run);
     checkTaskFilterCombinations(run);
     await checkCollabSearchConsistency(run);
     await checkFeedDetailNavigation(run);
@@ -2843,6 +2889,47 @@ async function checkTenantCollabAndNotifications() {
       await new Promise(r => setImmediate(r));
       assert.equal(collabTaskRefreshes, beforeHiddenRefreshes + 1, "returning to visible refreshes the open collab tab");
 
+      const stack = document.getElementById("notif-toasts");
+      const arrivals = Array.from({length: 4}, (_, index) => ({
+        notification_id: index + 61, severity: "urgent", title: "緊急" + (index + 1), category: "mcs_urgent",
+        snoozed_due: true, snoozed_until: 1800000000,
+      }));
+      const old = {api: sandbox.api, hcPost: sandbox.hcPost, openNotifDrawer: sandbox.openNotifDrawer,
+        refreshVisibleNotifViews: sandbox.refreshVisibleNotifViews};
+      const previousDrawer = run("notifState"), savedDrawer = {...previousDrawer};
+      const receipts = [];
+      let opened = 0;
+      try {
+        sandbox.api = async kind => kind === "hc/notifications.poll"
+          ? {latest_id: 64, unread_total: 4, unread_urgent: 4, new_items: arrivals}
+          : {items: [], counts: {}};
+        sandbox.hcPost = async (op, body) => {receipts.push([op, Array.from(body.notification_ids)]);};
+        sandbox.openNotifDrawer = () => {opened++;};
+        sandbox.refreshVisibleNotifViews = () => {};
+        await run("pollNotifications({force: true})");
+        assert.deepEqual(receipts, [["notification.snooze-ack", [61, 62, 63, 64]]]);
+        assert.equal(stack.children.length, 3);
+        assert.doesNotMatch(content(stack), /緊急4/);
+        const more = findBtn(stack, "ほか1件・すべての通知へ");
+        assert.ok(more);
+        Object.assign(previousDrawer, {drawerFilter: "bookmarked", query: "合成の検索"});
+        more.onclick();
+        assert.equal(opened, 1);
+        assert.equal(previousDrawer.drawerFilter, "all");
+        assert.equal(previousDrawer.query, "");
+        assert.equal(receipts.length, 1, "the overview never marks individual notifications as read");
+        stack.replaceChildren();
+        sandbox.api = async () => ({latest_id: 68, unread_total: 4, unread_urgent: 3, quiet_active: true,
+          new_items: arrivals.map((item, index) => ({...item, notification_id: index + 65,
+            severity: index === 3 ? "normal" : "urgent"}))});
+        await run("pollNotifications({force: true})");
+        assert.equal(stack.children.length, 3);
+        assert.doesNotMatch(content(stack), /ほか1件|緊急4/, "quiet notifications stay out of the count");
+      } finally {
+        Object.assign(sandbox, old);
+        Object.assign(previousDrawer, savedDrawer);
+        stack.replaceChildren();
+      }
       const claimed = {task_id: 321, status: "in_progress", version: 2, assignee_staff_id: 1};
       for (const wrong of [null, {task_id: 999}, {status: "open"}, {version: 1}, {assignee_staff_id: 3}]) {
         let updates = 0;

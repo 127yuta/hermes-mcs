@@ -602,7 +602,7 @@ function showAggregateBrowserNotification(extraCount) {
   } catch {}
 }
 
-function showNotifToast(item) {
+function showNotifToast(item, extra = 0) {
   const stack = $("notif-toasts");
   if (!stack) return;
   if (notifState.quietActive && item.severity !== "urgent") return;
@@ -652,6 +652,17 @@ function showNotifToast(item) {
   body.onclick = () => {dismissToast(); openNotificationTarget(item);};
   head.append(close);
   toast.append(head, body);
+  if (extra > 0) {
+    const actor = hc.actor;
+    toast.append(el("button", `ほか${extra}件・すべての通知へ`, "text-button", {type: "button", onclick: () => {
+      if (closed || !stack.contains(toast) || actor !== hc.actor || !notifEnabled()) return;
+      return leaveNotificationPrefs($("notif-drawer"), () => {
+        dismissToast();
+        Object.assign(notifState, DRAWER_NOTIF_DEFAULTS, {drawerFilter: "all"});
+        openNotifDrawer($("notif-bell"));
+      });
+    }}));
+  }
   stack.prepend(toast);
   while (stack.children.length > 3) stack.lastElementChild.remove();
   startTimer();
@@ -861,9 +872,9 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
       const urgentAlerts = alertItems.filter(item => item.severity === "urgent");
       const regularAlerts = alertItems.filter(item => item.severity !== "urgent");
       if (!document.hidden) {
-        for (const item of [...urgentAlerts, ...regularAlerts].slice(0, 3)) {
-          showNotifToast(item);
-        }
+        // Toasts prepend: keep the overview on the bottom alert, even on a short screen.
+        const visible = notifState.quietActive ? urgentAlerts : [...urgentAlerts, ...regularAlerts];
+        visible.slice(0, 3).forEach((item, index) => showNotifToast(item, index === 0 ? visible.length - 3 : 0));
       }
       for (const item of urgentAlerts) showBrowserNotification(item);
       for (const item of regularAlerts.slice(0, 3)) showBrowserNotification(item);

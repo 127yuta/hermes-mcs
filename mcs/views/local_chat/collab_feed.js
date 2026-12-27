@@ -436,8 +436,18 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     field?.addEventListener("input", rememberEntry);
     const step = card.querySelector(".collab-check-add")?.querySelector("input");
     if (step) step.value = stepDrafts.get(id) || "";
+    // A checklist save can replace the same task while its completion memo is being typed.
+    // Keep the memo local to this mounted detail, never to another task or a reopened one.
+    const previousNote = restore && isTask ? cardHost.querySelector(".collab-completion-note") : null;
+    const note = previousNote && card.querySelector(".collab-completion-note");
+    const resumeNote = note && previousNote === document.activeElement;
+    if (note) note.value = previousNote.value;
     const reactionFocus = restore && !isTask ? restoreReactionLists(card) : null;
     cardHost.replaceChildren(card);
+    if (resumeNote) {
+      note.focus({preventScroll: true});
+      note.setSelectionRange?.(previousNote.selectionStart, previousNote.selectionEnd, previousNote.selectionDirection);
+    }
     reactionFocus?.focus({preventScroll: true});
     updatePosition();
     detail.scrollTop = top;
@@ -786,6 +796,19 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
     // A filter reset can clear the rows before a write returns. Re-read the
     // current feed in its own scope rather than inserting the old card.
     if (!row || !active()) return collabState.reloadList?.({background: true});
+    function clearSentStep() {
+      if (!opts.sentStepText || selection !== id) return;
+      const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
+      if (step?.value.trim() === opts.sentStepText) step.value = "";
+    }
+    // A later read can already include this save plus new comments or a changed status.
+    // Keep that row and its outstanding reads. An editor cancellation can replay the same object.
+    if (opts.savedChecklist && row.item !== record && Number.isSafeInteger(row.item.version) &&
+        (row.item.version > record.version || (row.item.version === record.version &&
+          Array.isArray(row.item.checklist) && row.item.checklist_total != null))) {
+      clearSentStep();
+      return;
+    }
     collabListReads.cancel();
     if (opts.archived) return remove(id);
     const rev = ++row.revision;
@@ -810,8 +833,7 @@ function mountCollabFeed(container, section, patient = null, screenSignal = null
           row.item = item;
           return;
         }
-        const step = cardHost.querySelector(".collab-check-add")?.querySelector("input");
-        if (opts.sentStepText && step?.value.trim() === opts.sentStepText) step.value = "";
+        clearSentStep();
         rememberEntry();
       }
       if (!matches(item) && !row.outside) {
