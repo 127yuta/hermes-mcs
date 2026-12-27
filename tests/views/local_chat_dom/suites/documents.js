@@ -1621,6 +1621,54 @@ async function checkReportMissingFinding() {
       assert.equal(reached.length, 1);
       assert.equal(h.posts.length, 0);
       current.remove();
+      h.review = () => true;
+      for (const [change, message] of [[{problems: ["link_changed"]}, /対応付けが変わりました/],
+        [{problems: ["unlinked_recipient"]}, /宛先の関係が変わりました/],
+        [{evidence: {[field.item]: [["pharmacy.visit_record", 55]]}}, /文書が変わりました/],
+        [{generated: false}, /文書が変わりました/]]) {
+        h.answers = [draft];
+        const stale = await open(h);
+        run("hc").page = stale;
+        const was = button(stale, action);
+        h.answers = [{...draft, ...change}];
+        await button(stale, "確定する").onclick();
+        await settle();
+        assert.equal(button(stale, action), null);
+        assert.match(content(stale), message);
+        assert.ok(button(stale, "画面を更新する"));
+        assert.notEqual(document.activeElement, was);
+        await was.onclick();
+        assert.equal(reached.length, 1);
+        assert.equal(h.posts.length, 0);
+        stale.remove();
+      }
+      for (const latest of [draft, {...draft, version: draft.version + 1, digest: "合成の次版"}]) {
+        const visits = reached.length, posts = h.posts.length;
+        h.answers = [draft, latest];
+        const compared = await open(h);
+        run("hc").page = compared;
+        h.write = async () => {throw Object.assign(new Error("不明"), {code: "outcome_unknown", fields: []});};
+        type(compared, "observed", "合成の記入途中");
+        await button(compared, "変更を保存").onclick();
+        await settle();
+        await button(compared, "最新の記録と比べる").onclick();
+        await settle();
+        const restored = button(compared, action);
+        assert.ok(restored);
+        assert.equal(button(compared, "確定する").disabled, true);
+        h.review = () => false;
+        const decisions = h.reviews.length;
+        await restored.onclick();
+        assert.equal(h.reviews.length, decisions + 1);
+        assert.equal(run("hasEditors")(compared), true);
+        assert.equal(named(compared, "observed").value, "合成の記入途中");
+        assert.equal(reached.length, visits);
+        h.review = () => true;
+        await restored.onclick();
+        assert.equal(reached.length, visits + 1);
+        assert.equal(h.posts.length, posts + 1);
+        compared.remove();
+      }
       for (const change of [{changed: [ref]}, {changed: null}, {generated: false}, {missing: ["observed"]},
         {evidence: {}}, {evidence: {[field.item]: [ref, ref]}}, {evidence: {[field.item]: [["pharmacy.prescription", 43]]}},
         {evidence: {[field.item]: [["pharmacy.visit_record", 0]]}}, {values: {[field.item]: "合成の記載"}}]) {

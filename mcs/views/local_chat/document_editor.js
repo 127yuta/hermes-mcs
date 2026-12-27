@@ -20,7 +20,8 @@ const DOCUMENT_PROBLEMS = {
   selection_changed: "書面に載せる内容の選び方が変わりました。「下書きを作り直す」を押してください。",
   adaptation_changed: "下書きに使った表し方が、今は使われていません。「下書きを作り直す」を押してください。",
   visit_changed: "対象の訪問の日付か状態が変わりました。訪問を確かめてから「下書きを作り直す」を押してください。",
-  link_changed: "患者の対応付けが変わりました。対応付けを確かめてから「下書きを作り直す」を押してください。",
+  link_changed: "患者の対応付けが変わりました。画面を更新して、対象の患者を確かめてください。",
+  unlinked_recipient: "患者と宛先の関係が変わりました。画面を更新して宛先を確かめてください。",
   invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
   drafter_unavailable: "この文書の種類は今は作り直せません。管理者に確認してください。",
   generation_running: "下書きを作成中です。しばらくしてから表示を更新してください。",
@@ -383,6 +384,8 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   }
   const layout = el("div", null, "document-layout", materials, form);
   const live = {record, saving: false, operating: false};
+  // Comparing an uncertain save can return a new object for the same document revision.
+  const revisionHere = () => here() && live.record.version === record.version && live.record.digest === record.digest;
   const missing = record.missing || [];
   const remedy = editable && documentKinds[record.kind]?.missingRule?.(record);
   const missingJump = el("button", `未記入の必須項目 ${missing.length}か所`, "text-button", {type: "button"});
@@ -394,14 +397,14 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
       "記録から作る欄です。元の記録を確かめてから「下書きを作り直す」を押してください。"};
   }).filter(Boolean));
   missingJump.onclick = () => markMissing();
-  const recovery = remedy && documentRuleRecovery(live, sources.get(remedy.item), remedy, here, intent);
+  const recovery = remedy && documentRuleRecovery(live, sources.get(remedy.item), remedy, revisionHere, intent);
   if (recovery) nodes.push(recovery.box);
   if (editable && missing.length && (!recovery || missing.length > 1)) nodes.push(missingJump);
   let save = null;
   const removals = editable && record.kind === "pharmacy.visit_report" && typeof hearingRemovals === "function" &&
     Object.values(record.evidence || {}).flat().some(([code]) => code === "pharmacy.hearing") ?
     hearingRemovals(form, record, key => editors.get(key)?.input,
-      () => here() && live.record === record && !live.saving && !live.operating && !save?.disabled) : null;
+      () => revisionHere() && !live.saving && !live.operating && !save?.disabled) : null;
   if (draft && record.generated) nodes.push(documentReview.draft(record, here, removals));
   nodes.push(jump, layout);
 
@@ -425,7 +428,7 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
     head.append(el("p", "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
-    documentSaving({live, form, editors, removals, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
+    documentSaving({live, form, editors, removals, recovery, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
   }
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
@@ -564,13 +567,17 @@ function documentSourceButton(record, declared, row, label, current = () => true
 function documentRuleRecovery(live, source, {item, ref: [code, row], reason, detail, label}, here, intent) {
   const {record} = live, declared = documentKinds[record.kind]?.evidence?.[code];
   if (!source || source.warning || typeof declared?.open !== "function") return null;
-  const active = () => here() && live.record === record && !source.warning && canDraftClinical();
+  const matches = latest => {
+    const rule = documentKinds[latest.kind]?.missingRule?.(latest);
+    return rule?.item === item && rule.ref[0] === code && rule.ref[1] === row;
+  };
+  const active = () => box.isConnected && here() && matches(live.record) && !source.warning && canDraftClinical();
   const open = documentSourceButton(record, declared, row, label, () => active() && !live.saving && !live.operating, intent);
   const id = `document-help-${++recordControlId}`;
   const description = el("div", null, "", {id}, el("strong", reason), el("p", detail));
   open.setAttribute("aria-describedby", id);
   const box = el("div", null, "document-rule-help", description, open);
-  return {box, reason, applies: items => items.length === 1 && items[0] === item && box.isConnected && active(),
+  return {box, reason, matches, applies: items => items.length === 1 && items[0] === item && active(),
     focus: () => {
       open.focus({preventScroll: true});
       box.scrollIntoView?.({block: "center"});
@@ -600,7 +607,7 @@ function documentSourceLink({item, details}, input = null) {
 
 // Saving sends only the items that changed. A newer version keeps the input; 「最新の記録と比べる」 shows each item
 // both sides changed and waits for a choice, then brings the latest values under the input.
-function documentSaving({live, form, editors, removals, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw}) {
+function documentSaving({live, form, editors, removals, recovery, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw}) {
   const spec = [...editors.keys()].map(item => [item, documentLabel(editors.get(item).entry), "text"]);
   const shown = [...editors].map(([item, {entry}]) => [item, documentLabel(entry), text => documentChoiceText(entry, text)]);
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
@@ -687,7 +694,7 @@ function documentSaving({live, form, editors, removals, save, problems, outputs,
           compare: (held, draft, active) => {
             const current = intent();
             return documentCompare(held, draft, original, texts, readFresh, shown, redraw,
-              () => active() && here() && current() && canDraftClinical());
+              () => active() && here() && current() && canDraftClinical(), Boolean(recovery || removals));
           },
           apply: latest => {
             live.record = latest; original = texts(latest.values);
@@ -731,7 +738,7 @@ function documentRecipientChange(held, latest, node) {
 
 // The latest values with this operator's edits on top. An item both sides changed has no default: the review shows
 // the saved and the typed value and waits for a choice (the basic information's comparison). Nothing is sent here.
-async function documentCompare(held, draft, original, texts, readFresh, shown, redraw, active) {
+async function documentCompare(held, draft, original, texts, readFresh, shown, redraw, active, revisionBound) {
   if (!active()) return null;
   const {record: latest} = await readFresh();
   if (!active()) return null;
@@ -748,10 +755,11 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, r
   const values = await confirmPatientDifferences({name: held.header?.patient?.name || "", patient_id: held.patient_id},
     differences, "文書");
   if (!values || !active() || (recipient && !recipient.checked)) return null;
-  // Changing contacts also replaces the heading, evidence and controls. Use precisely the version reviewed above.
-  if (recipient || held.form.some(entry => entry.method === "rule" &&
+  // Bind links and quote selections to precisely the revision reviewed above.
+  const rebind = revisionBound && (held.version !== latest.version || held.digest !== latest.digest);
+  if (recipient || rebind || held.form.some(entry => entry.method === "rule" &&
       JSON.stringify(held.values[entry.item]) !== JSON.stringify(latest.values[entry.item])) ||
-      ["evidence", "changed", "problems", "form", "missing", "header"].some(key =>
+      ["evidence", "changed", "problems", "form", "missing", "header", "generated"].some(key =>
       JSON.stringify(latest[key]) !== JSON.stringify(held[key]))) return {replaceEditor: () => redraw(latest, values)};
   return {saved, values, record: latest};
 }
@@ -1077,8 +1085,12 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       for (const source of sources.values()) source.invalidate?.(check);
     }
     const replaced = !belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest;
-    if (replaced || JSON.stringify(fresh.changed) !== JSON.stringify(live.record.changed)) {
+    if (replaced || JSON.stringify(fresh.changed) !== JSON.stringify(live.record.changed) ||
+        JSON.stringify(fresh.problems || []) !== JSON.stringify(live.record.problems || []) ||
+        (recovery && !recovery.matches(fresh))) {
       retireReview(replaced);
+      const problem = !replaced && ["link_changed", "unlinked_recipient"].find(code => fresh.problems?.includes(code));
+      if (problem) return {notice: DOCUMENT_PROBLEMS[problem], stale: true};
       return {notice: "表示の後に文書が変わりました。表示を更新してから確定してください。", stale: true};
     }
     if (fresh.missing?.length) {
