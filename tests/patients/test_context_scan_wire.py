@@ -373,6 +373,34 @@ def _payload(body):
             'units': [[i, text] for i, text in enumerate(units)]}
 
 
+@pytest.mark.parametrize('error', [
+    {'message': 'model name is too long'},
+    {'message': 'input token count exceeds maximum of 60000 tokens per minute'},
+    {'code': 'rate_limit_exceeded', 'message': 'rate limit for structured output'},
+    {'message': 'You exceeded your current quota. The request used structured output.'},
+    {'message': 'Structured output requests: you exceeded your current quota.'},
+    {'code': 'model_not_found', 'message': 'structured output unavailable'},
+])
+def test_scan_does_not_resend_or_forget_schema_for_a_model_or_rate_refusal(monkeypatch, error):
+    llm = context_refresh.local_llm
+    endpoint = ('http://127.0.0.1:8080', 'synthetic')
+    entry = ('schema', state.time.monotonic())
+    sent = []
+
+    def request(endpoint, method, body, timeout, deadline):
+        sent.append(body.get('response_format', {}).get('type'))
+        return 422, {}, json.dumps({'error': error}).encode()
+
+    monkeypatch.setattr(controller, '_FORMAT_MODES', {endpoint: entry})
+    monkeypatch.setattr(llm, 'resolve', lambda cfg: endpoint)
+    monkeypatch.setattr(llm, 'bounded_request', request)
+    monkeypatch.setattr(llm, 'admission_enabled', lambda: False)
+    with pytest.raises(ValueError, match='patient_context_incomplete_response'):
+        controller._scan({}, _source(), {}, 'w', state.time.monotonic() + 600, lambda: True, comparison=True)
+    assert sent == ['json_schema']
+    assert controller._FORMAT_MODES[endpoint] == entry
+
+
 def test_fixed_part_is_the_same_bytes_for_every_chunk():
     one, other = _payload(BODY), {**_payload('合成の別の記録。'), 'known': [[0, 'living']]}
     system, user, identity = plan.scan_wire(one)
