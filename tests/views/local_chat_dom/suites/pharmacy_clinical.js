@@ -356,10 +356,12 @@ async function closedTimelineDenial() {
 
 async function mixedTimeline() {
   await withTimelines(async ({h, left, right, daily, symptoms, save}) => {
-    const old = h.answers[symptoms](), write = h.writes["pharmacy/outcome.record"];
+    const old = structuredClone(h.answers[symptoms]()), write = h.writes["pharmacy/outcome.record"];
     h.writes["pharmacy/outcome.record"] = body => {write(body); return {unknown: true, data: {}};};
     const form = await save(right, ...assessment);
     const read = h.answers[symptoms];
+    assert.equal(old.items[1].value, "1");
+    assert.equal(read().items[1].value, "6");
     h.answers[symptoms] = () => old;
     await find(form, n => n.tagName === "button" && n.textContent === "画面を更新する").onclick();
     await settle();
