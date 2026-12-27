@@ -114,8 +114,11 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(found["opened"], [])
         self.assertEqual(found["dispatched"], [method + " " + target for method, target, *_ in requests[:-1]])
         replies = found["replies"]
-        self.assertEqual([r["status"] for r in replies], [200, 200, 403, 400, 400, 403])
-        self.assertEqual(json.loads(replies[0]["body"])["recipient"]["kind"], "patient")
+        self.assertEqual([r["status"] for r in replies], [400, 200, 403, 400, 400, 403])
+        # The demo has no authenticated staff session. No recipient or call topics may be exposed.
+        denied = json.loads(replies[0]["body"])
+        self.assertEqual(denied["error"], "actor_required")
+        self.assertTrue({"recipient", "items", "total"}.isdisjoint(denied))
         self.assertEqual(json.loads(replies[1]["body"])["patient_id"], 1)
         self.assertEqual([json.loads(r["body"])["error"] for r in replies[3:]],
                          ["auth_required", "auth_required", "demo_unavailable"])

@@ -93,5 +93,5 @@ def requests(ids, actor, day):
              "change-worklist": {"actor": str(actor), "date": day},
              "my-interventions": {"actor": str(actor), "from": previous, "to": day, "as_of": day}}
     return {"pharmacy/" + route: values for route, values in query.items()} | {
-        "contact-topics": dict(patient, recipient_kind="patient", recipient_id=patient["patient"]),
+        "contact-topics": dict(patient, actor=str(actor), recipient_kind="patient", recipient_id=patient["patient"]),
         "visit-carryovers": dict(patient, target=visit["visit"])}

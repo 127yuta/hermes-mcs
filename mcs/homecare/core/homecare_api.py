@@ -60,6 +60,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_contacts
+import homecare_contact_topics
 import homecare_devices
 import homecare_audio
 import homecare_audio_routes as audio_routes
@@ -1814,14 +1815,18 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
 
         with homecare_auth.bounded(level):
             homecare_auth.require_level(spec["level"])
-            if not scoped or not spec["transactional"]:
+            # A saved call receipt bypasses the write handler. Recheck its operator inside the
+            # same transaction even when this launch has access to all rooms.
+            if not spec["transactional"] or (not scoped and op != "contact.topics"):
                 return run()
             # A restricted launch checks the scope in the write's own transaction; the handler's transaction
             # joins it, so an unlink committed between the check and the write cannot let the write reach that
             # patient. The saved record's own patients are checked last, in the same transaction.
             with transaction(db):
+                if op == "contact.topics":
+                    homecare_contact_topics.require_operator(db, actor_context, body.get("actor"), registry)
                 answer = run()
-                if op not in _NEW_PATIENT_WRITES:
+                if scoped and op not in _NEW_PATIENT_WRITES:
                     _require_answer_scope(db, answer, allowed)
                 return answer
     entry = _write_declaration(registry, op)

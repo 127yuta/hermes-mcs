@@ -829,6 +829,8 @@ def _synthetic_shift(w, change_day, publication):
     import pharmacy_prescriptions as rx
 
     day = "2026-12-23"
+    homecare_records.update(w.db, "staff", w.clerk, {"qualifications": ["core.clerk"]},
+                            expected_version=1, actor=w.pharmacist, registry=REGISTRY)
     substitute = kit.staff(w.db, w.pharmacist, name="合成 代行", codes=["pharmacy.pharmacist"])["staff_id"]
     outside = kit.staff(w.db, w.pharmacist, name="合成 別担当", codes=["pharmacy.pharmacist"])["staff_id"]
     other = kit.patient(w.db, w.pharmacist, name="合成 花代")["patient_id"]
