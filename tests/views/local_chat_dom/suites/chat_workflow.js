@@ -168,6 +168,70 @@ async function checkPublishedChatVisitChanges() {
   }
 }
 
+async function checkFailedChatPollOnReturn() {
+  const saved = a1Saved(), hidden = document.hidden, navigator = sandbox.navigator;
+  const previous = a1Run("({generation: state.generation, resident: hc.resident})");
+  let reads = 0, probes = 0, pause, recover = false;
+  try {
+    document.hidden = false;
+    sandbox.navigator = {onLine: true};
+    a1Run('pendingSnapshot(null); state.generation = "failed-first"');
+    await a1Open(async kind => {
+      if (kind === "generation") {
+        probes++;
+        await pause;
+        return {generation_id: "failed-first"};
+      }
+      if (kind !== "chats") return {items: [], next_cursor: null};
+      reads++;
+      if (!recover) throw Object.assign(new Error("合成の取得失敗"), {code: reads === 1 ? "connection_failed" : "read_timeout"});
+      return {items: [a1Post(7)], replies: [], next_cursor: null};
+    });
+    a1Run("hc.resident = true");
+    const poll = async () => {await a1Run("pollSnapshotGeneration()"); await a1Flush();};
+    const counts = [reads], before = probes;
+    document.hidden = true;
+    await poll();
+    counts.push(reads);
+    document.hidden = false;
+    sandbox.navigator.onLine = false;
+    await poll();
+    counts.push(reads);
+    assert.equal(probes, before);
+    // The tab can go away while the generation check is still in flight.
+    sandbox.navigator.onLine = true;
+    let release;
+    pause = new Promise(resolve => {release = resolve;});
+    const pending = poll();
+    await a1Flush();
+    assert.equal(probes, before + 1);
+    document.hidden = true;
+    release();
+    await pending;
+    counts.push(reads);
+    document.hidden = false;
+    await poll();
+    counts.push(reads);
+    sandbox.navigator.onLine = false;
+    await poll();
+    counts.push(reads);
+    sandbox.navigator.onLine = true;
+    recover = true;
+    await Promise.all([poll(), poll()]);
+    counts.push(reads);
+    await poll();
+    counts.push(reads);
+    assert.deepEqual(counts, [1, 1, 1, 1, 2, 2, 3, 3], "initial, hidden, offline, hidden during probe, visible, offline, online twice, loaded");
+    assert.match(content(a1Col("feed")), /合成の本文 7/);
+  } finally {
+    if (hidden === undefined) delete document.hidden; else document.hidden = hidden;
+    if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator;
+    a1Run("hc").resident = previous.resident;
+    a1Run("state").generation = previous.generation;
+    await a1Close(saved);
+  }
+}
+
 async function checkFoldedChatReconnect() {
   const saved = a1Saved(), active = document.activeElement, reading = sandbox.readingSnapshot;
   const old = a1Run("connection.recovery");
@@ -1598,6 +1662,7 @@ module.exports = [
   direct(checkChatRefreshPatientList),
   direct(checkPublishedChat),
   direct(checkPublishedChatVisitChanges),
+  direct(checkFailedChatPollOnReturn),
   direct(checkFoldedChatReconnect),
   direct(checkChatPreviousWindow),
 ];

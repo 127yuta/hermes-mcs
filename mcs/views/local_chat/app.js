@@ -515,9 +515,10 @@ function usePendingSnapshot() {
   // The chat deck forgets the previous generation's cursors and closed columns; saved posts stay as references.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
 }
+const snapshotPollPaused = () => document.hidden || (hc.resident && globalThis.navigator?.onLine === false);
 async function checkSnapshotGeneration() {
   if (generationCheckRunning) return generationCheckRunning;
-  if (generationCheckBusy || document.hidden || (hc.resident && globalThis.navigator?.onLine === false) || (!state.generation && !hc.resident)) return;
+  if (generationCheckBusy || snapshotPollPaused() || (!state.generation && !hc.resident)) return;
   generationCheckBusy = true;
   generationCheckRunning = (async () => {
     const initial = state.generation, screen = hc.view;
@@ -560,12 +561,13 @@ const pollSnapshotGeneration = async () => {
   const screen = hc.view;
   if (!document.hidden) refreshDayHeadings();
   await checkSnapshotGeneration();
-  if (screen !== hc.view || hc.mode !== "chats") return;
+  const current = () => screen === hc.view && hc.mode === "chats" && !snapshotPollPaused();
+  if (!current()) return;
   if (pendingSnapshotGeneration && typeof refreshPublishedChat === "function") {
     await refreshPublishedChat();
   }
   // Columns whose first page failed while the screen was away read again on return.
-  if (typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
+  if (current() && typeof chatRetryFailedVisible === "function") chatRetryFailedVisible();
 };
 globalThis.setInterval?.(pollSnapshotGeneration, 60000);
 document.addEventListener?.("visibilitychange", () => {
