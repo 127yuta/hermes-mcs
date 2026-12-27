@@ -80,7 +80,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
-      onDenied: reload?.onDenied, readBackRoot: reload?.readBackRoot,
+      onDenied: reload?.onDenied, onReadBack: reload?.onReadBack, readBackRoot: reload?.readBackRoot,
       failure: inline ? error => error.code === "outcome_unknown" ?
         "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {

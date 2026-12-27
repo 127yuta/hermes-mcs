@@ -26,25 +26,32 @@ function outcomeOldBasis(row) {
     row.reflection_version && "反映先 第" + row.reflection_version + "版"].filter(Boolean).join("　");
 }
 
-// Both timelines can be open in the same visit sheet. A saved correction invalidates both totals.
-function outcomeTimelineSave(patient, box, summary, valid, reload) {
+// Register before either GET. A new read retires the in-flight generation even without a rendered row.
+function outcomeTimelineSave(patient, summary, valid, reload) {
   const panel = summary.parentNode;
-  box.dataset.outcomeOwner = "true";
-  box.refreshOutcome = id => {
-    if (id !== patient || !valid()) return;
-    if (!preserveEditors(box, reload, summary.textContent)) return reload();
+  const peers = () => Array.from(panel.parentNode?.children || []).filter(other => other !== panel && other.refreshOutcome);
+  panel.refreshOutcome = (id, denied = false) => {
+    if (id !== patient) return;
+    if (denied) {panel.refreshActorRead(); return;}
+    if (!valid() || preserveEditors(panel.querySelector(".pharmacy-evidence"), reload, summary.textContent)) return;
+    // Each panel renders or reports its own failure. Never hold a save open for another pending read.
+    void reload();
   };
-  return async () => {
+  reload.onAccessLost = () => {
+    for (const peer of peers()) peer.refreshOutcome(patient, true);
+  };
+  const saved = () => {
     if (!valid()) return;
     summary.focus();
-    const siblings = Array.from(panel.parentNode?.children || []).filter(node => node !== panel && node.open);
-    await Promise.all([box, ...siblings.map(node => node.querySelector('[data-outcome-owner="true"]'))]
-      .map(node => node?.refreshOutcome?.(patient)));
+    for (const owner of [panel, ...peers()]) owner.refreshOutcome(patient);
   };
+  return Object.assign(saved, {onDenied: reload.onDenied, onReadBack: saved});
 }
 
 function proposalOutcomes(row, use = null, current = () => true, saved = null) {
-  return proposalOutcomeList(row.patient_id, current, null, {...row, use, saved});
+  const panel = proposalOutcomeList(row.patient_id, current, null, {...row, use, saved});
+  if (saved?.onDenied) panel.onReferenceInvalid = saved.onDenied;
+  return panel;
 }
 
 function proposalOutcomeList(patient, current, plans = null, original = null) {
@@ -102,6 +109,12 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
       }
       await reload();
     }};
+    if (original?.saved?.onReadBack) reload.onReadBack = () => {
+      if (!valid()) return;
+      original.saved.onReadBack();
+      // Another editor may have kept the containing timeline open.
+      if (valid()) return reload();
+    };
     const render = row => {
       if (!requested) return outcomeEntry(row, data.plans, valid, actions, !!original, null, original?.fromProblem);
       const use = row.history.find(e => outcomeLive(e) && e.kind === "use" && e.result === "used" && e.source_kind === "direct" &&

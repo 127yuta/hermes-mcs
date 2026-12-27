@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "再評価の訂正を「生活と服薬」と「症状と頓用」の両方に反映",
+  "summary": "同じ患者の「生活と服薬」と「症状と頓用」を開いているとき、使用回の再評価を訂正すると、読み込み中の画面にも新しい結果が反映されます。",
+  "details": [
+    "保存結果が分からないときは、「画面を更新する」で両方の記録を確認できます。別の欄に入力中の内容があれば、その画面の更新を保留します。",
+    "記録の読み込みや保存の際に権限がないと分かった場合は、両方の画面から使用回数、評価、元の記録の表示を消します。"
+  ],
+  "upgrade": "更新時の追加操作は不要です。保存済みの評価や使用記録は変わりません。",
+  "refs": ["mcs/views/local_chat/pharmacy_outcomes.js", "mcs/views/local_chat/pharmacy_life_timeline.js", "mcs/views/local_chat/pharmacy_symptoms.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_receipts.js"]
+}

@@ -374,6 +374,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     refresh.readBackRoot = panel;
     refresh.onDenied = error => {
       if (!owned() || !pharmacyReferenceDenied(error)) return false;
+      refresh.onAccessLost?.();
       panel.onReferenceInvalid?.(error);
       if (owned()) {
         clear();

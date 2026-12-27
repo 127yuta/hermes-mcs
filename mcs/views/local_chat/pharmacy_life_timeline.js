@@ -48,6 +48,7 @@ function lifeScene(data, scene, actions) {
 function pharmacyLifeTimeline(patient, current, options = {}) {
   let day = options.day, scene = "", saved = false;
   return pharmacyReadPanel(patient, "生活と服薬", async (reload, valid, summary, original) => {
+    const refreshOutcomes = outcomeTimelineSave(patient, summary, valid, reload);
     const data = await original("hc/pharmacy/life-timeline", day ? {day} : {});
     if (data.patient_id !== patient || day && data.day !== day || data.items.some(r => r.day !== data.day)) throw new Error();
     day = data.day;
@@ -61,7 +62,6 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
       return Boolean(notice.textContent);
     };
     const move = value => {if (!blocked()) {day = value; summary.focus(); reload();}};
-    const refreshOutcomes = outcomeTimelineSave(patient, list, summary, valid, reload);
     const refresh = () => {if (!valid()) return; saved = true; summary.focus(); return reload();};
     const actions = {original, reload, valid, saved: refresh, refreshOutcomes};
     const show = () => {

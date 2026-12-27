@@ -159,6 +159,7 @@ function pharmacySymptoms(patient, current) {
   let period = {}, drug = "", day = "", same = careScopeGuard();
   return pharmacyReadPanel(patient, "症状と頓用", async (reload, valid, summary, readOriginal) => {
     if (!same()) {period = {}; drug = day = ""; same = careScopeGuard();}
+    const saved = outcomeTimelineSave(patient, summary, valid, reload);
     const query = {patient, ...period}, data = await api("hc/pharmacy/symptoms", query);
     if (!valid() || data.patient_id !== patient || !data.timeline || !Array.isArray(data.items) ||
       (period.from && (period.from !== data.from || period.to !== data.to)) ||
@@ -170,7 +171,7 @@ function pharmacySymptoms(patient, current) {
       if (!valid() || value.patient_id !== patient || value.reference !== row.reference) return null;
       return el("p", value.text || "用法を読み取れません");
     };
-    const source = {original, reload, valid, saved: outcomeTimelineSave(patient, box, summary, valid, reload)};
+    const source = {original, reload, valid, saved};
     const drugs = new Map(data.timeline.rows.map(r => [r.key, r.name]));
     for (const r of data.items) if (r.drug_key && !drugs.has(r.drug_key)) drugs.set(r.drug_key, r.drug_name);
     if (!drugs.has(drug)) drug = "";
