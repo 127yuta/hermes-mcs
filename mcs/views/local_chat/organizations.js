@@ -27,7 +27,7 @@ function relatedOrganization(patient, row, today, reload, phones) {
   function phoneLine(label, number, contactId) {
     const line = withPhone(label, number);
     if (phones && number && state === "現在") {
-      const warning = el("strong", "電話の前に担当者と番号を再確認", "state-note", {hidden: true});
+      const warning = el("strong", null, "state-note");
       const link = line.querySelector("a");
       line.insertBefore(warning, line.lastElementChild);
       phones.push({linkId: row.link_id, contactId, warning, link});

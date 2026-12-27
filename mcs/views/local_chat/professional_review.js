@@ -188,6 +188,22 @@ function renderProfessionalReview(box, entries, data, ctx) {
   return attached;
 }
 
+// An ended registration may no longer be in items. Only a fresh comparison covering every room can clear the notice.
+function professionalPhoneWarnings(phones, projects, page = null) {
+  const checked = page && projects.length && projects.every(id => page.rooms.some(room => room.project_id === id));
+  for (const {linkId, contactId, warning, link} of phones || []) {
+    const risk = page?.phone_warnings.some(row => row.link_id === linkId && row.contact_id === contactId);
+    warning.hidden = Boolean(checked && !risk);
+    warning.textContent = risk ? "電話の前に担当者と番号を再確認" : "未照合・電話前に確認";
+    if (!link) continue;
+    if (warning.hidden) link.removeAttribute("aria-describedby");
+    else {
+      warning.id = "call-check-" + linkId + "-" + (contactId ?? "main");
+      link.setAttribute("aria-describedby", warning.id);
+    }
+  }
+}
+
 function professionalReview(patient, mcs, current, reload) {
   const box = el("div", null, "actor-restricted", {hidden: true});
   const patientId = patient.patient_id, projects = channelIds(mcs);
@@ -195,6 +211,7 @@ function professionalReview(patient, mcs, current, reload) {
   function clear() {
     turn++;
     clearTimeout(timer);
+    professionalPhoneWarnings(phones, projects);
     for (const detail of attached) detail.remove();
     attached = [];
     box.hidden = true;
@@ -240,20 +257,10 @@ function professionalReview(patient, mcs, current, reload) {
     const expired = () => problem("連携先の比較の有効期限が切れました。");
     const active = () => live() && Date.now() < expires;
     if (!active()) return expired();
-    // Use explicit bindings, never a matching name or phone string. An ended person may no longer be in items.
-    for (const {linkId, contactId, warning, link} of phones) {
-      warning.hidden = !page.phone_warnings.some(row => row.link_id === linkId && row.contact_id === contactId);
-      if (link) {
-        if (warning.hidden) link.removeAttribute("aria-describedby");
-        else {
-          warning.id = "call-check-" + linkId + "-" + (contactId ?? "main");
-          link.setAttribute("aria-describedby", warning.id);
-        }
-      }
-    }
+    professionalPhoneWarnings(phones, projects, page);
     attached = renderProfessionalReview(box, entries, {...page, items}, {patient, mcs, active, reload, phones});
     box.hidden = !box.children.length;
-    if (!box.hidden || attached.length) {
+    if (!box.hidden || attached.length || phones.length) {
       timer = setTimeout(() => {if (live()) expired();}, Math.ceil(expires - Date.now()));
     }
   }

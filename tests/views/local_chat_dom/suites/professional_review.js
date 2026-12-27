@@ -75,10 +75,27 @@ async function checkProfessionalReview() {
     assert.match(content(root), /有効期限/); assert.doesNotMatch(content(root), /合成 みどり/);
     // Ending a registration does not remove the manually entered number. Same digits are not a binding.
     const lines = [null, 16, 17].map(contactId => ({linkId: 99, contactId, link: new Element("a"), warning: new Element("strong")}));
+    const unchecked = () => {
+      for (const {warning, link} of lines) {
+        assert(!warning.hidden); assert.match(warning.textContent, /未照合/);
+        assert(warning.id); assert.equal(link.getAttribute("aria-describedby"), warning.id);
+      }
+    };
+    payload = null;
+    const loading = view.show(new Map(), lines);
+    unchecked();
+    await loading; unchecked(); assert.match(content(root), /読み込めません/);
+    payload = {...answer([]), rooms: []};
+    await view.show(new Map(), lines); unchecked();
+    payload = answer([]);
+    await view.show(new Map(), lines);
+    assert(lines.every(line => line.warning.hidden));
+    timers.at(-1)(); unchecked(); assert.match(content(root), /有効期限/);
     payload = {...answer([]), phone_warnings: [{link_id: 99, contact_id: 16}]};
     await view.show(new Map(), lines);
     assert.deepEqual(lines.map(line => line.warning.hidden), [true, false, true]);
     assert.equal(lines[1].link.getAttribute("aria-describedby"), lines[1].warning.id);
+    assert.match(lines[1].warning.textContent, /担当者と番号を再確認/);
     payload.phone_warnings = [{link_id: 99, contact_id: null}];
     await view.show(new Map(), lines);
     assert.deepEqual(lines.map(line => line.warning.hidden), [false, true, true]);
