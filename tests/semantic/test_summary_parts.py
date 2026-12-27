@@ -143,6 +143,7 @@ def test_many_facts_are_asked_in_parts_and_joined(tmp_path):
 @pytest.mark.parametrize("status", [400, 404, 422])
 @pytest.mark.parametrize("case", [
     "split", "single", "other", "empty", "model_name", "minute", "rate_code", "length", "window", "comma",
+    "quota_detail", "context_window",
 ])
 def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, status, case):
     import local_llm
@@ -161,7 +162,7 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
         if case == "rate_code":
             error = {"code": "rate_limit_exceeded", "message": "rate limit for structured output"}
             return status, {}, json.dumps({"error": error}).encode()
-        if case in ("single", "other", "model_name", "minute") or len(numbers) > 1:
+        if case in ("single", "other", "model_name", "minute", "quota_detail") or len(numbers) > 1:
             messages = {
                 "other": "unrelated",
                 "model_name": "model name is too long",
@@ -169,6 +170,9 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
                 "length": "total input length (10000 tokens) exceeds the maximum allowed length (8192 tokens)",
                 "window": "The input (10000 tokens) is too long for this context window (8192 tokens).",
                 "comma": "This model's maximum context length is 8,192 tokens",
+                "quota_detail": "You exceeded your current quota. The request used structured output.",
+                "context_window": "This model's maximum context window is 8,192 tokens. "
+                                  "However, you requested 10,000 tokens.",
             }
             error = {"message": messages[case]} if case in messages else {"code": "context_length_exceeded"}
             return status, {}, json.dumps({"error": error}).encode()
@@ -182,7 +186,7 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
             semantic_transport.set_inference_target(1, "summary")
             summary = semantic_llm.summarize(
                 semantic_transport.llm_chat, bundle, 1, _facts(1 if case == "single" else 2), {})
-        if case in ("model_name", "minute", "rate_code"):
+        if case in ("model_name", "minute", "rate_code", "quota_detail"):
             assert sent == [[0, 1]]
             assert summary is None and semantic_transport.last_llm_failure() == "http_status"
             assert not semantic_transport._format_marks()

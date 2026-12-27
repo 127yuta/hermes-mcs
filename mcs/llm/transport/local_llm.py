@@ -1308,8 +1308,12 @@ _TOKEN_RATE = re.compile(
     r"(?:input|prompt) \([\d,]+ tokens?\) (?:is )?too long)\b", re.I)
 _CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
 _TOKEN_NUMBER = r"(?:\d{1,3}(?:,\d{3})+|\d+)"
+_CONTEXT_REQUEST = re.compile(
+    rf"\b{_CONTEXT_BOUND} (?:is |of )?({_TOKEN_NUMBER}) tokens?[\s.,;]+"
+    rf"(?:however,? )?(?:you )?requested ({_TOKEN_NUMBER}) tokens?\b",
+    re.I)
 _OVERFLOW_TEXT = re.compile(
-    rf"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?{_TOKEN_NUMBER} tokens?|"
+    rf"\b(?:context overflow|max(?:imum)? {_CONTEXT_BOUND} (?:is |of )?{_TOKEN_NUMBER} tokens?|"
     rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
     rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
     r"(?:input|prompt)(?: length| token count| \([\d,]+ tokens?\))?(?: is)? too long|"
@@ -1317,6 +1321,32 @@ _OVERFLOW_TEXT = re.compile(
     rf"exceeds? (?:the )?(?:max(?:imum)?|limit|{_TOKEN_NUMBER} tokens?)|"
     r"too many (?:input|prompt) tokens|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
     re.I)
+
+
+def _refused_model_or_quota(detail: str) -> bool:
+    # A diagnostic can describe the request's format in a separate sentence.
+    # Ignore literals quoted inside a grammar or schema complaint.
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", detail):
+        cause = _FORMAT_REFUSAL.split(sentence, 1)[0]
+        if _MODEL_OR_QUOTA_REFUSAL.search(cause) or (_RATE_LIMIT.search(cause) and _TOKEN_RATE.search(cause)):
+            return True
+    return False
+
+
+def _context_overflow(detail: str) -> bool:
+    if _RATE_LIMIT.search(detail):
+        return False
+    fmt = _FORMAT_REFUSAL.search(detail)
+    pair = _CONTEXT_REQUEST.search(detail, 0, fmt.start() if fmt else len(detail))
+    if pair:
+        # A capacity alone can be incidental to a format error. A stated
+        # request above that capacity is direct evidence of an oversized input.
+        try:
+            limit, requested = (int(value.replace(",", "")) for value in pair.groups())
+        except ValueError:
+            return False
+        return requested > limit
+    return not fmt and bool(_OVERFLOW_TEXT.search(detail))
 
 
 def _rejection_kind(status, raw) -> str | None:
@@ -1347,12 +1377,10 @@ def _rejection_details(status, raw) -> dict:
         detail = ""
     if _OVERFLOW_CODE.search(detail):
         return {"rejection": "context_overflow"}
-    if not _FORMAT_REFUSAL.search(detail):
-        rate = _RATE_LIMIT.search(detail)
-        if _MODEL_OR_QUOTA_REFUSAL.search(detail) or (rate and _TOKEN_RATE.search(detail)):
-            return {"rejection": "http_rejection", "format_independent": True}
-        if not rate and _OVERFLOW_TEXT.search(detail):
-            return {"rejection": "context_overflow"}
+    if _refused_model_or_quota(detail):
+        return {"rejection": "http_rejection", "format_independent": True}
+    if _context_overflow(detail):
+        return {"rejection": "context_overflow"}
     return {"rejection": "http_rejection"}
 
 
