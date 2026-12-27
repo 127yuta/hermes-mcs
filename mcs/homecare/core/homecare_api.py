@@ -670,7 +670,8 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
         memos = homecare_memos.for_visits(db, [row["visit_id"] for row in items])
         for row in items:
             row["memo"] = memos.get(row["visit_id"])
-    progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items])
+    progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items],
+                               schedule_items=items if schedule else None)
     tags = homecare_tags.for_patients(db, ids, "list")
     for row in items:
         pid = row["patient_id"]
@@ -682,7 +683,7 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
     homecare_contacts.attach_visit_contacts(db, items)
-    items = visit_history.attach_tasks(db, items, ctx.registry, schedule=schedule)
+    items = visit_history.attach_tasks(db, items, ctx.registry)
     _attach_member_reviews(db, items, ctx, params)
     return items
 

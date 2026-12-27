@@ -1,23 +1,25 @@
 """予定表に、訪問に結び付いた薬の準備で次に確認することを一つだけ載せる（#651）。"""
 from collections import defaultdict
+import json
 import sqlite3
 
 from homecare_store import in_values
 import pharmacy_dispensing as dispensing
-from pharmacy_episodes import EPISODE_KINDS
+from pharmacy_episodes import EPISODE_KINDS, progress_index
 
 
-def _orders(db, marks, args):
+def _orders(db, links):
     # Start with the visible visits. The active-order index starts with prescription_id, not episode_id.
     rows = [dict(row) for row in db.execute(
-        "SELECT e.visit_id,o.order_id,o.prescription_id,o.status,o.step,o.content_version,"
+        "SELECT v.visit_id,o.order_id,o.prescription_id,o.status,o.step,o.content_version,"
         "o.content_digest AS prescription_digest,p.version AS current_version,p.voided_at,"
         "EXISTS(SELECT 1 FROM pharmacy_rx_receipts r WHERE r.prescription_id=o.prescription_id "
-        "AND r.patient_id=e.patient_id AND r.visit_id IS NULL AND r.cancelled_at IS NULL) AS office_receipt "
-        "FROM pharmacy_visit_episodes e CROSS JOIN pharmacy_prescriptions p ON p.patient_id=e.patient_id "
+        "AND r.patient_id=v.patient_id AND r.visit_id IS NULL AND r.cancelled_at IS NULL) AS office_receipt "
+        "FROM json_each(?) e CROSS JOIN visits v ON v.visit_id=CAST(e.key AS INTEGER) "
+        "CROSS JOIN pharmacy_prescriptions p ON p.patient_id=v.patient_id "
         "CROSS JOIN pharmacy_dispensing_orders o ON o.prescription_id=p.prescription_id "
-        "AND o.patient_id=e.patient_id AND o.episode_id=e.episode_id "
-        f"WHERE e.visit_id IN ({marks}) AND o.status<>'cancelled'", args)]
+        "AND o.patient_id=v.patient_id AND o.episode_id=e.value "
+        "WHERE e.value IS NOT NULL AND o.status<>'cancelled'", (links,))]
     dispensing.attach_content_changes(db, rows, "prescription_id", "content_version")
     orders = defaultdict(list)
     for row in rows:
@@ -25,8 +27,8 @@ def _orders(db, marks, args):
     return orders
 
 
-def _stage(visit, papers, orders):
-    if visit["phase"] in ("blocked", "cancelled", "visit_finished"):
+def _stage(visit, papers, orders, phase):
+    if phase in ("blocked", "cancelled", "visit_finished"):
         return "visit_check"
     if None in papers:
         return "entry"
@@ -56,7 +58,7 @@ def _stage(visit, papers, orders):
         visit["delivery"], "delivery_unknown")
 
 
-def _read(db, ids):
+def _read(db, ids, progress, episodes):
     marks, args = in_values(ids)
     papers = defaultdict(set)
     for visit_id, rx in db.execute(
@@ -64,26 +66,28 @@ def _read(db, ids):
             "ON r.patient_id=v.patient_id AND r.visit_id=v.visit_id "
             f"WHERE v.visit_id IN ({marks}) AND r.cancelled_at IS NULL", args):
         papers[visit_id].add(rx)
-    orders = _orders(db, marks, args)
+    # Keep visits without episodes, including delivery-only appointments. These IDs stay server-side.
+    links = json.dumps({vid: episodes.get(vid) for vid in ids})
+    orders = _orders(db, links)
     # A patient's latest prescription can distinguish missing history from an unverified receipt.
     # It is never linked by date, name or patient alone. A split delivery requires every active task.
     rows = db.execute(
-        "SELECT v.visit_id,v.patient_id,v.version,e.phase,d.no_receipt,"
+        "SELECT v.visit_id,v.patient_id,v.version,d.no_receipt,"
         "(SELECT entry_method FROM pharmacy_prescriptions WHERE patient_id=v.patient_id AND voided_at IS NULL "
         "ORDER BY issued_on DESC,prescription_id DESC LIMIT 1) AS latest,"
         "(SELECT CASE WHEN min(status='done') THEN 'done' WHEN max(status='blocked') THEN 'blocked' ELSE 'open' END "
-        "FROM pharmacy_work_items WHERE episode_id=e.episode_id AND patient_id=v.patient_id "
+        "FROM pharmacy_work_items WHERE episode_id=e.value AND patient_id=v.patient_id "
         "AND kind='delivery' AND status<>'cancelled' HAVING count(*)) AS delivery "
-        "FROM visits v LEFT JOIN pharmacy_visit_episodes e USING(visit_id,patient_id) "
-        "LEFT JOIN pharmacy_visit_run_details d ON d.episode_id=e.episode_id "
-        f"WHERE v.visit_id IN ({marks}) AND v.status='planned'", args)
+        "FROM json_each(?) e CROSS JOIN visits v ON v.visit_id=CAST(e.key AS INTEGER) "
+        "LEFT JOIN pharmacy_visit_run_details d ON d.episode_id=e.value "
+        "WHERE v.status='planned'", (links,))
     result = {}
     for row in rows:
         key = row["visit_id"]
         if ids[key]["patient_id"] != row["patient_id"] or ids[key]["version"] != row["version"]:
             continue
         linked = orders[key]
-        stage = _stage(row, papers[key], linked)
+        stage = _stage(row, papers[key], linked, (progress.get(key) or {}).get("phase"))
         result[key] = {"stage": stage}
         if len(linked) == 1 and stage in (*dispensing.STEPS, "corrected"):
             result[key]["order_id"] = linked[0]["order_id"]
@@ -92,13 +96,15 @@ def _read(db, ids):
 
 def attach_preparation(db, items):
     """Read the selected day only. Unavailable evidence must not look like a missing prescription."""
+    progress, episodes = progress_index(db, [v["visit_id"] for v in items])
     rows = {v["visit_id"]: v for v in items
             if v["status"] == "planned" and v["kind"] in (*EPISODE_KINDS, "pharmacy.delivery")}
     if not rows:
-        return
+        return progress
     try:
-        result = _read(db, rows)
+        result = _read(db, rows, progress, episodes)
     except sqlite3.OperationalError:
         result = {}
     for key, row in rows.items():
         row["preparation"] = result.get(key, {"stage": "unavailable"})
+    return progress

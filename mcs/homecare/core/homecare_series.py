@@ -225,11 +225,15 @@ def update_tx(db, registry, series_id, values, *, expected_version, actor):
         operations.append({"op": "update", "visit_id": visit_row["visit_id"], "expected_version": visit_row["version"],
                            "values": fields})
     planned = {v["visit_id"] for v in future if v["status"] == "planned"}
-    held = visits.under_way_ids(db, registry, [o["visit_id"] for o in operations if o["visit_id"] in planned])
+    # Resolve the full edit before splitting it into batches. All batches share this write transaction.
+    affected = [op["visit_id"] for op in operations]
+    checked = dict.fromkeys(affected)  # no module tracks some visit kinds
+    checked.update(visits.progress(db, registry, affected))
+    held = {vid for vid in planned if visits.under_way(checked.get(vid))}
     operations = [operation for operation in operations if operation["visit_id"] not in held]
     for start in range(0, len(operations), batches.MAX_OPERATIONS):
         batches.apply_tx(db, registry, "core.series", operations[start:start + batches.MAX_OPERATIONS],
-                         actor=actor, source={"series_id": series_id, "rule_edit": True})
+                         actor=actor, source={"series_id": series_id, "rule_edit": True}, checked_progress=checked)
     return {"moved": len(operations), "under_way": sorted(held)}
 
 

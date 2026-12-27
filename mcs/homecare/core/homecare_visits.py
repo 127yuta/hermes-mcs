@@ -176,10 +176,14 @@ def _save_companions(db, visit_id, chosen):
                    [(visit_id, item["staff_id"], item["role"]) for item in chosen])
 
 
-def progress(db, registry, visit_ids):
+def progress(db, registry, visit_ids, *, schedule_items=None):
     """What the enabled modules recorded about visits under way. No key: the visit's module records none."""
     ids, found = [key for key in visit_ids if key > 0], {}  # a route draft numbers its unsaved visits below zero
     for module in registry.modules:
+        # On the day board a module can enrich the scoped rows from the same progress read.
+        if schedule_items is not None and ids and (day := getattr(module.api, "schedule_progress", None)):
+            found.update(day(db, schedule_items))
+            continue
         read = getattr(module.api, "visit_progress", None)
         if read is not None and ids:
             found.update(read(db, ids))

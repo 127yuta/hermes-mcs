@@ -8,7 +8,7 @@ import homecare_records as records
 import homecare_visits as visits
 
 
-def attach_tasks(db, items, registry, *, schedule=False):
+def attach_tasks(db, items, registry):
     """Only enabled modules may attach a checklist to already scoped appointments."""
     for row in items:
         if row["kind"] in registry.manual_destinations:
@@ -18,8 +18,6 @@ def attach_tasks(db, items, registry, *, schedule=False):
         tasks = getattr(module.api, "visit_tasks", None)
         if tasks is not None:
             tasks.attach(db, items)
-            if schedule and (prepare := getattr(tasks, "attach_preparation", None)) is not None:
-                prepare(db, items)
     return items
 
 

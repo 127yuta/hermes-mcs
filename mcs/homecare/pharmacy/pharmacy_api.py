@@ -123,6 +123,11 @@ def visit_progress(db, visit_ids):
     return episodes.visit_progress(db, visit_ids)
 
 
+def schedule_progress(db, items):
+    """Reuse the day board's progress read to attach preparation to its visible appointments."""
+    return visit_tasks.attach_preparation(db, items)
+
+
 def facility_sheet(db, patient_ids, day):
     """The prescription changes of a facility's residents, for the core's one sheet per facility."""
     return pharmacy_facility_sheet.items(db, patient_ids, day)

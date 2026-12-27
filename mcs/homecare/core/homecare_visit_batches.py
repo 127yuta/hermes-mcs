@@ -164,7 +164,8 @@ def _replay(db, found, kind, operations, actor, source):
     return {"batch": found, "reused": True, "visits": rows}
 
 
-def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=None, recheck=None):
+def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=None, recheck=None,
+             checked_progress=None):
     """The checked batch application inside a caller's transaction; every visit write uses the one-visit checks."""
     if not db.in_transaction:
         raise RuntimeError("visit batch write outside transaction")
@@ -183,7 +184,10 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
     moving = [op["visit_id"] for op in operations if isinstance(op, dict) and op.get("op") == "update"
               and type(op.get("visit_id")) is int and isinstance(op.get("values"), dict)
               and op["values"].keys() & {"start_time", "visit_date", "staff_id"}]
-    holds = visits.under_way_ids(db, registry, moving)
+    # Reuse only visits already checked by the caller inside the same transaction.
+    checked = checked_progress or {}
+    holds = visits.under_way_ids(db, registry, [vid for vid in moving if vid not in checked])
+    holds.update(vid for vid in moving if visits.under_way(checked.get(vid)))
     source_json = None if source is None else json.dumps(source, ensure_ascii=False, separators=(",", ":"))
     batch_id = db.execute("INSERT INTO visit_batches(kind,actor_staff_id,at,source_json,request_key) VALUES(?,?,?,?,?)",
                           (kind, actor, time.time(), source_json, request_key)).lastrowid
