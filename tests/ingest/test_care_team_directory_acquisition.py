@@ -172,3 +172,51 @@ def test_directory_and_clinical_share_actual_requests_and_rotate(tmp_path):
             assert result["requests"] == len(state.calls) - before <= 12
             assert state.calls[before].endswith(f"/{pid}/members")
         assert run()["care_team_metadata"]["requests"] == 0
+
+
+def test_combined_run_stops_on_a_directory_session_or_rate_failure(tmp_path):
+    with _world(tmp_path) as (store, client, state, run):
+        for status, reason in ((401, "session_expired"), (403, "session_expired"), (429, "rate_limited")):
+            state.status = status
+            state.now += 86400
+            result = run(clinical=True)
+            assert result["care_team_metadata"]["requests"] == 1
+            assert result["care_team_metadata"]["held"] == result["clinical_metadata"]["held"] == reason
+            assert result["clinical_metadata"]["requests"] == 0
+        client._write_cache("other-session")
+        result = run(clinical=True)
+        assert result["clinical_metadata"]["held"] == "session_changed"
+        assert not store.artifacts(ARTIFACT_KIND) and len(state.calls) == 3
+
+
+def test_combined_run_rechecks_cache_on_clinical_handoff(tmp_path):
+    with _world(tmp_path) as (store, client, state, run):
+        # The last directory check still sees the verified cache. Only the
+        # clinical copy would acquire a different session.
+        read = client._read_cache
+        after_get = []
+
+        def refreshed():
+            if state.calls:
+                after_get.append(True)
+                if len(after_get) > 1:
+                    return "different-session"
+            return read()
+
+        with patch.object(client, "_read_cache", refreshed):
+            result = run(clinical=True)
+        assert result["care_team_metadata"]["complete"] == 1
+        assert result["clinical_metadata"]["held"] == "session_changed"
+        assert result["clinical_metadata"]["requests"] == 0 and len(state.calls) == 1
+        assert not store.artifacts(ARTIFACT_KIND)
+
+
+def test_only_combined_clinical_reads_stop_before_a_probe_or_retry(tmp_path):
+    with _world(tmp_path) as (store, client, state, run):
+        assert run()["care_team_metadata"]["complete"] == 1
+        for status, reason in ((403, "session_expired"), (429, "rate_limited")):
+            with patch.object(client, "_worker", return_value={"status": status, "headers": {}, "body": ""}) as send:
+                result = run(clinical=True)
+            assert send.call_count == 1 and result["clinical_metadata"]["held"] == reason
+        assert not store.artifacts(ARTIFACT_KIND)
+        assert run(members=False, clinical=True)["clinical_metadata"]["requests"] == 2

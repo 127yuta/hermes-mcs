@@ -390,12 +390,15 @@ def _clinical_progress(ledger, pid, state):
             ledger.artifact_add_tx(CLINICAL_PROGRESS_KIND, raw, project_id=pid, meta={"turn": turn})
 
 
-def _scheduled_client(adapter, stats, until, cap):
+def _scheduled_client(adapter, stats, until, cap, *, checked_session=None):
     """Count actual GETs including probes and retries on an isolated, deadline-bound client."""
     client = copy.copy(adapter)
     client._token = adapter._read_cache()
     if not client._token:
         stats["held"] = "cached_session_required"
+        return None
+    if checked_session is not None and (client._token != checked_session or adapter._token != checked_session):
+        stats["held"] = "session_changed"
         return None
     client.set_deadline(until)
     worker = client._worker
@@ -405,8 +408,20 @@ def _scheduled_client(adapter, stats, until, cap):
             raise _ClinicalHold("budget" if stats["requests"] >= cap else "deadline")
         if request.get("operation") != "api" or request.get("method") != "GET":
             raise _ClinicalHold("read_only_boundary")
+        # A combined run must not cross an account change between stages
+        # or continue probing or retrying after a rejected clinical GET.
+        if checked_session is not None and (
+                adapter._token != checked_session or adapter._read_cache() != checked_session):
+            raise _ClinicalHold("session_changed")
         stats["requests"] += 1
-        return worker(request, **kwargs)
+        response = worker(request, **kwargs)
+        if checked_session is not None:
+            if response["status"] == 429:
+                adapter._rate_limited += 1
+                raise _ClinicalHold("rate_limited")
+            if response["status"] in (401, 403):
+                raise _ClinicalHold("session_expired")
+        return response
 
     client._worker = bounded_worker
     return client
@@ -543,24 +558,33 @@ def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, che
         result["care_team_metadata"] = directory
         remaining -= directory["requests"]
     if clinical is True and current():
-        result["clinical_metadata"] = sync_clinical_metadata(
-            ledger, adapter, enabled=True, deadline=until + 60, request_cap=remaining)
+        hold = result.get("care_team_metadata", {}).get("held")
+        if hold in ("account_unverified", "cached_session_required", "session_changed",
+                    "session_expired", "rate_limited", "code_changed", "read_only_boundary"):
+            result["clinical_metadata"] = _clinical_stats(True, hold)
+        else:
+            result["clinical_metadata"] = sync_clinical_metadata(
+                ledger, adapter, enabled=True, deadline=until + 60, request_cap=remaining,
+                checked_session=checked_session if members is True else None)
     return result
 
 
-def sync_clinical_metadata(ledger, adapter, *, enabled=False, deadline, request_cap=None):
+def _clinical_stats(enabled, held=None):
+    return {"mode": "on" if enabled is True else "off", "requests": 0, "complete": 0, "failed": 0,
+            "limited": 0, "limits": {"value_rows": MAX_VALUE_ROWS, "pages_per_slice": 5}, "held": held}
+
+
+def sync_clinical_metadata(ledger, adapter, *, enabled=False, deadline, request_cap=None, checked_session=None):
     """Rotate registered medication and all observation items with a cached session and bounded GETs."""
-    stats = {"mode": "off", "requests": 0, "complete": 0, "failed": 0, "limited": 0,
-             "limits": {"value_rows": MAX_VALUE_ROWS, "pages_per_slice": 5}, "held": None}
+    stats = _clinical_stats(enabled)
     if enabled is not True:
         return stats
-    stats["mode"] = "on"
     until = min(deadline - 60, time.monotonic() + 25)
     if time.monotonic() >= until:
         stats["held"] = "deadline"
         return stats
     cap = CLINICAL_GET_CAP if request_cap is None else min(request_cap, CLINICAL_GET_CAP)
-    client = _scheduled_client(adapter, stats, until, cap)
+    client = _scheduled_client(adapter, stats, until, cap, checked_session=checked_session)
     if client is None:
         return stats
     while stats["requests"] < cap and time.monotonic() < until:
