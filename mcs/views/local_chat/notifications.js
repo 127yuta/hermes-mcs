@@ -608,6 +608,16 @@ function removeNotifToast(toast) {
   if (restore) $("notif-drawer-title")?.focus({preventScroll: true});
 }
 
+function addNotifToast(stack, toast) {
+  const active = document.activeElement, drawer = $("notif-drawer");
+  const rect = drawer?.contains(stack) && drawer.contains(active) && active.getBoundingClientRect?.();
+  const visible = rect && active.contains(document.elementFromPoint?.(rect.left + rect.width / 2, rect.top + rect.height / 2));
+  stack.prepend(toast);
+  while (stack.children.length > 3) removeNotifToast(stack.lastElementChild);
+  // A new alert can shrink the list or settings while the reader is still editing.
+  if (visible && active === document.activeElement) active.scrollIntoView({block: "nearest", inline: "nearest"});
+}
+
 function showNotifToast(item, extra = 0) {
   const stack = $("notif-toasts");
   if (!stack) return;
@@ -669,8 +679,7 @@ function showNotifToast(item, extra = 0) {
       });
     }}));
   }
-  stack.prepend(toast);
-  while (stack.children.length > 3) removeNotifToast(stack.lastElementChild);
+  addNotifToast(stack, toast);
   startTimer();
 }
 
@@ -1213,8 +1222,7 @@ function showActionToast(text, label, act, {expires = 7000} = {}) {
   toast.append(
     el("div", null, "notif-toast-head", el("span", text), action, closeBtn),
   );
-  stack.prepend(toast);
-  while (stack.children.length > 3) removeNotifToast(stack.lastElementChild);
+  addNotifToast(stack, toast);
   if (expires && globalThis.setTimeout) timerId = setTimeout(dismissToast, expires);
 }
 

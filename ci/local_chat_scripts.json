@@ -7145,6 +7145,7 @@
     "NOTIF_TAB_DEDUP_MS",
     "TASK_TEMPLATES",
     "activeStaffOptions",
+    "addNotifToast",
     "animateRemoveNode",
     "appendNotifications",
     "applyPollSummary",
