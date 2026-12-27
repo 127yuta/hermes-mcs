@@ -414,3 +414,19 @@ def test_ordinary_rebuild_keeps_expired_tasks_but_replaces_post_facts(tmp_path, 
         assert _marks(db, "task")[(1, TODAY)] == (3, [{"message_id": 1}, {"signal_key": None}])
     finally:
         store.close()
+
+
+def test_empty_first_sync_is_read_only_but_an_orphan_mark_needs_review(tmp_path):
+    store = _store(tmp_path)
+    try:
+        db = store.db
+        before = _dump(db)
+        assert _sync(store) == {"days": 0, "rows": 0}
+        assert _dump(db) == before
+        with db:
+            db.execute("INSERT INTO patient_day_marks(project_id,day,kind,count,source_refs,updated_at) "
+                       "VALUES(1,?,'urgent',1,'[]',1)", (TODAY,))
+        _sync(store)
+        assert _marks(db) == {}
+    finally:
+        store.close()

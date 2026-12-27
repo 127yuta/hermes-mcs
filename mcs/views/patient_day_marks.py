@@ -227,6 +227,12 @@ def sync(db, *, now=None):
     floor_day = (datetime.fromtimestamp(now, JST).date() - timedelta(days=KEEP_DAYS - 1)).isoformat()
     floor_wall = now - KEEP_DAYS * 86400
     stored = {row["key"]: row["value"] for row in db.execute("SELECT key,value FROM patient_day_marks_state")}
+    # There is no version to seal on an empty first run. Old marks alone
+    # still need reclassification, even when their sources have expired.
+    if not stored and not db.execute(
+            "SELECT EXISTS(SELECT 1 FROM messages) OR EXISTS(SELECT 1 FROM followup_items) "
+            "OR EXISTS(SELECT 1 FROM patient_day_marks)").fetchone()[0]:
+        return {"days": 0, "rows": 0}
     state = {key: float(stored.get(key, 0.0)) for key in STATE_KEYS}
     # Read the inputs before classifying: a change that lands during the rebuild is found by the next run.
     patients = [tuple(row) for row in db.execute(
