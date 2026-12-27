@@ -251,9 +251,9 @@ const fetch = (() => {
     }});
   }
   async function feed(path) {
-    const turn = state.patientRequest, actor = hc.actor, scope = hc.scope;
+    const turn = state.patientRequest, {actor, scope, view} = hc;
     const {patient} = await api("hc/patient", scopeParams({patient: example.patient}));
-    if (!loaded || turn !== state.patientRequest || actor !== hc.actor || scope !== hc.scope) return false;
+    if (!loaded || turn !== state.patientRequest || view !== hc.view || actor !== hc.actor || scope !== hc.scope) return false;
     if (patient?.patient_id !== example.patient || !scopeAllowsPatient(example.patient)) {
       unavailable();
       return false;
@@ -271,7 +271,10 @@ const fetch = (() => {
         if (hc.patient !== patient || !toggle?.matches(".hc-toggle[aria-expanded=true]")) return;
         const title = toggle.closest("tr")?.nextElementSibling?.querySelector(".hc-memo .memo-heading");
         if (!title || !hc.page?.contains(title)) return;
-        if (landing) landing.memo = title.closest(".hc-memo").querySelector(".hc-memo-text");
+        if (landing) {
+          landing.memo = title.closest(".hc-memo").querySelector(".hc-memo-text");
+          landing.toggle = toggle;
+        }
         title.tabIndex = -1;
         title.focus({preventScroll: true});
         title.scrollIntoView({block: "center"});
@@ -300,7 +303,8 @@ const fetch = (() => {
       case "visit": return setScreen("visits", landing ?
         {date, focusHeading: true, todayTarget: {date, current: careScopeGuard(), allStaff: true}} : {date: siteToday()});
       case "memo": return openMemo(landing);
-      case "request": return openLinkedMessage(project, message);
+      case "request": return openLinkedMessage(project, message,
+        {patient, room: {project_id: project, kind: "patient_room"}});
       case "messages": case "tasks": return feed(path);
       case "today": case "facilities": return setScreen(path);
       case "professionals": return setScreen("office", {section: "professionals"});
@@ -321,8 +325,8 @@ const fetch = (() => {
     if (!scopeAllowsPatient(patient)) return;
     if (path === "request") {
       const info = byId("message-info"), row = info?.initialRow;
-      if (state.detailProject === project && row?.project_id === project && row.message_id === message &&
-          scopeAllowsProject(project)) return info;
+      if (hc.patient === patient && state.detailProject === project && row?.project_id === project &&
+          row.message_id === message && scopeAllowsProject(project)) return info.closest(".detail-section");
     } else if (path === "visit") {
       if (hc.mode !== "visits" || hc.day !== date) return;
       const row = hc.page?.querySelector(`.day-entries .day-planned-target[data-visit-id="${visit}"]`);
@@ -334,13 +338,25 @@ const fetch = (() => {
     }
   }
   let destinationView = null, guideWatch;
+  function sameTarget() {
+    return destinationView?.current() && destinationView.node.isConnected;
+  }
   function onTarget() {
-    return destinationView?.current() && destinationView.node.isConnected && !destinationView.node.closest("[hidden]");
+    return sameTarget() && !destinationView.node.closest("[hidden]");
+  }
+  function resumeTarget() {
+    if (!sameTarget()) return false;
+    // The visit list only hides its form. Reopen the same row, keeping the editor and its draft.
+    const {node, toggle} = destinationView;
+    if (toggle?.matches('[aria-expanded="false"]') && toggle.closest("tr")?.nextElementSibling?.contains(node)) {
+      toggle.click();
+    }
+    return onTarget();
   }
   function checkDestination() {
     if (!destinationView || onTarget()) return;
     const closedPost = !moving && destinationView.post && destinationView.current() && !detail.classList.contains("open");
-    forgetTarget();
+    if (!sameTarget() || !destinationView.toggle) forgetTarget();
     if (step >= 0) stopGuide(step, false);
     if (closedPost && document.activeElement === document.body) help.focus({preventScroll: true});
   }
@@ -348,11 +364,11 @@ const fetch = (() => {
     guideWatch?.disconnect();
     destinationView = null;
   }
-  function follow(target, active) {
+  function follow(target, active, toggle) {
     forgetTarget();
     const area = target?.closest("#detail-content, #panel-view");
     if (!area) return false;
-    destinationView = {current: hcViewReads.follow(active), node: target, post: area.id === "detail-content"};
+    destinationView = {current: hcViewReads.follow(active), node: target, post: area.id === "detail-content", toggle};
     if (!onTarget()) { forgetTarget(); return false; }
     guideWatch ??= new MutationObserver(checkDestination);
     guideWatch.observe(area, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
@@ -401,7 +417,7 @@ const fetch = (() => {
     const keyboard = document.activeElement?.matches(":focus-visible");
     welcome.close();
     try {
-      if (index >= 0 && previous < 0 && index === resume && onTarget()) {
+      if (index >= 0 && previous < 0 && index === resume && resumeTarget()) {
         showStep(index);
         next.focus({preventScroll: true});
         return;
@@ -413,7 +429,7 @@ const fetch = (() => {
         if (previous >= 0) stopGuide(previous, false);
         return;
       }
-      if (!follow(active() ? destination(path, landing) : null, active)) {
+      if (!follow(active() ? destination(path, landing) : null, active, landing.toggle)) {
         stopGuide(index, false);
         const text = path === "visit" || path === "memo" ?
           "見本の訪問を確認できません。予定の日付と担当を確かめてから、「試し方」で再開してください。" :

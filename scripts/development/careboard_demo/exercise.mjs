@@ -205,6 +205,9 @@ export function board(page, version, release = version.tag) {
     await page.keyboard.press("Enter");
     await control("course").filter({hasText: "再開する（1 / 5）"}).waitFor();
     await advance("course", 1);
+    await page.locator("#detail button").filter({hasText: "添付・記録の状態"}).first().click();
+    await page.locator("#message-info").waitFor({state: "hidden"});
+    assert(await control("guide").isVisible(), "folding the post details stopped the guide");
     await source.getByText("原文", {exact: true}).click();
     await source.getByText(/次の訪問で残薬の確認をお願いします/).waitFor();
     await advance("next", 2);
@@ -226,6 +229,15 @@ export function board(page, version, release = version.tag) {
     await help();
     await advance("course", 5);
     assert.equal(await memo.inputValue(), entered.memo, "resuming the guide replaced the unsaved memo");
+    const visit = page.locator("button.hc-toggle:visible").filter({hasText: "09:30"}).first();
+    for (const reopen of [true, false]) {
+      await visit.click();
+      await control("guide").waitFor({state: "hidden"});
+      if (reopen) await visit.click();
+      await help();
+      await advance("course", 5);
+      assert.equal(await memo.inputValue(), entered.memo, "toggling the visit lost the unsaved memo");
+    }
     await control("prev").click();
     await visible("未保存の入力があります").waitFor();
     await page.getByRole("button", {name: "戻る", exact: true}).last().click();
