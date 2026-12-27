@@ -173,7 +173,65 @@ function checkUseGaps() {
   }
 }
 
+async function checkOutcomeRefresh() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const day = "2026-12-21", patient_id = 1, inquiry_id = 3, inquiry_version = 2;
+    const use = {patient_id, inquiry_id, inquiry_version, prescription_id: 6, position: 1,
+      drug_name: "合成薬", version: 1, outcome_id: 11, day, source: "outcome", kind: "use", result: "used",
+      precision: "minute", observed_at: day + "T09:00", source_kind: "direct", informant: "本人", evidence: "合成の確認",
+      review_on: "", actor: 1, evaluator: "合成職員", use_id: null, text: "合成の確認"};
+    const review = {...use, kind: "assessment", version: 2, outcome_id: 12, result: "better", use_id: 11,
+      use_valid: true, observed_at: day + "T10:00", item: "痛み", scale: "NRS", value: "1"};
+    const row = {...use, scene: "prn", timing: "prn", prescription_version: 1, events: [], observations: []};
+    const timeline = {rows: [], prescriptions: [], absences: [], today: day};
+    const entry = {inquiry_id, inquiry_version, patient_id, prescription_id: 6, status: "sent", sent_at: day + "T08:00",
+      content: "合成の提案", target_version: 1, lines: [{...use, line_kind: "prn"}], history: [use, review], version: 2};
+    const daily = "hc/pharmacy/life-timeline", symptoms = "hc/pharmacy/symptoms";
+    h.answers["hc/pharmacy/outcomes"] = () => ({items: [entry], count: 1, plans: []});
+    h.answers[daily] = () => ({day, patient_id, rules: [], exceptions: [], unmatched: [],
+      items: [{...row, uses: entry.history[0].result === "used" ? [use] : [], reports: entry.history.slice(1)}]});
+    h.answers[symptoms] = () => ({patient_id, from: day, to: day, uses_available: true, timeline,
+      coverage: {state: "missing"}, items: entry.history});
+    h.writes["pharmacy/outcome.record"] = body => {
+      const index = entry.history.findIndex(e => e.outcome_id === body.supersedes);
+      const record = {...entry.history[index], ...body.values, outcome_id: 13 + h.posts.length, version: ++entry.version};
+      if (record.result === "unused") record.excluded = "unused";
+      entry.history[index] = record;
+      return {ok: true, data: {record}};
+    };
+    const left = run("pharmacyLifeTimeline")(patient_id, () => true), right = run("pharmacySymptoms")(patient_id, () => true);
+    host.append(left, right);
+    for (const panel of [left, right]) {panel.open = true; await panel.ontoggle();}
+    assert.match(content(right), /NRS 1/);
+    const save = async (parent, name, label, result, value) => {
+      const child = find(parent, n => n.tagName === "summary" && n.textContent === name).parentNode;
+      child.open = true; await child.ontoggle();
+      find(child, n => n.tagName === "button" && n.textContent === label).click();
+      await settle();
+      const form = child.querySelector("form");
+      form.querySelector('[name="result"]').value = result;
+      form.querySelector('[name="reason"]').value = "合成の訂正";
+      if (value) form.querySelector('[name="value"]').value = value;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+    };
+    await save(right, "この使用回の再評価", "記録12を訂正", "worse", "6");
+    for (const panel of [left, right]) {
+      assert.match(content(panel), /NRS 6/);
+      assert.doesNotMatch(content(panel), /NRS 1/);
+    }
+    await save(left, "この提案の実施確認・再評価", "記録11を訂正", "unused");
+    assert.match(content(left.querySelector(".life-use")), /実際の使用.*未確認/s);
+    assert.match(content(right), /頓用の実使用は未確認/);
+    assert.equal(h.posts.length, 2);
+    for (const route of [daily, symptoms]) assert.equal(h.reads.filter(([r]) => r === route).length, 3);
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("930 refreshes both open timelines after a linked correction", checkOutcomeRefresh)),
   whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),

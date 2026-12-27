@@ -18,6 +18,31 @@ function outcomeResult(event) {
   return OUTCOME_RESULT[event.kind][event.result];
 }
 
+function outcomeOldBasis(row) {
+  return ["提案または処方が変わりました。記録時の内容を確認してください。",
+    "提案 " + row.inquiry_id + "・第" + row.inquiry_version + "版",
+    row.prescription_id && "処方 " + row.prescription_id + "・" + row.position + "行目",
+    row.target_version && "対象処方 第" + row.target_version + "版",
+    row.reflection_version && "反映先 第" + row.reflection_version + "版"].filter(Boolean).join("　");
+}
+
+// Both timelines can be open in the same visit sheet. A saved correction invalidates both totals.
+function outcomeTimelineSave(patient, box, summary, valid, reload) {
+  const panel = summary.parentNode;
+  box.dataset.outcomeOwner = "true";
+  box.refreshOutcome = id => {
+    if (id !== patient || !valid()) return;
+    if (!preserveEditors(box, reload, summary.textContent)) return reload();
+  };
+  return async () => {
+    if (!valid()) return;
+    summary.focus();
+    const siblings = Array.from(panel.parentNode?.children || []).filter(node => node !== panel && node.open);
+    await Promise.all([box, ...siblings.map(node => node.querySelector('[data-outcome-owner="true"]'))]
+      .map(node => node?.refreshOutcome?.(patient)));
+  };
+}
+
 function proposalOutcomes(row, use = null, current = () => true, saved = null) {
   return proposalOutcomeList(row.patient_id, current, null, {...row, use, saved});
 }
@@ -66,10 +91,8 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
       "該当する提案はありません。", "hc-quiet"));
     const actions = {reload, saved: async () => {
       if (!valid()) return;
-      const scope = careScopeGuard(), selected = hc.patient;
-      await reload();
-      if (panel.isConnected && panel.open && current() && scope() && hc.patient === selected && scopeAllowsPatient(patient))
-        await original?.saved?.();
+      await original?.saved?.();
+      if (valid()) await reload();
     }};
     const render = row => {
       if (!requested) return outcomeEntry(row, data.plans, valid, actions, !!original, null, original?.fromProblem);

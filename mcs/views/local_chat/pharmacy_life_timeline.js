@@ -20,7 +20,8 @@ function lifeOrder(row, patient, original, reload) {
     row.reason === "開始日不明" && !row.end ? null : el("p", period, "hc-quiet"),
     lifeOrderBasis(patient, row, original, reload));
 }
-function lifeScene(data, scene, original, reload, valid, saved) {
+function lifeScene(data, scene, actions) {
+  const {original, reload} = actions;
   const place = el("div", null, "life-place-column", el("h5", "生活と分担"));
   const orders = el("div", null, "life-orders", el("h5", scene === "unknown" || scene === "prn" ? "処方" : "処方上の予定"));
   const rules = data.rules.filter(r => r.scene === scene), rows = data.items.filter(r => r.scene === scene);
@@ -39,7 +40,7 @@ function lifeScene(data, scene, original, reload, valid, saved) {
   if (!rows.length) orders.append(el("p", "対応する処方を確認できません。", "hc-quiet"));
   for (const row of rows) {
     const order = lifeOrder(row, data.patient_id, original, reload);
-    order.append(lifeProgress(data, row, valid, saved));
+    order.append(lifeProgress(data, row, actions));
     orders.append(order);
   }
   return el("section", null, "life-scene", el("h4", LIFE_ORDER[scene]), el("div", null, "life-compare", place, orders));
@@ -60,11 +61,13 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
       return Boolean(notice.textContent);
     };
     const move = value => {if (!blocked()) {day = value; summary.focus(); reload();}};
+    const refreshOutcomes = outcomeTimelineSave(patient, list, summary, valid, reload);
     const refresh = () => {if (!valid()) return; saved = true; summary.focus(); return reload();};
+    const actions = {original, reload, valid, saved: refresh, refreshOutcomes};
     const show = () => {
       const scenes = scene ? [scene] : Object.keys(LIFE_ORDER).filter(key =>
         [data.items, data.rules, data.exceptions].some(rows => rows.some(row => row.scene === key)));
-      body.replaceChildren(...scenes.map(key => lifeScene(data, key, original, reload, valid, refresh)));
+      body.replaceChildren(...scenes.map(key => lifeScene(data, key, actions)));
       if (!scenes.length) body.append(el("p", "この日に対応する分担・処方は見つかりません。", "hc-quiet"));
     };
     input.onchange = () => {
@@ -79,23 +82,25 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
     }
     const update = el("button", "この日の記録を再読込", "text-button", {type: "button", onclick: () => move(day)});
     list.append(el("div", null, "life-controls", lifeDayControl(day, move, () => hasEditors(list)),
-      el("div", null, "life-picker", pick, update)), notice, body, lifeUnmatched(data, valid, refresh));
+      el("div", null, "life-picker", pick, update)), notice, body, lifeUnmatched(data, actions));
     return list;
   }, {current, className: "hc-details"});
 }
 
 const LIFE_EVENTS = {prepare: "準備", carry: "持参", assist: "介助", use: "使用回との対応"};
 function lifeUseLabel(use) {
-  return [use.drug_name, use.observed_at?.replace("T", " ") || "使用日不明", use.informant, outcomeResult(use),
+  return [use.stale && "要再確認・回数外", use.drug_name, use.observed_at?.replace("T", " ") || "使用日不明", use.informant, outcomeResult(use),
+    use.kind === "assessment" && [use.item, use.scale, use.value, use.unit].filter(Boolean).join(" "),
     "記録 " + use.outcome_id + " ・ 第" + use.version + "版"].filter(Boolean).join(" ・ ");
 }
-function lifeUseBasis(use) {
+function lifeUseBasis(use, valid, saved) {
   const proposal = {patient_id: use.patient_id, inquiry_id: use.inquiry_id, version: use.inquiry_version};
   return el("details", null, "hc-details", el("summary", lifeUseLabel(use)),
     kv([["出所", OUTCOME_SOURCE[use.source_kind]], ["記録", use.evidence],
-      ["元の使用回", use.use_id ? use.use_valid ? "使用 " + use.use_id + " ・ 第" + use.use_version + "版" : "訂正済み・再確認" : ""],
+      ["元の使用回", use.use_id ? "使用 " + use.use_id + (use.use_valid ? " ・ 第" + use.use_version + "版" : " ・ 要再確認") : ""],
       ["記録日時", fmt(use.created_at)]].filter(([, value]) => value)),
-    proposalOutcomes(proposal, use.kind === "use" && use.result === "used" && use.source_kind === "direct" ? use : null));
+    use.stale ? el("p", outcomeOldBasis(use), "state-note") :
+      proposalOutcomes(proposal, use.kind === "use" && use.result === "used" && use.source_kind === "direct" ? use : null, valid, saved));
 }
 function lifeObservationDetail(row) {
   return el("details", null, "hc-details", el("summary", homeObservationText(row)), homeObservationBasis(row));
@@ -114,7 +119,7 @@ function lifeEventEditor(data, row, valid, reload, old = null, cancel = false) {
   const uses = row ? data.unmatched.filter(entry => entry.kind === "outcome").map(entry => entry.record) : [];
   if (row && old?.outcome_id) uses.push(...row.uses.filter(u => u.outcome_id === old.outcome_id));
   for (const u of uses) {
-    if (u.kind === "use" && u.result === "used" && u.source_kind === "direct" && !u.use_id && u.precision !== "unknown" &&
+    if (!u.stale && u.kind === "use" && u.result === "used" && u.source_kind === "direct" && !u.use_id && u.precision !== "unknown" &&
         u.prescription_id === row.prescription_id && u.position === row.position && row.timing !== "prn")
       add("use", u.outcome_id + ":" + u.version, "使用回を結ぶ ・ " + lifeUseLabel(u));
   }
@@ -153,42 +158,42 @@ function lifeEventBasis(event, inRow = false) {
       ["分担", event.rule_id && event.rule_id + " ・ 第" + event.rule_version + "版"],
       ["使用回", event.outcome_id && event.outcome_id + " ・ 第" + event.outcome_version + "版"]].filter(([, value]) => value)));
 }
-function lifeProgress(data, row, valid, reload) {
+function lifeProgress(data, row, {valid, saved, refreshOutcomes}) {
   const editable = hc.actor && canWriteNonclinical() && row.timing !== "unknown";
   const block = el("div", null, "previsit-lines");
   const steps = el("dl", null, "life-steps");
   for (const kind of ["prepare", "carry", "assist", "use"]) {
     const events = row.events.filter(e => e.kind === kind);
     const value = el("dd");
-    if (kind === "use") value.append(el("strong", row.uses.length ? row.uses.length + "回" : "未確認"), ...row.uses.map(lifeUseBasis));
+    if (kind === "use") value.append(el("strong", row.uses.length ? row.uses.length + "回" : "未確認"), ...row.uses.map(use => lifeUseBasis(use, valid, refreshOutcomes)));
     else if (!events.length) value.append(el("span", "未確認", "hc-quiet"));
     for (const event of events) {
       const detail = lifeEventBasis(event, kind !== "use");
-      if (editable) detail.append(lifeEventEditor(data, row, valid, reload, event), lifeEventEditor(data, row, valid, reload, event, true));
+      if (editable) detail.append(lifeEventEditor(data, row, valid, saved, event), lifeEventEditor(data, row, valid, saved, event, true));
       value.append(detail);
     }
     steps.append(el("div", null, kind === "use" ? "life-use" : "", el("dt", kind === "use" ? "実際の使用" : LIFE_EVENTS[kind]), value));
   }
   block.append(steps);
-  if (row.reports.length) block.append(el("p", "同じ使用回の報告・再評価", "hc-quiet"), ...row.reports.map(lifeUseBasis));
+  if (row.reports.length) block.append(el("p", "同じ使用回の報告・再評価", "hc-quiet"), ...row.reports.map(use => lifeUseBasis(use, valid, refreshOutcomes)));
   if (row.timing !== "unknown" && row.events.some(e => e.kind === "carry") && !row.uses.length)
     block.append(el("p", "持参の記録があります。本人や持参先に、実際に使ったかを確認してください。", "state-note"));
   block.append(el("strong", row.observations.length ? "手元の薬" : "手元の薬　未確認"), ...row.observations.map(lifeObservationDetail));
-  if (editable) block.append(lifeEventEditor(data, row, valid, reload));
+  if (editable) block.append(lifeEventEditor(data, row, valid, saved));
   if (row.timing !== "unknown") block.append(pharmacyHomeObservations(data.patient_id, valid,
     {target: {prescription_id: row.prescription_id, version: row.prescription_version, position: row.position}}));
   return block;
 }
-function lifeUnmatched(data, valid, reload) {
+function lifeUnmatched(data, {valid, saved, refreshOutcomes}) {
   const list = el("div", null, "previsit-lines");
   if (data.unmatched.length) {
     list.append(el("h4", "時点や使用回との対応が未確認"), el("p", "処方や使用回が変わった記録も含みます。使用回数には加えません。", "hc-quiet"));
     for (const {kind, record} of data.unmatched) {
       const detail = kind === "observation" ? lifeObservationDetail(record) :
-        kind === "outcome" ? lifeUseBasis(record) : lifeEventBasis(record);
+        kind === "outcome" ? lifeUseBasis(record, valid, refreshOutcomes) : lifeEventBasis(record);
       if (kind === "event" && hc.actor && canWriteNonclinical()) {
         detail.append(el("p", "元の処方や使用回との対応は変えずに、確認内容と出所を訂正できます。", "hc-quiet"),
-          lifeEventEditor(data, null, valid, reload, record), lifeEventEditor(data, null, valid, reload, record, true));
+          lifeEventEditor(data, null, valid, saved, record), lifeEventEditor(data, null, valid, saved, record, true));
       }
       list.append(detail);
     }
