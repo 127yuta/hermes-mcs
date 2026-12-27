@@ -70,8 +70,15 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     checking = false;
     versions();
     display();
+    // A successful save or an explicit reconciliation changes the version the next edit is based on.
+    Promise.resolve(clearEditorDraft(box)).then(() => {
+      if (box.isConnected && visit.memo === memo) bindMemo();
+    });
   }
   let target = visit;
+  const bindMemo = () => bindEditorDraft(box, [visit.memo?.latest ? "visitMemoEdit" : "visitMemoCreate",
+    target.patient_id, target.visit_id, target.version, visit.memo?.latest?.memo_id || 0]);
+  bindMemo();
   function readAgain(submitted, reason) {
     checking = true;
     const read = el("button", "最新のメモを確認", "button", {type: "button"});

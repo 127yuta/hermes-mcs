@@ -440,6 +440,7 @@ function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
   kind.value = detail.purpose || "entrance";
   const foot = mapField("片道徒歩（分）", walk), message = el("p", null, "hc-quiet", {role: "status"});
   const sync = () => {foot.hidden = walk.disabled = kind.value !== "parking";};
+  kind.setAttribute("data-draft-change", "");
   kind.onchange = sync; sync();
   let source = "manual", pick = false, draft = null;
   function coordinates(point, origin) {
@@ -507,6 +508,7 @@ function visitPlaceEditor(detail, {date, close, preview, picking, save}) {
   form.onsubmit = event => {event.preventDefault(); return confirmPosition(false);};
   pane.append(form);
   draft = guardForm(form, "訪問先の位置");
+  bindEditorDraft(form, [detail.position ? "visitLocationEdit" : "visitLocationCreate", detail.key, detail.version, date]);
   offerMap(picking(null));
   return pane;
 }

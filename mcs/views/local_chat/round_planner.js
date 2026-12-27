@@ -22,7 +22,9 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     choices, el("div", null, "facility-tools", status, submit));
   form.append(save.box);
   const clearDraft = guardForm(form, "巡回の登録");
+  bindEditorDraft(form, ["roundCreate", facility.facility_id, facility.version]);
   let turn = 0, seen = null, picks = [];
+  let restored = false;
   const selected = () => picks.filter(pick => pick.check.checked);
   const counted = () => {
     const count = selected().length;
@@ -58,7 +60,8 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
       const flags = [];
       if (row.absence_kind) flags.push(absentLabel(row.absence_kind));
       if (row.patient_status && row.patient_status !== "active") flags.push(`利用${PATIENT_STATUS[row.patient_status] || row.patient_status}`);
-      const check = el("input", null, "", {type: "checkbox", value: String(row.patient_id), checked: !flags.length});
+      const check = el("input", null, "", {type: "checkbox", value: String(row.patient_id), checked: !restored && !flags.length});
+      check.setAttribute("data-no-draft", "");
       const label = [name(row), row.room_label || "居室未登録"].join("・");
       const main = el("span", null, "resident-heading", el("strong", label));
       for (const flag of flags) main.append(chip(flag, "warn"));
@@ -72,6 +75,21 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     counted();
   };
   unit.addEventListener("change", residents); date.addEventListener("change", residents);
+  // A restored round must never include residents selected by default in place of the user's choices.
+  let refreshing = false;
+  form.addEventListener("input", event => {
+    if (!event.draftRestored || refreshing) return;
+    restored = refreshing = true;
+    Promise.resolve().then(() => {
+      refreshing = false;
+      if (!form.isConnected) return;
+      if (!matches(seen)) residents();
+      else {
+        for (const {check} of picks) check.checked = false;
+        counted();
+      }
+    });
+  });
   form.onsubmit = event => {
     event.preventDefault();
     counted();

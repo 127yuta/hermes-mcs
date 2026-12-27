@@ -235,6 +235,7 @@ function visitCausePicker(patient, cause, ref) {
   choose.onclick = () => load();
   remove.onclick = () => select("");
   area.refreshActor = sync;
+  for (const input of [cause, ref]) input.addEventListener("input", event => {if (event.draftRestored) sync();});
   cause.addEventListener("change", () => {
     if (!cause.value || cause.value === "core.cause.mcs_post" || ref.value.startsWith("mcs:")) ref.value = "";
     sync();
@@ -249,6 +250,7 @@ function visitPurposeText(visit) {
 
 function visitPurposePicker(form, record) {
   const selected = [...(record?.purposes || [])];
+  // The main purpose is selected by click order, which a set of checked boxes cannot reproduce.
   const order = el("input", null, "", {type: "hidden", name: "purposes"});
   const summary = el("p", "", "hc-quiet", {role: "status"});
   const group = el("fieldset", null, "hc-field hc-checks visit-purposes",
@@ -264,6 +266,7 @@ function visitPurposePicker(form, record) {
   }
   for (const [code, label] of Object.entries(options)) {
     const box = el("input", null, "", {type: "checkbox", value: code, name: "visit_purpose"});
+    box.setAttribute("data-no-draft", "");
     box.checked = selected.includes(code);
     box.addEventListener("change", () => {
       if (box.checked) selected.push(code);
@@ -368,6 +371,7 @@ function nextCarryoverForm(visit, saved) {
   const submit = el("button", "申し送りを追加", "button", {type: "submit"});
   const form = el("form", null, "visit-carryovers", el("label", "次回への申し送り", "hc-field", input), submit);
   const reset = guardForm(form, "次回への申し送り");
+  bindEditorDraft(form, ["visitCarryoverCreate", visit.patient_id, visit.visit_id, visit.version]);
   const op = "visit_carryover.add";
   let pending, expired = false;
   const retired = () => {
@@ -492,6 +496,7 @@ function patientVisitForm(patient, record, saved, date = "", options = {}) {
     }
   };
   type.addEventListener("change", sync);
+  for (const input of [type, status]) input.setAttribute("data-draft-change", "");
   status.addEventListener("change", sync); sync();
   return form;
 }

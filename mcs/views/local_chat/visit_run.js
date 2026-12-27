@@ -398,6 +398,7 @@ function visitRunContact(row, active) {
   const reasons = hc.meta.contact_skip_reasons;
   if (!row.contact?.ask_before_done || !reasons) return null;
   const reason = field(["contact_skip", "このまま実施する理由（必須）", "select", {"": "選択してください", ...reasons}], null, "run");
+  reason.setAttribute("data-no-draft", "");
   const note = el("p", "訪問前の連絡の確定が記録されていません。", "state-note", {role: "status"});
   const box = el("div", null, "visit-run-contact", note);
   const add = visitContactAdder({visit: row}, {fixed: true, current: active, onSaved: saved => {
@@ -440,6 +441,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   const reset = guardForm(form, title, dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });
+  bindEditorDraft(form, ["visitComplete", row.patient_id, row.visit_id, row.version]);
   // The recorded arrival is offered as the actual start. It never replaces a time someone entered, and it can be changed.
   area.arrived = () => {
     const start = input("actual_start_time"), time = flow?.times?.().actual_start_time;

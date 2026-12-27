@@ -191,6 +191,7 @@ function handoverEditor(target, fields, locked, reload, onEdit) {
     el("button", "記録内容を確認", "button", {type: "submit"}));
   form.append(action.box);
   const reset = guardForm(form, "予定表を渡した記録", onEdit);
+  bindEditorDraft(form, ["handoverCreate", target.recipient_type, target.recipient_id, target.month, locked.expected_preview]);
   form.onsubmit = event => {
     event.preventDefault();
     const {recipient_type, recipient_id, month} = target;

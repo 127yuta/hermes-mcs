@@ -70,6 +70,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   const prefix = "day-conference-" + date + "-" + (staffId || 0);
   const attendance = field(["staff_ids", "出席する職員", "attendees"], staffId ? [staffId] : [], prefix);
   const attendees = [...attendance.querySelectorAll("input")];
+  for (const input of attendees) input.setAttribute("data-draft-choice", "");
   const travel = el("div", null, "map-tools", MEETING_TRAVEL.map(spec => field(spec, null, prefix)));
   initMeetingTravel(travel);
   const [before, after] = MEETING_TRAVEL.map(([name]) => travel.querySelector(`[name="${name}"]`));
@@ -95,6 +96,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
     if (attendees.includes(target) && target.checked) problems.unmark(attendees[0]);
   });
   const draft = guardForm(box, "会議の予定");
+  bindEditorDraft(box, ["conferenceCreate", date, staffId, inRoute]);
   box.fillSlot = (ids, begin, finish) => {
     if (!ids.every(id => attendees.some(field => Number(field.value) === id))) return null;
     problems.clear();
@@ -292,6 +294,7 @@ function meetingForm(patientId, record, saved) {
     expanded = true; sync(); next?.focus();
   };
   fieldFor("next_steps").closest(".hc-group").append(more);
+  kind.setAttribute("data-draft-change", "");
   kind.onchange = sync; sync();
   form.querySelector('[name="discharge_planned_on"]').closest(".hc-group").append(
     el("p", "入院期間や訪問予定への反映は、会議を保存した後で選べます。", "hc-quiet"));

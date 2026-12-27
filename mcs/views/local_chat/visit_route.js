@@ -481,6 +481,8 @@ async function openVisitLocation(detail, query, {map, edit, show, current, signa
     try {
       try {
         await hcPost("route.location.save", {...values, ...query}, {quiet: true, verify: data => data.ok === true});
+        const form = pane.querySelector("form");
+        if (form) clearEditorDraft(form);
       } finally {
         // A hidden page cannot show the outcome. Never repeat the write to find out.
         if (document.hidden) await new Promise(resolve =>

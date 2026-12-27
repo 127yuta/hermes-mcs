@@ -1018,6 +1018,7 @@ function roundCard(round, date = round.round_date) {
   const save = el("button", "巡回を保存", "button", {type: "submit", "aria-haspopup": "dialog"});
   form.append(save);
   const resetEdit = guardForm(form, "巡回の編集");
+  bindEditorDraft(form, ["roundEdit", round.facility_id, round.unit_id, round.round_id, round.version, round.visits_digest]);
   form.onsubmit = async event => {
     event.preventDefault();
     const values = formValues(form, spec);
@@ -1051,6 +1052,7 @@ function roundAdder(round, send) {
   kind.required = true;
   form.append(el("label", "追加する入居者", "hc-field", who), kindField, add);
   const resetAdd = guardForm(form, "巡回への入居者追加");
+  bindEditorDraft(form, ["roundAddResident", round.facility_id, round.unit_id, round.round_id, round.version, round.visits_digest]);
   area.append(el("summary", "入居者を巡回に追加"), status, form);
   let turn = 0, digest = "", draft = null, listedScope;
   const load = async () => {
@@ -1093,7 +1095,7 @@ function roundAdder(round, send) {
     draft = null;
   };
   area.addEventListener("toggle", load);
-  who.onchange = kind.onchange = () => {add.disabled = !who.value || !kind.value;};
+  who.oninput = kind.oninput = who.onchange = kind.onchange = () => {add.disabled = !who.value || !kind.value;};
   form.onsubmit = async event => {
     event.preventDefault();
     if (!area.open || add.disabled || !digest || !who.value || !Object.hasOwn(kinds, kind.value) || listedScope !== hc.scope) return;
@@ -1141,6 +1143,8 @@ function staffEventForm(date, record, saved) {
       if (allDay.checked) input.value = "";
     }
   };
+  allDay.setAttribute("data-draft-choice", "");
+  allDay.setAttribute("data-draft-change", "");
   allDay.onchange = sync; sync();
   if (!record) form.fillSlot = ([id], start, end) => {
     const staff = form.querySelector('[name="staff_id"]');
@@ -1195,6 +1199,7 @@ const visitTimeSpec = ["time_confirmed", "この日時を患者に連絡済み�
 function bindVisitTime(box) {
   const select = key => box.querySelector(`[name="${key}"]`);
   const contact = select("time_confirmed"), time = select("start_time"), date = select("visit_date");
+  contact.setAttribute("data-no-draft", "");
   const reset = () => {contact.checked = false; contact.disabled = !time.value || !date.value;};
   time.addEventListener("input", reset);
   date.addEventListener("input", reset);

@@ -29,6 +29,7 @@ function visitCompanionEditor(record) {
   const held = record?.companions || [];
   const node = field(["companions", "同行する職員", "attendees"], companionIds(record), "visit");
   const boxes = [...node.querySelectorAll("input")];
+  for (const box of boxes) box.setAttribute("data-draft-choice", "");
   const chosen = () => boxes.filter(box => box.checked).map(box => Number(box.value));
   const same = main => boxes.find(box => box.checked && Number(box.value) === main);
   const issue = main => {
@@ -49,6 +50,7 @@ function visitCompanionEditor(record) {
         node.hidden = boxes.every(box => box.closest("label").hidden);
       };
       staff.addEventListener("change", sync);
+      staff.setAttribute("data-draft-change", "");
       sync();
     },
     collect(form, values) {

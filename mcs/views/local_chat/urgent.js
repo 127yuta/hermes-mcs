@@ -29,6 +29,7 @@ function showUrgentStaffing() {
   const slotCard = card("職員の空き時間", [fields, actions, summary, results]);
   const planner = visitPlanner({day, time, kind, minutes, save, form, current, reload});
   save.controls.append(slotCard, planner.box);
+  bindEditorDraft(form, ["urgentPlanCreate", siteToday()]);
   form.refreshActor = planner.refreshActor;
   const valid = () => [day, time, minutes].every(input => input.reportValidity());
   const reads = panelReads(current.signal);
@@ -110,6 +111,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       sequence.push(picker.selected()); picker.search.value = ""; showSelection(-1);
     }});
   const selected = el("ol", null, "urgent-chosen");
+  // Picking a patient appends to the reviewed sequence. Never restore that action as a select value.
+  picker.pick.setAttribute("data-no-draft", "");
   const explain = el("p", "患者は訪問したい順に追加してください。選んだ患者にはまだ予定が入りません。", "hc-quiet");
   const plan = el("button", "予定案を表示", "button button-primary", {type: "button"});
   const result = el("section", null, "urgent-result", {tabIndex: -1, "aria-label": "訪問の予定案"});
@@ -170,6 +173,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     showSelection();
   };
   staff.onchange = reset;
+  staff.setAttribute("data-draft-change", "");
   box.ontoggle = () => {if (box.open) return picker.load();};
   const select = id => {
     staff.value = String(id); box.open = true; reset(); staff.focus();
@@ -227,6 +231,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
               hold: () => {save.message.focus(); return () => reveal(save.message);},
               onResult: data => {
                 trackEditor(form, false);
+                clearEditorDraft(form);
                 save.controls.disabled = true;
                 const done = el("strong", `${longDay(proposal.day)}の訪問を${data.visits.length}件登録しました。`);
                 const view = el("button", "この日の訪問を見る", "button button-primary", {type: "button",
