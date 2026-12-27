@@ -88,6 +88,7 @@ function drugPicker(row, name, line) {
     else entry.replaceChildren();
   };
   row.manualEntry = () => entry.firstChild === fields;
+  row.showProductEntry = showEntry;
   row.productEntry = entry;
   manual.onclick = () => {close(); showManual(); system.focus();};
   name.setAttribute("role", "combobox");

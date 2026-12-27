@@ -170,6 +170,7 @@ function rxInstructionReview(rp, hasDrug) {
   // Observe committed choices directly, and updates to the dynamically added supplement fields.
   for (const control of [usage, form, panel, rp.detail]) control.addEventListener("input", check);
   rp.checkInstructions = check;
+  rp.pendingInstructions = () => !button.hidden;
   rp.rememberInstructions = () => {removed = fields(true);};
   rp.reviewState = () => ({original, instructions: new Map(instructions), removed});
   rp.restoreReview = state => {
@@ -563,6 +564,18 @@ function rxGrid(record, options = {}) {
     });
     for (const control of [started, days, interval]) control.addEventListener("input", () => rp.refreshPeriod());
     started.addEventListener("input", () => {rp.startFromBand = false;});
+    rp.draftDates = () => [Boolean(rp.startFromBand), derived, endCleared];
+    rp.restoreDates = ([band, calculated, cleared]) => {
+      rp.startFromBand = band;
+      derived = false;
+      endCleared = cleared;
+      rp.refreshPeriod();
+      if (calculated && ended.value) {
+        derived = true;
+        periodNote.textContent = "開始日から計算";
+        rp.periodWarning.textContent = "";
+      }
+    };
     rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared,
       calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
@@ -640,6 +653,25 @@ function rxGrid(record, options = {}) {
     return rp;
   }
   grid.rpBody = rpBody;
+  // Reuse the source nodes: read evidence, review controls and identity belong to the row, never its position.
+  grid.restoreRows = (parts, prepare) => {
+    dropUndo();
+    for (const rp of rps()) removeRp(rp);
+    for (const part of parts) {
+      const rp = part.source || rpBody([]);
+      for (const row of rowsOf(rp)) row.remove();
+      for (const drug of part.drugs) {
+        const row = drug.source || drugRow();
+        rp.insertBefore(row, rp.usageRow);
+        drug.apply(row);
+      }
+      part.apply(rp);
+      fresh.before(rp);
+      rp.applyKind();
+    }
+    prepare(allRows());
+    edited();
+  };
   // ---- Building, adding and removing.
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
     dropUndo();
@@ -993,4 +1025,166 @@ function rxGrid(record, options = {}) {
 }
 function rxOverLimit(count) {
   return `薬剤は${RX_MAX_LINES}行までです。${count - RX_MAX_LINES}行分の空きが足りません。内容を確認して行数を減らしてください。`;
+}
+
+// The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.
+// Positions only refer to this opening of this exact prescription. Review decisions and search receipts stay out.
+function rxDraftRows(form, grid) {
+  const field = el("input", null, "", {type: "hidden", name: "rx_rows"});
+  field.dataset.draftRows = "true";
+  grid.table.dataset.noDraft = "true";
+  if (grid.prepPanel) grid.prepPanel.dataset.noDraft = "true";
+  form.append(field);
+  let original, drugs, products, directions, applying = false;
+  const controls = row => [...Object.values(row.inputs), ...Object.values(row.more || {})];
+  const values = row => controls(row).map(input => input.value);
+  const product = row => JSON.stringify([row.dataset.system, row.dataset.code]);
+  const direction = rp => rp.directions.selected()?.code || "";
+  function snapshot() {
+    const keys = new Map();
+    const parts = grid.rps().map(rp => {
+      const rows = grid.rowsOf(rp).map(row => {
+        keys.set(row.dataset.key, keys.size + 1);
+        const raw = values(row);
+        // Only editable codes are recoverable. A catalog selection must be made again for a changed drug.
+        if (!row.manualEntry()) raw[1] = raw[2] = "";
+        const line = row.line;
+        return [drugs.indexOf(row) + 1, raw, line.pack_exclusion || "", line.pack_exclusion_note || "",
+          line.mix_no || 0, Boolean(line.one_pack), Boolean(line.mixing), Boolean(row.amountCheck),
+          products.has(row) && products.get(row) !== product(row)];
+      });
+      const supplements = rp.directions.supplements.fields.map(({kind, input}) => [kind.value, input.value]);
+      return [original.indexOf(rp) + 1, values(rp), rp.values().timings, supplements, rows,
+        rp.draftDates(), directions.has(rp) && directions.get(rp) !== direction(rp), rp.pendingInstructions()];
+    });
+    const groups = grid.prep.groups.map(group => [group.kind, group.label || "", group.note || "", group.timings || [],
+      group.keys.map(key => keys.get(key)).filter(Boolean)]).filter(group => group[4].length);
+    const changes = grid.mixPlan().changes;
+    const mixes = grid.prep.mixes.map(mix => [mix.ratio_text || "", mix.note || "", changes.has(mix.mix_no)]);
+    return JSON.stringify([1, parts, groups, mixes]);
+  }
+  function reset() {
+    original = grid.rps();
+    drugs = grid.rows();
+    products = new Map(drugs.map(row => [row, product(row)]));
+    directions = new Map(original.map(rp => [rp, direction(rp)]));
+    field.value = snapshot();
+  }
+  function sync(notify) {
+    if (applying) return;
+    const value = snapshot();
+    if (field.value === value) return;
+    field.value = value;
+    if (notify) rxNotify(field);
+  }
+  const array = (a, n) => Array.isArray(a) && a.length === n;
+  const text = (value, max) => typeof value === "string" && value.length <= max && !/[\r\n]/.test(value);
+  const choice = (item, options) => typeof item === "string" && Object.hasOwn(options, item);
+  const timings = list => Array.isArray(list) && list.every(key => choice(key, RX_TIMINGS)) && new Set(list).size === list.length;
+  const validFields = (data, template) => {
+    const inputs = controls(template);
+    return array(data, inputs.length) && inputs.every((input, index) => {
+      const value = data[index];
+      if (!text(value, input.maxLength > 0 ? input.maxLength : 1024)) return false;
+      if (rxTag(input) === "select") return [...input.options].some(option => option.value === value);
+      if (!value || !["date", "number"].includes(input.type)) return true;
+      const check = el("input", null, "", {type: input.type});
+      check.value = value;
+      return check.value === value;
+    });
+  };
+  function valid(data) {
+    if (!array(data, 4) || data[0] !== 1 || !data.slice(1).every(Array.isArray)) return false;
+    const [, parts, groups, mixes] = data;
+    if (!parts.length || parts.length > RX_MAX_LINES || groups.length > 20 || mixes.length > 20) return false;
+    const rps = new Set(), rows = new Set();
+    const take = (id, base, used) => id === 0 || Number.isInteger(id) && id > 0 && id <= base.length && !used.has(id) && used.add(id);
+    let count = 0;
+    for (const part of parts) {
+      if (!array(part, 8) || !array(part[5], 3) || ![...part[5], part[6], part[7]].every(flag => typeof flag === "boolean")) return false;
+      const [source, input, times, extra, lines] = part;
+      if (!take(source, original, rps) || !validFields(input, original[0]) || !timings(times) ||
+          !Array.isArray(extra) || extra.length > 99 || !extra.every(s => array(s, 2) &&
+            choice(s[0], RX_EP_SUPPLEMENTS) && text(s[1], 150)) || !Array.isArray(lines) || !lines.length) return false;
+      count += lines.length;
+      if (count > RX_MAX_LINES) return false;
+      for (const line of lines) {
+        if (!array(line, 9) || !take(line[0], drugs, rows) || !validFields(line[1], drugs[0]) ||
+            !(line[2] === "" || choice(line[2], RX_PACK_EXCLUSIONS)) || !text(line[3], 100) ||
+            !Number.isInteger(line[4]) || line[4] < 0 || line[4] > mixes.length ||
+            !line.slice(5).every(value => typeof value === "boolean")) return false;
+      }
+    }
+    return groups.every(g => array(g, 5) && choice(g[0], RX_PREP_KINDS) && text(g[1], 20) && text(g[2], 100) &&
+      timings(g[3]) && Array.isArray(g[4]) && g[4].length && new Set(g[4]).size === g[4].length &&
+      g[4].every(i => Number.isInteger(i) && i > 0 && i <= count)) &&
+      mixes.every(m => array(m, 3) && text(m[0], 40) && text(m[1], 100) && typeof m[2] === "boolean");
+  }
+  function applyDrug(row, line) {
+    const [, raw, pack_exclusion, pack_exclusion_note, mix, one_pack, mixing, pending, productChanged] = line;
+    const {drug_name, code_system, drug_code, unit} = row.inputs;
+    const changedName = drug_name.value !== raw[0];
+    const writeCodes = productChanged || changedName || row.manualEntry() || raw[1] || raw[2];
+    if (changedName) {
+      drug_name.value = raw[0];
+      rxNotify(drug_name);
+    }
+    if (writeCodes && (code_system.value !== raw[1] || drug_code.value !== raw[2])) {
+      code_system.value = raw[1];
+      drug_code.value = raw[2];
+      rxNotify(drug_code);
+    }
+    row.showProductEntry();
+    controls(row).forEach((input, index) => {
+      if (index < 3 || input.value === raw[index]) return;
+      if (input === unit) row.unitBox.revealField();
+      input.value = raw[index];
+      rxNotify(input);
+    });
+    Object.assign(row.line, {pack_exclusion, pack_exclusion_note, mix_no: mix || null, one_pack, mixing});
+    if (pending || ((productChanged || changedName) && line[0])) row.checkAmount("復元した薬品と用量を確認");
+  }
+  function applyPart(rp, part) {
+    const [, raw, times, extra, , dates, usageChanged, pending] = part;
+    const before = rp.inputs.usage.value;
+    controls(rp).forEach((input, i) => {input.value = raw[i];});
+    if (usageChanged) rp.directions.restore({selected: null, fixed: false});
+    if (before !== rp.inputs.usage.value) {
+      rxNotify(rp.inputs.usage);
+      rp.inputs.per_day.value = raw[5];
+    }
+    for (const box of rp.timingBoxes) box.checked = times.includes(box.name.slice(7));
+    rp.directions.supplements.replace(extra.map(([kind, text]) => ({kind, text})));
+    if (pending) rp.rememberInstructions();
+    rp.checkInstructions();
+    rp.restoreDates(dates);
+  }
+  function restore([, parts, groups, mixes]) {
+    grid.restoreRows(parts.map(part => ({
+      source: original[part[0] - 1], apply: rp => applyPart(rp, part),
+      drugs: part[4].map(line => ({source: drugs[line[0] - 1], apply: row => applyDrug(row, line)})),
+    })), rows => {
+      grid.prep.groups = groups.map(([kind, label, note, timings, positions], index) => ({
+        kind, label, note, timings, group_no: index + 1, keys: positions.map(pos => rows[pos - 1].dataset.key),
+      }));
+      grid.prep.mixes = mixes.map(([ratio_text, note, changed], index) => ({
+        mix_no: index + 1, ratio_text, note,
+        // A mixture that needed review when saved must still need review on return.
+        members: changed ? [] : rows.filter(row => row.line.mix_no === index + 1).map(grid.mixMember),
+      }));
+    });
+  }
+  field.draftAccept = value => {
+    if (grid.prepInput || grid.bulkDays || field.draftInvalid() || drugs.some(row => row.review?.done)) return false;
+    try {return valid(JSON.parse(value));} catch {return false;}
+  };
+  field.draftInvalid = () => [...grid.table.querySelectorAll("input")].some(input => input.validity?.badInput);
+  field.addEventListener("input", event => {
+    if (!event.draftRestored || !field.draftAccept(field.value)) return;
+    applying = true;
+    try {restore(JSON.parse(field.value));} finally {applying = false;}
+  });
+  for (const type of ["input", "change", "compositionend"]) grid.table.addEventListener(type, () => sync(false));
+  reset();
+  return {reset, sync: () => sync(true)};
 }

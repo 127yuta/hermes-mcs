@@ -213,7 +213,13 @@ function rxSupplementFields(saved, changed) {
     if (["supplements", "single", "site_mismatch"].includes(key)) return fields[Number(pos) - 1]?.input || plus;
     return fields.find(field => field.kind.value === (key === "extra" ? "5" : "6"))?.input || plus;
   };
-  return {panel, fields, values, required, relabel, at, refresh};
+  const replace = items => {
+    list.replaceChildren();
+    fields.length = 0;
+    for (const item of items) add(item);
+    refresh();
+  };
+  return {panel, fields, values, required, relabel, at, refresh, replace};
 }
 
 function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {

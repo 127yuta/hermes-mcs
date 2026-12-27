@@ -1235,7 +1235,103 @@ async function checkPrescriptionNoCrossPatientCopy() {
   } finally {h.restore();}
 }
 
+async function checkPrescriptionRowDraft() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const attach = (record = null, options = {}) => {
+      const form = h.run("rxForm")(1, record, () => {}, options);
+      const rows = h.run("rxDraftRows")(form, form.grid);
+      const field = form.querySelector('[name="rx_rows"]');
+      const restore = text => {
+        assert.ok(field.draftAccept(text));
+        field.value = text;
+        field.dispatchEvent({type: "input", bubbles: true, rxFilled: true, draftRestored: true});
+      };
+      return {form, grid: form.grid, rows, field, restore};
+    };
+    const entry = attach();
+    entry.grid.rows()[0].inputs.drug_name.value = "合成A";
+    entry.grid.pendingRow().inputs.drug_name.value = "合成B";
+    const second = entry.grid.promote();
+    const added = entry.grid.insertRow(second);
+    added.inputs.amount.value = "2.50";
+    added.more.portion_3.value = "0.2";
+    second.inputs.usage.value = "検索途中";
+    entry.rows.sync();
+    const reopened = attach();
+    const text = entry.field.value;
+    for (const mutate of [
+      parts => {parts[1][0] = 1;},
+      parts => {parts[1][4][0][0] = 1;},
+      parts => {parts[1][4][0][1][5] = "invalid";},
+      parts => {parts[1][4][0][1][0] = false;},
+      parts => {parts[1][4] = Array(60).fill(parts[1][4][0]);},
+    ]) {
+      const bad = JSON.parse(text);
+      mutate(bad[1]);
+      assert.equal(reopened.field.draftAccept(JSON.stringify(bad)), false);
+    }
+    const full = JSON.parse(text);
+    full[1][1][4] = Array(59).fill(full[1][1][4][0]);
+    assert.equal(reopened.field.draftAccept(JSON.stringify(full)), true);
+    assert.equal(reopened.grid.rows().length, 1);
+    reopened.restore(text);
+    assert.equal(reopened.grid.rps().length, 2);
+    assert.equal(reopened.grid.rows()[1].inputs.drug_name.value, "合成B");
+    assert.equal(reopened.grid.rows()[2].inputs.amount.value, "2.50");
+    assert.equal(reopened.grid.rows()[2].more.portion_3.value, "0.2");
+    assert.equal(reopened.grid.rps()[1].inputs.usage.value, "検索途中");
+    assert.equal(reopened.grid.rps()[1].values().direction.code, "");
+    const read = rxPreviousRecord({prescription_id: null});
+    read.lines[0].needs_review = "原本を確認";
+    const options = {origin: {kind: "read", label: "合成"}, read: {read_id: 7, checks: [], record: read}};
+    const source = attach(read, options);
+    source.grid.insertRow(source.grid.rps()[0], null, source.grid.rows()[0]).inputs.drug_name.value = "追加分";
+    source.grid.rows()[1].inputs.amount.value = "4";
+    source.grid.rps()[0].inputs.ended_on.value = "";
+    source.grid.rps()[0].inputs.ended_on.dispatchEvent({type: "input", bubbles: true});
+    source.grid.rps()[1].startFromBand = true;
+    source.grid.rps()[0].directions.supplements.replace([{kind: "5", text: "入力途中の指示"}]);
+    source.rows.sync();
+    assert.ok(!source.field.value.includes("690000001"));
+    const again = attach(read, options);
+    const first = again.grid.rows()[0];
+    again.restore(source.field.value);
+    assert.ok(again.grid.rows()[1] === first && again.form.readOriginal(first));
+    assert.equal(first.inputs.amount.value, "4");
+    assert.equal(first.review.done, false);
+    assert.equal(again.form.readOriginal(again.grid.rows()[0]), false);
+    assert.equal(JSON.stringify(again.grid.collect().prep_groups[0].positions), "[2,3]");
+    assert.equal(again.grid.collect().mixes[0].ratio_text, "1:1");
+    assert.equal(again.grid.rps()[0].carry().endCleared, true);
+    assert.equal(again.grid.rps()[0].periodRead, null);
+    assert.equal(again.grid.rps()[1].startFromBand, true);
+    assert.equal(again.grid.rps()[0].directions.supplements.values()[0].text, "入力途中の指示");
+    const reassigned = attach(read, options);
+    const old = reassigned.grid.rows()[0];
+    old.dataset.code = old.inputs.drug_code.value = "690000099";
+    reassigned.rows.sync();
+    assert.ok(!reassigned.field.value.includes("690000099"));
+    const recovered = attach(read, options);
+    recovered.restore(reassigned.field.value);
+    assert.equal(recovered.grid.rows()[0].dataset.code, "");
+    assert.ok(recovered.grid.rows()[0].amountCheck);
+    assert.equal(recovered.grid.rows()[0].review.done, false);
+    const removed = attach(read, options);
+    removed.grid.removeRow(removed.grid.rows().at(-1));
+    removed.rows.sync();
+    const changedMix = attach(read, options);
+    changedMix.restore(removed.field.value);
+    assert.equal(changedMix.grid.mixPlan().changes.size, 1);
+    assert.equal(changedMix.grid.collect().mixes.length, 0);
+    const confirmed = attach(read, options);
+    confirmed.grid.rows()[0].review.done = true;
+    assert.equal(confirmed.field.draftAccept(source.field.value), false);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1084-2 checkPrescriptionRowDraft", checkPrescriptionRowDraft)),
   whenPharmacy(collected("1084-2 checkPrescriptionIncompleteDrug", checkPrescriptionIncompleteDrug)),
   whenPharmacy(collected("1084-2 checkPrescriptionPrepFollows", checkPrescriptionPrepFollows)),
   whenPharmacy(collected("1084-2 checkUsagePresetsPanel", checkUsagePresetsPanel)),

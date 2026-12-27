@@ -646,6 +646,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     form.readOriginal = read.original;
     main.insertBefore(read.top, grid.legend);
   }
+  starts.dataset.noDraft = "true";
+  const rowDraft = globalThis.crypto?.subtle ? rxDraftRows(form, grid) : null;
   const reset = guardForm(form, "処方");
   band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";
@@ -719,7 +721,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (filled) changed();
   };
-  startAll.addEventListener("input", () => applyStart());
+  startAll.addEventListener("input", event => {if (!event.draftRestored) applyStart();});
   startAll.addEventListener("change", () => applyStart());
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
@@ -813,7 +815,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }}));
   function changed(checked = false) {
     if (!ready) return;
-    if (!checked) {reset.compare(); markUnsaved();}
+    if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     refreshNext();
     rxDrawMarks(grid);
     if (grid.doseTable?.open) grid.doseTable.ontoggle();
@@ -1040,6 +1042,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       draft = true;
       changed();
       defaults.apply();
+      rowDraft?.reset();
       bindPrescription();
       issued.focus();
     } catch {
@@ -1489,6 +1492,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     receipt?.remove();
     defaults?.remove();
     grid.saved(current);
+    rowDraft?.reset();
     saved();
     delete received.dataset.draftClock;
     bindPrescription();
