@@ -720,6 +720,8 @@ function noticeRow(card, row, undo) {
     card.noticeReads?.cancel();
     card.removeAttribute("aria-busy");
     card.saving = true;
+    const refresh = card.querySelector(".draft-refresh")?.querySelector("button");
+    if (refresh) refresh.disabled = true;
     act.recordOwner = sameReader;
     act.disabled = true;
     act.dataset.keepSnapshot = "notice";
@@ -754,6 +756,7 @@ function noticeRow(card, row, undo) {
       return;
     } finally {
       card.saving = false;
+      if (refresh) refresh.disabled = false;
       if (!act.disabled || !line.isConnected) delete act.dataset.keepSnapshot;
       outcome.refreshActor();
     }
@@ -900,7 +903,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
   const {current, signal} = reads.begin();
   const sameReader = careScopeGuard();
   const preserve = (failed = false) => {
-    const reload = () => loadNotices(card, {showAcked, from: card});
+    const reload = () => card.reread(showAcked);
     const state = failed ? "最新のお知らせを取得できませんでした。" : "お知らせの更新を保留しました。";
     const note = state + "入力中の連絡を保存するか、破棄して更新してください。";
     if (!preserveEditors(card, reload, card.readName, failed, note)) return false;
@@ -1006,8 +1009,14 @@ function noticesCard({highCount, toQueue, signal, read, visitContacts = null}) {
   card.toQueue = toQueue;
   card.visitContacts = visitContacts;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
-  // A record made elsewhere on this screen. One being saved here reads the list again by itself.
-  Object.assign(card, {readName: "台帳のお知らせ", reread: () => card.saving || loadNotices(card, {from: card})});
+  // Discarding releases the editor guard synchronously. Retire the discarded form before waiting for the list.
+  function reread(showAcked = false) {
+    for (const area of card.querySelectorAll(".hc-adder")) {
+      if (area.querySelector('[data-unsaved="true"]') && !hasEditors(area)) area.close();
+    }
+    return loadNotices(card, {showAcked, from: card});
+  }
+  Object.assign(card, {readName: "台帳のお知らせ", reread});
   card.loaded = loadNotices(card, {read, screenSignal: signal});
   return card;
 }

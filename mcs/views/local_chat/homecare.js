@@ -512,6 +512,7 @@ function adder(label, makeForm, open = false) {
   };
   const close = () => {area.replaceChildren(); show(false);};
   area.reveal = () => show(true);
+  area.close = close;
   button.onclick = () => {
     show(area.hidden);
     // Only a deliberate open moves focus. Mounting a saved draft must not interrupt typing elsewhere.

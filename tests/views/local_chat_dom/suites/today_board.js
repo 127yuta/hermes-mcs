@@ -628,7 +628,7 @@ async function checkNoticeDraft() {
   await withBoard(async h => {
     const row = id => ({notice_id: "test:" + id, patient_id: id, patient: "合成 " + id, label: "合成の連絡" + id});
     h.answers["hc/notices"] = () => ({items: [row(1), row(2)], acked_items: []});
-    const review = sandbox.noticeReview, connected = connectByParent;
+    const review = sandbox.noticeReview, decision = sandbox.reviewAction, connected = connectByParent;
     const panel = document.getElementById("panel-view"), mounted = panel.isConnected;
     panel.isConnected = connectByParent = true;
     try {
@@ -638,7 +638,9 @@ async function checkNoticeDraft() {
         const [first, second] = card.querySelectorAll(".notice-row");
         h.home.actor = 1;
         const form = document.createElement("form"), memo = document.createElement("textarea");
-        first.append(form); form.append(memo);
+        const add = sandbox.adder("連絡する", () => form, true);
+        first.append(add.button, add.area);
+        form.append(memo);
         sandbox.guardForm(form, "連絡を記録");
         const type = () => {memo.value = "合成のメモ"; form.listeners.input({target: memo}); memo.focus();};
         let posted = 0;
@@ -658,13 +660,27 @@ async function checkNoticeDraft() {
           assert.equal(card.querySelector("textarea"), memo);
           assert.equal(memo.value, "合成のメモ");
           assert.ok(sandbox.hasEditors(card));
-          assert.ok(card.querySelector(".draft-refresh"));
+          const refresh = card.querySelector(".draft-refresh").querySelector("button");
           if (failed) assert.equal(document.activeElement, memo);
           assert.equal(posted, 1);
+          let blocked;
+          sandbox.hcPost = async () => {blocked = refresh.disabled; throw new Error("合成の記録失敗");};
+          await first.querySelector(".notice-action").onclick();
+          assert.ok(blocked, "a list refresh cannot release a draft guard during a write");
+          assert.equal(refresh.disabled, false);
+          let closedBeforeRead;
+          h.answers["hc/notices"] = () => {
+            closedBeforeRead = !add.area.firstChild && add.area.hidden && add.button.getAttribute("aria-expanded") === "false";
+            return {items: [row(1), row(2)], acked_items: []};
+          };
+          sandbox.reviewAction = async () => true;
+          await refresh.onclick();
+          assert.ok(closedBeforeRead, "discarded fields cannot be submitted under a new operator while the read waits");
         } finally {sandbox.trackEditor(form, false);}
       }
     } finally {
       sandbox.noticeReview = review;
+      sandbox.reviewAction = decision;
       connectByParent = connected;
       panel.isConnected = mounted;
     }
