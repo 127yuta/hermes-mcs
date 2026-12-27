@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
+from mcs_util import payload_hash
 import semantic_drain as drain
 import semantic_intake_hold as intake
 import semantic_intake_unstored as unstored
@@ -709,9 +710,62 @@ class SemanticRevival(unittest.TestCase):
             with self.db:
                 self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
 
+    def add_bound_notice(self, event, degraded=False):
+        receipt = {"root_id": 1, "src_event_id": event, "fingerprint": "a" * 64,
+                   "policy_fingerprint": "b" * 64, "notice_text_hash": payload_hash("test")}
+        key = {"kind": "semantic_notice", "root": 1, "fp": receipt["fingerprint"]}
+        if degraded:
+            receipt.update(target_message_ids=[1, 2], policy_version="synthetic")
+            key.update(degraded=1)
+            kind, field = "semantic_degraded_notice_receipt", "degraded_receipt_id"
+        else:
+            receipt.update(target_message_id=1, summary_artifact_id=1, summary_hash="c" * 64)
+            key.update(mid=1, policy=receipt["policy_fingerprint"])
+            kind, field = "semantic_notice_receipt", "notice_receipt_id"
+        receipt["delivery_key"] = payload_hash(key)
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO messages(message_id,project_id) VALUES(1,1)")
+            receipt_id = self.ledger.artifact_add_tx(
+                kind, json.dumps(receipt), project_id=1, message_id=1,
+                meta={**self.version, "fingerprint": receipt["fingerprint"],
+                      "policy_fingerprint": receipt["policy_fingerprint"]})
+            return self.ledger.outbox_add_tx("semantic_notice", 1, {
+                **receipt, field: receipt_id, "text": "test", "degraded": degraded})
+
+    def test_held_source_cannot_switch_to_another_arrival_with_the_same_message(self):
+        for degraded in (False, True):
+            with self.subTest(degraded=degraded), self.db:
+                earlier, actual = [self.ledger.outbox_add(
+                    "new_messages", 1, {"source": "unread", "message_ids": [1, 2]}) for _ in range(2)]
+                notice = self.add_bound_notice(actual, degraded)
+                self.ledger.outbox_hold(notice, "policy_changed")
+                row = self.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (notice,)).fetchone()
+                original = json.loads(row["payload"])
+                field = "degraded_receipt_id" if degraded else "notice_receipt_id"
+                for edit in ({"src_event_id": earlier}, {field: None}, {field: 99999}, {"text": "changed"}):
+                    if "src_event_id" not in edit:
+                        self.ledger.outbox_add_tx("new_messages", 1, {"source": "unread", "message_ids": [1]})
+                    self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?",
+                                    (json.dumps({**original, **edit}), notice))
+                    for strict in (False, True):
+                        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict))
+                self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (row["payload"], notice))
+
+    def test_held_receipt_database_errors_propagate(self):
+        event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
+        notice = self.add_bound_notice(event)
+        self.ledger.outbox_hold(notice, "policy_changed")
+        self.db.set_authorizer(lambda action, table, *_: sqlite3.SQLITE_DENY
+                               if action == sqlite3.SQLITE_READ and table == "artifacts" else sqlite3.SQLITE_OK)
+        try:
+            with self.assertRaises(sqlite3.DatabaseError):
+                semantic_notice.origin_event_id(self.db, 1, [1])
+        finally:
+            self.db.set_authorizer(None)
+
     def test_delivery_hold_blocks_only_verified_source_and_target_pairs(self):
         first = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
-        notice = self.ledger.outbox_add("semantic_notice", 1, {"src_event_id": first, "target_message_id": 1})
+        notice = self.add_bound_notice(first)
         with self.db:
             self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?",
                             (json.dumps({"next": 1, "sent": ["12"]}), notice))
@@ -725,7 +779,6 @@ class SemanticRevival(unittest.TestCase):
         for strict in (False, True):
             self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict), second)
         with self.db:
-            self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
             self.fail_job(1, json.dumps(self.legacy(1, origin={"source": "unread", "event_id": second})))
         self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
         self.assertEqual(self.db.execute(query, (notice,)).fetchone(), held)
@@ -756,8 +809,7 @@ class SemanticRevival(unittest.TestCase):
 
     def test_held_degraded_notice_must_cover_all_declared_targets(self):
         first = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
-        notice = self.ledger.outbox_add("semantic_notice", 1, {
-            "src_event_id": first, "target_message_ids": [1, 2], "degraded": True})
+        notice = self.add_bound_notice(first, degraded=True)
         self.ledger.outbox_hold(notice, "policy_changed")
         self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
         second = self.ledger.outbox_add("new_messages", 1, {"source": "reply_job", "message_ids": [2]})

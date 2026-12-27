@@ -65,7 +65,7 @@ def _receipt_not_invalidated(meta):
                for value in (meta.get("invalidated"), meta.get("stale")))
 
 
-def _notice_receipt_current(db, project_id, message_id, payload):
+def _notice_receipt_current(db, project_id, message_id, payload, *, propagate_db_errors=False):
     from inference_version import is_current
     receipt_id = payload.get("notice_receipt_id")
     if type(receipt_id) is not int or receipt_id <= 0:
@@ -82,6 +82,9 @@ def _notice_receipt_current(db, project_id, message_id, payload):
                 or meta.get("fingerprint") != payload.get("fingerprint")
                 or meta.get("policy_fingerprint") != payload.get("policy_fingerprint")):
             return False
+        text = payload.get("text")
+        if not isinstance(text, str) or payload_hash(text) != payload.get("notice_text_hash"):
+            return False
         integers = ("root_id", "target_message_id", "src_event_id", "summary_artifact_id")
         strings = ("fingerprint", "policy_fingerprint", "summary_hash", "notice_text_hash", "delivery_key")
         if set(content) != set(integers + strings):
@@ -94,11 +97,15 @@ def _notice_receipt_current(db, project_id, message_id, payload):
         return content["delivery_key"] == payload_hash({
             "kind": "semantic_notice", "root": content["root_id"], "fp": content["fingerprint"],
             "mid": content["target_message_id"], "policy": content["policy_fingerprint"]})
-    except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+    except sqlite3.Error:
+        if propagate_db_errors:
+            raise
+        return False
+    except (ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
         return False
 
 
-def _degraded_receipt_current(db, project_id, payload):
+def _degraded_receipt_current(db, project_id, payload, *, propagate_db_errors=False):
     from inference_version import is_current
     receipt_id, root = payload.get("degraded_receipt_id"), payload.get("root_id")
     if not positive(receipt_id) or not positive(root):
@@ -135,8 +142,20 @@ def _degraded_receipt_current(db, project_id, payload):
         return (content["notice_text_hash"] == payload_hash(payload["text"])
                 and content["delivery_key"] == payload_hash({"kind": "semantic_notice",
                     "root": root, "fp": content["fingerprint"], "degraded": 1}))
-    except (sqlite3.Error, ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+    except sqlite3.Error:
+        if propagate_db_errors:
+            raise
         return False
+    except (ValueError, TypeError, UnicodeError, KeyError, RecursionError, OverflowError):
+        return False
+
+
+def held_receipt_matches(db, project_id, payload):
+    """Verify a held delivery without treating database failures as missing evidence."""
+    if payload.get("degraded"):
+        return _degraded_receipt_current(db, project_id, payload, propagate_db_errors=True)
+    return _notice_receipt_current(db, project_id, payload["target_message_id"], payload,
+                                   propagate_db_errors=True)
 
 
 def _receipt_from_row(row):
@@ -948,13 +967,10 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         summary_id, summary_hash = payload.get("summary_artifact_id"), payload.get("summary_hash")
         if _summary_superseded(db, project_id, target, summary_id, fp, policy):
             _stale("stale_generation", in_progress)
-        notice_text, notice_hash = payload.get("text"), payload.get("notice_text_hash")
         try:
             bound = (current is not None and type(summary_id) is int and summary_id > 0
                      and summary_id == current["artifact_id"] and valid_hash(summary_hash)
                      and summary_hash == payload_hash(current["content"])
-                     and isinstance(notice_text, str) and valid_hash(notice_hash)
-                     and notice_hash == payload_hash(notice_text)
                      and _notice_receipt_current(db, project_id, target, payload))
         except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
             bound = False

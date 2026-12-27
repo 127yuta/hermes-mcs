@@ -17,7 +17,7 @@ import semantic_render
 import semantic_store
 import semantic_transport
 from semantic_policy import KIND_PLAN, POLICY_VERSION
-from semantic_send_gate import enforce_block_reason, initial_history_ids
+from semantic_send_gate import enforce_block_reason, held_receipt_matches, initial_history_ids
 
 
 def outbox_has_delivery(db, delivery_key: str) -> bool:
@@ -167,7 +167,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
                 original = _arrival_targets(db, project_id, event_id, strict=True)
             except ValueError:
                 return None
-            if not original.issuperset(ids):
+            if not original.issuperset(ids) or not held_receipt_matches(db, project_id, payload):
                 return None
             unavailable.update((event_id, mid) for mid in ids if mid in want)
             continue
