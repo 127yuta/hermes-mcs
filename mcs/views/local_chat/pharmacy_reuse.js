@@ -55,7 +55,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
         record.target_id === target.target_id) && ["recipient_organization_id", "recipient_contact_id", "recipient_relation"]
         .every(k => (record[k] ?? null) === (target[k] ?? null));
   const verifyReceipt = async op => {
-    const data = await api("hc/pharmacy/hearing-reuse", {...params, operation_id: op.operation_id});
+    const data = await api("hc/pharmacy/hearing-reuse", {...params, operation_id: op.operation_id,
+      actor: hc.actor, version: op.expected_visit_version});
     if (data.patient_id !== patient || data.visit?.visit_id !== visit.visit_id ||
         !Number.isSafeInteger(data.visit.version) || data.visit.version < visit.version ||
         data.visit.version < op.expected_visit_version || data.visit.visit_date !== visit.visit_date ||
@@ -74,6 +75,18 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       status.className = "hc-quiet";
       status.replaceChildren(labels[entry.target.purpose] + " ・ 訪問の更新前に" + outcome,
         el("span", null, "hc-inline", button("元の記録に戻る", refresh)));
+    } else if (data.status === "not_applied" && data.record === null && data.operation_id === entry.op.operation_id &&
+        data.version === entry.op.expected_version && data.requested_version === entry.op.expected_visit_version &&
+        data.visit.version > data.requested_version) {
+      clear(entry.op);
+      const chooseAgain = button("最新の訪問で選び直す", async () => {
+        if (!current() || loading || hearingRequests.has(key)) return;
+        loaded = false;
+        await load();
+        if (current() && details.open) body.querySelector("select")?.focus();
+      });
+      status.replaceChildren(labels[entry.target.purpose] + "への変更は保存されていません。訪問が更新されたため、以前の内容は再送できません。",
+        data.visit.version === visit.version ? chooseAgain : "最新の訪問を開いて、使う欄を選び直してください。");
     } else {
       status.replaceChildren(labels[entry.target.purpose] + "の保存結果が分かりません。訪問が更新されたため、以前の内容は再送できません。",
         el("span", null, "hc-inline", button("保存結果を確認する", () => {loaded = false; return load();}),

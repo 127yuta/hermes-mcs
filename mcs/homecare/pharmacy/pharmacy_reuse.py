@@ -138,8 +138,18 @@ def read(db, params, ctx):
         links.require_row_patient_scope(db, "pharmacy_hearing_facts", "fact_id", ident, ctx.allowed)
         if "operation_id" in params:
             record = writes.lookup(db, actor, patient, visit, ident, params["operation_id"], clinical)
-            return {"patient_id": patient, "visit": entry, "fact_id": ident, "record": record,
-                    "status": record["status"] if record else "unknown"}
+            result = {"patient_id": patient, "visit": entry, "fact_id": ident, "record": record,
+                      "status": record["status"] if record else "unknown"}
+            if record is None and clinical and "version" in params and "actor" in params:
+                requested = records.record_id(params["version"])
+                # The receipt and visit are from one snapshot. After the visit advances, write() can no
+                # longer accept a delayed request for the old version. Absence alone proves nothing.
+                if requested < entry["version"]:
+                    require_level("clinical_confirm")
+                    fact = _fact(db, patient, visit, ident)
+                    result.update(status="not_applied", operation_id=params["operation_id"],
+                                  requested_version=requested, version=fact["version"])
+            return result
         fact = _fact(db, patient, visit, ident)
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",

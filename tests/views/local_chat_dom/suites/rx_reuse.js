@@ -182,6 +182,69 @@ async function remountAfterUnknown() {
   }
 }
 
+async function missedBeforeVisitChange() {
+  await scenario(async ({h, view, picker, data, open}) => {
+    data.history = [{purpose: "doctor", status: "saved", target_id: 4, field: "key_message",
+      target_version: 4, start: 6, end: 10}];
+    picker.value = "1"; picker.onchange();
+    button(view, "引用する　朝に支援").onclick();
+    h.writes["pharmacy/hearing-reuse.save"] = () => ({unknown: true});
+    await button(view, "下書きに追記").onclick();
+    const [, op] = h.posts[0];
+    view.remove();
+    data.visit.version++;
+    const proof = {patient_id: 1, visit: data.visit, fact_id: 11, record: null, status: "not_applied",
+      operation_id: op.operation_id, version: 1, requested_version: 3};
+    let response;
+    h.answers["hc/pharmacy/hearing-reuse"] = params => {
+      if (!params.operation_id) return data;
+      assert.equal(params.operation_id, op.operation_id);
+      assert.equal(params.version, 3);
+      assert.equal(params.actor, h.model.actor);
+      return response;
+    };
+    const again = open();
+    document.body.append(again);
+    try {
+      again.open = true;
+      for (const invalid of [{status: "unknown"}, {operation_id: "different"}, {version: 2}, {requested_version: 4},
+                             {record: {status: "saved"}}]) {
+        response = {...proof, ...invalid};
+        if (h.reads.length === 1) await again.ontoggle();
+        else await button(again, "保存結果を確認する").onclick();
+        assert.doesNotMatch(content(again), /選び直す|同じ内容を再送|居宅への追記/);
+        assert.ok(!again.querySelector("select"));
+      }
+      response = proof;
+      await button(again, "保存結果を確認する").onclick();
+      assert.match(content(again), /ケアマネへの変更は保存されていません/);
+      await button(again, "最新の訪問で選び直す").onclick();
+      const latest = again.querySelector("select");
+      assert.equal(document.activeElement, latest);
+      assert.equal(latest.value, "");
+      assert.ok(!again.querySelector("textarea"));
+      latest.value = "0"; latest.onchange();
+      button(again, "引用する　朝に支援").onclick();
+      await button(again, "下書きに追記").onclick();
+      assert.match(content(again), /すでに保存済み/);
+      assert.equal(h.posts.length, 1);
+      button(again, "選択を取り消す").onclick();
+      latest.value = "1"; latest.onchange();
+      button(again, "引用する　朝に支援").onclick();
+      sandbox.newRequestKey = () => "synthetic-op-new-02";
+      h.writes["pharmacy/hearing-reuse.save"] = body => ({ok: true, data: {record: {
+        patient_id: 1, visit_id: 7, visit_version: 4, fact_id: 11, fact_version: 1, operation_id: body.operation_id,
+        start: 6, end: 10, purpose: "care_manager", target_id: 5, field: "key_message", status: "saved", target_version: 4
+      }}});
+      await button(again, "下書きに追記").onclick();
+      assert.equal(h.posts.length, 2);
+      assert.notEqual(h.posts[1][1].operation_id, op.operation_id);
+      assert.equal(h.posts[1][1].expected_visit_version, 4);
+      assert.match(content(again), /保存済み.*ケアマネ/);
+    } finally {sandbox.trackEditor(again, false); again.remove();}
+  });
+}
+
 async function changingActor() {
   await scenario(async ({h, view, leave}) => {
     button(view, "引用する　朝に支援").onclick();
@@ -370,4 +433,4 @@ async function chooseRemovedAgain() {
   });
 }
 
-module.exports = [removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

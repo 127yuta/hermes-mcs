@@ -208,3 +208,41 @@ def test_reuse_result_does_not_survive_a_change_of_scope_or_actor(db):
     with pytest.raises(ValueError):
         read(db, kit.staff(db, actor)["staff_id"], patient, visit, fact, operation_id=op["operation_id"])
     assert db.execute("SELECT COUNT(*) FROM pharmacy_hearing_uses").fetchone()[0] == 1
+
+
+def test_previous_visit_without_receipt_can_no_longer_write(db):
+    args = example(db)
+    actor, patient, visit, fact = args
+    earlier = choice(db, args, "record", "consultation")
+    applied = save(db, earlier)
+    pending = choice(db, args, "record", "support")
+    query = dict(patient=patient, actor=str(actor), visit=visit, id=fact, operation_id=pending["operation_id"],
+                 version=str(pending["expected_visit_version"]))
+
+    def check(**params):
+        return homecare_api.read(db, "pharmacy/hearing-reuse", query | params, registry=kit.REGISTRY,
+                                 allowed=None, actor_context=session(actor))
+
+    assert check()["status"] == "unknown"
+    kit.visits.update(db, kit.REGISTRY, visit, {"note": "合成の変更"}, expected_version=1, actor=actor)
+    before = db.total_changes
+    assert check(operation_id=earlier["operation_id"])["record"] == applied
+    assert check(version="2")["status"] == "unknown"
+    assert read(db, *args, operation_id=pending["operation_id"])["status"] == "unknown"
+    proof = check()
+    assert proof["record"] is None and proof["visit"]["version"] == 2
+    assert (proof["status"], proof["operation_id"], proof["requested_version"], proof["version"]) == (
+        "not_applied", pending["operation_id"], 1, 1)
+    assert "targets" not in proof and "history" not in proof and BODY not in str(proof)
+    assert db.total_changes == before
+    with pytest.raises(homecare_store.Conflict):
+        save(db, pending)
+    with pytest.raises(homecare_store.Conflict):
+        save(db, choice(db, args, "record", "consultation"))
+    fresh = choice(db, args, "record", "support")
+    assert fresh["target"] != pending["target"] and fresh["operation_id"] != pending["operation_id"]
+    assert save(db, fresh)["visit_version"] == 2
+    assert len(read(db, *args)["history"]) == 2
+    homecare_memos.add(db, visit, "根拠が変更された", actor=actor)
+    with pytest.raises(homecare_store.Conflict):
+        check()
