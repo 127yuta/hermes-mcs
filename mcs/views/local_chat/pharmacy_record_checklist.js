@@ -24,6 +24,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   const status = el("p", "", "record-check-status hc-quiet", {role: "status", tabIndex: -1});
   // A save that did not happen must not look like the quiet line of one that did.
   const say = (text, failed = false) => {
+    // The line before may have carried a button of its own.
+    status.replaceChildren();
     status.textContent = text;
     status.className = "record-check-status " + (failed ? "state-note" : "hc-quiet");
   };
@@ -97,9 +99,11 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   const refusal = () => fields.get("leftover").value.trim() && none.checked ?
     "残薬を記入する場合は「残薬なしを確認」を外してください。" : "";
   // A write under way still counts: what it carries may no longer be what the screen shows.
-  root.needsSave = () => !stopped && (Boolean(sending) || unsent());
+  // So does a write whose result is not known: the ledger may hold text the screen no longer shows.
+  const open = () => Boolean(sending) || Boolean(doubt) || unsent();
+  root.needsSave = () => !stopped && open();
   function mark() {
-    const dirty = Boolean(sending) || unsent();
+    const dirty = open();
     trackEditor(root, dirty, title);
     if (dirty) {
       root.dataset.unsaved = "true";
@@ -195,7 +199,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (stopped || !root.isConnected || !unsent()) {mark(); return;}
+    if (stopped || !root.isConnected || !doubt && !unsent()) {mark(); return;}
     const problem = refusal();
     if (problem) {say("保存できていません。" + problem, true); return;}
     if (!hc.actor) {say(HC_ERRORS.actor_required, true); return;}
@@ -203,7 +207,12 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       stop("操作者が変わったため保存していません。入力は残しています。画面を読み直してください。");
       return;
     }
-    sending = doubt ? resolveDoubt().then(told => told === null ? write() : told === true) : write();
+    // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
+    const unchanged = () => {
+      say(record ? "下書き保存済み" : "");
+      return true;
+    };
+    sending = doubt ? resolveDoubt().then(told => told === null ? (unsent() ? write() : unchanged()) : told === true) : write();
     // The screen's own question about leaving already knows a write under way by this mark.
     root.setAttribute("aria-busy", "true");
     let stored = false;
@@ -212,9 +221,9 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       root.removeAttribute("aria-busy");
       mark();
     }
-    if (!stored || stopped || !unsent()) return;
+    if (!stored || stopped || !unsent() || composing) return;
     if (now) return save(true);
-    if (!composing) timer = setTimeout(save, own(document.activeElement) ? RECORD_SAVE_DELAY : 0);
+    timer = setTimeout(save, own(document.activeElement) ? RECORD_SAVE_DELAY : 0);
   }
   root.saveNow = () => save(true);
 
@@ -231,7 +240,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     if (stopped) return;
     if (!unsent()) {
       clearTimeout(timer);
-      if (!sending) say(record ? "下書き保存済み" : "");
+      if (!sending && !doubt) say(record ? "下書き保存済み" : "");
       return;
     }
     const problem = refusal();

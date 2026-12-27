@@ -28,11 +28,11 @@ async function withChecklist(test, {record = null, choiceData = null, extras = {
       related: document.createElement("div"), decision: () => conversation ? null : h.decision});
     const schedule = sandbox.setTimeout;
     sandbox.setTimeout = (step, delay) => {h.delays.push(delay); return schedule(step, delay);};
-    let version = record?.version || 0;
     sandbox.hcPost = async (op, body, options) => {
       posts.push([op, JSON.parse(JSON.stringify(body))]);
       if (h.answer) return h.answer(op, body, options);
-      const data = {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: ++version, ...body.values}};
+      // The ledger answers with the version after the one the write expected.
+      const data = {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: (body.expected_version || 0) + 1, ...body.values}};
       assert.ok(options.quiet && options.verify(data), "the saved draft is checked against this visit and the next version");
       return data;
     };
@@ -278,6 +278,37 @@ async function checkLostAnswerIsReadBack() {
     assert.match(h.status(), /下書き保存済み/);
     assert.ok(!sandbox.hasEditors(h.host));
   });
+  // Going back to the old text does not settle a write whose result is unknown: the ledger may hold the other text.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の誤入力", "change");
+    await runTimers();
+    h.type("support", "元の文", "change");
+    await runTimers();
+    assert.doesNotMatch(h.status(), /下書き保存済み/);
+    assert.ok(sandbox.hasEditors(h.host), "leaving still asks");
+    assert.equal(h.posts.length, 1);
+    h.answer = null;
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 6, leftover_none: 0, support: "合成の誤入力"};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual([h.posts.length, h.posts[1][1].values.support, h.posts[1][1].expected_version], [2, "元の文", 6],
+      "the text taken back is sent as the next version");
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2, support: "元の文"}});
+  // The same when the write never arrived: nothing is sent, and the draft is the saved one again.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の誤入力", "change");
+    await runTimers();
+    h.type("support", "元の文", "change");
+    h.answer = null;
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, leftover_none: 0, support: "元の文"};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.equal(h.posts.length, 1);
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  }, {record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2, support: "元の文"}});
   await withChecklist(async h => {
     // Nothing arrived: the same draft can be sent again, guarded by the ledger's version.
     h.answer = lost;
