@@ -107,6 +107,13 @@ def valid_state(state):
                for row in state.get("stages", []))
 
 
+def direction_clear(applying):
+    """Whether a journaled operation tells an update from a rollback. An omitted flag means an update,
+    so only a tag written by the rollback itself can show that the flag was lost."""
+    tag, rollback = applying.get("tag"), applying.get("rollback", False)
+    return type(rollback) is bool and (rollback or not (isinstance(tag, str) and tag.startswith("rollback:")))
+
+
 def read_control_json(path):
     """Read a regular local control file without following links or waiting on FIFOs."""
     return read_json_nofollow(path, 16 * 1024 * 1024)

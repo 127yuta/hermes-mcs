@@ -4,6 +4,8 @@ import os
 import shutil
 import sqlite3
 from contextlib import closing
+from pathlib import Path, PurePath
+from unittest.mock import patch
 
 import pytest
 
@@ -378,7 +380,7 @@ def test_preupdate_allows_cleaned_withdrawals_unless_hash_is_still_active(world)
     _file_row(homecare, sha, 10)
     with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
         local_backup.preupdate_homecare_backup()
-    assert local_backup._homecare_preupdate_backups() == [kept]
+    assert local_backup._homecare_copies("preupdate") == [kept]
 
 
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, SystemExit, RuntimeError])
@@ -406,7 +408,7 @@ def test_missing_preupdate_content_discards_only_failed_snapshot(world):
     _file_row(homecare, "a" * 64, 10)
     with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
         local_backup.preupdate_homecare_backup()
-    assert local_backup._homecare_preupdate_backups() == [kept]
+    assert local_backup._homecare_copies("preupdate") == [kept]
     assert list(backups.glob("*.files")) == [backups / (os.path.basename(kept) + ".files")]
 
 
@@ -904,3 +906,373 @@ def test_a_ledger_set_aside_keeps_its_files_or_is_not_made(world):
     with pytest.raises(local_backup.MaintenanceError, match="backup_files_failed"):
         local_backup.set_aside_homecare(str(homecare))
     assert not list(backups.glob("homecare-rollback-*.db"))
+
+
+def test_set_aside_check_distinguishes_a_missing_directory_from_a_broken_link(world):
+    _, backups, _ = world
+    assert not local_backup.homecare_set_aside_kept()
+    with patch.object(os, "lstat", side_effect=PermissionError):
+        assert local_backup.homecare_set_aside_kept()
+        assert local_backup.homecare_copy_status()["copy_state"] == "unknown"
+
+    target = backups.with_name("store")
+    backups.symlink_to(target, target_is_directory=True)
+    assert local_backup.homecare_set_aside_kept()
+    target.mkdir()
+    assert not local_backup.homecare_set_aside_kept()
+    (target / "homecare-rollback-20261101-000000-x.db").symlink_to("missing")
+    assert local_backup.homecare_set_aside_kept()
+
+
+def test_set_aside_check_counts_only_generated_names_in_this_installation(tmp_path, monkeypatch):
+    own = tmp_path / "site[x]" / "backups"
+    other = tmp_path / "sitex" / "backups"
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", str(own))
+    own.mkdir(parents=True)
+    other.mkdir(parents=True)
+    (own / "homecare-rollback-manual.db").touch()
+    copy = other / "homecare-rollback-20261101-000000-x.db"
+    copy.touch()
+    assert not local_backup.homecare_set_aside_kept()
+    copy.rename(own / copy.name)
+    assert local_backup.homecare_set_aside_kept()
+
+
+def test_set_aside_check_holds_on_a_failed_or_interrupted_scan(world):
+    _, backups, _ = world
+
+    def interrupted():
+        yield backups / "unrelated"
+        raise FileNotFoundError
+
+    with patch.object(os, "scandir", side_effect=PermissionError):
+        assert local_backup.homecare_set_aside_kept()
+    with patch.object(os, "scandir", return_value=closing(interrupted())):
+        assert local_backup.homecare_set_aside_kept()
+
+
+def _source_listing(backups, names, failure=None):
+    """One scandir result, with an optional failure before, during or after delivery."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    if failure == "open":
+        return PermissionError("synthetic open")
+
+    def entries():
+        for index, name in enumerate(names):
+            if failure == "partial" and index == 1:
+                raise OSError("synthetic partial listing")
+            yield SimpleNamespace(name=name, path=str(backups / name))
+        if failure == "end":
+            raise OSError("synthetic end")
+
+    @contextmanager
+    def scan():
+        if failure == "enter":
+            raise OSError("synthetic enter")
+        yield entries()
+        if failure == "exit":
+            raise OSError("synthetic exit")
+
+    return scan()
+
+
+@pytest.mark.parametrize("path_type", [str, Path, PurePath])
+@pytest.mark.parametrize("root", ["data", "site[x]"])
+@pytest.mark.parametrize("slot", [0, 1, 2], ids=["daily", "rollback", "preupdate"])
+@pytest.mark.parametrize("failure", ["open", "enter", "partial", "end", "exit"])
+def test_incomplete_source_listing_keeps_copy_order_and_never_prunes(world, slot, failure, path_type, root):
+    homecare, backups, _ = world
+    directory = path_type(backups.parent / root / "backups")
+    live = homecare.parent / "homecare_files"
+    store = backups / "homecare_files"
+    daily = ["homecare-20261102.db.xz", "homecare-20261101.db.xz", "homecare-20261102.db"]
+    rollback = [f"homecare-rollback-20261101-000000-{i}.db" for i in "ab"]
+    preupdate = [f"homecare-preupdate-20261101-000000-{i}.db" for i in "ab"]
+    files = {name: _content(live, "x", name.encode()) for name in daily + rollback + preupdate}
+    # Only the corresponding scan can contribute each class. The plain copy wins if seen.
+    groups = [daily + ["homecare-20261103.db.tmp", rollback[0]], rollback + [daily[2]],
+              preupdate + ["homecare-preupdate-manual.db"]]
+    results = [_source_listing(Path(directory), names, failure if i == slot else None) for i, names in enumerate(groups)]
+    expected = [[daily[2], daily[1]], rollback[::-1], preupdate[::-1]]
+    if failure in ("open", "enter"):
+        expected[slot] = []
+    elif failure == "partial":
+        expected[slot] = groups[slot][:1]
+
+    def references(path, *, deadline):
+        sha, size = files[os.path.basename(path)]
+        return {sha: size}
+
+    with patch.object(local_backup, "BACKUP_DIR", directory), patch.object(os, "scandir", side_effect=results) as scan, \
+            patch.object(local_backup, "_referenced_file_hashes", references), \
+            patch.object(local_backup, "_copy_one_file", wraps=local_backup._copy_one_file) as copy, \
+            patch.object(os, "listdir", wraps=os.listdir) as listed, patch.object(os, "unlink", wraps=os.unlink) as unlink:
+        counts = local_backup.daily_homecare_files_backup()
+    order = expected[0] + expected[2] + expected[1] if expected[0] else []
+    assert [c.args[0] for c in scan.call_args_list] == [str(directory)] * (3 if order else 1)
+    assert [c.args[0] for c in copy.call_args_list] == [files[name][0] for name in order]
+    assert counts == dict(copied=len(order), present=0, missing_source=0, failed=0, skipped_deadline=0,
+                          pruned=0, unreadable_copies=0, prune_skipped=1)
+    listed.assert_not_called()
+    unlink.assert_not_called()
+    assert store.exists() == bool(order)
+
+
+@pytest.mark.parametrize("failure", [None, "end"])
+def test_no_daily_source_never_prepares_the_store(world, failure):
+    _, backups, _ = world
+    names = ["homecare-preupdate-20261101-000000-x.db", "homecare-20261102.db.ok"]
+    with patch.object(os, "scandir", side_effect=[_source_listing(backups, names, failure)]) as scan, \
+            patch.object(os, "makedirs") as mkdir, patch.object(os, "chmod") as chmod:
+        counts = local_backup.daily_homecare_files_backup()
+    scan.assert_called_once_with(str(backups))
+    mkdir.assert_not_called()
+    chmod.assert_not_called()
+    if failure:
+        assert counts is not None and counts["prune_skipped"] == 1 and sum(counts.values()) == 1
+    else:
+        assert counts is None
+
+
+@pytest.mark.parametrize("path_type", [str, Path, PurePath])
+def test_failed_listing_protects_the_only_copy_through_live_expiry_then_prunes_in_order(world, monkeypatch, path_type):
+    import homecare_files
+
+    homecare, backups, parent = world
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", path_type(backups))
+    live, store = homecare.parent / "homecare_files", backups / "homecare_files"
+    sha, size = _content(live, "x")
+    _file_row(homecare, sha, size)
+    _stamp(monkeypatch, "20261101")
+    kept = local_backup.preupdate_homecare_backup()
+    assert kept is not None
+    with closing(sqlite3.connect(homecare)) as db, db:
+        db.execute("UPDATE patient_files SET withdrawn_at=2.0, withdrawn_by=added_by")
+    assert local_backup.daily_homecare_backup() is None
+    assert (store / sha).is_file()
+    a, b = sorted(_content(store, "x", body)[0] for body in (b"unused-a", b"unused-b"))
+    listings = [_source_listing(backups, ["homecare-20261101.db"]), _source_listing(backups, []), PermissionError()]
+    with patch.object(os, "scandir", side_effect=listings):
+        counts = local_backup.daily_homecare_files_backup()
+    assert counts is not None
+    assert counts["prune_skipped"] == 1 and counts["pruned"] == 0
+    assert all((store / name).is_file() for name in (a, b, sha))
+    with closing(homecare_store.connect(homecare, (), migrate=False)) as db:
+        assert homecare_files.prune_withdrawn(db, live, days=30, now=31 * 86400) == 1
+    assert not (live / sha).exists()
+
+    with patch.object(os, "listdir", return_value=[b, sha, a]) as listed, \
+            patch.object(os, "unlink", wraps=os.unlink) as unlink:
+        counts = local_backup.daily_homecare_files_backup()
+    listed.assert_called_once_with(str(store))
+    assert [c.args[0] for c in unlink.call_args_list] == [str(store / b), str(store / a)]
+    assert counts is not None
+    assert counts["pruned"] == 2 and counts["prune_skipped"] == 0
+    target = parent / "restored"
+    result = mcs_local_backup.restore(os.path.basename(kept), destination=str(target))
+    assert (result["files_restored"], result["files_missing"]) == (1, 0)
+    assert (target / "homecare_files" / sha).read_bytes() == b"synthetic-image"
+
+
+@pytest.mark.parametrize("outcome, unreadable, reason", [
+    ("published", False, "skipped_files_failed"),
+    ("published", True, "skipped_files_unreadable"),
+    (None, False, None),
+    ("skipped_deadline", False, "skipped_deadline"),
+    ("skipped_disk_low", False, "skipped_disk_low"),
+])
+def test_listing_failure_respects_publication_and_skip_priority(world, outcome, unreadable, reason):
+    homecare, backups, _ = world
+    homecare.touch()
+    listings = [_source_listing(backups, ["homecare-20261101.db"]), PermissionError(), _source_listing(backups, [])]
+    with patch.object(local_backup, "_daily_copy", return_value=outcome), \
+            patch.object(os, "scandir", side_effect=listings) as scan, \
+            patch.object(local_backup, "_referenced_file_hashes", return_value=None if unreadable else {}), \
+            patch.object(local_backup, "compress_rotated_backups") as compress:
+        assert local_backup.daily_homecare_backup() == reason
+    assert scan.call_count == 3
+    if outcome == "skipped_disk_low":
+        compress.assert_not_called()
+    else:
+        compress.assert_called_once_with("homecare", None)
+
+
+def test_failed_first_listing_is_reported_after_publication(world):
+    homecare, backups, _ = world
+    homecare.touch()
+    with patch.object(local_backup, "_daily_copy", return_value="published"), \
+            patch.object(os, "scandir", side_effect=PermissionError) as scan, \
+            patch.object(local_backup, "compress_rotated_backups") as compress:
+        assert local_backup.daily_homecare_backup() == "skipped_files_failed"
+    scan.assert_called_once_with(str(backups))
+    compress.assert_called_once_with("homecare", None)
+    assert not (backups / "homecare_files").exists()
+
+
+def _site(tmp_path, monkeypatch, name, path_type=str):
+    """Point the module at an installation called ``name``; its data directory."""
+    data = tmp_path / name / "data"
+    data.mkdir(parents=True)
+    monkeypatch.setattr(local_backup, "HOME", str(data.parent))
+    monkeypatch.setattr(local_backup, "HOMECARE_DB", str(data / "homecare.db"))
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", path_type(data / "backups"))
+    monkeypatch.setattr(local_backup, "FILES_BACKUP_DIR", str(data / "backups/homecare_files"))
+    monkeypatch.setattr(local_backup, "HOMECARE_FILES_DIR", str(data / "homecare_files"))
+    return data
+
+
+def _state(folder):
+    """Names, kinds, modes, times and bytes under ``folder``."""
+    return {str(p.relative_to(folder)): (p.lstat().st_mode, p.lstat().st_mtime_ns, p.read_bytes() if p.is_file() else None)
+            for p in [folder, *folder.rglob("*")]}
+
+
+def _fill_copies(data, sha, size, *, days, updates):
+    """Verified copies of a ledger that shows one file, named as the backup names them."""
+    backups = data / "backups"
+    backups.mkdir(exist_ok=True)
+    names = [f"homecare-202611{day:02}.db" for day in range(1, days + 1)]
+    names += [f"homecare-preupdate-20261101-00000{i}-x.db" for i in range(updates)]
+    for name in names:
+        with closing(sqlite3.connect(backups / name)) as db, db:
+            db.execute("CREATE TABLE patient_files(sha256 TEXT, size INTEGER, withdrawn_at REAL)")
+            db.execute("INSERT INTO patient_files VALUES (?, ?, NULL)", (sha, size))
+        local_backup._write_ok_marker(str(backups / name))
+    return backups
+
+
+SITES = [("site[x]", "sitex"), ("site?", "site1"), ("site*", "site-other")]
+
+
+@pytest.mark.parametrize("path_type", [str, Path, PurePath])
+@pytest.mark.parametrize("name, sibling", SITES)
+def test_an_installation_its_path_matches_as_a_pattern_is_never_touched(world, tmp_path, monkeypatch, name, sibling,
+                                                                       path_type):
+    other = tmp_path / sibling / "data"
+    other.mkdir(parents=True)
+    foreign_sha, foreign_size = _content(other / "homecare_files", "x", b"synthetic-other")
+    foreign = _fill_copies(other, foreign_sha, foreign_size, days=5, updates=5)
+    (foreign / "homecare-rollback-20261101-000000-x.db").write_bytes(b"synthetic")
+    before = _state(other)
+
+    data = _site(tmp_path, monkeypatch, name, path_type)
+    # Without a copy of its own, nothing of the other installation stands in for one.
+    assert local_backup.homecare_copy_status() == {"last_backup": None, "days_with_content": 0, "copy_state": "missing"}
+    (data / "backups").mkdir()
+    assert local_backup.homecare_copy_status()["copy_state"] == "missing"
+    assert local_backup.daily_homecare_files_backup() is None
+    assert local_backup.compress_rotated_backups("homecare") == 0
+    assert not local_backup.homecare_set_aside_kept()
+    local_backup.rotate_homecare_preupdate()
+    for path in foreign.glob("homecare-preupdate-*.db"):
+        local_backup.discard_homecare_preupdate(str(path))
+    assert _state(other) == before
+
+    sha, size = _content(data / "homecare_files", "x", b"synthetic-own")
+    _content(data / "homecare_files", "x", b"synthetic-other")      # would be copied if the other ledger were read
+    backups = _fill_copies(data, sha, size, days=3, updates=4)
+    store = backups / "homecare_files"
+    orphan, _ = _content(store, "x", b"synthetic-orphan")
+    store.chmod(0o755)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts is not None
+    assert (counts["copied"], counts["pruned"], counts["prune_skipped"]) == (1, 1, 0)
+    assert os.listdir(store) == [sha] and orphan != sha and store.stat().st_mode & 0o777 == 0o700
+    status = local_backup.homecare_copy_status()
+    assert (status["last_backup"], status["days_with_content"]) == ("20261103", 3)
+    assert local_backup.compress_rotated_backups("homecare") == 2
+    local_backup.rotate_homecare_preupdate()
+    assert [os.path.basename(p) for p in local_backup._homecare_copies("preupdate")] == [
+        f"homecare-preupdate-20261101-00000{i}-x.db" for i in (1, 2, 3)]
+    assert not (backups / "homecare-preupdate-20261101-000000-x.db.files").exists()
+    assert _state(other) == before
+
+
+@pytest.mark.parametrize("name, sibling", SITES)
+def test_daily_rotation_in_a_pattern_like_path_removes_only_its_own_copies(world, tmp_path, monkeypatch, name, sibling):
+    other = tmp_path / sibling / "data"
+    other.mkdir(parents=True)
+    _fill_copies(other, "a" * 64, 1, days=5, updates=0)
+    before = _state(other)
+    data = _site(tmp_path, monkeypatch, name)
+    _records(data / "homecare.db", "合成").close()
+    for day in range(6, 10):
+        _stamp(monkeypatch, f"202611{day:02}")
+        assert local_backup.daily_homecare_backup() is None
+    assert sorted(p.name for p in (data / "backups").iterdir() if p.name.endswith((".db", ".xz"))) == [
+        "homecare-20261107.db.xz", "homecare-20261108.db.xz", "homecare-20261109.db"]
+    assert _state(other) == before
+
+
+@pytest.mark.parametrize("root", ["data", "site[x]"])
+@pytest.mark.parametrize("failure", ["open", "enter", "partial", "end", "exit"])
+def test_an_incomplete_listing_stops_rotation_compression_and_status(world, tmp_path, monkeypatch, failure, root):
+    data = _site(tmp_path / "own", monkeypatch, root)
+    backups = _fill_copies(data, "a" * 64, 1, days=5, updates=5)
+    names = sorted(os.listdir(backups))
+    before = _state(data)
+    for action, result in (
+            (lambda: local_backup._after_daily_publish("homecare", local_backup._valid_homecare, None), "published"),
+            (lambda: local_backup.compress_rotated_backups("homecare"), 0),
+            (local_backup.rotate_homecare_preupdate, None),
+            (local_backup.homecare_copy_status, {"last_backup": None, "days_with_content": None, "copy_state": "unknown"})):
+        with patch.object(os, "scandir", side_effect=[_source_listing(backups, names, failure)]) as scan:
+            assert action() == result
+        scan.assert_called_once_with(str(backups))
+        assert _state(data) == before
+
+
+@pytest.mark.parametrize("directory", [None, b"", b".", 0], ids=repr)
+def test_a_directory_that_is_no_text_path_never_lists_the_working_directory(world, tmp_path, monkeypatch, directory):
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    _fill_copies(work, "a" * 64, 1, days=5, updates=5)
+    for path in (work / "backups").iterdir():
+        path.rename(work / path.name)
+    before = _state(work)
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", directory)
+    with patch.object(os, "scandir") as scan:
+        assert local_backup.homecare_set_aside_kept()
+        assert local_backup._homecare_file_sources() == ([], False)
+        counts = local_backup.daily_homecare_files_backup()
+        assert counts is not None and counts["prune_skipped"] == 1 and sum(counts.values()) == 1
+        assert local_backup.compress_rotated_backups("homecare") == 0
+        assert local_backup.homecare_copy_status()["copy_state"] == "unknown"
+        local_backup.rotate_homecare_preupdate()
+        local_backup.discard_homecare_preupdate("homecare-preupdate-20261101-000000-x.db")
+    scan.assert_not_called()
+    assert _state(work) == before and not os.path.exists(local_backup.FILES_BACKUP_DIR)
+
+
+@pytest.mark.parametrize("path_type", [str, Path, PurePath])
+def test_discard_removes_only_the_exact_generated_path_in_this_installation(world, tmp_path, monkeypatch, path_type):
+    data = _site(tmp_path, monkeypatch, "site[x]", path_type)
+    backups = _fill_copies(data, "a" * 64, 1, days=1, updates=2)
+    other = _fill_copies(_site(tmp_path, monkeypatch, "sitex"), "a" * 64, 1, days=0, updates=2)
+    monkeypatch.setattr(local_backup, "BACKUP_DIR", path_type(backups))
+    name = "homecare-preupdate-20261101-000000-x.db"
+    (backups / "homecare-preupdate-1.5.2.db").write_bytes(b"synthetic hand copy")
+    (backups / "homecare_files").mkdir()
+    (backups / (name + ".files")).touch()
+    before = _state(tmp_path)
+    for path in (None, "", name, str(other / name), f"{backups}/../backups/{name}",
+                 f"{backups}/homecare_files/../{name}", f"{backups}//{name}", str(backups / "homecare-20261101.db"),
+                 str(backups / "homecare-preupdate-1.5.2.db"), str(backups / (name + ".files")), str(backups)):
+        local_backup.discard_homecare_preupdate(path)
+        assert _state(tmp_path) == before
+    local_backup.discard_homecare_preupdate(os.path.join(local_backup.BACKUP_DIR, name))
+    assert not (backups / name).exists() and not (backups / (name + ".files")).exists()
+    assert len(list(backups.glob("*.db"))) == 3 and (other / name).exists()
+
+
+@pytest.mark.parametrize("invalid", [os.fsencode])
+def test_discard_rejects_a_non_text_path(world, invalid):
+    _, backups, _ = world
+    backups.mkdir(exist_ok=True)
+    copy = backups / "homecare-preupdate-20261101-000000-x.db"
+    copy.touch()
+    local_backup.discard_homecare_preupdate(invalid(copy))
+    assert copy.exists()
