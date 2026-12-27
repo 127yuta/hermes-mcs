@@ -58,9 +58,10 @@ function inquirySend(row, label, reload, context) {
     return rxPaperForm(label, "inquiry.send", spec, {sent_at: rxReceivedNow()}, reload, ({sent_at, contact}) => {
       const chosen = recipients.find(person => contactKey(person) === contact);
       return {id: row.inquiry_id, expected_version: row.version, sent_at,
+        ...(row.prescription_id ? {prescription_version: row.target_version} : {}),
         ...(chosen ? {contact: {recipient_kind: chosen.kind, recipient_id: chosen.id}} : {})};
     }, data ? context : [...context, ["連絡の記録", "相手を読み込めなかったため、残しません。"]], {
-      draft: [row.patient_id, row.inquiry_id, row.version], clock: "sent_at",
+      draft: [row.patient_id, row.inquiry_id, row.version, row.target_version ?? null], clock: "sent_at",
       failure: error => error.fields?.includes("sent_at") ? "実施日時を確かめてください。連絡の記録に残すときは、先の日時を使えません。" : error.message});
   });
 }
@@ -85,20 +86,21 @@ async function inquiryResolution(row, reload, context) {
   }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]);
 }
 
-function inquiryPrescription(row, id, label, owner) {
-  const reflected = id === row.reflected_prescription_id;
-  const version = reflected ? row.current_version : row.target_version;
+function inquiryPrescription(row, id, label, owner, reflected) {
+  const sent = !reflected && Boolean(row.sent_at);
+  const version = reflected ? row.current_version : sent ? row.sent_prescription_version : row.target_version;
   return pharmacyReadPanel(row.patient_id, label, async (_reload, valid, _summary, original) => {
     const current = rxPaperReadGuard();
     const [inquiries, prescriptions] = await Promise.all([
-      original("hc/pharmacy/inquiries", {id: row.inquiry_id}),
-      original("hc/pharmacy/prescriptions", {id})
+      original("hc/pharmacy/inquiries", {id: row.inquiry_id, ...(sent ? {part: "sent-prescription"} : {})}),
+      sent ? null : original("hc/pharmacy/prescriptions", {id})
     ]);
-    const latest = inquiries.items[0], rx = prescriptions.items[0];
+    const latest = inquiries.items[0], rx = sent ? latest?.sent_prescription : prescriptions.items[0];
     if (!current() || !valid() || inquiries.items.length !== 1 || latest?.patient_id !== row.patient_id ||
         latest.inquiry_id !== row.inquiry_id || latest.version !== row.version ||
         (reflected ? latest.reflected_prescription_id : latest.prescription_id) !== id ||
-        prescriptions.items.length !== 1 || rx?.patient_id !== row.patient_id || rx.prescription_id !== id ||
+        (sent ? latest.sent_prescription_version !== version || latest.target_current_version !== row.target_current_version :
+          prescriptions.items.length !== 1) || rx?.patient_id !== row.patient_id || rx.prescription_id !== id ||
         !Number.isSafeInteger(version) || rx.version !== version)
       return el("p", "提案・照会と処方を照合できません。画面を更新してください。", "state-note");
     if (rx.voided_at) return el("p", "この処方は取消済みです。", "state-note");
@@ -129,6 +131,11 @@ function inquiryEntry(row, reload) {
     ["反映範囲", row.reflected_scope], ["訂正・取消理由", row.reason]]) {
     if (value) facts.append(el("p", name + "　" + value));
   }
+  if (row.prescription_id && row.sent_at) {
+    const sent = row.sent_prescription_version ? "伝達時は第" + row.sent_prescription_version + "版" : "伝達時の版は未確認";
+    const current = row.target_current_version ? "現在は第" + row.target_current_version + "版" : "現在の版は未確認";
+    facts.append(el("p", `対象の処方 ・ ${sent} ・ ${current}`));
+  }
   if (row.reflected_prescription_id) {
     const current = row.current_version ? "現在は第" + row.current_version + "版" : "現在の版は未確認";
     const then = row.reflected_version ? "反映時は第" + row.reflected_version + "版" : "反映時の版は未確認";
@@ -136,12 +143,13 @@ function inquiryEntry(row, reload) {
   }
   const compare = el("div", null, "rx-inquiry-compare", facts);
   node.append(compare);
-  const links = new Map();
-  if (row.prescription_id) links.set(row.prescription_id, "対象の処方を開く");
-  if (row.reflected_prescription_id) links.set(row.reflected_prescription_id,
-    row.current_version !== row.reflected_version ? "反映先の現在の処方を開く" : "反映した処方を開く");
-  if (links.size) {
-    const panels = [...links].map(([id, label]) => inquiryPrescription(row, id, label, node));
+  const panels = [];
+  const distinct = row.prescription_id !== row.reflected_prescription_id || row.sent_prescription_version !== row.current_version;
+  if (row.prescription_id && distinct && (!row.sent_at || row.sent_prescription_version))
+    panels.push(inquiryPrescription(row, row.prescription_id, row.sent_at ? "伝達時の対象処方を開く" : "対象の処方を開く", node, false));
+  if (row.reflected_prescription_id) panels.push(inquiryPrescription(row, row.reflected_prescription_id,
+    row.current_version !== row.reflected_version ? "反映先の現在の処方を開く" : "反映した処方を開く", node, true));
+  if (panels.length) {
     compare.append(el("div", null, "rx-inquiry-sources", panels));
     node.ontoggle = () => {if (!node.open) for (const panel of panels) panel.refreshActorRead();};
   }

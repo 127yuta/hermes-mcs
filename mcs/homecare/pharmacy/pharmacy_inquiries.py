@@ -18,7 +18,7 @@ TRANSITIONS = {
 TIMELINE_LIMIT = 200
 WRITE_FIELDS = {
     "inquiry.save": ("values",),
-    "inquiry.send": ("sent_at",),
+    "inquiry.send": ("sent_at", "prescription_version"),
     "inquiry.answer": ("answered_at", "answer", "answer_source", "reason"),
     "inquiry.withdraw": ("reason",),
     "inquiry.resolve": ("status", "reflected_prescription_id", "prescription_version", "reflected_scope"),
@@ -100,7 +100,12 @@ def _transition(db, op, body, before, actor, registry):
     elif status == "sent":
         bad.extend(k for k in ("rationale", "to_whom", "channel") if not before[k])
         if before["prescription_id"]:
-            active_prescription(db, before["patient_id"], before["prescription_id"])
+            target = active_prescription(db, before["patient_id"], before["prescription_id"])
+            if "prescription_version" in body:
+                require_same_version(target, body["prescription_version"])
+            result["sent_prescription_version"] = target["version"]
+        elif "prescription_version" in body:
+            bad.append("prescription_version")
         if not local_minute(body.get("sent_at")):
             bad.append("sent_at")
         result.update(sent_at=body.get("sent_at"), sent_by=actor)
@@ -174,10 +179,9 @@ def attach_counts(db, patient, rows):
         row["inquiry_count"] = counts.get(row["prescription_id"], 0)
 
 
-# Only the proposal list opens the target prescription and shows the audited decision time.
-# Keep the timeline's existing fields and avoid a decision lookup for every mark on it.
+# Only the proposal list needs a decision lookup. Both views can open the original prescription.
 _DECISION_COLUMNS = (
-    "t.version AS target_version, "
+    "CASE WHEN i.sent_at IS NULL THEN t.version ELSE i.sent_prescription_version END AS target_version, "
     "CASE WHEN i.status='rejected' OR i.reflected_version IS NOT NULL THEN ("
     "SELECT CASE WHEN count(*)=1 THEN max(a.at) END FROM audit_events a "
     "WHERE a.kind='pharmacy.inquiry.resolve' AND a.entity_id=i.inquiry_id AND CASE WHEN json_valid(a.after_json) THEN "
@@ -195,14 +199,38 @@ def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_u
              "OVER () AS unanswered_count, " if count_unanswered else "")
     rows = [dict(row) for row in db.execute(
         f"SELECT {count}{_DECISION_COLUMNS if decision else ''}i.*, s.name AS sender, v.visit_date, "
-        "t.voided_at AS target_voided_at,r.voided_at AS reflected_voided_at,r.version AS current_version "
+        "t.version AS target_current_version,t.voided_at AS target_voided_at,"
+        "r.voided_at AS reflected_voided_at,r.version AS current_version "
         "FROM pharmacy_inquiries i "
-        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
-        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
+        "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
+        "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id AND r.patient_id=i.patient_id "
         "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
         f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))]
     dispensing.attach_content_changes(db, rows, "reflected_prescription_id", "reflected_version")
     return rows
+
+
+def _sent_prescription(db, item):
+    """Only the unique audited prescription edition bound to this patient's communication."""
+    version = item["sent_prescription_version"]
+    if not item["sent_at"] or not version or not item["target_current_version"] or version > item["target_current_version"]:
+        return None
+    rows = db.execute("""
+        SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN (
+            'pharmacy.prescription.create','pharmacy.prescription.update','pharmacy.prescription.restore',
+            'pharmacy.prescription.confirm-periods')
+        AND CASE WHEN json_valid(after_json) THEN
+            json_extract(after_json,'$.patient_id')=? AND json_extract(after_json,'$.prescription_id')=entity_id
+            AND json_extract(after_json,'$.version')=? AND json_type(after_json,'$.lines')='array'
+        END LIMIT 2""", (item["prescription_id"], item["patient_id"], version)).fetchall()
+    if len(rows) != 1:
+        return None
+    rx = json.loads(rows[0][0])
+    if rx.get("voided_at") or not rx.get("issued_on") or not all(isinstance(line, dict) for line in rx["lines"]):
+        return None
+    rx.pop("read_key", None)
+    rx.pop("reason", None)
+    return rx
 
 
 def listing(db, patient, params, prescription=None):
@@ -220,6 +248,11 @@ def listing(db, patient, params, prescription=None):
                         count_unanswered=not offset and "id" not in params)
 
     result = page(fetch, params, size=50)
+    if params.get("part") == "sent-prescription":
+        if "id" not in params:
+            raise InvalidFields(["id"])
+        for item in result["items"]:
+            item["sent_prescription"] = _sent_prescription(db, item)
     for item in result["items"]:
         if "unanswered_count" in item:
             result["unanswered_count"] = item.pop("unanswered_count")
