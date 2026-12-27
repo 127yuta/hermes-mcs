@@ -707,10 +707,14 @@ async function checkRxPatientCaution() {
     const band = find(form, node => classes(node).includes("rx-patient-caution"));
     assert.ok(band, "the workspace shows the patient caution");
     assert.match(band.textContent, /合成の注意　鍵は玄関の横/);
-    const order = [...form.children].map(node => classes(node));
+    const context = form.querySelector(".rx-context");
+    const order = [...context.children].map(node => classes(node));
     const at = name => order.findIndex(list => list.includes(name));
-    assert.ok(at("rx-allergies") < at("rx-patient-caution") && at("rx-patient-caution") < at("rx-layout"),
-      "allergies, then the caution, then the table and the rail");
+    assert.ok(at("rx-allergies") >= 0 && at("rx-allergies") < at("rx-patient-caution")
+      && at("rx-patient-caution") < at("rx-next"), "allergy and caution precede the action");
+    const main = form.querySelector(".rx-main-area");
+    assert.ok(main.contains(form.grid.table) && [...form.children].indexOf(context) < [...form.children].indexOf(main),
+      "patient safety information precedes the table and stays outside all editing tabs");
     assert.equal(rxRps(form)[0].querySelector(".rx-drug").more.comment.value, "血圧が低いときは連絡",
       "the comment is on the same screen");
 

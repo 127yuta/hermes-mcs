@@ -1,0 +1,140 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {Element, StubEvent, document, sandbox} = require("../runtime");
+const {rxWorkspaceHarness, rxElectronicLine} = require("../rx_support");
+const {whenPharmacy, collected} = require("../registry");
+
+// Lay out real grid nodes in the DOM stub. Coordinates are viewport-relative,
+// so scrolling must not change the computed start or end of the next page.
+function withPages(perRp, check) {
+  const h = rxWorkspaceHarness();
+  const before = {observer: sandbox.ResizeObserver, active: document.activeElement};
+  let resize, stopped = false, api;
+  try {
+    sandbox.ResizeObserver = class {
+      constructor(callback) {resize = callback;}
+      observe() {}
+      disconnect() {stopped = true;}
+    };
+    const lines = Array.from({length: 60}, (_, n) => rxElectronicLine("合成錠" + (n + 1), {rp_no: 1 + Math.floor(n / perRp)}));
+    const grid = h.run("rxGrid")({lines, rp_numbers: lines.map(line => line.rp_no)});
+    const form = new Element("form"), port = new Element("div"), controls = new Element("div");
+    form.append(controls, port);
+    port.append(grid.table);
+    port.clientHeight = 300;
+    port.clientTop = 0;
+    port.getBoundingClientRect = () => ({top: 0});
+    grid.table.getBoundingClientRect = () => ({top: -port.scrollTop});
+    function measure(expanded = null) {
+      let top = 20;
+      for (const rp of grid.table.querySelectorAll("tbody")) for (const row of rp.children) {
+        const y = top;
+        const height = row.hidden ? 0 : row === expanded ? 300 : row.matches(".rx-drug") ? 40 : 60;
+        row.getBoundingClientRect = () => ({top: y - port.scrollTop, bottom: y + height - port.scrollTop, height});
+        top += height;
+      }
+    }
+    measure();
+    api = h.run("rxTablePages")(form, grid, controls);
+    const visible = row => !row.dataset.pageAway;
+    const focus = input => {
+      input.focus();
+      input.dispatchEvent(new StubEvent("focusin", {bubbles: true}));
+    };
+    check({h, grid, port, api, measure, focus, resize, visible, form, prev: controls.querySelector(".rx-page-prev"),
+      next: controls.querySelector(".rx-page-next"), range: controls.querySelector(".rx-page-range")});
+    form.isConnected = false;
+    resize();
+    assert.ok(stopped);
+    assert.equal(port.handlers.scroll.size, 0);
+    assert.equal(grid.table.handlers.focusin.size, 0);
+  } finally {
+    api?.disconnect();
+    document.activeElement = before.active;
+    if (before.observer) sandbox.ResizeObserver = before.observer; else delete sandbox.ResizeObserver;
+    h.restore();
+  }
+}
+
+function checkRpPages() {
+  withPages(2, ({h, form, grid, port, prev, next, range, visible, resize, focus}) => {
+    const rows = grid.rows(), before = JSON.stringify(grid.collect());
+    const draft = h.run("rxDraftRows")(form, grid);
+    const field = form.querySelector('[name="rx_rows"]'), snapshot = field.value;
+    const seen = [];
+    assert.equal(prev.getAttribute("aria-disabled"), "true");
+    for (let i = 0; i < 15; i++) {
+      assert.equal(port.scrollTop, i * 280);
+      assert.equal(port.dataset.rxPages, "fit");
+      for (const rp of grid.rps()) {
+        const active = visible(rp.usageRow);
+        assert.ok(grid.rowsOf(rp).every(row => visible(row) === active));
+      }
+      seen.push(...rows.filter(visible));
+      next.click();
+    }
+    assert.ok(seen.length === 60 && seen.every((row, i) => row === rows[i]));
+    assert.equal(next.getAttribute("aria-disabled"), "true");
+    assert.match(range.textContent, /薬57〜60.*15\/15/);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    assert.ok(rows.every(row => form.contains(row) && h.run("rxShown")(row.inputs.drug_name, form)));
+    prev.click();
+    assert.equal(port.scrollTop, 13 * 280);
+    focus(rows[13].inputs.amount);
+    assert.equal(port.scrollTop, 3 * 280);
+    port.clientHeight = 0; resize();
+    port.clientHeight = 160; resize();
+    assert.equal(port.scrollTop, 6 * 140);
+    assert.ok(visible(rows[13]) && visible(grid.rps()[6].usageRow));
+    port.scrollTop++;
+    port.dispatchEvent(new StubEvent("scroll"));
+    assert.equal(port.scrollTop, 6 * 140);
+    assert.equal(JSON.stringify(grid.collect()), before);
+    draft.sync();
+    assert.equal(field.value, snapshot);
+    // A field outside the current page remains an ordinary validation target.
+    form.grid = grid;
+    for (const name of ["issued_on", "received_at", "start_all"]) {
+      form.append(Object.assign(new Element("input"), {name, value: "2026-12-20"}));
+    }
+    const last = rows.at(-1);
+    assert.ok(!visible(last));
+    last.inputs.amount.value = "";
+    const issue = h.run("rxProblems")(form).find(problem => problem.input === last.inputs.amount);
+    assert.ok(issue);
+    focus(issue.input);
+    assert.ok(visible(last));
+  });
+}
+
+function checkSplitRpPages() {
+  withPages(60, ({grid, port, range, visible, api, focus, measure}) => {
+    const rows = grid.rows(), rp = grid.rps()[0];
+    port.clientHeight = 180;
+    focus(rows.at(-1).inputs.drug_name);
+    assert.ok(visible(rows.at(-1)) && visible(rp.usageRow), "keep the final drug beside its directions");
+    assert.match(range.textContent, /剤1の続き/);
+    assert.ok(!visible(grid.pendingRow()), "no disabled spare page at the 60-drug limit");
+    grid.removeRow(rows.at(-1));
+    measure();
+    focus(grid.pendingRow().inputs.drug_name);
+    assert.ok(visible(grid.pendingRow()));
+    grid.undo();
+    measure();
+    focus(rows.at(-1).inputs.drug_name);
+    assert.ok(visible(rows.at(-1)) && !visible(grid.pendingRow()));
+    const huge = rows[2];
+    measure(huge);
+    api.refresh(huge);
+    assert.equal(port.dataset.rxPages, "scroll");
+    assert.equal(port.scrollTop, 80);
+    port.scrollTop = 500;
+    port.dispatchEvent(new StubEvent("scroll"));
+    assert.equal(port.scrollTop, 220);
+    measure();
+    api.refresh(huge);
+    assert.equal(port.dataset.rxPages, "fit");
+  });
+}
+
+module.exports = [checkRpPages, checkSplitRpPages].map(check => whenPharmacy(collected(check.name, check)));

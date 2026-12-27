@@ -345,7 +345,178 @@ function watchReviewOwner(owner, dialog, notice = "画面を閉じたため、�
   observer.observe(document.body, {childList: true, subtree: true});
   return observer;
 }
-function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null, owner = reviewOwner()}) {
+// Keep the original table, fields and controls. A page break can fall inside a prescription,
+// but never between a drug and its dose, an item and its value, or a warning and its text.
+function prescriptionReviewItems(content) {
+  const blocks = [], items = [];
+  let heading = null;
+  for (const node of content.children) {
+    if (node.hidden) continue;
+    if (node.matches("h3") && node.nextElementSibling) {heading = node; continue;}
+    const table = node.matches(".rx-table"), differences = node.matches(".rx-differences");
+    const list = table ? node.querySelector("tbody") : node.matches(".kv") || differences ? node : null;
+    const title = table ? "薬剤" : heading || differences ? "前回との違い" :
+      node.matches(".kv") ? "処方情報" : node.querySelector('[name="prep_reason"]') ? "調剤方法" : "確認事項";
+    const start = items.length;
+    let rp;
+    for (const [index, row] of [...(list?.children.length ? list.children : [node])].entries()) {
+      let lead;
+      if (table) {
+        const cell = row.firstElementChild;
+        if (!cell.matches(".hc-none")) rp = cell.textContent;
+        else if (rp) {
+          // The normal table suppresses a repeated RP and its shared instruction.
+          // At the top of a new page the preceding row is no longer visible.
+          const text = cell.textContent, number = rp, repeated = [...row.querySelectorAll(".rx-rp-repeat")];
+          lead = first => {
+            cell.textContent = first ? number : text;
+            cell.classList.toggle("hc-none", !first);
+            for (const td of repeated) td.classList.toggle("rx-rp-repeat", !first);
+          };
+        }
+      }
+      items.push({row, title, number: table || differences ? index + 1 : null, lead});
+    }
+    blocks.push({node, heading, start, end: items.length});
+    heading = null;
+  }
+  let leading;
+  const display = (first, end) => {
+    if (leading !== items[first]?.lead) {
+      leading?.(false);
+      leading = items[first]?.lead;
+      leading?.(true);
+    }
+    for (const block of blocks) {
+      const hidden = block.start >= end || block.end <= first;
+      block.node.hidden = hidden;
+      if (block.heading) block.heading.hidden = hidden;
+      if (hidden) continue;
+      for (let i = block.start; i < block.end; i++) {
+        const away = i < first || i >= end;
+        if (items[i].row.hidden !== away) items[i].row.hidden = away;
+      }
+    }
+  };
+  return {items, display};
+}
+
+function prescriptionReviewLabel(items) {
+  const titles = new Map();
+  for (const {title, number} of items) {
+    if (!titles.has(title)) titles.set(title, []);
+    if (number) titles.get(title).push(number);
+  }
+  return [...titles].map(([title, numbers]) => {
+    if (!numbers.length) return title;
+    const range = numbers.length === 1 ? numbers[0] : numbers[0] + "〜" + numbers.at(-1);
+    return title + " " + range;
+  }).join("・");
+}
+
+function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
+  // All error links remain available, including those pointing to another page.
+  details.insertBefore(summary, content);
+  const {items, display} = prescriptionReviewItems(content);
+  const nav = el("div", null, "review-pages", {hidden: true});
+  const back = el("button", "前へ", "button", {type: "button"});
+  const next = el("button", "次へ", "button", {type: "button"});
+  const position = el("span", null, "sr-only", {role: "status"});
+  content.id = "review-content-" + seq;
+  details.insertBefore(nav, content);
+  let pages = [], current = 0, strip;
+  function select(index) {
+    const page = pages[index];
+    if (!page) return;
+    current = index;
+    display(page.first, page.end);
+    for (const [i, tab] of [...strip.children].entries()) {
+      tab.setAttribute("aria-selected", String(i === current));
+      tab.tabIndex = i === current ? 0 : -1;
+    }
+    const tab = strip.children[index];
+    content.setAttribute("aria-labelledby", tab.id);
+    position.textContent = (index + 1) + " / " + pages.length + "ページ　" + page.label;
+    const active = document.activeElement;
+    back.disabled = index === 0;
+    next.disabled = index === pages.length - 1;
+    if ((active === back || active === next) && active.disabled) tab.focus({preventScroll: true});
+    details.scrollTop = 0;
+    tab.scrollIntoView({block: "nearest", inline: "nearest"});
+  }
+  back.onclick = () => select(current - 1);
+  next.onclick = () => select(current + 1);
+  for (const [i, {row}] of items.entries()) {
+    if (row.querySelector("input, textarea, select")) row.revealField = () => select(pages.findIndex(p => p.end > i));
+  }
+  const fits = () => details.scrollHeight <= details.clientHeight;
+  function fit() {
+    if (!dialog.open || !details.clientHeight) return;
+    const active = document.activeElement, onTab = strip?.contains(active);
+    const field = items.findIndex(item => item.row.contains(active));
+    const anchor = field >= 0 ? field : pages[current]?.first || 0;
+    pages = [];
+    display(0, items.length);
+    nav.hidden = true;
+    dialog.classList.remove("review-paged");
+    content.removeAttribute("role");
+    content.removeAttribute("tabindex");
+    content.removeAttribute("aria-labelledby");
+    if (fits() || items.length < 2) {
+      if (onTab || active === back || active === next) details.focus({preventScroll: true});
+      return;
+    }
+    dialog.classList.add("review-paged");
+    nav.hidden = false;
+    nav.replaceChildren(back, next, position);
+    // Measure the real rows with the current font, wrapping and viewport. Keep a single
+    // over-height item scrollable rather than clipping a long warning or direction.
+    for (let first = 0; first < items.length;) {
+      let end = first + 1, limit = items.length;
+      while (end < limit) {
+        const middle = Math.ceil((end + limit) / 2);
+        display(first, middle);
+        if (fits()) end = middle;
+        else limit = middle - 1;
+      }
+      // Start a new RP on the next page whenever the first rows would otherwise
+      // be separated. A group that fills a whole page can continue on the next.
+      if (items[end]?.lead) {
+        let start = end;
+        while (start > first && items[start].lead) start--;
+        if (start > first) end = start;
+      }
+      pages.push({first, end, label: prescriptionReviewLabel(items.slice(first, end))});
+      first = end;
+    }
+    current = pages.findIndex(page => page.end > anchor);
+    strip = tabs(pages.map((page, i) => [i, (i + 1) + "　" + page.label]), current, select,
+      {label: "処方の確認ページ", controls: content.id});
+    [...strip.children].forEach((tab, i) => {tab.id = content.id + "-tab-" + i;});
+    nav.replaceChildren(back, strip, next, position);
+    // At a narrow width a partially visible drug range can look like a different number.
+    if ([...strip.children].some(tab => tab.offsetWidth >= strip.clientWidth || tab.scrollWidth > tab.clientWidth)) {
+      strip.classList.add("review-compact-tabs");
+      [...strip.children].forEach((tab, i) => {
+        tab.textContent = (i + 1) + " / " + pages.length + "頁";
+        tab.title = pages[i].label;
+        tab.setAttribute("aria-label", tab.textContent + "　" + pages[i].label);
+      });
+    }
+    content.setAttribute("role", "tabpanel");
+    content.tabIndex = 0;
+    select(current);
+    if (onTab) strip.children[current].focus({preventScroll: true});
+    else if (field >= 0) active.focus({preventScroll: true});
+  }
+  const observer = new ResizeObserver(fit);
+  for (const node of [details, header, summary]) observer.observe(node);
+  fit();
+  return observer;
+}
+
+function reviewAction({title, fields, description = "", estimate = "", accept, reason = null, controls = [], collect = null,
+  owner = reviewOwner(), prescriptionPages = false}) {
   const seq = ++reviewSequence;
   const dialog = el("dialog", null, "action-review"), form = el("form");
   // The dialog names refused fields in its own summary, never in the browser's bubble.
@@ -358,7 +529,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
   const header = el("div", null, "review-header", heading);
   const patient = fields[0]?.[0] === "患者" && fields[0][1];
   const medicalId = fields[1]?.[0] === "MCS ID" && fields[1][1];
-  if (typeof patient === "string" && patient && patient.length <= 48) {
+  if (typeof patient === "string" && patient && (patient.length <= 48 || prescriptionPages)) {
     const subject = medicalId ? `${patient}（MCS ID ${medicalId}）` : patient;
     const identity = el("p", subject, "review-subject", {id: `action-review-subject-${seq}`});
     header.append(identity);
@@ -399,6 +570,7 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
         .filter(control => !control.disabled && control.checkValidity?.() === false)
         .filter((control, index, all) => control.type !== "radio" || all.findIndex(other => other.name === control.name) === index);
       if (input && !input.value.trim() && !refused.includes(input)) refused.push(input);
+      if (prescriptionPages && refused.length) revealEditorField(refused[0]);
       if (problems.show(refused.map(control => ({input: control,
         text: control === input && !input.value.trim() ? "理由を入力してください。" : reviewIssueText(control)})))) return;
       // A rule that depends on several fields can use the same summary as a single refused control.
@@ -408,10 +580,12 @@ function reviewAction({title, fields, description = "", estimate = "", accept, r
     };
     dialog.showModal();
     const viewport = fitReviewViewport(dialog);
+    const pages = prescriptionPages && fitPrescriptionReview(dialog, details, header, evidence, problems.summary, seq);
     const observer = fitReview(details, header, evidence), watch = watchReviewOwner(owner, dialog);
     dialog.onclose = () => {
       watch?.disconnect();
       viewport?.abort();
+      if (pages) pages.disconnect();
       observer.disconnect();
       dialog.remove();
       resolve(choice);

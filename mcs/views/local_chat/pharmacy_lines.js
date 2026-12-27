@@ -69,6 +69,23 @@ function rxControl(name, value, label, attrs = {}) {
 // Controls the Enter key walks through, in the order of the page (design 3.4).
 function rxEnter(control) {control.dataset.enter = "1"; return control;}
 
+// Keep the dictionary spelling (including full-width digits) and its ambiguity
+// check. Emphasis helps compare strengths but never participates in matching.
+function rxPrescriptionChoice(item, id, items) {
+  const option = rxDrugChoice(item, id, items);
+  const label = option.querySelector(".rx-choice-name");
+  const marks = option.querySelector(".rx-choice-marks");
+  const parts = item.name.split(/([0-9０-９]+(?:[.,．，][0-9０-９]+)*\s*(?:mcg|mg|μg|g|ml|ｍｇ|ｍＬ|ｇ|㎎|㎍|㎖|[%％]|錠|カプセル|包|滴|単位))/iu);
+  if (parts.length > 1) {
+    label.textContent = "";
+    label.append(...parts.map((part, i) => i % 2 ? el("strong", part) : part));
+  }
+  option.append(marks);
+  option.setAttribute("aria-label", [item.name, option.querySelector(".rx-choice-sub").textContent,
+    ...[...marks.children].map(mark => mark.textContent)].filter(Boolean).join("、"));
+  return option;
+}
+
 function drugPicker(row, name, line) {
   const current = el("p", "", "rx-code hc-quiet", {role: "status"});
   const choices = el("div", null, "rx-choices", {id: name.id + "-choices", role: "listbox", "aria-label": "薬剤の候補"});
@@ -78,6 +95,8 @@ function drugPicker(row, name, line) {
   const entry = el("div", null, "rx-product-entry");
   const fields = el("div", null, "rx-product-codes", system, code);
   const manual = el("button", "候補にない薬", "text-button", {type: "button"});
+  const retry = el("button", "再検索", "text-button rx-drug-retry", {type: "button", hidden: true});
+  const cancel = el("button", "元の薬に戻す", "text-button rx-drug-cancel", {type: "button", hidden: true});
   const showManual = () => {
     if (entry.firstChild !== fields) entry.replaceChildren(fields);
   };
@@ -90,11 +109,15 @@ function drugPicker(row, name, line) {
   row.manualEntry = () => entry.firstChild === fields;
   row.showProductEntry = showEntry;
   row.productEntry = entry;
+  // Closing a list on blur must not move an action out from under the pointer.
+  for (const action of [manual, retry, cancel]) action.onmousedown = event => event.preventDefault();
   manual.onclick = () => {close(); showManual(); system.focus();};
   name.setAttribute("role", "combobox");
   name.setAttribute("aria-autocomplete", "list");
   name.setAttribute("aria-controls", choices.id);
-  let token = 0, timer, pending, active = -1, composing = false, searchFor = "";
+  let token = 0, timer, pending, active = -1, searchFor = "";
+  let previous = null;
+  row.composingDrug = false;
   const close = () => {
     token++;
     searchFor = "";
@@ -103,31 +126,43 @@ function drugPicker(row, name, line) {
     pending?.abort();
     pending = null;
     active = -1;
+    retry.hidden = true;
     choices.replaceChildren();
     name.removeAttribute("aria-activedescendant");
     name.setAttribute("aria-expanded", "false");
     current.textContent = "";
   };
-  const select = (item, picked = false) => {
-    const priorDigest = row.selectionDigest;
+  const selection = () => ({
+    code: row.dataset.code, code_system: row.dataset.system, name: row.dataset.name,
+    form_code: row.selectedProduct?.form_code ?? row.dataset.form, unit: row.dataset.masterUnit, selection_digest: row.selectionDigest,
+    adopted: row.dataset.adopted === "" ? null : row.dataset.adopted === "1",
+    generic_name: row.selectedIngredient, generic: row.selectedProduct?.generic,
+  });
+  const select = (item, {picked = false, restoring = false} = {}) => {
+    const prior = previous?.item || selection();
+    const priorDigest = prior.selection_digest;
     row.selectionDigest = typeof item.selection_digest === "string" && /^[a-f0-9]{64}$/.test(item.selection_digest)
       ? item.selection_digest : null;
     row.selectedIngredient = row.selectionDigest ? item.generic_name : null;
     row.selectedProduct = picked ? {generic: item.generic, form_code: item.form_code} : null;
-    const prior = row.dataset.code;
     const next = item.code || "";
     // A copied prescription retains the recorded name, not a live search digest.
-    const revised = priorDigest && row.selectionDigest ? priorDigest !== row.selectionDigest :
-      picked && rxDrugKey(row.dataset.name) !== rxDrugKey(item.name);
-    const changed = prior && (prior !== next || row.dataset.system !== item.code_system || revised);
+    const changed = prior.code && (prior.code !== next || prior.code_system !== item.code_system ||
+      (priorDigest && priorDigest !== row.selectionDigest) || rxDrugKey(prior.name) !== rxDrugKey(item.name) ||
+      (prior.unit && prior.unit.normalize("NFKC") !== (item.unit || "").normalize("NFKC")));
+    const mismatch = !prior.code && unit.value.trim() && item.unit &&
+      unit.value.trim().normalize("NFKC") !== item.unit.normalize("NFKC");
     // An unresolved read may carry a full dose before its first selection. Do not carry a
     // product-specific conversion or potency to a new product, including a revised master.
-    const reviewRead = picked && row.closest("form")?.readOriginal?.(row) &&
+    const reviewRead = picked && !restoring && row.closest("form")?.readOriginal?.(row) &&
       (changed || !priorDigest || !row.selectionDigest);
-    if (changed || reviewRead) row.checkAmount("薬品を変更", reviewRead);
+    if (picked && !restoring && (changed || reviewRead || mismatch)) row.checkAmount("薬品を変更", {product: true, reviewRead});
+    if (next) previous = null;
+    row.editingProduct = Boolean(previous);
+    cancel.hidden = !previous;
     // Keep a recorded amount and its unit together when changing products.
     // Doses typed before picking a drug still get that drug's missing unit.
-    if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
+    if (!row.hasAmount() && (row.masterUnitFilled || (picked && changed))) unit.value = "";
     code.value = next;
     system.value = RX_CODE_SYSTEMS[item.code_system] ? item.code_system : "";
     row.dataset.code = next;
@@ -141,51 +176,82 @@ function drugPicker(row, name, line) {
     row.refreshMarks();
     row.drugChanged?.();
   };
+  cancel.onclick = () => {
+    const form = row.closest("form");
+    const scope = form?.drugSearchScope?.();
+    if (!previous || !row.isConnected || previous.turn !== form?.actorTurn || (scope && !scope())) return;
+    name.value = previous.item.name;
+    select(previous.item, {picked: previous.picked, restoring: true});
+    rxNotify(name, {byStaff: true});
+    name.focus();
+  };
   select({code: line.drug_code, code_system: line.code_system, name: line.drug_name, form_code: line.form_code,
     unit: line.masterUnit, adopted: line.adopted, selection_digest: line.selection_digest});
+  const failure = message => {
+    current.textContent = message;
+    retry.hidden = false;
+  };
   const lookup = async () => {
+    if (row.composingDrug || (pending && name.value.trim() === searchFor)) return;
     close();
     const query = name.value.trim(), version = token;
     if (!query) {current.textContent = "薬剤名の一部を入力してください。"; return;}
+    const parent = row.parentNode, scope = row.closest("form")?.drugSearchScope?.();
+    const fresh = () => version === token && row.isConnected && parent === row.parentNode &&
+      name.value.trim() === query && (!scope || scope());
+    if (!fresh()) return;
     searchFor = query;
     pending = new AbortController();
-    const fresh = () => version === token && row.isConnected && name.value.trim() === query;
     current.textContent = "薬剤マスターを検索しています…";
     try {
       // Adopted and recently used drugs first, ranked before the cut (design 3.12); api/drugs stays ledger-free.
       const data = await api("hc/pharmacy/drug-search", {q: query, prescription: "1"}, {signal: pending.signal});
       if (!fresh()) return;
       if (data.status !== "active") {
-        current.textContent = {unapproved: "辞書未承認", unconfigured: "辞書未設定"}[data.status] || "辞書を確認できません。";
+        failure({unapproved: "辞書未承認", unconfigured: "辞書未設定"}[data.status] || "辞書を確認できません。");
         return;
       }
-      for (const item of data.items) {
-        const choice = rxDrugChoice(item, choices.id + "-" + choices.children.length, data.items);
+      const results = data.items.map((item, i) => {
+        const choice = rxPrescriptionChoice(item, choices.id + "-" + i, data.items);
         // Keep focus on the text field so a pointer selection survives blur.
         choice.onmousedown = event => event.preventDefault();
         choice.onclick = () => {
-          if (choice.disabled || !fresh()) return;
+          if (choice.disabled || version !== token) return;
+          if (!fresh()) {close(); return;}
           name.value = item.name;
-          select(item, true);
+          select(item, {picked: true});
           rxNotify(name, {byStaff: true});
           (row.amountTarget?.() || row.inputs.amount).focus();
         };
-        choices.append(choice);
-      }
+        return choice;
+      });
+      choices.replaceChildren(...results);
       name.setAttribute("aria-expanded", String(data.items.length > 0));
-      current.textContent = data.items.length ? rxDrugCount(data) : "候補なし";
+      current.textContent = data.items.length ? rxDrugCount(data) : "候補なし。薬品名や規格を変えて検索できます。";
     } catch {
-      if (fresh()) current.textContent = "薬品を検索できません。";
-    } finally {if (version === token) pending = null;}
+      if (fresh()) failure("薬品を検索できません。");
+    } finally {
+      if (version === token && !fresh()) close();
+      else if (version === token) pending = null;
+    }
   };
+  retry.onclick = () => {name.focus(); return lookup();};
   const changed = event => {
     // A cancelled composition can restore the spelling of the selected drug.
-    if (composing || event?.isComposing) {close(); return;}
+    if (row.composingDrug || event?.isComposing) {close(); return;}
     // Some IMEs send the committed input again, even after the reply has arrived.
     const query = name.value.trim();
-    if (!event?.rxFilled && query && query === searchFor && (timer || pending || choices.children.length)) return;
-    if (row.dataset.name && query !== row.dataset.name) select({});
-    else if (!row.dataset.name && row.dataset.code) {
+    if (!event?.rxFilled && query && query === searchFor) {
+      // A duplicate input cannot invalidate a request for the same committed edit.
+      if (event && !timer) event.rxFilled = true;
+      return;
+    }
+    if (row.dataset.name && query !== row.dataset.name) {
+      if (row.dataset.code && row.dataset.system && !event?.rxFilled) {
+        previous = {item: selection(), picked: Boolean(row.selectedProduct), turn: row.closest("form")?.actorTurn};
+      }
+      select({});
+    } else if (!row.dataset.name && row.dataset.code) {
       row.dataset.name = query;
       row.syncUnit();
     }
@@ -203,14 +269,14 @@ function drugPicker(row, name, line) {
     name.select?.();
     return lookup();
   };
-  name.addEventListener("compositionstart", () => {composing = true; close();});
-  name.addEventListener("compositionend", () => {composing = false; changed();});
+  name.addEventListener("compositionstart", () => {row.composingDrug = true; close();});
+  name.addEventListener("compositionend", () => {row.composingDrug = false; changed();});
   name.addEventListener("input", changed);
-  name.addEventListener("blur", close);
+  name.addEventListener("blur", () => {if (timer || pending || choices.children.length) close();});
   name.addEventListener("keydown", event => {
-    if (composing || event.isComposing || event.keyCode === 229 || event.key === "Enter" && event.shiftKey) return;
+    if (row.composingDrug || event.isComposing || event.keyCode === 229) {event.stopPropagation(); return;}
     const options = [...choices.children].filter(item => !item.disabled);
-    if (event.key === "Escape" && (choices.children.length || timer || pending)) {
+    if (event.key === "Escape" && searchFor) {
       event.preventDefault(); event.stopPropagation(); close();
     } else if (event.key === "ArrowDown" && name.value.trim() && !choices.children.length && !pending && !timer) {
       event.preventDefault();
@@ -224,15 +290,12 @@ function drugPicker(row, name, line) {
       options[active].setAttribute("aria-selected", "true");
       name.setAttribute("aria-activedescendant", options[active].id);
       options[active].scrollIntoView({block: "nearest"});
-    } else if (event.key === "Enter" && (timer || pending) && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    } else if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+               (searchFor || (name.value.trim() && !row.dataset.code && !row.manualEntry()))) {
       event.preventDefault();
-      close();
-      if (!row.dataset.code) (row.manualEntry() ? system : manual).focus();
-    } else if (event.key === "Enter" && choices.children.length && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      event.preventDefault();
-      if (!options.length) return;
-      if (active >= 0) options[active].click();
-      else close();
+      if (pending || event.repeat) return;
+      if (timer || !searchFor || !retry.hidden) lookup();
+      else if (active >= 0) options[active].click();
     } else if (event.key === "Tab" && (choices.children.length || timer || pending)) {
       // Leaving the lookup without a selection never commits a candidate.
       close();
@@ -240,10 +303,16 @@ function drugPicker(row, name, line) {
   });
   row.closeDrugPicker = close;
   for (const field of [row.inputs.drug_code, row.inputs.code_system]) field.addEventListener("input", () => {
+    if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
     row.selectionDigest = row.selectedIngredient = row.selectedProduct = null;
     showManual();
-    if (row.dataset.code === row.inputs.drug_code.value.trim() && row.dataset.system === row.inputs.code_system.value) return;
-    if (row.dataset.code) row.checkAmount("薬品の指定を変更");
+    // A read line may have an amount but no prior product. A paste and the
+    // first keystroke must invalidate the same product-specific information.
+    const reviewRead = Boolean(row.closest("form")?.readOriginal?.(row));
+    if (row.dataset.code || previous || reviewRead) row.checkAmount("薬品の指定を変更", {product: true, reviewRead});
+    previous = null;
+    row.editingProduct = false;
+    cancel.hidden = true;
     if (row.masterUnitFilled && !row.hasAmount()) row.inputs.unit.value = "";
     row.setMasterUnit("");
     row.dataset.code = row.inputs.drug_code.value.trim();
@@ -254,7 +323,7 @@ function drugPicker(row, name, line) {
     row.refreshMarks();
     row.drugChanged?.();
   });
-  return el("div", null, "rx-search", current, choices);
+  return el("div", null, "rx-search", current, retry, choices, cancel);
 }
 
 const RX_DOTS = () => {
@@ -439,31 +508,42 @@ function rxLineRow(line = {}) {
   const update = rxAmountDetails(row, id, detail, extra);
   row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
   // Keep the last accepted basis on the medicine through a blank form, move or undo.
-  let acceptedForm = "", pendingChange = "", reviewRead = false;
+  let acceptedForm = "", pendingChange = "", reviewRead = false, productChanged = false, explicitUnit = "";
   const currentUnit = () => unit.value.trim().normalize("NFKC");
+  const differentUnit = () => row.dataset.masterUnit && currentUnit() !== row.dataset.masterUnit.normalize("NFKC");
   // A dose cannot be confirmed between clearing the previous medicine and choosing its replacement.
   const canConfirm = () => Boolean(name.value.trim() && system.value && code.value.trim() && currentUnit());
   let acceptedUnit = currentUnit();
   const amountWarning = () => {
     const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
     const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
-    changed.textContent = pendingChange || (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
-    if (reviewRead) {
-      if (!potency.value) changed.textContent += "。力価区分を選び直してください。";
-      const master = row.dataset.masterUnit;
-      if (master && currentUnit() !== master.normalize("NFKC")) {
-        changed.textContent += ` 選んだ薬の単位は${master}です。内訳で単位換算を確認してください。`;
+    changed.textContent = (row.editingProduct && row.hasAmount() ? "薬品の選択中" : pendingChange) ||
+      (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
+    if (productChanged && !row.editingProduct) {
+      if (reviewRead && !potency.value) changed.textContent += "。力価区分を選び直してください。";
+      else if (potency.value) changed.textContent += "。力価区分は" + (potency.value === "1" ? "非力価" : "力価") + "です。";
+      if (differentUnit()) {
+        changed.textContent += " 選んだ薬の単位は" + row.dataset.masterUnit + "です。単位を入力し直すか、内訳で単位換算を確認してください。";
       }
+      const groups = row.closest("form")?.grid?.prep?.groups || [];
+      const preparation = new Set(groups.filter(group => group.keys.includes(row.dataset.key)).map(group => RX_PREP_KINDS[group.kind]));
+      if (row.line.one_pack) preparation.add("一包化");
+      if (row.line.mix_no || row.line.mixing) preparation.add("混合");
+      if (preparation.size) changed.textContent += " " + [...preparation].join("・") + "も確認してください。";
     }
     check.hidden = !changed.textContent;
     confirm.disabled = !canConfirm();
     row.amountCheck = check.hidden ? null : confirm;
   };
-  row.checkAmount = (reason, resetProduct = false) => {
+  row.checkAmount = (reason, {product = false, reviewRead: resetPotency = false} = {}) => {
     if (!row.hasAmount()) return;
-    if (resetProduct) {
-      potency.value = standard.value = conversion.value = "";
-      reviewRead = true;
+    if (product) {
+      productChanged = true;
+      explicitUnit = standard.value = conversion.value = "";
+      if (resetPotency) {
+        potency.value = "";
+        reviewRead = true;
+      }
     }
     pendingChange = reason;
     amountWarning();
@@ -475,9 +555,17 @@ function rxLineRow(line = {}) {
   confirm.onclick = () => {
     if (!canConfirm()) return;
     if (reviewRead && !potency.value) {potency.focus(); return;}
+    // Some products allow alternate units without a conversion. Require an
+    // explicit choice and leave the actual exceptions to the product validator.
+    if (productChanged && differentUnit() && explicitUnit !== currentUnit() &&
+        !(standard.value.trim() && conversion.value.trim())) {
+      unit.focus();
+      unit.select();
+      return;
+    }
     acceptedUnit = currentUnit();
     pendingChange = "";
-    reviewRead = false;
+    productChanged = reviewRead = false;
     if (row.epForm) acceptedForm = row.epForm;
     amountWarning();
     rxNotify(amount, {byStaff: true});
@@ -487,7 +575,7 @@ function rxLineRow(line = {}) {
   // Accept a first manual unit after the whole edit (e.g. m → mL).
   unit.addEventListener("blur", row.syncUnit);
   for (const input of [...amountFields, comment]) input.addEventListener("input", event => {
-    if (input === unit && !event.rxFilled) row.masterUnitFilled = false;
+    if (input === unit && !event.rxFilled) {row.masterUnitFilled = false; explicitUnit = currentUnit();}
     if (input === unit && document.activeElement === unit && row.hasAmount()) amountWarning();
     else if (input !== comment) row.syncUnit();
     if (input !== comment && input !== unit && acceptedForm && acceptedForm !== row.epForm && !pendingChange) {

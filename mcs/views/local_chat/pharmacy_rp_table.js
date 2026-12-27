@@ -435,8 +435,9 @@ function rxGrid(record, options = {}) {
     const usageRow = el("tr", null, "rx-usage",
       el("th", "用法", "rx-c-no", {scope: "row"}),
       el("td", null, "rx-c-usagefield", {colSpan: 4},
-        el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
-        el("div", null, "rx-instruction-meta", addDrug, supplements.panel, periodText), rp.periodWarning),
+        el("div", null, "rx-usage-layout",
+          el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
+          el("div", null, "rx-instruction-meta", addDrug, supplements.panel, periodText)), rp.periodWarning),
       el("td", null, "rx-c-op", op));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) =>
       el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (schedule.timings || []).includes(key)}),
@@ -1025,6 +1026,170 @@ function rxGrid(record, options = {}) {
 }
 function rxOverLimit(count) {
   return `薬剤は${RX_MAX_LINES}行までです。${count - RX_MAX_LINES}行分の空きが足りません。内容を確認して行数を減らしてください。`;
+}
+
+// Keep each Rp together. If an Rp is taller than the viewport, leave the last
+// drug with its instructions whenever those rows fit. A split Rp gets its own
+// pages so a continuation can never look like another Rp's instructions.
+function rxTableBreaks(groups, room) {
+  const pages = [];
+  const fits = (first, last) => Math.ceil(last.bottom) - Math.floor(first.top) <= room;
+  let page = [];
+  for (const group of groups) {
+    if (fits(group[0], group.at(-1))) {
+      if (!page.length || !fits(page[0], group.at(-1))) pages.push(page = []);
+      page.push(...group);
+      continue;
+    }
+    page = [];
+    const tail = group.findLastIndex(item => item.row.matches(".rx-drug"));
+    for (const [i, item] of group.entries()) {
+      const end = i === tail && fits(item, group.at(-1)) ? group.at(-1) : item;
+      if (!page.length || !fits(page[0], end)) pages.push(page = []);
+      page.push(item);
+    }
+    page = [];
+  }
+  return pages;
+}
+
+// Leave the original rows, fields and tab order intact. Clipping changes only
+// presentation: Enter, validation and draft restore can still focus any row.
+function rxTablePages(form, grid, controls) {
+  const table = grid.table, port = table.parentElement;
+  const button = (key, label) => el("button", label, "text-button rx-page-" + key,
+    {type: "button", "aria-label": "処方の" + label + "のページ"});
+  const previous = button("prev", "前"), next = button("next", "次");
+  const range = el("span", "", "rx-page-range", {role: "status", "aria-atomic": "true"});
+  controls.append(previous, range, next);
+  let anchor = null, index = 0, lower = 0, upper = 0, closed = false;
+  // Browsers can also scroll on focus or scrollIntoView. Only an oversized
+  // row allows independent scrolling, and only within that row.
+  const align = () => {
+    const top = Math.min(upper, Math.max(lower, port.scrollTop));
+    if (Math.abs(port.scrollTop - top) >= 1) port.scrollTop = top;
+  };
+  function refresh(target = document.activeElement, step = 0) {
+    if (closed || !port.clientHeight) return;
+    const wanted = table.contains(target) ? target.closest("tr") : null;
+    const rows = [], groups = [];
+    let first, number = 0;
+    for (const rp of table.children) {
+      if (rxTag(rp) !== "tbody") continue;
+      const group = [];
+      for (const row of rp.children) {
+        const bounds = row.getBoundingClientRect();
+        if (!bounds.height) continue;
+        rows.push(row);
+        // The spare row is disabled when all 60 places have been taken.
+        if (!rp.number && grid.lineCount >= RX_MAX_LINES && row.inputs?.drug_name?.disabled) continue;
+        first ??= bounds.top;
+        const drug = rp.number && row.matches(".rx-drug") ? ++number : 0;
+        group.push({row, rp, drug, top: bounds.top - first, bottom: bounds.bottom - first});
+      }
+      if (group.length) groups.push(group);
+    }
+    if (!groups.length) return;
+    const head = first - table.getBoundingClientRect().top;
+    const room = Math.floor(port.clientHeight - head);
+    if (room <= 0) return;
+    const pages = rxTableBreaks(groups, room);
+    const found = pages.findIndex(page => page.some(item => item.row === (wanted || anchor)));
+    index = Math.max(0, Math.min(pages.length - 1, (found < 0 ? index : found) + step));
+    const page = pages[index], start = page[0], end = page.at(-1);
+    const showing = new Set(page.map(item => item.row));
+    anchor = showing.has(wanted) ? wanted : showing.has(anchor) ? anchor : start.row;
+    lower = Math.floor(start.top);
+    upper = Math.max(lower, Math.ceil(end.bottom) - room);
+    for (const row of rows) {
+      if (showing.has(row) && row.dataset.pageAway) delete row.dataset.pageAway;
+      else if (!showing.has(row) && !row.dataset.pageAway) row.dataset.pageAway = "1";
+    }
+    port.dataset.rxPages = upper > lower ? "scroll" : "fit";
+    // Let even a short final page align just below the sticky heading.
+    const tail = index + 1 === pages.length ? Math.max(0, lower + room - end.bottom + 1) : 0;
+    port.style.setProperty("--rx-page-tail", tail + "px");
+    if (step) port.scrollTop = lower;
+    align();
+    const menu = wanted && target.closest(".rx-menu");
+    if (menu) {
+      // The last row may touch the bottom edge. Place the menu inside the
+      // visible page, not on the following (clipped) row.
+      const top = port.getBoundingClientRect().top + port.clientTop + head;
+      const cell = menu.parentElement.getBoundingClientRect();
+      menu.style.setProperty("--rx-menu-room", room + "px");
+      const y = Math.max(top, Math.min(cell.bottom, top + room - menu.offsetHeight));
+      menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
+    } else if (wanted && upper > lower) {
+      const top = port.getBoundingClientRect().top + port.clientTop + head;
+      const box = target.getBoundingClientRect();
+      if (box.top < top) port.scrollTop -= top - box.top;
+      else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
+      align();
+    }
+    const span = (a, b) => a === b ? a : a + "〜" + b;
+    const drugs = page.filter(item => item.drug);
+    const label = drugs.length ? "薬" + span(drugs[0].drug, drugs.at(-1).drug) + " / " + number :
+      start.row.drug ? "薬剤の詳細" : start.rp.number ? "用法・詳細" : "新しい剤";
+    const continued = pages[index - 1]?.at(-1).rp === start.rp;
+    const continues = pages[index + 1]?.[0].rp === end.rp;
+    const part = continued || continues ? "　剤" + start.rp.number + (continued ? "の続き" : "は次へ続く") : "";
+    const text = label + part + "　" + (index + 1) + "/" + pages.length + "頁";
+    if (range.textContent !== text) range.textContent = text;
+    previous.setAttribute("aria-disabled", String(!index));
+    next.setAttribute("aria-disabled", String(index + 1 === pages.length));
+  }
+  const focus = ({target}) => {
+    refresh(target);
+    // The validation summary centers its field immediately after focusing it.
+    // Keep the patient in view if the entire workspace still fits. At high
+    // zoom or with an on-screen keyboard the field itself takes priority.
+    if (form.fitWorkspace) Promise.resolve().then(() => {
+      if (closed || !form.isConnected || document.activeElement !== target) return;
+      const room = parseFloat(form.style.getPropertyValue("--rx-room"));
+      if (!room || form.scrollHeight > room + 1) return;
+      const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
+      if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
+      const moved = form.getBoundingClientRect().top - edge;
+      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    });
+  };
+  // From the page controls, Tab should enter the page just selected. Once in
+  // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
+  const enter = event => {
+    if (!index || event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.defaultPrevented) return;
+    const field = [...table.querySelectorAll("input, select, button, textarea, summary")].find(node =>
+      !node.closest("tr")?.dataset.pageAway && node.tabIndex >= 0 && rxShown(node, table) && node.getClientRects().length);
+    if (field) {event.preventDefault(); field.focus({preventScroll: true});}
+  };
+  const resize = () => {
+    if (!form.isConnected) {disconnect(); return;}
+    refresh();
+  };
+  const layout = globalThis.ResizeObserver && new ResizeObserver(resize);
+  // A replacement or a different expanded row can keep exactly the same
+  // total height. Only observe changes that pagination itself never writes.
+  const changes = globalThis.MutationObserver && new MutationObserver(() => refresh());
+  function disconnect() {
+    if (closed) return;
+    closed = true;
+    layout?.disconnect();
+    changes?.disconnect();
+    table.removeEventListener("focusin", focus);
+    next.removeEventListener("keydown", enter);
+    port.removeEventListener("scroll", align);
+    previous.onclick = next.onclick = null;
+  }
+  layout?.observe(port);
+  layout?.observe(table);
+  changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
+  table.addEventListener("focusin", focus);
+  next.addEventListener("keydown", enter);
+  port.addEventListener("scroll", align);
+  previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
+  next.onclick = () => {if (next.getAttribute("aria-disabled") !== "true") refresh(null, 1);};
+  refresh();
+  return {refresh, disconnect};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

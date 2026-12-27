@@ -77,7 +77,7 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(choices.children.length, 3, "only the candidates sit in the listbox");
     assert.ok(choices.children.every(option => option.getAttribute("role") === "option"));
     const first = content(choices.children[0]), second = content(choices.children[1]), third = content(choices.children[2]);
-    assert.match(first, /見本錠J 5mg/);
+    assert.equal(content(choices.children[0].querySelector(".rx-choice-name")).replaceAll("\n", ""), "見本錠J 5mg");
     assert.match(first, /採用/);
     assert.match(first, /後発/);
     assert.match(first, /見本ジピン・内用/);
@@ -194,9 +194,11 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.dataset.code, "");
     fire();
     const beforeEnter = prevented;
+    name.focus();
     key(name, "Enter");
-    assert.equal(document.activeElement.textContent, "候補にない薬");
-    document.activeElement.onclick();
+    assert.equal(document.activeElement, name, "Enter waits for the result in the drug name field");
+    assert.match(row.querySelector(".rx-code").textContent, /検索しています/);
+    button(row, "候補にない薬").onclick();
     assert.equal(document.activeElement, row.inputs.code_system);
     assert.equal(prevented, beforeEnter + 1, "a pending search must not submit the prescription");
     const oldReply = reads.at(-1)[2];
@@ -278,10 +280,12 @@ async function checkPrescriptionDrugSearch() {
     key(otherName, "ArrowDown");
     assert.equal(reads.at(-1)[1], items[1].name);
     key(otherName, "Enter");
-    assert.equal(other.querySelector('[name="drug_code"]'), null, "cancel a slow search without exposing the stored number");
+    assert.equal(other.querySelector('[name="drug_code"]'), null, "waiting for a search must not expose the stored number");
     reads.at(-1)[2]({status: "active", items});
     await settle();
     assert.equal(other.dataset.code, items[1].code);
+    assert.equal(other.querySelector(".rx-choices").children.length, items.length);
+    key(otherName, "Escape");
     assert.equal(other.querySelector(".rx-choices").children.length, 0);
     for (const system of ["mhlw_medicine", "mhlw_material"]) {
       const source = rxElectronicLine("合成薬", {code_system: system, drug_code: "690000001"});

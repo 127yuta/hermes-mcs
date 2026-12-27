@@ -101,6 +101,7 @@
     "el",
     "fail",
     "fileSize",
+    "fitPrescriptionReview",
     "fitReview",
     "fitReviewViewport",
     "fmt",
@@ -121,6 +122,8 @@
     "pollUntil",
     "postDay",
     "postTime",
+    "prescriptionReviewItems",
+    "prescriptionReviewLabel",
     "printReturn",
     "reachServer",
     "readProblem",
@@ -171,7 +174,8 @@
      "formProblems",
      "hasEditors",
      "leaveEditors",
-     "pageDrafts"
+     "pageDrafts",
+     "revealEditorField"
     ],
     "resident_session.js": [
      "checkResidentSession",
@@ -2424,14 +2428,16 @@
     "visitRunCompletion",
     "visitRunContact",
     "visitRunNext",
-    "visitRunReturn"
+    "visitRunReturn",
+    "visitRunSteps"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
      "fail",
      "kv",
-     "readProblem"
+     "readProblem",
+     "tabs"
     ],
     "app.js": [
      "api",
@@ -6315,6 +6321,7 @@
     "rxNotify",
     "rxNumber",
     "rxPortions",
+    "rxPrescriptionChoice",
     "rxPublicDrugCode",
     "rxQuantity",
     "rxRowSerial",
@@ -6522,6 +6529,8 @@
     "rxSelect",
     "rxShown",
     "rxStoredLines",
+    "rxTableBreaks",
+    "rxTablePages",
     "rxTag"
    ],
    "needs": {
@@ -6530,7 +6539,9 @@
      "el"
     ],
     "app.js": [
-     "api"
+     "api",
+     "readingEdge",
+     "scroller"
     ],
     "record_forms.js": [
      "revealEditorField"
@@ -6653,7 +6664,11 @@
   {
    "name": "pharmacy_scan.js",
    "provides": [
+    "RX_SCAN_BLOCK",
+    "RX_SCAN_ERROR",
+    "RX_SCAN_PROBLEM",
     "openScan",
+    "rxScanCamera",
     "rxScanEntry"
    ],
    "needs": {
@@ -6662,12 +6677,14 @@
      "el"
     ],
     "app.js": [
-     "api"
+     "api",
+     "focusReadingStart"
     ],
     "record_forms.js": [
      "leaveEditors"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc"
     ]
    },
@@ -6723,6 +6740,7 @@
     "rxDrawMarks",
     "rxEntryCounter",
     "rxEqual",
+    "rxFitWorkspace",
     "rxForm",
     "rxMatchesReview",
     "rxPatient",
@@ -6730,6 +6748,7 @@
     "rxPatientMatches",
     "rxPatientReview",
     "rxPeriodConfirmed",
+    "rxPreviousMenu",
     "rxProblems",
     "rxProfession",
     "rxReceiptReference",
@@ -6751,6 +6770,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "bindReadButton",
      "csrfPost",
      "el",
@@ -6758,12 +6778,16 @@
      "fmt",
      "readProblem",
      "reviewAction",
-     "reviewField"
+     "reviewField",
+     "tabbedPanels"
     ],
     "app.js": [
      "api",
      "focusReadingStart",
-     "scopeParams"
+     "postStart",
+     "readingEdge",
+     "scopeParams",
+     "scroller"
     ],
     "editor_drafts.js": [
      "bindEditorDraft"
@@ -6781,6 +6805,7 @@
      "newRequestKey",
      "recordControlId",
      "restrictToActor",
+     "revealEditorField",
      "saveFailed",
      "saveRecord",
      "trackEditor"
@@ -6796,6 +6821,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "canFocusCareTarget",
      "careRangeGuard",
      "dayLabel",
      "focusOperator",
@@ -6830,6 +6856,7 @@
      "rxSelect",
      "rxShown",
      "rxStoredLines",
+     "rxTablePages",
      "rxTag"
     ],
     "pharmacy_defaults.js": [
@@ -7361,6 +7388,7 @@
     "RX_MOBILE_NOTE",
     "rxAdministration",
     "rxAsNeeded",
+    "rxCanEnter",
     "rxChangeImpact",
     "rxComparisonLabel",
     "rxCopyButtons",
@@ -7370,6 +7398,7 @@
     "rxDoseTable",
     "rxDraftFrom",
     "rxEntry",
+    "rxEntryActions",
     "rxEntryInfo",
     "rxHeadline",
     "rxHistory",
@@ -7397,6 +7426,7 @@
    "needs": {
     "ui_kit.js": [
      "el",
+     "fail",
      "readProblem",
      "reviewField",
      "rowTable"
@@ -7413,6 +7443,7 @@
      "guardForm",
      "preserveEditors",
      "recordTasks",
+     "revealEditorField",
      "staffLabel"
     ],
     "state_actions.js": [
@@ -7424,6 +7455,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "PATIENT_OUT_OF_SCOPE",
      "canFocusCareTarget",
      "careRangeGuard",
      "copyOrSelect",
@@ -7461,7 +7493,6 @@
      "RX_PREP_KINDS",
      "RX_ROUTES",
      "RX_TIMINGS",
-     "rxInput",
      "rxPublicDrugCode",
      "rxQuantity",
      "rxRpNumbers",
@@ -7479,6 +7510,7 @@
      "RX_EP_EDITION"
     ],
     "pharmacy_rp_table.js": [
+     "rxMenu",
      "rxPeriodText"
     ],
     "pharmacy_scan.js": [
@@ -7496,7 +7528,9 @@
      "rxPatient",
      "rxPatientMatches",
      "rxPatientReview",
-     "rxSourceLabel"
+     "rxPreviousMenu",
+     "rxSourceLabel",
+     "rxSourceName"
     ],
     "pharmacy_receipts.js": [
      "RECEIPT_CHANNELS",
@@ -8435,9 +8469,11 @@
     "pharmacyRunDiff",
     "previsitCarry",
     "previsitChange",
+    "previsitComparisonState",
     "previsitDetails",
     "previsitForecast",
     "previsitNext",
+    "previsitPrescription",
     "previsitRead",
     "previsitReader",
     "previsitRequests",
@@ -8453,6 +8489,9 @@
     "supplySkipped",
     "supplySource",
     "supplyStale",
+    "visitPrescriptionChanges",
+    "visitPrescriptionHistory",
+    "visitPrescriptionSheet",
     "visitSupplyDays"
    ],
    "needs": {
@@ -8461,7 +8500,8 @@
      "card",
      "el",
      "kv",
-     "readProblem"
+     "readProblem",
+     "tabbedPanels"
     ],
     "app.js": [
      "api"
@@ -8486,11 +8526,13 @@
      "careScopeGuard",
      "dayLabel",
      "hc",
+     "historyPages",
      "kindLabel",
      "longDay",
      "patientScopeDenied",
      "patientWriteGuard",
      "recordActions",
+     "scopeAllowsPatient",
      "setScreen",
      "visitWhen"
     ],
@@ -8503,6 +8545,9 @@
     ],
     "pharmacy_life_timeline.js": [
      "pharmacyLifeTimeline"
+    ],
+    "pharmacy_lines.js": [
+     "rxRpNumbers"
     ],
     "pharmacy_editor.js": [
      "rxPatient",
@@ -8523,7 +8568,9 @@
      "RX_DIFF_EXCLUDED",
      "RX_DIFF_FIELDS",
      "rxChangeImpact",
-     "rxSummary"
+     "rxHeadline",
+     "rxSummary",
+     "rxVoidKinds"
     ],
     "pharmacy_discharge.js": [
      "pharmacyDischarge"
@@ -8787,12 +8834,14 @@
     "HEARING_KINDS",
     "HEARING_ORIGIN",
     "HEARING_PEOPLE",
+    "HEARING_RESERVED",
     "HEARING_USES",
     "hearingButton",
     "hearingInfo",
     "hearingOrigin",
     "hearingPanel",
     "hearingQuote",
+    "hearingReserved",
     "hearingSame",
     "hearingSelection",
     "hearingWho",
