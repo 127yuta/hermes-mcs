@@ -29,7 +29,7 @@ async function checkChatScreen() {
   assert.equal(byId("error").hidden, true);
   assert.equal(byId("error").textContent, "", "navigation removes the old screen's error");
   assert.equal(document.body.dataset.listKind, "mcs", "the deck keeps the MCS patient list");
-  assert.equal(byId("patient-name").textContent, "チャット");
+  assert.equal(byId("patient-name").textContent, "MCSチャット");
   assert.ok(calls.some(([kind]) => kind === "chats"), "the feed reads the chats route");
   assert.ok(!calls.some(([kind]) => kind === "timeline"), "the feed never opens a single room timeline");
   const timeline = byId("timeline");

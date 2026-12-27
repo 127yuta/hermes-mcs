@@ -333,7 +333,7 @@ function messageEditor(draft, patient, changed) {
     el("label", null, "notif-pref-row", pinned, icon("pin"), el("span", "ピン留め")),
     actionHelp("要返答とピン留め", "要返答にすると解決まで追跡できます。ピン留めした連絡は一覧の上部に表示されます。"));
   const bodyLabel = reviewField("本文（必須）", attachMentionAutocomplete(body));
-  bodyLabel.firstChild.append(counter.node);
+  bodyLabel.firstChild.append(counter.node, el("small", "MCSには送信しません", "compose-scope"));
   const fields = el("div", null, "compose-fields compose-message",
     el("div", null, "compose-address", reviewField("共有先", channel), reviewField("重要度", priority), patient?.node),
     el("div", null, "compose-title", reviewField("件名", title), menu),
@@ -497,7 +497,7 @@ function composeDraft(task, actor) {
 function buildComposer(kind, {onCreated, preset = null}) {
   const actor = hc.actor, task = kind === "task", quick = preset !== null;
   const initial = task ? freshTaskDraft() : freshMessageDraft();
-  const caption = task ? "タスク追加" : "新規メッセージ";
+  const caption = task ? "タスク追加" : "事業所内で連絡";
   const related = preset?.patientId || preset?.projectId;
   if (quick) {
     initial.title = preset.defaultTitle || "";
@@ -537,9 +537,9 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const dirty = () => Boolean(draft.expired) || draft.dueState === "manual" ||
     Object.entries(raw()).some(([key, v]) => !same(v, initial[key]));
   const active = () => owner.isConnected && hc.actor === actor && (!quick || owner.open);
-  const notice = task ? "タスクを登録しました。" : "メッセージを送信しました。";
+  const notice = task ? "タスクを登録しました。" : "事業所内に連絡しました。";
   const sending = task ? "作成中…" : "送信中…";
-  const help = actionHelp(task ? "タスクの作成" : "メッセージの送信", task
+  const help = actionHelp(task ? "タスクの作成" : "事業所内への連絡", task
     ? "手順は1行ずつ入力します。詳細の @ で職員を指定できます。Ctrl または ⌘ と Enter で作成します。"
     : "本文の @ で職員を指定できます。個別連絡は宛先とメンション先に届きます。Ctrl または ⌘ と Enter で送信します。");
   function payload(fields) {

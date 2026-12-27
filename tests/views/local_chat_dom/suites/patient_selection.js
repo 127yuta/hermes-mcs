@@ -1393,7 +1393,7 @@ async function checkScreenRegistryAndHash() {
   assert.equal(params().get("screen"), "visits");
   assert.equal(params().get("date"), "2026-12-01");
   assert.equal(document.body.dataset.view, "");
-  const expectedModes = ["チャット", "今日", "患者", "連絡・タスク", "訪問"];
+  const expectedModes = ["MCSチャット", "今日", "患者", "連絡・タスク", "訪問"];
   const navButtons = byId("hc-modes").children.filter(node => node.tagName === "button");
   assert.deepEqual(navButtons.map(button => button.querySelector(".nav-label").textContent.replace(/\u200b/g, "")), expectedModes);
   assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");

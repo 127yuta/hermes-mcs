@@ -4540,7 +4540,7 @@ function updateChatHeading() {
   if (hc.mode !== "chats") return;
   const count = chatWorkspace.columns.length - 1;
   const scope = hc.enabled && hc.scope !== "all" ? "選択範囲内" : "";
-  shell.heading("チャット", [scope, !mobileColumns() && count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
+  shell.heading("MCSチャット", [scope, !mobileColumns() && count && `患者の列 ${count}件`].filter(Boolean).join(" · "));
 }
 
 // The invite at the deck's end: the empty width is where patient columns open.
@@ -4620,13 +4620,19 @@ async function showChats(options = {}) {
   // The initial selection: an allowed explicit patient link, else the session's selection
   // while it is still open, else the feed.
   // An explicit patient (a link, the schedule's 「チャットを開く」) opens its column when needed.
-  let revealPatient = false;
+  // The inbox shortcut targets the feed even when a patient column was active.
+  let revealColumn = false;
+  if (options.showFeed) {
+    chatWorkspace.activeKey = "feed";
+    chatWorkspace.feedCollapsed = false;
+    revealColumn = true;
+  }
   if (options.project != null && scopeAllowsProject(options.project)) {
     const key = chatKey(options.project);
     if (!chatWorkspace.columns.includes(key) && chatPatientColumnCount() < CHAT_PATIENT_COLUMN_LIMIT) chatWorkspace.columns.push(key);
     if (chatWorkspace.columns.includes(key)) {
       chatWorkspace.activeKey = key;
-      revealPatient = true;
+      revealColumn = true;
     } else {
       chatForgetColumn(key);
       chatWorkspace.notice = `患者の列は${CHAT_PATIENT_COLUMN_LIMIT}人までです。不要な列を閉じてから開いてください。`;
@@ -4651,7 +4657,7 @@ async function showChats(options = {}) {
     deck.addEventListener("scroll", () => {if (hc.mode === "chats") chatWorkspace.deckLeft = deck.scrollLeft;}, {passive: true});
   }
   deck.scrollLeft = chatWorkspace.deckLeft = deckLeft;
-  setActiveChatColumn(chatWorkspace.activeKey, {scroll: revealPatient});
+  setActiveChatColumn(chatWorkspace.activeKey, {scroll: revealColumn});
   syncChatArrangement();
   syncChatOpenList();
   syncChatFlowBars();
@@ -4672,7 +4678,7 @@ chatMobile?.addEventListener?.("change", () => {
 });
 
 hcScreens.register("chats", {
-  label: "チャット",
+  label: "MCSチャット",
   order: 10,
   show: options => showChats(options),
   available: () => true,

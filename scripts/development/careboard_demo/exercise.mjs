@@ -255,8 +255,8 @@ export function board(page, version, release = version.tag) {
       const checkFits = async label => {
         assert(await fits(), `${label} is wider than the phone`);
       };
-      await nav.getByRole("button", {name: /^チャット/}).click();
-      await page.getByRole("heading", {name: "チャット", exact: true}).waitFor();
+      await nav.getByRole("button", {name: /^MCSチャット/}).click();
+      await page.getByRole("heading", {name: "MCSチャット", exact: true}).waitFor();
       await checkFits("chats");
       await chatColumns();
       await checkFits("chats after resizing");

@@ -209,7 +209,7 @@ function feedControls(isTask, composer, change, canChange = () => true, patient 
   }
   const help = isTask
     ? actionHelp("タスクの絞り込み", "ボタンの数字は、検索や個別の条件で絞る前の未完了件数です。タスク名・詳細・手順・患者名・担当者を検索できます。")
-    : actionHelp("メッセージの絞り込み", "件名・本文・返信・患者名を検索できます。未確認や未解決などの条件も組み合わせられます。開くだけでは確認済みになりません。");
+    : actionHelp("事業所内連絡の絞り込み", "件名・本文・返信・患者名を検索できます。未確認や未解決などの条件も組み合わせられます。開くだけでは確認済みになりません。");
   const tools = boardTools("絞込み", help, filters, actions);
   const groups = el("div", null, "feed-groups");
   if (isTask) groups.append(view);
@@ -293,7 +293,7 @@ function feedRowContent(item, isTask, staffName) {
 function mountCollabFeed(container, section, patient = null, screenSignal = null) {
   const isTask = section === "tasks";
   const kind = isTask ? "task" : "message";
-  const label = isTask ? "タスク" : "メッセージ";
+  const label = isTask ? "タスク" : "事業所内連絡";
   const actor = hc.actor;
   const itemId = item => item[kind + "_id"];
   // A patient filter belongs to this screen and operator only. Never put names in route history.

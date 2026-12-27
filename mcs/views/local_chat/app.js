@@ -424,7 +424,7 @@ globalThis.setInterval?.(snapshotNote, 60000);
 let pendingSnapshotGeneration = null, generationCheckBusy = false, generationCheckRunning = null;
 // The validator of the last probe answer for the shown generation, status line included.
 let shownGenerationTag = null;
-async function generationProbe() {
+async function generationProbe({readOnly = false} = {}) {
   let data, tag = "";
   const asked = state.generation;
   try {
@@ -439,6 +439,7 @@ async function generationProbe() {
   }
   if (data === null) return null;
   if (!data?.generation_id) throw new Error("generation_unavailable");
+  if (readOnly) return data;
   // Same generation, newer status line: only the band follows; nothing the reader holds moves.
   // A newer generation keeps no validator until it is adopted, so the probe keeps reporting it.
   if (asked && data.generation_id === asked && state.generation === asked) {
@@ -2008,11 +2009,15 @@ function listContinuation(page, read, append, failure) {
       if (!current()) return;
       const now = position(), shift = Math.hypot(now.top - start.top, (now.left ?? 0) - (start.left ?? 0));
       const waiting = area === scroller() && shift < 2 && !readerMoved(more);
+      const reading = !waiting && document.activeElement === more;
       const target = preserveFollowing(area, waiting ? null : page.senders, () => {
         more.textContent = label;
         return render();
       });
-      if (!waiting) return;
+      if (!waiting) {
+        if (reading && !more.isConnected && document.activeElement === document.body) page.resumeReading?.();
+        return;
+      }
       // In a time-slot navigator the selected summary stays open alongside the list.
       const stay = target === more || feedback.contains(target) || more.closest("nav")?.contains(target);
       if ((target.tabIndex ?? -1) < 0) target.tabIndex = -1;
@@ -2024,6 +2029,8 @@ function listContinuation(page, read, append, failure) {
       update(() => append(data));
     } catch (error) {
       update(() => {
+        const target = page.onError?.(error);
+        if (target) return target;
         feedback.replaceChildren(readProblem(failure, error));
         return more;
       });

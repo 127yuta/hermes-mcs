@@ -6,7 +6,7 @@
 // - Skeleton loading on first fetch, top progress bar on revalidation, and keyset cursor pagination.
 const COLLAB_TABS = [
   ["notifications", "通知"],
-  ["messages", "メッセージ"],
+  ["messages", "事業所内連絡"],
   ["tasks", "タスク"],
   ["handover", "シフト申し送り"],
 ];
@@ -288,6 +288,7 @@ function showCollab(options = {}) {
   const strip = tabs(COLLAB_TABS, validTab, key => {
     if (key !== collabState.tab) leaveEditors(hc.page, () => showCollab({section: key, focusTab: true}));
   }, {label: "連絡・タスクの表示", controls: "panel-view"});
+  strip.classList.add("collab-tabs");
   const symbols = {notifications: "bell", messages: "chat", tasks: "task", handover: "handover"};
   COLLAB_TABS.forEach(([key], i) => strip.children[i].prepend(icon(symbols[key])));
   shell.heading("連絡・タスク", "", [], [strip]);
@@ -401,7 +402,11 @@ function mountNotificationsTab(container, screenSignal) {
   const tools = boardTools("絞込み", modeWrap,
     el("label", null, "collab-inline-select", el("span", "種別", "sr-only"), catSelect),
     el("label", null, "collab-inline-select", el("span", "重要度", "sr-only"), sevSelect),
-    el("label", null, "collab-inline-select", sortSelect), filters.hint);
+    el("label", null, "collab-inline-select", sortSelect), filters.hint,
+    el("div", null, "hc-quiet", el("span", "設定に応じてMCSの新着が届きます。"),
+      el("button", "MCSチャットで投稿を見る", "text-button", {
+        type: "button", onclick: () => openMenuScreen("chats", {showFeed: true}),
+      })));
   filterBar.append(search.form, tools, readAllBtn, prefsToggle);
   syncToolbarState();
 
@@ -425,7 +430,7 @@ function mountNotificationsTab(container, screenSignal) {
     if (fetched) labels.push(collabState.notifItems.length + "件" + (collabState.notifNextBefore ? "以上" : ""));
     condition.textContent = labels.filter(Boolean).join(" ・ ");
   }
-  filterBar.append(actionHelp("通知の操作", "件名を押すと詳細が開きます。「確認を伝える」は送信者に確認済みと伝えます。「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」から一覧に戻せます。"));
+  filterBar.append(actionHelp("通知の操作", "MCSの投稿一覧は「絞込み」から開けます。件名を押すと詳細が開きます。「確認を伝える」は送信者に確認済みと伝えます。「既読」は自分の通知だけに反映されます。「後で」は再通知、しおりは保存、×は一覧から非表示です。「非表示」から一覧に戻せます。"));
   const listBox = el("div", null, "inbox-list");
   const urgent = urgentPin(() => {
     sortSelect.value = "severity";
@@ -718,7 +723,7 @@ function collabRecordLinks(item) {
       scopeAllowsPatient(item.patient_id), () => openPatient(item.patient_id));
   }
   if (item.project_id) {
-    add("MCS" + (item.mcs_message_id ? " #" + item.mcs_message_id : ""), "link", "planned",
+    add(item.mcs_message_id ? "元のMCS投稿 #" + item.mcs_message_id : "MCSの部屋", "link", "planned",
       scopeAllowsProject(item.project_id), () => item.mcs_message_id
         ? openLinkedMessage(item.project_id, item.mcs_message_id) : openLinkedPatient(item.project_id));
   }
@@ -1901,7 +1906,7 @@ function briefSection(section, data, context) {
   const total = data.counts?.[task ? "open_tasks" : "messages"];
   const count = total > items.length ? items.length + "/" + total :
     String(items.length) + (data["more_" + section] ? "+" : "");
-  const title = task ? "未完了タスク" : "メッセージ";
+  const title = task ? "未完了タスク" : "事業所内連絡";
   const head = el("div", null, "brief-head", el("h3", null, "", icon(task ? "task" : "chat"),
     el("span", title), el("span", String(count), "feed-count")));
   if (data.counts) {
@@ -1965,7 +1970,7 @@ function mountHandoverTab(container, screenSignal) {
   }, icon("chat"), el("span", "申し送りを書く"));
   const duty = el("span", null, "brief-duty");
   const toolbar = el("div", null, "brief-toolbar", hours,
-    actionHelp("シフト申し送りの対象", "期間内のメッセージとMCSの受信通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
+    actionHelp("シフト申し送りの対象", "期間内の事業所内連絡とMCSの新着通知を表示します。ピン留め、重要・緊急、未解決の相談と未完了タスクは期間外も含みます。行を開くと詳細を確認できます。"),
     duty, compose);
   const content = el("div", null, "shift-board");
   container.replaceChildren(toolbar, content);
@@ -2005,7 +2010,7 @@ function mountHandoverTab(container, screenSignal) {
         choose.append(button);
       }
       const mcs = el("section", null, "brief-section",
-        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS受信"),
+        el("div", null, "brief-head", el("h3", null, "", icon("bell"), el("span", "MCS新着通知"),
           el("span", String(c.mcs_recent), "feed-count")), c.mcs_unread ? chip("未読 " + c.mcs_unread, "info") : null));
       mcs.dataset.section = "mcs";
       if (!data.mcs_recent.length) mcs.append(el("p", "期間内の受信通知なし", "hc-quiet"));
@@ -2071,7 +2076,7 @@ function patientCollabCard(patient, current, initialRead = null) {
       const context = {patient, actor, staffName: collabStaffNames(), refresh: () => load(true)};
       const sections = ["messages", "tasks"].filter(key => data[key].length);
       if (sections.length) replaceBrief(body, ...sections.map(key => briefSection(key, data, context)));
-      else replaceBrief(body, el("p", "メッセージ・未完了タスクなし", "hc-quiet"));
+      else replaceBrief(body, el("p", "事業所内連絡・未完了タスクなし", "hc-quiet"));
     } catch (err) {
       if (active()) replaceBrief(body, readProblem("連絡とタスクを読み込めませんでした。", err, () => load(true)));
     }
