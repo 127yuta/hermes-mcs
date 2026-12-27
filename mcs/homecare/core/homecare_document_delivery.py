@@ -149,8 +149,7 @@ def provide_tx(db, registry, document_id, confirmed_version, values, *, expected
     records.require_same_version(row, expected_version)
     if row["recipient_organization_id"] is None:
         raise ContextError("recipient_required")
-    if documents.confirmed_row(db, row, confirmed_version) is None:
-        raise ValueError("not_found")
+    edition = documents.version(db, registry, document_id, confirmed_version, allowed=allowed)
     method, provided_on, note = _clean(values)
     same = [held for held in _read(
         db, row, "p.confirmed_version=? AND p.method=? AND p.provided_on=? AND p.reverses IS NULL",
@@ -159,6 +158,7 @@ def provide_tx(db, registry, document_id, confirmed_version, values, *, expected
         if (same[0]["actor"], same[0]["note"]) != (actor, note):
             raise Conflict("already_provided")
         return same[0]
+    review.require_shareable(registry, edition)
     return _insert(db, row, confirmed_version, method, provided_on, note, reverses=None, actor=actor)
 
 

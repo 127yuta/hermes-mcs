@@ -81,6 +81,7 @@ def applicable(fact, day):
 class HearingEvidence(EvidenceReader):
     """A receipt pins an exact source range, purpose, wish and recipient. It contains no copy of the words."""
     code = "pharmacy.hearing"
+    requires_current_permission = True
 
     def __init__(self, observations=None):
         self.observations = observations

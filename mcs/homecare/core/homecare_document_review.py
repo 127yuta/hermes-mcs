@@ -57,18 +57,32 @@ def _identity(db, document, issues, today):
     return patient["version"], versions
 
 
+def require_shareable(registry, document):
+    """共有許可を含む根拠が失効した版は、通常の変更確認では出力・提供できない。"""
+    if not document["problems"]:
+        return
+    drafter = registry.document_drafters.get(document["kind"])
+    if document["changed"] is None or not drafter or "unknown_evidence_source" in document["problems"]:
+        raise Conflict("invalid_binding")
+    protected = {source.code for source in drafter.sources if source.requires_current_permission}
+    if any(code in protected for code, _ in document["changed"]):
+        raise Conflict("evidence_missing")
+
+
 def inspect(db, registry, document, *, allowed, observations=(), today=None):
     """職種は閲覧範囲にある材料だけを渡す。下書きでは必須事項を出さない。"""
     for code in document["problems"]:
         if code in {"evidence_other_patient", "visit_other_patient", "project_not_allowed"}:
             raise context.ContextError(code)
+    confirmed = "current" in document or document["status"] == "confirmed"
+    if confirmed:
+        require_shareable(registry, document)
     provider = registry.document_reviews.get(document["kind"])
     inputs = provider(db, registry, document, allowed=allowed) if provider else Inputs((), precheck.Material())
     result = precheck.compare(inputs.texts, inputs.material)
     issues = list(result.issues)
     if document["problems"]:
         issues.append(precheck.Issue("source_changed", "", 0, 0, "元の記録を確かめてください。", "生成時の記録"))
-    confirmed = "current" in document or document["status"] == "confirmed"
     parties = _identity(db, document, issues, today) if confirmed else None
     if confirmed:
         issues.extend(inputs.issues)
