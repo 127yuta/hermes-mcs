@@ -86,6 +86,13 @@ function rxIssueChoice(form, draft) {
     },
   };
 }
+function rxReadDates(header, source) {
+  const fields = [["交付日", header.issued_on], ["交付日の決め方", rxIssueBasisLabel(header.issued_on_basis)]];
+  if (source.dispensed_on || (source.read_source_kind || source.source_kind) === "techo") {
+    fields.push(["調剤日", source.dispensed_on || "記録なし"]);
+  }
+  return fields;
+}
 function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
@@ -171,12 +178,7 @@ function rxReadNotes(form, draft) {
     return draft.source_kind === "rx" && draft.date_basis === "issued" &&
       header.issued_on_basis === (header.issued_on === draft.record.issued_on ? "rx_51" : "corrected");
   };
-  const dates = header => [
-    ["交付日", header.issued_on],
-    ["交付日の決め方", rxIssueBasisLabel(header.issued_on_basis)],
-    ...(choice ? [["調剤日", draft.dispensed_on]] : []),
-  ];
-  return {top, duplicate, request, terms, matchesDate, dates, review, original: row => ids.has(row), remove};
+  return {top, duplicate, request, terms, matchesDate, review, original: row => ids.has(row), remove};
 }
 
 function rxReadMappings(current) {

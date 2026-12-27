@@ -443,7 +443,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   area.replaceChildren(list, editor, parked);
   const unavailable = {scan_expired: "期限切れ", read_registered: "登録済み", scan_unavailable: "読み取り停止中",
     version_conflict: "患者情報か設定が変わったため入力できません"};
-  let current = null, deciding = false;
+  let current = null, deciding = false, fromHistory = null;
   const live = entry => pending.get(entry.id) === entry && active();
   const available = entry => !Object.hasOwn(unavailable, entry.state);
   const remaining = () => [...pending.values()].filter(available).length;
@@ -451,8 +451,9 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
     if (!active() || document.hidden) return;
-    if (current) current.form.focusEntry();
-    else focusReadingStart(choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);
+    if (current) return current.form.focusEntry();
+    const back = fromHistory && live(fromHistory) && available(fromHistory) && fromHistory.row?.querySelector(".rx-read-history");
+    focusReadingStart(back || choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);
   }
   // Reuse this chart's history and its paging and return controls. Do not
   // create an editor or infer a new prescription from a dispensing date.
@@ -463,6 +464,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       summary.textContent = "処方履歴を確認できません。読み取った内容を残しています。履歴の表示を更新してください。";
       return;
     }
+    fromHistory = entry;
     summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
     const first = target.querySelector(".rx-headline");
     if (!first) target.tabIndex = -1;
@@ -546,6 +548,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   function open(entry) {
     if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
+    fromHistory = null;
     current = entry;
     list.hidden = true;
     if (!entry.form) {

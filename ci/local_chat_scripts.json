@@ -6749,6 +6749,7 @@
     "RX_READ_HEADER",
     "RX_READ_TEXT",
     "rxIssueChoice",
+    "rxReadDates",
     "rxReadDrug",
     "rxReadMappings",
     "rxReadNotes",
@@ -6919,6 +6920,7 @@
      "rxMatchButton"
     ],
     "pharmacy_read_review.js": [
+     "rxReadDates",
      "rxReadNotes"
     ],
     "pharmacy_history.js": [

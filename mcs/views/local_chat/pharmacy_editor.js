@@ -671,6 +671,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   });
   form.focusEntry = () => {
     if (form.holdEntry()) return;
+    if (previewPaused && canUseRead()) preview();
     form.fitWorkspace?.();
     const shown = input => reachable(input) && !input.closest?.("details:not([open])");
     if (lastField && form.contains(lastField) && shown(lastField)) {
@@ -807,7 +808,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   startAll.addEventListener("change", () => applyStart());
 
   // ---- The outlook: the difference from the prescription a save would be compared with (design 3.15).
-  let previewTimer = null, previewTurn = 0;
+  let previewTimer = null, previewTurn = 0, previewPaused = false;
   const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
   const asRequest = input => current ? {id: current.prescription_id, expected_version: current.version, values: input} : {
     values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
@@ -876,7 +877,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const preview = async () => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
-    if (busy || blocked || form.rxComposing || !canUseRead()) return;
+    previewPaused = !canUseRead();
+    if (busy || blocked || form.rxComposing || previewPaused) return;
     if (rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
@@ -910,11 +912,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       outlook.replaceChildren(el("p", "前回との違いを計算しています…", "hc-quiet", {role: "status"}));
       return preview();
     }}));
-  function changed(checked = false) {
+  function changed(checked = false, initial = false) {
     if (!ready) return;
+    previewPaused = false;
+    if (!initial) read?.duplicate(null);
     // Before a new comparison, only the original scan can still be quoted.
     if (matched && matched !== options.read) {
-      read?.duplicate(null);
       showMatches(read && !blocked ? options.read : null);
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
@@ -1518,7 +1521,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
-      const dates = read ? read.dates(checked.header) : [["処方日", input.issued_on]];
+      const dated = read ? options.read : current?.entry_method === "read" || current?.dispensed_on ? current : null;
+      const dates = dated ? rxReadDates(checked.header, dated) : [["処方日", input.issued_on]];
       const details = [identity(), ...form.allergyFields(), ...dates, ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
@@ -1729,7 +1733,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.onsubmit = event => {event.preventDefault(); return submit();};
   ready = true;
   baseline = snapshot();
-  if (!current) changed(true);
+  if (!current) changed(true, true);
   markUnsaved();
   refreshNext();
   return form;

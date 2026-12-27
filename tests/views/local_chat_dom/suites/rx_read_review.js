@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {sandbox, document, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxChecked, rxOfficial, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxChecked, rxOfficial, rxPreviousRecord, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function draft(id = "one") {
@@ -183,6 +183,79 @@ async function checkHandbookDateChoice() {
       assert.equal(closed, true);
     } finally {h.restore();}
   }
+}
+
+async function checkParkedHandbookComparison() {
+  const h = rxWorkspaceHarness(), area = document.createElement("div");
+  try {
+    const register = document.createElement("div"), history = document.createElement("div");
+    register.className = "rx-register";
+    history.className = "rx-history";
+    register.append(area, history);
+    const queue = h.run("rxReadQueue")(area, [draft("first"), draft("second")], () => {}, () => true, 1);
+    const second = selector => area.querySelectorAll(selector)[1];
+    second(".rx-read-history").click();
+    assert.equal(document.activeElement, history);
+    queue.resume();
+    assert.ok(document.activeElement === second(".rx-read-history"));
+    const compared = [];
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const issued_on = body.values.issued_on;
+      compared.push(issued_on);
+      return rxChecked(body, {duplicate: {issued_on, prescription_id: 6}});
+    };
+    second(".rx-read-select").click();
+    await settle();
+    const form = area.querySelector("form"), date = form.querySelector('[name="issued_on"]');
+    const message = () => content(form.querySelector(".rx-read-notices"));
+    h.type(form, "2026-12-18", date);
+    h.flush(); await settle();
+    assert.match(message(), /2026-12-18、処方ID 6/);
+    h.type(form, "", date);
+    assert.doesNotMatch(message(), /処方ID 6/);
+    h.flush(); await settle();
+    h.type(form, "2026-12-17", date);
+    form.querySelector(".rx-read-switch").click();
+    h.flush(); await settle();
+    assert.deepEqual(compared, ["2026-12-18"]);
+    second(".rx-read-history").click();
+    queue.resume();
+    assert.ok(document.activeElement === second(".rx-read-history"));
+    second(".rx-read-select").click();
+    await settle();
+    assert.equal(date.value, "2026-12-17");
+    assert.match(message(), /2026-12-17、処方ID 6/);
+    assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /計算し直しています/);
+    queue.resume();
+    h.flush(); await settle();
+    assert.deepEqual(compared, ["2026-12-18", "2026-12-17"]);
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkBookCorrectionDates() {
+  const h = rxWorkspaceHarness();
+  try {
+    const day = "2026-12-18";
+    const row = rxPreviousRecord({issued_on: day, dispensed_on: day, entry_method: "read",
+      read_source_kind: "techo", read_source_version: "08", issued_on_basis: "same_as_dispensed"});
+    const form = h.run("rxForm")(1, row, () => {});
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const result = rxChecked(body);
+      result.data.header.issued_on_basis = "corrected";
+      return result;
+    };
+    h.review(() => false);
+    await settle();
+    h.type(form, "2026-12-17", form.querySelector('[name="issued_on"]'));
+    await submit(form);
+    assert.equal(h.reviews.length, 1);
+    const fields = new Map(h.reviews[0].fields);
+    assert.equal(fields.get("交付日"), "2026-12-17");
+    assert.equal(fields.get("交付日の決め方"), "訂正");
+    assert.equal(fields.get("調剤日"), day);
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
 }
 
 async function checkReadUsageChoice() {
@@ -516,6 +589,8 @@ async function checkReadOriginLines() {
 }
 
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1608 checkParkedHandbookComparison", checkParkedHandbookComparison)),
+  whenPharmacy(collected("1608 checkBookCorrectionDates", checkBookCorrectionDates)),
   whenPharmacy(collected("1608 checkHandbookDateChoice", checkHandbookDateChoice)),
   whenPharmacy(collected("1604 checkReadRequiredRows", checkReadRequiredRows)),
   whenPharmacy(collected("1605 checkReadUsageChoice", checkReadUsageChoice)),
