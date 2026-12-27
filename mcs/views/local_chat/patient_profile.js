@@ -36,6 +36,7 @@ function profileField(spec, value) {
     box = el("fieldset", null, "hc-field profile-choices", el("legend", title));
     controls = Object.entries(options).map(([code, text]) => {
       const input = el("input", null, "", {type: "checkbox", name, value: code, checked: Boolean(value?.includes(code))});
+      input.dataset.draftChoice = "true";
       box.append(el("label", null, "", input, el("span", text)));
       if (spec.exclusive) input.onchange = () => {
         if (input.checked) for (const other of controls) {
@@ -222,6 +223,14 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
       }
     });
     form.append(panels.node);
+    form.draftAccept = values => {
+      for (const {box, spec} of profile.entries.values()) {
+        if (spec.kind !== "multi" || !spec.exclusive) continue;
+        const selected = [...box.querySelectorAll("input")].filter(item => values.get(item) ?? item.checked);
+        if (selected.length > 1 && selected.some(item => spec.exclusive.includes(item.value))) return false;
+      }
+      return true;
+    };
     if (patient) {
       const contacts = keypersonContact(patient);
       if (contacts) base[1].after(kv([["キーパーソン", contacts]]));

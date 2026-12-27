@@ -37,7 +37,7 @@ function patientConditionsEditor(patient = null) {
     }
     add.disabled = added >= 30;
   }
-  function addRow(row) {
+  function addRow(row, focus = true) {
     const fields = el("fieldset", null, "initial-condition", el("legend", row ? "病名を編集" : ""));
     const line = row ? el("details", null, "saved-condition", el("summary"), fields) : fields;
     if (row) saved.set(line, row);
@@ -80,7 +80,7 @@ function patientConditionsEditor(patient = null) {
     };
     line.append(drop);
     renumber();
-    input(line, "name").focus();
+    if (focus) input(line, "name").focus();
   }
   for (const row of existing) if (!row.ended_on) addRow(row);
   if (past.length) node.append(el("details", null, "clinical-history", el("summary", `既往歴　${past.length}件`),
@@ -178,7 +178,7 @@ function patientConditionsEditor(patient = null) {
       if (entry) fill(line, entry);
     }
     for (const entry of additions) {
-      addRow(null);
+      addRow(null, false);
       fill(rows.lastElementChild, entry);
     }
     // Restoring a conflict choice sets checked without firing change. Discarding
@@ -188,6 +188,65 @@ function patientConditionsEditor(patient = null) {
     for (const line of chosen) primaryOrder.add(line);
     renumber();
   }
+  // Dynamic additions must not change the positions of the other patient fields.
+  // Keep saved rows attached to their exact IDs and versions, never to an added row.
+  rows.dataset.noDraft = "true";
+  const draft = el("input", null, "", {type: "hidden", name: "condition-rows"});
+  draft.dataset.draftRows = "true";
+  node.append(draft);
+  const originals = [...saved.values()];
+  const snapshot = () => JSON.stringify([...rows.children].map(line => {
+    const row = saved.get(line);
+    const entry = formValues(line, spec, "condition-");
+    const same = row && JSON.stringify(entry) === JSON.stringify(fromRecord(row));
+    return [row?.condition_id ?? null, row?.version ?? null, same ? null : entry];
+  }));
+  draft.value = snapshot();
+  function decode(text) {
+    let list;
+    try {list = JSON.parse(text);} catch {return null;}
+    if (!Array.isArray(list) || list.length < originals.length || list.length > originals.length + 30) return null;
+    const values = {}, additions = [];
+    let primary = false;
+    for (const [i, tuple] of list.entries()) {
+      if (!Array.isArray(tuple) || tuple.length !== 3) return null;
+      const [id, version, entry] = tuple, row = originals[i];
+      if (id !== (row?.condition_id ?? null) || version !== (row?.version ?? null)) return null;
+      if (entry === null && row) {
+        if (row.primary_flag && primary) return null;
+        if (row.primary_flag) primary = true;
+        continue;
+      }
+      if (!entry || typeof entry !== "object" || Object.keys(entry).length !== spec.length ||
+          spec.some(([key]) => typeof entry[key] !== (key === "primary" ? "boolean" : "string")) ||
+          (entry.source && !Object.hasOwn(CONDITION_SOURCES, entry.source)) ||
+          entry.name.length > 100 || entry.note.length > 200 || (entry.primary && (primary || entry.ended_on))) return null;
+      for (const key of ["started_on", "confirmed_on", "ended_on"]) {
+        if (!entry[key]) continue;
+        const date = dayOf(entry[key]);
+        if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== entry[key]) return null;
+      }
+      if (entry.primary) primary = true;
+      if (row) values["condition-" + id] = entry;
+      else additions.push(entry);
+    }
+    return {values, additions};
+  }
+  draft.draftAccept = text => Boolean(decode(text));
+  function sync(event) {
+    if (event.target !== draft) draft.value = snapshot();
+  }
+  for (const type of ["input", "change"]) node.addEventListener(type, sync);
+  draft.addEventListener("input", event => {
+    if (!event.draftRestored) return;
+    const next = decode(draft.value);
+    if (!next) return;
+    for (const line of [...rows.children]) if (!saved.has(line)) {
+      primaryOrder.delete(line);
+      line.remove();
+    }
+    restore(next.values, next.additions);
+  });
   return {node, collect, problems, review, differences, restore};
 }
 
