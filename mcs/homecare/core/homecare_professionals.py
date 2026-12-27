@@ -47,21 +47,44 @@ def _organizations(row):
     return dict.fromkeys(filter(None, (_text(value) for value in row["organization"].split(", "))))
 
 
+def _directory_projects(db, patients, allowed):
+    if patients is None:
+        return None
+    channels = links.personal_channels(links.current_rows(db), allowed=allowed)
+    return {pid for patient in patients for pid in channels.get(patient, ())}
+
+
+def _identity_collision(kinds, excluded):
+    # Own IDs have no attested type. Keep every match hidden even when the IDs
+    # may be shared by distinct accounts, and disclose only that uncertainty.
+    return any(len(types) > 1 and sender in excluded for sender, types in kinds.items())
+
+
 def directory(db, patients, *, allowed, observe):
     """Read observed affiliations independently of staff selections. None includes unlinked personal rooms."""
     if observe is None:
         raise ValueError("not_available")
-    projects = None
-    if patients is not None:
-        channels = links.personal_channels(links.current_rows(db), allowed=allowed)
-        projects = {pid for patient in patients for pid in channels.get(patient, ())}
+    projects = _directory_projects(db, patients, allowed)
+    evidence, kinds = set(), {}
+
+    def observations(posts):
+        for row in posts:
+            sender, kind = row["sender_id"], row["sender_type"]
+            kinds.setdefault(sender, set()).add(kind)
+            if kind.casefold() == "staff" or row["has_title"]:
+                evidence.add((sender, kind))
+            yield row
+
     with observe(projects, directory=True) as (visible, posts, own):
-        latest = _latest_senders(posts, _staff_ids(db).union(own))
+        excluded = _staff_ids(db).union(own)
+        latest = _latest_senders(observations(posts), excluded)
+    # The stored comma-separated string does not preserve station boundaries.
     items = [{"name": _text(row["sender_name"]), "profession": _text(row["profession"]),
-              "organization": org, "sender_id": str(sender), "sender_type": kind, "observed_at": row["posted_at_ts"]}
-             for (sender, kind), row in latest.items() for org in _organizations(row)]
+              "organization": _text(row["organization"]), "sender_id": str(sender),
+              "sender_type": kind, "observed_at": row["posted_at_ts"]}
+             for (sender, kind), row in latest.items() if (sender, kind) in evidence]
     items.sort(key=lambda item: (item["organization"], item["name"], item["sender_id"], item["sender_type"]))
-    return {"projects": visible, "items": items}
+    return {"projects": visible, "items": items, "identity_uncertain": _identity_collision(kinds, excluded)}
 
 
 def candidates(db, patient_id, *, allowed, observe):

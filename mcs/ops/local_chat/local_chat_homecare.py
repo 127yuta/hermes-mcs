@@ -1421,7 +1421,7 @@ def handle(handler, method, route, query=None, body=None):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
             elif method == "GET" and route == "professional-directory":
-                handler._json(200, {"items": result["items"]})
+                handler._json(200, {"items": result["items"], "identity_uncertain": result["identity_uncertain"]})
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([
                     result.get("latest_id"), result.get("has_more_new"), result.get("dismissal_revision"),

@@ -75,7 +75,7 @@ class ProfessionalTest(unittest.TestCase):
     def directory(self, query=""):
         return chat.answer(self.server, "GET", "professional-directory", query=query)
 
-    def test_directory_uses_one_observation_per_sender_and_type_before_expanding_affiliations(self):
+    def test_directory_keeps_one_observation_per_sender_and_type_without_guessing_station_boundaries(self):
         self.post(1, org="合成 旧", name="合成 旧名")
         self.post(2, 22, org="合成 甲, 合成 乙, 合成 甲", job=None)
         self.post(3, 33, org="合成 日時なし")
@@ -97,12 +97,30 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual([(r["sender_id"], r["sender_type"], r["organization"], r["profession"], r["observed_at"])
                           for r in rows],
                          [(str(2**61 + 1), "staff", "合成 乙", "看護師", None),
-                          ("51", "staff", "合成 乙", "", 1700000001),
                           ("51", "user", "合成 乙", "看護師", 1700000008),
-                          ("51", "staff", "合成 甲", "", 1700000001)])
+                          ("51", "staff", "合成 甲, 合成 乙, 合成 甲", "", 1700000001)])
         for row in rows:
             self.assertEqual(row["name"], "合成 みず")
             self.assertEqual(set(row), {"sender_id", "sender_type", "organization", "profession", "name", "observed_at"})
+
+    def test_directory_separates_role_evidence_from_affiliation_and_hides_colliding_own_ids(self):
+        self.post(1, 33, kind="user", org="合成 旧")
+        self.post(2, 11, kind="user", job=None, org="Synthetic Clinic, Inc.")
+        self.post(3, 11, sender=52, kind="staff")
+        self.post(4, 33, sender=52, kind="user")
+        self.post(5, 11, sender=53, kind="user", job=None)
+        self.post(6, 11, sender=53, kind="user", state="deleted")
+        self.post(7, 11, sender=54, kind="user", job=None)
+        self.post(8, 22, sender=54, kind="user", job="合成 職種", org="")
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "52", actor=self.actor)
+        self.publish()
+        result = self.directory()
+        self.assertTrue(result["identity_uncertain"])
+        self.assertEqual({r["sender_id"]: (r["organization"], r["profession"]) for r in result["items"]},
+                         {"51": ("Synthetic Clinic, Inc.", ""), "54": ("合成 訪問室", "")})
+        self.assertEqual({r["sender_id"] for r in self.directory(f"scope=person:{self.patient}")["items"]}, {"54"})
+        self.server.allowed = {11}
+        self.assertEqual(self.directory(), {"projects": [11], "items": [], "identity_uncertain": False})
 
     def test_directory_scopes_before_ranking_and_includes_only_identified_unlinked_rooms_on_all(self):
         with self.source:
@@ -123,10 +141,11 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(person["projects"], [11, 22])
         self.assertEqual([r["organization"] for r in person["items"]], ["合成 先"])
         self.server.allowed = {11, 44}
-        self.assertEqual(self.directory(), {"projects": [11], "items": person["items"]})
-        self.assertEqual(self.directory(f"scope=person:{self.other}"), {"projects": [], "items": []})
+        self.assertEqual(self.directory(), {**person, "projects": [11]})
+        self.assertEqual(self.directory(f"scope=person:{self.other}"),
+                         {"projects": [], "items": [], "identity_uncertain": False})
         self.server.allowed = set()
-        self.assertEqual(self.directory(), {"projects": [], "items": []})
+        self.assertEqual(self.directory(), {"projects": [], "items": [], "identity_uncertain": False})
         for query in ("scope=unknown", "scope=mine", "project=11", "actor=x", "scope=all&scope=mine"):
             with self.subTest(query=query), self.assertRaises(ValueError):
                 self.directory(query)
@@ -142,12 +161,14 @@ class ProfessionalTest(unittest.TestCase):
         self.post(3, 33, org="合成 保留")
         self.post(4, 11, org="合成 別", sender=52)
         self.post(5, 499, org="合成 同時", sender=52)
+        self.post(6, 499, org=None, sender=53, kind="user")
+        self.post(7, 11, org="合成 別の部屋", job="", sender=53, kind="user")
         with self.source:
             self.source.execute("UPDATE messages SET posted_at_ts=1700000004 WHERE message_id=5")
         self.publish()
         result = self.directory()
         self.assertEqual(result["projects"], [11, 22, *range(100, 500)])
-        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 新", "合成 同時"})
+        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 新", "合成 同時", "合成 別の部屋"})
         self.assertEqual(links.holds(self.db), {33: "inactive"})
 
     def test_directory_resident_audits_empty_observations_and_strips_rooms_after_success(self):
@@ -163,12 +184,12 @@ class ProfessionalTest(unittest.TestCase):
                                   _audit=lambda *args, **kwargs: logs.append((args, kwargs)) or True,
                                   _json=lambda *args: replies.append(args), _error=lambda *args: errors.append(args))
         chat.handle(handler, "GET", "professional-directory", "scope=mine&actor=9999")
-        self.assertEqual(replies, [(200, {"items": []})])
+        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False})])
         self.assertEqual(logs, [(("view", "homecare.professional_directory"),
                                  {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
         chat.handle(handler, "GET", "professional-directory", f"scope=person:{self.other}")
         self.assertEqual(logs[-1][1]["patients"], [33])
-        self.assertEqual(set(replies[-1][1]), {"items"})
+        self.assertEqual(set(replies[-1][1]), {"items", "identity_uncertain"})
         self.assertEqual(replies[-1][1]["items"][0]["sender_id"], "53")
         handler._audit = lambda *args, **kwargs: False
         chat.handle(handler, "GET", "professional-directory", "")
@@ -319,8 +340,9 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(read(self.other, "2023-11-15", "2023-11-15"), {"state": "missing", "posts": []})
         participation = chat.answer(self.server, "GET", "participation", "")
         self.assertEqual(participation["projects"], [])
-        self.assertEqual(self.directory(), {"projects": [], "items": []})
-        self.assertEqual(self.directory(f"scope=person:{self.patient}"), {"projects": [], "items": []})
+        self.assertEqual(self.directory(), {"projects": [], "items": [], "identity_uncertain": False})
+        self.assertEqual(self.directory(f"scope=person:{self.patient}"),
+                         {"projects": [], "items": [], "identity_uncertain": False})
         self.assertEqual(participation["unmeasured"]["incomplete"], 2)
         self.server.allowed = {11, 22}
         self.assertEqual(self.read()["projects"], [11, 22])
