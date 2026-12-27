@@ -247,7 +247,7 @@ function supplyDayActions(patientId, day, current, changed) {
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
 async function previsitRead(patientId, readPart) {
-  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", {patient: patientId});
+  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", {patient: patientId, part: "primary"});
   if (sheet?.patient_id !== patientId) throw new Error();
   return sheet;
 }
@@ -331,6 +331,10 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
   const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
   const expected = expectedNextNodes(expectedFailed ? null : expectedWidth,
     expectedWidth && !expectedFailed ? expectedWidth.expected : expectedDay);
+  if (expectedFailed && !expected.length) {
+    next.append(readProblem("傾向による目安を読み込めませんでした。見込み日と薬剤師の補正は未確認です。", expectedFailed, reload));
+    return next;
+  }
   next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
     el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
   // The reading above speaks for the newest issue day; the supply of another source can be out before it.
@@ -342,12 +346,14 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
 }
 function previsitCarry(patientId, sheet, reload) {
   const carry = sheet.carryover;
-  const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
   const [source] = carry.evidence;
+  const follow = el("div", null, "previsit-carry", el("h4", source?.order_uncertain ? "直近の訪問日の確定記録から" : "直近の確定記録から"));
   if (source) {
     const time = source.actual_start_time ? "実開始 " + source.actual_start_time :
       source.start_time ? "予定 " + source.start_time : "時刻未登録";
-    follow.append(el("p", [dayLabel(source.visit_date), time, VISIT_STATUS[source.visit_status]].join(" ・ "), "hc-quiet"));
+    follow.append(el("p", [dayLabel(source.visit_date), time, kindLabel(source.visit_kind), VISIT_STATUS[source.visit_status],
+      source.staff_name && "担当 " + source.staff_name].filter(Boolean).join(" ・ "), "hc-quiet"));
+    if (source.order_uncertain) follow.append(el("p", "同日の訪問が複数あり、実施順は未確認です。", "hc-caution"));
     if (carry.items.length) follow.append(kv(carry.items.map(item =>
       [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
     else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));

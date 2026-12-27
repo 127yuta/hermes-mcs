@@ -1,7 +1,15 @@
 """#927 V1/V2。直近の確定記録と指導・配薬の起点、先行表示だけの取得範囲を確認する。"""
+from datetime import date, timedelta
+import sqlite3
+
+import pytest
+
+import homecare_api
+import homecare_store
 import homecare_testkit as kit
 import homecare_visits as visits
 import pharmacy_api
+import pharmacy_expected
 import pharmacy_previsit as previsit
 import pharmacy_records_reports as records
 
@@ -27,3 +35,67 @@ def test_actual_start_reverses_planned_order_and_delivery_does_not_move_guidance
     module = next(m for m in kit.REGISTRY.modules if m.name == "pharmacy")
     assert pharmacy_api.guidance_visit(db, patient, module)["record_id"] == last
     assert pharmacy_api.guidance_visit(db, patient, module, before=("2026-01-10", "14:30"))["record_id"] == first
+
+
+def _primary(db, patient):
+    return homecare_api.read(db, "pharmacy/previsit-sheet", {"patient": patient, "part": "primary"},
+                             registry=kit.REGISTRY)["sheet"]
+
+
+def test_primary_reads_only_selected_record_body_and_never_computes_forecast(db, monkeypatch):
+    actor, patient = kit.staff_and_patient(db)
+    monkeypatch.setattr(pharmacy_expected, "expected_next", lambda *_: pytest.fail("見込みは別の要求"))
+    original = db.row_factory
+    seen = []
+
+    def count(cursor, values):
+        row = sqlite3.Row(cursor, values)
+        if "record_id" in row.keys() and "patient_specific" in row.keys():
+            seen.append(row["record_id"])
+        return row
+
+    previous = 0
+    for size in (0, 1, 100, 1000):
+        with homecare_store.transaction(db):
+            for i in range(previous, size):
+                latest = _record(db, actor, patient, "09:00", "10:00", day=str(date(2021, 1, 1) + timedelta(days=i)))
+        previous = size
+        seen.clear()
+        db.row_factory = count
+        try:
+            sheet = _primary(db, patient)
+        finally:
+            db.row_factory = original
+        assert "expected_next" not in sheet
+        assert seen == ([latest] if size else [])
+        assert sheet["carryover"]["state"] == ("ok" if size else "none")
+
+
+def test_primary_checks_the_selected_record_and_full_read_still_detects_old_corruption(db):
+    actor, patient = kit.staff_and_patient(db)
+    old = _record(db, actor, patient, "09:00", None, day="2026-01-09", status="draft")
+    chosen = _record(db, actor, patient, "10:00", "11:00")
+    for ident in (old, chosen):
+        db.execute("UPDATE pharmacy_visit_records SET contact_team=CAST(X'FF' AS TEXT) WHERE record_id=?", (ident,))
+        if ident == old:
+            assert _primary(db, patient)["carryover"]["evidence"][0]["record_id"] == chosen
+            with pytest.raises(sqlite3.OperationalError):
+                previsit.sheet(db, patient)
+        else:
+            with pytest.raises(sqlite3.OperationalError):
+                _primary(db, patient)
+
+
+def test_same_day_missing_actual_time_and_correction_keep_the_visit_and_record_versions(db):
+    actor, patient = kit.staff_and_patient(db)
+    _record(db, actor, patient, None, None)
+    chosen = _record(db, actor, patient, "11:00", "14:30")
+    before, = _primary(db, patient)["carryover"]["evidence"]
+    assert before["order_uncertain"] and before["staff_id"] == actor
+    with homecare_store.transaction(db):
+        records.correct_tx(db, chosen, {"patient_specific": "合成の訂正"}, reason="合成の照合",
+                           expected_version=before["version"], actor=actor)
+    carry = _primary(db, patient)["carryover"]
+    after, = carry["evidence"]
+    assert after["version"] == before["version"] + 1 and after["visit_version"] == before["visit_version"]
+    assert carry["items"][0]["text"] == "合成の訂正"

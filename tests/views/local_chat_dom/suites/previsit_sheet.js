@@ -360,10 +360,20 @@ const checkPrevisitRecordTime = () => withCheck(async ({hc, show, answers}) => {
   const record = async () => content((await show()).querySelector(".previsit-carry"));
   assert.match(await record(), /実開始 14:30/);
   assert.doesNotMatch(await record(), /09:00/);
-  source.actual_start_time = null;
-  assert.match(await record(), /予定 09:00/);
+  Object.assign(source, {actual_start_time: null, order_uncertain: true, staff_name: "合成 担当者", visit_kind: "care"});
+  assert.match(await record(), /予定 09:00.*担当 合成 担当者[\s\S]*実施順は未確認/);
   source.start_time = null;
   assert.match(await record(), /時刻未登録/);
+  Object.assign(source, {visit_id: 5, record_id: 12, version: 2, visit_version: 3});
+  for (const changed of [{version: 3}, {visit_version: 4}]) {
+    answers["hc/pharmacy/visit-records"] = () => ({records: [{...source, ...changed, status: "confirmed",
+      patient_id: 7, patient_specific: "訂正後の内容"}]});
+    const panel = (await show()).querySelector(".previsit-carry").querySelector("details");
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /表示後に記録が変わりました/);
+    assert.doesNotMatch(content(panel), /訂正後の内容/);
+  }
 });
 
 const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
@@ -381,6 +391,8 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
   reject(new Error("見込みのみ失敗"));
   await settle();
   assert.match(content(box), /傾向による目安を読み込めませんでした/);
+  assert.doesNotMatch(content(box), /計算できる服用期間なし/);
+  assert.equal(calls.find(([kind]) => kind === primary)[1].part, "primary");
   const retry = button(box.querySelector(".previsit-next"), "もう一度読み込む").onclick();
   resolve({patient_id: 7, expected: null, correctable: []});
   await retry; await settle();
