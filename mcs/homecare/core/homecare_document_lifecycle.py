@@ -150,6 +150,8 @@ def retarget_draft_tx(db, registry, document_id, contact_id, *, expected_version
     records.require_same_version(row, expected_version)
     if row["status"] != "draft":
         raise Conflict("document_not_editable")
+    if documents.manual_references(row["binding_json"]):
+        raise Conflict("version_conflict")
     request = documents.request_of(row)
     if request.recipient is None:
         raise ContextError("invalid_context", "recipient")

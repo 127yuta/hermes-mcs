@@ -4,6 +4,7 @@ from homecare_inference_contract import Purpose
 from homecare_store import Conflict
 import pharmacy_cloud_sources
 from mcs_util import canonical, positive
+from pharmacy_hearing_evidence import report_fields
 from pharmacy_memo_draft import sentences
 
 CODE = "pharmacy.report_shorten"
@@ -23,6 +24,7 @@ def collect(db, ids):
         "WHERE r.record_id=? AND r.status='confirmed' AND v.status='done'", (ids["id"],)).fetchone()
     if row is None:
         raise Conflict("not_confirmed")
+    row = report_fields(db, ids["id"], row)
     return {key: row[key] or "" for key in FIELDS}, [ids["id"], row["version"], row["visit_version"]]
 
 

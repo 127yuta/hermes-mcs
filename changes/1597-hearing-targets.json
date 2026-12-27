@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "聞き取った内容を使える欄と宛先を確認",
+  "summary": "選んだ発言について、使い道の許可、希望、対象期間、確定状態に合う欄を表示します。訪問記録の下書きに採った範囲は報告書の自動転記と短縮候補から外し、報告には確定した記録から宛先ごとに必要な部分だけを選べます。",
+  "upgrade": "初回起動時に薬局の採用履歴の表を追加します。既存の記録に履歴を補いません。表示には職員のログインが必要です。追加の推論、外部送信、通知、既読化はありません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_reuse.py", "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py", "mcs/homecare/pharmacy/migrations/0066_hearing_uses.sql"]
+}

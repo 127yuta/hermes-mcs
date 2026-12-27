@@ -88,7 +88,7 @@ def _facts(db, patient, *, visit=None, ident=None, ids=None, history=False):
     if not history:
         filters.append("next.fact_id IS NULL AND f.withdrawn=0")
     return [dict(row) for row in db.execute(
-        f"SELECT f.*,s.name AS author,v.visit_date AS current_date_of_visit,next.fact_id AS replaced_by "
+        f"SELECT f.*,s.name AS author,v.visit_date AS current_date_of_visit,v.version AS current_visit_version,next.fact_id AS replaced_by "
         f"FROM {_TABLE} f JOIN {CARE_VISITS} v ON v.patient_id=f.patient_id AND v.visit_id=f.visit_id "
         f"JOIN staff s ON s.staff_id=f.actor LEFT JOIN {_TABLE} next ON next.supersedes=f.fact_id "
         "WHERE v.kind GLOB 'pharmacy.*' AND v.status!='cancelled' AND " + " AND ".join(filters) + " ORDER BY f.fact_id DESC", args)]

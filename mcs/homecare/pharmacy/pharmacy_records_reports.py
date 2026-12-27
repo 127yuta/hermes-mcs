@@ -13,6 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
+from pharmacy_hearing_evidence import report_fields
 import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
@@ -357,7 +358,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _report_snapshot(row)
+    snapshot = _report_snapshot(report_fields(db, record_id, row))
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -457,7 +458,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(source).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(report_fields(db, row["record_id"], source)).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.

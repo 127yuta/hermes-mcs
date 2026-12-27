@@ -364,6 +364,55 @@ def open_draft_tx(db, registry, request, *, actor, allowed=None, today=None):
     return get(db, registry, document_id, allowed=allowed, today=today)
 
 
+def manual_references(binding):
+    """Recipient-specific sources chosen by hand. A generation cannot author or discard these references."""
+    return json.loads(binding).get("manual", {}) if binding else {}
+
+
+def _bind_manual(binding, references, pins):
+    stored = json.loads(binding)
+    session, evidence = load_binding(binding)
+    old = manual_references(binding)
+    for field, refs in old.items():
+        evidence[field] = [ref for ref in evidence.get(field, ()) if ref not in refs]
+        if not evidence[field]:
+            del evidence[field]
+    for field, refs in references.items():
+        evidence.setdefault(field, []).extend(refs)
+    previous = {tuple(ref) for refs in old.values() for ref in refs}
+    wanted = {tuple(ref) for refs in references.values() for ref in refs}
+    kept = [p for p in session.pins if (p.source, p.row_id) not in previous | wanted]
+    kept.extend(p for p in pins if (p.source, p.row_id) in wanted)
+    session = dataclasses.replace(session, pins=tuple(kept))
+    session = dataclasses.replace(session, input_digest=context.input_digest(session))
+    stored.update(session=dataclasses.asdict(session), evidence=evidence, manual=references)
+    result = _dumps(stored)
+    load_binding(result)
+    return result
+
+
+def pin_manual_tx(db, registry, document_id, item, source, row_id, *, actor, allowed=None):
+    """Bind an adopted range in the transaction which saved the field, preserving the generated rule digest."""
+    _require_transaction(db)
+    held = row(db, document_id)
+    links.require_patient_scope(db, held["patient_id"], allowed)
+    schema = registry.document_schema(held["kind"], held["schema_version"])
+    drafter = registry.document_drafters[held["kind"]]
+    if (held["status"] not in EDITABLE or schema.method(item) != "manual" or source not in drafter.sources
+            or not draft_values(held).get(item) or not held["binding_json"]):
+        raise ContextError("invalid_binding")
+    session, _ = load_binding(held["binding_json"])
+    probe = dataclasses.replace(session, closed_at=0.0, expires_at=math.inf, actor_staff_id=actor)
+    probe = context.pin_evidence(db, probe, source, row_id, allowed=allowed)
+    issues = context.inspect_session(db, probe, drafter.sources, allowed=allowed)
+    if issues:
+        raise ContextError(issues[0])
+    refs = manual_references(held["binding_json"])
+    refs.setdefault(item, []).append([source.code, row_id])
+    binding = _bind_manual(held["binding_json"], refs, probe.pins)
+    db.execute("UPDATE documents SET binding_json=? WHERE document_id=?", (binding, document_id))
+
+
 def save_draft_tx(db, registry, document_id, values, *, expected_version, actor, allowed=None):
     """人の入力の保存。渡された項目だけを置きかえ、rule の項目は受け付けない。
 
@@ -395,6 +444,10 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     after = {item: value for item, value in before.items() if item not in values}
     after |= clean_values(registry, held, values)
     binding, reviewed = _mark_saved(held["binding_json"], values)
+    # A clear removes the adoption. Editing text keeps the original evidence until explicitly cleared.
+    refs = manual_references(binding)
+    if any(not after.get(key) for key in refs):
+        binding = _bind_manual(binding, {k: v for k, v in refs.items() if after.get(k)}, load_binding(binding)[0].pins)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (_draft_text(after), binding, time.time(), document_id))
     changed = sorted(item for item in values if before.get(item) != after.get(item))
@@ -420,6 +473,8 @@ def apply_generation_tx(db, registry, row, values, session, evidence, *, actor, 
     text = _draft_text(kept | values)
     binding = dump_binding(session, evidence,
                            *_carry_saved(row["binding_json"], drafted, session, evidence, choices, unused), style=style)
+    if refs := manual_references(row["binding_json"]):
+        binding = _bind_manual(binding, refs, load_binding(row["binding_json"])[0].pins)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (text, binding, now, row["document_id"]))
     audit(db, actor, "document.generate", row["document_id"], None,
@@ -532,7 +587,7 @@ def _as_confirmed(row, found):
             "binding_json": found["binding_json"]}
 
 
-def _verified_values(version, *, document=None):
+def verified_values(version, *, document=None):
     """確定時の用途、見出し、値、束縛を照合する。文書の用途を結合して読んだ場合はその行だけで足りる。"""
     try:
         purpose = version if document is None else _as_confirmed(document, version)
@@ -552,7 +607,7 @@ def confirmed_row(db, row, number):
     found = db.execute("SELECT * FROM document_versions WHERE document_id=? AND confirmed_version=?",
                        (row["document_id"], number)).fetchone() if positive(number) else None
     if found is not None:
-        _verified_values(found, document=row)
+        verified_values(found, document=row)
     return found
 
 
@@ -575,7 +630,7 @@ def confirmed_values_reader(rows, document_ids):
         version = versions.get((document_id, patient_id))
         if version is None or not positive(version["confirmed_version"]):
             raise ContextError("version_altered")
-        return _verified_values(version)
+        return verified_values(version)
 
     return read
 

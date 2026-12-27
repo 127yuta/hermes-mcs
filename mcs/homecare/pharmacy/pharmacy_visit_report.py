@@ -14,6 +14,7 @@ import homecare_settings
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
+from pharmacy_hearing_evidence import HEARING, report_fields
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -447,6 +448,7 @@ def _purpose(db, reading, visit_id):
 def collect(db, reading):
     """訪問・確定した訪問記録・その訪問の処方・その日の保険の別を読み、項目ごとの根拠として固定する。"""
     visit, record = _visit(db, reading)
+    record = report_fields(db, record["record_id"], record)
     reading.pin(VISIT_DAY, visit["visit_id"], items=_allowed(reading, ("visit_date",)))
     reading.pin(VISIT_RECORD, record["record_id"], items=_allowed(reading, RECORD_ITEMS))
     coverage = coverages.on_day(db, reading.patient_id, visit["visit_date"])
@@ -508,7 +510,7 @@ def header(db, request):
             "footer_note": note.strip() if isinstance(note, str) else ""}
 
 
-DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION), collect=collect,
+DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION, HEARING), collect=collect,
                   compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE)
 
 
