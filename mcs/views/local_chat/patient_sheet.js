@@ -473,7 +473,9 @@ function latestPost(row, open) {
     el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
 function readSheetBrief(patient, project, {section, page, compare, checkSnapshot, onError = () => null} = {}) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page, compare}), null, checkSnapshot).catch(onError);
+  const params = {patient, project, section, page};
+  if (compare !== undefined) params.compare = compare;
+  return patientApi("hc/sheet-brief", scopeParams(params), null, checkSnapshot).catch(onError);
 }
 // Requests before and after the last visit stay apart; a post without a time is put in neither.
 function requestsBySince(items, since, origin) {
