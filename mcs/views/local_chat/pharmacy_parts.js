@@ -137,11 +137,51 @@ function pharmacyVisitFlow(row, current) {
   return pharmacyFlow("", pharmacyVisitTarget(row, current.chart || current), current);
 }
 
+// The day card names one outstanding step. A previous trip through another order must not
+// supply the prescription or order for this shortcut. The board verifies the visit again.
+const preparationSteps = {
+  entry: ["受取済み・処方未入力", "register"], no_record: ["処方の記録なし", "register"],
+  receipt_unknown: ["受取未確認", "register"], no_receipt: ["受取なしの記録", "register"],
+  import_unknown: ["取込状況未確認", "register"], unlinked: ["調剤指図との対応未確認", "dispensing"],
+  corrected: ["処方の訂正・取消を確認", "dispensing"], input: ["調剤入力未完", "dispensing"],
+  packaging: ["一包化・ピッキング未完", "dispensing"], audit: ["監査未完", "dispensing"],
+  stapling: ["ホチキス止め未完", "dispensing"], set: ["セット未完", "dispensing"],
+  visit_check: ["訪問状況を確認", "work"], delivery_blocked: ["配達中断", "work"],
+  delivery: ["配達の作業あり", "work"], delivery_done: ["配達作業済み", "work"],
+  delivery_unknown: ["調剤済み・配達未確認", "work"]
+};
+
+function pharmacyPreparation(row, origin) {
+  const prep = row.preparation;
+  if (!prep || row.status !== "planned") return null;
+  const step = preparationSteps[prep.stage];
+  if (!Array.isArray(step)) return el("span", "準備状況を取得できません", "visit-caution");
+  const [label, key] = step;
+  const destination = {register: "処方登録", dispensing: "調剤", work: "訪問業務"}[key];
+  const valid = careScopeGuard();
+  const button = el("button", label, "text-button", {type: "button", "data-preparation": prep.stage,
+    "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)});
+  button.onclick = () => {
+    if (!button.isConnected || !valid() || explainPatientScope(button.parentElement, row.patient_id)) return;
+    const back = {...origin(), current: valid};
+    delete back.work;
+    const patient = row.patient_id, visit = row.visit_id;
+    const workTarget = {patient, visit, date: row.visit_date, time: row.start_time, created: row.created_at,
+      back, current: valid};
+    if (key === "dispensing") return setScreen("pharmacy.dispensing", {patient, visit, order: prep.order_id, workTarget});
+    if (key === "work") return openPatient(patient, {back, tab: "visits",
+      section: {visit, date: row.visit_date, work: true}, workTarget});
+    return openPatient(patient, {back, tab: "edit", section: "prescriptions", workTarget});
+  };
+  return button;
+}
+
 function pharmacyDayFlow(row, origin) {
   if (!pharmacyWorkVisit(row)) return null;
   const current = careRangeGuard();
   const details = el("details", null, "pharmacy-day-flow",
     el("summary", "薬局業務", "", {"aria-label": visitActionLabel("薬局業務", row)}));
+  details.preparation = pharmacyPreparation(row, origin);
   details.ontoggle = () => {
     if (!details.open || !details.isConnected || !current() || explainPatientScope(details, row.patient_id)) return;
     const back = {...origin(), current};

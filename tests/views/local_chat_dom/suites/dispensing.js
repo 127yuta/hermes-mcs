@@ -752,6 +752,37 @@ async function checkPharmacyWorkflow() {
     try {
       sandbox.setScreen = (screen, options) => calls.push({screen, ...options});
       const menu = sandbox.pharmacyDayFlow(visit, () => origin);
+      assert.equal(menu.preparation, null);
+      const shortcut = preparation => {
+        const flow = sandbox.pharmacyDayFlow({...visit, status: "planned", preparation},
+          () => ({...origin, work: {prescription: 999}}));
+        root.append(flow.preparation);
+        return flow.preparation;
+      };
+      const audit = shortcut({stage: "audit", order_id: 18});
+      assert.match(audit.getAttribute("aria-label"), /監査未完、調剤を開く/);
+      audit.click();
+      const direct = calls.pop();
+      assert.deepEqual([direct.screen, direct.patient, direct.visit, direct.order], ["pharmacy.dispensing", 17, 41, 18]);
+      assert.equal(direct.workTarget.back.staff, 3);
+      assert.equal(direct.workTarget.back.work, undefined);
+      const entry = shortcut({stage: "entry"});
+      entry.click();
+      const paper = calls.pop();
+      assert.deepEqual([paper.patient, paper.tab, paper.section, paper.chartOrigin.visitId], [17, "edit", "prescriptions", 41]);
+      const delivery = shortcut({stage: "delivery"});
+      delivery.click();
+      const work = calls.pop();
+      assert.equal(work.section.visit, 41);
+      assert.equal(work.section.work, true);
+      assert.match(content(shortcut({stage: "unavailable"})), /取得できません/);
+      const actor = model.actor;
+      model.actor = 12345;
+      audit.click();
+      model.actor = actor;
+      entry.remove();
+      entry.click();
+      assert.equal(calls.length, 0);
       root.append(menu);
       menu.open = true;
       const range = {enabled: model.enabled, scope: model.scope, scopeResolved: model.scopeResolved};

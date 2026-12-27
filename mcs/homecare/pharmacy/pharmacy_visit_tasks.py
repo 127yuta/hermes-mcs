@@ -8,6 +8,7 @@ import homecare_store as store
 import homecare_visit_map as visit_map
 import homecare_visits as visits
 import pharmacy_care_reviews as insurance
+from pharmacy_preparation import attach_preparation as attach_preparation
 
 COLLECTION_ONLY = ("pharmacy.task.collection", "pharmacy.task.bereavement")
 COLLECTIONS = ("none", "pending", "waiting", "collected", "waived")
