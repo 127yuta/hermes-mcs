@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "訪問記録の一覧を必要なときに開けるようにしました",
+  "summary": "患者の登録内容を開くと、訪問前の持ち越しを先に確認できます。「訪問の記録を表示」を押すと、過去の記録を新しい訪問から順に確認できます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "検索から開いた訪問記録は、その記録だけを読み込みます。訪問記録の作成時や保存後には、従来どおり全件を読み込んで対象の訪問を照合します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/pharmacy_records.js",
+    "tests/homecare/test_pharmacy_previsit_primary.py",
+    "tests/views/local_chat_dom/suites/previsit_sheet.js"
+  ]
+}

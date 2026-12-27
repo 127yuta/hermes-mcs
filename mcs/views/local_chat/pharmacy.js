@@ -21,13 +21,14 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
-function pharmacyFollowup(patientId, current, changed, readPart = api) {
-  const readRecords = () => readPart("hc/pharmacy/visit-records", {patient_id: patientId});
+function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
+  const readRecords = recordId => readPart("hc/pharmacy/visit-records",
+    recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
   const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
-  });
+  }, deferHistory);
   pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
   pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
@@ -477,7 +478,7 @@ hc.modules.pharmacy = {
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";
-    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readWork);
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readWork, true);
     const carePlans = pharmacyPlans(patientId, current, readPart);
     notes[0].dataset.registerSection = "records";
     notes[1].dataset.registerSection = "reports";
@@ -490,6 +491,7 @@ hc.modules.pharmacy = {
   stateBrief: pharmacyStateBrief,
   deferBriefDigest,
   onsiteChecks: pharmacyOnsiteChecks,
+  onsiteAssigned,
   handoff: pharmacyVisitHandoff,
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {

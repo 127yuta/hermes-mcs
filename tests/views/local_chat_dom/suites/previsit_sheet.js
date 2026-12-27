@@ -47,7 +47,7 @@ async function withCheck(check) {
       if (open || box.open) {box.open = true; await box.ontoggle(); await settle();}
       return box;
     };
-    await check({run, hc, answers, calls, opened, show});
+    await check({run, hc, host, answers, calls, opened, show});
   } finally {
     host.remove();
     hc.previsitPlace = null;
@@ -735,7 +735,67 @@ const checkScheduleRunReturn = () => withCheck(async ({run, hc, calls, answers})
   }
 });
 
+const checkRegisterHistory = () => withCheck(async ({run, hc, host, answers, calls}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  hc.meta.write_level = "clinical_draft";
+  hc.readOnly = false;
+  const current = () => hc.patient === 7;
+  const route = "hc/pharmacy/visit-records";
+  const hit = {id: 4, key: "7:record_id:4", field: "record_id", label: "訪問記録"};
+  const record = {patient_id: 7, visit_id: 8, record_id: 4, visit_date: "2026-01-10", version: 2, visit_version: 1,
+    visit_status: "done", visit_kind: "care", status: "confirmed", patient_specific: "合成の前回の記録", updated_at: 1768006800};
+  const recent = {...record, visit_id: 9, record_id: 5, visit_date: "2026-01-11"};
+  answers["hc/pharmacy/reports"] = () => ({reports: []});
+  answers["hc/visits"] = () => ({items: [], more: false});
+  const open = async () => {
+    const [notes, reports] = run("pharmacyFollowup")(7, current, null, sandbox.api, true);
+    host.replaceChildren(notes, reports);
+    await Promise.all([notes.registerReady, reports.registerReady]);
+    notes.querySelector("h3").focus();
+    return notes;
+  };
+  const reads = () => calls.filter(([kind]) => kind === route).map(([, params]) => ({...params}));
+  const search = notes => run("focusRegisterHit")(notes, hit, current);
+  const notes = await open();
+  await notes.refresh();
+  assert.deepEqual(reads(), []);
+  answers[route] = () => ({records: [record]});
+  await search(notes);
+  assert.deepEqual(reads(), [{patient_id: 7, record_id: 4}]);
+  const row = notes.querySelector(".pharmacy-entry");
+  assert.ok(row?.classList.contains("register-search-hit"));
+  assert.ok(row.open);
+  assert.equal(document.activeElement, row.querySelector("summary"));
+  answers[route] = () => {throw Error("合成の取得失敗");};
+  await button(notes, "訪問の記録を表示").onclick();
+  assert.match(content(notes), /訪問の記録を読み込めませんでした/);
+  answers[route] = () => ({records: [recent, record]});
+  await button(notes, "もう一度読み込む").onclick();
+  assert.deepEqual([...notes.querySelectorAll(".pharmacy-entry")].map(item => item.dataset.registerRecord),
+    ["7:record_id:5", hit.key]);
+  assert.deepEqual(reads().slice(1), [{patient_id: 7}, {patient_id: 7}]);
+  const writer = await open();
+  await button(writer, "＋ 訪問の記録を書く").onclick();
+  assert.ok(writer.querySelector(".note-picker"));
+  assert.equal(reads().length, 4);
+  for (const changed of [{patient_id: 8}, {record_id: 6}]) {
+    answers[route] = () => ({records: [{...record, ...changed}]});
+    const card = await open();
+    await search(card);
+    assert.equal(card.querySelector(".pharmacy-entry"), null);
+  }
+  let release;
+  answers[route] = () => new Promise(resolve => {release = resolve;});
+  const old = await open(), pending = search(old);
+  await settle();
+  hc.patient = 8;
+  release({records: [record]});
+  await pending;
+  assert.equal(old.querySelector(".pharmacy-entry"), null);
+});
+
 module.exports = [
+  whenPharmacy(collected("register visit history waits for explicit intent", checkRegisterHistory)),
   collected("schedule visit return to second appointment", checkScheduleRunReturn),
   whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),
   collected("previsit guidance comparison", checkPrevisitGuidance),

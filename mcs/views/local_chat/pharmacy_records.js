@@ -541,14 +541,19 @@ function pharmacyRecordEntry(record, limits, reload) {
   return registerRecord(entry, record, "record_id");
 }
 
-function pharmacyVisitRecords(patientId, current, read, changed) {
+function pharmacyVisitRecords(patientId, current, read, changed, deferHistory = false) {
   const title = "訪問の記録";
   const scope = careRangeGuard();
   let pending = null;
   const allowed = () => current() && scope() && scopeAllowsPatient(patientId);
-  const part = pharmacyPart(title, allowed, read, (data, reload) => {
+  const closed = Symbol("unopened history");
+  let expanded = !deferHistory || pharmacyTarget(patientId, current).section === "records";
+  let writing = false;
+  const writeLabel = "＋ 訪問の記録を書く";
+  const part = pharmacyPart(title, allowed, () => expanded ? read() : closed, (data, reload) => {
     const save = async (visit, record) => {
       if (!allowed()) return;
+      expanded = true;
       const created = visit?.record_id ? visit.visit_created_at : visit?.created_at;
       const follow = visit?.patient_id === patientId && created != null;
       pending = follow ? {target: {patient: patientId, visit: visit.visit_id, created}, previous: current.workTarget,
@@ -557,6 +562,31 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
       if (pending) pending.retry = true;
       if (allowed()) changed();
     };
+    const reports = documentOpener("pharmacy.visit_report") ?
+      el("button", "従来の報告を確認", "text-button", {type: "button",
+        onclick: () => allowed() && pharmacyOpenRegister(pharmacyTarget(patientId, current), "reports")}) : null;
+    if (data === closed) {
+      const list = el("div", null, "pharmacy-notes", {"data-history-field": "record_id"});
+      list.showOlderRecord = async ({id, key}, active) => {
+        if (!allowed() || !active() || !Number.isSafeInteger(id) || id < 1) return false;
+        const page = await read(id);
+        if (!allowed() || !active() || !list.isConnected || page.records.length !== 1) return false;
+        const [record] = page.records;
+        if (record.patient_id !== patientId || registerRecordKey(record, "record_id") !== key) return false;
+        list.replaceChildren(pharmacyRecordEntry(record, page.limits, save));
+        return true;
+      };
+      const open = write => {
+        if (!allowed() || !list.isConnected) return;
+        expanded = true;
+        writing = write;
+        return reload();
+      };
+      const writer = canDraftClinical() ?
+        el("button", writeLabel, "button", {type: "button", onclick: () => open(true)}) : visitRecordLogin();
+      return el("div", null, "pharmacy-notes-wrap", writer, reports, list,
+        el("button", "訪問の記録を表示", "button", {type: "button", onclick: () => open(false)}));
+    }
     // Consume the selection only after a successful read. A newer choice in a sibling card takes priority.
     const saved = pending?.previous === current.workTarget ? pending : null;
     pending = null;
@@ -577,7 +607,8 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     }
     const direct = !saved && target.section === "records" && target.visit && !matches.length && canDraftClinical();
     const choose = () => chooseRecordVisit(patientId, data, save, target);
-    const add = !direct && canDraftClinical() ? adder("＋ 訪問の記録を書く", choose) : null;
+    const add = !direct && canDraftClinical() ? adder(writeLabel, choose, writing) : null;
+    writing = false;
     let lead;
     if (selected) {
       const entry = pharmacyRecordEntry(selected, data.limits, save);
@@ -602,9 +633,6 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
     for (const record of data.records) {
       if (record.patient_id === patientId && record !== selected) list.append(pharmacyRecordEntry(record, data.limits, save));
     }
-    const reports = documentOpener("pharmacy.visit_report") ?
-      el("button", "従来の報告を確認", "text-button", {type: "button",
-        onclick: () => allowed() && pharmacyOpenRegister(pharmacyTarget(patientId, current), "reports")}) : null;
     const writer = add ? [add.button, add.area] : canDraftClinical() ? null : visitRecordLogin();
     return el("div", null, "pharmacy-notes-wrap", lead, writer, reports, list);
   });

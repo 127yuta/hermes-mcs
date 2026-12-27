@@ -89,7 +89,10 @@ def test_unreadable_older_draft_still_fails_the_sheet_and_only_omits_affected_pa
     # and the history page must still report an unreadable draft instead of silently losing it.
     pages = register()
     after = set(pages)
-    assert before - after == {"pharmacy/visit-records"}
+    assert after == before
+    assert "pharmacy/visit-records" not in after
+    with pytest.raises(sqlite3.OperationalError):
+        homecare_api.read(db, "pharmacy/visit-records", {"patient_id": str(pid)}, registry=REGISTRY)
     primary = pages["pharmacy/previsit-sheet"]
     assert primary["params"] == {**params, "part": "primary"}
     assert "expected_next" not in primary["data"]["sheet"]

@@ -65,11 +65,22 @@ def test_primary_reads_only_selected_record_body_and_never_computes_forecast(db,
         db.row_factory = count
         try:
             sheet = _primary(db, patient)
+            assert seen == ([latest] if size else [])
+            seen.clear()
+            pages = homecare_api.read(db, "patient", {"patient": str(patient), "register": "1"},
+                                      registry=kit.REGISTRY)["register"]
+            assert "pharmacy/visit-records" not in pages
+            assert pages["pharmacy/previsit-sheet"]["data"]["sheet"] == sheet
         finally:
             db.row_factory = original
         assert "expected_next" not in sheet
         assert seen == ([latest] if size else [])
         assert sheet["carryover"]["state"] == ("ok" if size else "none")
+        history = homecare_api.read(db, "pharmacy/visit-records", {"patient_id": str(patient)},
+                                    registry=kit.REGISTRY)["records"]
+        assert len(history) == size
+        if size:
+            assert history[0]["record_id"] == latest
 
 
 def test_primary_checks_the_selected_record_and_full_read_still_detects_old_corruption(db):

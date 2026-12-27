@@ -2081,7 +2081,7 @@ WRITES = {
 }
 
 
-REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports", "visit-records"})
+REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports"})
 
 
 def register_sections(db, ctx, patient_id, *, focus=None):
@@ -2095,7 +2095,7 @@ def register_sections(db, ctx, patient_id, *, focus=None):
                      "requirements": {**patient, "month": visits.site_today()[:7]},
                      "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
-                     "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
+                     "reports": {**by_id, "summary": "1"}, "care-plans": by_id})
     if focus in ("work", "rest"):
         requests = {name: params for name, params in requests.items()
                     if (name in REGISTER_WORK_SECTIONS) == (focus == "work")}
