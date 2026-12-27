@@ -15,8 +15,8 @@ finally:
 def _window(end):
     areas = {
         "mcs_collection": dict(samples=8, last_success_at=end - 2, delay_seconds=3, failures=0),
-        "ai_analysis": dict(samples=10, pending=3, oldest_wait_seconds=8, failures=1),
-        "patient_context": dict(samples=10, pending=1, oldest_wait_seconds=2, stalled=0, updated=9),
+        "ai_analysis": dict(samples=10, pending=3, oldest_wait_seconds=8, failures=0),
+        "patient_context": dict(samples=10, pending=1, oldest_wait_seconds=2, stalled=0, updated=10),
         "notifications": dict(samples=2, delivered=2, unknown=0, failed=0, duplicates=0),
         "local_llm": dict(samples=6, duration_ms=5, memory_bytes=2048, failures=0),
         "database": dict(samples=3, locks=0, integrity_errors=0, foreign_key_errors=0, write_failures=0),
@@ -29,14 +29,40 @@ def _window(end):
 
 
 def _health():
-    return dict(phase="after_update", same_conditions=True, before=_window(1000), after=_window(1200))
+    return dict(phase="after_update", same_conditions=True, before=_window(1000), after=_window(1200),
+                cycle_seconds=60, decisions={})
 
 
 class HealthTest(unittest.TestCase):
+    def test_neither_permanent_failure_nor_subcycle_is_acceptable(self):
+        for area in ("ai_analysis", "local_llm", "notifications", "patient_context"):
+            facts = _health()
+            for side in ("before", "after"):
+                row = facts[side]["areas"][area]
+                if area == "notifications":
+                    row.update(failed=row["samples"], delivered=0)
+                elif area == "patient_context":
+                    row.update(updated=0)
+                else:
+                    row.update(failures=row["samples"])
+            facts["decisions"][area] = "accept"
+            self.assertIn(f"health_{area}_all_failed", check_health(facts)["blockers"])
+        facts = _health()
+        for side in ("before", "after"):
+            facts[side]["areas"]["ai_analysis"]["failures"] = 1
+            facts[side]["areas"]["patient_context"]["updated"] = 9
+        self.assertIn("health_ai_analysis_decision_required", check_health(facts)["blockers"])
+        self.assertIn("health_patient_context_decision_required", check_health(facts)["blockers"])
+        for side in ("before", "after"):
+            facts[side]["window_seconds"] = 1
+        self.assertIn("health_incomplete_cycle", check_health(facts)["blockers"])
+
     def test_rates_and_relative_last_success_use_each_window(self):
         facts = _health()
         facts["phase"] = "after_publish"
+        facts["before"]["areas"]["ai_analysis"]["failures"] = 1
         facts["after"]["areas"]["ai_analysis"].update(samples=40, failures=2)
+        facts["decisions"]["ai_analysis"] = "accept"
         report = check_health(facts)
         self.assertTrue(report["ok"], report["blockers"])
         self.assertEqual(len(report["areas"]), 10)
@@ -101,7 +127,7 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(report["areas"]["notifications"]["regressions"], ["delivery_success_rate", "failure_rate"])
         self.assertEqual(report["areas"]["disk"]["regressions"], ["free_bytes", "growth_bytes"])
         self.assertIn("health_disk_decision_required", report["blockers"])
-        facts["decisions"] = dict(patient_context="accept", disk="accept", notifications="investigate")
+        facts["decisions"].update(patient_context="accept", disk="accept", notifications="investigate")
         self.assertIn("health_notifications_investigate", check_health(facts)["blockers"])
         facts["decisions"]["notifications"] = "accept"
         report = check_health(facts)
@@ -146,10 +172,18 @@ class HealthTest(unittest.TestCase):
 
 def _recovery(**changes):
     return dict(method="C", backup_at=800, restorable=True, foreign_keys_ok=True, loss_scope="none",
+                production_before_sha="1"*40, target_sha="2"*40, update_started_at=790, max_rpo_seconds=600,
                 post_update_inputs=0, external_sends=0, approved=False) | changes
 
 
 class RecoveryTest(unittest.TestCase):
+    def test_backup_is_bound_to_the_upgrade_window_policy_and_both_commits(self):
+        self.assertTrue(check_recovery(_recovery(), before="1"*40, target="2"*40, as_of=900)["ok"])
+        for update in (dict(backup_at=789), dict(backup_at=901), dict(production_before_sha="2"*40),
+                       dict(target_sha="3"*40), dict(update_started_at=None), dict(max_rpo_seconds=99)):
+            self.assertFalse(check_recovery(_recovery(**update), before="1"*40, target="2"*40, as_of=900)["ok"])
+        self.assertFalse(check_recovery(_recovery(), as_of=800 + 300 * 86400)["ok"])
+
     def test_preflight_does_not_assume_future_counts_or_require_restore_approval(self):
         facts = _recovery(phase="before_update")
         del facts["post_update_inputs"], facts["external_sends"]

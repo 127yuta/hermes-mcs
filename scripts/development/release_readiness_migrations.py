@@ -142,7 +142,7 @@ def _fixtures(repo, previous_sha, sha, origins):
     return files
 
 
-def _reuse(origins, files):
+def _reuse(origins, files, proof, candidate):
     """既存の DDL を共有するときは、同じ番号でも生成元が変わっていれば別途照合を求める。"""
     latest = origins["releases"][-1]
 
@@ -159,7 +159,15 @@ def _reuse(origins, files):
             return {path: digest for path, digest in _sources(row).items()
                     if path.startswith("mcs/core/ledger_")}
 
-        _require(inputs(reused[-1]) == inputs(latest))
+        if inputs(reused[-1]) != inputs(latest):
+            # Only the output of the isolated extraction is supplied. Compare it with
+            # the committed shape, independently of the historical source hashes.
+            digest = hashlib.sha256(current).hexdigest()
+            _require(isinstance(proof, dict) and proof.get("release_sha") == latest["commit"]
+                     and proof.get("candidate_sha") == candidate and proof.get("ddl_sha256") == digest
+                     and proof.get("result") == "passed"
+                     and all(type(proof[k]) is int and 0 < proof[k] < 2**53 for k in ("run_id", "attempt")))
+            return {"run_id": proof["run_id"], "attempt": proof["attempt"], "ddl_sha256": digest}
 
 
 def _paths(before, after, previous_tag, target):
@@ -263,7 +271,8 @@ def _homecare(repo, previous_sha, candidate_sha, previous_tag, released, candida
                  for node in ast.walk(test)))
 
 
-def check_migrations(repo: Path, previous_tag: str, previous_sha: str, version: str, candidate_sha: str) -> dict:
+def check_migrations(repo: Path, previous_tag: str, previous_sha: str, version: str, candidate_sha: str,
+                     *, extraction=None) -> dict:
     """直近の正式版を更新元として固定し、合成検証の入力と期待値を静的に照合する。"""
     blockers = []
     result = {"ok": False, "blockers": blockers, "released_counts": dict.fromkeys(_MODULES, 0),
@@ -297,7 +306,9 @@ def check_migrations(repo: Path, previous_tag: str, previous_sha: str, version: 
         with _check(blockers, "migration_fixture_invalid"):
             files = _fixtures(repo, previous_sha, candidate_sha, after)
             with _check(blockers, "migration_ddl_recheck_required"):
-                _reuse(after, files)
+                proof = _reuse(after, files, extraction, candidate_sha)
+                if proof:
+                    result["ddl_extraction"] = proof
         with _check(blockers, "migration_tests_invalid"):
             _tests(repo, candidate_sha, target, after)
     result["ok"] = not blockers

@@ -1,7 +1,7 @@
 """Read the canonical public release and optional exact GitHub workflow observations. Never write."""
 from __future__ import annotations
 
-from release_readiness_git import SHA
+import release_readiness_git as git
 from release_readiness_policy import positive
 from release_readiness_publication import REPO, published_release
 
@@ -20,7 +20,7 @@ def _setting(read, path, key, expected):
     return response[key] == expected
 
 
-def capture(version, facts, *, read=_read):
+def capture(version, facts, *, repo=None, read=_read):
     """Use the same stable-version resolver as the installer and site publisher.
 
     After release, resolve the immediately preceding version again without treating
@@ -49,7 +49,7 @@ def capture(version, facts, *, read=_read):
     ref = api(f"git/ref/tags/{tag}", allow_missing=True)
     if ref and ref["object"]["type"] == "tag":
         oid = ref["object"]["sha"]
-        if not SHA.fullmatch(oid):
+        if not git.SHA.fullmatch(oid):
             raise ValueError("invalid_tag_object")
         api(f"git/tags/{oid}")
     source = facts.get("publication", {})
@@ -61,9 +61,17 @@ def capture(version, facts, *, read=_read):
     publication["github"] = cache
     if facts.get("pins", {}).get("release_sha") and not published:
         main = read("git/ref/heads/main")
-        if (main["ref"] != "refs/heads/main" or main["object"]["type"] != "commit"
-                or main["object"]["sha"] != facts["pins"]["release_sha"]):
+        target = facts["pins"]["release_sha"]
+        head = main["object"]["sha"]
+        if main["ref"] != "refs/heads/main" or main["object"]["type"] != "commit":
             raise ValueError("main_release_mismatch")
+        if head != target:
+            # After tagging, the publisher accepts a newer main that contains the tag.
+            # The first two-site build specifically requires main to remain at v1.5.2.
+            if (not ref or repo is None or version == "1.5.2"
+                    or not git.is_ancestor(repo, target, git.commit(repo, head))):
+                raise ValueError("main_release_mismatch")
+            published_release._pin(api, tag, target, None, None)
     for key, workflow in (("ci", "ci"), ("install", "fresh-install"), ("publisher", "release-publish"),
                           ("build", "careboard-demo")):
         run_id = facts.get("runs", {}).get(key)

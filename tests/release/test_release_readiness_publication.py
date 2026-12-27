@@ -45,6 +45,7 @@ def artifact(number, name, sha):
 def observations(tag=TAG):
     first = tag == "v1.5.2"
     facts = {
+        "immutable_enabled": not first,
         "ci": run(51, "ci", check.LANES, branch=tag),
         "install": run(52, "fresh-install", ("install (standalone)", "install (hermes)"), branch=tag),
         "github": {
@@ -88,6 +89,15 @@ def inspect(facts, tag=TAG):
 
 
 class PublicationTest(unittest.TestCase):
+    def test_mutable_or_unverified_settings_prevent_automatic_publication(self):
+        for setting in (None, 1, False):
+            facts = observations()
+            facts["immutable_enabled"] = setting
+            report = inspect(facts)
+            self.assertTrue(report["tag_checks"])
+            self.assertFalse(report["publish_eligible"])
+            self.assertIn("immutable_setting_unconfirmed", report["blockers"])
+
     def test_success_redacts_responses_and_preserves_inputs(self):
         facts = observations()
         facts["ci"]["run"]["extra"] = facts["manual"]["account"] = "private-synthetic-field"

@@ -32,9 +32,9 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
                  "-c", "core.hooksPath=/dev/null", *args], cwd=cls.repo, env=env, text=True,
             ).strip()
 
-        def snapshot(*parents):
+        def snapshot(*parents, subject="fixture"):
             git("add", ".")
-            return git("commit-tree", git("write-tree"), "-m", "fixture", *parents)
+            return git("commit-tree", git("write-tree"), "-m", subject, *parents)
 
         git("init", "-q", "--template=")
         (cls.repo / "README.md").write_text("旧版\n")
@@ -56,6 +56,8 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
             (cls.repo / path).parent.mkdir(exist_ok=True, parents=True)
             (cls.repo / path).write_text(body)
         cls.sha = snapshot("-p", cls.base)
+        merged = snapshot("-p", cls.sha, subject="Merge pull request #12 from fixture/example")
+        cls.omitted = snapshot("-p", merged, subject="feat: 合成例 (#13)")
         (cls.repo / CODE).unlink()
         (cls.repo / "changes/test.json").write_text(json.dumps(change | {"refs": ["no-such-file.py"]}))
         cls.bad_sha = snapshot("-p", cls.sha)
@@ -82,6 +84,14 @@ class ReleaseReadinessScopeTest(unittest.TestCase):
 
     def check(self, facts=None, sha=None):
         return scope.check_scope(self.repo, VERSION, sha or self.sha, self.facts if facts is None else facts)
+
+    def test_complete_flag_cannot_hide_merged_or_squashed_pulls(self):
+        self.assertEqual(scope.git.pull_numbers(self.repo, self.base, self.omitted), {12, 13})
+        report = self.check(sha=self.omitted)
+        self.assertIn("scope_historical_pull_missing", report["blockers"])
+        self.assertEqual(report["missing_pulls"], [12, 13])
+        empty = dict(self.facts, issues=[], reviews=[], pulls=[])
+        self.assertIn("scope_inventory_empty", self.check(empty)["blockers"])
 
     def test_fixed_candidate_and_filtered_report(self):
         self.facts["issues"][0]["body"] += "合成の自由記述\n"

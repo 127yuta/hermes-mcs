@@ -35,16 +35,32 @@ def plan(mode, version, *, changelog_exists, official, price_days, exception_ver
     release = mode not in ("audit", "notes")
     return {"can_record": release, "new_release": release,
             "can_build": mode == "prepare" and changelog_exists is False,
-            "reuse_version_exception": exception_version == version,
+            "reuse_version_exception": exception_version == version == "1.5.2",
             "drug_confirmed": official is True,
             "price_current": type(price_days) is int and price_days > 21,
             "production_pytest": False}
 
 
-def permissions(source):
+def _target(key, pins):
+    if key == "production":
+        return pins["release_sha"] or pins["candidate_sha"]
+    if key == "restore":
+        return pins["production_before_sha"]
+    if key == "merge":
+        return pins["candidate_sha"]
+    return pins["release_sha"]
+
+
+def permissions(source, pins=None):
     if not isinstance(source, dict) or source.keys() - set(ACTIONS):
         raise ValueError("invalid_approvals")
-    return {k: reference(v) for k, v in source.items()}
+    result = {}
+    for key, item in source.items():
+        if (not isinstance(item, dict) or item.keys() != {"sha", "ref"} or pins is None
+                or not item["sha"] or item["sha"] != _target(key, pins)):
+            raise ValueError("invalid_approval_target")
+        result[key] = {"sha": item["sha"], "ref": reference(item["ref"])}
+    return result
 
 
 def operations(source, prior, pins):
@@ -62,16 +78,28 @@ def operations(source, prior, pins):
         if old == row:
             continue
         if old:
-            if old["status"] in ("unknown", "in_progress") and old["sha"] != sha:
-                raise ValueError("reconcile_previous_target")
-            if old["status"] == "verified" and (old["sha"] == sha or key not in ("production", "restore")):
+            if old["status"] in ("unknown", "in_progress"):
+                if old["sha"] != sha:
+                    raise ValueError("reconcile_previous_target")
+                if status == "in_progress":
+                    raise ValueError("reconcile_previous_operation")
+            restored = prior.get("restore", {}).get("status") == "verified"
+            new_deployment = (key == "production" and status in ("verified", "in_progress")
+                              and (old["sha"] != sha or restored and row["ref"] != old["ref"]))
+            if old["status"] == "verified" and not new_deployment:
                 raise ValueError("operation_already_verified")
         expected = {"production": (pins["candidate_sha"], pins["release_sha"], pins["production_verified_sha"]),
                     "restore": (pins["production_before_sha"],),
                     "merge": (pins["candidate_sha"], pins["merged_sha"])}
-        if sha not in expected.get(key, (pins["release_sha"],)) and not (old and old["sha"] == sha):
+        if sha not in expected.get(key, (pins["release_sha"],)) and not (
+                old and old["sha"] == sha and old["status"] in ("unknown", "in_progress")):
             raise ValueError("wrong_operation_target")
         log[key] = {"status": status, "sha": sha, "ref": reference(row["ref"])}
+    # A fresh, independently receipted application supersedes a confirmed restore.
+    # Keep the restoration intact in the preceding immutable checkpoint.
+    if (prior.get("restore", {}).get("status") == "verified" and log.get("production") != prior.get("production")
+            and log.get("production", {}).get("status") == "verified"):
+        del log["restore"]
     return log
 
 
@@ -96,7 +124,8 @@ def checks(rows, target, required):
         item = {"result": result, "kind": kind, "sha": sha, "ref": reference(row["ref"])}
         if kind == "reused":
             item["reuse_review"] = reference(row.get("reuse_review"))
-            if key in LIVE | {"independent_review", "main_sync", "distribution", "generated_document"}:
+            if key in LIVE | {"independent_review", "main_sync", "distribution", "generated_document",
+                              "version", "upgrade", "restore_test", "fresh_install"}:
                 raise ValueError("requires_exact_evidence")
         elif sha != target:
             raise ValueError("wrong_evidence_target")
@@ -154,14 +183,16 @@ def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publicatio
     verified = {k for k, row in log.items() if row["status"] == "verified"}
 
     def allowed(action):
+        approval = permissions.get(action)
+        bound = isinstance(approval, dict) and approval.get("sha") == _target(action, pins) and approval.get("ref")
         return ["check_" + action + "_receipt" if action in verified else
-                "confirm_" + action + "_scope" if action not in permissions or mode != "operate"
+                "confirm_" + action + "_scope" if not bound or mode != "operate"
                 else "review_" + action + "_preconditions"]
 
     if not acceptance["PRODUCTION_VERIFIED"]:
         if not prepared:
             return ["verify_recovery_plan"]
-        if log.get("production", {}).get("sha") != (pins["release_sha"] or pins["candidate_sha"]):
+        if "restore" in verified or log.get("production", {}).get("sha") != _target("production", pins):
             verified.discard("production")
         return allowed("production")
     if not pins["merged_sha"]:
@@ -172,6 +203,8 @@ def next_steps(mode, acceptance, pins, permissions, log, *, prepared, publicatio
         if not publication["refs"].get("tag_object"):
             if "tag_reference" in publication["blockers"] and ("tag" in verified or publication.get("tag_exists")):
                 return ["reconcile_tag"]
+            if {"publisher_config", "publisher_inputs", "immutable_setting_unconfirmed"} & set(publication["blockers"]):
+                return ["check_publisher_settings"]
             return allowed("tag")
         if not acceptance["PUBLISH_ELIGIBLE"]:
             return ["check_tag_ci_and_publisher"]

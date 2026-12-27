@@ -56,6 +56,13 @@ def changed(repo: Path, older: str, newer: str) -> set[str]:
     return set(raw.decode().split("\0")) - {""}
 
 
+def pull_numbers(repo: Path, older: str, newer: str) -> set[int]:
+    """Extract GitHub merge and squash subject numbers without retaining commit text."""
+    subjects = _run(repo, "log", "--no-patch", "--format=%s", _sha(older) + ".." + _sha(newer), "--")
+    pattern = rb"(?:^Merge pull request #([1-9][0-9]{0,9})\b|\(#([1-9][0-9]{0,9})\)$)"
+    return {int(match[1] or match[2]) for match in re.finditer(pattern, subjects, re.M)}
+
+
 @lru_cache(maxsize=6)
 def tree(repo: Path, sha: str) -> dict[str, tuple[str, str, int]]:
     """Map repository-relative names to mode, object id and length. Keep non-files visible."""

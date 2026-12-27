@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import io
 import os
 from pathlib import Path
 import sys
@@ -57,6 +58,9 @@ class PolicyTest(unittest.TestCase):
 
     def test_exception_does_not_propagate(self):
         self.assertFalse(plan(exception_version="1.5.2")["reuse_version_exception"])
+        self.assertFalse(plan(exception_version=VERSION)["reuse_version_exception"])
+        self.assertTrue(policy.plan("prepare", "1.5.2", changelog_exists=False, official=True,
+                                    price_days=22, exception_version="1.5.2")["reuse_version_exception"])
 
     def test_existing_changelog(self):
         self.assertFalse(plan(changelog_exists=True)["can_build"])
@@ -104,6 +108,40 @@ class PolicyTest(unittest.TestCase):
                                   prepared=True, publication={"refs": {}, "blockers": []})
         self.assertEqual(steps, ["confirm_tag_scope"])
 
+    def test_each_approval_is_bound_to_its_intended_commit(self):
+        tag = {"tag": {"ref": "issue:1", "sha": FINAL}}
+        self.assertEqual(policy.permissions(tag, PINS), tag)
+        for stale in ({"tag": "issue:1"}, {"tag": {"ref": "issue:1", "sha": NEW}}):
+            with self.assertRaisesRegex(ValueError, "invalid_approval_target"):
+                policy.permissions(stale, PINS)
+        accepted = {"TECHNICAL_ACCEPTED": True, "PRODUCTION_VERIFIED": True}
+        for code in ("immutable_setting_unconfirmed", "publisher_config", "publisher_inputs"):
+            self.assertEqual(policy.next_steps("operate", accepted, PINS, tag, {}, prepared=True,
+                                               publication={"refs": {}, "blockers": [code]}),
+                             ["check_publisher_settings"])
+
+    def test_confirmed_restore_requires_fresh_application_and_fresh_observations(self):
+        applied = {"production": {"sha": NEW, "ref": "receipt:1", "status": "verified"}}
+        undo = {"restore": {"sha": OLD, "ref": "receipt:2", "status": "verified"}}
+        log = policy.operations(undo, applied, PINS)
+        facts = {"production_at": 1200,
+                 "recovery": dict(method="D", phase="after_update", loss_scope="bounded", backup_at=1180,
+                                  production_before_sha=OLD, target_sha=NEW, update_started_at=1170,
+                                  max_rpo_seconds=300, restorable=True, foreign_keys_ok=True, post_update_inputs=5,
+                                  inputs_preserved=True, reintegration_verified=True, external_sends=0)}
+        checks = {key: passed() for key in policy.LIVE}
+        window = {"ok": True, "blockers": [], "before_end_at": 1100, "after_end_at": 1300, "window_seconds": 100}
+        with patch.object(ready, "_health", side_effect=[window, {"ok": False}] * 3):
+            self.assertFalse(ready._production(facts, PINS, NEW, checks, FIXED)["blockers"])
+            record = ready._production(facts, PINS, NEW, checks, FIXED, log=log)
+            self.assertTrue({"restore_inputs_present", "restore_approval_missing", "production_restored"}
+                            <= set(record["blockers"]))
+            self.assertEqual(policy.operations(applied, log, PINS), log)
+            fresh = {"production": dict(applied["production"], ref="receipt:3")}
+            self.assertEqual(policy.operations(fresh, log, PINS), fresh)
+            with self.assertRaisesRegex(ValueError, "reapplication_unverified"):
+                ready._production(facts, PINS, NEW, checks, FIXED, log=fresh, prior={"production": record})
+
     def test_unknown_write(self):
         writing = {"publish": {"sha": FINAL, "status": "unknown", "ref": "release:9"}}
         log = policy.operations(writing, {}, PINS)
@@ -112,6 +150,11 @@ class PolicyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "previous_target"):
             policy.operations({"publish": dict(writing["publish"], sha=NEW)}, log, PINS)
         self.assertEqual(policy.operations({}, log, PINS), log)
+        start = {"publish": dict(writing["publish"], status="in_progress")}
+        with self.assertRaisesRegex(ValueError, "reconcile_previous_operation"):
+            policy.operations(start, log, PINS)
+        absent = policy.operations({"publish": dict(writing["publish"], status="absent")}, log, PINS)
+        self.assertEqual(policy.operations(start, absent, PINS), start)
 
     def test_no_replay(self):
         done = {"tag": {"sha": FINAL, "status": "verified", "ref": "run:1"}}
@@ -132,6 +175,21 @@ class PolicyTest(unittest.TestCase):
 
 
 class InventoryTest(unittest.TestCase):
+    def test_reuse_requires_current_cycle_and_unaffected_inputs(self):
+        for key in ("version", "upgrade", "restore_test", "fresh_install"):
+            with self.assertRaisesRegex(ValueError, "requires_exact_evidence"):
+                policy.checks({key: passed(kind="reused", reuse_review="review:1")}, NEW, {key})
+        evidence = {"hermes-integration": passed(kind="reused", reuse_review="review:1")}
+        with (patch.object(inventory.git, "commit", side_effect=lambda _, sha: sha),
+              patch.object(inventory.git, "is_ancestor", return_value=True),
+              patch.object(inventory.git, "changed", return_value={"README.md"}) as changed):
+            self.assertFalse(inventory.reuse_blockers(ROOT, OLD, FINAL, evidence))
+            self.assertIn("unrelated_evidence_hermes-integration",
+                          inventory.reuse_blockers(ROOT, NEW, FINAL, evidence))
+            changed.return_value = {"mcs/core/ledger.py"}
+            self.assertIn("outdated_evidence_hermes-integration",
+                          inventory.reuse_blockers(ROOT, OLD, FINAL, evidence))
+
     def test_postmerge_delta(self):
         with (patch.object(inventory.git, "commit"), patch.object(inventory.git, "is_ancestor", return_value=True),
               patch.object(inventory, "manifest_matches", return_value=True),
@@ -204,6 +262,64 @@ class StateTest(unittest.TestCase):
         self.assertEqual(state.load(self.folder), (old, []))
         self.assertFalse((self.folder / "revision-000001.json").exists())
 
+    def test_assess_reads_unknown_operations_without_writing(self):
+        unknown = {"tag": {"sha": FINAL, "status": "unknown", "ref": "run:4"}}
+        saved = state.save(self.folder, dict(snapshot(), operations=unknown), 0)
+        with patch.object(ready, "assess", return_value={"blockers": ["reconcile_tag"]}) as call:
+            args = ["--state-root", str(self.root), "assess", "--mode", "operate",
+                    "--version", VERSION, "--candidate-sha", NEW, "--online"]
+            self.assertEqual(ready.command(args)[1], 2)
+            self.assertEqual(call.call_args.kwargs["prior"]["operations"], unknown)
+        self.assertEqual(state.load(self.folder), (saved, []))
+
+    def test_offline_reconciliation_preserves_registration_and_locked_sha(self):
+        prior = snapshot()
+        pin = {"tag": "v1.5.2", "commit": OLD, "release_id": 1, "tag_object": OLD}
+        prior["inventory"]["previous"] = pin
+        prior["publication"]["tag_exists"] = True
+        self.assertEqual(ready._previous_snapshot({"tag": pin["tag"], "commit": OLD}, prior, False), pin)
+        with self.assertRaisesRegex(ValueError, "previous_release_changed"):
+            ready._previous_snapshot(pin | {"release_id": 4}, prior, True)
+        with self.assertRaisesRegex(ValueError, "tagged_target_changed"):
+            ready._resume_pins(PINS | {"release_sha": None}, NEW, prior, {})
+        fixed = PINS | {"production_before_sha": "4"*40}
+        with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
+            ready._resume_pins(fixed, NEW, prior, {})
+        ready._resume_pins(fixed, NEW, prior, {"before_correction": "decision:aaaa0000-aaaa-0000-0000-aaaa00000000"})
+
+    def test_first_interrupted_record_only_cleans_recognized_temporary_files(self):
+        path = self.folder / ".release-tmp-abc12345"
+        path.write_bytes(b"partial")
+        path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "state_missing"):
+            state.load(self.folder)
+        self.assertTrue(path.is_file())
+        self.assertEqual(state.load(self.folder, repair=True), (None, []))
+        self.assertFalse(path.exists())
+        unrelated = self.folder / "other"
+        unrelated.touch()
+        with self.assertRaisesRegex(ValueError, "state_missing"):
+            state.load(self.folder, repair=True)
+        self.assertTrue(unrelated.is_file())
+
+    def test_report_distinguishes_empty_disabled_and_missing_baselines(self):
+        data = snapshot()
+        data["production"]["after_update"]["areas"] = {
+            "local_llm": {"status": "not_applicable"}, "notifications": {"status": "no_observations"},
+            "patient_context": {"status": "no_baseline"}}
+        state.save(self.folder, data, 0)
+        report = (self.folder / "report.md").read_text()
+        for label in ("観測対象なし（0件）", "対象外", "比較元なし"):
+            self.assertIn(label, report)
+
+    def test_only_known_diagnostic_codes_are_printed(self):
+        for error, code in (("main_release_mismatch", "main_release_mismatch"),
+                            ("private details", "unverified_input_or_state")):
+            with patch.object(ready, "command", side_effect=ValueError(error)), patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(ready.main([]), 1)
+                self.assertIn(code, err.getvalue())
+                self.assertNotIn("private details", err.getvalue())
+
     def test_untrusted_paths_and_permissions(self):
         for root in (ROOT / "record", Path.home() / ".mcs" / "record", Path("relative")):
             with self.assertRaises(ValueError):
@@ -272,6 +388,15 @@ class ResolverTest(unittest.TestCase):
         previous, released, _ = ready.github.capture(VERSION, {}, read=read)
         self.assertEqual(previous, prior)
         self.assertIsNone(released)
+        responses["git/ref/heads/main"] = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": FINAL}}
+        inputs = {"pins": {"release_sha": NEW}}
+        with (patch.object(ready.git, "commit", return_value=FINAL),
+              patch.object(ready.git, "is_ancestor", return_value=True) as ancestor):
+            ready.github.capture(VERSION, inputs, read=read, repo=ROOT)
+            ancestor.assert_called_once_with(ROOT, NEW, FINAL)
+            ancestor.return_value = False
+            with self.assertRaisesRegex(ValueError, "main_release_mismatch"):
+                ready.github.capture(VERSION, inputs, read=read, repo=ROOT)
 
     def test_actual_production_requires_bounded_windows(self):
         facts = {"recovery": {"method": "C", "phase": "after_update", "loss_scope": "none", "backup_at": 501,

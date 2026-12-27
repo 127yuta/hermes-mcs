@@ -187,6 +187,9 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     config = _object(facts.get("config"))
     settings = _passed(config, ("main_only", *REQUIRED_VARS))
     inputs = _passed(config, PUBLISH_INPUTS)
+    immutable_ready = facts.get("immutable_enabled") is True
+    if not first and not immutable_ready:
+        blockers.append("immutable_setting_unconfirmed")
     if not first and not settings:
         blockers.append("publisher_config")
     if not first and not inputs:
@@ -238,7 +241,7 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     manual_verified = delivered and "manual" in refs and (first or registered)
     return {
         "tag_exists": _object(facts.get("github")).get(f"git/ref/tags/{tag}") is not None,
-        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs,
+        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs and immutable_ready,
         "github_verified": release is not None and verified, "publication_verified": registered,
         "demo_verified": demo_verified, "manual_verified": manual_verified,
         "first_delivery_verified": first and demo_verified and manual_verified and "first_delivery" not in blockers,

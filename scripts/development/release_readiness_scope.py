@@ -383,11 +383,17 @@ def check_scope(repo: Path, version: str, candidate_sha: str, facts: dict) -> di
         documents = _documents(repo, sha, version, files)
     except ValueError:
         return {"ok": False, "blockers": ["scope_candidate_unverified"]}
+    missing_pulls = []
     try:
         if (not isinstance(base, str) or not git.SHA.fullmatch(base)
                 or base == sha or not git.is_ancestor(repo, git.commit(repo, base), sha)):
             raise ValueError
         changed = git.changed(repo, base, sha)
+        missing_pulls = sorted(git.pull_numbers(repo, base, sha) - included)
+        if missing_pulls:
+            blockers.add("scope_historical_pull_missing")
+        if not included and not issues and changed:
+            blockers.add("scope_inventory_empty")
     except ValueError:
         blockers.add("scope_base_unverified")
         changed = set()
@@ -410,6 +416,7 @@ def check_scope(repo: Path, version: str, candidate_sha: str, facts: dict) -> di
     return {
         "ok": not blockers, "blockers": sorted(blockers), "issues": results,
         "counts": {s: sum(i["status"] == s for i in results) for s in STATUSES},
-        "pulls": sorted(included), "changes": {"total": total, "resolved": len(records)},
+        "pulls": sorted(included), "missing_pulls": missing_pulls,
+        "changes": {"total": total, "resolved": len(records)},
         "claims": claims,
     }

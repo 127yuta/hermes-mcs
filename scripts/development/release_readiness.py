@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_readiness_git as git  # noqa: E402
 import release_readiness_github as github  # noqa: E402
 from release_readiness_health import check_health, check_recovery  # noqa: E402
-from release_readiness_inventory import PINS, inventory  # noqa: E402
+from release_readiness_inventory import PINS, inventory, reuse_blockers  # noqa: E402
 from release_readiness_migrations import check_migrations  # noqa: E402
 import release_readiness_policy as policy  # noqa: E402
 from release_readiness_publication import PUBLISH_INPUTS, check_publication, published_release  # noqa: E402
@@ -22,12 +22,23 @@ import release_readiness_state as state  # noqa: E402
 
 FIELDS = {"pins", "approvals", "operations", "evidence", "references", "scope", "publication", "runs",
           "official_confirmed", "price_days", "exception_version", "recovery", "after_update", "after_publish",
-          "production_at", "published_at"}
+          "production_at", "published_at", "ddl_extraction"}
+
+_DIAGNOSTICS = frozenset({
+    "invalid_version", "invalid_request", "invalid_approval_target", "invalid_origin", "invalid_pin",
+    "main_release_mismatch", "previous_release_changed", "historical_pin_changed", "previous_changed",
+    "conflicting_pin", "tag_mismatch", "tagged_target_changed", "target_superseded", "release_resolver_unavailable",
+    "operation_already_verified", "reconcile_previous_target", "reconcile_previous_operation",
+    "reapplication_unverified", "wrong_operation_target", "wrong_evidence_target", "requires_exact_evidence",
+    "stale_revision", "stale_or_incomplete_checkpoint", "repair_views_first", "unsafe_directory", "unsafe_file",
+    "state_inside_checkout", "state_missing", "corrupt_state", "broken_history", "read_only_mode",
+    "git_unverified", "git_unavailable", "previous_required", "invalid_reference", "facts_too_large",
+})
 
 
 def _observations(repo, version, target, facts, online, previous_tag):
     if online:
-        previous, release, observations = github.capture(version, facts)
+        previous, release, observations = github.capture(version, facts, repo=repo)
         if previous_tag and previous["tag"] != previous_tag:
             raise ValueError("previous_changed")
     else:
@@ -73,8 +84,7 @@ def _health(source, phase, target, now):
     return result
 
 
-def _production(facts, pins, target, checks, now):
-    recovery = check_recovery(facts.get("recovery", {}))
+def _production(facts, pins, target, checks, now, *, log=None, prior=None, approvals=None):
     update = _health(facts.get("after_update"), "after_update", target, now)
     post = _health(facts.get("after_publish"), "after_publish", target, now)
     applied = facts.get("production_at")
@@ -82,8 +92,29 @@ def _production(facts, pins, target, checks, now):
     for stamp in (applied, published):
         if stamp is not None and (not policy.positive(stamp) or stamp > now.timestamp()):
             raise ValueError("invalid_time")
+    log = log or {}
+    before = pins["production_before_sha"]
+    recovery = check_recovery(facts.get("recovery", {}), before=before, target=target,
+                              as_of=applied or int(now.timestamp()))
     backup = recovery.get("backup_at")
+    if not before or before == target:
+        recovery["blockers"].append("production_before_unverified")
+        recovery["ok"] = False
+    restore = log.get("restore", {}).get("status")
+    previous_restore = prior["production"].get("restored_at") if prior else None
+    restored_at = None
+    if restore == "verified":
+        restored_at = previous_restore or int(now.timestamp())
+    elif previous_restore and (not applied or applied <= previous_restore or not backup or backup <= previous_restore):
+        raise ValueError("reapplication_unverified")
     blockers = recovery["blockers"] + update["blockers"]
+    if restore in ("verified", "unknown", "in_progress"):
+        blockers.append("production_restored" if restored_at else "production_restore_unconfirmed")
+        blockers.extend(recovery["restore_blockers"])
+        if not (approvals or {}).get("restore"):
+            blockers.append("restore_scope_unconfirmed")
+    if log.get("production", {}).get("status") in ("in_progress", "unknown", "absent"):
+        blockers.append("application_not_confirmed")
     if not backup or backup > (applied or now.timestamp()):
         blockers.append("backup_time_unverified")
         recovery["ok"] = False
@@ -101,8 +132,38 @@ def _production(facts, pins, target, checks, now):
             observed["blockers"].append("wrong_" + phase + "_interval")
             if phase == "update":
                 blockers.append("wrong_update_interval")
-    return {"applied_at": applied, "published_at": published, "recovery": recovery, "after_update": update,
+    return {"applied_at": applied, "published_at": published, "restored_at": restored_at,
+            "recovery": recovery, "after_update": update,
             "after_publish": post, "blockers": sorted(set(blockers))}
+
+
+def _resume_pins(pins, candidate, prior, refs):
+    """Carry historical facts, never an earlier decision or live verification."""
+    if not prior:
+        return
+    old = prior["pins"]
+    fixed = (old["published_sha"] or prior["publication"].get("tag_exists")
+             or any(prior["operations"].get(action, {}).get("status") in ("verified", "in_progress", "unknown")
+                    for action in ("tag", "publish")))
+    if fixed and (candidate != old["candidate_sha"] or pins["release_sha"] != old["release_sha"]
+                  or pins["merged_sha"] != old["merged_sha"]):
+        raise ValueError("tagged_target_changed")
+    if old["production_before_sha"] and old["production_before_sha"] != pins["production_before_sha"]:
+        correction = refs.get("before_correction")
+        if (not pins["production_before_sha"] or not correction
+                or not policy.reference(correction).startswith("decision:")):
+            raise ValueError("historical_pin_changed")
+
+
+def _previous_snapshot(previous, prior, online):
+    if not prior:
+        return previous
+    old = prior["inventory"]["previous"]
+    if (any(previous[k] != old[k] for k in ("tag", "commit"))
+            or online and old.get("tag_object") and previous != old):
+        raise ValueError("previous_release_changed")
+    # Local history cannot re-establish the public release ID or tag object.
+    return previous if online else old
 
 
 def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=False, prior=None, now=None):
@@ -114,28 +175,43 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
     extra = facts.get("pins", {})
     if not isinstance(extra, dict) or extra.keys() - set(PINS):
         raise ValueError("invalid_pin")
+    refs = facts.get("references", {})
+    if not isinstance(refs, dict) or refs.keys() - {
+            "acceptance", "registration", "approval", "business_review", "before_correction"}:
+        raise ValueError("unknown_reference")
     pins = dict.fromkeys(PINS) | extra
+    if prior:
+        for key in ("production_before_sha", "merged_sha", "release_sha"):
+            if key not in extra and (key == "production_before_sha" or candidate == prior["pins"]["candidate_sha"]):
+                pins[key] = prior["pins"][key]
+    _resume_pins(pins, candidate, prior, refs)
     target = pins["release_sha"] or candidate
     for sha in (candidate, target, *(v for v in pins.values() if v is not None)):
         if not isinstance(sha, str) or not git.SHA.fullmatch(sha):
             raise ValueError("invalid_sha")
-    previous, released, observations = _observations(repo, version, target, facts, online, previous_tag)
+    previous, released, observations = _observations(repo, version, target, facts | {"pins": pins}, online, previous_tag)
+    previous = _previous_snapshot(previous, prior, online)
+    published = released["commit"] if released else None
+    if prior and prior["pins"]["published_sha"]:
+        if online and published != prior["pins"]["published_sha"]:
+            raise ValueError("historical_pin_changed")
+        published = prior["pins"]["published_sha"]
     derived = {"candidate_sha": candidate, "previous_release_sha": previous["commit"],
-               "published_sha": released["commit"] if released else None}
+               "published_sha": published}
     for key, value in derived.items():
         if pins[key] and pins[key] != value:
             raise ValueError("conflicting_pin")
         pins[key] = value
-    if prior:
-        for key in ("previous_release_sha", "production_before_sha", "published_sha"):
-            if prior["pins"][key] and pins[key] != prior["pins"][key]:
-                raise ValueError("historical_pin_changed")
-        if prior["inventory"]["previous"].get("tag_object") and previous != prior["inventory"]["previous"]:
-            raise ValueError("previous_release_changed")
+    approvals = policy.permissions(facts.get("approvals", {}), pins)
+    log = policy.operations(facts.get("operations", {}), prior["operations"] if prior else {}, pins)
+    if (log.get("restore", {}).get("status") in ("verified", "in_progress", "unknown")
+            or log.get("production", {}).get("status") in ("in_progress", "unknown", "absent")):
+        pins["production_verified_sha"] = None
     data = inventory(repo, pins)
     data["previous"] = previous
     data["online"] = online
-    data["migrations"] = check_migrations(repo, previous["tag"], previous["commit"], version, target)
+    data["migrations"] = check_migrations(repo, previous["tag"], previous["commit"], version, target,
+                                          extraction=facts.get("ddl_extraction"))
     data["scope"] = _scope(repo, version, target, previous["commit"], facts.get("scope"))
     changelog = git.blob(repo, target, "CHANGELOG.md").decode()
     plan = policy.plan(mode, version, changelog_exists=bool(re.search(r"^## \[" + re.escape(version) + r"\]", changelog, re.M)),
@@ -143,9 +219,7 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
                        exception_version=facts.get("exception_version"))
     required = policy.required_checks(data["comparisons"], bool(pins["merged_sha"]))
     checks, pending = policy.checks(facts.get("evidence", {}), target, required)
-    for key, check in checks.items():
-        if check.get("kind") == "reused" and not git.is_ancestor(repo, git.commit(repo, check["sha"]), target):
-            pending.append("unrelated_evidence_" + key)
+    pending.extend(reuse_blockers(repo, previous["commit"], target, checks))
     technical = [b for b in data["blockers"] if b not in ("verify_final_in_production", "published_sha_mismatch")]
     technical += data["migrations"]["blockers"] + data["scope"]["blockers"] + pending
     if not online:
@@ -160,20 +234,13 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
                 or facts.get("published_at", int(stamp.timestamp())) != int(stamp.timestamp())):
             raise ValueError("publication_time_mismatch")
         facts = facts | {"published_at": int(stamp.timestamp())}
-    production = _production(facts, pins, target, checks, now)
+    production = _production(facts, pins, target, checks, now, log=log, prior=prior, approvals=approvals)
     publication = check_publication(version, pins["release_sha"], observations, now=now)
     publication["immutable_enabled"] = observations.get("immutable_enabled") if online else None
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
-    if version != "1.5.2" and publication["immutable_enabled"] is not True:
-        publication["blockers"].append("immutable_setting_unconfirmed")
     if not released or pins["published_sha"] != pins["release_sha"]:
         for key in ("publication_verified", "github_verified", "demo_verified", "manual_verified", "first_delivery_verified"):
             publication[key] = False
-    approvals = policy.permissions(facts.get("approvals", {}))
-    log = policy.operations(facts.get("operations", {}), prior["operations"] if prior else {}, pins)
-    refs = facts.get("references", {})
-    if refs.keys() - {"acceptance", "registration", "approval", "business_review"}:
-        raise ValueError("unknown_reference")
     acceptance = policy.decide(technical=not technical, production=not production["blockers"],
                                final=online and pins["release_sha"], publication=publication)
     blockers = technical + data["blockers"] + production["blockers"] + publication["blockers"]
@@ -261,9 +328,9 @@ def command(argv):
     if recording and args.mode in ("audit", "notes"):
         raise ValueError("read_only_mode")
     previous = None
-    if recording:
+    if args.mode != "notes":
         previous, stale = state.load(folder)
-        if stale or args.revision != (previous["revision"] if previous else 0):
+        if stale or recording and args.revision != (previous["revision"] if previous else 0):
             raise ValueError("stale_or_incomplete_checkpoint")
     result = assess(repo, version, args.candidate_sha, _read_facts(args.facts), mode=args.mode,
                     previous_tag=args.previous_tag, online=args.online, prior=previous)
@@ -277,9 +344,12 @@ def main(argv=None):
     try:
         result, code = command(argv)
     except (OSError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OverflowError,
-            ValueError, published_release.GitHubError):
+            ValueError, published_release.GitHubError) as exc:
         # Never render subprocess stderr, user-supplied fields or host paths on failure.
-        print('{"error":"unverified_input_or_state","action":"check_pins_facts_and_revision"}', file=sys.stderr)
+        reason = str(exc) if type(exc) is ValueError and str(exc) in _DIAGNOSTICS else "unverified_input_or_state"
+        if isinstance(exc, published_release.GitHubError):
+            reason = "github_unavailable"
+        print(json.dumps({"error": reason, "action": "check_pins_facts_and_revision"}), file=sys.stderr)
         return 1
     print(json.dumps(result, ensure_ascii=False, sort_keys=True, indent=2))
     return code

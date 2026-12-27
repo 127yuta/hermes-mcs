@@ -1,5 +1,7 @@
 """更新・公開前後の集計値と復旧手順の記録を評価する。実機の参照や復元は行わない。"""
 
+from release_readiness_git import SHA
+
 # samples は各領域で確認した対象の数。まちそいは起動と操作、バックアップは検証までを1回とする。
 HEALTH_METRICS = {
     "mcs_collection": ("last_success_at", "delay_seconds", "failures"),
@@ -127,9 +129,13 @@ def _compare(area, before, after, decision, comparable):
         blockers.append(status)
     if unsafe:
         blockers.append("unsafe")
-    # 更新前の対象が0件でも、更新後の失敗を「観測対象なし」にしない。
-    review = status == "degraded" or (status == "no_baseline" and (
-        after.get("failure_rate", 0) > 0 or after.get("update_success_rate", 1) < 1))
+    # 以前から全件失敗している場合も、差がないことを正常とみなさない。
+    failures = max((after.get(k, 0) for k in ("failures", "failed", "missed", "operation_errors")), default=0)
+    if "updated" in after:
+        failures = after["samples"] - after["updated"]
+    if failures and failures == after["samples"]:
+        blockers.append("all_failed")
+    review = status == "degraded" or failures > 0
     if decision not in (None, "accept", "investigate", "hold"):
         blockers.append("invalid_decision")
         decision = None
@@ -150,7 +156,8 @@ def check_health(facts: dict) -> dict:
         blockers.append("health_phase_invalid")
         phase = None
     decisions = _fields(facts.get("decisions"))
-    if (set(facts) - {"phase", "before", "after", "same_conditions", "decisions"}
+    cycle = facts.get("cycle_seconds")
+    if (set(facts) - {"phase", "before", "after", "same_conditions", "decisions", "cycle_seconds"}
             or not isinstance(facts.get("decisions", {}), dict)
             or decisions.keys() - HEALTH_METRICS.keys()):
         blockers.append("health_fields_invalid")
@@ -169,6 +176,10 @@ def check_health(facts: dict) -> dict:
             end = length = None
         windows.append({"end_at": end, "window_seconds": length, "areas": areas})
     old, new = windows
+    # Use the installation's actual collection interval (configured in minutes).
+    if (not _integer(cycle, 60) or (old["window_seconds"] or 0) < cycle
+            or (new["window_seconds"] or 0) < cycle):
+        blockers.append("health_incomplete_cycle")
     if old["end_at"] and new["end_at"] and (
             old["window_seconds"] != new["window_seconds"]
             or old["end_at"] > new["end_at"] - new["window_seconds"]):
@@ -184,14 +195,14 @@ def check_health(facts: dict) -> dict:
     return {"ok": not blockers, "blockers": blockers, "phase": phase, "areas": results,
             "same_conditions": facts.get("same_conditions") is True,
             "before_end_at": old["end_at"], "after_end_at": new["end_at"],
-            "window_seconds": new["window_seconds"]}
+            "cycle_seconds": cycle if _integer(cycle, 60) else None, "window_seconds": new["window_seconds"]}
 
 
 _PROOFS = ("restorable", "foreign_keys_ok", "code_rollback_verified", "settings_rollback_verified",
            "duplicate_prevention", "inputs_preserved", "reintegration_verified", "approved")
 
 
-def check_recovery(facts: dict) -> dict:
+def check_recovery(facts: dict, *, before=None, target=None, as_of=None) -> dict:
     """復旧方式の準備と復元時の保留条件を区別する。結果は復元の許可にはならない。"""
     facts = _fields(facts)
     phase = facts.get("phase", "after_update")
@@ -210,17 +221,31 @@ def check_recovery(facts: dict) -> dict:
         blockers.append("recovery_loss_unknown")
 
     if (set(facts) - {"phase", "method", "loss_scope", "backup_at", "post_update_inputs",
+                      "production_before_sha", "target_sha", "update_started_at", "max_rpo_seconds",
                       "external_sends", *_PROOFS}
             or any(type(facts[k]) is not bool for k in _PROOFS if facts.get(k) is not None)):
         blockers.append("recovery_fields_invalid")
     evidence = {k: facts[k] if type(facts.get(k)) is bool else None for k in _PROOFS}
-    for key in ("backup_at", "post_update_inputs", "external_sends"):
+    for key, expected in (("production_before_sha", before), ("target_sha", target)):
         value = facts.get(key)
-        if not _integer(value, 1 if key == "backup_at" else 0):
-            if key == "backup_at" or phase != "before_update" or value is not None:
+        if not isinstance(value, str) or not SHA.fullmatch(value) or expected is not None and expected != value:
+            blockers.append("recovery_" + key + "_unconfirmed")
+            value = None
+        evidence[key] = value
+    if evidence["production_before_sha"] == evidence["target_sha"]:
+        blockers.append("recovery_same_revision")
+    for key in ("backup_at", "update_started_at", "max_rpo_seconds", "post_update_inputs", "external_sends"):
+        value = facts.get(key)
+        future_count = key in ("post_update_inputs", "external_sends")
+        if not _integer(value, 0 if future_count else 1):
+            if not future_count or phase != "before_update" or value is not None:
                 blockers.append(f"recovery_{key}_unconfirmed")
             value = None
         evidence[key] = value
+    stamp, start, limit = (evidence[k] for k in ("backup_at", "update_started_at", "max_rpo_seconds"))
+    if (stamp and start and stamp < start) or (stamp and limit and as_of is not None
+                                               and not 0 <= as_of - stamp <= limit):
+        blockers.append("recovery_backup_not_fresh")
 
     required = ["restorable", "foreign_keys_ok"]
     if method in ("A", "B"):

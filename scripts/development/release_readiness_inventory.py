@@ -15,6 +15,11 @@ try:
     import release_owner_source as owner
 finally:
     sys.path.pop(0)
+sys.path.insert(0, str(ROOT / "ci"))
+try:
+    import ci_scope
+finally:
+    sys.path.pop(0)
 
 PINS = ("previous_release_sha", "production_before_sha", "candidate_sha", "production_verified_sha",
         "merged_sha", "release_sha", "published_sha")
@@ -88,6 +93,42 @@ def classify(repo: Path, old: str, new: str) -> dict:
         needs.add("distribution")
     return {"from": old, "to": new, "files": len(paths), "categories": dict(sorted(counts.items())),
             "source_changes": sources, "extra_checks": sorted(needs), "reapply": old != new}
+
+
+def _affected(repo, source, target, key):
+    paths = git.changed(repo, source, target)
+    if not paths:
+        return False
+    if key == "macos":
+        changes = [("M", path) for path in paths]
+        return ci_scope.classify_macos(changes, "full", set())[0] != "skip"
+    if key in {"standalone-sdk", "hermes-integration", "incident-gates"}:
+        return any(not ci_scope.is_doc_path(path) for path in paths)
+    if key in FOCUS:
+        delta = classify(repo, source, target)
+        if set(delta["categories"]) & {"configuration", "unclassified", "migration"}:
+            return True
+        if key in delta["extra_checks"]:
+            return True
+        # Shared code and tests without a specific owner can affect every area.
+        return any(not ci_scope.is_doc_path(path) and path != owner.MANIFEST_PATH and
+                   not any(re.search(p, path.lower()) for p in FOCUS.values()) for path in paths)
+    return True
+
+
+def reuse_blockers(repo, previous, target, checks):
+    """A reviewed reuse must belong to this release and still cover the changed files."""
+    blockers = []
+    for key, check in checks.items():
+        if check.get("kind") != "reused":
+            continue
+        source = git.commit(repo, check["sha"])
+        if (source == previous or not git.is_ancestor(repo, previous, source)
+                or not git.is_ancestor(repo, source, target)):
+            blockers.append("unrelated_evidence_" + key)
+        elif _affected(repo, source, target, key):
+            blockers.append("outdated_evidence_" + key)
+    return blockers
 
 
 def manifest_matches(repo: Path, sha: str) -> bool:

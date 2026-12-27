@@ -164,6 +164,20 @@ class MigrationCheckTest(unittest.TestCase):
         latest["dependencies"][0]["source_sha256"] = sha(self.old[DEP])
         self.new[ORIGINS] = encoded(origins)
         self.rejected("migration_ddl_recheck_required")
+        raw = self.old[SCHEMA + "shape-1.sql"]
+        ddl = (raw.partition(b"\n")[2] if raw.startswith(b"--") else raw).strip()
+        observed = {"release_sha": OLD, "candidate_sha": NEW, "ddl_sha256": sha(ddl),
+                    "result": "passed", "run_id": 73, "attempt": 2}
+
+        def verify(**updates):
+            return migrations.check_migrations(self.repo, "v1.5.2", OLD, "1.5.3", NEW,
+                                               extraction=observed | updates)
+
+        self.assertTrue(verify()["ok"])
+        self.assertEqual(verify()["ddl_extraction"]["run_id"], 73)
+        for attr, value in (("release_sha", NEW), ("candidate_sha", OLD), ("ddl_sha256", "0"*64),
+                            ("result", "failed"), ("attempt", False), ("run_id", 0)):
+            self.assertFalse(verify(**{attr: value})["ok"])
 
     def test_schema_history_hashes_and_synthetic_fixture_are_preserved(self):
         for name in ("shape-1.sql", "shape-2.sql"):

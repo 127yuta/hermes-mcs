@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tempfile
 
@@ -87,7 +88,7 @@ def _read(path):
 
 
 def _write(path, raw):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".release-tmp-", delete=False) as temp:
         try:
             temp.write(raw)
             temp.flush()
@@ -105,6 +106,21 @@ def _views(state):
     lines.extend(f"- {key}  {sha or '未確認'}" for key, sha in sorted(state["pins"].items()))
     lines.extend(["", "## 判定", ""])
     lines.extend(f"- {key}  {'確認済み' if value else '未確認または保留'}" for key, value in sorted(state["acceptance"].items()))
+    labels = {"no_observations": "観測対象なし（0件）", "not_applicable": "対象外",
+              "no_baseline": "比較元なし", "unmeasured": "未観測", "invalid": "記録不備",
+              "degraded": "悪化", "incomparable": "比較不能", "scope_changed": "対象範囲の変更"}
+    for phase, title in (("after_update", "更新後"), ("after_publish", "公開後")):
+        areas = state["production"].get(phase, {}).get("areas", {})
+        details = []
+        for name, area in sorted(areas.items()):
+            flags = [labels[area["status"]]] if area.get("status") in labels else []
+            for window, period in (("before", "比較元"), ("after", title)):
+                if area.get(window, {}).get("status") == "no_observations":
+                    flags.append(period + "は0件")
+            if flags:
+                details.append(f"- {name}  " + "、".join(flags))
+        if details:
+            lines.extend(["", f"## {title}の観測条件と注意点", "", *details])
     lines.extend(["", "## 保留・未確認", ""])
     lines.extend(f"- {code}" for code in state["blockers"])
     lines.extend(["", "## 次の確認", ""])
@@ -143,6 +159,15 @@ def load(folder, *, repair=False):
     if not folder.exists():
         return None, []
     with _lock(folder, exclusive=repair):
+        if repair and not (folder / "state.json").exists():
+            # Only a failed first write can leave exclusively our temporary files.
+            # Never discard an orphaned revision, report, symlink or unrelated file.
+            files = list(folder.iterdir())
+            if files and all(re.fullmatch(r"\.release-tmp-[a-z0-9_]{8}", p.name) for p in files):
+                for path in files:
+                    _read(path)
+                for path in files:
+                    path.unlink()
         state = _load(folder)
         stale = _stale(folder, state) if state else []
         if repair and stale:
