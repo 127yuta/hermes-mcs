@@ -156,11 +156,19 @@ def current(db, patient, fact_id, version, purpose):
     """Fail closed on a superseded fact, changed source, revoked use or mismatched version."""
     if purpose not in PURPOSES:
         raise InvalidFields(["purpose"])
+    row = live_fact(db, patient, fact_id)
+    require_same_version(row, version)
+    if purpose in row["purposes"]:
+        return row
+    raise Conflict("version_conflict")
+
+
+def live_fact(db, patient, fact_id):
+    """Check one source after the caller has authorised the staff member and patient."""
     rows = _facts(db, patient, ident=record_id(fact_id))
     if rows:
         row = rows[0]
-        require_same_version(row, version)
-        valid = _checked(rows, _sources(db, patient, {row["visit_id"]}, {row["source_kind"]}), purpose)
+        valid = _checked(rows, _sources(db, patient, {row["visit_id"]}, {row["source_kind"]}))
         if valid:
             return valid[0]
     raise Conflict("version_conflict")
@@ -178,6 +186,14 @@ def read(db, params, ctx):
         raise InvalidFields(["visit"])
     with nullcontext() if db.in_transaction else read_snapshot(db):
         homecare_links.require_patient_scope(db, patient, ctx.allowed)
+        staff = (ctx.actor_context or {}).get("staff_id")
+        if staff is None and "actor" not in params or staff is not None and (
+                type(staff) is not int or "actor" in params and record_id(params["actor"]) != staff):
+            raise ValueError("actor_required")
+        actor = record_id(staff if staff is not None else params["actor"])
+        require_actor(db, actor)
+        if not qualifications(db, actor):
+            raise ValueError("not_qualified")
         if ident:
             homecare_links.require_row_patient_scope(db, _TABLE, "fact_id", ident, ctx.allowed)
         active = _visit(db, patient, visit) if visit else None
@@ -267,6 +283,19 @@ def _append(db, ctx, patient, visit, values, original=None):
         return existing["fact_id"]
     if before and before["replaced_by"]:
         raise Conflict("version_conflict")
+    if not withdrawal:
+        # A correction has a new identity key. Re-selecting its live meaning must not create a parallel
+        # fact which could sidestep the wish attached to that correction.
+        keys = ("patient_id", "visit_id", "visit_date", *ORIGIN, *_SPAN, *(k for k in CLASSIFICATION if k != "purposes"))
+        where = " AND ".join(f"f.{k}=?" for k in keys)
+        duplicate = db.execute(
+            f"SELECT f.fact_id,f.purposes FROM {_TABLE} f WHERE {where} AND f.withdrawn=0 "
+            f"AND NOT EXISTS(SELECT 1 FROM {_TABLE} n WHERE n.supersedes=f.fact_id) AND f.fact_id<>? LIMIT 1",
+            (*[data[k] for k in keys], data["supersedes"] or 0)).fetchone()
+        if duplicate:
+            if ref is not None or duplicate["purposes"] != data["purposes"]:
+                raise Conflict("version_conflict")
+            return duplicate["fact_id"]
     data.update(identity_key=key, actor=ctx.actor, created_at=time.time())
     ident = db.execute(f"INSERT INTO {_TABLE} ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
                        tuple(data.values())).lastrowid

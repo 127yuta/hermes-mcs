@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "聞き取りを選び直したときの重複と保存結果の取り違えを防止",
+  "summary": "訂正後に同じ発言を選んでも記録を増やさず、用途の変更には訂正を求めます。保存中に欄を閉じた場合も、結果が不明なら再確認できます。別の訪問版の結果は保存済みとして扱いません。",
+  "upgrade": "聞き取りの閲覧時に職員と資格を再確認します。推論、外部送信、通知、既読化の追加はありません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_hearings.py", "mcs/views/local_chat/pharmacy_hearings.js", "mcs/views/local_chat/pharmacy_reuse.js"]
+}

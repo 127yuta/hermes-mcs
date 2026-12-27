@@ -72,7 +72,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       editor.setAttribute("aria-busy", String(busy));
     };
     const matches = (op, record) => record?.operation_id === op.operation_id && record.patient_id === patient &&
-      record.visit_id === visit.visit_id && record.fact_id === fact.fact_id && record.fact_version === fact.version &&
+      record.visit_id === visit.visit_id && record.visit_version === op.expected_visit_version &&
+      record.fact_id === fact.fact_id && record.fact_version === fact.version &&
       record.status === op.decision && record.field === target.field && record.purpose === target.purpose &&
       record.start === op.start && record.end === op.end && Number.isSafeInteger(record.target_id) &&
       record.target_version === (op.decision === "rejected" ? target.target_version : target.purpose === "carryover" ?

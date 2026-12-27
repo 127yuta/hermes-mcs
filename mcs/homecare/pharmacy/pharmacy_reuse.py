@@ -135,7 +135,7 @@ def read(db, params, ctx):
             record = writes.lookup(db, actor, patient, visit, ident, params["operation_id"], clinical)
             return {"patient_id": patient, "visit": entry, "fact_id": ident, "record": record,
                     "status": record["status"] if record else "unknown"}
-        fact = _fact(db, ctx, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident)
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
@@ -172,7 +172,7 @@ def write(db, body, op, ctx):
         if previous:
             return {"record": previous}
         records.require_same_version(entry, body.get("expected_visit_version"))
-        fact = _fact(db, ctx, patient, visit, ident)
+        fact = _fact(db, patient, visit, ident)
         records.require_same_version(fact, body.get("expected_version"))
         for target in _targets(db, ctx, fact, ctx.actor, clinical):
             if target.get("link") or _token(fact, ctx.actor, target) != body.get("target"):
@@ -192,12 +192,12 @@ def _already_saved(db, patient, ident, target, body):
     ).fetchone() is not None
 
 
-def _fact(db, ctx, patient, visit, ident):
-    for row in hearings.read(db, {"patient": patient, "id": ident}, ctx)["items"]:
-        if row["visit_id"] == visit:
-            row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
-            return row
-    raise Conflict("version_conflict")
+def _fact(db, patient, visit, ident):
+    row = hearings.live_fact(db, patient, ident)
+    if row["visit_id"] != visit:
+        raise Conflict("version_conflict")
+    row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
+    return row
 
 
 def document_reasons(db, patient, document_ids, *, history=False, allowed=None):

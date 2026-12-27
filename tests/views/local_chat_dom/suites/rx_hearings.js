@@ -138,5 +138,22 @@ async function memoChanged() {
   });
 }
 
-module.exports = [pickTwo, missingReply, retireHearing, memoChanged].map(test =>
+async function foldedUncertainSave() {
+  await withHearing(async ({h, panel, form, select}) => {
+    select(2, 5);
+    let release;
+    h.writes["pharmacy/hearing.save"] = () => new Promise(resolve => {release = resolve;});
+    const waiting = form.onsubmit(event);
+    await settle();
+    panel.open = false; await panel.ontoggle();
+    release({unknown: true}); await waiting;
+    panel.open = true; await panel.ontoggle();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.reads.length, 1);
+    assert.match(content(panel), /保存結果が分かりません/);
+    assert.ok(sandbox.hasEditors(panel));
+  });
+}
+
+module.exports = [pickTwo, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

@@ -69,7 +69,7 @@ async function outcomeUnknown() {
     button(view, "引用する　朝に支援").onclick();
     let receipt;
     h.writes["pharmacy/hearing-reuse.save"] = body => {
-      receipt = {patient_id: 1, visit_id: 7, fact_id: 11, fact_version: 1, operation_id: body.operation_id,
+      receipt = {patient_id: 1, visit_id: 7, visit_version: 3, fact_id: 11, fact_version: 1, operation_id: body.operation_id,
         start: 6, end: 10, purpose: "doctor", target_id: 4, field: "key_message", status: "saved", target_version: 4};
       return h.posts.length === 1 ? {unknown: true} : {ok: true, data: {record: receipt}};
     };
@@ -82,6 +82,13 @@ async function outcomeUnknown() {
       assert.equal(params.operation_id, receipt.operation_id);
       return {...data, status: found ? "saved" : "unknown", record: found ? receipt : null};
     };
+    if (found) {
+      receipt.visit_version--;
+      await button(view, "保存結果を確認する").onclick();
+      assert.match(content(view), /保存結果が分かりません/);
+      assert.ok(sandbox.hasEditors(view));
+      receipt.visit_version++;
+    }
     await button(view, "保存結果を確認する").onclick();
     assert.equal(h.posts.length, 1);
     if (!found) {

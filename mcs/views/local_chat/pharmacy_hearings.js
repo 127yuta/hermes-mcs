@@ -137,7 +137,7 @@ function hearingWork(data, guard, refresh, invalidate) {
     if (!guard() || pending) return;
     again.disabled = true;
     try {
-      const result = await api("hc/pharmacy/hearings", {patient, visit: visit.visit_id, sources: "1"});
+      const result = await api("hc/pharmacy/hearings", {patient, visit: visit.visit_id, actor: hc.actor, sources: "1"});
       if (!guard()) return;
       if (result.patient_id !== patient || result.visit.visit_id !== visit.visit_id || result.visit.version !== visit.version ||
           result.items.some(r => !checked(r))) throw new Error();
@@ -174,6 +174,7 @@ function hearingWork(data, guard, refresh, invalidate) {
   async function submit(event, row, reason) {
     event.preventDefault();
     if (!guard() || pending || uncertain || !canDraftClinical()) return;
+    if (hasEditors(existing)) {status.textContent = "反映先に未保存の入力があります。先に保存するか、選択を取り消してください。"; return;}
     if (target || row && cards().length) {status.textContent = "選択中の箇所を先に保存するか、選択を外してください。"; return;}
     if (reasons().some(input => input !== reason)) {status.textContent = "入力中の撤回理由を先に確認してください。"; return;}
     if (row && !reason.value.trim()) {status.textContent = "撤回理由を入力してください。"; reason.focus(); return;}
@@ -251,7 +252,7 @@ function hearingPanel(row, current) {
   const patient = row.patient_id, visit = row.visit_id;
   const panel = pharmacyReadPanel(patient, "訪問メモと記録の使い道", async (reload, valid, summary, original) => {
     const version = row.version, same = rxPaperReadGuard();
-    const loaded = await original("hc/pharmacy/hearings", {visit, sources: "1"});
+    const loaded = await original("hc/pharmacy/hearings", {visit, actor: hc.actor, sources: "1"});
     if (!valid() || !same() || loaded.patient_id !== patient || loaded.visit?.visit_id !== visit ||
         loaded.visit.version !== version || loaded.visit.visit_date !== row.visit_date ||
         loaded.items.some(item => item.patient_id !== patient || item.visit_id !== visit) ||
@@ -263,8 +264,11 @@ function hearingPanel(row, current) {
     const local = {...row, memo: latest ? {latest, versions: []} : null};
     const notice = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
     const guard = error => {
-      if (same() && !visitAccessLost(error) && row.version === version && row.patient_id === patient && row.visit_id === visit)
-        return valid();
+      if (same() && !visitAccessLost(error) && !["actor_required", "not_qualified", "pharmacist_required"].includes(error?.code) &&
+          row.version === version && row.patient_id === patient && row.visit_id === visit) {
+        // A folded panel can still own a pending receipt. Discarded or superseded panels cannot.
+        return valid() || !panel.open && root.isConnected && current() && scopeAllowsPatient(patient);
+      }
       for (const node of editingControls(root)) trackEditor(node, false);
       panel.refreshActorRead();
       return false;

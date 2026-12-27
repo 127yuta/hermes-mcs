@@ -27,6 +27,7 @@ def scene(db):
 
 
 def sources(db, patient, visit, **params):
+    params.setdefault("actor", homecare_visits.visit(db, visit)["staff_id"])
     return homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit, "sources": "1", **params},
                              registry=kit.REGISTRY, allowed=None)
 
@@ -101,6 +102,9 @@ def test_correction_withdrawal_and_supplement_are_scoped_and_append_only(db):
     new, = post(db, actor, patient, visit, facts=[correction])
     assert post(db, actor, patient, visit, facts=[correction]) == [new]
     assert hearings.current(db, patient, new, 2, "record")["supersedes"] == old
+    assert post(db, actor, patient, visit, facts=[dict(base, speaker="family")]) == [new]
+    with pytest.raises(ValueError, match="version_conflict"):
+        post(db, actor, patient, visit, facts=[dict(base, speaker="family", purposes=["doctor"])])
     with pytest.raises(ValueError, match="version_conflict"):
         post(db, actor, patient, visit, facts=[dict(correction, speaker="other")])
     arguments = dict(op="withdraw", id=new, expected_version=2, reason="合成の撤回")
@@ -119,6 +123,12 @@ def test_scope_bad_ranges_and_clinical_uses(db):
     homecare_links.link(db, other, 12, actor=actor)
     memo, = sources(db, patient, visit)["sources"]
     entry = select(memo, 0, 3)
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit, "sources": "1"},
+                          registry=kit.REGISTRY, allowed={11})
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "pharmacy/hearings", {"patient": patient, "visit": visit, "actor": clerk, "sources": "1"},
+                          registry=kit.REGISTRY, allowed={11}, actor_context={"staff_id": actor, "auth_method": "session"})
     for broken in ({"end": 0}, {"start": True}, {"end": len(BODY) + 1}, {"purposes": ["fax"]},
                    {"starts_on": DAY, "ends_on": "2026-12-01"}, {"source_kind": "mcs"}, {"source_version": None}):
         with pytest.raises(ValueError):
