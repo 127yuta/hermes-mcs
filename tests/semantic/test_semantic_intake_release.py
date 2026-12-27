@@ -602,3 +602,24 @@ def test_unknown_job_timing_never_creates_an_unclaimable_replay(store, column, v
     with pytest.raises(ValueError, match='semantic_release_job_unverified'):
         hold.prepare_release(store, 1, 1)
     assert _state(store) == before
+
+
+@pytest.mark.parametrize("temporary", [False, True])
+@pytest.mark.parametrize("table,name", [("patients", "member_room"), ("artifacts", "member_account")])
+def test_member_triggers_must_match_the_ledger_before_intake_recovery(store, temporary, table, name):
+    db = store.db
+    hold._release_schema(db)
+    semantic_intake_unstored.record_unstored(store, 1, roots=[1])
+    epoch = semantic_intake_unstored.unstored_epoch(db)
+    with db:
+        if not temporary:
+            db.execute(f"DROP TRIGGER {name}")
+        scope = "TEMP" if temporary else ""
+        db.execute(f"CREATE {scope} TRIGGER {name} AFTER UPDATE ON {table} BEGIN SELECT 1; END")
+    if table == "patients":
+        with pytest.raises(sqlite3.DatabaseError, match="semantic_intake_diagnostic_unverified"):
+            semantic_intake_unstored.record_unstored(store, 1, roots=[1])
+    else:
+        with pytest.raises(sqlite3.DatabaseError, match="semantic_release_trigger_unverified"):
+            hold._release_schema(db)
+    assert semantic_intake_unstored.unstored_epoch(db) == epoch

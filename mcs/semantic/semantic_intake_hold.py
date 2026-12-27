@@ -449,6 +449,7 @@ def _release_schema(db):
     """Reject shadow tables and unverified write triggers."""
     from ledger_cloud_usage_guard import CLOUD_USAGE_GUARD_DDL, _CLOUD_USAGE_DDL, cloud_usage_guard_state
     from ledger_relation_guards import _GUARD_RELATIONS
+    from member_observations import MEMBER_TRIGGER_SQL
     from ledger_table_ddl import PATIENT_LIST_STATS_TRIGGER_SQL, PATIENT_SIGNAL_STATS_TRIGGER_SQL
     if db.execute("SELECT 1 FROM temp.sqlite_schema WHERE type IN ('table','view') "
                   "AND lower(name) IN ('fetch_jobs','artifacts','notify_outbox','messages',"
@@ -478,7 +479,10 @@ def _release_schema(db):
             name = row['name']
             if schema != 'main':
                 raise sqlite3.DatabaseError('semantic_release_trigger_unverified')
-            if name in cloud_allowed:
+            if name == 'member_account':
+                if row['sql'] != MEMBER_TRIGGER_SQL[name]:
+                    raise sqlite3.DatabaseError('semantic_release_trigger_unverified')
+            elif name in cloud_allowed:
                 if row['sql'] != cloud_allowed[name]:
                     raise sqlite3.DatabaseError('semantic_release_trigger_unverified')
                 has_cloud_guard = True

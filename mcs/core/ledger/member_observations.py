@@ -19,13 +19,7 @@ def _profile_id(alias):
         THEN json_extract({alias}.content,'$.sender_id') END END"""
 
 
-def install_tx(db):
-    """Invalidate derived comparisons on restoration, re-binding or loss of access."""
-    db.execute("""CREATE TABLE IF NOT EXISTS member_directory_state(
-        project_id INTEGER PRIMARY KEY, artifact_id INTEGER, content BLOB, digest TEXT) WITHOUT ROWID""")
-    db.execute("""CREATE TABLE IF NOT EXISTS member_directory_missing(
-        project_id INTEGER, member_id INTEGER, content BLOB NOT NULL, digest TEXT NOT NULL,
-        PRIMARY KEY(project_id,member_id)) WITHOUT ROWID""")
+def _trigger_sql():
     # Keep the comparison epoch across ordinary profile refreshes, including a name change.
     triggers = {
         "member_reset": """AFTER DELETE ON member_directory_state WHEN OLD.project_id>0
@@ -53,10 +47,22 @@ def install_tx(db):
             AND NEW.karte_id>0
             BEGIN DELETE FROM member_directory_state WHERE project_id=0; END""",
     }
+    return {name: f"CREATE TRIGGER {name} {body}" for name, body in triggers.items()}
+
+
+MEMBER_TRIGGER_SQL = _trigger_sql()
+
+
+def install_tx(db):
+    """Invalidate derived comparisons on restoration, re-binding or loss of access."""
+    db.execute("""CREATE TABLE IF NOT EXISTS member_directory_state(
+        project_id INTEGER PRIMARY KEY, artifact_id INTEGER, content BLOB, digest TEXT) WITHOUT ROWID""")
+    db.execute("""CREATE TABLE IF NOT EXISTS member_directory_missing(
+        project_id INTEGER, member_id INTEGER, content BLOB NOT NULL, digest TEXT NOT NULL,
+        PRIMARY KEY(project_id,member_id)) WITHOUT ROWID""")
     installed = dict(db.execute("SELECT lower(name),sql FROM main.sqlite_schema WHERE type='trigger'"))
     reset = False
-    for name, body in triggers.items():
-        sql = f"CREATE TRIGGER {name} {body}"
+    for name, sql in MEMBER_TRIGGER_SQL.items():
         if installed.get(name) != sql:
             reset = True
             db.execute(f"DROP TRIGGER IF EXISTS {name}")
