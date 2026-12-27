@@ -4408,8 +4408,9 @@
 #### 通知の送信状況を調べる処理の負荷を軽減
 
 - 各カードの最新版について、送信記録がない場合と、一部の送信が未完了の場合、結果が不明の場合を区別して集計します。全カードの本文と添付を一時表で並べ直す処理を省きました。
-- 過去の未送信分の確認では、照合に必要な項目だけを読みます。保存済みの確認記録と、現在の送信先や後続の送信記録との照合は続けます。
-- 根拠: mcs/notify/notify_delivery_health.py、mcs/notify/notify_tracking_ack.py、tests/notify/test_notification_completion_query.py、tests/notify/test_incomplete_parts_observation_phases.py
+- 過去の未送信分の確認では照合に必要な項目だけを読みます。保存済みの確認記録と、現在の送信先や後続の送信記録との照合は続けます。
+- 添付を未送信とした承認記録を照合するときは、以前の送信先での識別子が旧形式の送信記録だけに残っている場合も、その識別子を確認します。
+- 根拠: mcs/notify/notify_delivery_health.py、mcs/notify/notify_tracking_ack.py、tests/notify/test_notification_completion_query.py、tests/notify/test_incomplete_parts_observation_phases.py、tests/notify/test_notification_tracking_file_ack.py
 
 #### 患者ごとの再集計で調べる記録を絞り込み
 

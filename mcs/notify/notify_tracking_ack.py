@@ -123,9 +123,15 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
             or successor_id is not None and not valid_uuid(successor_id)
             or resolution_command_id is not None and not valid_uuid(resolution_command_id)):
         return {"error": "tracking_ack_targets_invalid"}
-    # Neither proof uses the sealed spec or UI state. Avoid decoding those
-    # potentially large fields for every historical part in a health read.
-    render = db.execute(f"SELECT {_RENDER_COLUMNS} FROM notification_renders WHERE delivery_id=?",
+    part = notify_scope.render_part_row(db, delivery_id, part_id)
+    needs_resolution = (part is not None and part["kind"] in ("attachment_part", "file_group")
+                        and part["error_code"] in ("operator_part_resolve", "stage_receipt_missing"))
+    # An older attachment approval may bind a prior remote ID stored only
+    # in the sealed spec. Body proofs and successor checks never need it.
+    columns = _RENDER_COLUMNS
+    if needs_resolution and part["prior_remote_id"] is None:
+        columns += ",spec_json"
+    render = db.execute(f"SELECT {columns} FROM notification_renders WHERE delivery_id=?",
                         (delivery_id,)).fetchone()
     sealed = notify_body_coverage._body_render_identity(render)
     if sealed is None or render["op"] not in ("create", "update"):
@@ -142,17 +148,13 @@ def target(db, delivery_id, part_id, *, cfg, successor_id=None, resolution_comma
                   "AND (card_id=? OR delivery_id=?) LIMIT 1",
                   (card["card_id"], delivery_id)).fetchone():
         return {"error": "tracking_ack_restore_held"}
-    part = notify_scope.render_part_row(db, delivery_id, part_id)
     if (part is None or part["state"] != "not_sent"
             or part["remote_id"] is not None or part["remote_file_id"] is not None
             or not valid_hash(part["payload_sha256"])
             or part["attempt_id"] != "p:" + delivery_id.replace("-", "") + ":" + part_id):
         return {"error": "tracking_ack_part_ineligible"}
     length_failure = part['kind'] == 'body_part' and part['error_code'] in notify_body_coverage._LENGTH_ERRORS
-    resolution = None
-    if (part['kind'] in ('attachment_part', 'file_group')
-            and part['error_code'] in ('operator_part_resolve', 'stage_receipt_missing')):
-        resolution = _negative_resolution(db, render, part, resolution_command_id)
+    resolution = _negative_resolution(db, render, part, resolution_command_id) if needs_resolution else None
     if ((not length_failure and resolution is None)
             or (length_failure and resolution_command_id is not None)):
         return {"error": "tracking_ack_part_ineligible"}
