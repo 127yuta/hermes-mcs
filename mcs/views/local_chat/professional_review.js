@@ -171,7 +171,7 @@ function renderProfessionalReview(box, entries, data, ctx) {
     ["確認した別の出典", sources], ["前回の記録・現在は比較できません", historical]]) {
     if (nodes.length) box.append(el("details", null, "clinical-history", el("summary", label + "（" + nodes.length + "件）"), nodes));
   }
-  const states = {failed: "取得失敗", held: "比較を保留", stale: "期限切れ", unknown: "未取得",
+  const states = {failed: acquisitionLabel("fetch_failed"), held: "比較を保留", stale: "期限切れ", unknown: acquisitionLabel("not_fetched"),
     baseline: "初回の基準", compared: "比較済み"};
   if (!hc.actor && !hc.readOnly && pending.length) {
     box.append(el("p", "確認結果を記録するには、操作者を選んでください。", "hc-quiet"));

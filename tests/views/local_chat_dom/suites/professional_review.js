@@ -7,7 +7,7 @@ const {direct} = require("../registry");
 async function checkProfessionalReview() {
   const run = code => vm.runInContext(code, sandbox);
   const home = run("hc");
-  const prev = {patient: home.patient, enabled: home.enabled, scope: home.scope, actor: home.actor,
+  const prev = {vocabulary: home.vocabulary, patient: home.patient, enabled: home.enabled, scope: home.scope, actor: home.actor,
     page: home.page, notice: home.notice, readOnly: home.readOnly};
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const offset = timers.length, now = Date.now() / 1000;
@@ -32,6 +32,13 @@ async function checkProfessionalReview() {
       return {done: true};
     };
     sandbox.reviewAction = async review => {dialog = review; return choose(review);};
+    home.vocabulary = {acquisition_states: {fetch_failed: "合成失敗", not_fetched: "合成未取得"}};
+    const status = new Element("div");
+    run("renderProfessionalReview")(status, new Map(), {items: [], rooms: [
+      {project_id: 12, state: "failed"}, {project_id: 13, state: "unknown"}]}, {});
+    assert.match(content(status), /合成失敗/);
+    assert.match(content(status), /合成未取得/);
+    home.vocabulary = prev.vocabulary;
     const view = run("professionalReview")(patient, {project_id: 12}, () => true, () => {reloads++;});
     const root = view.box, entry = entries.get(19);
     home.page.append(root, entry);
