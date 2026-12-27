@@ -6,6 +6,7 @@ import time
 
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
+import pharmacy_care_plans
 import pharmacy_problem_sources as evidence
 from pharmacy_staff import require_pharmacist
 
@@ -95,6 +96,9 @@ def _timeline(db, problem, params, reader):
 
 def detail(db, params, ctx):
     problem = _get(db, _patient(db, params), params.get("id"))
+    if params.get("plan") == "1":
+        records.require_same_version(problem, records.record_id(params.get("version")))
+        return {"plan": pharmacy_care_plans.current(db, problem["patient_id"])}
     if params.get("history") == "1":
         def fetch(limit, offset):
             return [dict(json.loads(row["snapshot_json"]), action=row["action"], actor_name=row["name"])
@@ -107,8 +111,10 @@ def detail(db, params, ctx):
     timeline = _timeline(db, problem, params, ctx.care_events)
     confirmed = db.execute("SELECT MAX(created_at) FROM pharmacy_problem_revisions WHERE problem_id=?",
                            (problem["problem_id"],)).fetchone()[0]
-    return {"problem": problem, "confirmed_at": confirmed,
-            **evidence.outstanding(db, problem["patient_id"], problem["problem_id"]), **timeline}
+    # A closed problem keeps its evidence, but no longer proposes the linked notes as follow-up work.
+    follow_up = (evidence.outstanding(db, problem["patient_id"], problem["problem_id"])
+                 if problem["status"] == "tracking" else {"outstanding": 0, "next_check": None})
+    return {"problem": problem, "confirmed_at": confirmed, **follow_up, **timeline}
 
 
 def _values(db, values, registry):

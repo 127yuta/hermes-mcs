@@ -11,7 +11,9 @@ import homecare_carryovers
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits
+import pharmacy_care_plans
 import pharmacy_prescriptions
+import pharmacy_records_reports
 from rx_testkit import line
 
 SIGNED = {"resident": True, "auth_method": "session"}
@@ -123,6 +125,7 @@ def test_post_has_two_links_but_no_copy_and_stale_content_is_hidden(world):
     assert row["occurred"] == "" and row["recorded"] and not row["stale"]
     query = dict(id=ident, link=row["link_id"], version=linked["version"])
     assert w.read("problem-sources", **query)["source"]["situation"] == w.posts[0]["text"]
+    original = w.posts[0].copy()
     w.posts[0]["binding"] = "ref3"  # edited then restored, same text and content hash
     for _ in range(2):
         stale, = w.read(id=ident)["items"]
@@ -136,9 +139,137 @@ def test_post_has_two_links_but_no_copy_and_stale_content_is_hidden(world):
         w.write("unlink", first, **args)
     with pytest.raises(homecare_store.Conflict):
         w.write("unlink", linked, link_id=row["link_id"], expected_link_version=2)
-    w.write("unlink", linked, **args)
+    unlinked = w.write("unlink", linked, **args)
     assert not w.read(id=ident)["items"]
+    w.posts.append(dict(original, binding="ref4"))
+    assert not w.read(id=ident)["items"]
+    assert w.read(id=second["problem_id"])["items"][0]["stale"]
+    with pytest.raises(homecare_store.Conflict):
+        w.write("link", unlinked, relation="observation", source=source)
+    fresh = _ref(w.read("problem-sources", kind="post")["items"][0])
+    w.write("link", unlinked, relation="observation", source=fresh)
+    replacement, = w.read(id=ident)["items"]
+    assert replacement["link_id"] != row["link_id"] and replacement["situation"] == original["text"]
     assert w.db.execute("SELECT removed_by FROM pharmacy_problem_links WHERE link_id=?", (row["link_id"],)).fetchone()[0] == w.actor
+
+
+@pytest.mark.parametrize("first", ["update", "unlink"])
+def test_problem_correction_and_unlink_are_atomic_in_either_order(world, first):
+    w = world
+    _visit(w.db, w.actor, w.patient)
+    source = _ref(w.read("problem-sources", kind="visit")["items"][0])
+    assert w.read("problems")["items"] == []
+    created = w.write("create", values=w.values)
+    ident = created["problem_id"]
+    assert w.read(id=ident)["items"] == []
+    linked = w.write("link", created, relation="action", source=source)
+    row, = w.read(id=ident)["items"]
+    commands = {"update": dict(values=dict(w.values, assessment="訂正済み")),
+                "unlink": dict(link_id=row["link_id"], expected_link_version=row["version"])}
+    second = "update" if first == "unlink" else "unlink"
+
+    def snapshot():
+        return {table: [tuple(r) for r in w.db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
+                for table in ("pharmacy_problems", "pharmacy_problem_links", "pharmacy_problem_revisions", "audit_events")}
+
+    # Both editors started from the same problem version. Fail after the business writes on purpose.
+    initial = snapshot()
+    w.db.execute("CREATE TEMP TRIGGER reject_problem_audit BEFORE INSERT ON audit_events "
+                 "WHEN NEW.kind LIKE 'pharmacy.problem.%' BEGIN SELECT RAISE(ABORT,'audit_failed'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="audit_failed"):
+        w.write(first, linked, **commands[first])
+    w.db.execute("DROP TRIGGER reject_problem_audit")
+    assert snapshot() == initial
+    saved = w.write(first, linked, **commands[first])
+    committed = snapshot()
+    with pytest.raises(homecare_store.Conflict):
+        w.write(second, linked, **commands[second])
+    assert snapshot() == committed
+    detail = w.read(id=ident)
+    assert saved["version"] == linked["version"] + 1 == detail["problem"]["version"]
+    assert detail["problem"]["assessment"] == ("訂正済み" if first == "update" else w.values["assessment"])
+    assert bool(detail["items"]) == (first == "update")
+    assert len(committed["audit_events"]) == len(initial["audit_events"]) + 1
+    assert w.db.execute("SELECT kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()[0] == "pharmacy.problem." + first
+
+
+def test_shared_visit_reference_closed_history_and_read_only_plan(world):
+    w = world
+    visits = [_visit(w.db, w.actor, w.patient) for _ in range(2)]
+    for index, visit in enumerate(visits):
+        homecare_carryovers.add(w.db, visit["visit_id"], {"body": f"合成の確認{index}"}, actor=w.actor)
+    refs = [_ref(item) for kind in ("visit", "carryover") for item in w.read("problem-sources", kind=kind)["items"]]
+    assert len(refs) == 4
+    first, second = [w.write("create", values=dict(w.values, title=title)) for title in ("合成の食事", "合成の服薬")]
+    ident = first["problem_id"]
+    with homecare_store.transaction(w.db):
+        plan = pharmacy_care_plans.create_tx(w.db, {"patient_id": w.patient, "guidance": "確定の指導"}, actor=w.actor)
+        confirmed = pharmacy_care_plans.confirm_tx(w.db, kit.REGISTRY, plan["plan_id"], expected_version=1, actor=w.actor)
+        pharmacy_care_plans.create_tx(w.db, {"patient_id": w.patient, "guidance": "編集途中"}, actor=w.actor)
+        other = pharmacy_care_plans.create_tx(w.db, {"patient_id": w.other, "guidance": "別患者"}, actor=w.actor)
+        pharmacy_care_plans.confirm_tx(w.db, kit.REGISTRY, other["plan_id"], expected_version=1, actor=w.actor)
+    untouched = ("visits", "visit_carryovers", "pharmacy_care_plans", "pharmacy_care_plan_revisions")
+
+    def originals():
+        return {table: [tuple(r) for r in w.db.execute(f"SELECT * FROM {table} ORDER BY rowid")] for table in untouched}
+
+    before = originals()
+    for i, source in enumerate(refs):
+        first = w.write("link", first, relation="review", source=source)
+        if i % 2 == 0:
+            second = w.write("link", second, relation="review", source=source)
+    full = w.read(id=ident, kind="visit")
+    subset = w.read(id=second["problem_id"], kind="visit")
+    assert (len(full["items"]), full["outstanding"], len(subset["items"]), subset["outstanding"]) == (2, 2, 1, 1)
+    assert "plan" not in full
+    for problem, detail in ((first, full), (second, subset)):
+        opened = []
+        for row in detail["items"]:
+            current = w.read("problem-sources", id=problem["problem_id"], version=problem["version"], link=row["link_id"])
+            opened.append(current["source"]["original"]["visit_id"])
+        assert opened == ([refs[1]["source_id"], refs[0]["source_id"]] if problem == first else [refs[0]["source_id"]])
+    with pytest.raises(homecare_store.Conflict):
+        w.read("problem-sources", id=ident, version=first["version"], link=subset["items"][0]["link_id"])
+    assert w.read(id=ident, version=first["version"], plan="1") == {"plan": confirmed}
+    with pytest.raises(homecare_store.Conflict):
+        w.read(id=ident, version=1, plan="1")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        w.read(id=ident, version=first["version"], plan="1", allowed=set())
+    closed = w.write("close", first, reason="合成の終了理由")
+    done = w.read(id=ident)
+    assert len(done["items"]) == 4 and not done["outstanding"] and done["next_check"] is None
+    assert w.read(id=second["problem_id"])["outstanding"] == 1
+    history = w.read(id=ident, version=closed["version"], history="1")["items"]
+    assert history[-1]["assessment"] == w.values["assessment"] and history[0]["action"] == "close"
+    w.write("reopen", closed)
+    assert w.read(id=ident)["outstanding"] == 2
+    assert originals() == before
+    assert not w.db.execute("SELECT 1 FROM audit_events WHERE kind='care_plan.revise'").fetchone()
+
+
+def test_link_and_unlink_leave_edited_visit_record_intact(world):
+    w = world
+    visit = _visit(w.db, w.actor, w.patient)
+    with homecare_store.transaction(w.db):
+        draft = pharmacy_records_reports.create_tx(w.db, dict(visit_id=visit["visit_id"], patient_id=w.patient,
+                                                             patient_specific="合成の訪問評価", guidance="合成の初回指導"), actor=w.actor)
+        key = draft["record_id"]
+        pharmacy_records_reports.confirm_tx(w.db, kit.REGISTRY, key, expected_version=1, actor=w.actor)
+        revision = {"patient_specific": "合成の訪問評価", "guidance": "合成の訂正後の指導"}
+        revised = pharmacy_records_reports.correct_tx(w.db, key, revision, reason="合成の訂正理由",
+                                                       expected_version=2, actor=w.actor)
+    assert not w.read("problems")["items"]
+    source, = w.read("problem-sources", kind="record")["items"]
+    assert source["source_version"] == f'{revised["version"]}:{visit["version"]}'
+    first, second = [w.write("create", values=dict(w.values, title=title)) for title in ("合成課題1", "合成課題2")]
+    for problem in (first, second):
+        linked = w.write("link", problem, relation="observation", source=_ref(source))
+        row, = w.read(id=problem["problem_id"])["items"]
+        assert row["action"] == "合成の訂正後の指導"
+        w.write("unlink", linked, link_id=row["link_id"], expected_link_version=row["version"])
+    after = w.db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?", (key,)).fetchone()
+    assert dict(after) == revised
+    assert w.db.execute("SELECT COUNT(*) FROM pharmacy_visit_record_revisions WHERE record_id=?", (key,)).fetchone()[0] == 1
 
 
 def test_same_day_stable_pages_and_target_correction(world):

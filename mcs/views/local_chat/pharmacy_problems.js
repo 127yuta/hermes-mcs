@@ -205,6 +205,31 @@ function pharmacyProblems(patientId, current) {
         pages(offset, data.more, next => history(problem, next)));
     }, retry);
   }
+  function planReference(problem) {
+    const panel = el("div");
+    const open = problemButton("確定した指導計画を読む", () => {
+      const target = el("div", null, "pharmacy-evidence");
+      const close = problemButton("計画を閉じる", () => {
+        panel.replaceChildren(open);
+        open.focus();
+      }, "text-button");
+      panel.replaceChildren(close, target);
+      close.focus();
+      const retry = () => load(target,
+        () => read("problem", {id: problem.problem_id, version: problem.version, plan: 1}), ({plan}) => {
+          if (!plan) return target.replaceChildren(problemNote("この患者の確定した指導計画はありません。"));
+          if (plan.patient_id !== patientId || plan.status !== "confirmed") {
+            target.replaceChildren(problemNote("この患者の確定した指導計画を確認できませんでした。"));
+            return;
+          }
+          target.replaceChildren(heading(`この患者の直近の確定計画（第${plan.version}版）`),
+            problemNote(`確定　${postTime(plan.confirmed_at)}　課題への関連付けはありません。`), planInfo(plan));
+        }, retry);
+      return retry();
+    }, "text-button");
+    panel.append(open);
+    return panel;
+  }
   function detail(id, filters = {}, offset = 0, notice = "") {
     const retry = () => detail(id, filters, offset);
     return load(body, () => read("problem", {id, ...filters, offset}), data => {
@@ -242,9 +267,10 @@ function pharmacyProblems(patientId, current) {
       show(heading(problem.title), el("span", notice, "", {role: "status"}),
         kv([["状態", tracking ? "追跡中" : "終了"], ["開始", problem.started_on || "不明"], ["担当", problem.assignee_name],
           ["最終評価", problem.assessment], ["確認日時", postTime(data.confirmed_at)], ["終了理由", problem.reason],
-          ["次に確認すること", data.next_check || "関連付けた未解決の申し送りはありません。"]]));
-      if (data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
+          ["次に確認すること", tracking ? data.next_check || "関連付けた未解決の申し送りはありません。" : null]]));
+      if (tracking && data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
         () => detail(id, {kind: "carryover"}), "text-button"));
+      if (tracking) body.append(planReference(problem));
       body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
       if (!data.items.length) body.append(problemNote("この条件に該当する根拠の記録はありません。"));
       timeline(problem, data.items, order);
@@ -284,6 +310,7 @@ function pharmacyProblems(patientId, current) {
         }, "text-button");
         if (!item.stale) actions.append(open);
         if (canEdit() && tracking) actions.append(problemButton(item.stale ? "解除して選び直す" : "解除", () => show(heading(problem.title),
+          problemNote("この課題との関連付けだけを解除します。原文は残ります。"),
           operation(problem, "unlink", "関連付けを解除", [], {}, () => ({link_id: item.link_id, expected_link_version: item.version}),
             [["根拠", [type, relation, item.occurred, item.situation].filter(Boolean).join("　")]], item.stale ? item.kind : null)), "text-button"));
         const date = el("div", null, "", el("strong", type === relation ? type : type + "・" + relation),

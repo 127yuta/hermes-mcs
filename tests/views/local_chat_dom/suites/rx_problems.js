@@ -49,6 +49,29 @@ async function checkPharmacyProblems() {
     button(box, "経過に戻る").onclick();
     assert.equal(document.activeElement, origin);
     assert.doesNotMatch(content(box), /確認した原文/);
+    const plan = button(box, "確定した指導計画を読む");
+    assert.equal(seen.length, 3);
+    const current = {plan_id: 7, patient_id: 1, version: 2, status: "confirmed", confirmed_at: 1795018702, guidance: "合成の指導"};
+    replies.push({plan: current});
+    await plan.onclick();
+    assert.deepEqual(seen[3], {route: "hc/pharmacy/problem", patient: 1, id: 2, version: 4, plan: 1});
+    assert.match(content(box), /この患者の直近の確定計画.*合成の指導/s);
+    assert.equal(button(box, "見直す"), null);
+    assert.equal(button(box, "下書きを保存"), null);
+    button(box, "計画を閉じる").onclick();
+    assert.equal(document.activeElement, plan);
+    assert.doesNotMatch(content(box), /合成の指導/);
+    for (const mismatch of [{patient_id: 2}, {status: "draft"}]) {
+      replies.push({plan: {...current, ...mismatch}});
+      await plan.onclick();
+      assert.doesNotMatch(content(box), /合成の指導/);
+      button(box, "計画を閉じる").onclick();
+    }
+    plan.onclick();
+    button(box, "計画を閉じる").onclick();
+    pending.shift()({plan: current});
+    await settle();
+    assert.doesNotMatch(content(box), /合成の指導/);
     origin.onclick();
     model.actor = 2;
     box.refreshActorRead();
@@ -57,6 +80,20 @@ async function checkPharmacyProblems() {
     pending.shift()({source: {kind: "post", situation: "切替前の原文"}});
     await settle();
     assert.doesNotMatch(content(box), /家族の記録|切替前の原文/);
+    const closed = {...problem, status: "closed", reason: "合成の終了理由"};
+    replies.push({items: [], closed_count: 1}, {items: [closed], closed_count: 1},
+      {problem: closed, confirmed_at: 1795018702, items: [], outstanding: 1, next_check: "終了済みの予定"},
+      {items: [{...problem, action: "create", updated_at: 1795018702, assessment: "終了前の評価"}]});
+    await button(box, "課題を開く").onclick();
+    button(box, "終了した課題を表示（1件）").onclick();
+    await settle();
+    await button(box, closed.title).onclick();
+    assert.match(content(box), /合成の終了理由/);
+    assert.doesNotMatch(content(box), /終了済みの予定|申し送りを表示|次に確認すること|確定した指導計画を読む/);
+    await button(box, "評価履歴").onclick();
+    assert.match(content(box), /終了前の評価/);
+    model.actor = 2;
+    box.refreshActorRead();
     button(box, "課題を開く").onclick();
     model.patient = 2;
     pending.shift()({items: [problem]});
