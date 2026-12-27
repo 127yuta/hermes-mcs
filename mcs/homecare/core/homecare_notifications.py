@@ -770,6 +770,7 @@ def listing(
     before=None,
     allowed_projects=None,
     now=None,
+    _counts_snapshot=False,
 ):
     """List notifications for ``actor`` with unread and snoozed counts."""
     import homecare_tasks
@@ -878,7 +879,8 @@ def listing(
         }
         if item["quick_task"]["status"] is None:
             item["quick_task"] = None
-    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
+    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now,
+                           _counts_snapshot=_counts_snapshot)
     next_before = None
     if has_more and items:
         last = items[-1]
@@ -898,11 +900,26 @@ def listing(
     }
 
 
-def unread_counts(db, *, actor, allowed_projects=None, now=None):
+def unread_counts(db, *, actor, allowed_projects=None, now=None, _counts_snapshot=False):
     """Compact unread counts (excluding active snoozes), snoozed count, bookmark count, and latest ID."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
     scope_sql, scope_args = notification_scope_sql(db, actor, allowed_projects)
+    # Only the API owns a stable read snapshot here. Direct callers keep MAX last:
+    # a first arrival between autocommit reads must not leave an older delivery cursor.
+    snapshot = _counts_snapshot and db.in_transaction
+
+    def latest_id():
+        aggregate = "MAX(notification_id)" if snapshot else "COALESCE(MAX(notification_id), 0)"
+        return db.execute(
+            f"SELECT {aggregate} FROM staff_notifications "
+            f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
+            (actor, *scope_args),
+        ).fetchone()[0]
+
+    latest = latest_id() if snapshot else None
+    if snapshot and latest is None:
+        return {"total": 0, "urgent": 0, "snoozed": 0, "bookmarked": 0, "by_category": {}, "latest_id": 0}
     by_cat = {}
     total = 0
     urgent = 0
@@ -930,11 +947,8 @@ def unread_counts(db, *, actor, allowed_projects=None, now=None):
         f"AND {_BOOKMARKED_NOTIFICATIONS}",
         (actor, *scope_args, actor),
     ).fetchone()[0]
-    latest = db.execute(
-        f"SELECT COALESCE(MAX(notification_id), 0) FROM staff_notifications "
-        f"WHERE recipient_staff_id=? AND dismissed_at IS NULL AND {scope_sql}",
-        (actor, *scope_args),
-    ).fetchone()[0]
+    if latest is None:
+        latest = latest_id()
     return {
         "total": total,
         "urgent": urgent,
@@ -1042,13 +1056,15 @@ def ack_snoozes_tx(db, notification_ids, *, actor, allowed_projects=None, now=No
     return {"acknowledged": acknowledged}
 
 
-def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None):
+def poll(db, *, actor, after_id=0, initial=False, allowed_projects=None, due_snoozes=None, now=None,
+         _counts_snapshot=False):
     """Lightweight poll payload: counts, new notifications, due snoozed reminders, on-duty and quiet flags."""
     records.require_actor(db, actor)
     now = time.time() if now is None else float(now)
     after = max(0, int(after_id or 0))
     pref = prefs(db, actor, now=now)
-    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now)
+    counts = unread_counts(db, actor=actor, allowed_projects=allowed_projects, now=now,
+                           _counts_snapshot=_counts_snapshot)
     # Withdrawing an older read preview changes neither unread counts nor the
     # latest ID. Use the inbox index without returning the hidden row or its time.
     scope, args = project_scope_sql(db, "project_id", allowed_projects)

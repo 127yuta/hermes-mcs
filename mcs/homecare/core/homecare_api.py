@@ -1183,7 +1183,7 @@ def _read_notifications(db, params, ctx):
     if before is not None and (not isinstance(before, str) or len(before) > 40):
         raise ValueError("bad_request")
     return homecare_notifications.listing(
-        db, actor=actor, unread_only=params.get("unread") == "1",
+        db, actor=actor, _counts_snapshot=True, unread_only=params.get("unread") == "1",
         snoozed_only=params.get("snoozed") == "1", bookmarked_only=params.get("bookmarked") == "1",
         dismissed_only=params.get("dismissed") == "1",
         category=params.get("category") or None, severity=params.get("severity") or None,
@@ -1198,7 +1198,7 @@ def _read_notifications_poll(db, params, ctx):
     if not (isinstance(raw_after, str) and raw_after.isascii() and raw_after.isdigit()):
         raise ValueError("bad_request")
     return homecare_notifications.poll(
-        db, actor=actor, after_id=int(raw_after), initial=params.get("initial") == "1",
+        db, actor=actor, _counts_snapshot=True, after_id=int(raw_after), initial=params.get("initial") == "1",
         allowed_projects=ctx.allowed, due_snoozes=ctx.due_snoozes)
 
 
