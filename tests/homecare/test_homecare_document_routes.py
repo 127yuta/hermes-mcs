@@ -203,6 +203,22 @@ def test_a_bundle_outputs_every_confirmed_version_in_one_transaction(world):
     assert made == [read(db, "document-version", id=plan["document_id"])["record"] for plan in plans]
 
 
+def test_bundle_limits_and_last_row_conflict_do_not_leave_output_events(world):
+    db, actor, pid = world
+    entries = [bundled(confirmed_plan(db, actor, pid, memo=f"合成の計画{n}")) for n in range(31)]
+
+    def submit(rows):
+        return write(db, actor, "document.output-bundle", documents=rows)["records"]
+
+    for invalid in ([], entries, [entries[0], {**entries[0], "confirmed_version": 2}]):
+        assert refused(ValueError, lambda: submit(invalid)) == {"error": "bad_request"}
+    stale = {**entries[29], "expected_version": entries[29]["expected_version"] - 1}
+    assert refused(Conflict, lambda: submit([*entries[:29], stale])) == {"error": "version_conflict", "batch_index": 30}
+    assert outputs(db) == 0
+    assert len(submit(entries[:30])) == outputs(db) == 30
+    assert len(submit(entries[30:])) == 1 and outputs(db) == 31
+
+
 def test_a_bundle_binds_each_review_and_never_accepts_answers(world):
     db, actor, pid = world
     entries = []

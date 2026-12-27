@@ -376,6 +376,15 @@ def test_each_candidate_and_its_sources_have_independent_limits(size):
     assert excerpt(value, value) == expected
 
 
+def test_excerpt_counts_the_whole_list_before_matching_any_sentence():
+    parts = ["甲" * 1999 + "。", "乙" * 1999 + "。"]
+    assert checks.excerpt(parts, parts) is None
+    over = [parts[0], parts[1] + "乙"]
+    assert checks.excerpt(over, parts) == Finding("source_too_large", held=True)
+    assert excerpt(parts, *over) == Finding("source_too_large", held=True)
+    assert excerpt(parts) == Finding("no_source")
+
+
 def test_overlong_candidate_skips_registered_checks_but_cannot_hide_an_unknown_check():
     value = "合" * 4001
     assert checks.screen({"nursing.any": never}, ("nursing.any",), value, ("合",)) == Finding(

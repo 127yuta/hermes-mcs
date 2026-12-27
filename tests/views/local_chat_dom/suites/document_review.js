@@ -66,10 +66,14 @@ async function withChecks(test) {
 
 async function checkDocumentReviewAnswers() {
   await withChecks(async h => {
-    h.read = () => check(amount, {...amount, found: "7日分"}, row);
+    h.read = () => check(amount, {...amount, found: "7日分"}, {...row, item: "memo"});
     const trigger = await h.start();
     assert.match(content(h.host), /10mg[\s\S]*5mg/);
+    const detail = h.host.querySelector(".document-checks").querySelector("details");
+    assert.match(content(detail.querySelector("summary")), /確定版の「所見」を見る/);
+    assert.equal(content(detail.querySelector(".document-value")), "合成の所見");
     const cancel = trigger.onclick(); await tick();
+    assert.ok([...h.dialog.querySelectorAll(".document-check")].every(group => !group.querySelector("details")));
     h.dialog.onkeydown({key: "Escape", stopPropagation() {}});
     h.dialog.close(); // the native default of Escape
     await cancel;
@@ -164,14 +168,14 @@ async function checkDraftPosition() {
     const record = {...version(12), status: "correcting", values: {memo: "別の行\n💊朝10mgを服用"}};
     delete record.current;
     let reads = 0;
-    h.read = () => {reads++; return check({...amount, start: 6, end: 10});};
+    h.read = () => {reads++; return check({...amount, start: 6, end: 10}, {...row, item: "memo"});};
     const panel = review.draft(record, () => true);
     h.host.append(panel);
     await tick();
     assert.equal(reads, 1);
     assert.equal(panel.querySelector("mark").textContent, "10mg");
     assert.match(content(panel), /2行目　💊朝[\s\S]*10mg[\s\S]*を服用/);
-    assert.doesNotMatch(content(panel), /別の行/);
+    assert.doesNotMatch(content(panel), /別の行|確定版の「所見」を見る/);
     h.read = () => ({...check(), notices: ["合成の注記"]});
     const blank = review.draft(record, () => true);
     h.host.append(blank);
@@ -194,6 +198,12 @@ async function checkScheduleBeforeIssue() {
     assert.equal(refused.stale, true);
     assert.match(content(h.host), /1行目.*10\/1[\s\S]*台帳.*10\/2/);
     h.host.replaceChildren();
+    const renamed = {...shown, revision: "renamed", recipient: {name: "合成の新施設", active: true}};
+    assert.equal((await review.schedule(shown, h.host, request, async () => renamed)).stale, true);
+    assert.match(content(h.host), /合成の施設[\s\S]*台帳の宛先　合成の新施設/);
+    h.host.replaceChildren();
+    const revised = await review.schedule(shown, h.host, request, async () => ({...shown, revision: "new"}));
+    assert.equal(revised.stale, true);
     const partial = await review.schedule(shown, h.host, request, async () => ({...fresh, partial: true}));
     assert.equal(partial.stale, true);
     assert.equal(h.host.children.length, 0);

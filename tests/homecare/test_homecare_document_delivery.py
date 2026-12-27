@@ -391,6 +391,26 @@ def test_the_operations_need_a_transaction(world):
         refuse(db, step, RuntimeError, "document write outside transaction")
 
 
+def test_review_requires_current_kinds_and_rows_even_after_a_finding_disappears():
+    kinds = ["party", "date", "drug", "amount", "source_changed"]
+    issues = [{"kind": kind} for kind in kinds]
+    issues.append({"kind": "required", "row": "K2", "choices": [["meeting", "合成の選択"]]})
+    shown = {"digest": "a" * 64, "issues": issues, "table": 42}
+    answers = {"kinds": kinds, "rows": {"K2": "meeting"}}
+    assert review.receipt(shown, shown["digest"], answers)["ok"] == sorted(kinds)
+    for missing in kinds:
+        with pytest.raises(ContractError, match="check_required"):
+            review.receipt(shown, shown["digest"], {**answers, "kinds": [kind for kind in kinds if kind != missing]})
+    for mismatch in ({"rows": {}}, {"rows": {"K2": "meeting", "M1": "meeting"}},
+                     {"kinds": [*kinds, "required"]}, {"kinds": [*kinds, "date"]}):
+        with pytest.raises(ContractError, match="check_required"):
+            review.receipt(shown, shown["digest"], {**answers, **mismatch})
+    cleared = {**shown, "issues": [], "digest": "b" * 64}
+    with pytest.raises(Conflict, match="version_conflict"):
+        review.receipt(cleared, shown["digest"], None)
+    assert review.receipt(cleared, cleared["digest"], None)["n"] == {}
+
+
 def test_module_review_requires_the_exact_answers_and_records_only_codes(world, monkeypatch):
     db, actor, _, note, _letter = world
 

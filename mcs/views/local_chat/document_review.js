@@ -64,7 +64,13 @@ const documentReview = (() => {
               issue.choices.map(([value, text]) => el("option", text, "", {value})));
             group.append(reviewField(issue.against, select));
             answers.push({input: select, row: issue.row});
-          } else group.append(el("p", issue.against, "hc-quiet"));
+          } else {
+            group.append(el("p", issue.against, "hc-quiet"));
+            if (field?.label && field.paper !== "none" && documentFinal(version)) {
+              group.append(el("details", null, "output-breakdown", el("summary", "確定版の「" + field.label + "」を見る"),
+                el("p", documentValueText(field, version.values?.[field.item]), "document-value")));
+            }
+          }
         } else if (kind === "source_changed") group.append(el("p", issue.found));
         else {
           const field = version.form?.find(entry => entry.item === issue.item);
