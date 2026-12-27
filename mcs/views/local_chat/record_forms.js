@@ -166,6 +166,7 @@ function guardForm(form, label, onChange = null) {
     return (part = form) => {
       for (const [input, sent] of submitted) if (part.contains(input)) initial.set(input, sent);
       compare();
+      if (!form.dataset.unsaved) clearEditorDraft(form);
     };
   };
   reset();
@@ -749,7 +750,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   const syncRequirements = setFormRequirements(form, kind, keypersons, () => current);
   resetDraft();
   const targets = data => Object.entries(data || {}).filter(([key]) => key.endsWith("_id") || key === "version");
-  if (kind !== "communication-confirmation") {
+  if (kind !== "communication-confirmation" && kind !== "series") {
     bindEditorDraft(form, ["record", kind, record ? "edit" : "new", targets(record), targets(fixed), targets(defaults)]);
   }
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});

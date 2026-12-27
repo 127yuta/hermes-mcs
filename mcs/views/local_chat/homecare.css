@@ -4850,3 +4850,7 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .previsit-lines { display: grid; min-width: 0; gap: var(--space-6); }
 .previsit-parts .brief-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
 .previsit-parts .brief-item > h2 { margin: 0 0 var(--space-6); font-size: var(--fs); }
+
+.editor-draft { grid-column: 1 / -1; flex-basis: 100%; overflow-wrap: anywhere; }
+.editor-draft .text-button { min-block-size: var(--size-44); margin-inline-start: var(--space-4); }
+@media print { .editor-draft { display: none; } }

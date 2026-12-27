@@ -131,7 +131,7 @@ async function draftDigest(value) {
   return [...new Uint8Array(bytes)].map(n => n.toString(16).padStart(2, "0")).join("");
 }
 function clearEditorDraft(form) {
-  return editorDrafts.get(form)?.clear();
+  return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear();
 }
 function bindEditorDraft(form, identity) {
   if (!globalThis.crypto?.subtle || !form?.addEventListener) return;
@@ -139,11 +139,16 @@ function bindEditorDraft(form, identity) {
   const bound = new AbortController();
   const listen = (name, listener) => form.addEventListener(name, listener, {signal: bound.signal});
   form.dataset.draftBound = "true";
-  let active, composing = false, applying = false;
+  let active, clearing, composing = false, applying = false;
   const note = el("div", null, "state-note editor-draft", {role: "status", hidden: true});
   const display = (text, ...controls) => {
-    if (!form.isConnected) return;
-    if (!note.isConnected && text) form.append(note);
+    if (bound.signal.aborted || !form.isConnected) return;
+    if (!note.isConnected && text) {
+      const target = document.activeElement;
+      const anchor = target?.closest?.("label") || target;
+      if (anchor && form.contains(anchor) && anchor !== form) anchor.after(note);
+      else form.prepend(note);
+    }
     note.hidden = !text;
     note.replaceChildren(text, ...controls);
   };
@@ -253,9 +258,14 @@ function bindEditorDraft(form, identity) {
   listen("input", update);
   listen("change", update);
   listen("focusout", () => {if (!composing) active?.stream.flush();});
-  editorDrafts.set(form, {clear: () => active?.stream.clear(), stop() {
+  editorDrafts.set(form, {clear() {
+    if (!active) return;
+    clearing = active.stream.clear();
+    return clearing;
+  }, stop() {
     bound.abort();
-    active?.stream.stop();
+    if (clearing) clearing.finally(() => active.stream.stop());
+    else active?.stream.stop();
     note.remove();
   }});
 }
