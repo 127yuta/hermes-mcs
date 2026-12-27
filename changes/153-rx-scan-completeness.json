@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "分割したQRコードが揃うまで、同じ撮影に含まれる処方の入力を保留",
+  "summary": "続きの紙が欠けているときに、先に読めた処方だけを登録できることがありました。先頭や続きが必要なときは、撮り足す場所を案内します。読み取れないコードや未対応の版が交ざっていたら、その撮影からは入力を始めません。",
+  "upgrade": "設定の変更は不要です。QRからの入力は初期設定では無効です。読み取り中に更新した場合は、原本を確かめて最初から撮り直してください。",
+  "details": [
+    "写真ごとに検出した数と、揃った資料の処方数・剤数・薬品の行数を区別します。写っていない別のコードは判別できないため、原本と照合してください。",
+    "同じ部分の撮り直しは重複して取り込みません。処方と関係のないURLは対象外として数え、開きません。患者の照合と登録前の確認はこれまでどおりです。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/homecare/pharmacy/pharmacy_jahis.py",
+    "mcs/homecare/pharmacy/pharmacy_jahis_rx.py",
+    "mcs/homecare/pharmacy/pharmacy_techo.py",
+    "mcs/views/local_chat/pharmacy_scan.js"
+  ]
+}

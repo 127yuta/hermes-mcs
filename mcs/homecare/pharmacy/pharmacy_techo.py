@@ -196,10 +196,16 @@ def read_part(raw, *, limit=MAX_PART_BYTES) -> Part:
     return Part(version, output_class, tuple(body), split, digest)
 
 
+def _too_large(version, output_class, lines):
+    # 911 を外し、版の行を一度だけ含めて QR と同じ符号化で数える。
+    head = f"JAHISTC{version}" + (f",{output_class}" if version != "02" else "")
+    return (len(lines) + 1 > MAX_LINES
+            or len(head) + 2 + sum(len(line.encode("cp932")) + 2 for line in lines) > MAX_TEXT_BYTES)
+
+
 def _document(version, output_class, lines, photos):
+    # 旧キーの計算は分け方によらず従来どおり UTF-8 で行う。
     canonical = "\r\n".join((version, output_class, *lines)).encode("utf-8")
-    if len(canonical) > MAX_TEXT_BYTES or len(lines) > MAX_LINES:
-        raise TechoError("too_large", rule="size")
     return Document(version, output_class, tuple(lines), hashlib.sha256(canonical).hexdigest(), frozenset(photos))
 
 
@@ -208,18 +214,16 @@ def assemble(parts) -> dict:
 
     同じ片を撮り直しても数えない。同じ連番で中身が違う・分割数や版が食い違う組は ``rejected`` に数え、
     そろっていない組は足りない数を ``missing`` に返す。分けていない片はそのまま 1 件になる。
-    ``rejected_ids`` は拒んだ組のデータ固有 ID（撮り直す時に、その組の片を捨てるため）。組んだ全体が上限を超えた組も
-    拒む。``rejected_digests`` は上限を超えた分けていない片（QR の構造的連接でつないだもの）。"""
-    documents, groups, rejected, too_large = [], {}, set(), []
+    ``rejected_ids`` は食い違った組のデータ固有 ID。上限超過は 911 の組数を rejected_too_large、
+    分けていない片を rejected_digests に返す。"""
+    documents, groups, rejected, too_large = {}, {}, set(), []
     for part in parts:
         if part.split is None:
-            try:
-                document = _document(part.version, part.output_class, part.lines, part.photos)
-            except TechoError:
-                too_large.append(part.digest)  # つないだ QR が全体の上限を超えた
+            if _too_large(part.version, part.output_class, part.lines):
+                too_large.append(part.digest)
                 continue
-            if all(doc.digest != document.digest for doc in documents):
-                documents.append(document)
+            document = _document(part.version, part.output_class, part.lines, part.photos)
+            documents.setdefault(document.digest, document)
             continue
         data_id, total, seq = part.split
         group = groups.setdefault(data_id, {"head": (part.version, part.output_class, total), "parts": {}, "photos": set()})
@@ -227,22 +231,22 @@ def assemble(parts) -> dict:
         # 同じ片の撮り直しは数えず、同じ連番で中身が違う・分割数や版が食い違う組は使わない（処方箋と同じ判定）。
         if not jahis.add_part(group, (part.version, part.output_class, total), seq, part.lines):
             rejected.add(data_id)
-    missing = {}
+    missing, oversized = {}, 0
     for data_id, group in groups.items():
         if data_id in rejected:
             continue
         version, output_class, total = group["head"]
-        if len(group["parts"]) < total:
+        # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。続き待ちでも、既に上限を超えた組は拒む。
+        lines = [line for seq in sorted(group["parts"]) for line in group["parts"][seq]]
+        if _too_large(version, output_class, lines):
+            oversized += 1
+        elif len(group["parts"]) < total:
             missing[data_id] = total - len(group["parts"])
-            continue
-        # 3.2.9 (3) ②: どの片も先頭に版の行を持つ。組んだ本文には 1 回だけ置く。
-        lines = [line for seq in range(1, total + 1) for line in group["parts"][seq]]
-        try:
-            documents.append(_document(version, output_class, lines, group["photos"]))
-        except TechoError:
-            rejected.add(data_id)  # 組んだ全体が上限を超えた
-    return {"documents": documents, "missing": missing, "rejected": len(rejected) + len(too_large),
-            "rejected_ids": sorted(rejected), "rejected_digests": too_large}
+        else:
+            document = _document(version, output_class, lines, group["photos"])
+            documents.setdefault(document.digest, document)
+    return {"documents": list(documents.values()), "missing": missing, "rejected": len(rejected) + len(too_large) + oversized,
+            "rejected_ids": sorted(rejected), "rejected_digests": too_large, "rejected_too_large": oversized}
 
 
 def _date(value):

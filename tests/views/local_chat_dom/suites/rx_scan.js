@@ -61,6 +61,7 @@ async function checkScan() {
     assert.equal(calls[1].options.scanId, fixture.waiting.scan_id);
     assert.equal(calls.length, 2);
     assert.deepEqual(drafts[0], fixture.complete.drafts);
+    assert.match(content(panel), /この写真で検出1個.*処方1件・RP2・薬品3行/);
     assert.equal(drafts.length, 1);
     await button(panel, "やめる").onclick();
     assert.ok(calls.at(-1).path.endsWith("scan-discard"));
@@ -71,10 +72,34 @@ async function checkScan() {
     assert.doesNotMatch(content(refused), /氏名/);
     refused.leave();
     const tailOnly = open();
-    answer = {scan_id: "SyntheticScan000000000000000005", missing: [], needs_head: true, ignored: 0, unreadable: 0,
-      blocked: null, patient: null, mismatch: [], drafts: []};
+    answer = {...fixture.head, missing: [1]};
     await send(tailOnly);
     assert.match(content(tailOnly), /先頭のコードを撮ってください/);
+    assert.doesNotMatch(content(tailOnly), /あと\d+個/);
+    answer = fixture.mixed;
+    await send(tailOnly);
+    assert.equal(calls.at(-1).options.scanId, fixture.head.scan_id);
+    assert.match(content(tailOnly), /読めなかったコード1個.*資料を分けて/);
+    for (const [reason, guidance] of [["unsupported_version", /この版.*手入力/], ["malformed", /内容.*原本/],
+      ["unreadable", /反射やぼけ/], ["too_large", /量を超え/], ["too_many_lines", /行数が上限/]]) {
+      answer = {...fixture.mixed, reason};
+      await send(tailOnly);
+      assert.equal(calls.at(-1).options.scanId, "");
+      assert.match(content(tailOnly), guidance);
+    }
+    answer = {...fixture.mixed, reason: "unrelated", ignored: 1, unreadable: 0, logical_count: 0, detected: 1};
+    await send(tailOnly);
+    assert.match(content(tailOnly), /対象外1個.*お薬手帳か処方箋/);
+    answer = {...answer, reason: "no_codes", ignored: 0, detected: 0};
+    await send(tailOnly);
+    assert.match(content(tailOnly), /コードが見つかりません/);
+    for (const stale of [fixture.head, fixture.waiting, fixture.mixed]) {
+      answer = {...stale, reason: undefined, drafts: fixture.complete.drafts};
+      await send(tailOnly);
+      assert.ok(calls.at(-1).path.endsWith("scan-discard"));
+      assert.equal(calls.at(-1).body.scan_id, stale.scan_id);
+      assert.equal(drafts.length, 1);
+    }
     tailOnly.leave();
     const card = document.createElement("section"), list = document.createElement("div"), done = open();
     card.className = "card";

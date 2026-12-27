@@ -292,11 +292,22 @@ def _rp(first, rows, number, divided, note_divided=False):
 def parse_rx(parts):
     """1処方を読む。保険欄や連結方法を含めず、照合に使う値だけで同一性を判定する。"""
     raw = assemble([parts] if isinstance(parts, (bytes, bytearray)) else parts)
+    return parse_lines(read_lines(raw))
+
+
+def read_lines(raw):
+    """連接を復元した 1 処方の形式・版・終端・行の上限を、ほかの組の続き待ちでも検査する。"""
     if jahis.identify(raw) != "rx":
         raise JahisError("not_rx", rule="prefix")
-    if raw.partition(b"\r\n")[0] != b"JAHIS11":
+    version = raw.partition(b"\r\n")[0]
+    _require(re.fullmatch(rb"JAHIS[0-9]{2}", version), "version_head")
+    if version != b"JAHIS11":
         raise JahisError("unsupported_version", rule="version")
-    lines = jahis.text_lines(raw, jahis.MAX_TEXT_BYTES)
+    return jahis.text_lines(raw, jahis.MAX_TEXT_BYTES)
+
+
+def parse_lines(lines):
+    """read_lines で形式を確認した行を読む。"""
     where = {"record": None}
     try:
         rows = _records(lines[1:], where)

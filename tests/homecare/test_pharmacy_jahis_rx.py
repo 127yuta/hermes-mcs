@@ -134,9 +134,12 @@ def test_pieces_are_told_apart_by_content_and_grouped_only_from_their_head():
     assert jahis.piece(data, None) == jahis.piece(data, "unknown") == jahis.Part(data)
     head, tail = jahis.piece(data[:cut], (0, 2, parity)), jahis.piece(data[cut:], (1, 2, parity))
     assert tail == jahis.Part(data[cut:], 1, 2, parity)
-    # 先頭の片を撮るまでは足りない数に数えない（同じ紙のほかの QR で読み取りを止めない）
-    assert jahis.collect([tail]) == {"documents": [], "missing": {}}
-    assert jahis.collect([head]) == {"documents": [], "missing": {(2, parity): 1}}
+    # 先頭の片を撮るまでは不足数を断定しない。そろった別の組があっても、先頭待ちを伝える。
+    assert jahis.collect([tail]) == {"documents": [], "missing": {}, "needs_head": True, "rejected": 0}
+    assert jahis.collect([head]) == {"documents": [], "missing": {(2, parity): 1}, "needs_head": False, "rejected": 0}
+    assert jahis.collect([jahis.Part(data), tail])["needs_head"]
+    for conflict in (replace(tail, raw=tail.raw + b"x"), replace(tail, total=3)):
+        assert jahis.collect([tail, conflict]) == {"documents": [], "missing": {}, "needs_head": False, "rejected": 1}
     whole, = jahis.collect([tail, head, head, jahis.Part(data), jahis.Part(data)])["documents"][1:]
     assert paper.parse_rx(whole) == paper.parse_rx(data)
     with pytest.raises(jahis.JahisError) as caught:
@@ -166,12 +169,26 @@ def test_a_refusal_names_the_rule_and_record_but_no_value():
     assert caught.value.record == "?" and "合成" not in repr(vars(caught.value))
 
 
+@pytest.mark.parametrize("append", [(False, 2, 3), (0, True, 5), (0, 2, True), (0, 1, None), (1, 1, 0),
+                                    (-1, 2, 4), (2, 2, 5), (0, 17, 0), (0, 2, 256), (0, 2, -1), (1,), "bad"])
+def test_invalid_append_metadata_is_never_treated_as_standalone(append):
+    with pytest.raises(jahis.JahisError, match="^split$"):
+        jahis.piece(raw(), append)
+
+
+def test_an_invalid_version_line_is_not_a_different_supported_format():
+    for version, reason in ((b"JAHIS10", "unsupported_version"), (b"JAHIS11x", "malformed")):
+        with pytest.raises(jahis.JahisError, match="^" + reason + "$"):
+            paper.parse_rx(raw().replace(b"JAHIS11", version))
+
+
 def test_qr_join_precedes_decoding_and_never_guesses_order():
     data = raw()
     cut = data.index("空".encode("shift_jis")) + 1
     parity = reduce(xor, data, 0)
     a, b = jahis.Part(data[:cut], 0, 2, parity), jahis.Part(data[cut:], 1, 2, parity)
     assert paper.parse_rx([b, a, a]) == paper.parse_rx(data)
+    assert paper.parse_rx([jahis.piece(data[3:], (1, 2, parity)), jahis.piece(data[:3], (0, 2, parity))]) == paper.parse_rx(data)
     for bad in ([a], [a.raw, b.raw], [a, replace(b, total=3)], [a, replace(b, parity=parity ^ 1)],
                 [a, replace(b, raw=b.raw + b"x")], [a, b, replace(b, raw=b"x")],
                 [a, replace(b, raw=encode(example()))], [replace(a, index=-1), b]):

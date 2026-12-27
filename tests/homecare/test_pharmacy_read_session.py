@@ -203,7 +203,7 @@ def test_parts_are_held_until_complete_and_then_dropped(world):
     assert draft["record"]["lines"][0]["drug_code"] == "690000001" and draft["dispensed_on"] == "2024-12-01"
     # 初期値にした後は片を持たない（同じ番号で撮り足しても、もう組み立てない）
     scan_state = world["store"]._scans[done["scan_id"]]
-    assert scan_state.parts == [] and scan_state.reads == [draft["read_id"]]
+    assert scan_state.pieces == [] and scan_state.reads == [draft["read_id"]]
     held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
     assert held.dispensed_on == "2024-12-01" and held.institution_code == OWN and len(held.line_rps) == 3
     assert held.usages == ("【分２ 朝夕食後服用】", "【分３ 毎食後服用】")
@@ -232,14 +232,16 @@ def test_unreadable_and_rejected_parts_are_counted_and_can_be_taken_again(world)
     broken = first[:-3] + b"\xff\xff\r\n"
     answer = scan(world, [broken], unreadable=2)
     assert answer["unreadable"] == 3 and answer["missing"] == []
-    # 同じ組の同じ連番に別の中身: その組は捨て、撮り直せる
+    assert answer["scan_id"] not in world["store"]._scans
+    # 同じ組の同じ連番に別の中身が来たら、撮影を破棄して新しく始める。
     changed = split([line.replace("15,合成 薬剤師", "15,合成 薬剤師二") for line in example()], 4)[0]
     assert changed != first
-    answer = scan(world, [first], scan_id=answer["scan_id"])
+    answer = scan(world, [first])
     answer = scan(world, [changed], scan_id=answer["scan_id"])
     assert answer["unreadable"] == 1 and answer["missing"] == [] and answer["drafts"] == []
-    assert world["store"]._scans[answer["scan_id"]].parts == []
-    answer = scan(world, [first, second], scan_id=answer["scan_id"])
+    assert answer["reason"] == "mixed" and answer["scan_id"] not in world["store"]._scans
+    assert code_of(lambda: scan(world, [second], scan_id=answer["scan_id"])) == "scan_expired"
+    answer = scan(world, [first, second])
     assert len(answer["drafts"]) == 1
 
 
@@ -275,7 +277,7 @@ def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(wo
     # パリティの合わない組は読まずに数えて捨て、撮り直せる
     answer = scan(world, [head, tail], appends=[(0, 2, parity ^ 1), (1, 2, parity ^ 1)])
     assert answer["drafts"] == [] and answer["unreadable"] == 1
-    assert world["store"]._scans[answer["scan_id"]].pieces == []
+    assert answer["scan_id"] not in world["store"]._scans
 
 
 def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
@@ -284,9 +286,77 @@ def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
     lines[usage], lines[extra] = lines[extra], lines[usage]
     answer = scan(world, [encode(lines)])
     assert answer["unreadable"] == 1 and answer["drafts"] == []
-    assert world["store"]._scans[answer["scan_id"]].parts == []
-    answer = scan(world, [b"not a techo code"], scan_id=answer["scan_id"])
-    assert answer["unreadable"] == 0
+    assert answer["reason"] == "malformed" and answer["scan_id"] not in world["store"]._scans
+    answer = scan(world, [b"not a techo code"])
+    assert answer["unreadable"] == 0 and answer["reason"] == "unrelated"
+
+
+@pytest.mark.parametrize("size", [8191, 8192, 8193])
+def test_unfinished_qr_fragment_is_size_checked_before_the_head_arrives(world, size):
+    answer = scan(world, [encode(example()), b"x" * size], appends=[None, (1, 2, 100)])
+    assert answer["reason"] == ("too_large" if size > 8192 else "needs_head")
+    assert not answer["drafts"] and not world["store"]._reads
+    assert bool(world["store"]._scans) == (size <= 8192)
+
+
+@pytest.mark.parametrize("count", [63, 64, 65])
+def test_maximum_number_of_held_fragments_counts_before_assembly(world, count):
+    size = min(count, 64)
+    parts = [encode([example()[0], *(example()[1:] if i == 1 else ["998,x"]),
+                     f"911,12345678901234,{size},{i}"]) for i in range(1, size + 1)]
+    if count > 64:
+        parts.append(encode(example(date="R061202")))
+    first = scan(world, parts[:24])
+    second = scan(world, parts[24:48], scan_id=first["scan_id"])
+    assert first["missing"] == [size - 24] and second["missing"] == [size - 48]
+    answer = scan(world, parts[48:], scan_id=first["scan_id"])
+    assert answer["logical_count"] == count
+    assert answer["reason"] == ("too_large" if count > 64 else "complete")
+    assert len(answer["drafts"]) == len(world["store"]._reads) == int(count <= 64)
+    if count > 64:
+        assert not world["store"]._scans
+        assert scan(world, [encode(example())])["reason"] == "complete"
+
+
+@pytest.mark.parametrize("count", [59, 60, 61])
+@pytest.mark.parametrize("by_rp", [False, True])
+def test_rp_and_line_limits_are_per_prescription_and_never_crop_a_scan(world, count, by_rp):
+    if by_rp:
+        rows = [row for n in range(1, count + 1) for row in oral_rp(n)]
+    else:
+        drug, usage = oral_rp(1)
+        rows = [drug] * count + [usage]
+    answer = scan(world, [encode(example()), encode(example()[:7] + rows)])
+    if count > 60:
+        assert answer["reason"] == "too_many_lines" and answer["unreadable"] == 1
+        assert not answer["drafts"] and not world["store"]._scans and not world["store"]._reads
+    else:
+        assert len(answer["drafts"]) == answer["prescription_count"] == 2
+        assert answer["line_count"] == count + 3 and answer["rp_count"] == 2 + (count if by_rp else 1)
+
+
+def test_conclusive_non_target_and_failed_photos_release_their_slots(world):
+    for data, unreadable, reason in (([], 0, "no_codes"), ([], 1, "unreadable"),
+                                     ([b"https://example.invalid/"], 0, "unrelated")):
+        answer = scan(world, data, unreadable=unreadable)
+        assert answer["reason"] == reason and answer["logical_count"] == 0
+        assert not world["store"]._scans and not world["store"]._reads
+    first, last = split(example(), 4)
+    waiting = scan(world, [first])
+    again = scan(world, [b"https://example.invalid/"], scan_id=waiting["scan_id"])
+    assert again["reason"] == "missing" and again["ignored"] == 1
+    failed = scan(world, [last], unreadable=1, scan_id=again["scan_id"])
+    assert failed["reason"] == "mixed" and not world["store"]._scans and not world["store"]._reads
+
+
+def test_a_joined_url_is_ignored_only_for_the_physical_symbols_in_the_current_photo(world):
+    head, tail = b"https://example.invalid/", b"path"
+    parity = reduce(xor, head + tail, 0)
+    waiting = scan(world, [tail], appends=[(1, 2, parity)])
+    assert waiting["reason"] == "needs_head"
+    done = scan(world, [head, head], appends=[(0, 2, parity)] * 2, scan_id=waiting["scan_id"])
+    assert done["reason"] == "unrelated" and done["logical_count"] == 0
+    assert done["detected"] == done["ignored"] == 2 and not world["store"]._scans
 
 
 def test_expired_scans_and_reads_are_dropped_without_another_operation(world):
@@ -382,7 +452,7 @@ def test_a_patient_mismatch_blocks_every_draft_and_keeps_nothing(world):
     answer = scan(world, [encode(example(patient=wrong)), encode(example(date="R061202"))])
     assert answer["blocked"] == "patient_mismatch" and answer["patient"] == "mismatch"
     assert answer["mismatch"] == ["birth_date"] and answer["drafts"] == []
-    assert world["store"]._reads == {} and world["store"]._scans[answer["scan_id"]].parts == []
+    assert world["store"]._reads == {} and world["store"]._scans == {}
 
 
 def test_disabled_setting_is_refused_before_anything_is_held(world):

@@ -1,6 +1,12 @@
 {
   "complete": {
     "scan_id": "SyntheticScan000000000000000001",
+    "reason": "complete",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 1,
+    "rp_count": 2,
+    "line_count": 3,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -139,6 +145,12 @@
   },
   "waiting": {
     "scan_id": "SyntheticScan000000000000000002",
+    "reason": "missing",
+    "detected": 2,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
     "missing": [
       1
     ],
@@ -152,6 +164,12 @@
   },
   "patient_mismatch": {
     "scan_id": "SyntheticScan000000000000000003",
+    "reason": "patient_mismatch",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -165,6 +183,12 @@
   },
   "already_registered": {
     "scan_id": "SyntheticScan000000000000000004",
+    "reason": "complete",
+    "detected": 1,
+    "logical_count": 1,
+    "prescription_count": 1,
+    "rp_count": 2,
+    "line_count": 3,
     "missing": [],
     "needs_head": false,
     "ignored": 0,
@@ -186,5 +210,39 @@
         "voided_before": false
       }
     ]
+  },
+  "head": {
+    "scan_id": "SyntheticScan000000000000000005",
+    "reason": "needs_head",
+    "detected": 2,
+    "logical_count": 2,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
+    "missing": [],
+    "needs_head": true,
+    "ignored": 0,
+    "unreadable": 0,
+    "blocked": null,
+    "patient": null,
+    "mismatch": [],
+    "drafts": []
+  },
+  "mixed": {
+    "scan_id": "SyntheticScan000000000000000006",
+    "reason": "mixed",
+    "detected": 2,
+    "logical_count": 1,
+    "prescription_count": 0,
+    "rp_count": 0,
+    "line_count": 0,
+    "missing": [],
+    "needs_head": false,
+    "ignored": 0,
+    "unreadable": 1,
+    "blocked": null,
+    "patient": null,
+    "mismatch": [],
+    "drafts": []
   }
 }

@@ -61,6 +61,16 @@ function openScan(patientId, onDraft, current, onClose) {
     scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
     scan_limit: "読み取りが混み合っているか、上限に達しました。少し待ってから枚数を分けて撮り直してください。",
     scan_image_invalid: "写真を読み取れませんでした。別の写真を選んでください。"};
+  const failure = {
+    no_codes: "コードが見つかりません。コードと周囲の白い余白を入れて撮り直してください。",
+    unrelated: "お薬手帳か処方箋のコードを撮ってください。",
+    unsupported_version: "この版のコードには対応していません。原本を見て、広い画面で手入力してください。",
+    unreadable: "反射やぼけがないように、コードに近づいて撮り直してください。",
+    mixed: "ひと続きの記録か確認できません。資料を分けて最初から撮り直してください。",
+    malformed: "コードの内容を読み取れません。原本を見て、広い画面で手入力してください。",
+    too_large: "読み取れる量を超えました。資料を分けて最初から撮り直してください。",
+    too_many_lines: "処方の行数が上限を超えています。原本を確認してください。",
+  };
   function showRegistered(duplicate) {
     const id = duplicate?.prescription_id;
     if (!Number.isSafeInteger(id) || id < 1) return;
@@ -106,7 +116,7 @@ function openScan(patientId, onDraft, current, onClose) {
         return;
       }
       if (!data.scan_id || !Array.isArray(data.missing) || !Array.isArray(data.drafts)) throw new Error();
-      scan = data.scan_id;
+      scan = "";
       if (data.blocked) {
         const fields = [["name", "氏名"], ["birth_date", "生年月日"]]
           .filter(([key]) => data.mismatch?.includes(key)).map(([, label]) => label);
@@ -116,24 +126,37 @@ function openScan(patientId, onDraft, current, onClose) {
         return;
       }
       const missing = data.missing.reduce((n, count) => n + count, 0);
-      const notices = [data.ignored && "対象外" + data.ignored + "個", data.unreadable && "読めなかったコード" + data.unreadable + "個",
-        ...new Set(data.drafts.filter(d => d.blocked).map(d => blocked[d.blocked] || "使えない処方があります。"))].filter(Boolean);
-      const drafts = data.drafts.filter(d => !d.blocked && d.record && d.read_id);
-      for (const draft of data.drafts) if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
-      if (!missing && !drafts.length && data.drafts.length) {
-        status.textContent = notices.join("　");
+      const notices = [data.detected && "この写真で検出" + data.detected + "個", data.ignored && "対象外" + data.ignored + "個",
+        data.unreadable && "読めなかったコード" + data.unreadable + "個"].filter(Boolean);
+      const waiting = missing || data.needs_head;
+      const failed = data.reason && !["complete", "missing", "needs_head"].includes(data.reason);
+      if (failed || data.unreadable || (waiting && data.drafts.length)) {
+        // 旧応答に不完全な組と初期値が混在していても、処方入力に渡さない。
+        if (data.drafts.length) discard(data.scan_id);
+        const message = failure[data.reason] || (data.drafts.length ? failure.mixed : failure.unreadable);
+        status.textContent = [...notices, message].join("　");
         return;
       }
-      if (missing || !drafts.length) {
-        const guide = [
-          missing && "あと" + missing + "個です。",
-          data.needs_head && "先頭のコードを撮ってください。別の紙を撮る場合は「やめる」で閉じてください。",
-          !missing && !data.needs_head && "コードを撮り直すか、手入力してください。",
-        ].filter(Boolean);
-        status.textContent = [...notices, ...guide].join("　");
+      if (waiting) {
+        scan = data.scan_id;
+        const guide = data.needs_head ? "先頭のコードを撮ってください。別の紙を撮る場合は「やめる」で閉じてください。"
+          : "あと" + missing + "個です。続きのコードを撮ってください。";
+        status.textContent = [...notices, guide].join("　");
         camera.textContent = "続けて撮る";
         return;
       }
+      if (data.prescription_count) {
+        notices.push("処方" + data.prescription_count + "件・RP" + data.rp_count + "・薬品" + data.line_count + "行");
+      }
+      notices.push(...new Set(data.drafts.filter(d => d.blocked).map(d => blocked[d.blocked] || "使えない処方があります。")));
+      const drafts = data.drafts.filter(d => !d.blocked && d.record && d.read_id);
+      for (const draft of data.drafts) if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
+      if (!drafts.length) {
+        if (!data.drafts.length) notices.push("処方の情報がありません。原本を確認してください。");
+        status.textContent = notices.join("　");
+        return;
+      }
+      scan = data.scan_id;
       controls.hidden = true;
       status.textContent = notices.join("　");
       onDraft(area, drafts, () => close(true), active);

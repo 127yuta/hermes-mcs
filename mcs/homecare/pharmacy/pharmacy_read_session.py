@@ -31,6 +31,7 @@ import pharmacy_jahis_rx as paper
 import pharmacy_read_draft as read_draft
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
+import pharmacy_rp as rp
 import pharmacy_rx_products as products
 import pharmacy_staff
 import pharmacy_techo as techo
@@ -77,20 +78,19 @@ _ORDER = itertools.count()
 
 
 class _Scan:
-    __slots__ = ("staff_id", "patient_id", "allowed", "parts", "pieces", "reads", "busy", "expires", "order")
+    __slots__ = ("staff_id", "patient_id", "allowed", "pieces", "reads", "busy", "expires", "order")
 
     def __init__(self, staff_id, patient_id, allowed, now):
         self.staff_id, self.patient_id, self.allowed = staff_id, patient_id, allowed
-        # 手帳の片と QR の構造的連接の片（処方箋は保険の欄を含む元のバイト列）は、そろって読み終えた時点で両方とも捨てる。
-        self.parts, self.pieces, self.reads, self.busy, self.expires = [], [], [], False, now + SCAN_SECONDS
+        # 911 の内側が連接でも元の片の数で上限を守る。全組がそろうか、撮影を中止した時点で捨てる。
+        self.pieces, self.reads, self.busy, self.expires = [], [], False, now + SCAN_SECONDS
         self.order = next(_ORDER)
 
     def clear(self):
-        self.parts.clear()
         self.pieces.clear()
 
     def holding(self):
-        return bool(self.parts or self.pieces)
+        return bool(self.pieces)
 
 
 class Store:
@@ -155,7 +155,8 @@ class Store:
             self._purge(now)
             if scan_id is not None:
                 scan = self._scans.get(scan_id)
-                if scan is None or (scan.staff_id, scan.patient_id, scan.allowed) != (staff_id, patient_id, allowed):
+                if (scan is None or scan.reads
+                        or (scan.staff_id, scan.patient_id, scan.allowed) != (staff_id, patient_id, allowed)):
                     raise ContractError("scan_expired")
                 if reservation is not None and scan.busy is not reservation:
                     raise ContractError("scan_expired")
@@ -202,6 +203,8 @@ class Store:
                 ids.append(read_id)
             if reads:
                 scan.expires = now + READ_SECONDS
+            elif not scan.holding():
+                self._drop_scan(scan_id)
             self._arm()
             return ids
 
@@ -302,100 +305,116 @@ def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
                 expires=now + READ_SECONDS)
 
 
-def _parts(scan, symbols, unreadable):
-    """この 1 枚のコードを片にする。手帳か処方箋かは中身の形式で見分け、どちらでもないコードは中身を見ずに数える。
-
-    QR の構造的連接の片は形式に関わらず組がそろうまで持ち、一部だけを 1 つのデータとして読まない。同じ片の撮り直しは
-    持ち直さない。読めない手帳の片は数えて捨てる。"""
-    ignored = 0
+def _parts(scan, symbols, result, failures):
+    """同じ内容・連接位置の片は一度だけ持つ。写った物理個数は重複も含めて別に返す。"""
     photo = next(_ORDER)
-    captured = {}
+    captured = Counter()
     for raw, append in symbols:
         try:
             piece = jahis.piece(raw, append)
-        except jahis.JahisError:
-            unreadable += 1
+            if piece is None:
+                if techo.is_techo(raw):
+                    piece = jahis.Part(raw)
+                elif (not raw or raw.startswith(b"JAHIS")
+                      or (append == "unknown" and not raw.startswith((b"https://", b"http://")))):
+                    raise jahis.JahisError("malformed")
+                else:
+                    result["ignored"] += 1
+                    continue
+        except jahis.JahisError as error:
+            failures[error.reason] += 1
             continue
-        if piece is None and not techo.is_techo(raw):
-            ignored += 1
-            continue
-        if piece is not None:
-            if piece.total > 1:
-                captured.setdefault(("qr", piece.parity, piece.total), set()).add(piece)
-            if piece not in scan.pieces:
-                _hold(scan, scan.pieces, replace(piece, photo=photo))
-            continue
-        try:
-            part = techo.read_part(raw)
-        except techo.TechoError:
-            unreadable += 1
-            continue
-        if part.split:
-            captured.setdefault(("techo", *part.split[:2]), set()).add(part)
-        if all(held.digest != part.digest for held in scan.parts):
-            _hold(scan, scan.parts, replace(part, photos=frozenset({photo})))
-    # 先に一部を撮っていても、撮り直した写真だけで組がそろえば別撮影の片には頼らない。
-    complete = {p for (_, _, total), group in captured.items() if len(group) == total for p in group}
-    if complete:
-        scan.pieces[:] = [replace(p, photo=photo) if p in complete else p for p in scan.pieces]
-        scan.parts[:] = [replace(p, photos=frozenset({photo})) if p in complete else p for p in scan.parts]
-    return ignored, unreadable
+        captured[piece] += 1
+    # 一緒に撮り直せた片は、以前の写真に頼らず今回の写真だけで照合できる。
+    held = {piece: piece for piece in scan.pieces}
+    held.update((piece, replace(piece, photo=photo)) for piece in captured)
+    result["logical_count"] = len(held)
+    if len(held) > MAX_PARTS:
+        failures["too_large"] += 1
+    else:
+        scan.pieces[:] = held.values()
+    return captured
 
 
-def _hold(scan, held, item):
-    if len(scan.parts) + len(scan.pieces) >= MAX_PARTS:
-        raise ContractError("scan_limit")
-    held.append(item)
+def _failure_reason(failures, has_other):
+    """値の断片や内部の検査名は返さない。続き待ちよりも撮影全体を止める理由を優先する。"""
+    for reason in ("too_large", "too_many_lines", "unsupported_version"):
+        if failures[reason]:
+            return reason
+    if has_other or failures["split"]:
+        return "mixed"
+    return "unreadable" if failures["unreadable"] or failures["encoding"] else "malformed"
 
 
-def _documents(scan, unreadable):
-    """（読み終えたデータ, 足りない片の数の並び, 読めなかった数）。
-
-    QR の構造的連接でそろった組は ``pharmacy_jahis.assemble`` で順につなぎ、手帳なら手帳の片として、処方箋なら
-    処方箋として読む。食い違った組の片は捨てて撮り直せるようにする。すべてそろったら、読めたかどうかに関わらず
-    そろった組の片を捨てる（読めなかった片を次の撮影で数え直さない）。先頭をまだ撮っていない連接の片は残す。"""
+def _documents(scan, result, failures, captured):
+    """連接を生バイトで復元してから手帳の 911 を行ごとに組む。全組がそろうまで処方は解析しない。"""
     collected = jahis.collect(scan.pieces)
-    rx_groups = []
+    failures["split"] += collected["rejected"]
+    parts, papers = [], []
     for members in collected["documents"]:
-        if jahis.identify(next(part for part in members if part.index == 0).raw) != "techo":
-            rx_groups.append(members)
-            continue
-        scan.pieces[:] = [part for part in scan.pieces if part not in members]
         try:
-            part = techo.read_part(jahis.assemble(members), limit=techo.MAX_TEXT_BYTES)
-        except jahis.JahisError:
-            unreadable += 1
-            continue
-        if all(held.digest != part.digest for held in scan.parts):
-            scan.parts.append(replace(part, photos=frozenset(p.photo for p in members)))
-    assembled = techo.assemble(scan.parts)
-    if assembled["rejected"]:
-        rejected, too_large = set(assembled["rejected_ids"]), set(assembled["rejected_digests"])
-        scan.parts[:] = [part for part in scan.parts
-                         if not ((part.split and part.split[0] in rejected) or part.digest in too_large)]
-        unreadable += assembled["rejected"]
+            raw = jahis.assemble(members)
+            photos = frozenset(p.photo for p in members)
+            if techo.is_techo(raw):
+                part = techo.read_part(raw, limit=techo.MAX_TEXT_BYTES)
+                parts.append(replace(part, photos=photos))
+            elif raw.startswith((b"https://", b"http://")):
+                # 連接の末尾だけでは対象外と分からなかった URL。開かず、保持もしない。
+                result["ignored"] += sum(captured[p] for p in members)
+                scan.pieces[:] = [p for p in scan.pieces if p not in members]
+                result["logical_count"] = len(scan.pieces)
+            else:
+                papers.append((paper.read_lines(raw), len(photos)))
+        except jahis.JahisError as error:
+            failures[error.reason] += 1
+    assembled = techo.assemble(parts)
+    failures["split"] += len(assembled["rejected_ids"])
+    failures["too_large"] += assembled["rejected_too_large"] + len(assembled["rejected_digests"])
     missing = [*assembled["missing"].values(), *collected["missing"].values()]
-    if missing:
-        return [], missing, unreadable
-    parsed = []
-    for document in assembled["documents"]:
+    needs_head = collected["needs_head"]
+    if (missing or needs_head) and len(scan.pieces) >= MAX_PARTS:
+        failures["too_large"] += 1
+    if failures.total():
+        result["unreadable"] = failures.total()
+        result["reason"] = _failure_reason(failures, missing or needs_head or assembled["documents"] or papers)
+        return []
+    if missing or needs_head:
+        result.update(missing=missing, needs_head=needs_head, reason="needs_head" if needs_head else "missing")
+        return []
+    if not (assembled["documents"] or papers):
+        result["reason"] = "unrelated" if result["ignored"] else "no_codes"
+        return []
+    return _parse_documents(assembled["documents"], papers, result)
+
+
+def _parse_documents(books, papers, result):
+    """同じ資料は分け方を変えて撮っても一度だけ扱う。上限は処方ごとに調べる。"""
+    parsed, failures = {}, Counter()
+    for document in books:
         try:
-            parsed.append({**techo.parse(document), "photo_count": len(document.photos)})
-        except techo.TechoError:
-            unreadable += 1
-    for members in rx_groups:
+            item = techo.parse(document)
+            parsed[item["digest"]] = {**item, "photo_count": len(document.photos)}
+        except jahis.JahisError as error:
+            failures[error.reason] += 1
+    for lines, count in papers:
         try:
-            item = paper.parse_rx(members)
-        except jahis.JahisError:
-            # 食い違った組（同じ番号で中身が違う・パリティが合わない）は数えて捨てる。
-            unreadable += 1
-            continue
-        if all(other["digest"] != item["digest"] for other in parsed):
-            parsed.append({**item, "photo_count": len({p.photo for p in members})})
-    scan.parts.clear()
-    done = [part for members in rx_groups for part in members]
-    scan.pieces[:] = [part for part in scan.pieces if part not in done]
-    return parsed, [], unreadable
+            item = paper.parse_lines(lines)
+            parsed.setdefault(item["digest"], {**item, "photo_count": count})
+        except jahis.JahisError as error:
+            failures[error.reason] += 1
+    orders = [rx for item in parsed.values() for rx in item["prescriptions"]]
+    rp_count = line_count = 0
+    for rx in orders:
+        lines = sum(len(block["drugs"]) for block in rx["rps"])
+        if len(rx["rps"]) > rp.MAX_RP or lines > prescriptions.MAX_LINES:
+            failures["too_many_lines"] += 1
+        rp_count += len(rx["rps"])
+        line_count += lines
+    if failures:
+        result.update(reason=_failure_reason(failures, parsed), unreadable=failures.total())
+        return []
+    result.update(reason="complete", prescription_count=len(orders), rp_count=rp_count, line_count=line_count)
+    return list(parsed.values())
 
 
 def _candidate_lookup(codes, names):
@@ -433,21 +452,16 @@ def _snapshot(db):
     return nullcontext() if db.in_transaction else read_snapshot(db)
 
 
-def _needs_head(pieces):
-    """先頭（index 0）をまだ撮っていない構造的連接の片を持っているか。"""
-    groups = {}
-    for part in pieces:
-        if part.total > 1:
-            groups.setdefault((part.total, part.parity), set()).add(part.index)
-    return any(0 not in indexes for indexes in groups.values())
-
-
 def _combined(built):
     """複数のデータを 1 回で撮ったとき: 1 つでも患者が合わなければ全部を止める。"""
     order = {"mismatch": 0, "unknown": 1, "match": 2}
     patient = min((item["patient"] for item in built), key=order.__getitem__, default=None)
     mismatch = [key for key in ("name", "birth_date") if any(key in item["mismatch"] for item in built)]
+    if patient == "mismatch":
+        return patient, mismatch, "patient_mismatch"
     blocked = next((item["blocked"] for item in built if item["blocked"]), None)
+    if any(item["drafts"] for item in built):
+        blocked = None
     return patient, mismatch, blocked
 
 
@@ -473,12 +487,15 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
     scan_id, held = store.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope,
                                 reservation=body.get("_reservation"))
     try:
-        ignored, unreadable = _parts(held, symbols, unreadable)
-        parsed, missing, unreadable = _documents(held, unreadable)
-        result = {"scan_id": scan_id, "missing": missing, "needs_head": False, "ignored": ignored,
-                  "unreadable": unreadable, "blocked": None, "patient": None, "mismatch": [], "drafts": []}
-        if missing or not parsed:
-            result["needs_head"] = _needs_head(held.pieces)
+        result = {"scan_id": scan_id, "missing": [], "needs_head": False, "ignored": 0, "unreadable": 0,
+                  "detected": len(symbols) + unreadable, "logical_count": 0, "prescription_count": 0,
+                  "rp_count": 0, "line_count": 0, "blocked": None, "patient": None, "mismatch": [], "drafts": []}
+        failures = Counter(unreadable=unreadable)
+        captured = _parts(held, symbols, result, failures)
+        parsed = _documents(held, result, failures, captured)
+        if not parsed:
+            if not (result["missing"] or result["needs_head"]):
+                held.clear()
             store.finish(scan_id, held)
             return result
         known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
@@ -511,9 +528,16 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
                                                                   record["lines"])
         result["patient"], result["mismatch"], result["blocked"] = _combined(built)
         reads, drafts = [], []
-        if result["blocked"] is None:
+        if result["blocked"]:
+            result["reason"] = result["blocked"]
+            if result["blocked"] == "patient_mismatch":
+                result.update(prescription_count=0, rp_count=0, line_count=0)
+        else:
             now = store.now()
             for item, outcome in zip(parsed, built):
+                if outcome["blocked"]:
+                    # 資料そのものの破損とは別に、自局の処方として扱えない区切りを示す。
+                    outcome["drafts"] = [{"record": None, "blocked": outcome["blocked"]} for _ in item["prescriptions"]]
                 for index, draft in enumerate(outcome["drafts"]):
                     key = read_key(item["digest"], index)
                     if draft["record"] is None or key in registered:

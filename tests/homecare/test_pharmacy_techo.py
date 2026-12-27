@@ -83,7 +83,7 @@ def test_a_split_data_set_reads_like_the_whole_only_when_every_part_is_there():
     assert second.split(b"\r\n")[1].startswith(b"301,1,")
     result, _ = read(first)
     assert result == {"documents": [], "missing": {"12345678901234": 1}, "rejected": 0, "rejected_ids": [],
-                      "rejected_digests": []}
+                      "rejected_digests": [], "rejected_too_large": 0}
     for order in ((first, second), (second, first), (second, first, second)):
         result, parsed = read(*order)
         assert result["missing"] == {} and result["rejected"] == 0 and parsed == [whole]
@@ -94,7 +94,8 @@ def test_conflicting_parts_reject_the_whole_set():
     changed = second.replace(b"14,\x93\xfa\x95\xaa", b"28,\x93\xfa\x95\xaa")
     assert changed != second
     assert read(first, second, changed)[0] == {"documents": [], "missing": {}, "rejected": 1,
-                                               "rejected_ids": ["12345678901234"], "rejected_digests": []}
+                                               "rejected_ids": ["12345678901234"], "rejected_digests": [],
+                                               "rejected_too_large": 0}
     other_total = second.replace(b"911,12345678901234,2,2", b"911,12345678901234,3,2")
     assert read(first, other_total)[0]["rejected"] == 1
     older = second.replace(b"JAHISTC08,1", b"JAHISTC07,1")
@@ -202,11 +203,13 @@ def test_part_and_line_limits_are_inclusive():
     lines.append("501," + "x" * (techo.MAX_PART_BYTES - len(encode(lines)) - len("501,,1\r\n")) + ",1")
     fits = encode(lines)
     assert len(fits) == techo.MAX_PART_BYTES
+    techo.read_part(fits.replace(b"x", b"", 1))
     techo.read_part(fits)
     with pytest.raises(techo.TechoError, match="^too_large$"):
         techo.read_part(fits + b"x")
     line = "501," + "x" * (techo.MAX_LINE_BYTES - len("501,,1")) + ",1"
     assert len(line) == techo.MAX_LINE_BYTES
+    techo.read_part(encode(["JAHISTC08,1", "5,R061201,1", line.replace("x", "", 1)]))
     techo.read_part(encode(["JAHISTC08,1", "5,R061201,1", line]))
     with pytest.raises(techo.TechoError, match="^too_large$"):
         techo.read_part(encode(["JAHISTC08,1", "5,R061201,1", line + "x"]))
@@ -215,7 +218,32 @@ def test_part_and_line_limits_are_inclusive():
 def test_too_many_parts_in_one_set_are_refused():
     with pytest.raises(techo.TechoError, match="^too_large$"):
         techo.read_part(encode([*example(), f"911,12345678901234,{techo.MAX_PARTS + 1},1"]))
-    techo.read_part(encode([*example(), f"911,12345678901234,{techo.MAX_PARTS},1"]))
+    for count in (63, 64):
+        techo.read_part(encode([*example(), f"911,12345678901234,{count},1"]))
+
+
+@pytest.mark.parametrize("delta", [-1, 0, 1])
+@pytest.mark.parametrize("limit", ["bytes", "lines"])
+def test_911_applies_document_limits_after_removing_911_and_duplicate_headers(limit, delta):
+    rows = example()
+    if limit == "bytes":
+        # 合成の全角文字は CP932 で 2 バイト。旧キー用の UTF-8 の長さで上限を判定しない。
+        size = 128 * 1024 + delta
+        while size - len(encode(rows)) > 1900:
+            rows.append("998," + "合" * 750)
+        rows.append("998," + "x" * (size - len(encode(rows)) - len("998,\r\n")))
+        assert len(encode(rows)) == size
+        chunk = 4
+    else:
+        rows.extend(["998,x"] * (2000 + delta - len(rows)))
+        assert len(rows) == 2000 + delta
+        chunk = 125
+    parts = [rows[i:i + chunk] for i in range(1, len(rows), chunk)]
+    raw = [encode([rows[0], *part, f"911,99999999999999,{len(parts)},{i}"]) for i, part in enumerate(parts, 1)]
+    result, parsed = read(*reversed(raw))
+    assert result["rejected"] == result["rejected_too_large"] == int(delta > 0)
+    assert result["rejected_ids"] == result["rejected_digests"] == [] and not result["missing"]
+    assert len(parsed) == int(delta <= 0)
 
 
 def test_the_loose_layer_counts_records_even_when_the_columns_do_not_match():

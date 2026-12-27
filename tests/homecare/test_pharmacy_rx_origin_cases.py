@@ -35,9 +35,9 @@ def counter(desk, monkeypatch):
         timer.join()
 
 
-def _scan(desk, symbols, scan_id=None):
+def _scan(desk, symbols, scan_id=None, *, unreadable=0):
     return write(desk, "prescription.scan", {"patient_id": desk["patient"], "symbols": list(symbols),
-                                             "scan_id": scan_id, "unreadable": 0})
+                                             "scan_id": scan_id, "unreadable": unreadable})
 
 
 def _parse(case):
@@ -171,13 +171,96 @@ def test_shared_complete_and_waiting_contract(desk):
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     normal = _scan(desk, [(encode(example()), None)])
     waiting = _scan(desk, [(split(example(), 4)[0], None), (b"other", None)])
-    for answer, label in ((normal, "complete"), (waiting, "waiting")):
+    head = _scan(desk, [*CASES["book"].symbols, CASES["paper_joined"].symbols[-1]])
+    mixed = _scan(desk, CASES["book"].symbols, unreadable=1)
+    mismatch = _scan(desk, CASES["paper_mismatch"].symbols)
+    for answer, label in ((normal, "complete"), (waiting, "waiting"), (head, "head"), (mixed, "mixed"),
+                          (mismatch, "patient_mismatch")):
         assert session.token(answer["scan_id"])
         answer["scan_id"] = expected[label]["scan_id"]
         if label == "complete":
             assert session.token(answer["drafts"][0]["read_id"])
             answer["drafts"][0]["read_id"] = expected[label]["drafts"][0]["read_id"]
         assert answer == expected[label]
+
+
+def test_complete_book_waits_for_the_last_paper_head_without_parsing_or_losing_anything(counter, monkeypatch):
+    db, store = counter["db"], session.STORE
+    before = db.total_changes
+    head, tail = CASES["paper_joined"].symbols
+    book, = CASES["book"].symbols
+    with monkeypatch.context() as patch:
+        patch.setattr(techo, "parse", lambda *_: pytest.fail("先頭待ちで手帳を解析しました"))
+        patch.setattr(paper, "parse_lines", lambda *_: pytest.fail("先頭待ちで紙の処方を解析しました"))
+        first = _scan(counter, [book, tail, book, tail])
+        again = _scan(counter, [tail], first["scan_id"])
+    assert first["detected"] == 4 and again["detected"] == 1
+    for answer in (first, again):
+        assert answer["reason"] == "needs_head" and answer["needs_head"] and not answer["missing"]
+        assert answer["logical_count"] == 2 and answer["drafts"] == [] and answer["prescription_count"] == 0
+        _visible_only(answer)
+    assert not store._reads
+    done = _scan(counter, [head], again["scan_id"])
+    assert done["reason"] == "complete" and done["detected"] == 1 and done["logical_count"] == 3
+    assert done["prescription_count"] == done["rp_count"] == done["line_count"] == 2
+    ids = {d["read_id"] for d in done["drafts"]}
+    assert len(ids) == 2 and ids == set(store._reads)
+    assert {read.read_key for read in store._reads.values()} == {origin.legacy_key("paper"), origin.legacy_key("book")}
+    assert not store._scans[done["scan_id"]].holding() and db.total_changes == before
+
+
+def test_nested_qr_append_in_a_911_notebook_and_an_unrelated_paper_wait_together(counter):
+    first, last = CASES["book_split"].symbols
+    head, tail = origin.joined(first[0])
+    waiting = _scan(counter, [*CASES["paper"].symbols, last, tail])
+    assert waiting["missing"] == [1] and waiting["needs_head"] and waiting["reason"] == "needs_head"
+    assert waiting["drafts"] == [] and not session.STORE._reads
+    done = _scan(counter, [head], waiting["scan_id"])
+    assert done["logical_count"] == 4 and done["prescription_count"] == 2
+    assert len(session.STORE._reads) == 2 and len(done["drafts"]) == 2
+    assert {d["dispensed_on"] for d in done["drafts"]} == {None, origin.DISPENSED}
+    # 連接が先にそろっても、残りの 911 が届くまで完了組を失わない。
+    again = _scan(counter, [*CASES["paper"].symbols, tail, head])
+    assert again["missing"] == [1] and again["reason"] == "missing" and not again["drafts"]
+    final = _scan(counter, [last], again["scan_id"])
+    assert final["logical_count"] == 4 and len(final["drafts"]) == 2
+
+
+def test_duplicate_symbols_and_repartitioning_do_not_duplicate_prescriptions(counter):
+    book, = CASES["book"].symbols
+    answer = _scan(counter, [book, book, *CASES["book_split"].symbols, *CASES["book_resplit"].symbols,
+                             *CASES["paper"].symbols, *CASES["paper_joined"].symbols, (b"https://example.invalid/", None)])
+    assert answer["detected"] == 10 and answer["ignored"] == 1 and answer["logical_count"] == 8
+    assert answer["unreadable"] == 0 and answer["reason"] == "complete"
+    assert answer["prescription_count"] == answer["rp_count"] == answer["line_count"] == len(answer["drafts"]) == 2
+    assert len(session.STORE._reads) == 2 and "example.invalid" not in repr(answer)
+
+
+@pytest.mark.parametrize("fault,reason", [
+    ("book_version", "unsupported_version"), ("paper_version", "unsupported_version"),
+    ("unreadable", "mixed"), ("encoding", "mixed"), ("book_missing", "mixed"), ("paper_missing", "mixed"),
+    ("paper_mismatch", "patient_mismatch"), ("book_mismatch", "patient_mismatch"),
+    ("same_number", "mixed"), ("same_parity", "mixed"),
+])
+def test_uncertain_or_failed_material_never_leaves_a_partial_read(counter, fault, reason):
+    db, store = counter["db"], session.STORE
+    before = db.total_changes
+    book, = CASES["book"].symbols
+    paper_raw, _ = CASES["paper"].symbols[0]
+    _, tail = CASES["paper_joined"].symbols
+    data, (_, _, parity) = tail
+    extra = {"book_version": [(book[0].replace(b"JAHISTC08", b"JAHISTC99"), None)],
+             "paper_version": [(paper_raw.replace(b"JAHIS11", b"JAHIS99"), None)],
+             "unreadable": [], "encoding": [(book[0][:-2] + b"\x81\r\n", None)],
+             "same_number": [tail, (data + b"x", tail[1])],
+             "same_parity": [tail, (data, (1, 3, parity))]}
+    symbols = extra[fault] if fault in extra else CASES[fault].symbols
+    answer = _scan(counter, [book, *symbols], unreadable=int(fault == "unreadable"))
+    assert answer["reason"] == reason and answer["unreadable"] == int(reason != "patient_mismatch")
+    assert not answer["drafts"] and not answer["missing"] and not answer["needs_head"]
+    assert not store._scans and not store._reads and db.total_changes == before
+    _visible_only(answer)
+    assert _scan(counter, [book])["prescription_count"] == 1
 
 
 @pytest.mark.parametrize("fault", ["name", "order", "missing_repeat", "extra_repeat"])
