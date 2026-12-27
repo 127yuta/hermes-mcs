@@ -835,7 +835,7 @@ def current_message_artifact_query(*, facts=False, mid="?", field="content", fix
     kind = "?"
     if fixed_kind is not None:
         if facts or fixed_kind not in ('extract_v1', 'extract_llm'):
-            raise ValueError('current_artifact_kind_invalid')
+            raise ValueError('bad_kind')
         kind = "'extract_v1'" if fixed_kind == 'extract_v1' else "'extract_llm'"
     if facts:
         where = (

@@ -123,8 +123,10 @@ def test_only_the_two_chat_extractions_can_use_fixed_kinds(db):
         assert db.execute(query, (1,)).fetchone()[0] == artifact
         assert db.execute(query, (2,)).fetchone() is None
     for args in ({"fixed_kind": "other"}, {"fixed_kind": "extract_v1", "facts": True}):
-        with pytest.raises(ValueError, match="current_artifact_kind_invalid"):
+        with pytest.raises(ValueError, match="^bad_kind$"):
             queries.current_message_artifact_query(**args)
+    with pytest.raises(ValueError, match="^current_artifact_field_invalid$"):
+        queries.current_message_artifact_query(field="other", fixed_kind="other")
 
 
 def test_sqlite_parameter_types_cannot_alias_a_memo_key(db):
