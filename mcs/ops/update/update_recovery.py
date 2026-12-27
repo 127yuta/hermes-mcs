@@ -212,7 +212,33 @@ def _complete_done_bookkeeping(state: dict, *, locks) -> int:
     return _finish_resumed(state, None, locks)
 
 
-def _finish_resumed(previous, applying, locks, *, consolidated_base=None):
+def _verify_consolidation_source(applying):
+    """Check before adopting an old journal and again inside the settings writer lock."""
+    legacy = os.path.join(DATA, "install_options.json")
+    install_options.require_unretired_legacy(legacy)
+    if "install_options_base" in applying:
+        install_options.consolidated_base(mcs_util.CONF_PATH, legacy, applying["install_options_base"])
+
+
+def _recovery_options_ready(applying):
+    """Use the same proof before migrating budgets and before the terminal journal write."""
+    if not applying or applying.get("rollback") or "install_options_base" not in applying:
+        return True
+    try:
+        expected = applying["install_options_base"]
+        current = _install_options_snapshot()[0]
+        if current != expected and applying.get("provider_settings_migration_required") is True:
+            expected = install_options.consolidated_base(
+                mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), expected, retired=True)
+        if not os.path.lexists(mcs_util.CONF_PATH) or current != expected:
+            raise ValueError("install_options_changed")
+        return True
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
+        print("導入設定を照合できないため、更新の確定を保留しました。記録を残し、管理者に確認してください。")
+        return False
+
+
+def _finish_resumed(previous, applying, locks):
     """Commit one verified transition before lifting the marker or announcing recovery."""
     if not _provider_recovery_ready():
         return 1
@@ -233,20 +259,8 @@ def _finish_resumed(previous, applying, locks, *, consolidated_base=None):
         print("適用履歴と現在の版を照合できません。更新記録を残し、管理者に確認してください。")
         return 2
 
-    if applying and not applying.get("rollback") and "install_options_base" in applying:
-        try:
-            expected = consolidated_base if consolidated_base is not None else applying["install_options_base"]
-            current = _install_options_snapshot()[0]
-            if (current != expected and consolidated_base is None
-                    and applying.get("provider_settings_migration_required") is True):
-                # A previous recovery may have retired the legacy record just before a crash.
-                expected = install_options.consolidated_base(
-                    mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), expected, retired=True)
-            if not os.path.lexists(mcs_util.CONF_PATH) or current != expected:
-                raise ValueError("install_options_changed")
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
-            print("導入設定を照合できないため、更新の確定を保留しました。記録を残し、管理者に確認してください。")
-            return 2
+    if not _recovery_options_ready(applying):
+        return 2
 
     def publish(before, after):
         if hasattr(_standalone_restart, "save_verified") and _standalone_restart.save_verified(
@@ -445,6 +459,8 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                     raise ValueError("provider_migration_head_unverified")
                 if head == target:
                     provider_recovery_needs_migration = _provider_migration_needed()
+                    if provider_recovery_needs_migration:
+                        _verify_consolidation_source(applying)
             except (UpdateError, OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
                 return _provider_migration_recovery_hold()
             if provider_recovery_needs_migration:
@@ -780,22 +796,22 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                         _use_migrated_runtime(applying["runtime_migration"])
                     except UpdateError as e:
                         return escalate(str(e))
-                consolidated_base = None
                 if provider_recovery_needs_migration:
                     try:
-                        if "install_options_base" in applying:
-                            consolidated_base = install_options.consolidated_base(
-                                mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), applying["install_options_base"])
                         with _legacy_provider_migration_guard(
                                 state, recovery_fds=(upd_fd, run_fd),
                                 expected_mode=provider_recovery_mode) as before_publication:
-                            update_migrations.migrate_provider_settings(HOME, before_publication=before_publication,
+                            update_migrations.migrate_provider_settings(
+                                HOME, before_publication=before_publication,
+                                before_effect=lambda: _verify_consolidation_source(applying),
                                 allow_legacy_retire=applying.get("provider_settings_migration_required") is True)
                         if _provider_migration_needed():
                             raise ValueError("provider_migration_incomplete")
                     except (update_migrations.MigrationError, UpdateError, OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
                         return _provider_migration_recovery_hold()
                 if not applying.get("rollback"):
+                    if not _recovery_options_ready(applying):
+                        return 2
                     try:
                         update_migrations.migrate_cloud_budget_defaults(HOME)
                     except update_migrations.MigrationError as error:
@@ -822,7 +838,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 _enable_log_rotation()
                 if board_down:
                     _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="care_board_down")
-                return _finish_resumed(state, applying, (upd_fd, run_fd), consolidated_base=consolidated_base)
+                return _finish_resumed(state, applying, (upd_fd, run_fd))
             except UpdateError as e:
                 return escalate("resume failed: " + str(e))
         if head_route == "previous":

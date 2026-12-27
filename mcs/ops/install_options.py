@@ -148,10 +148,41 @@ def _token(central, legacy, digest):
     return hashlib.sha256(state).hexdigest()
 
 
+def _archive_name(data):
+    """A pre-v3 retirement has either not started or left one unambiguous candidate."""
+    import re
+
+    name = None
+    with os.scandir(data) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 100000:
+                raise ValueError('legacy_archive_scan_limit')
+            if entry.name.startswith(_ARCHIVE_PREFIX):
+                suffix = entry.name[len(_ARCHIVE_PREFIX):]
+                if name is not None or not re.fullmatch('[0-9a-f]{32}', suffix):
+                    raise ValueError('legacy_archive_unverified')
+                name = entry.name
+    return name
+
+
+def require_unretired_legacy(path):
+    """Never retire a reappearing input over evidence of an earlier retirement."""
+    path = Path(path)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    data, _ = settings_migration_receipt._open_directory(path.parent)
+    try:
+        if _archive_name(data) is not None:
+            raise ValueError('legacy_archive_exists')
+    finally:
+        os.close(data)
+
+
 def _retired_legacy(path):
     """Read a single intact retirement from the verified provider directory."""
     from contextlib import ExitStack
-    import re
     import provider_settings_files as files
 
     with ExitStack() as stack:
@@ -161,16 +192,7 @@ def _retired_legacy(path):
         stack.callback(os.close, data)
         before = files._identity(os.fstat(data))
         files._must_be_absent(data, path.name)
-        name = None
-        with os.scandir(data) as entries:
-            for index, entry in enumerate(entries):
-                if index >= 100000:
-                    raise ValueError('legacy_archive_scan_limit')
-                if entry.name.startswith(_ARCHIVE_PREFIX):
-                    suffix = entry.name[len(_ARCHIVE_PREFIX):]
-                    if name is not None or not re.fullmatch('[0-9a-f]{32}', suffix):
-                        raise ValueError('legacy_archive_unverified')
-                    name = entry.name
+        name = _archive_name(data)
         if not name:
             raise ValueError('legacy_archive_missing')
         archive = files._directory(data, name, private=True)

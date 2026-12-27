@@ -384,7 +384,10 @@ class RestartHandoff(unittest.TestCase):
         legacy = self.data / "install_options.json"
         self.data.chmod(0o700)
         self.cfg.update(install_args=["--no-llm"], mcs_login_id="synthetic", notify_target="local",
-                        cloud_llm={"mode": "off", "provider": "openai", "model": "gpt-6-luna"},
+                        cloud_llm={"mode": "off", "provider": "openai", "model": "gpt-6-luna",
+                                   "daily_cost_limit_usd": 80, "monthly_cost_limit_usd": 350,
+                                   "provider_budgets": {name: {"daily_cost_limit_usd": 40, "monthly_cost_limit_usd": 175}
+                                                        for name in ("openai", "anthropic")}},
                         semantic={"mode": "off", "daily_request_budget": 2})
         config.write_text(json.dumps(self.cfg))
         config.chmod(0o600)
@@ -412,14 +415,22 @@ class RestartHandoff(unittest.TestCase):
         archive, = self.data.glob(".install-options-pre-v3-*/install_options.json")
         self.assertFalse(legacy.exists())
         self.assertFalse(update_preflight._provider_migration_needed())
-        self.enterContext(patch.object(update_recovery.update_migrations, "migrate_cloud_budget_defaults", lambda *a: None))
-        with patch.multiple(update_recovery, DATA=str(self.data), _tree_clean=lambda: True,
-                            _provider_migration_recovery_hold=lambda **kw: self.fail("unexpected repeated migration"),
+        migrations = update_recovery.update_migrations
+        budget = self.enterContext(patch.object(migrations, "migrate_cloud_budget_defaults",
+                                                wraps=migrations.migrate_cloud_budget_defaults))
+        authority = self.data / ".provider-settings-authority.json"
+
+        def snapshot():
+            return [(path.read_bytes(), path.stat().st_ino) for path in (config, authority, Path(self.path), self.marker)]
+
+        with patch.multiple(update_recovery, HOME=str(self.root), DATA=str(self.data), _tree_clean=lambda: True,
+                            _provider_migration_recovery_hold=lambda **kw: "standalone" if kw.get("allow_resume") else 1,
+                            _legacy_provider_migration_guard=lambda *a, **kw: self.fail("unexpected repeated migration"),
                             _services_reconcile=lambda: None, restart_agents=lambda *a, **k: [], _postcheck=lambda *a: [],
                             _enable_log_rotation=lambda: None, _remove_marker=self.tool.mcs_recovery_core._remove_marker), patch.object(
                 update_recovery, "restart_services", return_value=True) as restart, patch.object(
                 update_recovery, "_enqueue_notice") as notice:
-            for fault in ("bytes", "private", "link", "choice"):
+            for fault in ("bytes", "private", "link", "choice", "missing", "reappeared"):
                 with self.subTest(fault=fault):
                     if fault == "bytes":
                         archive.write_bytes(original + b" ")
@@ -427,10 +438,20 @@ class RestartHandoff(unittest.TestCase):
                         archive.chmod(0o644)
                     elif fault == "link":
                         os.link(archive, self.root / "other")
+                    elif fault == "missing":
+                        archive.unlink()
+                    elif fault == "reappeared":
+                        legacy.write_bytes(original)
+                        legacy.chmod(0o600)
+                        self.assertTrue(update_preflight._provider_migration_needed())
                     else:
                         saved = config.read_bytes()
                         config.write_text(json.dumps({**json.loads(saved), "install_args": []}))
-                    self.assertEqual(update_recovery.recover_interrupted(), 2)
+                    before = snapshot()
+                    self.assertEqual(update_recovery.recover_interrupted(_resume_provider_migration=True),
+                                     1 if fault == "reappeared" else 2)
+                    self.assertEqual(snapshot(), before)
+                    budget.assert_not_called()
                     self.assertTrue(self.marker.exists())
                     self.assertEqual(self.load(), state)
                     notice.assert_not_called()
@@ -439,9 +460,16 @@ class RestartHandoff(unittest.TestCase):
                         config.write_bytes(saved)
                     if fault == "link":
                         (self.root / "other").unlink()
-                    archive.chmod(0o600)
+                    if fault == "reappeared":
+                        self.assertEqual(legacy.read_bytes(), original)
+                        self.assertEqual(list(self.data.glob(".install-options-pre-v3-*")), [archive.parent])
+                        legacy.unlink()
                     archive.write_bytes(original)
+                    archive.chmod(0o600)
             self.assertEqual(update_recovery.recover_interrupted(), 0)
+            budget.assert_called_once_with(str(self.root))
+            cloud = json.loads(config.read_text())["cloud_llm"]
+            self.assertEqual((cloud["daily_cost_limit_usd"], cloud["monthly_cost_limit_usd"]), (40, 360))
             notice.assert_called_once()
             restart.assert_called_once()
             self.assertEqual(self.load()["executed"]["C1"]["result"], "applied")
