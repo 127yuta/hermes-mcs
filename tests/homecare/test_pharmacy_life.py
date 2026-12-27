@@ -142,3 +142,37 @@ def test_life_exception_is_scoped_to_role_day_and_revision(db):
     assert _read(db, pid)["exceptions"][0]["stale"]
     apply(cancel, last)
     assert not _read(db, pid)["exceptions"]
+
+
+def test_life_closed_period_keeps_only_its_own_day_and_assignment(db):
+    import homecare_external_visits as external
+    from homecare_store import transaction
+
+    actor, pid, people, rule = _case(db)
+    with transaction(db):
+        plan = external.create_tx(db, kit.REGISTRY, dict(patient_id=pid, kind="daycare", rule="weekly", weekday=0,
+                                  start_date="2026-12-01", start_time="09:00", end_time="16:00"), actor=actor)
+    normal = dict(rule, scene="lunch", role="carry", weekdays=[], external_id=plan["external_id"], external_version=1)
+    saved = _save(db, _body(db, actor, normal))
+    closed = dict(patient_id=pid, rule_id=saved["rule_id"], rule_version=1, day="2026-12-21", kind="closed",
+                  status="confirmed", reason="合成休業")
+    change = _save(db, _body(db, actor, closed), "life-exception.save")
+    for end in ("2026-12-30", "2026-12-28"):
+        saved = _save(db, _body(db, actor, {"patient_id": pid, "ends_on": end}, saved))
+        monday, = _read(db, pid)["items"]
+        assert monday["changed"] and monday["unconfirmed"] and not monday["supporter"]
+        assert monday["exceptions"][0]["exception_id"] == change["exception_id"]
+        assert _read(db, pid, "2026-12-28")["items"][0]["supporter"] == normal["supporter"]
+    with transaction(db):
+        external.update_tx(db, kit.REGISTRY, plan["external_id"], {"weekday": 1}, expected_version=1, actor=actor)
+    assert not _read(db, pid, "2026-12-22")["items"]
+    assert _read(db, pid, "2026-12-28")["items"][0]["stale"]
+    assert _read(db, pid)["items"][0]["unconfirmed"]
+    # Changing the assignment itself must not carry the old closure onto the new helper.
+    assigned = dict(normal, **people[2], external_id=None, external_version=None, weekdays=[0])
+    _save(db, _body(db, actor, assigned, saved))
+    replacement, = _read(db, pid)["items"]
+    assert not replacement["exceptions"] and replacement["supporter"] == people[2]["supporter"]
+    undo = _body(db, actor, dict(closed, status="cancelled"), change, key="exception_id")
+    _save(db, undo, "life-exception.save")
+    assert not _read(db, pid)["exceptions"]

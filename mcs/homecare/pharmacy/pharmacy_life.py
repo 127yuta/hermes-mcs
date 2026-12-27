@@ -43,8 +43,12 @@ def _matches(rule, day, calendar):
         return False
     if rule["external_id"]:
         linked = calendar.get((rule["external_id"], rule["external_version"]))
-        # Preserve the original period as a question if the external schedule moved.
-        return not linked or day in external.occurrences(linked, horizon_days=0, today=day)
+        if not linked:
+            # An older revision without a saved pattern belongs in history only.
+            if not rule["external_pattern"]:
+                return False
+            linked = dict(json.loads(rule["external_pattern"]), active=True)
+        return day in external.occurrences(linked, horizon_days=0, today=day)
     return True
 
 
@@ -85,14 +89,28 @@ def _on_day(row, day):
     return row["day"] == day or row["ends_at"][:10] == day and row["ends_at"][11:] > "00:00"
 
 
-def _apply(items, changes, day):
+def _period_versions(rule, by_id):
+    """Closing the period keeps exceptions within it. Never transfer them to a different assignment."""
+    yield rule["rule_id"]
+    while (prior := by_id.get(rule["supersedes"])) is not None:
+        if not rule["ends_on"] or rule["ends_on"] >= (prior["ends_on"] or "9999-12-31"):
+            break
+        if any(rule[k] != prior[k] for k in _FIELDS if k != "ends_on"):
+            break
+        yield prior["rule_id"]
+        rule = prior
+
+
+def _apply(items, changes, day, rules):
     active = [c for c in changes if c["current"] and c["status"] != "cancelled" and _on_day(c, day)]
+    by_id = {r["rule_id"]: r for r in rules}
     for row in items:
         # An overnight exception remains visible on the following date, but it cannot replace that day's duty.
-        own = [c for c in active if c["rule_id"] == row["rule_id"] and c["day"] == day]
+        versions = set(_period_versions(row, by_id))
+        own = [c for c in active if c["rule_id"] in versions and c["day"] == day]
         row["exceptions"] = own
         row["conflict"] = any(sum(c["status"] == state for c in own) > 1 for state in ("planned", "confirmed"))
-        row["changed"] = any(c["status"] == "confirmed" and not c["stale"] for c in own)
+        row["changed"] = any(c["status"] == "confirmed" for c in own)
         if row["changed"] or any(c["stale"] for c in own):
             row["unconfirmed"] = True
             row["supporter"] = ""
@@ -155,7 +173,9 @@ def schedule(db, patient, day, *, choices=False):
     rules = _rules(db, patient, facts, calendar)
     changes = _exceptions(db, patient, facts)
     items = [dict(r) for r in rules if r["current"] and _matches(r, day, calendar)]
-    result = dict(patient_id=patient, day=day, items=items, exceptions=_apply(items, changes, day))
+    for r in rules + items:
+        r.pop("external_pattern")
+    result = dict(patient_id=patient, day=day, items=items, exceptions=_apply(items, changes, day, rules))
     if choices:
         result.update(rules=rules, supporters=_supporters(db, patient), facts=list(facts.values()),
                       changes=changes, revision=(rules[0]["rule_id"] if rules else 0) + (changes[0]["exception_id"] if changes else 0),
@@ -204,9 +224,13 @@ def _rule(db, patient, values):
                                                             for r in _supporters(db, patient)):
             raise Conflict("version_conflict")
     if data["external_id"] is not None or data["external_version"] is not None:
-        if (type(data["external_id"]) is not int or type(data["external_version"]) is not int
-                or (data["external_id"], data["external_version"]) not in _calendar(db, patient)):
+        if type(data["external_id"]) is not int or type(data["external_version"]) is not int:
             raise Conflict("version_conflict")
+        linked = _calendar(db, patient).get((data["external_id"], data["external_version"]))
+        if not linked:
+            raise Conflict("version_conflict")
+        data["external_pattern"] = json.dumps({k: linked[k] for k in ("rule", "weekday", "start_date", "end_date")},
+                                              separators=(",", ":"))
     if bad:
         raise records.InvalidFields(bad)
     _fact(db, patient, values)
@@ -245,7 +269,7 @@ def _store(db, patient, body, ctx, op):
         end = values["ends_on"]
         if not records.calendar_date(end) or end < old["starts_on"] or old["ends_on"] and end > old["ends_on"]:
             raise records.InvalidFields(["ends_on"])
-        data = {k: old[k] for k in _FIELDS}
+        data = {k: old[k] for k in (*_FIELDS, "external_pattern")}
         data["ends_on"] = end
     else:
         data = _rule(db, patient, values)

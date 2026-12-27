@@ -155,7 +155,7 @@ function pharmacyLife(patient, current) {
       if (r.changed && base) row.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
       if (r.conflict) row.append(el("p", "同じ決定状況の変更が複数あります。両方の根拠を確認してください。", "state-note"));
       for (const change of r.exceptions || []) {
-        row.append(lifeChangeActions(data, valid, refresh, base, change, editable));
+        row.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
         shown.add(change.exception_id);
       }
       if (editable && base && !base.stale) row.append(lifeExceptionEditor(data, valid, refresh, base));

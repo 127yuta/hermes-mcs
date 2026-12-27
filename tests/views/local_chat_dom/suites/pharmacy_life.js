@@ -32,4 +32,33 @@ async function living() {
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
-module.exports = [whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living))];
+
+async function closedPeriod() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-life-only";
+    const day = "2026-12-21", rule = {patient_id: 1, rule_id: 3, version: 1, current: false, starts_on: day, ends_on: "",
+      weekdays: [0], scene: "lunch", time_band: "noon", place: "合成施設", role: "carry", supporter: "合成 一郎"};
+    const changed = {...rule, rule_id: 4, version: 2, current: true, ends_on: day};
+    const closure = {day, status: "confirmed", kind: "closed", current: true, stale: true, reason: "合成休業",
+      exception_id: 9, version: 1, rule_id: 3, rule_version: 1, scene: "lunch", place: "合成施設", role: "carry"};
+    h.answers["hc/pharmacy/life-support"] = {patient_id: 1, day, revision: 13, rules: [changed, rule], supporters: [],
+      facts: [], external: [], changes: [closure], exceptions: [closure], items: [{...changed, supporter: "", changed: true, exceptions: [closure]}]};
+    h.writes["pharmacy/life-exception.save"] = () => ({ok: true, data: {record: {patient_id: 1, exception_id: 10, version: 2}}});
+    const panel = run("pharmacyLife")(1, () => true);
+    panel.open = true; await panel.ontoggle();
+    assert.match(content(panel), /この変更を取り消す/);
+    find(panel, n => n.tagName === "button" && n.textContent === "この変更を取り消す").onclick();
+    await settle();
+    find(panel, n => n.name === "reason").value = "合成の取消";
+    await find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+    await settle();
+    const sent = h.posts[0][1];
+    assert.equal(sent.supersedes, 9);
+    assert.equal(sent.values.rule_id, 3);
+    assert.equal(sent.values.rule_version, 1);
+    assert.equal(sent.values.status, "cancelled");
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+module.exports = [whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
+  whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod))];
