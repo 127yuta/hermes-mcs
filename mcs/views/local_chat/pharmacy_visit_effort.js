@@ -15,7 +15,8 @@ function pharmacyVisitEffort(visit) {
   if (work?.present) parts.push("同席の指定あり");
   const failed = [];
   for (const [key, label] of [["physical", "現物"], ["discharge", "退院後の照合"], ["present", "同席の指定"]]) {
-    if (work?.failed?.includes(key)) failed.push(label);
+    if (key === "present" && work?.verify_presence) parts.push("同席の要否は訪問前に確認");
+    else if (work?.failed?.includes(key)) failed.push(label);
     else if (work?.[key] == null) parts.push(label + "は未取得");
   }
   if (failed.length) parts.push(failed.join("、") + "を取得できませんでした");
@@ -47,7 +48,8 @@ function pharmacyVisitEffort(visit) {
     details.append(kv(fields));
     if (failed.length) details.append(el("p", "予定表を更新して、取得できなかった用件を確かめてください。", "state-note"));
     if (work?.verify_posts) details.append(pharmacyDischarge(id, current, {verify_posts: work.verify_posts}));
-    details.append(previsitCheck({patient_id: id, name: visit.patient_name}, visit, undefined, current, "この訪問で確かめること"));
+    const check = work?.verify_presence ? "同席の要否と訪問の用件を確認" : "この訪問で確かめること";
+    details.append(previsitCheck({patient_id: id, name: visit.patient_name}, visit, undefined, current, check));
   };
   return details;
 }

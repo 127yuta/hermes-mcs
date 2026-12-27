@@ -205,7 +205,8 @@ def _reviews(db, rows):
     return linked, dated
 
 
-def _current_handover(row, visit, linked):
+def _current_handover(choices, visit, linked):
+    row = next(iter(choices.values()))
     if not row["visit_id"]:
         return False
     order = "earlier" if homecare_carryovers.earlier_visit(row, visit) else "unknown"
@@ -214,11 +215,16 @@ def _current_handover(row, visit, linked):
     ident = int(row["source_id"])
     question = pharmacy_onsite_sources._question("carryover", ident, version, "", "", "",
         from_version=row["origin_version"], order=order, _recheck_id=row["epoch"] or 0,
+        latest_mark=row["mark_id"] or 0, mark_version=row["marks"] + 1, recheck=bool(row["recheck"]),
         reviews=linked.get((row["patient_id"], ident), []))
     questions = {question["key"]: question}
     pharmacy_onsite_sources._split_scopes(questions, {str(ident): question})
-    return any((item.get("multiple") or row["visit_version"] == row["version"])
-               and row["scope_key"] in (key, item.get("legacy_key")) for key, item in questions.items())
+    inherited = pharmacy_onsite_sources.task_decisions(questions, choices, visit)
+    for key, item in questions.items():
+        choice = choices.get(key) or choices.get(item.get("legacy_key")) or inherited.get(key)
+        if choice and choice["present"]:
+            return True
+    return False
 
 
 def _present(db, visits, actor, observations):
@@ -226,7 +232,12 @@ def _present(db, visits, actor, observations):
     marks, args = in_values(visits)
     rows = db.execute(f"""
         SELECT v.visit_id AS target_id,v.patient_id,v.version,v.visit_date AS target_day,
-               c.source_kind,c.source_id,c.source_version,c.scope_key,c.visit_version,
+               c.source_kind,c.source_id,c.source_version,c.scope_key,c.visit_version,c.check_id,c.actor,
+               c.action!='checked' AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present') AS present,
+               CASE WHEN c.source_kind='state' THEN (
+                   SELECT r.decision FROM pharmacy_state_reviews r
+                   WHERE r.patient_id=c.patient_id AND r.subject_key=c.source_id AND r.kind IN ('review','resolve')
+                   ORDER BY r.review_id DESC LIMIT 1) END AS resolution,
                (SELECT max(a.mark_id) FROM visit_carryover_marks a JOIN visit_carryover_rechecks r USING(mark_id)
                 WHERE a.carryover_id=h.carryover_id AND a.action!='carried'
                   AND NOT EXISTS (SELECT 1 FROM pharmacy_onsite_mark_checks t WHERE t.mark_id=a.mark_id)) AS epoch,
@@ -236,8 +247,7 @@ def _present(db, visits, actor, observations):
                (SELECT count(*) FROM visit_carryover_marks a WHERE a.carryover_id=h.carryover_id) AS marks
         FROM visits v LEFT JOIN pharmacy_onsite_checks c
           ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id AND v.staff_id=c.actor
-          AND (v.version=c.visit_version OR (c.source_kind='carryover' AND {pharmacy_onsite_checks._SAME_VISIT}))
-          AND c.action!='checked' AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present')
+          AND (v.version=c.visit_version OR (c.source_kind IN ('carryover','outcome') AND {pharmacy_onsite_checks._SAME_VISIT}))
           AND NOT EXISTS (SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
                           AND n.scope_key=c.scope_key AND n.version>c.version)
         LEFT JOIN visit_carryovers h ON c.source_kind='carryover' AND h.carryover_id=c.source_id
@@ -249,7 +259,9 @@ def _present(db, visits, actor, observations):
         LEFT JOIN visit_carryover_results m ON m.mark_id=(
             SELECT max(a.mark_id) FROM visit_carryover_marks a WHERE a.carryover_id=h.carryover_id)
         WHERE v.visit_id IN ({marks}) AND v.status='planned' AND v.staff_id=?""", (*args, actor)).fetchall()
-    linked, dated = _reviews(db, rows)
+    # Include newer remote/self choices: a paperwork-only touch changes a single handover's key.
+    linked, dated = _reviews(db, [r for r in rows if r["present"]])
+    handovers = defaultdict(dict)
     result = {}
     for row in rows:
         key = row["target_id"]
@@ -257,7 +269,17 @@ def _present(db, visits, actor, observations):
         if visit["version"] != row["version"] or visit["patient_id"] != row["patient_id"]:
             continue
         result.setdefault(key, False)
-        if not row["source_kind"]:
+        if row["source_kind"] == "carryover":
+            # The SQL above proves every version increment. A planned visit cannot have a first completion.
+            handovers[key, row["source_id"]][row["scope_key"]] = dict(row, task_only=True, current_visit=True)
+            continue
+        if not row["present"]:
+            continue
+        if row["source_kind"] == "state":
+            # Support keys bind to a publication and may already have disappeared. Only the visit
+            # detail reads the publication. A matching final recheck can be ruled out locally.
+            if row["resolution"] in (None, "unresolved") and not result[key]:
+                result[key] = None
             continue
         if row["source_kind"] == "observation":
             if (row["patient_id"], row["source_id"], row["source_version"]) not in observations[row["target_day"]]:
@@ -266,9 +288,10 @@ def _present(db, visits, actor, observations):
             day = dated.get((row["patient_id"], row["source_id"], row["source_version"]))
             if not day or day > row["target_day"]:
                 continue
-        if row["source_kind"] == "carryover" and not _current_handover(row, visit, linked):
-            continue
         result[key] = True
+    for (key, _), choices in handovers.items():
+        if any(r["present"] for r in choices.values()) and _current_handover(choices, visits[key], linked):
+            result[key] = True
     return result
 
 
@@ -307,6 +330,8 @@ def work(db, appointments, *, ctx=None):
                        "physical": pending[day].get(pid, 0) if day in pending else None,
                        "discharge": discharge.get(pid, {}).get("pending"),
                        "present": presence.get(key)}
+        if key in presence and presence[key] is None:
+            result[key]["verify_presence"] = True
         if verify := discharge.get(pid, {}).get("verify_posts"):
             result[key]["verify_posts"] = verify
         failed = [name for name in ("physical", "discharge") if result[key][name] is None]

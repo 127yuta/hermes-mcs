@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問予定の書類を更新しても、申し送りと再評価の同席指定を維持",
+  "summary": "書類の進み具合だけを更新したときは、申し送りや再評価で指定した家族の同席が予定表に残ります。確認方法を電話に変えた場合や根拠を訂正した場合は、以前の同席指定を引き継ぎません。",
+  "upgrade": "設定の変更は不要です。予定表を表示しただけで投稿を読み直したり、通知を送ったりすることはありません。",
+  "details": [
+    "支援者の変更について再確認を記録した場合は、その用件の同席指定を外します。",
+    "支援の予定が取り消された場合など、台帳だけでは同席の要否が分からないときは、予定から「同席の要否と訪問の用件を確認」を開いて最新の用件を確認できます。"
+  ],
+  "refs": ["#651", "mcs/homecare/pharmacy/pharmacy_visit_effort.py", "mcs/homecare/pharmacy/pharmacy_onsite_sources.py", "mcs/views/local_chat/pharmacy_visit_effort.js", "tests/homecare/test_pharmacy_visit_effort.py", "tests/views/local_chat_dom/suites/rx_visit_effort.js"]
+}

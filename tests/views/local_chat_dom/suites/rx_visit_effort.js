@@ -53,6 +53,10 @@ async function compare() {
     assert.match(content(failure), /現物、退院後の照合を取得できませんでした/);
     assert.match(content(failure), /予定表を更新/);
     failure.remove();
+    const support = incomplete({physical: 0, discharge: 0, present: null, verify_presence: true});
+    assert.match(content(support), /同席の要否は訪問前に確認.*同席の要否と訪問の用件を確認/s);
+    assert.doesNotMatch(content(support), /同席の指定あり|同席の指定は未取得/);
+    support.remove();
     const pending = incomplete({physical: 0, discharge: 0, present: false, verify_posts: 1});
     assert.match(content(pending), /退院時の投稿は再照合待ち/);
     assert.match(content(pending), /退院時の薬の照合.*投稿の再照合待ち 1件/);

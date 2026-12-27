@@ -13,6 +13,7 @@ import pharmacy_preparation
 import pharmacy_visit_effort as effort
 from site_time import JST
 import test_pharmacy_onsite_checks as onsite
+from test_pharmacy_onsite_completion import _paperwork
 
 DAY = "2026-09-30"
 KIND = "pharmacy.home_visit"
@@ -192,17 +193,15 @@ def test_first_visit_lists_work_even_when_history_unavailable(db):
 
 
 def test_presence_belongs_to_current_visit_version_and_current_worker(db):
-    actor, patient = kit.staff_and_patient(db)
-    target = _appointment(db, actor, patient)
-    visit = target["visit_id"]
-    db.execute("""INSERT INTO pharmacy_onsite_checks
-        (patient_id,visit_id,visit_version,actor,scope_key,source_kind,source_id,source_version,
-         version,action,methods,completed,reason,note,created_at)
-        VALUES (?,?,?,?,?,'state','1','1',1,'plan','["present"]','[]','家族と確認','',1)""",
-               (patient, visit, target["version"], actor, "a" * 64))
+    params = onsite._setup(db)
+    actor, visit = params["actor"], params["visit"]
+    target = homecare_visits.visit(db, visit)
+    item, = onsite._read(db, params)["items"]
+    onsite._write(db, params, onsite._body(params, item, action="plan", methods=["present"], reason="家族と確認"))
 
     def present(who):
-        rows = homecare_api.read(db, "schedule", {"date": DAY, "actor": actor}, **onsite._context({"actor": who}))
+        rows = homecare_api.read(db, "schedule", {"date": target["visit_date"], "actor": actor},
+                                 **onsite._context({"actor": who}))
         return rows["visits"][0]["visit_history"]["work"]["present"]
 
     assert present(actor) is True
@@ -317,6 +316,9 @@ def test_only_the_current_dated_use_can_request_presence(db):
     item, = [r for r in onsite._read(db, params)["items"] if r["source"] == "outcome"]
     onsite._write(db, params, onsite._body(params, item, action="plan", methods=["present"], reason="家族同席"))
     assert _scheduled_work(db, params)["present"] is True
+    params = _paperwork(db, params)
+    retained, = [r for r in onsite._read(db, params)["items"] if r["source"] == "outcome"]
+    assert retained["methods"] == ["present"] and _scheduled_work(db, params)["present"] is True
     correct(dated["outcome_id"], 3, "")
     assert not any(r["source"] == "outcome" for r in onsite._read(db, params)["items"])
     assert _scheduled_work(db, params)["present"] is False
@@ -392,3 +394,65 @@ def test_schedule_batches_split_review_evidence_for_assigned_visits(db):
         assert sum("pharmacy_intervention_outcomes" in sql for sql in trace) == 1
         counts.append(len(trace))
     assert counts[0] == counts[1] == counts[2]
+
+
+def test_task_only_keeps_single_presence_until_a_new_method_or_time(db):
+    params = onsite._setup(db)
+    item, = onsite._read(db, params)["items"]
+    onsite._write(db, params, onsite._body(params, item, action="plan", methods=["present"], reason="夕は家族同席"))
+    params = _paperwork(db, params)
+    held, = onsite._read(db, params)["items"]
+    assert held["methods"] == ["present"] and _scheduled_work(db, params)["present"] is True
+    onsite._write(db, params, onsite._body(params, held, action="plan", methods=["remote"]))
+    assert _scheduled_work(db, params)["present"] is False
+    params = _paperwork(db, params, "prescription")
+    assert _scheduled_work(db, params)["present"] is False
+    fresh, = onsite._read(db, params)["items"]
+    onsite._write(db, params, onsite._body(params, fresh, action="plan", methods=["present"], reason="再指定"))
+    params = onsite._change(db, params, start_time="13:00")
+    assert _scheduled_work(db, _paperwork(db, params))["present"] is False
+
+
+def _support_plan(db):
+    from state_review_testkit import World, life_change, observation
+
+    world = World(db)
+    world.posts = [observation(1, text="合成の通所先へ薬を持参", item="medication")]
+    world.confirm(1, "2026-01-03", "持参", scene="daycare", role="carry", target="合成薬A", scale="", unit="", denominator="")
+    change = life_change(world, "change")
+    visit = _appointment(db, world.actor, world.patient, visit_date="2026-12-02")
+    params = dict(patient=world.patient, actor=world.actor, visit=visit["visit_id"], version=visit["version"], scope="all")
+    context = dict(onsite._context(params), allowed=world.allowed, care_events=world.reader)
+
+    def items():
+        return homecare_api.read(db, "pharmacy/onsite-checks", params, **context)["items"]
+
+    row, = items()
+    body = onsite._body(params, row, action="plan", methods=["present"], reason="変更後の家族の分担を確認")
+    homecare_api.write(db, "pharmacy/onsite.save", body, **context)
+    assert items()[0]["methods"] == ["present"]
+    return world, params, change, items
+
+
+def test_state_cancellation_does_not_assert_presence_or_fetch_posts(db):
+    from state_review_testkit import life_change
+
+    world, params, change, items = _support_plan(db)
+    before = _scheduled_work(db, params, care_events=world.reader)
+    assert before["verify_presence"] and before["present"] is None
+    life_change(world, "change", status="cancelled", existing=change)
+    assert items() == []
+    with patch.object(world.reader, "patient_read", side_effect=AssertionError("予定表からの投稿照会")):
+        work = _scheduled_work(db, params, care_events=world.reader)
+        assert work["present"] is None and work["verify_presence"] and not work.get("failed")
+        other = kit.staff(db, world.actor, codes=("pharmacy.pharmacist",))["staff_id"]
+        assert "verify_presence" not in _scheduled_work(db, dict(params, actor=other), care_events=world.reader)
+
+
+def test_state_recheck_removes_only_the_matched_instruction(db):
+    world, params, _, items = _support_plan(db)
+    check, = world.read()["reviews"]
+    world.write(check, "review", "rechecked", {}, "合成の分担を確認")
+    assert items() == []
+    work = _scheduled_work(db, params, care_events=world.reader)
+    assert work["present"] is False and not work.get("verify_presence")
