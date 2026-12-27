@@ -304,7 +304,6 @@ def test_backup_validation_is_the_independent_step_after_finish(tmp_path, monkey
     result = {"errors": []}
     args = SimpleNamespace(jobs_only=False, metadata_shadow=False, no_notify=True)
     adapter = SimpleNamespace()
-    store = SimpleNamespace(db=SimpleNamespace(in_transaction=False))
     monkeypatch.setattr(run_check, "_semantic_enabled", lambda *a: False)
     monkeypatch.setattr(run_check, "_notify_max_age_s", lambda *a: 0)
     monkeypatch.setattr(run_check, "_collect_or_drain", lambda *a, **k: None)
@@ -324,7 +323,8 @@ def test_backup_validation_is_the_independent_step_after_finish(tmp_path, monkey
     monkeypatch.setattr(run_check, "_write_health",
                         lambda _store, _result, status, **_: calls.append(("health", status)))
 
-    run_check._run_tick_stages(adapter, store, args, {}, result, 100.0, 1, None, None)
+    with closing(sqlite3.connect(":memory:")) as db:
+        run_check._run_tick_stages(adapter, SimpleNamespace(db=db), args, {}, result, 100.0, 1, None, None)
 
     assert ("stage", "finish") in calls
     assert calls[calls.index(("stage", "finish")) + 1] == ("validate", "ok")

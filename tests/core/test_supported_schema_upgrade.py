@@ -122,6 +122,15 @@ def _historical(root: Path, origin: Origin, *, runtime_sql: str = "") -> Path:
     return path
 
 
+def _record_order(db: sqlite3.Connection, table: str) -> str:
+    """Keep rowid order for ordinary tables and the full key order for WITHOUT ROWID."""
+    if not db.execute("SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?", (table,)).fetchone()[0]:
+        return "rowid"
+    keys = db.execute("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk", (table,)).fetchall()
+    assert keys, table
+    return ",".join('"' + name.replace('"', '""') + '"' for name, in keys)
+
+
 def _records(path: Path) -> Records:
     """Capture every original column, not just counts or handpicked fields."""
     with closing(_connect(path)) as db:
@@ -131,7 +140,7 @@ def _records(path: Path) -> Records:
             "AND name != 'snapshot_meta' AND name != 'ledger_relation_recount' ORDER BY name")]
         records: Records = {}
         for table in tables:
-            cur = db.execute(f'SELECT * FROM "{table}" ORDER BY rowid')
+            cur = db.execute(f'SELECT * FROM "{table}" ORDER BY {_record_order(db, table)}')
             records[table] = (tuple(col[0] for col in cur.description), cur.fetchall())
         return records
 
@@ -141,7 +150,7 @@ def _preserved(path: Path, expected: Records) -> None:
         for table, (columns, rows) in expected.items():
             names = ",".join(f'"{column}"' for column in columns)
             assert db.execute(
-                f'SELECT {names} FROM "{table}" ORDER BY rowid').fetchall() == rows, table
+                f'SELECT {names} FROM "{table}" ORDER BY {_record_order(db, table)}').fetchall() == rows, table
         assert db.execute("PRAGMA quick_check").fetchone()[0] == "ok"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         assert db.execute(
