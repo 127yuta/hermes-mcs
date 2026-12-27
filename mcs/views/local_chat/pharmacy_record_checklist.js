@@ -129,7 +129,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     "残薬を記入する場合は「残薬なしを確認」を外してください。" : "";
   // A write under way still counts: what it carries may no longer be what the screen shows.
   // So does a write whose result is not known: the ledger may hold text the screen no longer shows.
-  const open = () => Boolean(sending) || Boolean(doubt) || unsent();
+  const open = () => composing || Boolean(sending) || Boolean(doubt) || unsent();
   root.needsSave = () => !stopped && open();
   function mark() {
     if (!active()) return;
@@ -229,7 +229,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       if (Boolean(row.leftover_none) !== Boolean(before?.leftover_none)) extras.leftover?.refreshCheck?.();
       record = {...row, visit_version: visitVersion};
       saved = sent;
-      if (root.isConnected) say(unsent() ? "追加入力は未保存です。" :
+      if (root.isConnected) say(composing || unsent() ? "追加入力は未保存です。" :
         "下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));
       return true;
     };
@@ -252,14 +252,13 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     }
   }
   // One write at a time. A change made while one is under way, even back to what was held before, is sent by the next.
-  // ``now`` is a writer who leaves or asks: everything on the screen is sent before it answers. A save by the clock
-  // hands what changed meanwhile back to the clock, so a sentence being typed or converted is left alone.
+  // Leaving flushes completed input only. Keep the editor marked until the IME commits or cancels the conversion.
   async function save(now = false) {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
     // A timer can have started before composition and then waited for an older write.
-    if (!active() || composing && !now) return;
+    if (!active() || composing) return;
     if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = refusal();
     if (problem) {say("保存できていません。" + problem, true); return;}
@@ -268,9 +267,9 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     const resume = told => {
       if (told !== null) return told === true;
       if (!active()) return false;
-      if (!unsent()) {say(record ? "下書き保存済み" : ""); return true;}
       // Conversion or an inconsistent edit can start while the ledger is being read.
       if (composing) {say("追加入力は未保存です。"); return false;}
+      if (!unsent()) {say(record ? "下書き保存済み" : ""); return true;}
       const problem = refusal();
       if (problem) {say("保存できていません。" + problem, true); return false;}
       return write();
@@ -301,6 +300,10 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     describe();
     mark();
     if (stopped) return;
+    if (composing) {
+      if (!doubt) say("変換中の入力は未保存です。");
+      return;
+    }
     // With a result still unknown, going back to the old text is not saved yet: the usual save asks the ledger.
     if (!unsent() && !doubt) {
       clearTimeout(timer);
@@ -309,8 +312,6 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     }
     const problem = refusal();
     say(problem ? "保存できていません。" + problem : "入力を自動で保存します…", Boolean(problem));
-    // A sentence being converted is not text yet.
-    if (composing) return;
     clearTimeout(timer);
     // Leaving a field, a tap and a tick are finished answers; typing waits for a pause.
     timer = setTimeout(save, typed && event.type !== "change" ? RECORD_SAVE_DELAY : 0);
@@ -320,6 +321,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     if (!own(event.target)) return;
     composing = true;
     clearTimeout(timer);
+    changed(event);
   });
   root.addEventListener("compositionend", event => {
     if (!own(event.target)) return;
