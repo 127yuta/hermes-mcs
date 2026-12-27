@@ -1,4 +1,5 @@
 """A crash after the terminal save must only replay the missing standalone restart."""
+from contextvars import Context
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import update_journal
 import update_lifecycle_context
 import update_recovery
 import update_services
+import settings_migration_receipt as receipts
 
 
 OLD, NEW, HOST = "a" * 40, "b" * 40, "c" * 32
@@ -104,6 +106,122 @@ class RestartHandoff(unittest.TestCase):
                 raise KeyboardInterrupt
 
         return patch.object(update_journal, "save_state", save_then_interrupt)
+
+    def begin_completion(self, done):
+        started = {**update_journal.default_state(), "applying": done["applied"][-1]}
+        upd = self.enterContext((self.data / "update.lock").open("a+b"))
+        run = self.enterContext((self.data / "run.lock").open("a+b"))
+        hold = receipts.CompletionReceipt(
+            self.data, update_journal.completion_digest(started), upd.fileno(), run.fileno())
+        self.addCleanup(hold.close)
+        hold.begin()
+        return hold
+
+    def test_notice_handoff_requires_a_matching_parent_and_child(self):
+        # Simulate a separate Python interpreter with the launcher's environment only.
+        done = self.load()
+        hold = self.begin_completion(done)
+        hold.accept_notice()
+        self.assertFalse(hold.notice_due)  # old child
+        with patch.dict(os.environ):
+            os.environ.pop(receipts.NOTICE_ENV, None)
+            self.assertFalse(receipts.defer_applied_notice(self.data, done, 0))  # old parent
+        with patch.object(update_execution.subprocess, "Popen") as launch, patch.object(
+                update_execution, "_migrate_log_tail"):
+            launch.return_value.communicate.return_value = ("", "")
+            launch.return_value.returncode = 0
+            token = receipts.NOTICE_OPERATION.set(hold.operation)
+            try:
+                update_execution._run_post_merge(NEW, run_lock_fd=None)
+            finally:
+                receipts.NOTICE_OPERATION.reset(token)
+        env = launch.call_args.kwargs["env"]
+        self.assertEqual(env[receipts.NOTICE_ENV], hold.operation)
+        with patch.dict(os.environ, env, clear=True):
+            foreign = {**done, "applied": [{**done["applied"][-1], "command_id": "other"}]}
+            with self.assertRaises(ValueError):
+                Context().run(receipts.defer_applied_notice, self.data, foreign, 0)
+            hold.check()
+            self.assertTrue(Context().run(receipts.defer_applied_notice, self.data, done, 0))
+        hold.accept_notice()
+        self.assertTrue(hold.notice_due)
+        hold.finish()
+
+    def test_interrupted_notice_handoff_cannot_clear_the_hold(self):
+        done = self.load()
+        hold = self.begin_completion(done)
+        write = os.pwrite
+        with patch.dict(os.environ, {receipts.NOTICE_ENV: hold.operation}), patch.object(
+                os, "pwrite", lambda fd, value, pos: write(fd, value[:3], pos)), self.assertRaises(OSError):
+            receipts.defer_applied_notice(self.data, done, 0)
+        with self.assertRaises(ValueError):
+            hold.accept_notice()
+        self.assertFalse(hold.notice_due)
+        self.assertTrue(receipts.completion_pending(self.data))
+
+    def check_final_publication(self, fault):
+        run = update_apply._ApplyRun("v1.5.2", NEW, "C1", OLD, False, (),
+                                     candidate_sha=None, confirm_human=False, reason=None)
+        run.cfg = self.cfg
+        done = self.load()
+        run.state = {**update_journal.default_state(), "applying": done["applied"][-1]}
+
+        def complete():
+            run.upd_fd = update_lifecycle_context.acquire_update_lock()
+            run.run_fd = update_lifecycle_context._acquire_run_lock_wait(tries=1)
+            run.completion = receipts.CompletionReceipt(
+                self.data, update_journal.completion_digest(run.state), run.upd_fd, run.run_fd)
+            run.completion.begin()
+            run.attempt.post_merge_started = run.attempt.child_completed = True
+            return run._record_success()
+
+        save = update_journal.save_state
+
+        def publish(path, state):
+            if "standalone_restart" in state:
+                return save(path, state)
+            if fault == "published":
+                save(path, state)
+            else:
+                Path(path).unlink()
+            if fault != "silent":
+                raise OSError("synthetic final publication failure")
+
+        run._lock_update = complete
+        with patch.object(update_journal, "save_state", publish), patch.object(
+                update_apply, "restart_services", return_value=True) as dispatch:
+            self.assertEqual(run._run_steps(), 1)
+            dispatch.assert_called_once()
+        self.assertTrue(receipts.completion_pending(self.data))
+        self.assertEqual(update_recovery.recover_interrupted(), 2)
+        self.assertEqual(self.tool.recover(), 2)
+        self.assertEqual(Path(self.path).exists(), fault == "published")
+        self.assertFalse(self.automatic.exists())
+
+    def test_final_restart_save_lost_history(self):
+        self.check_final_publication("lost")
+
+    def test_final_restart_save_uncertain_after_publication(self):
+        self.check_final_publication("published")
+
+    def test_final_restart_save_must_be_read_back(self):
+        self.check_final_publication("silent")
+
+    def test_legacy_done_cannot_replace_a_spent_receipt(self):
+        state = self.load()
+        self.marker.write_text("synthetic")
+        self.marker.chmod(0o600)
+        for prior in (None, {"result": "cancelled"}, {"result": "failed"},
+                      {"result": "applied", "postcheck": "rolled_back"}):
+            with self.subTest(prior=prior):
+                state["executed"]["C1"] = prior
+                self.save(state)
+                before = Path(self.path).read_bytes()
+                self.assertEqual(update_recovery.recover_interrupted(), 2)
+                self.assertEqual(self.tool.recover(), 2)
+                self.assertEqual(Path(self.path).read_bytes(), before)
+                self.assertEqual(self.marker.read_text(), "synthetic")
+                self.assertFalse(self.automatic.exists())
 
     def test_interrupt_as_the_terminal_save_returns_does_not_recreate_marker(self):
         run = update_apply._ApplyRun("v1.5.2", NEW, "C1", OLD, False, (),

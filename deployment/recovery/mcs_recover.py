@@ -1212,6 +1212,14 @@ def _recover_legacy(if_stale=False):
             return 1
         applying = state.get("applying")
         stages = [s.get("stage") for s in state.get("stages", [])]
+        if not applying and "done" in stages:
+            # Match the main recovery tool: never spend or replace an earlier receipt.
+            cid = (state.get("applied") or [{}])[-1].get("command_id")
+            if cid is not None and (not isinstance(cid, str) or cid in state.get("executed", {})):
+                if not record:
+                    return 0
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
         if applying and not _direction_clear(applying):
             if not record:
                 return 0  # A fresh journal stays untouched even if it ages during this pass.

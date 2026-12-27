@@ -12,6 +12,7 @@ import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import service_contract  # noqa: E402
 import mcs_util  # noqa: E402
+import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
 import update_policy  # noqa: E402
@@ -371,6 +372,10 @@ def _run_post_merge(sha: str, *, run_lock_fd: int | None, _release_entry=None) -
     cleanly or proves it already wrote 'done' (H5)."""
     env = update_launch.launch_environment(os.environ, detached=False)
     env.pop('MCS_INSTALL_UPDATE_LOCK_FD', None)
+    env.pop(settings_migration_receipt.NOTICE_ENV, None)
+    notice_owner = settings_migration_receipt.NOTICE_OPERATION.get()
+    if notice_owner is not None:
+        env[settings_migration_receipt.NOTICE_ENV] = notice_owner
     if _release_entry is not None:
         import release_apply_owner
         if (type(_release_entry) is not release_apply_owner._StartedEffect

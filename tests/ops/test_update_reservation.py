@@ -453,7 +453,7 @@ def test_unreadable_completion_receipt_fences_every_mutating_entry(updater, monk
 
 @pytest.mark.parametrize("fault", [
     "once", "persistent", "missing", "corrupt", "other", "no_done", "after_save", "after_restart",
-    "spent", "wrong_sha", "changed_stages", "changed_lock", "wrong_plugin", "settings", "child_error",
+    "spent", "wrong_sha", "changed_stages", "changed_lock", "wrong_plugin", "settings", "child_error", "changed_handoff",
 ])
 def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         world, updater, prepared_run_log, monkeypatch, capsys, fault):
@@ -495,6 +495,7 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
 
     def complete(*args, **kwargs):
         assert child(*args, **kwargs) == 0
+        assert notices == [] and json.loads(receipt.read_bytes())["phase"] == "notify_due"
         current = journal()
         assert current["stages"][-1]["stage"] == "done" and current["applied"][0] == prior
         if fault in ("missing", "settings", "child_error"):
@@ -513,6 +514,8 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         elif fault == "wrong_plugin":
             current["applied"][-1]["plugin_changed"] = not current["applied"][-1]["plugin_changed"]
             save(path, current)
+        elif fault == "changed_handoff":
+            receipt.write_bytes(receipt.read_bytes().replace(b"notify_due", b"notify_bad"))
         elif fault == "changed_lock":
             lock = Path(updater.UPDATE_LOCK)
             lock.unlink()
@@ -538,7 +541,10 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
     with monkeypatch.context() as injected:
         assert mcs_update.cmd_check() == (0 if fault == "once" else 1)
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["target_sha"]
-    assert len(notices) == 1 and "更新を適用しました" in notices[0]
+    if fault in ("once", "after_restart"):
+        assert len(notices) == 1 and "更新を適用しました" in notices[0]
+    else:
+        assert notices == []
     assert kept[-1] == (path.read_bytes() if path.exists() else None)
     if fault == "once":
         assert len(reads) >= 2 and not receipt.exists() and not marker.exists()
@@ -555,7 +561,7 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         assert tool._recover_legacy() == 2
         assert receipt.read_bytes() == before
         assert kept[-1] == (path.read_bytes() if path.exists() else None)
-        assert len(notices) == 1
+        assert len(notices) == int(fault == "after_restart")
     assert requests == ([1] if fault in ("once", "after_restart") else [])
     if fault in ("once", "after_save", "after_restart"):
         final = journal()

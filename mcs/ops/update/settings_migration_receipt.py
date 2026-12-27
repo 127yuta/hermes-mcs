@@ -1,4 +1,5 @@
 """Private, operation-bound holds for settings migration and update completion."""
+from contextvars import ContextVar
 import os
 import json
 import re
@@ -7,6 +8,8 @@ import stat
 
 NAME = '.install-options-migration.pending'
 COMPLETION_NAME = '.update-completion.pending'
+NOTICE_ENV = '_MCS_UPDATE_COMPLETION'
+NOTICE_OPERATION = ContextVar('mcs_completion_operation', default=None)
 BODY = b'{"v":1,"kind":"install-options-migration"}\n'
 
 
@@ -120,7 +123,7 @@ def read_evidence(data):
 
 class _PrivateReceipt:
     """A private, exclusive receipt; cleanup is allowed only after a synced copy."""
-    def __init__(self, data, name, payload):
+    def __init__(self, data, name, payload, *, operation=None):
         self.name = name
         self.data = os.path.abspath(data)
         self.root = os.path.dirname(self.data)
@@ -131,10 +134,13 @@ class _PrivateReceipt:
             os.close(self.directory)
             raise
         self.fd = None
-        self.body = (json.dumps({**payload,
-                                 'operation': secrets.token_hex(16),
-                                 'root': list(self.identity), 'data': list(self.data_identity)},
-                                sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
+        self.operation = operation or secrets.token_hex(16)
+        self.body = self._encode(payload)
+
+    def _encode(self, payload):
+        value = {**payload, 'operation': self.operation,
+                 'root': list(self.identity), 'data': list(self.data_identity)}
+        return (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
 
     def _parent(self):
         held, current = os.fstat(self.directory), os.stat(self.root)
@@ -205,13 +211,51 @@ class Receipt(_PrivateReceipt):
                                      'legacy_sha256': legacy_digest, 'base_sha256': expected_base})
 
 
+def _completion(digest, phase):
+    return {'v': 1, 'kind': 'update-completion', 'phase': phase, 'start_digest': digest}
+
+
+def defer_applied_notice(data, state, stage_count):
+    """Only an identified new parent can accept the child's one success notice."""
+    operation = NOTICE_OPERATION.get() or os.environ.get(NOTICE_ENV)
+    if operation is None:
+        return False  # An older parent expects the child to announce the update.
+    if not re.fullmatch('[0-9a-f]{32}', operation):
+        raise ValueError('update_completion_unverified')
+    import update_journal
+    digest = update_journal.completion_digest(state, done=True, stage_count=stage_count)
+    receipt = _PrivateReceipt(data, COMPLETION_NAME, _completion(digest, 'post_merge'), operation=operation)
+    try:
+        receipt.fd = os.open(COMPLETION_NAME, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=receipt.directory)
+        receipt.check()
+        # Change only the fixed-width phase. Never rewrite the operation or digest.
+        offset = receipt.body.index(b'post_merge')
+        phase = b'notify_due'
+        if os.pwrite(receipt.fd, phase, offset) != len(phase):
+            raise OSError('update_notice_not_deferred')
+        os.fsync(receipt.fd)
+        receipt.body = receipt._encode(_completion(digest, 'notify_due'))
+        receipt.check()
+        return True
+    finally:
+        receipt.close()
+
+
 class CompletionReceipt(_PrivateReceipt):
     """Only the live parent can clear its own unresolved post-merge operation."""
     def __init__(self, data, start_digest, update_fd, run_fd):
         self.start_digest = start_digest
         self.locks = (('update.lock', update_fd), ('run.lock', run_fd))
-        super().__init__(data, COMPLETION_NAME, {'v': 1, 'kind': 'update-completion',
-                                                'phase': 'post_merge', 'start_digest': start_digest})
+        self.notice_due = False
+        super().__init__(data, COMPLETION_NAME, _completion(start_digest, 'post_merge'))
+
+    def accept_notice(self):
+        # An older child has no handoff protocol and registered its own notice.
+        claim = self._encode(_completion(self.start_digest, 'notify_due'))
+        if os.pread(self.fd, len(claim) + 1, 0) == claim:
+            self.body = claim
+            self.notice_due = True
+        self.check()
 
     def _parent(self):
         super()._parent()

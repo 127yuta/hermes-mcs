@@ -11,6 +11,7 @@ import mcs_util  # noqa: E402
 import local_backup  # noqa: E402
 import update_homecare  # noqa: E402
 import update_migrations  # noqa: E402
+import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import owned_process  # noqa: E402
 import service_contract  # noqa: E402 - care board hold
@@ -519,7 +520,7 @@ def _post_merge(state: dict, *, native_provider_migration: bool = False,
                                   legacy_provider_migration=legacy_provider_migration)
     problems = start_care_board()
     if problems:
-        _enqueue_notice("[MCS] 更新は完了しましたが、まちそいを起動できませんでした。"
+        _enqueue_notice("[MCS] 更新処理中にまちそいを起動できませんでした。"
                         "Macの端末で mcs setup services を実行してください。", notice_code="care_board_down")
     return done
 
@@ -537,6 +538,7 @@ def record_homecare_copy(state: dict) -> None:
 
 def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_provider_migration: bool) -> int:
     applying = state["applying"]
+    stage_count = len(state.get("stages", []))
     try:
         with ExitStack() as guards:
             before_publication = (guards.enter_context(_legacy_provider_migration_guard(state))
@@ -624,9 +626,17 @@ def _post_merge_stages(state: dict, *, native_provider_migration: bool, legacy_p
         "command_id": applying.get("command_id"), "at": time.time()})
     state["stages"].append({"stage": "done", "at": time.time()})
     state["applying"] = None
+    # H5 accepts a published done even if the child dies before exit. Hand
+    # over the notice first so that crash cannot be mistaken for a legacy child.
+    deferred = settings_migration_receipt.defer_applied_notice(os.path.dirname(STATE_PATH), state, stage_count)
     journal_store.save_state(STATE_PATH, state)
-    _enqueue_notice(
+    if not deferred:
+        _announce_applied(applying, _enqueue_notice)
+    return 0
+
+
+def _announce_applied(applying, enqueue):
+    enqueue(
         f"[MCS] 更新を適用しました: {applying['tag']}\n"
         f"prev: {applying['prev_sha'][:12]} → {applying['sha'][:12]}",
         notice_code="applied", tag=applying["tag"])
-    return 0

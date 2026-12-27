@@ -348,6 +348,13 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         stages = [s.get("stage") for s in state.get("stages", [])]
         if if_stale and _journal_is_fresh(state, applying):
             return 0                   # fresh journal — leave it alone
+        if not applying and "done" in stages:
+            # Old H5 records have either no id (manual) or an unspent id.
+            # An existing receipt cannot be attributed to this exact operation.
+            cid = (state.get("applied") or [{}])[-1].get("command_id")
+            if cid is not None and (not isinstance(cid, str) or cid in state.get("executed", {})):
+                print("更新の完了記録と承認結果を照合できないため、復旧を保留しました。記録を保持し、管理者に確認してください。")
+                return 2
         if applying and not journal_store.direction_clear(applying):
             # Do not consume the receipt or request a restart, even if the set-aside reference is gone.
             with suppress(OSError, ValueError):

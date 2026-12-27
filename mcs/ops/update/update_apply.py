@@ -130,6 +130,7 @@ from update_restore import (
 from update_runtime_migration import (
     _check_runtime_restore,
     _plan_runtime_migration,
+    _announce_applied,
     _verify_install_options_base,
 )
 from update_services import (
@@ -825,6 +826,7 @@ class _ApplyRun:
             DATA, journal_store.completion_digest(self.state), self.upd_fd, self.run_fd)
         self.completion.begin()
         self.completion.check()
+        owner = settings_migration_receipt.NOTICE_OPERATION.set(self.completion.operation)
         try:
             self._invoke_child()
         except Exception:
@@ -838,10 +840,13 @@ class _ApplyRun:
                     and not any(row["stage"] == "done" for row in fresh["stages"])
                     and journal_store.completion_digest(fresh, stage_count=len(self.state["stages"]))
                     == self.completion.start_digest):
+                self.completion.accept_notice()
                 self.completion.finish()
                 self.failed_child_state = fresh
             raise
-        self.completion.check()
+        finally:
+            settings_migration_receipt.NOTICE_OPERATION.reset(owner)
+        self.completion.accept_notice()
         return None
 
     def _invoke_child(self):
@@ -882,9 +887,14 @@ class _ApplyRun:
         # gateway descendant (S12)
         applied_entry = self.state.get("applied") or [{}]
         self._verify_terminal()
+        if self.completion is not None and self.completion.notice_due:
+            _announce_applied(applied_entry[-1], _enqueue_notice)
         requested = restart_services(self.cfg, applied_entry[-1].get("plugin_changed"), notice_handoff=True)
         self._verify_terminal()
-        rc = acknowledge_restart(self.state, STATE_PATH, requested)
+        cleanup = self.completion is not None and requested is True and "standalone_restart" in self.state
+        rc = acknowledge_restart(self.state, STATE_PATH, requested, require_save=cleanup)
+        if cleanup:
+            self._verify_terminal()
         if self.completion is not None and (rc == 0 or "standalone_restart" in self.state):
             self.completion.finish()
         return rc
