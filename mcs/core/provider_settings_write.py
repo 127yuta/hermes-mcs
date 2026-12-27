@@ -355,6 +355,7 @@ class _SettingsPublication:
         restored, current = _read_file(root, "config.json", limit=self.config_limit)
         if restored != self.old["config"] or current["identity"][:7] != expected[:7]:
             raise ValueError("provider_snapshot_changed")
+        return current
 
     def rollback(self, error):
         """Restore the verified pre-commit files after an I/O failure or interrupt under the held lock.
@@ -393,6 +394,7 @@ class _SettingsPublication:
                     temporaries = [entry.name for entry in entries if entry.name.startswith("new-")]
                 for name in temporaries:
                     os.unlink(name, dir_fd=stage_fd)
+            restored_config = self.actual["files"]["config"]
             consumed = None
             for parent, name, moved_name, before, after, private, limit in reversed(targets):
                 if parent is None:
@@ -440,7 +442,7 @@ class _SettingsPublication:
                         raise ValueError("provider_snapshot_changed")
                     os.unlink(discarded, dir_fd=stage_fd)
                 if fresh_config and consumed is not None:
-                    self._restore_fresh_config(consumed)
+                    restored_config = self._restore_fresh_config(consumed)
                     # A failed unlink can leave the original even after the
                     # cleanup recorded its intent to prune this name.
                     if staged_original:
@@ -459,8 +461,7 @@ class _SettingsPublication:
                 if parent is None:
                     continue
                 restored, snapshot = _read_file(parent, name, private=private, limit=limit)
-                if restored != before or (consumed and name == "config.json"
-                                          and snapshot["identity"][:7] != self.config_backup["identity"][:7]):
+                if restored != before or (self.fresh and name == "config.json" and snapshot != restored_config):
                     raise ValueError("provider_snapshot_changed")
             # Backups are this operation's duplicates of the originals verified in place above.
             for name in (*_FILES, "authority"):
@@ -486,6 +487,9 @@ class _SettingsPublication:
             os.fsync(data_fd)
             if (self.pending_snapshot is not None
                     and _read_file(data_fd, ".provider-settings-pending.json")[1] != self.pending_snapshot):
+                raise ValueError("provider_snapshot_changed")
+            # Cleanup can take long enough for a later installer to replace the file.
+            if self.fresh and _read_file(root_fd, "config.json", private=False, limit=config_limit)[1] != restored_config:
                 raise ValueError("provider_snapshot_changed")
             os.unlink(".provider-settings-pending.json", dir_fd=data_fd)
             os.fsync(data_fd)

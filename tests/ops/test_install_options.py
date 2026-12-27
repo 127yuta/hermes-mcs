@@ -441,7 +441,7 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         os.close(fd)
 
 
-@pytest.mark.parametrize("phase", ["readback", "published", "rollback"])
+@pytest.mark.parametrize("phase", ["readback", "published", "rollback", "cleanup"])
 def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, phase):
     import os
     import provider_settings_files
@@ -449,7 +449,7 @@ def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, p
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
     replace, calls = provider_settings._replace, []
-    read_back, rename = provider_settings_files._read_back, os.rename
+    read_back, rename, unlink = provider_settings_files._read_back, os.rename, os.unlink
     late = root / 'late'
     other = []
 
@@ -463,6 +463,11 @@ def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, p
         if phase == "readback" and name == "config.json" and not other:
             substitute()
         return read_back(parent, name, *args, **kwargs)
+
+    def at_cleanup(name, *args, **kwargs):
+        if phase == "cleanup" and name == provider_settings.CHANGE_RECORD:
+            substitute()
+        return unlink(name, *args, **kwargs)
 
     def at_rollback(src, dst, *args, **kwargs):
         if phase == "rollback" and dst == "rollback-config":
@@ -481,6 +486,7 @@ def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, p
     monkeypatch.setattr(provider_settings, '_replace', interrupt)
     monkeypatch.setattr(provider_settings_files, '_read_back', at_readback)
     monkeypatch.setattr(os, 'rename', at_rollback)
+    monkeypatch.setattr(os, 'unlink', at_cleanup)
     try:
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
