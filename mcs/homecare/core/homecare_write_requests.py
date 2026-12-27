@@ -87,6 +87,11 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
             answer, scope = _read_answer(row["answer_json"])
             if scope != "legacy" and allowed is not None and (scope is None or not set(scope) <= set(allowed)):
                 raise ValueError("project_not_allowed")
+            if op == "patient.create" and "linked_project" in answer:
+                patient = answer["record"]["patient_id"]
+                links.require_patient_scope(db, patient, allowed)
+                if links.patient_of(db, answer["linked_project"]) != patient:
+                    raise Conflict("version_conflict")
             if op == "visit.create":
                 links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             if op == "visit_carryover.add":

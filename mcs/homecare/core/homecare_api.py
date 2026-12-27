@@ -1232,7 +1232,7 @@ def _read_patient(db, params, ctx):
         ids = links.channel_projects(db, project)
         confirmed = links.confirmed_sources(db, patient_id=patient_id, rooms=patient_channels.related(scope, ids))
         if all(pid in scope for pid in ids) and any((patient_id, pid) not in confirmed for pid in ids):
-            channel["confirm_revision"] = _room_preview(scope, project, link["kind"], ids)["revision"]
+            channel["confirm_revision"] = _room_preview(db, scope, project, link["kind"], ids)["revision"]
     # Keep the version pin for a stale write, never the hidden source or a staff note about it.
     history = [entry if (entry["project_id"] in scope or ctx.allowed is None and entry["link_id"] > 0)
                else {"link_id": entry["link_id"]} for entry in history]
@@ -1283,7 +1283,7 @@ def _read_linked(db, params, ctx):
         # Confirm the room without returning any other patient's ledger details.
         ids = _check_channel_scope(db, project, ctx.allowed)
         links.require_available(db, ids, rooms=patient_channels.related(scope, ids))
-        return {**_room_preview(scope, project, kind, ids),
+        return {**_room_preview(db, scope, project, kind, ids),
                 "in_use": bool(links.patients_of(db, project))}
     rows = links.current_rows(db, project=project, rooms=patient_channels.related(scope, [project]), allowed={project})
     if params.get("header") == "1":
@@ -1306,19 +1306,28 @@ def _read_linked(db, params, ctx):
 
 
 def _read_link_candidates(db, params, ctx):
+    if params.get("quiet_only") == "1":
+        # The local snapshot reader attaches quiet_rooms after this read. Do not
+        # build the unrelated intake list for the final notification check.
+        return {"patients": [], "rooms": [], "waiting": []}
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+    return _link_candidates(db, scope, ctx.allowed)
+
+
+def _link_candidates(db, scope, allowed):
     active = links.reserved_rows(db)
     linked = {row["patient_id"] for row in active}
     taken = {row["project_id"] for row in active}
     rooms = []
+    room_heads = links.room_history_heads(db)
     for room in links.available_rooms(db, scope.values(), taken):
         project = room["project_id"]
-        preview = _room_preview(scope, project, "patient_room", room.get("project_ids", [project]))
+        preview = _room_preview(db, scope, project, "patient_room", room.get("project_ids", [project]), heads=room_heads)
         public = {key: room[key] for key in ("project_id", "project_ids", "patient_name", "project_type", "fetch_state")
                   if key in room}
         rooms.append({**public, "revision": preview["revision"]})
     waiting = links.attach_reasons(
-        rooms, scope, homecare_mcs_import.deferrals(db, scope.values(), allowed=ctx.allowed), taken)
+        rooms, scope, homecare_mcs_import.deferrals(db, scope.values(), allowed=allowed), taken)
     index = links.candidate_index(rooms, taken)
     history = links.history_heads(db)
     # Finish decoding every row before matching, so a later read error still takes precedence.
@@ -1330,11 +1339,29 @@ def _read_link_candidates(db, params, ctx):
         if row["patient_id"] in linked:
             continue
         patients.append({"patient_id": row["patient_id"], "name": row["name"], "kana": row.get("kana"),
-                         "birth_date": row.get("birth_date") if ctx.allowed is None else None,
+                         "birth_date": row.get("birth_date") if allowed is None else None,
                          "expected_patient_version": row["version"], "expected_history": history.get(row["patient_id"], 0),
                          "candidates": links.matching_rooms(row, index)})
     patients.sort(key=lambda row: (not row["candidates"], row["kana"] or "", row["name"], row["patient_id"]))
+    matches = {room["project_id"]: [] for room in rooms}
+    for person in patients:
+        for candidate in person["candidates"]:
+            matches[candidate["project_id"]].append((person["patient_id"], person["expected_patient_version"],
+                                                      person["expected_history"]))
+    for room in rooms:
+        evidence = [room["revision"], room.get("reason"), matches[room["project_id"]]]
+        room["intake_revision"] = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
     return {"patients": patients, "rooms": rooms, "waiting": waiting}
+
+
+def _check_intake(db, project, scope, allowed, request):
+    """Rebuild the exact decision from the visible rooms and patients inside the write transaction."""
+    offered = _link_candidates(db, scope, allowed)["rooms"]
+    room = next((row for row in offered if row["project_id"] == project), None)
+    if (not room or room.get("reason") not in (None, "same_name", "no_name", "no_chart")
+            or room["intake_revision"] != request.get("expected_intake")
+            or any(not patient_channels.eligible(scope[pid]) for pid in room.get("project_ids", [project]))):
+        raise homecare_store.Conflict("version_conflict")
 
 
 def _read_participation(db, params, ctx):
@@ -1599,14 +1626,17 @@ def _link_kind(project, allowed, scope):
     return "facility_group" if scope[project].get("project_type") == "group" else "patient_room"
 
 
-def _room_preview(scope, project, kind, ids):
+def _room_preview(db, scope, project, kind, ids, *, heads=None):
     """Pin the selected source and every room covered by the staff decision."""
     if any(pid not in scope for pid in ids):
         raise ValueError("project_not_allowed")
     name = links.channel_name(scope, ids)
     sources = [(pid, scope[pid].get("project_type"), scope[pid].get("patient_name"), scope[pid].get("karte_id"))
                for pid in ids]
-    key = json.dumps([project, kind, sources]).encode()
+    # A link followed by an unlink also invalidates a pending decision, even for a different patient.
+    if heads is None:
+        heads = links.room_history_heads(db, projects=ids)
+    key = json.dumps([project, kind, sources, [heads.get(pid) for pid in ids]]).encode()
     return {"kind": kind, "patient_name": name, "revision": hashlib.sha256(key).hexdigest(),
             **({"project_ids": ids} if len(ids) > 1 else {})}
 
@@ -1617,7 +1647,7 @@ def _check_link(db, project, scope, allowed, request, *, index=None):
     ids = _check_channel_scope(db, project, allowed)
     rooms = patient_channels.related(scope, ids, index=index)
     links.require_available(db, ids, rooms=rooms)
-    preview = _room_preview(scope, project, kind, ids)
+    preview = _room_preview(db, scope, project, kind, ids)
     if "expected_room" in request and request["expected_room"] != preview["revision"]:
         raise homecare_store.Conflict("version_conflict")
     return kind, ids if "expected_room" in request else (), rooms
@@ -1786,8 +1816,7 @@ def launch_level(db, registry, actor_context):
 # the scope themselves (the room must be inside it), like the reads' ``subject="self"`` routes.
 _LINK_WRITES = frozenset({"link", "unlink", "link.bulk"})
 
-# A create of a new ledger patient: the patient is linked to a room only afterwards, so its answer is not
-# checked against the scope.
+# A new patient may have no room. Intake checks the selected channel inside the create transaction.
 _NEW_PATIENT_WRITES = frozenset({"patient.create"})
 
 # Writes that name their patient indirectly, through a record id: ``op -> ((key, table, column, nested), ...)``,
@@ -2632,7 +2661,23 @@ def _write_staff_event_delete(db, body, op, ctx):
 
 def _write_staff_create(db, body, op, ctx):
     actor = body.get("actor")
-    return {"record": records.create(db, op.split(".")[0], body.get("values"), actor=actor, registry=ctx.registry)}
+    values = body.get("values")
+    if op != "patient.create" or not isinstance(values, dict) or "intake_room" not in values:
+        return {"record": records.create(db, op.split(".")[0], values, actor=actor, registry=ctx.registry)}
+    # Keep the room inside values so an older server rejects the unknown field instead of creating an orphan.
+    values = dict(values)
+    intake = values.pop("intake_room")
+    if not isinstance(intake, dict) or "expected_room" not in intake:
+        raise ValueError("bad_request")
+    project = _id(intake.get("project"))
+    with transaction(db):
+        scope = {row["project_id"]: row for row in ctx.mcs_patients()}
+        kind, reviewed, rooms = _check_link(db, project, scope, ctx.allowed, intake)
+        _check_intake(db, project, scope, ctx.allowed, intake)
+        record = records.create_tx(db, "patient", values, actor=actor, registry=ctx.registry)
+        links.link_tx(db, record["patient_id"], project, actor=actor, reason=intake.get("reason", ""),
+                      kind=kind, reviewed=reviewed, rooms=rooms)
+        return {"record": record, "linked_project": project}
 
 
 def _write_staff_update(db, body, op, ctx):
@@ -2785,6 +2830,10 @@ def _write_link_bulk(db, body, op, ctx):
             patient, project = _id(item.get("patient")), _id(item.get("project"))
             with transaction(db):
                 kind, reviewed, rooms = _check_link(db, project, scope, ctx.allowed, item, index=index)
+                if "expected_intake" in item:
+                    if len(rows) != 1:
+                        raise ValueError("bad_request")
+                    _check_intake(db, project, scope, ctx.allowed, item)
                 _check_patient_decision(db, patient, item)
                 links.link_tx(db, patient, project, actor=actor, reason=reason, kind=kind, reviewed=reviewed, rooms=rooms)
             results.append({"patient": patient, "project": project, "ok": True})

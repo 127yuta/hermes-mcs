@@ -342,7 +342,7 @@ def _notify_changes(view, projects):
 
 
 def quiet_rooms(db, view, allowed, *, days, today=None):
-    """Personal rooms whose last post is more than ``days`` old, with no planned visit and not yet digest-only.
+    """Personal rooms whose last post is at least ``days`` old, with no planned visit and not yet digest-only.
 
     Both rooms of one patient's channel must be quiet. A room that is not fully fetched, that has a post without a
     date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. Rooms that
@@ -374,7 +374,7 @@ def quiet_rooms(db, view, allowed, *, days, today=None):
             result["unfetched"] += 1
         elif any(latest.get(pid) is None or pid in undated for pid in ids):
             result["undated"] += 1
-        elif max(latest[pid] for pid in ids) < cutoff:
+        elif max(latest[pid] for pid in ids) <= cutoff:
             change = [pid for pid in ids if pid not in levels or levels[pid][1] != "digest_only"]
             if change:
                 found.append((ids, change, sorted(set().union(*(people.get(pid, ()) for pid in ids)))))
@@ -1293,6 +1293,11 @@ def mcs_subject(method, route, query, body, result):
             ids += _ids(row.get("candidates"), channels=True)
         ids = list(dict.fromkeys(ids))
         return (None, ids) if ids else None
+    if method == "POST" and route == "patient.create":
+        values = body.get("values") if isinstance(body, dict) else None
+        intake = values.get("intake_room") if isinstance(values, dict) else None
+        body = intake if isinstance(intake, dict) else None
+        route = "link"
     if method == "POST" and route in ("link", "unlink"):
         project = _homecare_id((body or {}).get("project")) if isinstance(body, dict) else None
         return (project, [project]) if project is not None else None
@@ -1393,9 +1398,9 @@ def _read_params(route, query):
 
 
 @contextmanager
-def _team_publication(server, db, route):
-    """Do not commit a contact decision across an atomic snapshot replacement."""
-    if route not in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}:
+def _team_publication(server, db, route, *, intake=False):
+    """Do not commit a contact or intake decision across an atomic snapshot replacement."""
+    if not intake and route not in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}:
         yield
         return
     with homecare_store.transaction(db):
@@ -1462,7 +1467,12 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     if route == "link-candidates" else result)
         if resident and route == "patient-professional.review":
             body = {**body, "actor": session_member}
-        with _team_publication(server, db, route):
+        values = body.get("values") if isinstance(body, dict) else None
+        rows = body.get("rows") if isinstance(body, dict) else None
+        intake = (route == "patient.create" and isinstance(values, dict) and "intake_room" in values
+                  or route == "link.bulk" and isinstance(rows, list) and len(rows) == 1
+                  and isinstance(rows[0], dict) and "expected_intake" in rows[0])
+        with _team_publication(server, db, route, intake=intake):
             result = homecare_api.write(
                 db, route, body, registry=registry, allowed=server.allowed,
                 sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
@@ -1475,7 +1485,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                 actor_context=actor_context,
                 room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access),
                 care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
-        if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
+        if (route in ("link", "link.bulk", "unlink", "patient.update")
+                or route == "patient.create" and "linked_project" in result) and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
             server.patient_import.recheck.set()
         return result
@@ -1655,7 +1666,7 @@ def handle(handler, method, route, query=None, body=None):
     try:
         if route in _MCS_IMPORT_ROUTES:
             refresh_import(handler.server)
-        if method == "POST" and route in ("link", "unlink", "link.bulk"):
+        if method == "POST" and route in ("link", "unlink", "link.bulk", "patient.create"):
             # Record both source rooms before any mutation. An unavailable log blocks the write.
             subject = _link_subject(handler.server, mcs_subject(method, route, query, body, None))
             if subject is not None:
