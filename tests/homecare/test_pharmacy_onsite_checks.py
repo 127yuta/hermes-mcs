@@ -254,9 +254,6 @@ def _generic_check(db, params, key, registry):
 
 
 def _two_uses(db):
-    import pharmacy_prescriptions
-    from rx_testkit import line
-
     params = _setup(db)
     key = int(_read(db, params)["items"][0]["id"])
     patient = params["patient"]

@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import json
+import sqlite3
 import time
 
 import homecare_conditions
