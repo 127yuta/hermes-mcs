@@ -117,7 +117,7 @@ async function checkFollowups({hc, host, posts}) {
 
 async function checkReplyDraft({host, posts}) {
   const api = sandbox.api, review = sandbox.reviewAction, post = sandbox.hcPost;
-  const other = {...row, thread_id: 31, contact_id: 32, patient_id: 8, patient: "合成 次郎"};
+  const other = {...row, thread_id: 31, contact_id: 32, patient_id: 8, patient: "合成 次郎", purpose: "core.schedule_change", purpose_label: "予定の変更"};
   for (const when of ["before", "saving", "during", "failure"]) {
     const duringRead = when === "during" || when === "failure";
     const sent = posts.length;
@@ -165,12 +165,19 @@ async function checkReplyDraft({host, posts}) {
       if (when === "failure") assert.match(content(box), /最新の記録を読み込めませんでした/);
       if (when !== "before") assert.equal(document.activeElement, memo);
       const refresh = box.querySelector(".draft-refresh").querySelector("button");
+      const text = draft.querySelector("details")?.querySelector(".work-fields");
+      assert.ok(text);
+      text.dataset.draftBound = "true";
+      const clear = sandbox.clearEditorDraft, discarded = [];
+      sandbox.clearEditorDraft = editor => {discarded.push(editor); return clear(editor);};
       sandbox.reviewAction = async () => false;
       await refresh.onclick();
       assert.equal(document.activeElement, memo);
       assert.equal(memo.value, "合成の入力中メモ");
+      assert.equal(discarded.length, 0);
       sandbox.reviewAction = review;
-      await refresh.onclick();
+      try {await refresh.onclick();} finally {sandbox.clearEditorDraft = clear;}
+      assert.deepEqual(discarded, [draft, text]);
       assert.equal(reads, duringRead ? 3 : 2);
       assert.ok(closedBeforeRead, "discard closes the old editor before the read");
       assert.equal(box.querySelector(".draft-refresh"), null);
