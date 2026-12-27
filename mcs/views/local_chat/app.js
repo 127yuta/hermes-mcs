@@ -1154,15 +1154,25 @@ async function patientApi(kind, values, signal = null, checkSnapshot = null) {
 async function openRoomTarget(project, {current, focused, linked, info} = {}) {
   // A room confirmed on its information screen starts its first page while the directory
   // lookup runs again. The page is shown only after the room matches and passes the timeline check.
-  const opening = linked ? pendingPage(readPatientRoom(linked))
+  const sourceCurrent = linked?.sourceProject != null ? careScopeGuard() : null;
+  let opening = linked && !sourceCurrent ? pendingPage(readPatientRoom(linked))
     : info && visibleChannel(info) ? pendingPage(api("timeline", {project: info.project_id, cursor: null})) : null;
   try {
     const patient = focused === undefined ? await rememberedPatient(project, current) : focused;
     if (!current()) return;
+    // A task or handover pins the patient and one source, possibly the secondary room.
+    // Resolve the whole channel from the directory, then verify it under that same patient.
+    if (sourceCurrent) {
+      if (!sourceCurrent() || project !== linked.sourceProject || !visibleChannel(patient) || !channelIds(patient).includes(project) ||
+          !scopeAllowsPatient(linked.patient)) return patientRoomUnavailable();
+      linked = linkedRoom(linked.patient, {...patient, link_kind: patient.project_type === "group" ? "facility_group" : "patient_room"});
+      opening = pendingPage(readPatientRoom(linked));
+    }
     // A patient link checks its page before anything is shown. An information room shows the
     // patient at once; its timeline waits for the early page and falls back to a regular read.
     const initial = linked && opening ? await opening : null;
     if (!current() || closingSession) return;
+    if (sourceCurrent && !sourceCurrent()) return patientRoomUnavailable();
     if (initial?.error) throw initial.error;
     if (linked && (!initial?.page || !sameChannel(patient, linked) || !visibleChannel(patient) || !scopeAllowsPatient(linked.patient)) ||
         info && !sameChannel(patient, info)) return patientRoomUnavailable();

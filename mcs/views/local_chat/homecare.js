@@ -1510,7 +1510,11 @@ const hcScreens = {
 };
 hcScreens.register("today", {label: "今日", order: 20, show: options => showToday(options), available: () => true, listKind: "none"});
 
-async function openLinkedPatient(projectId) {
+async function openLinkedPatient(projectId, fromPatient = null) {
+  if (fromPatient) {
+    if (fromPatient.sourceProject === projectId) return openMcs(projectId, fromPatient);
+    return openPatientRoom(fromPatient.patient, fromPatient.room);
+  }
   if (!pendingSnapshotGeneration && hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
     const row = state.patients.find(patient => channelIds(patient).includes(projectId));
     if (row) return selectPatient(row);
@@ -1520,7 +1524,7 @@ async function openLinkedPatient(projectId) {
 
 async function openLinkedMessage(projectId, messageId, fromPatient = null, hit = null) {
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openLinkedMessage(projectId, messageId, fromPatient, hit));
-  const opening = fromPatient ? openPatientRoom(fromPatient.patient, fromPatient.room) : openLinkedPatient(projectId);
+  const opening = openLinkedPatient(projectId, fromPatient);
   const request = state.patientRequest;
   await opening;
   if (request === state.patientRequest) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);

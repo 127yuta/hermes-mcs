@@ -57,7 +57,71 @@ async function checkDirectPatientTargets() {
     complete({message: {project_id: 2, message_id: 4}});
     await selected;
     assert.deepEqual(opened, [hit]);
+    await checkCollabRoomTargets(run, byId);
   } finally {Object.assign(sandbox, previous);}
+}
+
+async function checkCollabRoomTargets(run, byId) {
+  const calls = [], opened = [];
+  const pair = {project_id: 21, project_ids: [21, 22], kind: "patient_room"};
+  const group = {project_id: 30, kind: "facility_group"};
+  const rooms = [pair, group].map(({kind, ...room}) => ({...room, heading: "合成 同名",
+    is_group: kind === "facility_group", project_type: kind === "facility_group" ? "group" : "patient", message_count: 1}));
+  let verified;
+  sandbox.api = async (kind, params) => {
+    calls.push(kind);
+    if (kind === "patients") return {items: rooms, next_cursor: null};
+    if (kind === "hc/sheet-timeline") {
+      assert.equal(params.patient, 7);
+      assert.equal(params.project, verified.mcs?.project_id ?? 21);
+      return verified;
+    }
+    if (kind === "evidence") return {message: {project_id: params.project, message_id: params.message}};
+    return {items: [], next_cursor: null};
+  };
+  sandbox.openDetail = message => opened.push([message.project_id, message.message_id]);
+  const channel = (mcs, patient_id = 7) => ({patient: {patient_id}, mcs, timeline: {...mcs, items: []}});
+  const source = (project_id, mcs_message_id = 9, patient_id = 7) =>
+    run("collabRecordLinks")({patient_id, project_id, mcs_message_id})[0];
+  for (const data of [channel(pair, 8), channel({...pair, project_ids: [21, 23]}),
+    channel({...pair, kind: "facility_group"}), {patient: {patient_id: 7}, mcs: {project_id: null}}]) {
+    verified = data;
+    calls.length = 0;
+    await source(22).onclick();
+    assert.equal(run("state.project"), null);
+    assert.match(byId("timeline-status").textContent, /紐付け/);
+    assert(!calls.includes("evidence") && !calls.includes("timeline"), "no unverified room fallback");
+    assert(!sandbox.location.hash.includes("project="));
+  }
+  verified = channel(pair);
+  calls.length = 0;
+  await source(22).onclick();
+  assert.deepEqual(opened, [[22, 9]]);
+  assert.equal(run("state.project"), 21);
+  assert.equal(calls.filter(kind => kind === "hc/sheet-timeline").length, 1);
+  assert(!calls.includes("hc/patient") && !calls.includes("timeline"));
+  verified = channel(group);
+  await source(30, null).onclick();
+  assert.equal(run("state.project"), 30);
+  assert.deepEqual(opened, [[22, 9]], "a room link should not open any post");
+  calls.length = 0;
+  await source(30, 11, null).onclick();
+  assert.deepEqual(opened, [[22, 9], [30, 11]]);
+  assert(!calls.includes("hc/sheet-timeline"), "a room-only record has no ledger patient");
+  const actor = run("hc.actor");
+  try {
+    let release;
+    verified = new Promise(resolve => {release = resolve;});
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes("hc/sheet-timeline"));
+    run("hc").actor = actor === 1 ? 2 : 1;
+    release(channel(pair));
+    await pending;
+    assert.equal(run("state.project"), null);
+    assert(!calls.includes("evidence"));
+  } finally {run("hc").actor = actor;}
 }
 
 async function checkNotificationLinks() {

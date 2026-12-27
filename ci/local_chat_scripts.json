@@ -452,6 +452,7 @@
      "careScopeGuard",
      "hc",
      "hcScreens",
+     "linkedRoom",
      "markPatient",
      "openLinkedMessage",
      "openMenuScreen",
