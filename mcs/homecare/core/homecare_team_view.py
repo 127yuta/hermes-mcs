@@ -154,13 +154,13 @@ def _seal(item, episode, scope, attempt):
     return item
 
 
-def _external(row, excluded, stations):
+def _external(row, excluded, stations, *, known=False):
     if not row or row.get("is_self") is True or row["id"] in excluded:
         return False
     role = professionals._text(row.get("type")).casefold()
     facts = _member(row)
     return (facts["organization"] not in stations and
-            (role in ("medical", "staff") or role == "user" and bool(facts["profession"])))
+            (role in ("medical", "staff") or role == "user" and (known or bool(facts["profession"]))))
 
 
 def _other_sources(people, owners, registrations, posts, sources, eligible, scope, rooms, generation):
@@ -216,7 +216,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         attempt = [generation, observation.get("attempt_id")]
         # Missing evidence cannot restore a phone confirmation that was invalidated
         # by a difference. Suspended rows stay out of the browser and proposals.
-        uncertain = (observation["state"] in {"failed", "held", "stale"}
+        uncertain = (profile.get("contact_epoch", "") is None or observation["state"] in {"failed", "held", "stale"}
                      or observation.get("reason") == "unverified_head")
         suspended = {(change["id"], change["type"]) for change in observation.get("suspended_changes", ())
                      if change["kind"] == "facility" and min(change["occurred_at"], change["previous_at"])
@@ -228,6 +228,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         membership = {(c["id"], c["type"]): c["episode"] for c in changes
                       if c["kind"] in {"missing", "returned"}
                       and min(c["occurred_at"], c.get("previous_at", c["occurred_at"])) >= patient["linked_at"]}
+        changed_offices = {(c["id"], c["type"]) for c in changes if c["kind"] == "facility"}
         offices = defaultdict(set)
         for r in by_room[project]:
             offices[r["sender_id"], r["sender_type"]].add(r["organization"])
@@ -237,7 +238,8 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
             post = posts.get((project, sid, kind))
             eligible = (sid not in excluded and kind.casefold() in ("staff", "medical", "user")
                         and r["organization"] not in stations
-                        and (not member or (member["type"] == kind and _external(member, excluded, stations)))
+                        and (not member or (member["type"] == kind and _external(
+                            member, excluded, stations, known=(sid, kind) in changed_offices)))
                         and r["linked_at"] >= patient["linked_at"]
                         and observation.get("reason") not in {"identity_changed", "identity_unknown"})
             if eligible:
@@ -249,7 +251,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
                          and post["organization"] != r["organization"])):
                 post = None
             item = _registration_item(patient, r, post, eligible)
-            item["_phone_basis"] = [observation.get("basis_id"), version,
+            item["_phone_basis"] = [profile.get("contact_epoch"), observation.get("basis_id"), version,
                                     membership.get((sid, kind)), observation.get("contact_versions", {}).get(str(sid))]
             item["_phone_unavailable"] = uncertain or (sid, kind) in suspended or not eligible
             origin = post["origin"] if item["kind"] == "post" else None
@@ -259,14 +261,15 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         for change in changes:
             if min(change["occurred_at"], change.get("previous_at", change["occurred_at"])) < patient["linked_at"]:
                 continue
-            if any(row and not _external(row, excluded, stations)
-                   for row in (change["before"], change["after"])):
-                continue
             candidates = bound.get((change["id"], change["type"]), [])
             if len(candidates) > 1:
                 old = _member(change["before"]) or {}
                 candidates = [r for r in candidates if r["organization"] == old.get("organization")]
             registration = candidates[0] if len(candidates) == 1 else None
+            known = registration is not None and change["kind"] == "facility"
+            if any(row and not _external(row, excluded, stations, known=known)
+                   for row in (change["before"], change["after"])):
+                continue
             item = _roster_item(patient, project, registration, observation, change)
             if historical:
                 item.update(actions=[], historical=True, observed_at=observation["last_success_at"])

@@ -314,6 +314,17 @@ def test_round_budget_then_rotation(tmp_path):
         clock.now += _DAY
         _, done = poll()
         assert all(row["sweep_seconds"] == _DAY + 3 for row in done.values())
+
+        # Starting the next sweep cannot erase the last completed one, or finish the interrupted room.
+        clock.now += _DAY
+        transport.late = True
+        stats, interrupted = poll()
+        assert stats["held"] == "deadline"
+        stopped, = (row for row in interrupted.values() if row["reason"] == "interrupted")
+        assert stopped["state"] == "failed" and stopped["attempt_finished_at"] is None
+        assert all(row["sweep_seconds"] == _DAY + 3 for row in interrupted.values())
+        assert read()["sweep_seconds"] is None
+        assert read_team(store, rooms, now=clock.now, generation=account_generation(8))[1]["sweep_seconds"] is None
         with store.db:
             store.db.execute("INSERT INTO patients(project_id,karte_id,project_type,is_archived) VALUES(3,104,'medical',0)")
         assert all(r["sweep_seconds"] is None for r in read_team(store, rooms, now=clock.now).values())

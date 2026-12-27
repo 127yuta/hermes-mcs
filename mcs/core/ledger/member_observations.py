@@ -301,20 +301,14 @@ def verified_heads(db, rooms, *, generation, now, round_info=None):
     full_scope = (last and latest["generation"] == actual and last["ended"] <= now
                   and len(rooms) == len(scopes) == len(latest["rooms"])
                   and all(latest["rooms"].get(str(pid), [])[:2] == scope[1:] for pid, scope in scopes.items()))
-    finished = 0
+    # The saved sweep has its own verified scope. The next attempt may still be unfinished.
+    if full_scope:
+        for pid in scopes:
+            round_info[pid]["sweep_seconds"] = last["seconds"]
     for pid, aid, raw, digest, evidence in _read_heads(db, list(scopes)):
         data = _load(pid, aid, raw, digest)
         record = _evidence(evidence, data["evidence"]) if data.get("scope") == scopes[pid] else None
-        if record is None:
-            yield pid, None, None
-        else:
-            end = data["attempt_finished_at"]
-            if end is not None and data["attempted_at"] <= end <= now:
-                finished += 1
-            yield pid, data, record
-    if full_scope and finished == len(scopes):
-        for row in round_info.values():
-            row["sweep_seconds"] = last["seconds"]
+        yield pid, data if record is not None else None, record
 
 
 def read_team(db, rooms, *, now, generation=None):

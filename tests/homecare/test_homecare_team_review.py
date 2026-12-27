@@ -427,6 +427,57 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         world.write(world.check()["items"][0], "verify_phone")
         self.assertEqual(world.check()["phone_warnings"], [])
 
+    def test_directory_opt_out_does_not_restore_a_pre_opt_in_phone(self):
+        import local_chat_homecare
+        import mcs_util
+        import member_epoch
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        case = world.f.case
+        cfg = {"care_team_metadata": False, "mcs_account_user_id": 99}
+        self.enterContext(patch.object(mcs_util, "DB", str(case.path)))
+        self.enterContext(patch.object(mcs_util, "load_config_checked", return_value=cfg))
+
+        def publish():
+            case.publish()
+            world.f.observe = local_chat_homecare.professional_reader(world.db, case.server.snapshot, None)
+
+        publish()
+        link, contact = world.bind_phone()
+        warning = [{"link_id": link, "contact_id": contact}]
+        publish()
+        self.assertEqual(world.check()["phone_warnings"], [])  # A new snapshot alone changes nothing.
+
+        member_epoch.invalidate(case.path)  # config_edit rotates the marker before enabling collection.
+        cfg["care_team_metadata"] = True
+        member_epoch.synchronize(world.store.db, enabled=True)
+        world.collect(person())
+        world.collect(person(org="乙"))
+        publish()
+        self.assertEqual(world.check("facility")["phone_warnings"], warning)
+
+        cfg["care_team_metadata"] = False
+        # The UI masks the roster immediately, before the collector sees the setting.
+        self.assertEqual(world.check()["phone_warnings"], warning)
+        member_epoch.synchronize(world.store.db, enabled=False)
+        self.assertEqual(world.check()["phone_warnings"], warning)  # Still the previous publication.
+        publish()
+        result = world.check()
+        self.assertEqual(result["phone_warnings"], warning)
+        row, = result["items"]
+        self.assertEqual(row["phone"]["phone"], "111")
+        self.assertFalse(row["phone"]["person_verified"])
+        self.assertFalse(row["phone"]["verified"])
+        self.assertNotIn("verify_phone", row["actions"])
+        world.write(row, "bind", link_id=link, contact_id=contact)
+        self.assertEqual(world.check()["phone_warnings"], warning)
+        world.write(world.check()["items"][0], "verify_phone")
+        publish()
+        self.assertEqual(world.check()["phone_warnings"], [])
+
     def test_invisible_membership_episode_does_not_restore_phone(self):
         from test_team_scenarios import TeamScenarios, person
 

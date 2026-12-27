@@ -375,6 +375,40 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual(self.accessed[-1], {33})
         self.assertEqual(self.read(set())["projects"], [])
 
+    def test_blank_profession_keeps_only_registered_external_user_facility_change(self):
+        contact = self.register(kind="user", org="外部甲")
+        self.register(mid=2, sender=52, kind="user", org="外部甲")
+        self.register(mid=3, sender=53, kind="user", org="外部甲")
+        self.profile["organizations"] = ["内部"]
+
+        def collect(day, org, jobs):
+            at = self.now + day * 86400
+            users = [{"id": uid, "type": "user", "is_self": uid == 52 and day == 2,
+                      "station": {"name": "内部" if uid == 53 and day == 2 else org},
+                      "specialist_categories": jobs} for uid in (51, 52, 53, 54)]
+            client = SimpleNamespace(_get=lambda *a, **kw: {"users": users, "paginate": {
+                "has_next": False, "total_entries": len(users)}})
+            with patch.object(metadata, "time", SimpleNamespace(time=lambda: at)):
+                metadata._directory_walk(self.case.store, client, 11, (71, "medical"), lambda: None, account_id=99)
+            return self.read({11}, now=at + 1)
+
+        collect(0, "外部甲", [{"name": "看護師"}])
+        changed = collect(1, "外部乙", [{"name": "看護師"}])
+        first, = [r for r in changed["items"] if r["kind"] == "facility" and r["professional_id"] == contact]
+        latest = collect(2, "外部乙", None)
+        # Neither the self and internal records nor the unregistered user qualify for the exception.
+        row, = [r for r in latest["items"] if r["source"] == "roster"]
+        self.assertEqual((row["kind"], row["professional_id"], row["fields"]), ("facility", contact, ["organization"]))
+        self.assertEqual((row["before"]["organization"], row["after"]["organization"]), ("外部甲", "外部乙"))
+        self.assertEqual(row["after"]["profession"], "")
+        self.assertEqual(row["change_key"], first["change_key"])
+        self.assertTrue(row["continued"])
+        self.assertTrue(row["pending"])
+        self.assertEqual(latest["metrics"]["pending"], 1)
+        counts = team.member_review(self.db, {self.pid}, allowed={11}, observe=self.observe,
+                                    now=self.now + 2 * 86400 + 1)
+        self.assertEqual(counts[self.pid]["count"], 1)
+
     def test_directory_changes_only_from_comparable_successes(self):
         self.register(kind="user", org="旧")
         store = self.enterContext(closing(ledger.Ledger(str(self.case.path))))

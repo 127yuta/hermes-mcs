@@ -27,6 +27,22 @@ def _epoch(db):
     return row[0] if row else None
 
 
+def contact_epoch(db, path):
+    """Require a fresh call check after opt-in, opt-out or replacement of the source ledger."""
+    from snapshot_access import table_exists
+    from mcs_util import payload_hash
+    if not table_exists(db, "member_directory_state"):
+        return None
+    try:
+        marker = _read(path)
+    except OSError:
+        return None
+    state = dict(db.execute("SELECT project_id,digest FROM member_directory_state WHERE project_id IN (-1,-2)"))
+    if marker != state.get(-2):
+        return None
+    return payload_hash([state.get(-1), marker])
+
+
 def matches(db, path):
     """Consult a non-identifying marker only, never open the source ledger from the UI."""
     from snapshot_access import table_exists
