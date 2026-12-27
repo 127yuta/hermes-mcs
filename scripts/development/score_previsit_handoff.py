@@ -14,7 +14,8 @@ GROUPS = {"role": ("assigned", "cover"), "experience": ("new", "experienced"),
           "order": ("AB", "BA"), "version": ("before", "after"), "guided": (True, False)}
 STATES = ("correct", "wrong", "missed", "timeout", "abandoned", "not_run", "unavailable")
 FIRST = ("patient", "reference_day", "next_action")
-FIELDS = {*GROUPS, *COUNTS, "first_view", "results", "wait_ms", "reading_ms"}
+MEASURES = (*COUNTS, "wait_ms", "reading_ms")
+FIELDS = {*GROUPS, *MEASURES, "first_view", "results"}
 
 
 def summarize(rows):
@@ -29,17 +30,20 @@ def summarize(rows):
                 or any(state not in STATES for state in row["first_view"].values())
                 or not isinstance(row["results"], list) or len(row["results"]) != tasks
                 or any(state not in STATES for state in row["results"])
-                or any(type(row[key]) is not int or row[key] < 0 for key in COUNTS)
-                or any(row[key] is not None and (type(row[key]) is not int or row[key] < 0)
-                       for key in ("wait_ms", "reading_ms"))):
+                or any(row[key] is not None and (type(row[key]) is not int or row[key] < 0) for key in MEASURES)):
             raise ValueError(f"invalid observation {number}")
         groups[tuple(row[key] for key in GROUPS)].append(row)
     for key, attempts in groups.items():
+        # Even a contradictory legacy row reporting a safety incident still needs review.
+        incident = any(row["wrong_patient"] or row["lost_edits"] or row["return_failures"] for row in attempts)
+        # Earlier forms required counts even for a case that could not be run. Keep its outcomes,
+        # including any independently scored first view, but never report placeholders as measurements.
+        attempts = [row if any(s not in ("not_run", "unavailable") for s in row["results"])
+                    else row | dict.fromkeys(MEASURES) for row in attempts]
         totals = Counter(state for row in attempts for state in row["results"])
         result = dict(zip(GROUPS, key))
         result.update(attempts=len(attempts), questions=len(attempts) * tasks,
-                      results={state: totals[state] for state in STATES},
-                      **{name: sum(row[name] for row in attempts) for name in COUNTS})
+                      results={state: totals[state] for state in STATES}, count_samples={})
         result["by_question"] = [dict(Counter(row["results"][i] for row in attempts)) for i in range(tasks)]
         result["first_view"] = {}
         for item in FIRST:
@@ -47,15 +51,19 @@ def summarize(rows):
             tested = len(attempts) - states["not_run"] - states["unavailable"]
             result["first_view"][item] = {"counts": dict(states), "tested": tested,
                                           "correct_rate": states["correct"] / tested if tested else None}
-        result["review_required"] = bool(result["wrong_patient"] or result["lost_edits"] or result["return_failures"]
-                                         or totals["missed"] or totals["wrong"]
+        result["review_required"] = bool(incident or totals["missed"] or totals["wrong"]
                                          or any(value in ("wrong", "missed") for row in attempts
                                                 for value in row["first_view"].values()))
-        for metric in ("wait_ms", "reading_ms"):
-            values = sorted(row[metric] for row in attempts if row[metric] is not None)
-            result[metric] = {"n": len(values), "missing": len(attempts) - len(values),
-                              "median": median(values) if values else None,
-                              "p90": values[math.ceil(.9 * len(values)) - 1] if values else None}
+        for metric in MEASURES:
+            values = [row[metric] for row in attempts if row[metric] is not None]
+            samples = {"n": len(values), "missing": len(attempts) - len(values)}
+            if metric in COUNTS:
+                result[metric] = sum(values) if values else None
+                result["count_samples"][metric] = samples
+            else:
+                values.sort()
+                result[metric] = dict(samples, median=median(values) if values else None,
+                                      p90=values[math.ceil(.9 * len(values)) - 1] if values else None)
         if len(attempts) < 10:
             result["trials"] = [{k: v for k, v in row.items() if k not in GROUPS} for row in attempts]
         yield result
