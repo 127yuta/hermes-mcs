@@ -151,8 +151,12 @@ def test_confirming_and_revising_pharmacy_records_ask_their_table(db, planned, m
     plan = run(plans.create_tx, {"patient_id": patient})["plan_id"]
     refused(plans, "already_confirmed", "care_plan", plans.confirm_tx, REGISTRY, plan, expected_version=1)
     assert run(plans.confirm_tx, REGISTRY, plan, expected_version=1)["status"] == "confirmed"
-    refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, {}, expected_version=2)
-    assert run(plans.revise_tx, plan, {}, expected_version=2)["status"] == "draft"
+    revision = {"management": "合成の見直し"}
+    refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, revision, expected_version=2)
+    with pytest.raises(homecare_records.InvalidFields):
+        run(plans.revise_tx, plan, {}, expected_version=2)
+    result = run(plans.revise_tx, plan, revision, expected_version=2)
+    assert result["status"] == "draft" and result["management"] == revision["management"]
 
 
 def test_append_only_actions_and_audits_agree_with_the_screen():
