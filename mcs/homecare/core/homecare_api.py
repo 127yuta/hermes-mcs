@@ -955,6 +955,9 @@ def _brief_comparison(db, ctx, patient_id, channel, compare, *, before=None):
     if compare not in ("guidance", key):
         raise homecare_store.Conflict("version_conflict")
     channel["comparison_key"] = key
+    # A shared evidence index depends on the prior guidance and rooms, not on the upcoming appointment.
+    # Keep the full key above for pagination, return navigation and delayed responses.
+    channel["guidance_material_key"] = hashlib.sha256(json.dumps(source[:-1], sort_keys=True).encode()).hexdigest()
     if visit:
         channel.update(from_guidance=True, since=visits.started_at(visit),
                        since_visit={field: visit[field] for field in _SINCE_VISIT})

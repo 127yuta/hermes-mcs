@@ -224,3 +224,52 @@ def test_factual_linkage_requires_one_post_same_time_and_one_unambiguous_jump(wo
     assert collect(base, again=True) is None
     w.original["hash"] = None
     assert collect(base) is None
+
+
+def test_reuse_common_evidence_only_for_current_schedule_and_staff(world):
+    w = world
+    def change(visit_id, **values):
+        version = kit.visits.visit(w.db, visit_id)["version"]
+        kit.visits.update(w.db, w.registry, visit_id, values, actor=w.actor, expected_version=version)
+
+    substitute = kit.staff(w.db, w.actor, name="合成 代行", codes=("pharmacy.pharmacist",))["staff_id"]
+    change(w.visit, staff_id=w.actor)
+    w.prepare()
+    first = w.show()
+    assert first["digest"] and first["digest_at"] > 0
+    assert "digest" not in w.show(substitute)
+    w.original.update(now=NOW.replace(hour=12))
+    change(w.visit, visit_date=day(2), start_time="10:00", staff_id=substitute)
+    assert "digest" not in w.show()
+    assert "digest" not in w.show(substitute, allowed={11})
+    assert w.show(substitute)["digest_at"] == first["digest_at"]
+    w.prepare()
+    change(w.visit, status="cancelled")
+    with pytest.raises(ValueError, match="not_found"):
+        w.show(substitute)
+    w.prepare()
+    assert w.show(target=w.second)["digest_at"] == first["digest_at"]
+    assert len(w.calls) == 1
+    change(w.second, status="cancelled")
+    w.prepare()
+    assert not w.db.execute("SELECT 1 FROM pharmacy_brief_digests").fetchone()
+    assert len(w.calls) == 1
+
+
+def test_guidance_material_key_keeps_evidence_revision_without_schedule(monkeypatch, world):
+    w = world
+    guidance = {"visit_id": 5, "version": 1, "visit_date": day(-2), "start_time": "09:00",
+                "actual_start_time": None, "kind": "pharmacy.home_visit"}
+    api = w.registry.modules[1].api
+    monkeypatch.setattr(api, "guidance_visit", lambda *a, **kw: guidance)
+
+    def keys(version):
+        channel = dict(project_id=11, kind="patient_room", since=10, since_visit={"visit_id": 7},
+                       comparison_visit={"visit_id": w.visit, "version": version})
+        homecare_api._brief_comparison(w.db, SimpleNamespace(registry=w.registry), w.patient, channel, "guidance")
+        return channel["comparison_key"], channel["guidance_material_key"]
+    first, shared = keys(1)
+    changed, same = keys(2)
+    assert first != changed and shared == same
+    guidance["version"] += 1
+    assert keys(2)[1] != shared

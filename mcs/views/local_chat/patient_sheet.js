@@ -776,7 +776,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
             return openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}).catch(fail);
           })});
       if (shown && live() && link && data?.digest?.length && !Object.values(places).some(place => Number(place.target.dataset.page)))
-        notices.append(briefDigest(data.digest, places));
+        notices.append(briefDigest(data.digest, places, data.digest_at, sections));
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";

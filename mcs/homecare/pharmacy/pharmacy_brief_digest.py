@@ -113,8 +113,8 @@ def material(db, patient, visit, channel, data, sources, target):
     text = canonical(inputs).decode()
     if len(text) > PURPOSE.max_chars:
         return None
-    revision = payload_hash([patient, visit, links.history_heads(db, patient_id=patient).get(patient),
-                             channel.get("comparison_key"), channel.get("guidance_key"), channel.get("since"),
+    revision = payload_hash([patient, visit["patient_version"], links.history_heads(db, patient_id=patient).get(patient),
+                             channel.get("guidance_material_key"), channel.get("since"),
                              channel.get("project_ids"),
                              rows, [hashes[post] for post in posts], PURPOSE.digest(), target])
     return revision, {"rows": text}, rows
@@ -130,7 +130,7 @@ def display(rows, groups):
 
 def targets(db, first, last, *, patient=None):
     """One home visit per patient, in appointment order. Facility visits and errands have their own sheet."""
-    sql = f"""SELECT v.patient_id,v.visit_id,v.version,v.visit_date,p.version AS patient_version
+    sql = f"""SELECT v.patient_id,v.visit_id,v.version,v.visit_date,v.staff_id,p.version AS patient_version
         FROM {CARE_VISITS} v JOIN patients p USING(patient_id)
         WHERE v.status='planned' AND v.visit_date BETWEEN ? AND ? AND p.status!='ended'
           AND v.kind GLOB 'pharmacy.*' AND v.kind!='pharmacy.online'
@@ -160,10 +160,15 @@ def supplement(db, ctx, patient, channel, data):
             return
         cached = db.execute("SELECT * FROM pharmacy_brief_digests WHERE patient_id=? AND state='done'",
                             (patient,)).fetchone()
-        if not cached or (channel.get("comparison_visit") or {}).get("visit_id", cached["visit_id"]) != cached["visit_id"]:
+        if not cached or (channel.get("guidance_key") and not channel.get("comparison_key")):
             return
         visit = targets(db, *site_dates(time.time()), patient=patient).get(patient)
-        if not visit or visit["visit_id"] != cached["visit_id"]:
+        selected = channel.get("comparison_visit")
+        if not visit or selected and any(selected.get(k) != visit[k] for k in ("visit_id", "version")):
+            return
+        if visit["staff_id"] not in (None, actor["staff_id"]) and not db.execute(
+                "SELECT 1 FROM visit_staff WHERE visit_id=? AND staff_id=?",
+                (visit["visit_id"], actor["staff_id"])).fetchone():
             return
         cfg, root = load_config_checked(wait=False), ctx.inference_runs.root
         if cfg is None or contract.readiness(db, ctx.registry, CODE, cfg, root=root) != "ready":
@@ -174,5 +179,6 @@ def supplement(db, ctx, patient, channel, data):
         checked = accept(current[1], {"groups": strict_json(cached["groups_json"])})
         if checked and checked["groups"]:
             data["digest"] = display(current[2], checked["groups"])
+            data["digest_at"] = cached["updated_at"]
     except (ValueError, KeyError, TypeError, AttributeError, OSError, sqlite3.Error, RuntimeError):
         return

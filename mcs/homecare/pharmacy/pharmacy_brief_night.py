@@ -57,8 +57,14 @@ def _claim(db, registry, visit, revision, target, now, previous):
             return None
         attempt = 1
         if cached and cached["revision"] == revision:
-            if (cached["state"] == "done" or cached["attempt"] >= 2
-                    or now - cached["updated_at"] < LEASE):
+            if cached["state"] == "done":
+                # Rebind verified common evidence without changing its creation time or running the model.
+                if cached["visit_id"] != visit["visit_id"]:
+                    db.execute("UPDATE pharmacy_brief_digests SET visit_id=? WHERE patient_id=?",
+                               (visit["visit_id"], patient))
+                return None
+            if cached["attempt"] >= 2 or (now - cached["updated_at"] < LEASE
+                                          and (cached["state"] == "running" or cached["visit_id"] == visit["visit_id"])):
                 return None
             attempt += cached["attempt"]
         if runs._limit(db, CODE):
@@ -142,17 +148,17 @@ def prepare(db, registry, cfg, root, deadline):
     now = site_now()
     today = now.date()
     tomorrow, last = ((today + timedelta(days=n)).isoformat() for n in (1, 2))
-    with store.transaction(db):
-        db.execute("DELETE FROM pharmacy_brief_digests WHERE NOT EXISTS "
-                   "(SELECT 1 FROM visits v WHERE v.visit_id=pharmacy_brief_digests.visit_id "
-                   "AND v.patient_id=pharmacy_brief_digests.patient_id AND v.status='planned' AND v.visit_date BETWEEN ? AND ?)",
-                   (today.isoformat(), last))
     existing = {row["patient_id"]: row for row in db.execute(
         "SELECT patient_id,visit_id,request FROM pharmacy_brief_digests")}
     upcoming = digest.targets(db, tomorrow, last)
     for patient, visit in digest.targets(db, today.isoformat(), today.isoformat()).items():
         if patient in existing and existing[patient]["visit_id"] == visit["visit_id"]:
             upcoming[patient] = visit
+    # A cancellation may leave another eligible visit for this patient. Keep its common material.
+    expired = [existing[patient]["request"] for patient in existing.keys() - upcoming.keys()]
+    if expired:
+        db.execute("DELETE FROM pharmacy_brief_digests WHERE request IN (SELECT value FROM json_each(?))",
+                   (canonical(expired).decode(),))
     for patient, visit in upcoming.items():
         if time.monotonic() + minimum >= deadline:
             return
