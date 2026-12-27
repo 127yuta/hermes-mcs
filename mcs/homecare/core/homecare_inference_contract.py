@@ -18,6 +18,8 @@ CRITERIA = Path(__file__).resolve().parents[3] / "evaluation/homecare_inference_
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
 CORPORA = {"pharmacy.brief_digest": ("homecare_brief_digest_cases.json",
                                      "f785e03c6f2e2a25ed4df17aea4697baf1a7965e2ad3011e267614abae566fbd"),
+           "pharmacy.hearing_organize": ("homecare_hearing_organize_cases.json",
+                                        "2168f4d55cb4f1b2c03f96e3b2f83f5a938afe3a0b301d3c07ea6418e8442cd5"),
            "pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
                                        "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497"),
            "pharmacy.visit_memo": ("homecare_visit_memo_cases.json",

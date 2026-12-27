@@ -137,7 +137,7 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
     pharmacy_keys = {key for key, meta in declared.items() if meta["module"] == "pharmacy"}
     assert pharmacy_keys == set(pharmacy_module.MODULE.settings) == {
         "pharmacy.inference.visit_conversation", "pharmacy.brief_digest.enabled",
-        "pharmacy.visit_memo.enabled",
+        "pharmacy.hearing_organize.enabled", "pharmacy.visit_memo.enabled",
         "pharmacy.report_shorten.enabled",
         "pharmacy.visit_memo.cloud", "pharmacy.report_shorten.cloud",
         "pharmacy.spacing.six_days_for_all", "pharmacy.audit.allow_same_person_exception",
@@ -149,6 +149,23 @@ def test_the_pharmacy_keys_are_the_pharmacy_modules_declaration_and_keep_their_n
         "pharmacy.notices.rx_overdue", "pharmacy.notices.rx_grace_days",
         "pharmacy.notices.runout_before_visit", "pharmacy.notices.rx_without_visit"}
     assert {key for key, meta in declared.items() if meta["module"] == "core"} == set(homecare_modules.CORE.settings)
+
+
+@pytest.mark.parametrize("key", ["pharmacy.brief_digest.enabled", "pharmacy.hearing_organize.enabled"])
+def test_optional_organizing_is_off_until_a_resident_admin_explicitly_enables_it(db, staff, key):
+    admin, plain = staff
+    assert homecare_settings.value(db, REGISTRY, key) is False
+    changes = [{"key": key, "value": True, "expected_version": 0}]
+    with pytest.raises(ValueError, match="admin_required"):
+        _update(db, plain, changes, admin=False)
+    with pytest.raises(ValueError, match="resident_required"):
+        _update(db, admin, changes, resident=False)
+    assert not db.execute("SELECT 1 FROM audit_events WHERE kind='settings.update'").fetchone()
+    _update(db, admin, changes)
+    assert homecare_settings.value(db, REGISTRY, key) is True
+    before, after = db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='settings.update'").fetchone()
+    assert json.loads(before) == {"key": key, "value": False}
+    assert json.loads(after) == {"key": key, "value": True, "reason": "運用の決定"}
 
 
 def test_document_form_is_opt_in_and_only_the_admin_can_switch_it(db, staff):

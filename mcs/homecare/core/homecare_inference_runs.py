@@ -82,17 +82,21 @@ def prepare_brief_digests(cfg, root, deadline):
         return
     registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
     for module in registry.modules:
-        prepare = getattr(module.api, "prepare_brief_digest", None)
-        if prepare is None:
+        jobs = [(module.name + "." + name, prepare) for name in ("brief_digest", "hearing_organize")
+                if (prepare := getattr(module.api, "prepare_" + name, None)) is not None]
+        if not jobs:
             continue
         with closing(store.connect_readonly(path)) as reader:
-            if contract.readiness(reader, registry, module.name + ".brief_digest", cfg, root=root) != "ready":
+            ready = [prepare for code, prepare in jobs
+                     if contract.readiness(reader, registry, code, cfg, root=root) == "ready"]
+            if not ready or not store.verified_migration_versions(reader, registry.modules):
                 continue
-            if not store.verified_migration_versions(reader, registry.modules):
-                return
         with closing(store.connect(path, registry.modules, migrate=False)) as db:
             db.execute("PRAGMA busy_timeout=1000")
-            prepare(db, registry, cfg, root, deadline)
+            for prepare in ready:
+                if time.monotonic() >= deadline:
+                    return
+                prepare(db, registry, cfg, root, deadline)
 
 
 def _recover(db):
