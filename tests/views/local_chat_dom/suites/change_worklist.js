@@ -172,3 +172,72 @@ async function shiftChange() {
   }
 }
 module.exports.push(whenPharmacy(collected("1588 同姓・同名薬の引継ぎで再監査と再提供を別に扱う", shiftChange)));
+
+async function resumeEditedWork() {
+  await workday(async ({host, signal, rows, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    await panel.load(DAY);
+    const group = host.querySelectorAll(".change-action")[1], editor = sandbox.el("textarea");
+    group.append(editor);
+    editor.value = "合成の入力";
+    editor.focus();
+    sandbox.trackEditor(editor, true, "折返し");
+    try {
+      const next = "2026-12-24", dates = [];
+      let version = 1;
+      sandbox.api = async (_, params) => {
+        dates.push(params.date);
+        return {...reply([{...rows[1], version}]), date: params.date, gaps: ["document"]};
+      };
+      await panel.load(next);
+      assert.equal(group.verified, true);
+      assert.match(content(host), /文書の根拠を一部確認できません/);
+      version++;
+      await panel.load(next);
+      assert.deepEqual(dates, [next, next]);
+      assert.equal(group.verified, false);
+      assert.equal(editor.isConnected, true);
+      assert.equal(editor.value, "合成の入力");
+      assert.equal(document.activeElement, editor);
+      assert.match(content(host), /保存を止めています/);
+    } finally {sandbox.trackEditor(editor, false);}
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 翌日も入力を残し、元版が変わった作業は保存を止める", resumeEditedWork)));
+
+async function exactUse() {
+  await workday(async ({host, signal, rows, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    const uses = [1, 2].map(id => ({...rows[3], id, version: id, direct_use: true, prescription_id: 6,
+      position: 1, observed_at: DAY + (id === 1 ? "T11:30" : "T14:00")}));
+    sandbox.api = async () => reply(uses);
+    await panel.load(DAY);
+    const [a, b] = host.querySelectorAll(".change-action"), requests = [];
+    const data = {items: [{patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", sent_at: DAY + "T08:00",
+      target_drug: "合成薬", lines: [{prescription_id: 6, position: 1, drug_name: "合成薬", line_kind: "prn"}],
+      history: uses.map(r => ({...r, kind: "use", result: "used", source_kind: "direct", outcome_id: r.id,
+        drug_name: "合成薬", evidence: "合成根拠" + r.id, created_at: 1798000000}))}], plans: [], count: 1};
+    sandbox.api = () => new Promise(resolve => requests.push(resolve));
+    a.querySelector("button").onclick();
+    const first = a.details.ontoggle();
+    b.querySelector("button").onclick();
+    const second = b.details.ontoggle();
+    requests[1](data);
+    await second;
+    requests[0](data);
+    await first;
+    assert.doesNotMatch(content(a), /合成根拠/);
+    assert.match(content(b), /合成根拠2/);
+    assert.doesNotMatch(content(b), /合成根拠1/);
+    a.querySelector("button").onclick();
+    const stale = a.details.ontoggle();
+    data.items[0].history[0].version++;
+    requests[2](data);
+    await stale;
+    assert.match(content(a), /使用の記録が変わりました/);
+    assert.doesNotMatch(content(a), /合成根拠/);
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 同じ提案の使用回を区別し、遅れた応答や旧版を適用しない", exactUse)));

@@ -1,9 +1,11 @@
 """選択日の訪問・返事待ち・調剤・文書・再評価を正本から読み、患者ごとの戻り先を返す。"""
 from collections import defaultdict
 import json
+import sqlite3
 
 import homecare_carryovers as carryovers
 import homecare_contacts as contacts
+from homecare_document_context import ContextError
 import homecare_links as links
 import homecare_records as records
 import homecare_scope
@@ -69,11 +71,11 @@ def _calls(db, patients, registry, day, by_patient):
                     visit_id=row["visit_id"], round_day=linked["visit_date"] if linked and sizes[linked["call_id"]] > 1 else "")
 
 
-def _documents(db, patients):
+def _documents(db, patients, gaps):
     # A correction may have fixed all source references but only an old edition reached this recipient.
     clause, args = links.patients_clause(patients, "d.patient_id")
     previous = db.execute("""
-        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version
+        SELECT d.patient_id,d.document_id,d.version,d.confirmed_version,d.visit_id
         FROM documents d WHERE d.kind=? AND d.status='confirmed' AND d.confirmed_version>1""" + clause + """
         AND EXISTS (SELECT 1 FROM document_provisions p WHERE p.document_id=d.document_id
            AND p.confirmed_version<d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
@@ -82,10 +84,10 @@ def _documents(db, patients):
            AND p.confirmed_version=d.confirmed_version AND p.reverses IS NULL AND NOT EXISTS
            (SELECT 1 FROM document_provisions x WHERE x.reverses=p.provision_id))""", (pharmacy_visit_report.KIND, *args))
     reasons = {row["document_id"]: (row, "訂正後の提供先を再確認") for row in previous}
-    for row in pharmacy_change_documents.stale_documents(db, patients):
+    for row in pharmacy_change_documents.stale_documents(db, patients, gaps=gaps):
         reasons[row["document_id"]] = (row, "提供先の再確認" if row["provided_on"] else "文書の処方を再確認")
     for key, (row, reason) in reasons.items():
-        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"])
+        yield _item(row, "document", key, row["version"], reason, edition=row["confirmed_version"], visit_id=row["visit_id"])
 
 
 def _decorate(db, page):
@@ -94,7 +96,7 @@ def _decorate(db, page):
     staff = dict(db.execute("SELECT staff_id,name FROM staff WHERE staff_id IN (SELECT value FROM json_each(?))",
                             (json.dumps(list({r["staff_id"] for r in page if r["staff_id"]})),)))
     docs = {r["document_id"]: r for r in db.execute("""
-        SELECT d.document_id,d.patient_id,d.visit_id,d.kind,d.recipient_organization_id,d.recipient_contact_id,
+        SELECT d.document_id,d.patient_id,d.kind,d.recipient_organization_id,d.recipient_contact_id,
                d.recipient_relation,o.name AS office,c.name AS person FROM documents d
         LEFT JOIN organizations o ON o.organization_id=d.recipient_organization_id
         LEFT JOIN organization_contacts c ON c.organization_id=o.organization_id AND c.contact_id=d.recipient_contact_id
@@ -104,22 +106,39 @@ def _decorate(db, page):
         item.update(patient=names[item["patient_id"]], staff=staff.get(item["staff_id"], ""))
         if item["kind"] == "document":
             row = docs[item["id"]]
-            item.update(recipient="　".join(filter(None, [row["office"], row["person"]])), visit_id=row["visit_id"],
+            item.update(recipient="　".join(filter(None, [row["office"], row["person"]])),
                         document_kind=row["kind"], organization=row["recipient_organization_id"],
                         contact=row["recipient_contact_id"], relation=row["recipient_relation"])
 
 
-def _all(db, patients, registry, day, visits, by_patient):
-    yield from _calls(db, patients, registry, day, by_patient)
-    yield from _handover(db, visits, by_patient)
+def _orders(db, patients):
     for row in pharmacy_change_impact.stale_orders(db, patients):
         yield _item(row, "order", row["order_id"], row["version"], "取消済みの処方で準備" if row["voided"] else "旧版で準備",
                     row["assignee"], row["due_on"], visit_id=row["visit_id"],
                     prescription=row["prescription_id"], current_version=row["current_version"])
-    yield from _documents(db, patients)
+
+
+def _assessments(db, patients):
     for row in pharmacy_outcomes.pending_reviews(db, patients):
         yield _item(row, "assessment", row["outcome_id"], row["version"], "提案後の再評価", due=row["review_on"],
-                    inquiry_id=row["inquiry_id"], inquiry_version=row["inquiry_version"])
+                    inquiry_id=row["inquiry_id"], inquiry_version=row["inquiry_version"],
+                    direct_use=bool(row["direct_use"]), observed_at=row["observed_at"],
+                    prescription_id=row["prescription_id"], position=row["position"])
+
+
+def _all(db, patients, registry, day, visits, by_patient, gaps):
+    sections = {
+        "contact": _calls(db, patients, registry, day, by_patient),
+        "handover": _handover(db, visits, by_patient),
+        "order": _orders(db, patients),
+        "document": _documents(db, patients, gaps),
+        "assessment": _assessments(db, patients),
+    }
+    for name, rows in sections.items():
+        try:
+            yield from rows
+        except (sqlite3.DatabaseError, ContextError, json.JSONDecodeError):
+            gaps.add(name)
 
 
 def read(db, params, ctx):
@@ -147,21 +166,27 @@ def read(db, params, ctx):
         by_patient[v["patient_id"]].append(key)
     if selected is not None:
         patients = set(by_patient)
-    rows = [item for item in _all(db, patients, ctx.registry, day, visits, by_patient)
+    gaps = set()
+    rows = [item for item in _all(db, patients, ctx.registry, day, visits, by_patient, gaps)
             if owner == "all" or item["staff_id"] == (actor if owner == "mine" else None)]
     rows.sort(key=lambda r: (not r["due"], r["due"], r["time"] or "24:00", r["patient_id"],
                              r["kind"], r["id"], r.get("visit_id") or 0))
     if selected is not None:
+        # The first eligible task in deadline order wins, whether it belongs to this visit or the patient.
         direct, general = {}, {}
-        for item in rows:
+        for index, item in enumerate(rows):
             if item.get("visit_id") in visits:
-                direct.setdefault(item["visit_id"], item)
-            if not item.get("visit_id") or item["kind"] != "handover":
-                general.setdefault(item["patient_id"], item)
-        page = [dict(item, for_visit=key) for key, visit in visits.items()
-                if (item := direct.get(key) or general.get(visit["patient_id"]))]
+                direct.setdefault(item["visit_id"], index)
+            elif not item.get("visit_id"):
+                general.setdefault(item["patient_id"], index)
+        page = []
+        for key, visit in visits.items():
+            index = min(direct.get(key, len(rows)), general.get(visit["patient_id"], len(rows)))
+            if index < len(rows):
+                page.append(dict(rows[index], for_visit=key))
     else:
         page = rows[offset:offset + PAGE]
     _decorate(db, page)
     return {"date": day, "items": page, "total": len(rows), "patients": len({r["patient_id"] for r in rows}),
-            "visits": len(visits), "more": selected is None and offset + PAGE < len(rows)}
+            "visits": len(visits), "more": selected is None and offset + PAGE < len(rows),
+            **({"gaps": sorted(gaps)} if gaps else {})}

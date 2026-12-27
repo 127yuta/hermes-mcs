@@ -98,11 +98,11 @@ def _compare(db, allowed, *, document_ids=None, history=False, key=None, gaps=No
         yield row, fields, seen[check], pin.row_id, version
 
 
-def _reasons(db, allowed, document_ids=None, *, history=False):
-    for row, fields, state, key, version in _compare(db, allowed, document_ids=document_ids, history=history):
+def _reasons(db, allowed, document_ids=None, *, history=False, gaps=None):
+    for row, fields, state, key, version in _compare(db, allowed, document_ids=document_ids, history=history, gaps=gaps):
         if state == context.PIN_CORRECTED:
             for field in fields:
-                yield {k: row[k] for k in (*_TARGET, "provided_on")} | {
+                yield {k: row[k] for k in (*_TARGET, "provided_on", "visit_id")} | {
                     "field": field, "prescription_id": key, "prescription_version": None,
                     "current_version": version, "reason": "処方の内容が変わりました"}
 
@@ -112,9 +112,9 @@ def document_reasons(db, patient, document_ids, *, history=False):
     return list(_reasons(db, {patient}, document_ids, history=history))
 
 
-def stale_documents(db, allowed):
+def stale_documents(db, allowed, *, gaps=None):
     """G1の許可済み患者集合に対し、最新の下書きまたは確定版の処方根拠を一括で照合する。"""
-    return list(_reasons(db, allowed))
+    return list(_reasons(db, allowed, gaps=gaps))
 
 
 def _outputs(db, patient, ids):

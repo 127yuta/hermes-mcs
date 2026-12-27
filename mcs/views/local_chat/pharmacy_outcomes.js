@@ -18,8 +18,8 @@ function outcomeResult(event) {
   return OUTCOME_RESULT[event.kind][event.result];
 }
 
-function proposalOutcomes(row, use = null) {
-  return proposalOutcomeList(row.patient_id, () => true, null, {...row, use});
+function proposalOutcomes(row, use = null, current = () => true) {
+  return proposalOutcomeList(row.patient_id, current, null, {...row, use});
 }
 
 function proposalOutcomeList(patient, current, plans = null, original = null) {

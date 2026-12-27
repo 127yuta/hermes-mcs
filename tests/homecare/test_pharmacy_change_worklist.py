@@ -1,6 +1,7 @@
 """「今日」と予定行の件数・戻り先を、同じ合成台帳の正本と照合する。"""
 from contextlib import closing
 import json
+import sqlite3
 import pytest
 
 from contact_topic_testkit import Calls
@@ -12,9 +13,11 @@ import homecare_document_lifecycle as lifecycle
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits
+import pharmacy_change_documents
 import pharmacy_prescriptions
 from rx_testkit import line
-from test_pharmacy_visit_report import TODAY, drafted, world as world
+from test_pharmacy_outcomes import USE, append, proposal
+from test_pharmacy_visit_report import TODAY, VISIT_DAY, drafted, world as world
 
 DAY = "2026-12-23"
 
@@ -82,13 +85,14 @@ def test_two_visits_reference_one_call_and_keep_the_dates_independent(calls):
     source = visit("2026-12-19", "10:00", "done")
     homecare_carryovers.add(c.db, source["visit_id"], {"body": "申し送りの原文"}, actor=c.actor)
     ids = [visit(DAY, t, "planned")["visit_id"] for t in ("08:00", "14:00")]
-    first = c.start(due_date=DAY, due_time="14:00", result="callback")
+    first = c.start(due_date="2026-12-22", due_time="14:00", result="callback")
     page = work(c.db, c.actor)
     assert page["patients"] == 1 and page["visits"] == 2 and page["total"] == 2
     assert [r["id"] for r in page["items"] if r["kind"] == "contact"] == [first["thread_id"]]
     assert "申し送りの原文" not in json.dumps(page, ensure_ascii=False)
     schedule = work(c.db, c.actor, visits=",".join(map(str, ids)))
     assert [r["for_visit"] for r in schedule["items"]] == ids
+    assert [r["kind"] for r in schedule["items"]] == ["contact", "contact"]
     assert not work(c.db, c.actor, allowed={12}, visits=str(ids[0]))["items"]
     tomorrow = work(c.db, c.actor, date="2026-12-24")
     assert tomorrow["visits"] == 0 and tomorrow["items"] == [page["items"][0]]
@@ -125,8 +129,36 @@ def test_corrected_edition_needs_its_own_provision(world, monkeypatch):
     doc = world.confirm(correction)
     item, = work(world.db, world.pharmacist)["items"]
     assert item["id"] == did and item["edition"] == 2 and item["organization"] == world.physician
+    later = world.visit(day=VISIT_DAY, status="planned", start_time="15:00")
+    assert item["visit_id"] == doc["visit_id"]
+    assert not work(world.db, world.pharmacist, date=later["visit_date"], visits=str(later["visit_id"]))["items"]
     latest = provide(2)
     assert not work(world.db, world.pharmacist)["items"]
     with homecare_store.transaction(world.db):
         delivery.reverse_provision_tx(world.db, kit.REGISTRY, latest["provision_id"], actor=world.clerk)
     assert work(world.db, world.pharmacist)["items"] == [item]
+
+
+def test_preserve_other_work_on_evidence_failure(calls, monkeypatch):
+    def missing(*_args, **_kwargs):
+        raise sqlite3.OperationalError("synthetic")
+
+    monkeypatch.setattr(pharmacy_change_documents, "stale_documents", missing)
+    calls.start(due_date="2026-12-22", result="callback")
+    page = work(calls.db, calls.actor)
+    assert page["gaps"] == ["document"]
+    assert [row["kind"] for row in page["items"]] == ["contact"]
+
+
+def test_distinct_assessments_return_the_exact_use(calls):
+    c = calls
+    key = pharmacy_prescriptions.create(c.db, {"patient_id": c.patient, "issued_on": "2026-12-10",
+        "institution": "合成医院", "lines": [line("合成薬A錠5mg", days=7)]}, actor=c.actor)["prescription_id"]
+    ident = proposal(c.db, c.actor, c.patient, key)
+    case = (c.actor, c.patient, key, ident)
+    uses = [append(c.db, case, i, dict(USE, observed_at="2026-12-10T" + time, review_on=DAY))
+            for i, time in enumerate(("11:30", "14:00"))]
+    rows = work(c.db, c.actor)["items"]
+    assert [(r["id"], r["version"], r["observed_at"]) for r in rows] == [
+        (u["outcome_id"], u["version"], u["observed_at"]) for u in uses]
+    assert all(r["direct_use"] and r["prescription_id"] == key and r["position"] == 1 for r in rows)

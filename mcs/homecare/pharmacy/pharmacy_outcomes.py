@@ -62,7 +62,8 @@ def pending_reviews(db, patients):
     clause, args = homecare_links.patients_clause(patients, "i.patient_id")
     return [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSAL_ROWS}{clause} AND i.status!='rejected'), {_PENDING}
-        SELECT patient_id,outcome_id,version,inquiry_id,inquiry_version,review_on
+        SELECT patient_id,outcome_id,version,inquiry_id,inquiry_version,review_on,prescription_id,position,
+               kind='use' AND result='used' AND source_kind='direct' AS direct_use,observed_at
         FROM pending WHERE review_on!='' ORDER BY review_on,outcome_id""", args)]
 
 
