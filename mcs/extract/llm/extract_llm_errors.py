@@ -248,20 +248,23 @@ def _revival_group(db, mid, size, now, encoding, deadline):
     return size, preferred, capped, len(updates), read_cost
 
 
-def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768, history_limit=256):
+def _revival_window(db, now, after, highwater, *, deadline=math.inf, write_deadline=None,
+                    tail=False, limit=32768, history_limit=256):
     """Bound both the raw walk and sibling lookups before assigning candidate slots."""
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
     _check_revival_time(deadline)
-    # On resume, try the checkpoint's immediate successor before singletons.
-    # Otherwise a later singleton can time out and defer an untried head.
-    resume = after + 1 if highwater else None
+    # A tail follows exactly one raw row, one history probe and one candidate.
+    # Reserve a full history for that probe even when it was shorter.
+    slots = REVIVE_MAX * 4 - int(tail)
+    limit -= int(tail)
+    resume = after + 1 if highwater and not tail else None
     if not highwater:
         highwater = db.execute(
             f"SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind='{KIND}'").fetchone()[0]
     _check_revival_time(deadline)
     # Reserve the same number of raw sibling probes as the former 120 fixed
     # lookups. A small history leaves room to look past more capped posts.
-    remaining = REVIVE_MAX * 4 * (history_limit + 1)
+    remaining = slots * (history_limit + 1)
     decisions, candidates = {}, {}
     skipped = 0
     with contextlib.closing(db.execute(
@@ -306,8 +309,12 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
             if capped:
                 skipped += 1
                 continue
-            candidates.setdefault(mid, (count > 1 and aid != resume, aid, mid, needed, read_cost))
-            if len(candidates) >= REVIVE_MAX * 4:
+            candidates.setdefault(mid, (count > 1, aid, mid, needed, read_cost))
+            # On resume, finish the pending head before any later snapshot.
+            # Even on a new sweep, stop scanning if this candidate needs
+            # part of the scan time for the two remaining reads.
+            if (aid == resume or len(candidates) >= slots or
+                    (write_deadline is not None and 2 * read_cost >= write_deadline - deadline)):
                 break
     # The captured high-water row might have been removed since the previous visit.
     if after < highwater and time.monotonic() < deadline and not db.execute(
@@ -482,17 +489,15 @@ def _defer_revival_head(db, after, highwater, finish):
     return after
 
 
-def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
-    """Reserve separate time for writes and the last fully classified scan position."""
+def _revival_batch(db, now, out, after, highwater, scan_deadline, write_deadline, *, tail):
+    """Close the read transaction before confirming each selected body."""
     _check_revival_time(scan_deadline)
-    cursor_kind = "extract_retry_scan"
-    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
-    previous = after, highwater
-    _check_revival_time(scan_deadline)
+    resume = after + 1 if highwater and not tail else None
     with db:
         db.execute("BEGIN")
-        groups, after, highwater, out["skipped_cap"] = _revival_window(
-            db, now, after, highwater, deadline=scan_deadline)
+        groups, after, highwater, skipped = _revival_window(
+            db, now, after, highwater, deadline=scan_deadline, write_deadline=write_deadline, tail=tail)
+    out["skipped_cap"] += skipped
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
     deferred = False
     for index, (needed, first, mid, read_cost) in enumerate(groups):
@@ -529,6 +534,27 @@ def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
             # may still be pending even when the current ID is larger.
             after = min(after, min(aid for _, aid, _, _ in groups[index:]) - 1)
             deferred = True
+            break
+    # Only the one-row resume can split the sweep. Budget at least the
+    # observed read time before starting a second scan in the same pass.
+    more = (after == resume and after < highwater and len(groups) == 1
+            and groups[0][1] == resume and out["revived"] > 0
+            and time.monotonic() + groups[0][3] < scan_deadline)
+    return after, highwater, deferred, more
+
+
+def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
+    """Reserve separate time for writes and the last fully classified scan position."""
+    _check_revival_time(scan_deadline)
+    cursor_kind = "extract_retry_scan"
+    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
+    previous = after, highwater
+    for tail in (False, True):
+        result = _revival_batch(db, now, out, after, highwater, scan_deadline, write_deadline, tail=tail)
+        if result is None:
+            return
+        after, highwater, deferred, more = result
+        if not more:
             break
     # Retry an interrupted position first. If the same fixed sweep stalls
     # again, give later posts a turn. Resetting the sweep revisits this one.
