@@ -7,10 +7,10 @@ const WISH_SHARING = {unknown: "外部共有は未確認", internal: "事業所�
 const wishWho = (role, name) => [{patient: "本人", family: "家族", staff: "職員", other: "その他", unknown: "不明"}[role],
   name].filter(Boolean).join("・");
 const wishLabel = item => wishWho(item.subject, item.subject_name);
-const wishSpeaker = item => [wishWho(item.speaker, item.speaker_name),
-  {direct: "直接", reported: "伝聞", unknown: "聴取方法不明"}[item.certainty]].filter(Boolean).join("・");
+const wishMethod = item => ({direct: "直接", reported: "伝聞"}[item.certainty] || "聴取方法不明");
+const wishSpeaker = item => [wishWho(item.speaker, item.speaker_name), wishMethod(item)].filter(Boolean).join("・");
 const wishOriginLabel = item => wishWho(item.speaker, item.speaker_name) === wishLabel(item) ?
-  {direct: "直接", reported: "伝聞", unknown: "聴取方法不明"}[item.certainty] : wishSpeaker(item);
+  wishMethod(item) : wishSpeaker(item);
 const wishAccess = () => hc.resident && rxProfession() && !hc.readOnly;
 
 function clinicalReferenceForm(patient, {op, label, spec, defaults = {}, prepare, verify, reload, valid, draftKey}) {
@@ -46,10 +46,11 @@ function clinicalReferenceForm(patient, {op, label, spec, defaults = {}, prepare
   return form;
 }
 
-function wishOrigin(item) {
+function wishOrigin(item, previewed = false) {
   const source = {memo: "メモ", record: "訪問記録", contact: "連絡", observation: "現物の確認"}[item.source_kind];
-  return el("div", null, "rx-content", el("p", item.quote, "post-body"),
-    kv([["発言者", wishSpeaker(item)], ["発言日", item.observed_on || "不明"],
+  const attribution = previewed ? [] : [["対象", wishLabel(item)], ["発言者", wishSpeaker(item)], ["発言日", item.observed_on || "不明"]];
+  return el("div", null, "rx-content", previewed ? null : el("p", item.quote, "post-body"),
+    kv([...attribution,
       ["適用期間", [item.starts_on || "開始未定", item.ends_on || "終了未定"].join(" ～ ")],
       ["原記録", source + " " + item.source_id + "・第" + item.source_version + "版　訪問" + item.visit_id],
       ["本人への確認", item.subject === "patient" ?
@@ -129,12 +130,28 @@ async function wishEditor(patient, revision, old, reload, valid, withdrawal = fa
   return form;
 }
 
-function wishSummary(item) {
+function wishSummary(item, previewed = false) {
   if (item.stale) return el("p", "原記録が変わりました。発言者と共有範囲を確認してください。", "state-note");
-  return el("div", null, "", item.quote ? wishOrigin(item) : null,
-    kv([["聞き取り", WISH_RESPONSE[item.response]], ["薬剤師の要約", item.summary], ["共有範囲", WISH_SHARING[item.sharing]],
+  return el("div", null, "", item.quote ? wishOrigin(item, previewed) : null,
+    kv([["聞き取り", previewed ? null : WISH_RESPONSE[item.response]], ["薬剤師の要約", item.summary], ["共有範囲", WISH_SHARING[item.sharing]],
       ["用途", item.purposes.map(k => WISH_PURPOSES[k] || "患者情報").join("・")],
       ["記録", [item.author, postTime(item.created_at), "第" + item.version + "版"].join(" ・ ")], ["変更理由", item.reason]]));
+}
+
+function wishEntry(item) {
+  const quoted = !item.stale && item.response !== "withdrawn" && !!item.quote;
+  const speaker = wishWho(item.speaker, item.speaker_name) || "不明";
+  const state = item.stale ? "要再確認" : WISH_RESPONSE[item.response];
+  const subject = el("span", null, "wish-subject", el("strong", wishLabel(item)),
+    quoted ? el("strong", wishMethod(item), item.certainty === "direct" ? "" : "wish-indirect") : null,
+    el("span", state), quoted && item.response === "stated" && !item.active ? el("span", "適用期間外") : null);
+  const voice = quoted ? el("span", null, "wish-voice",
+    item.observed_on ? el("time", null, "", {dateTime: item.observed_on}, el("span", "発言日 ", "sr-only"), item.observed_on) :
+      el("span", "発言日不明"),
+    item.certainty === "direct" && speaker === wishLabel(item) ? null : el("span", "発言者　" + speaker)) : null;
+  return el("details", null, "rx-record", el("summary", null, "wish-heading",
+    el("span", null, "wish-brief", subject, voice, quoted ? el("span", item.quote, "hc-note") : null), icon("chevron")),
+    wishSummary(item, quoted));
 }
 
 function pharmacyWishes(patient, current) {
@@ -146,14 +163,12 @@ function pharmacyWishes(patient, current) {
       return data;
     };
     const data = await load({});
-    const box = el("div", null, "care-reviews");
+    const box = el("div", null, "care-reviews wish-history");
     const action = (label, old, withdrawal) => rxPaperAction(label, () => wishEditor(patient, data.revision, old, reload, valid, withdrawal));
     box.append(action("希望を記録"));
     if (!data.items.length) box.append(el("p", "本人・家族の希望の記録はありません。", "hc-quiet"));
     const render = item => {
-      const entry = el("details", null, "rx-record", el("summary", null, "hc-note", el("strong", [wishLabel(item), item.stale ? "要再確認" : WISH_RESPONSE[item.response],
-        item.observed_on, item.quote && wishOriginLabel(item), !item.stale && item.response === "stated" && !item.active && "適用期間外"]
-        .filter(Boolean).join(" ・ ")), item.quote && item.response !== "withdrawn" ? el("p", item.quote, "hc-note") : null), wishSummary(item));
+      const entry = wishEntry(item);
       if (item.response !== "withdrawn") entry.append(el("div", null, "card-actions", action("希望を変更", item),
         action("希望を撤回", item, true)));
       if (item.supersedes) entry.append(pharmacyReadPanel(patient, "変更前の記録", async (again, same) => {

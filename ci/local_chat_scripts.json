@@ -6944,7 +6944,9 @@
     "pharmacyWishes",
     "wishAccess",
     "wishEditor",
+    "wishEntry",
     "wishLabel",
+    "wishMethod",
     "wishOrigin",
     "wishOriginLabel",
     "wishSpeaker",
@@ -6955,6 +6957,7 @@
     "ui_kit.js": [
      "card",
      "el",
+     "icon",
      "kv",
      "postTime"
     ],
