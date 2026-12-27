@@ -49,14 +49,16 @@ def events(db):
 
 def test_p01_p02_medicine_order_and_next_day_quotes_are_not_administrations(db, events):
     actor, pid, _, append = events
-    assert _read(db, pid)["summary"] == {"confirmed": 0, "days": {}, "excluded": {"instruction": 1}}
+    assert _read(db, pid)["summary"] == {
+        "confirmed": 0, "days": {}, "precision": {}, "reposted": 0, "review_needed": 0, "excluded": {"instruction": 1}}
     first = append(0)
     append(1, observed_at=NEXT + "T00:01", source_kind="quote", informant="家族", use_id=first)
     append(2, observed_at=NEXT + "T00:30", source_kind="quote", informant="合成看護師", use_id=first)
     append(3, observed_at=NEXT + "T01:10", result="unused")
     append(4, observed_at=NEXT + "T01:15", source_kind="reported")
     answer = _read(db, pid)
-    assert answer["summary"] == {"confirmed": 1, "days": {DAY: 1},
+    assert answer["summary"] == {"confirmed": 1, "days": {DAY: 1}, "precision": {"minute": 1},
+                                 "reposted": 2, "review_needed": 1,
                                  "excluded": {"instruction": 1, "quote": 2, "unused": 1, "reported": 1}}
     assert _read(db, pid, NEXT, NEXT)["summary"]["confirmed"] == 0
     other = kit.patient(db, actor)["patient_id"]
@@ -111,7 +113,8 @@ def test_observation_and_post_coverage_are_independent_of_count(db):
                  source="post", text="合成の観察", item="pain", excluded=None, binding="synthetic")])
 
     result = _read(db, pid, care=SimpleNamespace(patient_read=read_patient))
-    assert result["summary"] == {"confirmed": 0, "days": {}, "excluded": {"mention": 1}}
+    assert result["summary"] == {
+        "confirmed": 0, "days": {}, "precision": {}, "reposted": 0, "review_needed": 1, "excluded": {"mention": 1}}
     assert result["coverage"]["attachments"] == 2 and result["coverage"]["pending"] == 1
     assert all("binding" not in item for item in result["items"])
     assert [item["source"] for item in result["items"]] == ["record", "record", "post"]
@@ -192,4 +195,47 @@ def test_two_routes_and_ambiguous_sources_never_merge_on_drug_name():
     for row in rows:
         row["excluded"] = pharmacy_symptoms._exclude(row)
     assert pharmacy_symptoms._aggregate(rows) == {
-        "confirmed": 2, "days": {DAY: 2}, "excluded": {"not_prn": 1, "unidentified": 1, "unknown": 1, "undated": 1}}
+        "confirmed": 2, "days": {DAY: 2}, "precision": {"day": 2}, "review_needed": 3, "reposted": 0,
+        "excluded": {"not_prn": 1, "unidentified": 1, "unknown": 1, "undated": 1}}
+
+
+def test_day_only_and_timed_uses_keep_separate_ids_and_reposts_need_a_source(db, events):
+    from datetime import datetime
+
+    from site_time import JST
+
+    _, pid, _, append = events
+    day_only = append(0, observed_at=DAY, precision="day")
+    earlier = append(1, observed_at=DAY + "T16:00")
+    late = append(2, observed_at=DAY + "T23:55")
+    assessment = append(3, kind="assessment", result="better", item="痛み", value="0", scale="NRS",
+                        observed_at=NEXT + "T00:10", use_id=late)
+    quote = append(4, source_kind="quote", observed_at=NEXT + "T00:20", use_id=late)
+    ambiguous = append(5, source_kind="quote", observed_at=NEXT + "T00:30")
+    period = _read(db, pid)
+    prior = _read(db, pid, DAY, DAY)
+    next_day = _read(db, pid, NEXT, NEXT)
+    assert period["summary"]["confirmed"] == prior["summary"]["confirmed"] == 3
+    assert period["summary"]["precision"] == {"minute": 2, "day": 1}
+    assert period["summary"]["days"] == {DAY: 3}
+    assert next_day["summary"]["days"] == {} and next_day["summary"]["confirmed"] == 0
+    assert period["summary"]["reposted"] == next_day["summary"]["reposted"] == 1
+    assert period["summary"]["review_needed"] == next_day["summary"]["review_needed"] == 1
+    rows = {r["outcome_id"]: r for r in period["items"] if r["source"] == "outcome"}
+    assert rows[day_only]["observed_at"] == DAY and rows[day_only]["precision"] == "day"
+    assert rows[earlier]["observed_at"] == DAY + "T16:00"
+    assert rows[late]["observed_at"] == DAY + "T23:55"
+    assert rows[ambiguous]["review_needed"] and not rows[ambiguous]["use_id"]
+    assert not rows[quote]["review_needed"]
+    for r in next_day["items"]:
+        assert r["outcome_id"] in (assessment, quote, ambiguous)
+        assert r["reference"] == rows[r["outcome_id"]]["reference"]
+        assert r["drug_key"] == rows[late]["drug_key"]
+        assert r["recorded_day"] == datetime.fromtimestamp(r["recorded_at"], JST).date().isoformat()
+        if r["outcome_id"] in (assessment, quote):
+            assert r["use_id"] == late and r["use_observed_at"] == rows[late]["observed_at"]
+            assert r["use_precision"] == "minute" and r["use_version"] == rows[late]["version"]
+    append(6, supersedes=late, result="unused", reason="合成の取消")
+    latest = _read(db, pid, NEXT, NEXT)
+    assert latest["summary"]["reposted"] == 0 and latest["summary"]["review_needed"] == 2
+    assert all(r["use_id"] is None and r["use_observed_at"] is None and r["use_version"] is None for r in latest["items"])

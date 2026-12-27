@@ -99,7 +99,43 @@ async function checkSymptoms() {
   } finally {h.restore();}
 }
 
+async function checkAcrossMidnight() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const from = "2026-12-26", to = "2026-12-27";
+    const base = {patient_id: 1, source: "outcome", drug_name: "合成錠", drug_key: "name:合成錠", day: from,
+      outcome_id: 1, observed_at: from + "T23:55", version: 1, precision: "minute", kind: "use", result: "used"};
+    const next = {...base, day: to, observed_at: to + "T00:12", use_id: 1, use_version: 1,
+      use_observed_at: base.observed_at, use_precision: "minute"};
+    const items = [base, {...base, observed_at: from, outcome_id: 2, precision: "day"},
+      {...base, observed_at: from + "T16:00", outcome_id: 3},
+      {...base, kind: "instruction", excluded: "instruction", source: "prescription", outcome_id: null},
+      {...next, outcome_id: 4, kind: "assessment", result: "better", value: "0", scale: "NRS"},
+      {...next, outcome_id: 5, excluded: "quote"}, {...next, outcome_id: 6, excluded: "quote", use_id: null, review_needed: true}];
+    const data = {patient_id: 1, from, to, items, uses_available: true, coverage: {state: "missing"},
+      timeline: {prescriptions: [], rows: [], absences: [], today: to}};
+    const panel = run("pharmacySymptoms")(1, () => true);
+    h.answers["hc/pharmacy/symptoms"] = p => p.from === to ? {...data, from: to, items: items.slice(4)} : data;
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /実使用 3回.*時刻まで確認 2回.*日付のみ 1回/s);
+    assert.match(content(panel), /指示のみ・実使用未確認 1件.*引用 1件.*要確認 1件.*引用元の使用回を未特定/s);
+    const [, day] = findAll(panel, n => n.tagName === "select");
+    day.value = to; day.onchange();
+    assert.match(content(panel), /実使用 0回.*NRS 0.*対象の使用 2026-12-26 23:55/s);
+    assert.equal(h.reads.length, 1);
+    day.value = ""; day.onchange();
+    assert.match(content(panel), /実使用 3回/);
+    find(panel, n => n.type === "date").value = to;
+    find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+    await settle();
+    assert.match(content(panel), /実使用 0回.*対象の使用 2026-12-26 23:55（使用記録 1 ・ 第1版 ・ 期間外・回数外）/s);
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
 ];

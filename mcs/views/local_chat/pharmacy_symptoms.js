@@ -1,7 +1,7 @@
 "use strict";
 // #930. Day totals describe confirmed administrations, never prescriptions, reports or a dose limit.
 const SYMPTOM_KIND = {observation: "観察", instruction: "頓用の指示", use: "実使用", assessment: "再評価", mention: "薬の記載"};
-const SYMPTOM_REASON = {instruction: "指示のみ", quote: "引用", reported: "伝聞", unused: "未使用", unknown: "実使用不明",
+const SYMPTOM_REASON = {instruction: "指示のみ・実使用未確認", quote: "引用", reported: "伝聞", unused: "未使用", unknown: "実使用未確認",
   undated: "使用日不明", unidentified: "薬剤不明", not_prn: "頓用以外", mention: "使用を確認できない記載"};
 const SYMPTOM_SOURCE = {post: "投稿", prescription: "処方", record: "確定訪問記録", outcome: "提案後の記録"};
 const SYMPTOM_ITEM = {pain: "痛み", sleep: "睡眠", excretion: "排泄", condition_change: "状態変化", observation: "症状・観察",
@@ -21,16 +21,34 @@ function symptomCoverage(data) {
     "未解析の投稿 " + count(c.pending), "未解析の添付 " + count(c.attachments)].join("　"), "hc-quiet");
 }
 
-function symptomSummary(data, rows) {
+function symptomSummary(data, rows, day) {
   const actual = rows.filter(r => r.kind === "use" && !r.excluded), days = new Map(), reasons = new Map();
   for (const row of actual) days.set(row.day, (days.get(row.day) || 0) + 1);
-  for (const {excluded} of rows) if (excluded) reasons.set(excluded, (reasons.get(excluded) || 0) + 1);
-  const counts = [...days].map(([day, n]) => day + "　" + n + "回");
+  for (const {excluded, review_needed} of rows) {
+    if (excluded && !review_needed) reasons.set(excluded, (reasons.get(excluded) || 0) + 1);
+  }
+  const counts = [...days].map(([when, n]) => when + "　" + n + "回");
   const excluded = [...reasons].map(([key, n]) => SYMPTOM_REASON[key] + " " + n + "件");
-  const total = !data.uses_available ? "実使用の記録は未取得" :
-    actual.length ? "確認した頓用の実使用 " + actual.length + "回" : "実使用を確認できる記録はありません";
-  return el("div", null, "previsit-lines", {role: "status"}, el("strong", total), counts.length ? el("p", counts.join(" ／ ")) : null,
+  const timed = actual.filter(r => r.precision === "minute").length;
+  const datesOnly = actual.filter(r => r.precision === "day").length;
+  const total = !data.uses_available ? "実使用の記録は未取得" : "確認した頓用の実使用 " + actual.length + "回";
+  const heading = (day ? day + "　" : "期間全体　") + total;
+  return el("div", null, "previsit-lines", {role: "status"}, el("strong", heading),
+    datesOnly ? el("p", "時刻まで確認 " + timed + "回 ・ 日付のみ " + datesOnly + "回") : null,
+    !day && counts.length ? el("p", counts.join(" ／ ")) : null,
     excluded.length ? el("p", "回数に含めない記録　" + excluded.join("、"), "hc-quiet") : null);
+}
+
+function symptomLink(row, uses, data) {
+  if (row.invalid_use) return "元の使用は訂正済み・再確認が必要";
+  if (!row.use_id) return row.kind === "assessment" ? "対象の使用回は不明" : "";
+  const link = uses.get(row.use_id);
+  const observed = link?.observed_at || row.use_observed_at;
+  const when = observed ? symptomWhen({observed_at: observed, precision: link?.precision || row.use_precision}) : "日時不明";
+  const day = observed?.slice(0, 10), version = link?.version || row.use_version;
+  const outside = day && (day < data.from || day > data.to);
+  const words = ["使用記録 " + row.use_id, version && "第" + version + "版", outside && "期間外・回数外"];
+  return "対象の使用 " + when + "（" + words.filter(Boolean).join(" ・ ") + "）";
 }
 
 function symptomEvents(data, rows, read) {
@@ -38,10 +56,7 @@ function symptomEvents(data, rows, read) {
   const uses = new Map(data.items.filter(r => r.kind === "use" && !r.excluded).map(r => [r.outcome_id, r]));
   for (const row of rows) {
     const detail = el("div", null, "previsit-lines");
-    const link = uses.get(row.use_id);
-    const tied = row.invalid_use ? "元の使用は訂正済み・再確認が必要" : link ? "対象の使用 " + symptomWhen(link) +
-      "（使用記録 " + row.use_id + "）" : row.use_id ? "対象の使用記録 " + row.use_id + "（期間外または集計対象外）" :
-        row.kind === "assessment" ? "対象の使用回は不明" : "";
+    const tied = symptomLink(row, uses, data);
     const heading = [row.drug_name, row.route, symptomMeasure(row), row.kind === "assessment" && outcomeResult(row),
       row.kind === "assessment" && !row.value && "値の記録なし",
       row.kind === "use" && !row.excluded && "使用記録 " + row.outcome_id, tied].filter(Boolean);
@@ -55,8 +70,9 @@ function symptomEvents(data, rows, read) {
     if (uses.has(row.outcome_id) && canConfirmClinical() && rxProfession()) {
       detail.append(proposalOutcomes({patient_id: data.patient_id, inquiry_id: row.inquiry_id, version: row.inquiry_version}, row));
     }
+    const reason = row.review_needed && row.excluded === "quote" ? "引用元の使用回を未特定" : SYMPTOM_REASON[row.excluded];
     const title = el("div", null, "previsit-lines", el("span", symptomWhen(row)), el("strong", symptomKind(row)),
-      row.excluded ? el("span", SYMPTOM_REASON[row.excluded] + "・回数外", "hc-quiet") : null);
+      row.excluded ? el("span", reason + "・回数外", "hc-quiet") : null);
     body.append(plainRow([title, detail], {rowHeader: true}));
   }
   return rows.length ? table : el("p", "この範囲で表示できる記録はありません。", "hc-quiet");
@@ -176,16 +192,21 @@ function pharmacySymptoms(patient, current) {
       const rows = data.items.filter(r => !drug || r.drug_key === drug || (!r.drug_key && r.kind === "observation"));
       const plot = symptomPlot(data, rows, drug);
       const selected = rows.filter(r => !day || r.day === day);
-      const dated = selected.filter(r => r.observed_at), unknown = selected.filter(r => !r.observed_at);
+      const review = selected.filter(r => r.review_needed);
+      const dated = selected.filter(r => !r.review_needed && r.observed_at);
+      const unknown = selected.filter(r => !r.review_needed && !r.observed_at);
       const events = el("div", null, "previsit-lines");
-      if (dated.length || !unknown.length) events.append(symptomEvents(data, dated, {original, reload}));
+      if (dated.length || !selected.length) events.append(symptomEvents(data, dated, {original, reload}));
       if (unknown.length) events.append(el("h4", "事象日が不明の記録"), symptomEvents(data, unknown, {original, reload}));
-      result.replaceChildren(symptomSummary(data, rows), ...(plot.open ? [plot, events] : [events, plot]));
+      result.replaceChildren(symptomSummary(data, selected, day));
+      if (review.length) result.append(el("details", null, "hc-details", el("summary", "要確認 " + review.length + "件・回数外"),
+        symptomEvents(data, review, {original, reload})));
+      result.append(...(plot.open ? [plot, events] : [events, plot]));
     };
     pick.onchange = date.onchange = draw;
     box.append(el("header", null, "", rxPatientHeading(patient), symptomCoverage(data)), form, error,
-      el("div", null, "period-fields", field("対象薬", pick), field("明細の日付", date)),
-      el("p", "事象日時順（日本時間）。事象日不明は記録日か訪問日に併記します。回数は期間全体の集計です。", "hc-quiet"), result);
+      el("div", null, "period-fields", field("対象薬", pick), field("集計と明細の日付", date)),
+      el("p", "事象日時順（日本時間）。事象日不明は記録日か訪問日に併記します。年表は期間全体を示します。", "hc-quiet"), result);
     draw();
     return box;
   }, {current, className: "hc-details"});

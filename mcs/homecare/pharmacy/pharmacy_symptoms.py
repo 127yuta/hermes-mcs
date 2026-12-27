@@ -1,5 +1,6 @@
 """症状の観察・頓用の指示・実使用・再評価を同じ期間で読む。投与や効果を推定しない（#930）。"""
 from collections import Counter
+from datetime import datetime
 import sqlite3
 
 from homecare_records import record_id
@@ -8,6 +9,7 @@ import homecare_visits
 from mcs_util import payload_hash
 import patient_symptom_sources
 import pharmacy_drug_timeline
+from site_time import JST, observation_timestamp
 from snapshot_access import table_exists
 
 
@@ -53,9 +55,11 @@ def _interventions(db, patient, start, end):
         yield {key: row[key] for key in (
             "kind", "result", "source_kind", "observed_at", "precision", "day", "version", "outcome_id",
             "patient_id", "inquiry_id", "inquiry_version", "informant", "item", "scale", "value", "unit", "drug_name", "route", "prescription_id",
-            "position")} | dict(source="outcome", recorded_at=row["created_at"], text=row["evidence"],
-                                use_id=row["use_id"] if row["use_valid"] else None,
-                                invalid_use=bool(row["use_id"] and not row["use_valid"]), excluded=_exclude(row))
+            "position", "use_observed_at", "use_precision", "use_version")} | dict(
+                source="outcome", recorded_at=row["created_at"], text=row["evidence"],
+                drug_key=pharmacy_drug_timeline.drug_key(row) if row["prescription_id"] else None,
+                use_id=row["use_id"] if row["use_valid"] else None,
+                invalid_use=bool(row["use_id"] and not row["use_valid"]), excluded=_exclude(row))
 
 
 def _instructions(timeline):
@@ -85,9 +89,18 @@ def _posts(ctx, patient, start, end):
     return {"state": "missing", "as_of": None, "pending": None, "attachments": None, "items": []}
 
 
+def _review_needed(row):
+    if row["excluded"] in ("quote", "reported"):
+        return not row.get("use_id")
+    return row["excluded"] in ("unknown", "unidentified", "undated", "mention")
+
+
 def _aggregate(rows):
     used = [r for r in rows if r["kind"] == "use" and not r["excluded"]]
     return {"confirmed": len(used), "days": dict(Counter(r["day"] for r in used)),
+            "precision": dict(Counter(r["precision"] for r in used)),
+            "reposted": sum(r["excluded"] in ("quote", "reported") and bool(r.get("use_id")) for r in rows),
+            "review_needed": sum(_review_needed(r) for r in rows),
             "excluded": dict(Counter(r["excluded"] for r in rows if r["excluded"]))}
 
 
@@ -117,10 +130,13 @@ def read(db, params, ctx):
     groups = {(item["prescription_id"], item["position"]): course["key"] for course in timeline["rows"]
               for item in course["items"]}
     for row in rows:
-        row["drug_key"] = groups.get((row.get("prescription_id"), row.get("position")))
-        if not row["drug_key"] and row.get("prescription_id") and row.get("position"):
-            row["drug_key"] = f"rx:{row['prescription_id']}:{row['position']}"
+        stamp = observation_timestamp(row.get("recorded_at"))
+        row["recorded_day"] = datetime.fromtimestamp(stamp, JST).date().isoformat() if stamp else None
+        row["review_needed"] = _review_needed(row)
+        # The same source can be viewed across midnight or on one day. Its identity is independent
+        # of the visible bars (which may group products together or omit an earlier prescription).
         row["reference"] = payload_hash([patient, row])
+        row["drug_key"] = groups.get((row.get("prescription_id"), row.get("position")), row.get("drug_key"))
     if "detail" in params:
         selected = next((r for r in rows if r["reference"] == params["detail"]), None)
         if not selected:
