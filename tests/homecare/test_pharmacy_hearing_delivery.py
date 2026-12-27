@@ -42,6 +42,35 @@ def output_entry(doc):
     return dict(id=doc["document_id"], confirmed_version=1, expected_version=doc["version"], expected_digest=doc["digest"])
 
 
+def print_checks(w, bundle, *, allowed=None, **params):
+    return homecare_api.read(w.db, "document-review", {"bundle": bundle, **params}, registry=kit.REGISTRY,
+                             allowed=allowed, actor_context=session(w.pharmacist))
+
+
+def test_print_preview_checks_exactly_the_selected_editions_in_order(world, monkeypatch):
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    doctor, manager, _ = pair(world)
+    first, second = doctor["document_id"], manager["document_id"]
+    a, b = (review.read(world.db, kit.REGISTRY, i, 1)["digest"] for i in (first, second))
+    assert a != b
+    total = world.db.total_changes
+    assert print_checks(world, f"{first}.1") == {"digests": [a]}
+    assert print_checks(world, f"{second}.1,{first}.1") == {"digests": [b, a]}
+    with pytest.raises(ValueError, match="bad_request"):
+        print_checks(world, f"{first}.1", id=first)
+    for bad in ("", None, 1, "1", ".1", "0.1", "1.1.1", "1.1,1.2", "1.1,", "01.1", "1.-1",
+                ",".join(f"{i}.1" for i in range(1, 32))):
+        with pytest.raises(ValueError, match="bad_request"):
+            print_checks(world, bad)
+    with pytest.raises(ValueError, match="not_found"):
+        print_checks(world, f"{first}.1,{second}.2")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        print_checks(world, f"{first}.1,999999.1", allowed=set())
+    assert world.db.total_changes == total
+
+
 def test_withdrawal_blocks_output_provision_and_copy_even_after_checking(world, monkeypatch):
     import homecare_visits
 
@@ -57,6 +86,10 @@ def test_withdrawal_blocks_output_provision_and_copy_even_after_checking(world, 
           values=dict(response="withdrawn", reason="合成の撤回"))
     with pytest.raises(Conflict, match="evidence_missing"):
         review.read(db, kit.REGISTRY, key, 1)
+    with pytest.raises(Conflict, match="evidence_missing"):
+        print_checks(world, f"{key}.1")
+    with pytest.raises(Conflict, match="evidence_missing"):
+        print_checks(world, f"{manager['document_id']}.1,{key}.1")
     with pytest.raises(Conflict, match="evidence_missing"):
         write(world, "document.output", **output_entry(doctor), expected_check=before["digest"],
               checked={"kinds": ["source_changed"]})

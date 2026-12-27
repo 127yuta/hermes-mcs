@@ -7,5 +7,5 @@
     "プレビューの「印刷する」を押すと、表示中の職員、患者の範囲、文書の版、宛先と点検結果を再確認します。確認できなければプレビューを閉じます。既存の出力記録は残り、再確認では記録を追加しません。",
     "プレビューで印刷のショートカットを使った場合も同じ点検を行います。ブラウザーのメニューから直接印刷しようとすると、本文を隠して操作方法を表示します。"
   ],
-  "refs": ["mcs/views/local_chat/document_delivery.js", "mcs/views/local_chat/document_review.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy_report_outputs.js"]
+  "refs": ["mcs/homecare/core/homecare_document_routes.py", "tests/homecare/test_pharmacy_hearing_delivery.py", "mcs/views/local_chat/document_delivery.js", "mcs/views/local_chat/document_review.js", "mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy_report_outputs.js"]
 }
