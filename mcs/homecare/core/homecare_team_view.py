@@ -464,7 +464,7 @@ def member_review(db, patients, *, allowed, observe, now=None, actor=None):
     candidates = [item for item in items if _pending(item)]
     if not candidates:
         return {}
-    homecare_team_review.decorate(db, actor, candidates)
+    homecare_team_review.apply_count_decisions(db, actor, candidates)
     counts = Counter(item["patient_id"] for item in candidates if _pending(item))
     expiry = _expiry(observations, now)
     return {pid: {"patient_id": pid, "count": count, "valid_until": expiry,

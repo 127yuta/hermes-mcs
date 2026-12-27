@@ -217,6 +217,45 @@ class TeamReviewTest(unittest.TestCase):
             self.assertEqual(self.items()[0]["phone"]["phone"], "111")
             self.assertEqual(self.items()[0]["review"]["action"], "keep")
 
+    def test_count_only_decisions_do_not_revive_older_holds_or_read_contact_details(self):
+        from homecare_team_view import _pending
+
+        def pending(actor, expected):
+            statements = []
+            full = self.items(actor)[0]
+            item = {key: full[key] for key in ("professional_id", "project_id", "patient_id", "kind",
+                                                "change_key", "link_id", "next_visit")}
+            item["historical"] = full["historical"] = False
+            other = dict(item, change_key="unrelated")
+            self.db.set_trace_callback(statements.append)
+            try:
+                review.apply_count_decisions(self.db, actor, [item, other])
+            finally:
+                self.db.set_trace_callback(None)
+            self.assertEqual(_pending(item), expected)
+            self.assertEqual(_pending(full), expected)
+            self.assertTrue(_pending(other))
+            self.assertEqual(sum("WITH wanted" in s for s in statements), 1)
+            self.assertNotRegex(" ".join(statements), r"(?i)organization_contacts|JOIN staff|phone_digest|LIMIT 12")
+
+        with patch.object(review, "site_today", return_value="2030-03-10"):
+            self.save("later", until="2030-03-15")
+            pending(self.actor, False)
+            pending(self.second, True)
+            self.save("later")
+            pending(self.actor, True)
+            self.save("later", until="2030-03-15")
+            self.save("hold", actor=self.second, until="2030-03-12")
+            for n in range(15):
+                self.episode = "other-" + str(n)
+                self.save("keep")
+            self.episode = "change-1"
+            pending(self.actor, False)
+            pending(None, False)
+        with patch.object(review, "site_today", return_value="2030-03-12"):
+            pending(self.actor, True)
+            pending(None, True)
+
     def test_expiry_and_latest_state_survive_history_limit(self):
         with patch.object(review, "site_today", return_value="2030-03-10"):
             self.save("bind", link_id=self.link, contact_id=None)

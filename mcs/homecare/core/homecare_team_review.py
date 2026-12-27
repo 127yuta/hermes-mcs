@@ -62,18 +62,15 @@ def _choices(db, patients):
     return result
 
 
-def _events(db, items, actor):
+def _events(db, items, actor, *, counts_only=False):
     """Use bounded indexed lookups for the displayed history and any older still-effective decisions."""
     keys = [[i["professional_id"], i["project_id"], _episode(i)] for i in items]
     result = defaultdict(list)
     if not keys:
         return result
-    rows = db.execute("""
-        WITH wanted AS (
-            SELECT json_extract(value,'$[0]') AS pid,json_extract(value,'$[1]') AS room,
-                   json_extract(value,'$[2]') AS episode FROM json_each(:wanted)
-        ), ids AS (
-            SELECT w.pid, w.room, id.value AS rid FROM wanted w CROSS JOIN json_each((
+    # Count-only callers need neither names nor phone bindings or the last twelve events.
+    extra = "" if counts_only else """
+            UNION SELECT w.pid, w.room, id.value FROM wanted w CROSS JOIN json_each((
                 SELECT json_group_array(review_id) FROM (
                     SELECT review_id FROM patient_team_reviews
                     WHERE professional_id=w.pid AND project_id=w.room AND (action!='later' OR actor_staff_id=:actor)
@@ -81,18 +78,27 @@ def _events(db, items, actor):
                 )
             )) id
             UNION SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
-                WHERE professional_id=pid AND project_id=room AND change_key=episode
-                  AND action IN ('keep','spelling','hold','add')) FROM wanted
-            UNION SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
-                WHERE professional_id=pid AND project_id=room AND change_key=episode
-                  AND action='later' AND actor_staff_id=:actor) FROM wanted
-            UNION SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
                 WHERE professional_id=pid AND project_id=room AND action IN ('bind','unbind','verify_phone')) FROM wanted
             UNION SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
                 WHERE result_professional_id=pid AND project_id=room) FROM wanted
+    """
+    fields = ("r.project_id,r.change_key,r.review_id,r.action,r.until_day" if counts_only else "r.*,s.name AS actor")
+    staff = "" if counts_only else "JOIN staff s ON s.staff_id=r.actor_staff_id"
+    rows = db.execute(f"""
+        WITH wanted AS (
+            SELECT json_extract(value,'$[0]') AS pid,json_extract(value,'$[1]') AS room,
+                   json_extract(value,'$[2]') AS episode FROM json_each(:wanted)
+        ), ids AS (
+            SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
+                WHERE professional_id=pid AND project_id=room AND change_key=episode
+                  AND action IN ('keep','spelling','hold','add')) AS rid FROM wanted
+            UNION SELECT pid,room,(SELECT max(review_id) FROM patient_team_reviews
+                WHERE professional_id=pid AND project_id=room AND change_key=episode
+                  AND action='later' AND actor_staff_id=:actor) FROM wanted
+            {extra}
         )
-        SELECT ids.pid,r.*,s.name AS actor FROM ids JOIN patient_team_reviews r ON r.review_id=ids.rid
-        JOIN staff s ON s.staff_id=r.actor_staff_id ORDER BY ids.rid DESC
+        SELECT ids.pid,{fields} FROM ids JOIN patient_team_reviews r ON r.review_id=ids.rid
+        {staff} ORDER BY ids.rid DESC
     """, {"wanted": json.dumps(keys), "actor": actor})
     for row in rows:
         result[row["pid"], row["project_id"]].append(row)
@@ -141,6 +147,35 @@ def _phone(events, choices, risk):
     return None
 
 
+def _apply_decisions(item, key, events, today, *, counts_only):
+    """Apply the latest decision before testing its deadline so an older hold cannot return."""
+    current = [r for r in events if r["change_key"] == key]
+    shared = next((r for r in current if r["action"] in _DECISIONS), None)
+    personal = next((r for r in current if r["action"] == "later"), None)
+    visit = item.get("next_visit")
+
+    def due(row):
+        return min(row["until_day"], visit) if visit else row["until_day"]
+
+    if shared and (shared["action"] != "hold" or due(shared) > today):
+        item["review"] = {"action": shared["action"]} if counts_only else _decision(shared)
+        if shared["action"] == "hold":
+            item["review"]["until"] = due(shared)
+    if personal and due(personal) > today and (not shared or personal["review_id"] > shared["review_id"]):
+        item.update(deferred=True, deferred_until=due(personal))
+
+
+def apply_count_decisions(db, actor, items):
+    """Apply only decisions relevant to pending counts on patient and visit summaries."""
+    if not table_exists(db, "patient_team_reviews"):
+        return
+    history = _events(db, items, actor, counts_only=True)
+    today = site_today()
+    for item in items:
+        events = history[item["professional_id"], item["project_id"]]
+        _apply_decisions(item, _episode(item), events, today, counts_only=True)
+
+
 def decorate(db, actor, items, *, binding_risks=None):
     """Add decisions in bulk, binding writes to the displayed source, registration and current ledger state."""
     registered = [i for i in items if i.get("professional_id")]
@@ -168,20 +203,8 @@ def decorate(db, actor, items, *, binding_risks=None):
             continue
         choices = contacts[item["patient_id"]]
         item["history"] = [_decision(row) for row in events[:12]]
-        current = [r for r in events if r["change_key"] == key]
-        shared = next((r for r in current if r["action"] in _DECISIONS), None)
-        personal = next((r for r in current if r["action"] == "later"), None)
+        _apply_decisions(item, key, events, today, counts_only=False)
         visit = item.get("next_visit")
-
-        def due(row):
-            return min(row["until_day"], visit) if visit else row["until_day"]
-
-        if shared and (shared["action"] != "hold" or due(shared) > today):
-            item["review"] = _decision(shared)
-            if shared["action"] == "hold":
-                item["review"]["until"] = due(shared)
-        if personal and due(personal) > today and (not shared or personal["review_id"] > shared["review_id"]):
-            item.update(deferred=True, deferred_until=due(personal))
         phone = _phone(events, choices, risks.get(professional))
         if phone and professional in unavailable:
             phone.update(person_verified=False, verified=False, verified_at=None)
