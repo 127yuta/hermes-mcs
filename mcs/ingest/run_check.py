@@ -1277,15 +1277,26 @@ def _collect_or_drain(adapter, ledger, args, cfg, result, deadline, run_id,
     return checked_session
 
 
+def _directory_enabled(db, cfg, result):
+    """Isolate a failed opt-in marker from ordinary collection and independent clinical work."""
+    import member_epoch
+    if isinstance(cfg, UnreadableConfig):
+        return False
+    enabled = cfg.get("care_team_metadata") is True
+    try:
+        member_epoch.synchronize(db, enabled=enabled)
+    except OSError:
+        result["errors"].append("care_team_metadata: epoch_unavailable")
+        return False
+    return enabled
+
+
 def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                      lock_fd, db_baseline):
     """Stage ORDER of one tick after its run row exists: fetch, periodic-summary
     issue, jobs, a cheap same-slot summary check, derive, delivery, summaries,
     semantic, metadata, housekeeping, finish, post-finish backup validation and the health write."""
-    # A temporary settings read failure is not an operator decision to discard the comparison.
-    if not isinstance(cfg, UnreadableConfig):
-        import member_epoch
-        member_epoch.synchronize(ledger.db, enabled=cfg.get("care_team_metadata") is True)
+    members = _directory_enabled(ledger.db, cfg, result)
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
@@ -1347,7 +1358,6 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
                    manual=args.metadata_shadow, no_notify=args.no_notify, stop_sql=ledger.db)
         _require_closed_transaction(ledger, result)
     clinical = cfg.get("clinical_metadata") is True
-    members = cfg.get("care_team_metadata") is True
     if args.jobs_only and (clinical or members) and not _code_changed(result) and not result.get("account_mismatch"):
         import mcs_account
         import project_metadata

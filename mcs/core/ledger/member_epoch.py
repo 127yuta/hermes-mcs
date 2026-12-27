@@ -36,6 +36,13 @@ def matches(db, path):
         return False
 
 
+def invalidate(path):
+    """Rotate the non-identifying token before enabling collection under the settings lock."""
+    marker = uuid.uuid4().hex
+    atomic_write(str(_marker(path)), lambda f: f.write(marker), mode=0o600, makedirs=False)
+    return marker
+
+
 def synchronize(db, *, enabled):
     """Publish the invalidation first. A crash between stores leaves older copies ineligible."""
     if db.in_transaction:
@@ -51,9 +58,8 @@ def synchronize(db, *, enabled):
         changed = disable_team(db)
         if not changed and saved == marker:
             return
-        if changed and saved == marker or marker is None:
-            marker = uuid.uuid4().hex
-            atomic_write(str(_marker(path)), lambda f: f.write(marker), mode=0o600, makedirs=False)
+        if (changed and saved == marker) or marker is None:
+            marker = invalidate(path)
         db.execute("INSERT INTO member_directory_state(project_id,digest) VALUES(-2,?) "
                    "ON CONFLICT(project_id) DO UPDATE SET digest=excluded.digest", (marker,))
         mark_snapshot_dirty(db)

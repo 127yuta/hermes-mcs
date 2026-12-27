@@ -238,6 +238,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
             _require_legacy_settings()
         if expected is not None and cfg != expected:
             raise ConfigConflict("config_changed")
+        had_directory = cfg.get("care_team_metadata") is True
         touched = set()
         for dotted, value in changes.items():
             if "." not in dotted:
@@ -285,6 +286,13 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
         errors, _ = validate_config(cfg)
         if errors:  # unknown keys remain warnings and are preserved verbatim
             return None, errors
+        # Opt-in after even a short pause must not revive a comparison from before it.
+        # Invalidate first so an interrupted publication can only withhold an old roster.
+        if not had_directory and cfg.get("care_team_metadata") is True:
+            import member_epoch
+            ledger = Path(mcs_util.CONF_PATH).parent / "data" / "ledger.db"
+            if ledger.parent.is_dir():
+                member_epoch.invalidate(ledger)
         if split:
             if admission is not None:
                 raw_before, stamp_before = _snapshot(root / "config.json")
