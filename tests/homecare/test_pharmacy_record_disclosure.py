@@ -391,3 +391,72 @@ def test_later_classification_of_different_words_does_not_block_an_earlier_repor
                    expected_check=checks["digest"], checked={"kinds": ["source_changed"]})
     assert output["values"]["consultation"] == SAFE
     assert shorten.collect(db, {"id": key})[0].get("consultation", "") == ""
+
+
+def test_normalize_only_the_outer_punctuation_of_an_original_selection():
+    import pharmacy_hearing_origins as origins
+
+    for text in ("､，合成１．５、２｡", ",合成1.5、2.", "　合成１．５、２！？", "合成1.5、2。"):
+        assert origins._quotes({"start": 0, "end": len(text)}, text) == ["合成1.5、2"]
+    assert origins._quotes({"start": 2, "end": 3}, "合成｡次の文。") == ["合成"]
+
+
+@pytest.mark.parametrize("stage", ["draft", "confirmed", "later", "legacy"])
+def test_changing_a_halfwidth_stop_to_a_line_break_keeps_both_reports_private(world, stage):
+    from unittest.mock import patch
+
+    import homecare_document_review as review
+    import pharmacy_hearing_origins as origins
+    from homecare_store import transaction
+    from pharmacy_records_reports import confirm_tx, correct_tx, update_tx
+    from test_pharmacy_reuse import impacts
+    from test_pharmacy_visit_report import RECORD
+
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    world.coverage()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    quote, safe = "合成の内情Ａ｡", "合成の通常連絡。"
+    original, changed = quote + safe, quote[:-1] + "\n" + safe
+    draft = stage in ("draft", "legacy")
+    key = world.record(visit, confirm=not draft, consultation=changed if stage == "later" else original)["record_id"]
+
+    def reports():
+        return [world.confirm(world.generate(world.open(visit, rel))) for rel in ("physician", "caremanager")]
+
+    def correct(text):
+        with transaction(db):
+            correct_tx(db, key, dict(RECORD, consultation=text), expected_version=2, actor=actor, reason="合成の訂正")
+
+    if stage == "later":
+        docs = reports()
+        correct(original)
+    src = next(s for s in sources(db, patient, vid)["sources"] if s["field"] == "consultation")
+    fact = select(src, 0, len(quote), purposes=["record"])
+    if stage == "legacy":
+        old = "合成の内情A。"
+        with patch.object(origins, "draft_spans", return_value={"draft_spans": [[len(old), origins.text_digest(old)]]}):
+            post(db, actor, patient, vid, facts=[fact])
+    else:
+        post(db, actor, patient, vid, facts=[fact])
+    if stage == "later":
+        held = impacts(db, actor, patient, visit=vid, version=visit["version"])
+        assert len(held) == 2 and {r["document_id"] for r in held} == {doc["document_id"] for doc in docs}
+        for doc in docs:
+            with pytest.raises(Conflict, match="evidence_missing"):
+                review.read(db, kit.REGISTRY, doc["document_id"], 1)
+            with pytest.raises(Conflict, match="evidence_missing"):
+                write(world, "document.output", **output_entry(doc))
+        return
+    if draft:
+        with transaction(db):
+            update_tx(db, key, dict(RECORD, consultation=changed), expected_version=1, actor=actor)
+            confirm_tx(db, kit.REGISTRY, key, expected_version=2, actor=actor)
+    else:
+        correct(changed)
+    expected = "" if stage == "legacy" else safe
+    assert shorten.collect(db, {"id": key})[0].get("consultation", "") == expected
+    for doc in reports():
+        assert doc["values"].get("consultation", "") == expected
+        assert doc["values"]["patient_specific"] == RECORD["patient_specific"]

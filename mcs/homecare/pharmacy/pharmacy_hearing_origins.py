@@ -9,6 +9,10 @@ from pharmacy_record_fields import TEXT_LIMITS
 from snapshot_access import table_exists
 
 
+# Earlier draft signatures could include punctuation that disappears on correction.
+_DRAFT_SPANS_VERSION = 2
+
+
 def digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -30,7 +34,9 @@ def classified(db, keys, *, memos_only=False):
     current = "CASE f.field " + " ".join(f"WHEN '{k}' THEN r.{k}" for k in TEXT_LIMITS) + " END"
     return db.execute(
         "SELECT r.record_id,r.patient_id,f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,f.source_kind,f.source_id,"
-        "f.source_version,f.source_digest,f.field,f.start,f.end,json_extract(a.after_json,'$.draft_spans') AS draft_spans,"
+        "f.source_version,f.source_digest,f.field,f.start,f.end,"
+        f"CASE WHEN json_extract(a.after_json,'$.draft_spans_version')={_DRAFT_SPANS_VERSION} "
+        "THEN json_extract(a.after_json,'$.draft_spans') END AS draft_spans,"
         "CASE WHEN f.source_kind='memo' THEN m.body ELSE coalesce("
         "(SELECT json_extract(v.snapshot_json,'$.'||f.field) FROM pharmacy_visit_record_revisions v "
         f"WHERE v.record_id=r.record_id AND v.version>=f.source_version ORDER BY v.version LIMIT 1),{current}) END AS archived "
@@ -43,15 +49,18 @@ def classified(db, keys, *, memos_only=False):
         "ORDER BY f.fact_id", (json.dumps(sorted(keys)),)).fetchall()
 
 
+def _quote_text(text):
+    return fold_map(text)[0].strip("。、,.!?")
+
+
 def _quotes(fact, original):
     parts = []
     for part in sentences(original):
         a, b = max(fact["start"], part["start"]), min(fact["end"], part["end"])
         if a >= b:
             continue
-        fragment = original[a:b].strip("。、，．！？!? ")
         # A punctuation-only selection still identifies its original sentence.
-        quote = fold_map(fragment or part["text"])[0]
+        quote = _quote_text(original[a:b]) or _quote_text(part["text"])
         if quote:
             parts.append(quote)
     return parts
@@ -62,7 +71,8 @@ def draft_spans(fact, source):
     if fact["source_kind"] != "record" or source["confirmed"]:
         return {}
     quotes = _quotes(fact, source["body"])
-    return {"draft_spans": [[len(q), text_digest(q)] for q in sorted(set(quotes))]}
+    return {"draft_spans_version": _DRAFT_SPANS_VERSION,
+            "draft_spans": [[len(q), text_digest(q)] for q in sorted(set(quotes))]}
 
 
 def _draft_overlaps(folded, markers):
