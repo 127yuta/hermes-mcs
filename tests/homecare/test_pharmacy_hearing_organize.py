@@ -19,6 +19,7 @@ import pharmacy_hearing_night as night
 import pharmacy_hearing_organize as organize
 import pharmacy_hearings as hearings
 import pharmacy_reuse
+import pharmacy_records_reports as reports
 from pharmacy_hearing_organize import CODE, PURPOSE
 
 DAY = "2026-12-01"
@@ -389,3 +390,37 @@ def test_missing_config_only_at_completion_allows_one_retry_after_recovery(scene
     assert w.read()["state"] == ("available" if recover else "partial")
     assert bool(w.read()["items"]) == recover
     assert w.read()["matches"]
+
+
+@pytest.mark.parametrize("confirm", [True, False])
+def test_ordinary_visit_record_writes_discard_in_flight_and_saved_headings(scene, confirm):
+    w = scene
+    w.save()
+    w.authorise()
+    with store.transaction(w.db):
+        draft = reports.create_tx(w.db, dict(visit_id=w.visit, patient_id=w.patient, patient_specific="合成の記録"),
+                                  actor=w.actor)
+
+    def change():
+        with store.transaction(w.db):
+            if confirm:
+                reports.confirm_tx(w.db, kit.REGISTRY, draft["record_id"], expected_version=1, actor=w.actor)
+            else:
+                reports.update_tx(w.db, draft["record_id"], dict(patient_specific="合成の訂正"),
+                                  expected_version=1, actor=w.actor)
+
+    w.state["during"] = change
+    w.prepare()
+    assert tuple(w.db.execute("SELECT state,indices FROM pharmacy_hearing_indexes").fetchone()) == ("stale", "[]")
+    assert not w.read()["items"]
+    del w.state["during"]
+    w.prepare()
+    if confirm:
+        assert w.calls == [FIRST] and w.read()["state"] == "empty"
+    else:
+        assert w.calls == [FIRST, FIRST] and w.read()["items"]
+        with store.transaction(w.db):
+            reports.confirm_tx(w.db, kit.REGISTRY, draft["record_id"], expected_version=2, actor=w.actor)
+        assert not w.read()["items"]
+        w.prepare()
+        assert w.calls == [FIRST, FIRST]

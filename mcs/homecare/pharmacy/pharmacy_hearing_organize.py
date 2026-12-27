@@ -108,6 +108,11 @@ def eligible(db, patient, target, *, visit=None, single=None):
         facts = [pharmacy_hearings.current(db, patient, single["fact_id"], single["version"], USE)]
     if not facts:
         return {}
+    # A pharmacist can edit and confirm a visit record without using the hearing picker.
+    visits = sorted({fact["visit_id"] for fact in facts})
+    visit_records = {row["visit_id"]: (row["record_id"], row["status"], row["version"]) for row in db.execute(
+        "SELECT visit_id,record_id,status,version FROM pharmacy_visit_records WHERE patient_id=? "
+        "AND visit_id IN (SELECT value FROM json_each(?))", (patient, canonical(visits).decode()))}
     permits = pharmacy_wishes.permissions(db, patient, USE, facts)
     decisions = pharmacy_reuse.decisions(db, patient, [f["fact_id"] for f in facts])
     marks, args = store.in_values({f["actor"] for f in facts})
@@ -118,6 +123,9 @@ def eligible(db, patient, target, *, visit=None, single=None):
     found = {}
     for fact in facts:
         key = fact["fact_id"]
+        record = visit_records.get(fact["visit_id"])
+        if record and record[1] != "draft":
+            continue
         if (not positive(key) or key not in permits or decisions.get(key) != []
                 or fact["patient_id"] != patient or visit is not None and fact["visit_id"] != visit
                 or fact["actor"] not in authors or USE not in fact["purposes"] or not fact["observed_on"]
@@ -133,6 +141,8 @@ def eligible(db, patient, target, *, visit=None, single=None):
             "source_version", "field", "start", "end",
             "quote", "speaker", "speaker_name", "subject", "subject_name", "kind", "certainty",
             "observed_on", "starts_on", "ends_on", "purposes")}
+        if record:
+            source["visit_record"] = record
         revision = payload_hash([identity, CODE, USE, source, fact["current_visit_version"],
                                  authors[fact["actor"]], permits[key],
                                  TERMS, PURPOSE.digest(), target])
