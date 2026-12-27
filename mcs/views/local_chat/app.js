@@ -615,6 +615,7 @@ function patientReadGuard(project) {
 // A staff or assignment change also retires already rendered observations and their return points.
 function checkPatientStateScope() {
   if (hc.previsitPlace?.valid && !hc.previsitPlace.valid()) hc.previsitPlace = null;
+  if (state.detailReader && !state.detailReader()) closeDetail();
   if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;
   stopPatientReads();
   sectionReads.counts.cancel();
@@ -1050,6 +1051,7 @@ function resetDetail() {
   $("detail").querySelector(".care-search-back")?.remove();
   state.detailProject = null;
   state.detailPatient = null;
+  state.detailReader = null;
   ++state.detailRequest;
   stopPostLookup();
   detailReads?.abort();
@@ -2417,9 +2419,12 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
   state.detailPatient = sheet?.chatPatient || null;
   // The room of the post shown: what the detail belongs to, whoever opened it (a card, the comparison).
   state.detailProject = project;
+  // A reply may finish its own lookup before its parent or thread. Keep the same reader
+  // for all subsequent fetches, even in the chat feed where no patient is selected.
+  const sameReader = state.detailReader = careScopeGuard();
   const controller = detailReads = globalThis.AbortController ? new AbortController() : null;
   const read = (kind, params) => (sheet ? sheet.read : patientApi)(kind, params, controller?.signal);
-  const current = () => request === state.detailRequest && linked();
+  const current = () => request === state.detailRequest && sameReader() && linked();
   const root = row.parent_id && row.parent_available !== false ? row.parent_id : row.message_id;
   const orphan = row.parent_id && row.parent_available === false;
   const content = $("detail-content");

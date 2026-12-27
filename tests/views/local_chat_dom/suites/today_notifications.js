@@ -57,11 +57,11 @@ async function checkDirectPatientTargets() {
     complete({message: {project_id: 2, message_id: 4}});
     await selected;
     assert.deepEqual(opened, [hit]);
-    await checkCollabRoomTargets(run, byId);
+    await checkCollabRoomTargets(run, byId, previous.openDetail);
   } finally {Object.assign(sandbox, previous);}
 }
 
-async function checkCollabRoomTargets(run, byId) {
+async function checkCollabRoomTargets(run, byId, openDetail) {
   const calls = [], opened = [];
   const pair = {project_id: 21, project_ids: [21, 22], kind: "patient_room"};
   const group = {project_id: 30, kind: "facility_group"};
@@ -76,7 +76,10 @@ async function checkCollabRoomTargets(run, byId) {
       assert.equal(params.project, verified.mcs?.project_id ?? 21);
       return verified;
     }
-    if (kind === "evidence") return evidence ?? {message: {project_id: params.project, message_id: params.message}};
+    if (kind === "evidence") {
+      if (typeof evidence === "function") return evidence(params);
+      return evidence ?? {message: {project_id: params.project, message_id: params.message}};
+    }
     return {items: [], next_cursor: null};
   };
   sandbox.openDetail = message => opened.push([message.project_id, message.message_id]);
@@ -139,6 +142,45 @@ async function checkCollabRoomTargets(run, byId) {
       assert.deepEqual(opened, [[22, 9], [30, 11]], "do not show a late post after changing " + field);
       assert.equal(run("state.postLookup"), null);
     } finally {run("hc")[field] = prior;}
+  }
+  // The lookup can finish before its reply's parent. Exercise the real detail panel, including
+  // an interrupted request which completes despite cancellation.
+  sandbox.openDetail = openDetail;
+  for (const [field, refresh] of [[null], ["actor", false], ["actor", true], ["assignmentRevision", true]]) {
+    const prior = run("hc")[field], requests = [];
+    let finish;
+    evidence = ({project, message}) => {
+      requests.push([project, message]);
+      if (message === 9) return {message: {project_id: project, message_id: 9, parent_id: 7, body: "合成の返信"}};
+      return new Promise(resolve => {finish = resolve;});
+    };
+    try {
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert.deepEqual(requests, [[22, 9], [22, 7]]);
+      if (field) {
+        run("hc")[field] = prior === 1 ? 2 : 1;
+        if (refresh) {
+          run("checkPatientStateScope()");
+          assert.equal(byId("detail").classList.contains("open"), false);
+          run("hc")[field] = prior; // Returning to the previous operator cannot revive that request.
+        }
+      }
+      finish({message: {project_id: 22, message_id: 7, body: "合成の親投稿", stored_replies: 1}});
+      await pending;
+      await new Promise(setImmediate);
+      assert.equal(byId("detail-content").querySelectorAll(".post").length, field ? 0 : 2);
+      if (!field) {
+        const actor = run("hc.actor");
+        run("hc").actor = actor === 1 ? 2 : 1;
+        run("checkPatientStateScope()");
+        run("hc").actor = actor;
+        assert.equal(byId("detail-content").querySelectorAll(".post").length, 0);
+      }
+    } finally {
+      if (field) run("hc")[field] = prior;
+      run("closeDetail()");
+    }
   }
 }
 
