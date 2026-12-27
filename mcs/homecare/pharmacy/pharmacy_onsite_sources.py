@@ -149,6 +149,40 @@ def carryover_scopes(db, patient, keys):
     return {key for key, scopes in grouped.items() if len(scopes) > 1}
 
 
+def _edition_key(key, scope, evidence):
+    return payload_hash([key, scope, [(e["outcome_id"], e["version"]) for e in evidence]])
+
+
+def _single_key(row, visit_version):
+    """Rebuild only the target visit's edition. Every other part of the evidence must still match."""
+    version = carryover_version(row["from_version"], visit_version, row["latest_mark"], row["mark_version"],
+                                row["order"], row["recheck"])
+    key = _question("carryover", int(row["id"]), version, "", "", "")["key"]
+    if not row.get("reviews"):
+        return key
+    return _edition_key(key, _scope(row["reviews"][0]), row["reviews"])
+
+
+def task_decisions(questions, selected, visit):
+    """A task-only revision changes a single handover key. The latest matching choice takes precedence."""
+    by_source = {}
+    for row in questions.values():
+        if row["source"] == "carryover" and not row.get("multiple"):
+            by_source[row["id"]] = row
+    inherited = {}
+    for choice in selected.values():
+        if (choice["source_kind"] != "carryover" or not choice.get("task_only") or not choice["current_visit"]
+                or choice["actor"] != visit["staff_id"] or choice["visit_version"] == visit["version"]):
+            continue
+        row = by_source.get(choice["source_id"])
+        if not row or choice["scope_key"] != _single_key(row, choice["visit_version"]):
+            continue
+        key = row["key"]
+        if key not in inherited or inherited[key]["check_id"] < choice["check_id"]:
+            inherited[key] = choice
+    return inherited
+
+
 def _split_scopes(questions, carryovers):
     """Keep independent uses/lines separate even when they reference the same handover."""
     for row in carryovers.values():
@@ -158,9 +192,9 @@ def _split_scopes(questions, carryovers):
             continue
         del questions[row["key"]]
         for scope, evidence in groups.items():
-            editions = [(e["outcome_id"], e["version"]) for e in evidence]
-            key = payload_hash([row["key"], scope, editions])
+            key = _edition_key(row["key"], scope, evidence)
             if len(groups) > 1:
+                editions = [(e["outcome_id"], e["version"]) for e in evidence]
                 # A sibling's carried mark changes the handover version but not this use. A correction
                 # to the source, evidence or order still retires its result. Keep old per-visit keys readable.
                 row["legacy_key"] = key
