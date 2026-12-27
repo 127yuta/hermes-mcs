@@ -101,6 +101,25 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(json.loads(replies[2]["body"])["items"][0]["memo"]["latest"]["body"], "見本のメモ")
         self.assertEqual(found["opened"], [])
 
+    def test_contact_and_pharmacy_routes_preserve_session_and_write_checks(self):
+        requests = [
+            ["GET", "api/hc/contact-topics?patient=1&recipient_kind=patient&recipient_id=1", None, ""],
+            ["GET", "api/hc/pharmacy/life-support?patient=1", None, ""],
+            ["POST", "api/hc/contact.topics", {"content-type": "application/json", "x-mcs-csrf": "wrong"}, "{}"],
+            ["GET", "api/hc/pharmacy/onsite-checks?patient=1&actor=1&visit=1&version=1&scope=all", None, ""],
+            ["POST", "api/hc/pharmacy/goal.report", None, '{"actor":1}'],
+            ["POST", "api/hc/inference.start", None, "{}"],
+        ]
+        found = self.answers(*requests)
+        self.assertEqual(found["opened"], [])
+        self.assertEqual(found["dispatched"], [method + " " + target for method, target, *_ in requests[:-1]])
+        replies = found["replies"]
+        self.assertEqual([r["status"] for r in replies], [200, 200, 403, 400, 400, 403])
+        self.assertEqual(json.loads(replies[0]["body"])["recipient"]["kind"], "patient")
+        self.assertEqual(json.loads(replies[1]["body"])["patient_id"], 1)
+        self.assertEqual([json.loads(r["body"])["error"] for r in replies[3:]],
+                         ["auth_required", "auth_required", "demo_unavailable"])
+
     def test_a_refused_request_never_reaches_the_board(self):
         post = {"content-type": "application/json"}
         cases = [
