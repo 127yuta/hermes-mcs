@@ -26,7 +26,7 @@ function planQuery(plan) {
 function planHistory(plan, proposal = null) {
   const box = el("div", null, "plan-history");
   const read = async () => {
-    const current = careScopeGuard();
+    const current = rxPaperReadGuard();
     box.replaceChildren(el("p", "確定した版を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {revisions} = await api("hc/pharmacy/care-plan-revisions", planQuery(plan));
@@ -75,7 +75,7 @@ function planHistory(plan, proposal = null) {
 }
 function planCurrentMaterials(patientId) {
   return pharmacyEvidence("現在の資料と訪問日を確認", async () => {
-    const current = careScopeGuard();
+    const current = rxPaperReadGuard();
     const {materials: data} = await api("hc/pharmacy/care-plan-materials", {patient: patientId, summary: "review"});
     if (!current() || data?.patient_id !== patientId || !isDayValue(data.as_of)) return null;
     const {dates, conditions, prescriptions, pharmacists, coverage_label: coverage, plan_id: currentId} = data;
@@ -96,7 +96,7 @@ function planCurrentMaterials(patientId) {
 }
 function planSources(plan) {
   return pharmacyEvidence("処方の違いと訪問記録を参照", async () => {
-    const current = careScopeGuard();
+    const current = rxPaperReadGuard();
     const data = await api("hc/pharmacy/care-plan-review", planQuery(plan));
     if (!current() || data.base.plan_id !== plan.plan_id || data.base.version !== plan.version || data.base.patient_id !== plan.patient_id)
       throw new Error("計画が変わりました。画面を更新してください。");
@@ -231,6 +231,7 @@ function carePlanForm(patientId, plan, limits, reload) {
         if (history.open && history.childElementCount === 1) history.append(planHistory(plan, proposal));
       };
       reference.append(el("p", planRef(plan), "visit-context"), history, planSources(plan));
+      if (plan.hearing_review?.length) reference.append(planHearingReview(plan, inputs));
     }
     reference.append(planCurrentMaterials(patientId));
     if (plan?.status === "confirmed") reference.append(el("p",
@@ -335,6 +336,38 @@ function carePlanForm(patientId, plan, limits, reload) {
   };
   return form;
 }
+function planHearingReview(plan, inputs = null) {
+  const box = el("div", null, "plan-compare", el("h4", "聞き取りを使った欄の見直し"),
+    el("p", "発言の内容・利用の許可・引用範囲を確認できません。該当する引用を外して下書きを保存してください。", "hc-caution"));
+  const same = careScopeGuard(), patient = plan.patient_id;
+  const current = () => box.isConnected && same() && hc.patient === patient && scopeAllowsPatient(patient);
+  for (const item of plan.hearing_review) {
+    const {field, offset, length} = item;
+    const title = PLAN_FIELDS.find(([key]) => key === field)?.[1] || "対象の欄";
+    const original = el("button", "元の訪問を確認", "text-button", {type: "button", onclick: () => {
+      if (current()) setScreen("patients", {patient, tab: "visits", section: {visit: item.visit_id, date: item.visit_date}});
+    }});
+    box.append(el("b", title), el("p", item.visit_date + " ・ 記録 " + item.fact_id + " 第" + item.fact_version +
+      "版 ・ 計画の第" + item.target_version + "版で使用", "hc-quiet"), original);
+    if (!inputs) continue;
+    const message = el("p", "", "hc-quiet", {role: "status"});
+    const known = Number.isSafeInteger(offset) && length > 0;
+    if (!known) box.append(el("p", "引用箇所を特定できません。該当欄を空にして保存し、必要な内容だけを書き直してください。", "hc-quiet"));
+    const focus = el("button", known ? "引用箇所を選択" : "該当欄を確認", "button", {type: "button", onclick: () => {
+      const input = inputs.get(field);
+      if (!current() || !input) return;
+      input.focus();
+      if (!known || input.value !== plan[field]) {
+        message.textContent = "引用箇所を特定できません。入力を残しました。元の訪問と比べてください。";
+        return;
+      }
+      const text = [...input.value];
+      input.setSelectionRange(text.slice(0, offset).join("").length, text.slice(0, offset + length).join("").length);
+    }});
+    box.append(focus, message);
+  }
+  return box;
+}
 function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
   // When the edit tab is unavailable, keep its read-only references with the saved plan.
@@ -342,7 +375,10 @@ function planReading(plan, reload, editable) {
   if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
   const draft = plan.status === "draft";
   const movable = canChange("pharmacy.care_plan", plan.status, draft ? "confirmed" : "draft");
-  if (movable && draft && canConfirmClinical()) {
+  if (plan.hearing_review?.length) {
+    box.append(planHearingReview(plan));
+    if (draft) box.append(el("p", "見直しが終わるまで計画を確定できません。", "hc-caution"));
+  } else if (movable && draft && canConfirmClinical()) {
     const decide = recordActions("計画の確定", reload);
     const confirm = el("button", "計画を確定する", "button", {type: "button"});
     confirm.onclick = () => {
@@ -358,7 +394,9 @@ function planReading(plan, reload, editable) {
     box.append(el("p", draft ? "計画の確定は、薬剤師が常駐モードでログインして行います。" :
       "確定した計画を見直すには、常駐モードでログインしてください。", "hc-quiet"));
   }
-  box.append(planDocumentAction(plan.patient_id, plan, reload));
+  if (plan.hearing_review?.some(item => ["management", "guidance"].includes(item.field)))
+    box.append(el("p", "書面に載る欄を見直してから、現在の資料で再作成してください。", "hc-caution"));
+  else box.append(planDocumentAction(plan.patient_id, plan, reload));
   return box;
 }
 function planEntry(plan, latest, limits, reload) {

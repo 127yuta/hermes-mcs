@@ -8,6 +8,7 @@ import homecare_profiles as profiles
 import homecare_records as records
 import pharmacy_change_documents as changes
 import pharmacy_hearings as hearings
+import pharmacy_plan_hearings as plan_hearings
 import pharmacy_state_review as state
 import pharmacy_wishes as wishes
 from homecare_store import Conflict
@@ -124,9 +125,12 @@ def _internal(db, patient, visit, uses):
     if "profile" in groups:
         targets["profile", patient] = dict(profiles.for_patient(db, patient),
                                             version=records.get(db, "patient", patient)["version"])
+    removed = set()
     if "plan" in groups:
+        plan_ids = [u["target_id"] for u in groups["plan"]]
+        removed = plan_hearings.removals(db, plan_ids)
         for row in db.execute("SELECT * FROM pharmacy_care_plans WHERE patient_id=? AND plan_id IN "
-                              "(SELECT value FROM json_each(?))", (patient, json.dumps([u["target_id"] for u in groups["plan"]]))):
+                              "(SELECT value FROM json_each(?))", (patient, json.dumps(plan_ids))):
             targets["plan", row["plan_id"]] = dict(row)
     if "carryover" in groups:
         for row in db.execute("SELECT * FROM visit_carryovers WHERE patient_id=? AND from_visit_id=?", (patient, visit)):
@@ -136,6 +140,11 @@ def _internal(db, patient, visit, uses):
         allowed = wishes.permissions(db, patient, purpose, facts)
         for use in rows:
             target = targets.get((purpose, use["target_id"]), {})
+            if purpose == "plan" and (use["target_id"], use["use_id"]) in removed:
+                yield dict(patient_id=patient, purpose=purpose, target_id=use["target_id"], field=use["field"],
+                           target_version=use["target_version"], status="removed", edited=False, value="",
+                           reason="見直しで引用を外しました。"), use
+                continue
             value = target.get(use["field"]) or ""
             reason = "" if allowed.get(use["fact_id"]) == use["wish_id"] else _reason(use)
             if not adopted(use, value) and not reason:
@@ -150,13 +159,15 @@ def _group(entries, premises, rx):
     groups = {}
     for item, use in entries:
         key = (item["purpose"], item["target_id"], *(item.get(k) for k in _TARGET))
+        if item.get("status") == "removed":
+            key += ("removed",)
         reason = item.pop("reason")
         row = groups.setdefault(key, dict(item, sources=[], reasons=[], premises=[], prescriptions=[],
                                           label=_FIELDS.get(item["field"]) or LABELS.get(item["field"], item["field"])))
         row["sources"].append(_source(use))
         if reason and reason not in row["reasons"]:
             row["reasons"].append(reason)
-        if use["source_kind"] == "observation":
+        if use["source_kind"] == "observation" and item.get("status") != "removed":
             row["premises"] = sorted(set(row["premises"] + premises[use["source_id"], use["source_version"]]))
         row["edited"] |= item["edited"]
     for reason in rx:

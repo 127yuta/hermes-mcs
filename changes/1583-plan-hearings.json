@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "計画の確定と書面の再作成の前に、使った聞き取りを再確認",
+  "summary": "発言の訂正や希望の撤回があったときは、計画のどの欄を見直すか分かります。元の訪問に戻り、引用した箇所だけを選んで外せます。過去の確定版と発行記録は残ります。患者を切り替えた後に前の患者の確定履歴が表示される問題も直しました。",
+  "upgrade": "見直しが必要な欄があると、下書きの確定は止まります。書面に載る欄の場合は現在の資料での再作成も止まります。引用箇所を特定できないときは、該当欄を空にして保存してから必要な内容を書き直してください。追加の推論、外部送信、通知、既読化はありません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_plan_hearings.py", "mcs/homecare/pharmacy/pharmacy_care_plans.py", "mcs/homecare/pharmacy/pharmacy_plan_document.py", "mcs/views/local_chat/pharmacy_plans.js"]
+}

@@ -16,6 +16,7 @@ import homecare_outputs as outputs
 import homecare_records as records
 import homecare_visits
 import pharmacy_care_plans as care_plans
+import pharmacy_plan_hearings as hearing
 import pharmacy_coverages as coverages
 import pharmacy_prescriptions as prescriptions
 from homecare_store import Conflict, transaction
@@ -116,6 +117,7 @@ def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expe
     """Select the requested row; an unselected legacy preview defaults to the current plan."""
     materials = draft_materials(db, registry, patient_id) if plan_id is None else _materials(db, patient_id)
     plan = _select_plan(db, patient_id, use_draft, plan_id, expected_version, materials) or {}
+    hearing.require_current(db, plan, printing=True)
     patient = db.execute("SELECT name,version FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
         raise ValueError("not_found")
