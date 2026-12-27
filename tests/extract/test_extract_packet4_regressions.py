@@ -194,6 +194,34 @@ def test_skipped_cap_counts_only_the_preferred_body_on_this_page(db, monkeypatch
     assert db.db.execute("SELECT * FROM artifacts ORDER BY artifact_id").fetchall() == before
 
 
+@pytest.mark.parametrize("field", ["content", "model", "meta"])
+def test_unwritable_prefix_leaves_a_slot_for_the_first_recoverable_post(db, field):
+    count = extract_llm.REVIVE_MAX * 4
+    db.save_messages([_message(mid=i) for i in range(1, count + 2)])
+    with db.db:
+        db.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "SELECT 'extract_llm',1,message_id,'{}',json_object(?,?,'extract_version',?,"
+            "'hash',content_hash,'attempts',5,'error',1),0 FROM messages WHERE message_id<=?",
+            (inference_version.VERSION_KEY, inference_version.CURRENT_VERSION, extract_llm.EXTRACT_VERSION, count))
+        if field == "meta":
+            # Valid JSON that cannot be encoded in the planned UTF-8 update.
+            db.db.execute("UPDATE artifacts SET meta=substr(meta,1,length(meta)-1) || ?",
+                          (r',"note":"\ud800"}',))
+        else:
+            db.db.execute(f"UPDATE artifacts SET {field}=CAST(x'ff' AS TEXT)")
+    _revival_seed(db, count + 1)
+    query = ("SELECT artifact_id,CAST(content AS BLOB),CAST(model AS BLOB),CAST(meta AS BLOB) "
+             "FROM artifacts WHERE message_id<=? ORDER BY artifact_id")
+    original = db.db.execute(query, (count,)).fetchall()
+    assert len(original) == count
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now) == {"revived": 1, "skipped_cap": 0}
+    assert _worker_retries(db, now).get(count + 1) == 4
+    assert extract_llm.revive_failed(db, now)["revived"] == 0
+    assert db.db.execute(query, (count,)).fetchall() == original
+
+
 @pytest.mark.parametrize("age,delay", [(1800, -1), (21599, -1), (21600, 60)])
 def test_waiting_siblings_leave_space_for_the_first_due_post(db, age, delay):
     count = extract_llm.REVIVE_MAX * 4
@@ -242,6 +270,8 @@ def test_revival_rechecks_waits_when_a_failure_arrives_after_selection(db, monke
     snapshot = extract_llm_errors._revival_snapshot
 
     def after_scan(*args):
+        if db.db.in_transaction:
+            return snapshot(*args)
         monkeypatch.setattr(extract_llm_errors, "_revival_snapshot", snapshot)
         _revival_seed(db, 1, attempts=4, next_try=now + delay)
         with db.db:
@@ -265,6 +295,30 @@ def test_revival_processes_earliest_multirow_body_before_smaller_histories(db):
     assert extract_llm.revive_failed(db, now)["revived"] == 17
 
 
+@pytest.mark.parametrize("grow", [False, True])
+def test_revival_estimate_only_defers_and_never_overrides_the_write_limit(db, monkeypatch, grow):
+    db.save_messages([_message(mid=i) for i in (1, 2, 3)])
+    _revival_seed(db, 1, copies=18)
+    _revival_seed(db, 2, copies=17)
+    _revival_seed(db, 3, copies=12)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    snapshot = extract_llm_errors._revival_snapshot
+    reads = []
+
+    def observe(con, mid, *args):
+        if not con.in_transaction:
+            reads.append(mid)
+            if grow and mid == 3 and reads.count(mid) == 1:
+                _revival_seed(db, 3)
+        return snapshot(con, mid, *args)
+
+    monkeypatch.setattr(extract_llm_errors, "_revival_snapshot", observe)
+    assert extract_llm.revive_failed(db, now)["revived"] == (18 if grow else 30)
+    assert reads == [1, 3]  # the 17-row body cannot fit the remaining 12 slots
+    assert extract_llm.revive_failed(db, now)["revived"] == (30 if grow else 17)
+    assert _worker_retries(db, now) == {1: 4, 2: 4, 3: 4}
+
+
 @pytest.mark.parametrize("phase", ["scan", "write", "verify", "cursor"])
 def test_revival_deadline_preserves_unfinished_work_and_borrowed_connection(db, monkeypatch, phase):
     db.save_messages([_message(mid=i) for i in (1, 2, 3)])
@@ -279,7 +333,7 @@ def test_revival_deadline_preserves_unfinished_work_and_borrowed_connection(db, 
         monkeypatch.setattr(extract_llm_errors, "_revival_window",
                             partial(extract_llm_errors._revival_window, limit=2))
     starts, elapsed = {
-        "scan": ("SELECT json_type(meta,'$.hash') IS NULL AS legacy", 1.1),
+        "scan": ("SELECT artifact_id,project_id,CASE WHEN typeof(created_at)", 1.1),
         "write": ("UPDATE artifacts SET meta=", 1.9),
         "verify": ("SELECT 1 FROM messages m WHERE m.message_id=", 1.9),
         "cursor": ("INSERT OR IGNORE INTO fetch_jobs", 2.1),

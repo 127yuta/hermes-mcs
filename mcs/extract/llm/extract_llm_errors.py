@@ -236,33 +236,13 @@ def _revival_metadata(raw, created, now):
 
 
 def _revival_group(db, mid, size, now, encoding, deadline):
-    """Inspect bounded metadata before spending a slot. Exact hashes take precedence."""
-    preferred, spent, ready = None, 0, True
-    with contextlib.closing(db.execute(
-            "SELECT json_type(meta,'$.hash') IS NULL AS legacy, "
-            "CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, "
-            "CASE WHEN typeof(meta)='text' THEN CAST(meta AS BLOB) END "
-            f"FROM artifacts WHERE kind=? AND message_id=? AND {_revival_error_sql()} "
-            "ORDER BY legacy, artifact_id LIMIT ?", (KIND, mid, REVIVE_MAX + 1))) as rows:
-        for index, (legacy, created, raw) in enumerate(rows):
-            _check_revival_time(deadline)
-            source = "legacy" if legacy else "current"
-            if preferred is not None and preferred != source:
-                break
-            if index >= REVIVE_MAX or raw is None:
-                return None
-            preferred = source
-            try:
-                meta, due = _revival_metadata(raw.decode(encoding), created, now)
-            except UnicodeDecodeError:
-                return None
-            if meta is None:
-                return None
-            ready = ready and due
-            spent = max(spent, meta.get("auto_retry", 0))
-    # Count an exhausted row against a proven cap even while its sibling waits.
-    capped = spent >= REVIVE_PER_INPUT
-    return (size, preferred, capped) if ready or capped else None
+    """Preflight the same decoding and update as the writer, retaining only counts."""
+    rows = _revival_snapshot(db, mid, encoding, deadline)
+    plan = _plan_revival(rows, now, encoding, deadline)
+    if plan is None:
+        return None
+    preferred, capped, updates = plan
+    return size, preferred, capped, len(updates)
 
 
 def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768, history_limit=256):
@@ -314,13 +294,13 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
             decision = decisions[mid]
             if decision is None:
                 continue
-            count, preferred, capped = decision
+            count, preferred, capped, needed = decision
             if source != preferred:
                 continue
             if capped:
                 skipped += 1
                 continue
-            candidates.setdefault(mid, (count, aid, mid))
+            candidates.setdefault(mid, (count > 1, aid, mid, needed))
             if len(candidates) >= REVIVE_MAX * 4:
                 break
     # The captured high-water row might have been removed since the previous visit.
@@ -330,7 +310,8 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
         after = highwater
     # Singletons can use residual space. Among larger histories, avoid
     # repeatedly postponing the first undecided post behind smaller ones.
-    return sorted(candidates.values(), key=lambda row: (row[0] > 1, row[1])), after, highwater, skipped
+    groups = [(needed, aid, mid) for _, aid, mid, needed in sorted(candidates.values())]
+    return groups, after, highwater, skipped
 
 
 def _revival_history_sql(*, limit=256):
@@ -371,33 +352,38 @@ def _revival_snapshot(db, mid, encoding, deadline):
 
 
 def _plan_revival(rows, now, encoding, deadline):
-    """One body shares the highest spent count. Reject partial or ambiguous histories."""
-    exhausted, spent = {}, 0
-    if len(rows) > REVIVE_MAX:
-        return {}
+    """Validate every sibling before declaring a cap or spending a candidate slot."""
+    if not rows or len(rows) > REVIVE_MAX:
+        return None
+    exhausted, spent, ready = {}, 0, True
     try:
         for aid, _pid, created, content, model, raw in rows:
             if len(content) > 262144 or (model is not None and len(model) > 32768):
-                return {}
+                return None
             _check_revival_time(deadline)
-            meta, ready = _revival_metadata(raw, created, now)
-            if not ready:
-                return {}
+            meta, due = _revival_metadata(raw, created, now)
+            if meta is None:
+                return None
+            preferred = "current" if "hash" in meta else "legacy"
+            ready = ready and due
             spent = max(spent, meta.get("auto_retry", 0))
             if meta.get("attempts", 0) >= 5:
                 exhausted[aid] = meta
+        # A waiting sibling can still prove that the body reached its cap.
         if spent >= REVIVE_PER_INPUT:
-            return {}
+            return preferred, True, {}
+        if not ready or not exhausted:
+            return None
         updates = {}
         for aid, meta in exhausted.items():
             _check_revival_time(deadline)
             meta.update(attempts=4, next_try=now, auto_retry=spent + 1)
             updates[aid] = json.dumps(meta, ensure_ascii=False)
             if len(updates[aid].encode(encoding)) > 131072:
-                return {}
-        return updates
+                return None
+        return preferred, False, updates
     except (ValueError, TypeError, RecursionError):
-        return {}
+        return None
 
 
 def _revive_body(db, mid, rows, updates, now, encoding, deadline):
@@ -447,9 +433,9 @@ def _revive_body(db, mid, rows, updates, now, encoding, deadline):
     return len(updates)
 
 
-def revive_failed(ledger, now: float | None = None) -> dict:
+def revive_failed(ledger, now: float | None = None, *, started: float | None = None) -> dict:
     """Re-open exhausted current-version error rows for one more try."""
-    start = time.monotonic()
+    start = time.monotonic() if started is None else started
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     db = ledger.db
@@ -477,6 +463,7 @@ def revive_failed(ledger, now: float | None = None) -> dict:
 
 def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
     """Reserve separate time for writes and the last fully classified scan position."""
+    _check_revival_time(scan_deadline)
     cursor_kind = "extract_retry_scan"
     exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
     _check_revival_time(scan_deadline)
@@ -485,16 +472,24 @@ def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
         groups, after, highwater, out["skipped_cap"] = _revival_window(
             db, now, after, highwater, deadline=scan_deadline)
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
-    for index, (_count, first, mid) in enumerate(groups):
+    for index, (needed, first, mid) in enumerate(groups):
         try:
             _check_revival_time(write_deadline)
+            # Use the estimate only to defer. A fresh plan still governs
+            # every write, including growth since the scan transaction.
+            if out["revived"] + needed > REVIVE_MAX:
+                after = min(after, first - 1)
+                continue
             if not _writer_current(full=True):
                 return
             _check_revival_time(write_deadline)
             rows = _revival_snapshot(db, mid, encoding, write_deadline)
-            updates = _plan_revival(rows, now, encoding, write_deadline)
+            plan = _plan_revival(rows, now, encoding, write_deadline)
             _check_revival_time(write_deadline)
-            if first not in updates:
+            if plan is None:
+                continue
+            _, capped, updates = plan
+            if capped or first not in updates:
                 continue
             if out["revived"] + len(updates) > REVIVE_MAX:
                 after = min(after, first - 1)
