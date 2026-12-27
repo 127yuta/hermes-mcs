@@ -88,7 +88,37 @@ async function matchingDelayedResult() {
   } finally {root.remove(); h.restore();}
 }
 
+async function heldMedication() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxMentionReview(1);
+  document.body.append(panel);
+  try {
+    const latest = {prescription_id: 3, issued_on: "2026-02-01", institution: "合成医院", version: 3};
+    const source = {project_id: 11, post_id: 12, date: "2026-02-03", key: "k", reason: "before_issued",
+      event_day: "2026-01-25", name: "合成薬A錠", matches: [{...latest, position: 1, days: 7, name: "合成薬A錠5mg"}]};
+    h.answers[route] = params => params.key ? {patient_id: 1, key: source.key, original: {
+      project_id: 11, message_id: 12, posted_at_ts: 1767337200, sender_name: "合成医", body_text: "合成の投稿原文"}} :
+      {patient_id: 1, state: "ok", latest, items: [], held: [source]};
+    const rx = {...latest, patient_id: 1, lines: [{drug_name: "合成薬A錠5mg", usage: "合成の用法", days: 7}]};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /保留.*交付日より前/);
+    assert.equal(button(panel, "照合結果を記録"), null);
+    const [post, prescription] = panel.querySelectorAll(".review-evidence");
+    post.open = prescription.open = true;
+    await post.ontoggle();
+    await prescription.ontoggle();
+    assert.match(content(post), /合成の投稿原文/);
+    assert.match(content(prescription), /合成の用法/);
+    rx.version++;
+    await prescription.ontoggle();
+    assert.doesNotMatch(content(prescription), /合成の用法/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("715 held evidence without adoption", heldMedication)),
   whenPharmacy(collected("717 reply source and chart guard", replyForm)),
   whenPharmacy(collected("715 717 stale medication and reply evidence", matchingDelayedResult)),
 ];

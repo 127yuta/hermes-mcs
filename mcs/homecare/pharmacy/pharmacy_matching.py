@@ -64,9 +64,14 @@ def _course(db, patient):
 
 
 def _decisions(db, patient):
-    return {row["dedupe_key"]: row["decision_reason"] for row in db.execute(
-        "SELECT dedupe_key,decision_reason FROM suggestions WHERE patient_id=? AND status='adopted' "
-        "AND mechanism='pharmacy.matching' AND kind=?", (patient, _MEDICINE))}
+    decisions, previous = {}, {}
+    for key, reason, raw in db.execute(
+            "SELECT dedupe_key,decision_reason,evidence_json FROM suggestions WHERE patient_id=? AND status='adopted' "
+            "AND mechanism='pharmacy.matching' AND kind=? ORDER BY suggestion_id", (patient, _MEDICINE)):
+        decisions[key] = reason
+        basis = loads_dict(raw) or {}
+        previous[basis.get("project_id"), basis.get("post_id"), basis.get("medicine")] = basis
+    return decisions, previous
 
 
 def _medications(db, patient, ctx):
@@ -77,12 +82,15 @@ def _medications(db, patient, ctx):
     result = _publication(ctx, patient, matching.mentions, since_day=latest["issued_on"], lines=lines)
     if result is None:
         return {"state": "missing", "items": []}
-    decisions = _decisions(db, patient)
+    decisions, previous = _decisions(db, patient)
     revision = payload_hash([headers, homecare_links.history_heads(db, patient_id=patient).get(patient)])
-    for item in result["items"]:
+    for item in (*result["items"], *result.get("held", ())):
         item["revision"] = revision
         item["key"] = payload_hash([patient, item])
         item["decision"] = decisions.get(item["key"])
+        old = previous.get((item["project_id"], item["post_id"], payload_hash(item["name"])))
+        if old and not item["decision"]:
+            item["recheck"] = "source" if any(old.get(k) != item[k] for k in ("binding", "artifact")) else "prescription"
     result["latest"] = latest
     return result
 
@@ -103,7 +111,7 @@ def _read(db, params, ctx):
         return {"patient_id": patient, "inquiry_id": inquiry, "version": version, **result}
     result = _medications(db, patient, ctx)
     if "key" in params:
-        item = _selected(result, params["key"])
+        item = _selected(result, params["key"], include_held=True)
         return {"patient_id": patient, "key": item["key"], "original": _original(ctx, patient, item)}
     return {"patient_id": patient, **result}
 
@@ -115,8 +123,8 @@ def _original(ctx, patient, item):
     return post
 
 
-def _selected(result, key):
-    for item in result["items"]:
+def _selected(result, key, *, include_held=False):
+    for item in (*result["items"], *(result.get("held", ()) if include_held else ())):
         if item["key"] == key:
             return item
     raise Conflict("version_conflict")
@@ -144,6 +152,7 @@ def _review(db, body, op, ctx):
         result = _medications(db, patient, ctx)
         item = _selected(result, body["key"])
         basis = {key: item[key] for key in ("project_id", "post_id", "binding", "artifact", "revision", "reason")}
+        basis["medicine"] = payload_hash(item["name"])
         basis["prescription_id"] = result["latest"]["prescription_id"]
         basis["version"] = result["latest"]["version"]
         record = {"patient_id": patient, "key": item["key"], "outcome": outcome}

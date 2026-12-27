@@ -1,6 +1,7 @@
 """公開済みの本人の部屋だけで投稿の版と薬への言及を確かめる。"""
 from datetime import datetime
 import json
+import re
 
 from clinical_dates import absolute_date
 import drug_map
@@ -39,10 +40,9 @@ def posts(view, projects, *, pairs=None, full=False, cfg=None):
     return {"state": "partial" if partial else "ok", "posts": items}
 
 
-def _observed(item, day):
+def _observed(item):
     """Only explicit completed changes to the patient's own current medication qualify."""
     med, change = item["mention"], item["change"]
-    when = absolute_date(change.get("event_time"))
     temporal = change["time_scope"]
     if temporal == "unknown" and med.get("validation_status") == "verified":
         temporal = med.get("valid_time")
@@ -52,7 +52,7 @@ def _observed(item, day):
             or change["implementation"] != "performed_report"
             or change["action"] not in ("start", "stop", "change", "increase", "decrease")):
         return False
-    return not when or day <= when
+    return True
 
 
 def _reason(med, matches, date):
@@ -72,6 +72,12 @@ def _reason(med, matches, date):
         return "stop"
     if med.get("dose") and line["dose"] and drug_map.fold(str(med["dose"])) != drug_map.fold(str(line["dose"])):
         return "dose"
+    if med.get("days"):
+        days = re.fullmatch(r"([0-9]{1,4})日(?:間|分)?", drug_map.fold(str(med["days"])))
+        if not days or not line.get("days") or not int(days[1]):
+            return "days_unknown"
+        if int(days[1]) != line["days"]:
+            return "days"
     return None if med["action"] == "start" else "details_unknown"
 
 
@@ -89,7 +95,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
             "incomplete_bodies", "incomplete_reply_roots", "no_current_extraction", "failed_fetch_jobs",
             "withdrawn_time_unknown")) or not coverage.get("history_complete"))
         for item in page["items"]:
-            if not _observed(item, since_day) or item.get("source_kind") == "attachment_ocr":
+            if not _observed(item) or item.get("source_kind") == "attachment_ocr":
                 continue
             med, change = item["mention"], item["change"]
             day = datetime.fromtimestamp(item["posted_at_ts"], JST).date().isoformat()
@@ -102,7 +108,8 @@ def mentions(view, projects, *, cfg, since_day, lines):
                     and r["structured"]["start"] <= event <= r["structured"]["end"]]
             if live:
                 matches = live
-            reason = _reason(med, matches, event)
+            # A report received after issue may describe an older change. Show why it is excluded, never an adoption.
+            reason = "before_issued" if event < since_day else _reason(med, matches, event)
             if change.get("event_time") and not absolute_date(change["event_time"]):
                 reason = "time_unknown"
             if not reason:
@@ -110,6 +117,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
             codes = sorted({r["structured"]["drug_code"] for r in matches if r["structured"]["drug_code"]})
             key = (project, item["message_id"], reason, codes[0] if len(codes) == 1 else drug_map.fold(med["name"]))
             found[key] = {"project_id": project, "post_id": item["message_id"], "date": day,
+                          **({"days": med["days"]} if med.get("days") else {}),
                           "artifact": item["source_artifact_id"], "name": med["name"], "dose": med.get("dose"),
                           "action": change["description"], "reason": reason, "event_day": absolute_date(change.get("event_time")),
                           "dictionary": getattr(dictionary, "sha256", None),
@@ -123,7 +131,10 @@ def mentions(view, projects, *, cfg, since_day, lines):
         for row, binding in zip(batch, bindings):
             row["binding"] = binding
             partial |= not binding
-    return {"state": "partial" if partial else "ok", "items": [r for r in results if r["binding"]]}
+    held_reasons = {"before_issued", "days_unknown", "time_unknown", "period_unknown", "ambiguous", "no_reference", "details_unknown"}
+    return {"state": "partial" if partial else "ok",
+            "items": [r for r in results if r["binding"] and r["reason"] not in held_reasons],
+            "held": [r for r in results if r["binding"] and r["reason"] in held_reasons]}
 
 
 def original(view, projects, *, item, cfg=None):

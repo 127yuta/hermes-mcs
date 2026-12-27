@@ -8,6 +8,7 @@ import drug_reconciliation
 import drug_timeline
 import homecare_api
 import homecare_links
+import homecare_precheck as check
 import homecare_testkit as kit
 import patient_post_matching as source
 import pharmacy_matching as matching
@@ -26,17 +27,17 @@ def mention(**values):
     {"subject": "family"}, {"subject": "other"}, {"subject": "unknown"}, {"negated": True},
     {"polarity": "negated"}, {"status": "planned"}, {"status": "past"}, {"workflow_status": "ordered"},
     {"workflow_status": "cancelled"}, {"epistemic": "speculated"}, {"action": "cancelled"},
-    {"event_time": "2025-01-01"}, {"name_state": "ambiguous"}, {"unverified": True},
+    {"name_state": "ambiguous"}, {"unverified": True},
 ])
 def test_excludes_other_subjects_plans_withdrawals_and_past(fields):
-    assert not source._observed(mention(**fields), "2026-01-01")
+    assert not source._observed(mention(**fields))
 
 
 def test_current_valid_time_requires_verified_evidence():
     item = mention(status=None, valid_time="current", validation_status="verified")
-    assert source._observed(item, "2026-01-01")
+    assert source._observed(item)
     item["mention"]["validation_status"] = "unverified"
-    assert not source._observed(item, "2026-01-01")
+    assert not source._observed(item)
 
 
 def test_general_name_with_approved_product_code_and_distinct_strength():
@@ -105,9 +106,11 @@ def test_combines_current_periods_from_different_sources_without_overwriting_rx(
     assert rx.prescription(db, latest) == before
     with pytest.raises(ValueError, match="version_conflict"):
         save(item["key"])
+    add("2026-01-10", "合成医療機関 丙", "合成薬D", 7)
+    assert fetch()["items"][0]["recheck"] == "prescription"
     changes["binding"] = "b" * 64
     fresh = fetch()["items"][0]
-    assert fresh["decision"] is None and fresh["key"] != item["key"]
+    assert fresh["decision"] is None and fresh["key"] != item["key"] and fresh["recheck"] == "source"
     changes["artifact"] += 1
     with pytest.raises(ValueError, match="version_conflict"):
         save(fresh["key"])
@@ -129,3 +132,49 @@ def test_ledger_link_and_launch_scope_are_checked_again(world):
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.read(db, "pharmacy/matching", {"patient": patient}, registry=kit.REGISTRY, allowed={22})
     assert matching._course(db, patient)[1][0]["mark"] == "period"
+
+
+@pytest.mark.parametrize(("name", "days", "difference", "found"), [
+    ("合成薬Ａ錠８ｍｇ", "", "surface", "８ｍｇ"),
+    ("合成薬A錠", "2日分", "days", "2日分"),
+    ("合成薬Ａ錠５ｍｇ", "７日分", None, None),
+])
+def test_shared_examples_with_document_precheck_without_sharing_decisions(name, days, difference, found):
+    medicine = {"name": "合成薬A錠5mg", "mark": "period", "days": 7, "start": "2026-01-01", "end": "2026-01-07"}
+    refs = drug_reconciliation.medicine_references(None, [medicine])
+    matches = drug_reconciliation.compare_medicine(None, name, refs)
+    assert source._reason({"action": "start", "days": days}, matches, "2026-01-02") == difference
+    material = check.Material((check.Drug("合成薬A錠", ("5mg",), days=("7日",)),))
+    document = check.compare([check.Text("memo", "メモ", name + days)], material)
+    assert [i.found for i in document.issues] == ([found] if found else [])
+
+
+def test_held_mention_can_only_be_reopened(world, monkeypatch):
+    db, actor, patient, _, _, _, _ = world
+    rx.create(db, {"patient_id": patient, "issued_on": "2026-01-01", "lines": [line(days=7)]}, actor=actor)
+    earlier = {**mention(event_time="2025-01-01", action="start"), "source_artifact_id": 14,
+               "message_id": 5, "posted_at_ts": 1767337200}
+    view = SimpleNamespace(db=None)
+    monkeypatch.setattr(drug_map, "active_dictionary", lambda *_: (None, "inactive"))
+    monkeypatch.setattr(source, "source_bindings", lambda *args: ["a" * 64])
+    monkeypatch.setattr(drug_timeline, "timeline", lambda *args, **kwargs: {
+        "items": [earlier], "next_cursor": None, "coverage": {"history_complete": True}})
+
+    def read(selected, reader, **options):
+        assert selected == patient
+        if reader is source.original:
+            return {"project_id": 11, "message_id": options["item"]["post_id"]}
+        return reader(view, (11,), cfg={}, **options)
+
+    context = {"registry": kit.REGISTRY, "allowed": {11}, "care_events": SimpleNamespace(patient_read=read),
+               "actor_context": {"staff_id": actor, "auth_method": "session", "resident": True}}
+    result = homecare_api.read(db, "pharmacy/matching", {"patient": patient}, **context)
+    assert result["items"] == []
+    (held,) = result["held"]
+    assert held["reason"] == "before_issued" and result["latest"]["issued_on"] == "2026-01-01"
+    post = homecare_api.read(db, "pharmacy/matching", {"patient": patient, "key": held["key"]}, **context)
+    assert post["original"]["message_id"] == 5
+    with pytest.raises(ValueError, match="version_conflict"):
+        homecare_api.write(db, "pharmacy/matching.review", {"actor": actor, "patient_id": patient,
+                           "key": held["key"], "outcome": "ledger"}, **context)
+    assert db.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 0
