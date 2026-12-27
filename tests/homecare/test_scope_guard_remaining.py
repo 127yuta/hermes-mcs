@@ -343,6 +343,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("visit-batches", "visit", "visits", "visit_id"),
         ("visit-batches", "absence", "patient_absences", "absence_id"),
         ("absence-visits", "absence", "patient_absences", "absence_id"),
+        ("pharmacy/report-copy", "id", "documents", "document_id"),
         ("document", "id", "documents", "document_id"),
         ("document-review", "id", "documents", "document_id"),
         ("document-version", "id", "documents", "document_id"),

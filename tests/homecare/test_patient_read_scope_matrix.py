@@ -206,6 +206,7 @@ def _seed(db, actor, patient_id, facility_id, text):
            "order": order, "audio": recording, "facility": facility_id}
     ids.update(scoped.prepare(db, REGISTRY, actor, patient_id, visit, text, TODAY))
     ids["rx_version"] = db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?", (rx,)).fetchone()[0]
+    ids["addressed"] = scoped.confirmed_report(db, REGISTRY, actor, patient_id, organization, text, TODAY)
     ids["requests"] = scoped.requests(ids, actor, TODAY)
     return ids
 
@@ -318,6 +319,50 @@ def test_new_patient_reads_refuse_the_hidden_patient_with_a_valid_session(world)
         assert answer is not None and not _marked(answer), route
 
 
+def test_report_copy_is_bound_to_the_addressed_version_and_its_patient(world):
+    db, inside, outside = world
+    route = "pharmacy/report-copy"
+
+    def state(ids, allowed):
+        answer = _ask(db, route, _named(route, ids), allowed, signed=True)
+        report = ids["addressed"]
+        assert report["finding"] not in answer
+        item = json.loads(answer)["record"]
+        assert set(item) == {"document_id", "patient_id", "version", "confirmed_version", "digest", "actor",
+                             "current", "marks", "recipient", "revision", "token"}
+        assert item["recipient"]["organization"] == "合成医院"
+        assert item["document_id"] == report["id"] and item["patient_id"] == ids["patient"]
+        assert all(item[key] == report[key] for key in ("version", "confirmed_version", "digest"))
+        return item
+
+    def save(op, allowed, item, **values):
+        body = dict(actor=item["actor"], id=item["document_id"], expected_version=item["version"],
+                    expected_digest=item["digest"], expected_revision=item["revision"],
+                    confirmed_version=item["confirmed_version"])
+        return homecare_api.write(db, route + "." + op, body | values, registry=REGISTRY, allowed=allowed,
+                                  actor_context=scoped.session(item["actor"]))["record"]
+
+    shown, hidden = state(inside, {11}), state(outside, {12})
+    assert shown["token"] and hidden["token"]
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        save("mark", {11}, hidden, token=hidden["token"])
+    with pytest.raises(ValueError, match="version_conflict"):
+        save("mark", {11}, shown, confirmed_version=shown["confirmed_version"] + 1, token=shown["token"])
+    with pytest.raises(ValueError, match="version_conflict"):
+        save("mark", None, shown, token=hidden["token"])
+    mark = save("mark", {12}, hidden, token=hidden["token"])
+    current = state(outside, {12})
+    assert current["current"] == mark["copy_id"]
+    for item in (shown, current):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            save("reverse", {11}, item, copy_id=mark["copy_id"])
+    with pytest.raises(ValueError, match="not_found"):
+        save("reverse", None, shown, copy_id=mark["copy_id"])
+    assert state(inside, {11})["marks"] == []
+    assert save("reverse", {12}, current, copy_id=mark["copy_id"])["reverses"] == mark["copy_id"]
+    assert state(outside, {12})["current"] is None
+
+
 def test_the_facility_sheet_only_says_there_is_a_resident_outside_the_launch(world):
     """The control for the probe above: the sheet really answers, and the mark is there without the restriction."""
     db, inside, _outside = world
@@ -347,7 +392,7 @@ def test_the_probe_reaches_every_patient_route(world):
     assert {route for route in asked if query(route, outside, {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
     assert {route for route in asked if not _marked(query(route, outside, None))} == {
-        "inference-run", "pharmacy/conversation-marks", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
+        "inference-run", "pharmacy/conversation-marks", "pharmacy/visit-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots", "document-review"}
 

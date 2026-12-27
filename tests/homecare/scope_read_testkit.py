@@ -1,14 +1,45 @@
 """合成患者の閲覧範囲を比べるため、訪問時の聞き取りから介入までを同じ職員で記録する。"""
 from datetime import date, timedelta
+from unittest.mock import patch
 
 import homecare_api
+import homecare_document_lifecycle as lifecycle
+import homecare_document_pipeline as pipeline
+import homecare_documents as documents
 import homecare_memos
 import homecare_visits
 import pharmacy_hearings
+import pharmacy_records_reports as reports
+import pharmacy_visit_report
+from homecare_document_context import ContextRequest, Recipient
+from homecare_store import transaction
 
 
 def session(actor):
     return {"staff_id": actor, "auth_method": "session", "resident": True}
+
+
+def confirmed_report(db, registry, actor, patient, organization, text, day):
+    """The copy belongs to one confirmed, addressed document, not to the chart or the old report table."""
+    visit = homecare_visits.create(db, registry, {"patient_id": patient, "staff_id": actor, "visit_date": day,
+                                  "kind": "pharmacy.home_visit", "status": "done", "start_time": "08:00"}, actor=actor)
+    finding = text + "の報告書だけに載せる所見"
+    request = ContextRequest(patient, pharmacy_visit_report.KIND, 1, visit_id=visit["visit_id"],
+                             recipient=Recipient(organization, relation="physician"))
+    with transaction(db):
+        record = reports.create_tx(db, {"visit_id": visit["visit_id"], "patient_id": patient,
+                                    "patient_specific": finding, "guidance": text}, actor=actor)
+        reports.confirm_tx(db, registry, record["record_id"], expected_version=record["version"], actor=actor)
+        draft = documents.open_draft_tx(db, registry, request, actor=actor)
+    key = draft["document_id"]
+    with patch("pharmacy_copy.generic_resolver", return_value=None), patch("pharmacy_drug_search.config", return_value={}):
+        result = pipeline.generate(db, registry, key, actor=actor)["document"]
+        with transaction(db):
+            confirmed = lifecycle.confirm_tx(db, registry, key, expected_version=result["version"],
+                                             expected_digest=result["digest"], actor=actor)
+    assert confirmed["values"]["patient_specific"] == finding
+    return {"id": key, "version": confirmed["version"], "confirmed_version": confirmed["confirmed_version"],
+            "digest": confirmed["digest"], "finding": finding}
 
 
 def prepare(db, registry, actor, patient, visit, text, day):
@@ -51,7 +82,8 @@ def requests(ids, actor, day):
     visit = dict(patient, visit=str(ids["visit"]), version=str(ids["visit_version"]), actor=str(actor))
     rx = dict(patient, prescription=str(ids["rx"]), version=str(ids["rx_version"]))
     problem = dict(patient, problem=str(ids["problem"]), version="1")
-    query = {"change-impact": rx, "change-reasons": rx, "hearings": patient, "hearing-organization": visit,
+    query = {"report-copy": {"id": str(ids["addressed"]["id"])},
+             "change-impact": rx, "change-reasons": rx, "hearings": patient, "hearing-organization": visit,
              "hearing-reuse": dict(patient, visit=visit["visit"], id=str(ids["fact"])),
              "home-observations": patient, "life-support": dict(patient, day=day), "life-timeline": dict(patient, day=day),
              "onsite-checks": dict(visit, handoff="1"), "problem-candidates": dict(problem, kind="prescription"),
