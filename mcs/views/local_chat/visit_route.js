@@ -27,7 +27,7 @@ const ROUTE_PLACE_REASONS = new Set(["missing_address", "missing", "stale", "unc
 
 // A read that failed changed nothing. Only these texts differ from the shared ones; a screen may add its own.
 const ROUTE_ERRORS = {
-  project_not_allowed: "患者の閲覧範囲が変わりました。訪問一覧を読み直してください。",
+  project_not_allowed: "患者の閲覧範囲が変わりました。訪問一覧を更新してください。",
   version_conflict: "計算の対象または位置が変わりました。地図を更新してからもう一度確認してください。",
   not_qualified: "地図を表示できる職員を選択してください。",
   route_unavailable: "出発地または道路データを確認するか、移動時間を手入力してください。",
@@ -861,7 +861,7 @@ function routeCard(date) {
     }
     if (normal.hidden) return;
     if (!places.editing() && !trial.editing()) return places.load(away, true);
-    notice.textContent = away + "「更新」で地図を読み直し、訪問順は再計算してください。";
+    notice.textContent = away + "「更新」を押して地図を確かめ、訪問順は再計算してください。";
   }
   const hidden = () => document.hidden ? hide() : resume();
   function unsubscribe() {

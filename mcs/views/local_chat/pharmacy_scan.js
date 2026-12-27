@@ -79,7 +79,7 @@ function openScan(patientId, onDraft, current, onClose) {
         hit.open = true;
         hit.querySelector("summary")?.focus();
       } catch {
-        if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴を読み直してください。";
+        if (valid()) status.textContent = "登録済みの処方を開けませんでした。処方履歴の表示を更新してください。";
       } finally {jump.disabled = false;}
     });
     registered.append(jump);

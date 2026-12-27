@@ -166,7 +166,7 @@ async function checkFacilityRounds() {
   const stop = uncertain.querySelectorAll("button").find(node => node.textContent === "巡回を取り消す");
   await stop.onclick(); await stop.onclick();
   assert.equal(sent.length, savedWrites + 1);
-  assert.match(content(uncertain), /結果を確認できませんでした[\s\S]*画面を読み直す/);
+  assert.match(content(uncertain), /結果を確認できませんでした[\s\S]*画面を更新する/);
   sandbox.reviewAction = priorReview;
   // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
   sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [
@@ -694,7 +694,7 @@ async function checkOfficeReloads() {
     assert.equal(writes, 1, "the read-back stays outside the disabled settings controls");
     assert.equal(repair.querySelector(".record-actions").disabled, true);
     assert.doesNotMatch(content(bar), /合成失敗/);
-    assert.ok(button(repair.querySelector(".record-result"), "画面を読み直す"));
+    assert.ok(button(repair.querySelector(".record-result"), "画面を更新する"));
     run("trackEditor")(repair, false);
     let stored = 1;
     sandbox.api = async kind => kind === "hc/settings" ?
@@ -1186,7 +1186,7 @@ async function checkRoundActualTimes() {
     assert.deepEqual([shown(review.first), shown(review.second)], [["10:02", "10:20", false], ["23:40", "00:25", true]]);
     answer({error: "version_conflict"}, false, 409);
     review.submit(); await review.answered;
-    assert.match(content(card), /画面を読み直す/);
+    assert.match(content(card), /画面を更新する/);
     const redrawn = run("roundCard")({...round, version: 4});
     assert.equal(kept(redrawn), true);
     review = open(redrawn);

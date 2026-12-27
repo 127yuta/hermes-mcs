@@ -99,7 +99,7 @@ async function checkBulkLinkConfirmOnce() {
   room.value = "13"; room.onchange(); page.links[1].click();
   await page.confirm.onclick();
   assert.equal(alert.getAttribute("role"), "alert");
-  assert.match(alert.textContent, /対応付けできたか確認できませんでした。「更新」で候補を読み直して/);
+  assert.match(alert.textContent, /対応付けできたか確認できませんでした。「更新」を押して候補を確かめて/);
   assert.doesNotMatch(page.message(), /保存しています|件を対応付けました|保存できませんでした/);
   assert.equal(view.querySelector(".batch-estimate").hidden, true);
   assert.equal(reason.value, "合成確認"); assert.equal(room.value, "13");
@@ -119,7 +119,7 @@ async function checkBulkLinkConfirmOnce() {
   assert.deepEqual(posts, [[11, 13], [12]]);
   // The access log refused the write before it began, so the reviewed form can be corrected.
   assert.equal(page.confirm.disabled, false); assert.equal(fresh.disabled, false);
-  assert.doesNotMatch(page.message(), /候補を読み直して/);
+  assert.doesNotMatch(page.message(), /候補を確かめて/);
   error = null;
   await page.confirm.onclick();
   assert.match(page.message(), /1 件を対応付けました/);

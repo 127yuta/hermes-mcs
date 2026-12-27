@@ -233,7 +233,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
       connectionFailed(true);
       throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
     }
-    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});
+    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」を押してください。"), {status: reply.status});
   }
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (kind === "session" && reply.ok) noteServerBuild(data?.build);
@@ -277,7 +277,7 @@ const errorTexts = {
   snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
   access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
   screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
-  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」で読み直してください。",
+  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」を押してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
@@ -497,7 +497,7 @@ function pendingSnapshot(latest) {
   if (latest) dismissDirectoryReturn();
   $("snapshot-update").hidden = !latest;
   $("refresh-label").hidden = Boolean(latest);
-  $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
+  $("refresh").title = latest ? "新しい内容があります。表示を更新する" : "公開済みの内容で表示を更新する";
 }
 // Use a single generation for the whole screen. Reuse the normal entry point so
 // identity, access checks, and the rows under a heading cannot age independently.
@@ -610,7 +610,7 @@ function checkPatientRead(project, data) {
   const channel = {project_id: data.project_id ?? project};
   if (Object.hasOwn(data, "project_ids")) channel.project_ids = data.project_ids;
   if (project !== state.project || !sameChannel(currentChannel(), channel) || !visibleChannel(channel)) {
-    throw new Error("選んだ患者の部屋と一致しません。「更新」で一覧から読み直してください。");
+    throw new Error("選んだ患者の部屋と一致しません。「更新」を押し、一覧から開き直してください。");
   }
 }
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
@@ -1143,7 +1143,7 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
     return selectPatient(patient, {fresh: true, firstPage, linked, info});
   } catch (error) {
     if (!current() || state.project) return;
-    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」を押してください。", project);
     fail(error);
   }
 }

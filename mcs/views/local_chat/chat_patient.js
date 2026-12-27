@@ -17,7 +17,7 @@ function chatReviewButton(cs) {
   button.onclick = () => {
     if (state.detailPatient?.cs === cs && state.detailOpener === button) return closeDetail();
     if (!chatColumnShown(cs) || !ready()) {
-      return showNotice("患者の列を読み直してから開いてください。");
+      return showNotice("患者の列を更新してから開いてください。");
     }
     return openChatReview(cs, button);
   };

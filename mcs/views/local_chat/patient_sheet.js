@@ -178,7 +178,7 @@ function sheetStamp(patientId, current) {
   const readAt = Date.now(), sameReader = patientReader(patientId, current);
   const active = () => stamp.isConnected && sameReader();
   const stamp = el("p", null, "hc-quiet sheet-stamp"), status = el("span", null, "", {role: "status"});
-  const again = el("button", "読み直す", "text-button", {type: "button"});
+  const again = el("button", "更新する", "text-button", {type: "button"});
   let reading = false;
   async function read({automatic = false} = {}) {
     if (reading || !active()) return;
@@ -195,7 +195,7 @@ function sheetStamp(patientId, current) {
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error) || [401, 403, 404].includes(error.status)) return invalidatePatient();
-      status.textContent = automatic ? "読み直せませんでした。前に読み込んだ内容を表示しています。"
+      status.textContent = automatic ? "更新できませんでした。前に読み込んだ内容を表示しています。"
         : "最新の内容を読み込めませんでした。前に読み込んだ内容を表示しています。";
       throw error;
     } finally {

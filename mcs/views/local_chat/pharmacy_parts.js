@@ -268,7 +268,7 @@ function pharmacyEvidence(label, read, refresh) {
       const value = await read();
       if (turn !== now || !details.isConnected) return;
       status.textContent = "";
-      result.replaceChildren(value || readProblem("表示後に記録が変わりました。最新の記録を読み直してください。", null, refresh));
+      result.replaceChildren(value || readProblem("表示後に記録が変わりました。画面を更新して最新の記録を確認してください。", null, refresh));
     } catch (error) {
       if (turn !== now || !details.isConnected) return;
       status.textContent = "";

@@ -76,7 +76,7 @@ function professionalEntry(patient, row, reload) {
     verify: ({record}) => record?.patient_id === patient.patient_id && Number.isSafeInteger(record.professional_id) && record.professional_id > 0,
     review: {title: "連携する他職種を確認", fields: [...fields, ["所属の記録", postTime(row.observed_at)]],
       description: "投稿時の所属です。現在もこの患者に関わる方か確認してください。", accept: "この患者に紐付ける"},
-    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
+    staleNotice: "患者情報、所属、または紐付けが変わりました。候補を更新してください。",
     saved: row.name + "をこの患者に紐付けました。",
   } : {
     op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},

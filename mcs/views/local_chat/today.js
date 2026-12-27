@@ -706,9 +706,10 @@ function noticeRow(card, row, undo) {
       else await hcPost("notice.ack", {values: choice}, {verify});
     } catch (error) {
       act.disabled = error.code === "outcome_unknown";
-      outcome.textContent = error.message || "記録できませんでした。";
+      outcome.textContent = act.disabled ? "保存結果を確認できませんでした。お知らせを更新して記録を確かめてください。" :
+        error.message || "記録できませんでした。";
       if (act.disabled) {
-        const reload = el("button", "お知らせを読み直す", "text-button");
+        const reload = el("button", "お知らせを更新する", "text-button");
         reload.onclick = () => loadNotices(card, {showAcked: undo, from: line});
         outcome.append(reload);
         if (document.activeElement === outcome) reload.focus();
@@ -966,7 +967,7 @@ function todayVisitLine(screenSignal, readHeader) {
     visits = target = null;
     label.textContent = "";
     line.replaceChildren(el("span", message, "state-note"),
-      el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: () => read()}));
+      el("button", "訪問予定を更新する", "text-button", {type: "button", onclick: () => read()}));
   }
   // The existing minute and foreground ticks move the clock without polling for patient data.
   line.updateVisit = () => {
@@ -1449,7 +1450,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
 
   function finishList(data, reread) {
     // A failed re-read is said so, and the pages to read stay as they were for the next try.
-    if (reread) list.append(itemReadProblem("続きを読み直せませんでした。", reread));
+    if (reread) list.append(itemReadProblem("続きを更新できませんでした。", reread));
     else if (sameReader()) place.pages = pages;
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));

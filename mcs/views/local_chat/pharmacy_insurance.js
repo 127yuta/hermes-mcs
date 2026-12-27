@@ -111,7 +111,7 @@ function periodEditor(patientId, reload, data, {insurance, row = null, endOnly =
         description: end ? "終了日当日までが対象です。" : "終了日は未定として記録します。"},
       failure: err => err.code === "coverage_overlap" || !insurance && err.code === "invalid_fields" &&
         err.fields.includes("started_on") && err.fields.includes("ended_on") ?
-        "別の期間と重なります。最新の記録を読み直して日付を確認してください。" : err.message});
+        "別の期間と重なります。表示を更新して最新の記録の日付を確認してください。" : err.message});
   };
   return form;
 }

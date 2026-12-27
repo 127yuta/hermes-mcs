@@ -106,7 +106,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
         el("strong", "現在の訪問"), el("p", [visitWhen(latest), kindLabel(latest.kind), VISIT_STATUS[latest.status], latest.staff_name || "担当未定"].join("　")),
         el("strong", "最新のメモ"), el("span", memoVersion(stored), "hc-quiet"), el("p", stored?.body || "記録なし", "hc-memo-old"));
       const resume = el("button", "確認して入力を続ける", "button", {type: "button"});
-      const reset = el("button", "下書きを破棄して読み直す", "button", {type: "button"});
+      const reset = el("button", "下書きを破棄して最新のメモに戻す", "button", {type: "button"});
       const continueEditing = discard => {
         target = latest;
         label = `${visitWhen(target)}の訪問メモ`;
@@ -119,7 +119,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
       resume.onclick = () => continueEditing(false);
       reset.onclick = async () => {
         if (await reviewAction({title: "下書きを破棄しますか", fields: [["訪問", visitWhen(latest)]],
-          description: "この訪問のメモを最新の内容に戻します。", accept: "破棄して読み直す"})) continueEditing(true);
+          description: "この訪問のメモを最新の内容に戻します。", accept: "破棄して最新のメモに戻す"})) continueEditing(true);
       };
       problem.textContent = moved ? "訪問の内容が変更されています。現在の訪問と下書きを確認してください。"
         : "下書きは上の入力欄に残っています。保存する前に最新のメモと見比べてください。";

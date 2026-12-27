@@ -44,7 +44,7 @@ function endAbsence(patient, row) {
 function samePeriod(row, period) {
   return period?.absence_id === row.absence_id && period.version === row.version;
 }
-const changedPeriod = () => ({notice: "不在の記録が変わりました。期間を読み直してください。", stale: true});
+const changedPeriod = () => ({notice: "不在の記録が変わりました。期間の表示を更新してください。", stale: true});
 function completeVisitPreview(visits, count) {
   return Array.isArray(visits) && visits.length === count &&
     visits.every(visit => Number.isSafeInteger(visit?.visit_id) && visit.visit_id > 0);

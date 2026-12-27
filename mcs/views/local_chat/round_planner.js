@@ -44,7 +44,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     if (request !== turn || !form.isConnected || hc.scope !== scope) return;
     if (!data) {choices.replaceChildren(readProblem("この日の入居者を読み込めませんでした。", null, residents)); return;}
     if (!matches(data)) {
-      choices.replaceChildren(readProblem("施設・ユニット・巡回日の組み合わせを確認できませんでした。施設を読み直してください。", null,
+      choices.replaceChildren(readProblem("施設・ユニット・巡回日の組み合わせを確認できませんでした。施設の一覧を更新してください。", null,
         () => leaveEditors(form, reload)));
       return;
     }
@@ -78,7 +78,7 @@ function roundForm(facility, reload = () => showFacilities(facility.facility_id,
     if (submit.disabled || !matches(seen)) return;
     const chosen = selected();
     if (chosen.some(pick => !scopeAllowsPatient(pick.row.patient_id))) {
-      save.message.textContent = "表示範囲が変わりました。入居者を読み直してください。"; return;
+      save.message.textContent = "表示範囲が変わりました。入居者の一覧を更新してください。"; return;
     }
     const values = {...formValues(form, spec), facility_id: facility.facility_id, unit_id: seen.unit_id, round_date: date.value,
       patient_ids: chosen.map(pick => pick.row.patient_id)};

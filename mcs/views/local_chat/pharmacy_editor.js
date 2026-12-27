@@ -24,7 +24,7 @@ function rxPatientReview(patientId, patient, includeAllergies = true) {
   return {expected_patient_id: patientId, expected_patient_version: patient.version,
     ...(includeAllergies && patient.allergies_digest ? {expected_allergies_digest: patient.allergies_digest} : {})};
 }
-const RX_PATIENT_CHANGED = "患者情報を確認できません。台帳を読み直してください。";
+const RX_PATIENT_CHANGED = "患者情報を確認できません。台帳の表示を更新してください。";
 function rxPatientHeading(patientId) {
   return el("p", rxPatient(patientId)[1], "rx-person");
 }
@@ -385,7 +385,7 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
       if (!active()) {confirm.disabled = error.code === "outcome_unknown"; return;}
       label.textContent = error.message;
       if (["version_conflict", "prescription_voided"].includes(error.code)) await rxResolveConflict(record, active, label, open, async () => {
-        label.textContent = "患者情報を読み直します。内容を確認してから再度確定してください。";
+        label.textContent = "患者情報の表示を更新します。内容を確認してから再度確定してください。";
         await form.querySelector(".rx-allergies").reload();
       });
       confirm.disabled = error.code === "outcome_unknown";
@@ -814,7 +814,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       retrySources = false;
       showSources();
       if (blocked) return;
-      if (retried) message.textContent = "前回の処方を読み直しました。" + sourceAdvice();
+      if (retried) message.textContent = "前回の処方の表示を更新しました。" + sourceAdvice();
       if (startFrom) {
         const start = availableSources().find(source => sameDoSource(source, startFrom));
         if (start) await doFrom(start);
@@ -935,7 +935,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         return;
       }
       if (!rxPatientMatches(selected, patient) || !rxPatientMatches(opened, patient)) {
-        message.textContent = "患者の情報が変わったため写していません。台帳を読み直してください。";
+        message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
         return;
       }
       // The patient snapshot used for this copy supersedes even a pending initial safety read.
@@ -1208,7 +1208,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   }, form, lock, openLatest);
   if (current) after.append(confirmation([]));
   function recheckPatient() {
-    const retry = el("button", "患者情報を読み直す", "text-button rx-reload-person", {type: "button"});
+    const retry = el("button", "患者情報の表示を更新する", "text-button rx-reload-person", {type: "button"});
     retry.onclick = async () => {
       if (busy || retry.disabled) return;
       retry.disabled = true;
@@ -1217,7 +1217,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       retry.disabled = false;
       if (form.reviewPatient()) {
         message.dataset.tone = "";
-        message.textContent = "患者情報を読み直しました。入力内容を確認してください。";
+        message.textContent = "患者情報の表示を更新しました。入力内容を確認してください。";
       }
       allergies.scrollIntoView?.({block: "center"});
     };

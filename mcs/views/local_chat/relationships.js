@@ -14,7 +14,7 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
       fresh = await api("hc/patient", {patient: patientId});
     } catch (error) {
       if (request === turn && current() && !preserveEditors(box, reload, title)) {
-        box.replaceChildren(readProblem(`${title}を読み直せませんでした。`, error, reload));
+        box.replaceChildren(readProblem(`${title}を更新できませんでした。`, error, reload));
       }
       return;
     }
@@ -22,7 +22,7 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     if (fresh.clinical_restricted || data.clinical_restricted) return showHcPatient(patientId, "edit");
     if (fresh.patient.version !== data.patient.version) {
       const read = () => showHcPatient(patientId, "edit");
-      box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報を読み直してから操作してください。", null, read));
+      box.replaceChildren(readProblem("患者の基本情報が変わりました。患者情報の表示を更新してから操作してください。", null, read));
       return;
     }
     if (linked) {

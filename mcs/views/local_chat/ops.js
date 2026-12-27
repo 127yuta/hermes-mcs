@@ -53,7 +53,7 @@ function renderStampAttempt(box, attempt) {
   heading.replaceChildren();
   if (!heading.hidden) heading.append(el("span", attempt.label));
   if (attempt.state === "confirmed" || attempt.refresh || (attempt.state === "unknown" && !recheck)) {
-    const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプを読み直す"});
+    const refresh = el("button", "更新", "text-button stamp-refresh", {type: "button", title: "投稿とスタンプの表示を更新する"});
     refresh.onclick = () => $("refresh").click();
     status.append(refresh);
   }
@@ -96,7 +96,7 @@ function stampRestriction() {
   if (hc.stamps === "sending_disabled") return {cause: "送信設定を確認", message: canManageStampOperators() ?
     "事業所の設定で送信者とMCSアカウントの設定状況を確認してください。" :
     "スタンプを送信できません。管理者に送信設定とMCSアカウントの確認を依頼してください。"};
-  return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を読み直してください。"};
+  return {cause: "送信可否が不明", message: "スタンプの送信可否を確認できません。画面を更新してください。"};
 }
 
 // A permission change replaces just the stamp controls, including on a cached reply when it returns.
@@ -207,7 +207,7 @@ function buildStampControls(row, room) {
   else if (row.body_state !== "full") problem = "投稿の本文を取得できていないためスタンプを送信できません。";
   else if (!row.stamps) problem = "スタンプの取得後に送信できます。";
   else if (row.stamps.own_state === "unknown") problem = "自分のスタンプを特定できません。MCSの元の投稿で確認してください。";
-  else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を読み直してからスタンプを選んでください。";
+  else if (!row.generation_id) problem = "投稿の取得時点が不明です。画面を更新してからスタンプを選んでください。";
   if (problem) return el("span", problem, "stamp-unavailable");
   const box = stampPanel(row), choices = box.querySelector(".stamp-controls");
   const self = row.stamps.self || "";

@@ -31,7 +31,7 @@ function generationReview(patient, row, days, create) {
 }
 async function seriesDecision(patient, row, action) {
   const preview = await api("hc/series", {patient: patient.patient_id, id: row.series_id, action});
-  if (preview.version !== row.version) return {notice: "繰り返しの条件が変わっています。一覧を読み直してください。", stale: true};
+  if (preview.version !== row.version) return {notice: "繰り返しの条件が変わっています。一覧を更新してください。", stale: true};
   const body = {id: row.series_id, expected_version: row.version};
   if (action === "generate") {
     if (!preview.days.length) return {notice: "今回追加できる訪問日はありません。登録済みの日と除外日は追加されません。"};

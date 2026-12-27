@@ -62,7 +62,7 @@ function planSources(plan) {
   return pharmacyEvidence("処方の違いと訪問記録を参照", async () => {
     const data = await api("hc/pharmacy/care-plan-review", planQuery(plan));
     if (data.base.plan_id !== plan.plan_id || data.base.version !== plan.version || data.base.patient_id !== plan.patient_id)
-      throw new Error("計画が変わりました。画面を読み直してください。");
+      throw new Error("計画が変わりました。画面を更新してください。");
     const view = el("div", null, "plan-compare", el("h4", "直近の処方と前回の処方"),
       data.prescription && kv([["直近", rxComparisonLabel(data.prescription)],
         ["比較元", rxComparisonLabel(data.previous)]]),

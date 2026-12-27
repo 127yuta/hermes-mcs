@@ -30,9 +30,9 @@ const PATIENT_GROUPS = [
 const PATIENT_FORM = PATIENT_GROUPS.flatMap(([, fields]) => fields);
 const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記録はすでに更新されています。入力した内容は残しています。最新の記録を確認してください。",
   offboarding_changed: "退職前の残存状況が変わったため、保存していません。もう一度「保存」を押して最新の件数を確認してください。",
-  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。読み直してください。",
+  already_linked: "この患者か MCS の患者は、すでに別の相手と対応付けられています。", identity_already_linked: "この外部の利用者IDは、すでに別の職員に登録されています。", not_linked: "対応付けが見つかりません。表示を更新してください。",
   already_assigned: "この職員はすでにこの役割の担当です。", admin_required: "この操作は管理者だけができます。",
-  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。最新のケアチームを読み直してください。",
+  not_qualified: "この役割に必要な資格を持つ在籍中の職員を選んでください。", visit_cancelled: "取消しになった訪問には書けません。", role_not_allowed: "この役割は今は使えません。", still_assigned: "担当を持っています。先に担当を交代するか外してください。", team_changed: "ほかの人が先に担当を変えました。表示を更新してケアチームを確認してください。",
   auth_required: "この操作は常駐ログインが必要です",
   visit_not_qualified: "この種類の訪問を「実施」にできるのは、必要な資格を持つ職員だけです。記録する人と訪問した職員を確かめてください。",
   visit_warnings_changed: "注意事項が変わったため、保存していません。入力内容はそのままです。もう一度確認してください。",
@@ -57,21 +57,21 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   resident_required: "この画面では、この設定を変更できません。職員認証付きのまちそいを開いて変更するか、管理者に依頼してください。",
   reason_required: "理由を入力してください。",
   project_not_allowed: "この患者を見る権限がありません。必要なら管理者に担当の追加を依頼してください。",
-  bad_request: "この操作は受け付けられませんでした。画面を読み直してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
+  bad_request: "この操作は受け付けられませんでした。画面を更新してから、もう一度やり直してください。", bad_scope: "この範囲は選べません。",
   already_resident: "この患者はその日にほかの入居が続いています。先に退去を記録してください。",
   already_absent: "すでに登録されている不在期間と重なっています。開始日と最終日を確認してください。",
-  already_decided: "この候補はすでに採用か不採用が決まっています。読み直してください。",
+  already_decided: "この候補はすでに採用か不採用が決まっています。表示を更新してください。",
   no_open_absence: "終了日を移せる入院の期間が見つかりません。患者の入院の記録を確かめてください。",
-  round_not_planned: "この巡回はすでに実施か取り消しになっています。読み直してください。",
+  round_not_planned: "この巡回はすでに実施か取り消しになっています。表示を更新してください。",
   round_has_done_visits: "実施済みの訪問がある巡回は取り消せません。",
-  round_already_planned: "同じ施設・ユニット・日付・開始時刻の巡回がすでに登録されています。画面を読み直して確かめてください。",
+  round_already_planned: "同じ施設・ユニット・日付・開始時刻の巡回がすでに登録されています。画面を更新して確かめてください。",
   round_has_no_visits: "この巡回の訪問はすべて中止になっているため、実施済みにできません。取り消すか、入居者を追加してください。",
   unit_in_use: "このユニットにはまだ入居者がいます。先にユニットを移すか退去を記録してください。",
   facility_in_use: "この施設にはまだ入居者がいます。先に退去を記録してください。",
-  batch_stale: "確認のあとで予定が変わりました。読み直してから、もう一度確かめてください。",
+  batch_stale: "確認のあとで予定が変わりました。表示を更新してから、もう一度確かめてください。",
   batch_already_reverted: "このまとめ操作は、すでに元に戻されています。",
   batch_revert_not_allowed: "このまとめ操作は元に戻せません。",
-  batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。読み直して確かめてください。",
+  batch_nothing_to_revert: "元に戻せる訪問予定が残っていません。表示を更新して確かめてください。",
   route_unavailable: "訪問ルートの設定を確認してください。", route_failed: "端末内で計算を完了できませんでした。訪問先を絞るか、移動時間を手入力してください。",
   route_busy: "ほかのルートを計算中です。少し待ってから、もう一度押してください。",
   route_timeout: "道路の計算が時間内に終わりませんでした。もう一度押すと、続きから計算します。",
@@ -80,7 +80,7 @@ const HC_ERRORS = {screen_changed: screenChanged, version_conflict: "この記�
   payload_too_large: "対象の件数が多すぎます。職員か患者の範囲を絞ってください。",
   too_many_stops: "1日の訪問が多すぎてルートを作れません。職員ごとに分けてください。",
   keyperson_required: "優先連絡先がキーパーソンの患者では、連絡の順が1番の人に電話番号が要ります。先にキーパーソンを登録するか、優先連絡先を変えてください。",
-  allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。最新の内容を読み直してください。",
+  allergy_rows_exist: "この種類に登録があります。「確認してなし」は保存していません。表示を更新して最新の内容を確認してください。",
   too_many_keypersons: "キーパーソンは1人の患者につき10人までです。",
   output_unknown: "この帳票・形式・項目の組は出力できません。", output_unencodable: "選んだ文字コードでは表せない字があります。UTF-8を選ぶか、字を確かめてください。"};
 // These POSTs look something up, or end the session: nothing the navigation counts is changed by them.
@@ -96,7 +96,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
   const options = signal && ROUTE_LOOKUPS.has(op) ? {signal} : {binary: upload};
   const {ok, unknown, data, status} = await csrfPost(`api/hc/${op}`, upload ? body : {...body, actor: hc.actor}, hc.csrf, options);
   if (unknown || ok && ((upload && (!data.ok || !data.record?.file_id)) || (verify && !verify(data)))) {
-    throw Object.assign(new Error("保存結果を確認できませんでした。画面を読み直して、記録を確かめてください。"),
+    throw Object.assign(new Error("保存結果を確認できませんでした。画面を更新して、記録を確かめてください。"),
       {code: "outcome_unknown", fields: []});
   }
   if (!ok) {
@@ -240,7 +240,7 @@ const personText = (name, relation) => name ? `${name}${relation ? `（${relatio
 
 async function refreshAfterWrite(reload, saved = true) {
   // A change that was saved stays saved; a failed re-read says so instead of looking like a failed change.
-  try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を読み直せませんでした。更新して確認してください。"} : error);}
+  try {await reload();} catch (error) {fail(saved ? {message: "保存しました。画面を更新できませんでした。もう一度更新して確認してください。"} : error);}
 }
 
 // A write started from one patient's screen goes on only while the screen still shows that patient, in the scope and as
@@ -261,8 +261,8 @@ function recordActions(label, reload, refreshScope = null) {
   const controls = el("fieldset", null, "record-actions", {"aria-label": label});
   const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
   const box = el("div", null, "record-operations", controls, message);
-  const readBack = () => {
-    message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(readCurrent, false)}));
+  const readBack = (label = "画面を更新する") => {
+    message.append(el("button", label, "text-button", {type: "button", onclick: () => refreshAfterWrite(readCurrent, false)}));
     message.focus();
   };
   let busy = false;
@@ -335,9 +335,9 @@ function recordActions(label, reload, refreshScope = null) {
           "batch_already_reverted", "batch_nothing_to_revert", "already_ended", "already_decided", "overlapping_period",
           "already_confirmed", "not_confirmed", "already_provided", "document_not_editable", "not_correcting"].includes(error.code) ||
           error.code === "invalid_fields" && error.fields.includes("expected_digest");
-        message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。最新の記録を読み直してください。" :
+        message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
           failure ? failure(error) : error.message;
-        if (stale || error.code === "outcome_unknown") readBack();
+        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : undefined);
         else controls.disabled = false;
         return;
       } finally {release?.();}
@@ -379,7 +379,7 @@ function recordActions(label, reload, refreshScope = null) {
       controls.inert = false;
       busy = false;
       if (box.isConnected && actor !== hc.actor) {
-        message.textContent = controls.disabled ? "操作者が変わりました。最新の記録を読み直して結果を確認してください。" :
+        message.textContent = controls.disabled ? "操作者が変わりました。画面を更新して、記録の内容を確認してください。" :
           "操作者が変わったため、変更を中止しました。";
         if (controls.disabled) readBack();
       }
@@ -533,10 +533,10 @@ function historyPages(list, first, render, fetchPage, label, current, reload = n
       const retry = async () => {
         if (!current() || !box.isConnected) return;
         try {await reload();}
-        catch (error) {feedback.replaceChildren(readProblem("履歴を読み直せませんでした。", error, retry));}
+        catch (error) {feedback.replaceChildren(readProblem("履歴を更新できませんでした。", error, retry));}
       };
       more.remove();
-      feedback.replaceChildren(readProblem("表示中に履歴が変わりました。先頭から読み直してください。", null, retry));
+      feedback.replaceChildren(readProblem("表示中に履歴が変わりました。先頭から表示を更新してください。", null, retry));
       return feedback.querySelector("button");
     }
     // A visit expands into two table rows. Count records for the API, but
@@ -1923,10 +1923,10 @@ async function loadScopeBar(facilities = null) {
     renderScreenNav();
     installAccountMenu();
     shell.heading("範囲を選んでください");
-    hcMain(el("p", "リンクの範囲を確認できませんでした。「更新」で読み直すか、表示する患者の範囲を選び直してください。", "state-note"));
+    hcMain(el("p", "リンクの範囲を確認できませんでした。「更新」を押すか、表示する患者の範囲を選び直してください。", "state-note"));
     return false;
   }
-  if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
+  if (unavailable) scopeNote("施設の一覧は取得できませんでした。「更新」を押してください。");
   select.onchange = async () => {
     if ($("hc-account").contains(select)) closeAccountMenu(true);
     if (!await applyScope(select.value, {fromPicker: true})) return;
@@ -1998,7 +1998,7 @@ async function refreshAssignments() {
       hc.scope !== "mine" || scopeResolved !== hc.scopeResolved || closingSession) return true;
   if (sameAssignments(resolved)) return false;
   installScope("mine", resolved);
-  if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」で読み直してください。");
+  if (!resolved) scopeNote("担当範囲を確認できませんでした。「更新」を押してください。");
   const redraw = () => setScreen(hc.mode, hc.mode === "patients" && hc.patient != null ? {patient: hc.patient} : {});
   if (preserveEditors(hc.page, redraw, "担当範囲")) {
     closePrintSheet();
@@ -2224,7 +2224,7 @@ function linkReviewForm(patients, current, loadTime) {
         const known = row?.project === item.room.project_id && typeof row.ok === "boolean";
         if (!known || !row.ok) item.tr.dataset.link = "failed";
         item.note.textContent = !known ? "結果を確認できませんでした。"
-          : row.ok ? "対応付けました。" : `対応付けできませんでした。${HC_ERRORS[row.error] || "読み直して確認してください。"}`;
+          : row.ok ? "対応付けました。" : `対応付けできませんでした。${HC_ERRORS[row.error] || "更新して確認してください。"}`;
       }
       const complete = rows.every(({patient, project}) => {
         const row = results.get(patient);
@@ -2232,12 +2232,12 @@ function linkReviewForm(patients, current, loadTime) {
       });
       const linked = rows.filter(row => results.get(row.patient)?.ok).length;
       const outcome = complete ? `${linked} 件を対応付けました。` + (linked < rows.length ? `${rows.length - linked} 件は失敗しました。各行で理由を確認してください。` : "")
-        : "結果を確認できませんでした。「更新」で候補を読み直して確かめてください。";
+        : "結果を確認できませんでした。「更新」を押して候補を確かめてください。";
       const refreshing = batchNow();
       const loaded = await batchStep(summary, `${outcome}　2/2　患者一覧を更新しています…`, loadHcPatients);
       if (!current()) return;
       summary.textContent = outcome;
-      if (loaded === false) message.textContent = "患者一覧は読み直せませんでした。";
+      if (loaded === false) message.textContent = "患者一覧は更新できませんでした。";
       else batchTimes.linkReload = batchNow() - refreshing;
     } catch (error) {
       if (!current()) return;
@@ -2245,7 +2245,7 @@ function linkReviewForm(patients, current, loadTime) {
       settled ||= error.code === "outcome_unknown" || error.code === "storage_unavailable";
       if (!settled) lock(false);
       else summary.textContent = "";
-      message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」で候補を読み直して確かめてください。" : error.message;
+      message.textContent = settled ? "対応付けできたか確認できませんでした。「更新」を押して候補を確かめてください。" : error.message;
     }
   };
   return [table, summary, timing, form, message, firstConflict];
@@ -3042,7 +3042,7 @@ async function initHomecare() {
         const choices = readPlaces().then(rows => {
           if (closingSession || revision !== facilityOptionsRevision) return;
           if (rows) $("hc-scope").append(...facilityScopeChoices(rows.items || []));
-          else if (hc.scope === "all" && $("hc-scope").value === "all") scopeNote("施設の一覧は取得できませんでした。「更新」で読み直せます。");
+          else if (hc.scope === "all" && $("hc-scope").value === "all") scopeNote("施設の一覧は取得できませんでした。「更新」を押してください。");
         });
         await Promise.all([opening, choices]);
       } else await opening;
@@ -3053,7 +3053,7 @@ async function initHomecare() {
     if (state.generation && !state.pipeline) await checkSnapshotGeneration();
   } catch (error) {
     if (closingSession) return;
-    patientUnavailable("画面を開けませんでした", "「更新」で読み直してください。");
+    patientUnavailable("画面を開けませんでした", "「更新」を押してください。");
     fail(error);
   }
 }

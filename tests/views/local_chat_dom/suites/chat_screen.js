@@ -782,7 +782,7 @@ async function checkChatRepliesContinuation() {
     assert.deepEqual(asked, [{cursor: null, replies_cursor: "r1"}], "a stale replies cursor reads nothing more on its own");
     assert.equal(ids(), "10,50,9,51,8", "the loaded posts stay");
     assert.ok(button().hidden, "the void replies cursor is not offered again");
-    assert.match(content(feedEl().querySelector(".chat-window-moved")), /「更新」で読み直してください/);
+    assert.match(content(feedEl().querySelector(".chat-window-moved")), /「更新」を押してください/);
     respond = () => firstPage;
     await run("refreshChatDeck()");
     await flush();

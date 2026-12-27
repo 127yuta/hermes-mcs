@@ -549,7 +549,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   chatOriginalDensity(content, cs, card.dataset.message, density);
   // A text not fetched yet says how to read it again (#1066); the body itself stays as the post card draws it.
   if (chatRowBasis(row) === "unfetched") {
-    const retry = el("p", "収集が進んだあと、「更新」で本文を読み直せます。", "state-note chat-body-retry");
+    const retry = el("p", "収集が進んだあと、「更新」を押すと本文を確認できます。", "state-note chat-body-retry");
     if (footer) footer.before(retry);
     else content.append(retry);
   }
@@ -1309,7 +1309,7 @@ function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
   let limitNote = posts.querySelector(".chat-post-limit");
   if (limitReached) {
     if (!limitNote) {
-      const again = el("button", "最新から読み直す", "text-button chat-post-limit-reset", {type: "button"});
+      const again = el("button", "最新の投稿から更新する", "text-button chat-post-limit-reset", {type: "button"});
       again.dataset.focusKey = "post-limit-reset";
       again.onclick = () => {
         if (document.activeElement === again) chatFocusHead(cs);
@@ -1363,7 +1363,7 @@ function syncChatColumnTail(cs, split = chatFilterSplit(cs)) {
   let movedNote = posts.querySelector(".chat-window-moved");
   if (cs.windowMoved && !cs.error) {
     if (!movedNote) {
-      movedNote = el("p", "表示中の内容が更新されたため、これより前を読み込めませんでした。「更新」で読み直してください。",
+      movedNote = el("p", "表示中の内容が更新されたため、これより前を読み込めませんでした。「更新」を押してください。",
         "chat-window-moved state-note", {role: "status"});
       more.before(movedNote);
     }
@@ -2609,7 +2609,7 @@ function fillChatVisitResults(wrap, cs, box, periodNow) {
     wrap.append(el("p", "この部屋には複数の患者が対応付いているため、誰の訪問を基準にするか決められません。期間を選ぶと、その期間の変化を表示します。", "state-note"));
   } else if (stateNow.status === "error") {
     const retry = () => {chatStopVisitChanges(cs); syncChatVisitChanges(cs, box);};
-    wrap.append(readProblem(stateNow.moved ? "表示中の内容が更新されたため、変化の続きを確認できませんでした。最初から読み直してください。"
+    wrap.append(readProblem(stateNow.moved ? "表示中の内容が更新されたため、変化の続きを確認できませんでした。最初から表示を更新してください。"
       : "訪問後の変化を確認できませんでした。", stateNow.moved ? null : stateNow.error, retry));
   } else {
     const panel = stateNow.panel;

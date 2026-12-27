@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "「更新する」と表示し、どの情報を取り直すかを明示",
+  "summary": "患者情報や訪問予定などで、表示を新しくするボタンと案内を「更新する」にそろえました。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問準備では「投稿だけ更新する」、録音の欄では「会話の文字を更新する」を押すと、その欄の内容を確認できます。",
+    "提供の記録で確定版を確認し直すときは、欄内の「確定版の表示を更新する」を使います。入力した方法、日付、メモは残ります。",
+    "保存や送信の結果が分からないときは、再操作の前に記録を確認してください。保存、送信、既読、承認の条件は変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "mcs/views/local_chat/visit_transcript.js",
+    "mcs/views/local_chat/document_delivery.js",
+    "docs/specs/interaction-model.md"
+  ]
+}

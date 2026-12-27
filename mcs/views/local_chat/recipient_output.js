@@ -151,7 +151,7 @@ function buildRecipientOutput(view, target, data, reopen) {
           accept: "発行して印刷へ"},
         onResult: ({issued}) => {
           if (!issued || issued.month !== month || issued.rows?.length !== schedule.length) {
-            action.message.textContent = "発行結果を確認できません。再発行せず画面を読み直してください。";
+            action.message.textContent = "発行結果を確認できません。再発行せず画面を更新してください。";
             action.controls.disabled = true; return;
           }
           showNotice("発行を記録しました。渡した後に、別途記録を残せます。", "done");

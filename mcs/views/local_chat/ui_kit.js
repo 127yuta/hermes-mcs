@@ -751,7 +751,7 @@ function readProblem(label, error, retry, current = null) {
   }
   return notice;
 }
-function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押してください。"; $("error").hidden = false;}
 function clearPageError() {
   const banner = $("error");
   banner.hidden = true;

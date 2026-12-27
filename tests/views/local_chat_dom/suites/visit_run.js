@@ -614,7 +614,7 @@ async function checkPreparationPosts(host, open) {
     await posts.ontoggle();
     assert.equal(briefs, 1);
     assert.match(content(posts), /投稿を確認できません/);
-    const retry = button(posts, "投稿だけ読み直す");
+    const retry = button(posts, "投稿だけ更新する");
     assert.ok(retry, "a failed preparation read must offer a local retry");
     retry.focus();
     let resume;
@@ -643,14 +643,14 @@ async function checkPreparationPosts(host, open) {
       response = () => broken;
       await posts.ontoggle();
       assert.doesNotMatch(content(posts), /合成の返信待ち|施設で共有する/);
-      assert.ok(button(posts, "投稿だけ読み直す"));
+      assert.ok(button(posts, "投稿だけ更新する"));
     }
     state.generation = snapshot.generation_id;
     response = () => ({...result, data: {...data, since: 1}});
     await posts.ontoggle();
     assert.doesNotMatch(content(posts), /合成の返信待ち/);
     response = () => result;
-    await button(posts, "投稿だけ読み直す").onclick();
+    await button(posts, "投稿だけ更新する").onclick();
     assert.equal(document.activeElement, other);
     assert.match(content(posts), /合成の返信待ち/);
     assert.equal(content(posts).split("施設で共有する").length, 2);
@@ -662,7 +662,7 @@ async function checkPreparationPosts(host, open) {
       await stopped.ontoggle();
       await stopped.ontoggle();
       assert.equal(briefs, before + 1);
-      assert.doesNotMatch(content(stopped), /合成の返信待ち|投稿だけ読み直す/);
+      assert.doesNotMatch(content(stopped), /合成の返信待ち|投稿だけ更新する/);
       assert.match(content(stopped), /訪問を開き直し/);
       await button(host, "閉じる").onclick();
     }
@@ -690,7 +690,7 @@ async function checkPreparationPosts(host, open) {
         await discarded.ontoggle();
         assert.equal(state.generation, null, "check the patient and the rendered rooms before adopting a snapshot");
         assert.match(content(discarded), /丸い矢印/);
-        assert.doesNotMatch(content(discarded), /合成の別室|投稿だけ読み直す/);
+        assert.doesNotMatch(content(discarded), /合成の別室|投稿だけ更新する/);
         await button(host, "閉じる").onclick();
       }
       sandbox.api = stub;
@@ -700,18 +700,18 @@ async function checkPreparationPosts(host, open) {
         sandbox.fetch = async () => reply({...result, snapshot: {generation_id: id}});
         await newer.ontoggle();
         assert.equal(state.generation, null);
-        assert.ok(button(newer, "投稿だけ読み直す"));
+        assert.ok(button(newer, "投稿だけ更新する"));
       }
       state.generation = "visit-2";
       sandbox.fetch = async () => reply({error: "cursor_scope_or_generation_changed"}, false, 409);
       await newer.ontoggle();
-      assert.ok(button(newer, "投稿だけ読み直す"));
+      assert.ok(button(newer, "投稿だけ更新する"));
       let reads = 0;
       sandbox.fetch = async () => {reads++; return reply(result);};
       await newer.ontoggle(); await newer.ontoggle();
       assert.equal(reads, 1);
       assert.match(content(newer), /「更新」/);
-      assert.doesNotMatch(content(newer), /合成の返信待ち|投稿だけ読み直す/);
+      assert.doesNotMatch(content(newer), /合成の返信待ち|投稿だけ更新する/);
       state.generation = snapshot.generation_id;
       await newer.ontoggle();
       assert.equal(reads, 2);

@@ -21,7 +21,7 @@ const TRANSCRIPT_STATE = {
 const TRANSCRIPT_GAP = "この録音には届いていない区間があります。";
 // Why the sound is gone is never told apart: a period that ran out and a withdrawn consent read the same.
 const TRANSCRIPT_GONE = "音声は保存期間が過ぎたか取り消されたため聞けません。";
-const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。読み直してください。";
+const TRANSCRIPT_CHANGED = "会話の文字が新しくなりました。「会話の文字を更新する」を押してください。";
 // The text and the sound are for a signed-in staff member's device (owner, 2026-12-24).
 const TRANSCRIPT_SIGN_IN = "会話の文字と音声は、職員認証でサインインした端末で見られます。";
 const TRANSCRIPT_MARK = {drug: "薬", number: "数", date: "日付"};
@@ -155,7 +155,7 @@ function visitTranscript(visit, patient) {
       box.hidden = !drawn.length;
       // A text still being made, or one that changed under a pointer, is read again from here.
       head.replaceChildren(el("h4", "会話の文字"),
-        el("button", "読み直す", "text-button", {type: "button", onclick: () => {say(""); reload();}}));
+        el("button", "会話の文字を更新する", "text-button", {type: "button", onclick: () => {say(""); reload();}}));
       await Promise.all(drawn.filter(item => item.row.state === "ready").map(item => more(item)));
       return drawn;
     })().catch(() => null);
@@ -169,7 +169,7 @@ function visitTranscript(visit, patient) {
     section.append(el("p", `${fmt(row.created_at, {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"})} からの録音 ・ ${transcriptTime(row.samples)}`, "transcript-recording-head"));
     if (TRANSCRIPT_STATE[row.state]) section.append(el("p", TRANSCRIPT_STATE[row.state], "state-note"));
     if (row.state === "unprocessed" && !row.retryable) {
-      section.append(el("p", "準備が整ったら「読み直す」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
+      section.append(el("p", "準備が整ったら「会話の文字を更新する」を押し、「文字にする」を選んでください。訪問メモも入力できます。", "state-note"));
     }
     if (row.has_gap) section.append(el("p", TRANSCRIPT_GAP, "state-note"));
     if (row.retryable) section.append(el("div", null, "schedule-buttons",
@@ -200,12 +200,12 @@ function visitTranscript(visit, patient) {
         after: item.items.length ? item.items[item.items.length - 1].n : null}), {signal: item.signal});
     } catch (error) {
       if (!current()) return false;
-      say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。読み直してください。");
+      say(error?.code === "not_found" ? TRANSCRIPT_CHANGED : "会話の文字を読めませんでした。「会話の文字を更新する」を押してください。");
       return false;
     }
     if (!current()) return false;
     if (!Array.isArray(page?.items)) {
-      say("会話の文字を読めませんでした。読み直してください。");
+      say("会話の文字を読めませんでした。「会話の文字を更新する」を押してください。");
       return false;
     }
     if (item.marks === null) item.marks = await transcriptMarks(item.row);

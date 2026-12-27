@@ -20,10 +20,10 @@ const DOCUMENT_PROBLEMS = {
   link_changed: "患者の対応付けが変わりました。対応付けを確かめてから「下書きを作り直す」を押してください。",
   invalid_binding: "下書きの元の記録を確かめられません。「下書きを作り直す」を押してください。",
   drafter_unavailable: "この文書の種類は今は作り直せません。管理者に確認してください。",
-  generation_running: "下書きを作成中です。しばらくしてから読み直してください。",
+  generation_running: "下書きを作成中です。しばらくしてから表示を更新してください。",
   locked_item: "記録から作る欄は直接変えられません。元の記録を直してから下書きを作り直してください。",
-  item_not_allowed: "この宛先に出せない欄が含まれています。画面を読み直してください。",
-  invalid_instance: "入力の形が合わない欄があります。画面を読み直して入力を確かめてください。",
+  item_not_allowed: "この宛先に出せない欄が含まれています。画面を更新してください。",
+  invalid_instance: "入力の形が合わない欄があります。画面を更新して入力を確かめてください。",
   document_too_large: "文書全体が長すぎます。長い欄を短くしてください。",
   not_qualified: "この欄の保存やこの文書の確定には、必要な資格（確定では担当も）が要ります。資格を持つ職員が操作してください。",
 };
@@ -325,8 +325,8 @@ function documentNotices(record) {
   }
   if (codes.includes("drafter_unavailable")) return "この文書の種類は今は作り直せません。読むことはできます。";
   if (codes.length) return canDraftClinical() && EDITABLE_DOCUMENT.includes(record.status) ?
-    "元の記録を確かめられません。「下書きを作り直す」を押すか、画面を読み直してください。" :
-    "元の記録を確かめられません。画面を読み直してください。";
+    "元の記録を確かめられません。「下書きを作り直す」を押すか、画面を更新してください。" :
+    "元の記録を確かめられません。画面を更新してください。";
   return "";
 }
 
@@ -487,7 +487,7 @@ async function documentCompare(held, draft, original, texts, readFresh, shown, r
       JSON.stringify(latest.period) !== JSON.stringify(held.period) || JSON.stringify(latest.items) !== JSON.stringify(held.items)) {
     return {notice: "文書の対象か様式が変わりました。入力は残っています。内容を控えて、対象の文書を開き直してください。"};
   }
-  if (!EDITABLE_DOCUMENT.includes(latest.status)) return {notice: "この文書は確定か取り下げになりました。画面を読み直してください。"};
+  if (!EDITABLE_DOCUMENT.includes(latest.status)) return {notice: "この文書は確定か取り下げになりました。画面を更新してください。"};
   const saved = texts(latest.values);
   const differences = patientDifferences(original, saved, draft, shown);
   const recipient = documentRecipientChange(held, latest, differences.node);
@@ -687,7 +687,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       description: "記録から作る欄を、今の記録から作り直します。人が書いた欄はそのまま残ります。", accept: generate.textContent},
     progress: "下書きを作っています…", failure,
     onResult: async data => {
-      if (!belongs(data?.document)) {action.message.textContent = "作成の結果を確かめられません。画面を読み直してください。"; return;}
+      if (!belongs(data?.document)) {action.message.textContent = "作成の結果を確かめられません。画面を更新してください。"; return;}
       await load({focus: "heading"});
     }}, scope()));
   const confirm = button("確定する", record.generated);
@@ -706,7 +706,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     const changed = blocked();
     if (changed) return {notice: changed};
     if (!belongs(fresh) || fresh.version !== live.record.version || fresh.digest !== live.record.digest) {
-      return {notice: "表示の後に文書が変わりました。読み直してから確定してください。", stale: true};
+      return {notice: "表示の後に文書が変わりました。表示を更新してから確定してください。", stale: true};
     }
     if (fresh.missing?.length) {
       // The form is held until this answer ends; the summary takes the focus once it is released.
@@ -722,7 +722,7 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
       progress: "確定しています…", failure, blocked, hold: () => holdDocumentConfirmations([fresh]),
       onResult: async data => {
         if (!belongs(data?.record) || data.record.status !== "confirmed") {
-          action.message.textContent = "確定の結果を確かめられません。確定し直さず、画面を読み直してください。";
+          action.message.textContent = "確定の結果を確かめられません。確定し直さず、画面を更新してください。";
           action.controls.disabled = true;
           return;
         }

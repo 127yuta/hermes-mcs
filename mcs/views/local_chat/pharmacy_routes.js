@@ -290,7 +290,7 @@ function routeConfirmation(plan, request, substitute, reload, expired, screen) {
     failure: error => {
       if (error.code === "outcome_unknown") {
         screen.unconfirmed(actions.message);
-        return `${longDay(plan.date)}　${staffLabel(plan.staff_id)}　訪問予定に反映できたか確認できません。画面を読み直して予定を確認してください。`;
+        return `${longDay(plan.date)}　${staffLabel(plan.staff_id)}　訪問予定に反映できたか確認できません。画面を更新して予定を確認してください。`;
       }
       if (error.code === "route_plan_expired") expired();
       return routeFailure(error, {...SUGGEST_ERRORS, other: error.message});
@@ -528,7 +528,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
     } catch (error) {
       if (!active()) return;
       if (routeRevoked(error)) reset();
-      status.textContent = routeFailure(error, SUGGEST_ERRORS) + (refreshPanel ? "「候補を更新」で読み直してください。" : "");
+      status.textContent = routeFailure(error, SUGGEST_ERRORS) + (refreshPanel ? "「候補を更新」を押してください。" : "");
     }
   }
   function present(data) {
@@ -683,6 +683,6 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
   return {dispose: reset, conceal() {
     if (!drawing?.conceal()) clearResult(editor.children.length > 0);
     progress.textContent = "";
-    if (!ready) {candidates.cancel(); status.textContent = "「候補を更新」を押して読み直してください。";}
+    if (!ready) {candidates.cancel(); status.textContent = "「候補を更新」を押してください。";}
   }};
 }

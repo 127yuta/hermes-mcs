@@ -58,7 +58,7 @@ function showUrgentStaffing() {
         const who = el("div", null, "urgent-person", el("strong", name),
           el("span", `当日の訪問 ${row.visits_that_day}件`, "hc-quiet"));
         people.append(el("li", null, "urgent-window", el("strong", `${row.free_from}〜${row.free_until}`, "urgent-time"),
-          who, person && person.name === row.name ? use : el("span", "職員情報を読み直してください。", "state-note")));
+          who, person && person.name === row.name ? use : el("span", "職員情報の表示を更新してください。", "state-note")));
       }
       results.append(people, el("p", "登録済みの予定から算出しています。移動時間は含みません。連絡と担当の決定は職員が行います。", "hc-quiet"));
     } catch (error) {
@@ -196,7 +196,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       if (!matches || proposal.versions?.staff !== who.version ||
           sequence.some(row => proposal.versions?.patients?.[row.patient_id] !== row.version)) {
         progress.textContent = "";
-        result.append(readProblem("患者または職員の情報が変わりました。画面を読み直して選び直してください。", null, reload));
+        result.append(readProblem("患者または職員の情報が変わりました。画面を更新して選び直してください。", null, reload));
       } else {
         progress.textContent = `予定案 ${proposal.items.length}件・対象外 ${proposal.unplaceable.length}件`;
         const review = visitProposalReview(proposal, who, byId);

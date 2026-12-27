@@ -196,7 +196,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
     }
     disablePrint(false);
     print.hidden = true;
-    const refresh = el("button", "一覧を読み直す", "text-button", {type: "button", onclick: reload});
+    const refresh = el("button", "一覧を更新する", "text-button", {type: "button", onclick: reload});
     draw();
 
     function draw() {
@@ -265,7 +265,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
           unknown = error.code === "outcome_unknown";
           if (unknown) for (const check of checks) check.disabled = true;
           progress.textContent = (row ? identity(row) + "　" : "") + (error.code === "outcome_unknown" ?
-            "出力の記録を確認できません。再操作の前に読み直してください。" : documentProblem(error));
+            "出力の記録を確認できません。再操作の前に一覧を更新してください。" : documentProblem(error));
           message.focus();
         }
       } finally {

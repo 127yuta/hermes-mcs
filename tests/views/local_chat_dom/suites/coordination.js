@@ -155,7 +155,7 @@ async function checkOrganizationDrafts() {
     assert.match(content(saving), /担当者情報を更新しました/);
     assert.doesNotMatch(content(saving), /保存しています/);
     assert.equal(loadContacts, 2);
-    const read = button(contacts, "担当者一覧を読み直す");
+    const read = button(contacts, "担当者一覧の表示を更新する");
     allow = false; await read.onclick();
     assert.equal(draft.value, "別の担当者の入力");
     assert.equal(run("hasEditors")(contacts), true);
@@ -190,7 +190,7 @@ async function checkOrganizationDrafts() {
     register.onclick();
     assert.equal(area.querySelector('[name="name"]').value, "");
     directory.items.push({organization_id: 3, name: "合成機関3", kind: "office", active: true, version: 1});
-    await button(root, "関係機関一覧を読み直す").onclick();
+    await button(root, "関係機関一覧の表示を更新する").onclick();
     assert.equal(loadList, 2);
     assert.notEqual(entries()[0], first);
     assert.equal(run("hasEditors")(root), false);
@@ -337,8 +337,8 @@ async function checkAbsenceCancelAndUndo() {
   for (const code of ["batch_stale", "invalid_fields"]) {
     sandbox.fetch = async () => reply({error: code, fields: code === "invalid_fields" ? ["expected_digest"] : []}, false, 409);
     await cancel();
-    assert.match(content(body), /最新の記録を読み直してください/, code);
-    assert.ok(button(body, "画面を読み直す"));
+    assert.match(content(body), /画面を更新して最新の記録を確認してください/, code);
+    assert.ok(button(body, "画面を更新する"));
     await reload();
   }
   sandbox.fetch = async () => reply({error: "invalid_fields", fields: ["id"]}, false, 400);

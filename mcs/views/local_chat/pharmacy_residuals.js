@@ -107,9 +107,9 @@ function residualEntry(row, reload) {
 async function residualChecks(patient, reload, current) {
   const inRange = careRangeGuard();
   const here = () => current() && inRange() && hc.patient === patient && scopeAllowsPatient(patient);
-  if (!here()) return el("p", "画面を読み直してください。");
+  if (!here()) return el("p", "画面を更新してください。");
   const choices = await rxPaperChoices(patient, true);
-  if (!here()) return el("p", "画面を読み直してください。");
+  if (!here()) return el("p", "画面を更新してください。");
   const select = rxPaperField(["visit_id", "確認する訪問", "select", choices], "");
   const input = select.querySelector("select"), area = el("div", null, "actor-restricted", {"aria-live": "polite"});
   const connected = () => input.isConnected && area.isConnected;

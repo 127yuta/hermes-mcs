@@ -115,13 +115,13 @@ async function checkSheetRereadKeepsContent() {
       page.replaceChildren(sheet);
     };
     sandbox.api = async kind => {assert.equal(kind, "hc/sheet"); return answer();};
-    for (const read of [() => stamp.reread(), () => button(stamp, "読み直す").onclick()]) {
+    for (const read of [() => stamp.reread(), () => button(stamp, "更新する").onclick()]) {
       open();
       answer = async () => {throw new Error("合成の通信失敗");};
       await read(); await settle();
       assert.match(content(page), /合成の患者情報/, "a failed read keeps the shown sheet");
       assert.match(content(stamp), /時点の内容[\s\S]*最新の内容を読み込めませんでした。/);
-      assert.equal(button(stamp, "読み直す").getAttribute("aria-disabled"), null);
+      assert.equal(button(stamp, "更新する").getAttribute("aria-disabled"), null);
     }
     assert.deepEqual([drawn.length, invalidated], [0, 0]);
     let finish;

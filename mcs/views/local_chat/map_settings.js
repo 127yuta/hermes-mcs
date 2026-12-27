@@ -5,7 +5,7 @@ const MAP_RESULTS = {running: "取得中", cancelling: "中止処理中", ready:
 const MAP_PROBLEMS = {
   interrupted: "処理が中断されました。もう一度ダウンロードしてください。",
   permission: "管理者の権限を確認できず、取得を停止しました。",
-  moved: "薬局の位置が変わりました。設定を読み直してください。",
+  moved: "薬局の位置が変わりました。設定の表示を更新してください。",
   outside: "配布地域に含まれていません。事業所の緯度と経度を確認してください。",
   space: "保存先の空き容量が足りません。配信元のMacで空きを増やしてください。",
   empty: "指定範囲に表示できる道がありません。薬局の位置と半径を確認してください。",
@@ -74,7 +74,7 @@ function mapDownloadSettings(current, controls) {
     restore.hidden = !data?.previous || !!job; restore.disabled = busy || changed;
     location.hidden = !data || (!!data.center && !changed);
     centerHint.textContent = !data ? "" : !data.center ? "先に事業所の緯度と経度を登録し、設定を保存してください。"
-      : changed ? "画面の位置と保存済みの位置が異なります。設定を保存するか、読み直してください。"
+      : changed ? "画面の位置と保存済みの位置が異なります。設定を保存するか、画面を更新して保存済みの設定に戻してください。"
       : "薬局の位置と患者情報は外部に送信しません。道路の情報は配信元のMacに保存します。";
   }
   for (const key of ["core.office.lon", "core.office.lat"]) controls.get(key).control.addEventListener("input", sync);

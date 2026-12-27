@@ -396,7 +396,7 @@ function modelObservationPanel(current, {path, title, action, loading, failed, t
 
 function modelProgressPanel(current) {
   return modelObservationPanel(current, {path: "ops/model.progress", title: "患者の処理状況", action: "進捗を更新",
-    loading: "処理状況を読み込んでいます…", failed: "処理状況を取得できませんでした。「進捗を更新」で読み直せます。",
+    loading: "処理状況を読み込んでいます…", failed: "処理状況を取得できませんでした。「進捗を更新」を押してください。",
     tone: "ai-progress", contents: modelProgressContents});
 }
 
