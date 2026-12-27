@@ -6,6 +6,8 @@ import pytest
 import homecare_absences
 import homecare_api
 import homecare_records
+import homecare_team
+import pharmacy_brief_digest
 from state_review_testkit import REGISTRY, World, observation
 
 
@@ -70,7 +72,7 @@ def test_quotes_keep_words_readmission_closes_basis(db):
     assert current["comparison"] == "not_comparable" and "入院" in current["reason"]
 
 
-def test_brief_same_snapshot_and_exact_rooms(db):
+def test_brief_same_snapshot_and_exact_rooms(db, monkeypatch):
     w = _selected(db)
 
     @contextmanager
@@ -79,13 +81,25 @@ def test_brief_same_snapshot_and_exact_rooms(db):
         yield [{"project_id": 11, "patient_name": "合成", "project_type": 1, "karte_id": None}], (
             lambda channel, **params: {"snapshot": {"generation_id": "g"}, "sections": []})
 
-    def read():
-        data = homecare_api.read(db, "sheet-brief", dict(patient=w.patient, project=11, compare="visit"),
+    def read(scope="all"):
+        params = dict(patient=w.patient, project=11, compare="visit", scope=scope, actor=w.actor)
+        data = homecare_api.read(db, "sheet-brief", params,
                                  registry=REGISTRY, allowed=w.allowed, sheet_reader=reader, care_events=w.reader)["data"]
         return data["state_comparison"]
 
     result = read()
     assert result["changes"][0]["delta"] == "-5割" and len(result["items"]) == 3
+    with pytest.raises(ValueError, match="bad_scope"):
+        read("mine")
+    assignment = homecare_team.assign(db, REGISTRY, w.patient, w.actor, "pharmacy.primary_pharmacist",
+                                      expected_assignments=[], actor=w.actor)
+    with monkeypatch.context() as limited:
+        limited.setattr(pharmacy_brief_digest, "supplement", lambda *_: pytest.fail("full scope digest requested"))
+        assert read("mine") == result
+        assert read(f"person:{w.patient}") == result
+        homecare_team.end(db, REGISTRY, assignment, actor=w.actor)
+        with pytest.raises(ValueError, match="bad_scope"):
+            read("mine")
     w.snapshot = {"generation_id": "other"}
     assert read() == {"patient_id": w.patient, "status": "unavailable"}
 

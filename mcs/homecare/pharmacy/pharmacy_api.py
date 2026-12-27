@@ -36,6 +36,7 @@ import pharmacy_home_observations
 import pharmacy_life
 import pharmacy_life_timeline
 import pharmacy_onsite_checks
+from pharmacy_onsite_sources import carryover_scopes as carryover_scopes
 import pharmacy_problem_candidates
 import pharmacy_reuse
 import pharmacy_rounds
@@ -99,9 +100,10 @@ INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft,
                                                           pharmacy_hearing_organize)}
 
 
-def brief_supplement(db, ctx, patient, channel, data):
+def brief_supplement(db, ctx, patient, channel, data, *, scope="all"):
     """Only the authorized snapshot may contribute data to the current patient's brief."""
-    pharmacy_brief_digest.supplement(db, ctx, patient, channel, data)
+    if scope == "all":
+        pharmacy_brief_digest.supplement(db, ctx, patient, channel, data)
     pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
@@ -314,9 +316,10 @@ def _read_expected_overdue(db, params, ctx):
 
 def _read_previsit_sheet(db, params, ctx):
     part = params.get("part")
-    if part not in (None, "prescription_diff"):
+    if part not in (None, "primary", "prescription_diff"):
         raise ValueError("bad_request")
-    return {"sheet": previsit.sheet(db, _id(params.get("patient")), diff_only=part == "prescription_diff")}
+    return {"sheet": previsit.sheet(db, _id(params.get("patient")), diff_only=part == "prescription_diff",
+                                    primary=part == "primary")}
 
 
 def _read_expected_next(db, params, ctx):

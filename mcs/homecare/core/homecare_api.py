@@ -695,7 +695,8 @@ def _read_carryovers(db, params, ctx):
     for key in (visit_id, target_id):
         if key is not None:
             links.require_row_patient_scope(db, "visits", "visit_id", key, ctx.allowed)
-    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id, target_id=target_id)}
+    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id, target_id=target_id,
+                                            modules=ctx.registry.bundled)}
 
 
 def _read_visits(db, params, ctx):
@@ -1006,11 +1007,12 @@ def _read_sheet_brief(db, params, ctx):
             _brief_comparison(db, ctx, patient_id, channel, compare, before=before)
         page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
-        # Background indexes were prepared under the full patient filter. A narrower view keeps only its fixed rows.
-        if page is None and compare and params.get("scope", "all") == "all":
+        # The patient filter was verified by _sheet_sources. Pass it on so an extension can
+        # omit indexes prepared for a different scope while still comparing this patient's records.
+        if page is None and compare:
             for module in ctx.registry.modules:
                 if (supplement := getattr(module.api, "brief_supplement", None)) is not None:
-                    supplement(db, ctx, patient_id, channel, data)
+                    supplement(db, ctx, patient_id, channel, data, scope=params.get("scope", "all"))
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
 
@@ -2604,7 +2606,8 @@ def _write_carryover_add(db, body, op, ctx):
 
 def _write_carryover_mark(db, body, op, ctx):
     visit_id = _id(body["visit"]) if body.get("visit") is not None else None
-    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"))}
+    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"),
+                                    modules=ctx.registry.bundled)}
 
 
 def _write_visit_memo_add(db, body, op, ctx):
