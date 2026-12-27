@@ -62,6 +62,22 @@ def _summaries(db, rows):
     return [_state(row, prescriptions[row["prescription_id"]]) for row in rows]
 
 
+def for_prescription(db, rx):
+    """Return the board's own states, including cancelled orders, for one scoped prescription."""
+    rows = db.execute(_SELECT + " WHERE o.patient_id=? AND o.prescription_id=? ORDER BY o.order_id",
+                      (rx["patient_id"], rx["prescription_id"]))
+    return [_state(row, rx) for row in rows]
+
+
+def stale_orders(db, patients):
+    """Limit by allowed patient IDs before looking at orders, then verify actual content in bulk."""
+    scope = "" if patients is None else " AND o.patient_id IN (SELECT value FROM json_each(?))"
+    values = () if patients is None else (json.dumps(list(patients)),)
+    rows = db.execute(_SELECT + " WHERE o.status<>'cancelled' AND "
+                      "(r.voided_at IS NOT NULL OR r.version>o.content_version)" + scope + " ORDER BY o.order_id", values)
+    return [row for row in _summaries(db, rows) if row["stale"]]
+
+
 def board(db, params, ctx):
     clause, values = homecare_links.scope_clause(db, ctx.allowed, "o.patient_id")
     # A prescription link can point outside this page or to a completed order. Resolve the same

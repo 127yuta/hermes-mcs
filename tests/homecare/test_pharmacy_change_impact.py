@@ -1,0 +1,145 @@
+"""処方訂正の逆引き。完全合成の一時台帳に限る。"""
+import json
+
+import pytest
+
+import homecare_api
+import homecare_links
+import homecare_testkit as kit
+import pharmacy_change_impact as impact
+import pharmacy_prescriptions as rx
+from rx_testkit import line
+
+DAY = "2026-12-12"
+
+
+def _lines():
+    return [line("合成薬A錠5mg", days=7, amount="2", started_on=DAY),
+            line("合成薬A錠10mg", days=7, started_on=DAY, drug_code="690000002")]
+
+
+@pytest.fixture
+def case(tmp_path):
+    db = kit.connect(tmp_path / "synthetic.db")
+    actor, patient = kit.staff_and_patient(db)
+    homecare_links.link(db, patient, 11, actor=actor)
+    options = {"registry": kit.REGISTRY, "actor_context": {"resident": True, "auth_method": "session", "staff_id": actor},
+               "allowed": {11}}
+    record = rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成医院", "lines": _lines()}, actor=actor)
+    key = record["prescription_id"]
+
+    def write(op, **body):
+        return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **body}, **options)["record"]
+
+    def read(version=1, **params):
+        return homecare_api.read(db, "pharmacy/change-impact", {
+            "patient": patient, "prescription": key, "version": version, **params}, **options)
+
+    yield db, actor, patient, key, options, write, read
+    db.close()
+
+
+def _order(write, key):
+    order = write("dispensing.create", prescription=key, expected_version=1)
+    return write("dispensing.step", id=order["order_id"], step="input", action="done", expected_version=order["version"])
+
+
+def _proposal(write, patient, key):
+    return write("inquiry.save", values={"patient_id": patient, "prescription_id": key, "kind": "proposal",
+                 "category": "other", "content": "合成の照会", "channel": "phone", "to_whom": "合成医師",
+                 "rationale": "合成の検討"})["inquiry_id"]
+
+
+def test_only_referenced_orders_lines_and_partial_inquiry_follow_the_change(case):
+    db, actor, patient, key, _, write, read = case
+    assert read()["items"] == []
+    order = _order(write, key)
+    other = rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "別の合成医院", "lines": _lines()}, actor=actor)
+    _order(write, other["prescription_id"])
+    drug = _lines()[0]
+    left = write("residual.save", values={"patient_id": patient, "drug_name": drug["drug_name"], "quantity": 14,
+                "unit": "錠", "reuse": True, "code_system": drug["code_system"], "drug_code": drug["drug_code"]})
+    write("residual.use", item_key=left["item_key"], expected_version=1, prescription=key,
+          prescription_version=1, used_quantity=2)
+    inquiry = _proposal(write, patient, key)
+    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="1剤だけ変更",
+          answer_source="合成の電話")
+    write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=key,
+          prescription_version=1, reflected_scope="合成薬A錠5mgのみ")
+    rx.confirm_periods(db, key, expected_version=1, actor=actor, registry=kit.REGISTRY)
+    confirmed = read(2)
+    assert confirmed["origin"]["kind"] == "confirm-periods"
+    assert len(confirmed["items"]) == 3 and all(row["group"] == "history" for row in confirmed["items"])
+    assert impact.stale_orders(db, {patient}) == []
+    rx.update(db, key, {"lines": _lines()[::-1], "prep_groups": [], "mixes": []}, expected_version=2, actor=actor)
+    before = db.total_changes
+    result = read(3)
+    rows = {row["kind"]: row for row in result["items"]}
+    assert len(result["items"]) == 3 and all(row["group"] == "review" for row in result["items"])
+    assert rows["inquiry"]["roles"] == ["original", "reflected"]
+    assert rows["inquiry"]["reflected_scope"] == "合成薬A錠5mgのみ"
+    assert rows["residual"]["position"] == 1
+    assert rows["order"]["id"] == order["order_id"]
+    current, = impact.stale_orders(db, {patient})
+    assert not impact.stale_orders(db, set())
+    assert current["stale"] == rows["order"]["stale"] and current["ready"] == rows["order"]["ready"]
+    for kind, row in rows.items():
+        detail = read(3, detail=kind, id=row["id"], revision=result["revision"])["detail"]
+        assert detail["saved"]["lines"][0]["drug_name"] == "合成薬A錠5mg"
+        assert detail["current"]["lines"][0]["drug_name"] == "合成薬A錠10mg"
+    assert db.total_changes == before
+
+
+def test_missing_digest_void_restore_and_explicit_replacement(case):
+    db, actor, patient, key, _, write, read = case
+    write("dispensing.create", prescription=key, expected_version=1)
+    initial = read()
+    assert initial["items"][0]["group"] == "unknown"
+    replacement = rx.create(db, {"patient_id": patient, "issued_on": DAY, "lines": _lines()}, actor=actor)
+    assert read()["items"] == initial["items"]
+    rx.void(db, key, "reissued", "", expected_version=1, actor=actor, superseded_by=replacement["prescription_id"])
+    assert read(2)["origin"]["kind"] == "void"
+    assert [row["reasons"] for row in read(2)["items"]] == [["voided"], ["successor"]]
+    assert read(prescription=replacement["prescription_id"])["items"][0]["reasons"] == ["predecessor"]
+    rx.restore(db, key, "合成の訂正", expected_version=2, actor=actor)
+    restored = read(3)
+    assert restored["origin"]["kind"] == "restore" and restored["items"] == initial["items"]
+    with pytest.raises(ValueError, match="version_conflict"):
+        read()
+
+
+def test_page_and_detail_recheck_snapshot_actor_and_patient(case):
+    db, actor, patient, key, options, write, read = case
+    _proposal(write, patient, key)
+
+    def measure():
+        calls = []
+        db.set_trace_callback(lambda sql: calls.append(sql.split()[0]))
+        try:
+            result = read()
+        finally:
+            db.set_trace_callback(None)
+        return result, calls.count("SELECT") + calls.count("WITH")
+
+    single, count = measure()
+    for _ in range(50):
+        _proposal(write, patient, key)
+    first, many = measure()
+    assert count == many
+    assert first["more"] and len(first["items"]) == 50
+    assert len(read(offset=50, revision=first["revision"])["items"]) == 1
+    with pytest.raises(ValueError, match="version_conflict"):
+        read(offset=50, revision=single["revision"])
+    other = kit.patient(db, actor)["patient_id"]
+    foreign = rx.create(db, {"patient_id": other, "issued_on": DAY, "lines": _lines()}, actor=actor)
+    with pytest.raises(ValueError, match="not_found"):
+        read(prescription=foreign["prescription_id"])
+    options["actor_context"]["staff_id"] = kit.staff(db, actor)["staff_id"]
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        read()
+    options["actor_context"]["staff_id"] = actor
+    options["allowed"] = set()
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        read(detail="inquiry", id=1, revision=first["revision"])
+    assert "合成の照会" not in json.dumps(first, ensure_ascii=False)

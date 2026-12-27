@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "処方の訂正後に見直す調剤・残薬・照会を確認",
+  "summary": "薬剤師が選んだ処方から、調剤指図、残薬の活用、提案・照会と反映範囲をたどれます。調剤の内容が変わった場合と、受け取りや服用期間の確認だけで版が進んだ場合を区別します。当時の版を照合できない場合もその旨を表示します。",
+  "upgrade": "追加操作は不要です。表示は同じ患者の台帳に限り、再監査や再確認を自動で完了しません。推論、通知、外部送信は増えません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_change_impact.py", "mcs/homecare/pharmacy/pharmacy_dispensing.py"]
+}
