@@ -1684,6 +1684,7 @@
      "reviewDate"
     ],
     "app.js": [
+     "acquisitionLabel",
      "api",
      "channelIds",
      "scopeParams"
