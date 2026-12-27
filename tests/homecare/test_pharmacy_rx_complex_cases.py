@@ -93,13 +93,22 @@ def _notes(rx, source):
     return found
 
 
-def _assert_lines(lines, expected):
-    for row, (rp, code, meaning, amount, unit, count_value) in zip(lines, expected, strict=True):
+def _assert_lines(lines, profile, source, *, changed=False):
+    expected = deepcopy(profile["expected"])
+    if source != "manual" and "unresolved" in profile:
+        expected[0][1] = ""
+    if changed:
+        expected[0][1] = profile["change"][1]
+        assert expected != profile["expected"]
+    # 紙の201の区分と人の選択は別の正解。手帳の錠・カプセル・本・袋は「1」、g・mLは未確定。
+    potencies = profile["expected_potency"][source]
+    for row, (rp, code, meaning, amount, unit, count_value), potency in zip(lines, expected, potencies, strict=True):
         assert row["rp_no"] == rp
         assert row["drug_code"] == code
         assert row["drug_name"] == (TABLE["master"][code][0] if code else "")
         assert row["direction"]["form"] == TABLE["meanings"][meaning]["form"]
         assert (row["dosage"]["amount"], row["dosage"]["unit"]) == (amount, unit)
+        assert row["dosage"]["potency"] == potency
         assert row["days"] == (count_value if meaning == "daily" else None)
         assert row["times"] == (count_value if meaning == "single" else None)
         if meaning == "injection":
@@ -111,13 +120,7 @@ def _assert_draft(case, source, item, *, omit=None, changed=False):
     profile = TABLE["profiles"][case["profile"]]
     record = item["record"]
     lines = record["lines"]
-    expected = deepcopy(profile["expected"])
-    if "unresolved" in profile:
-        expected[0][1] = ""
-    if changed:
-        expected[0][1] = profile["change"][1]
-        assert expected != profile["expected"]
-    _assert_lines(lines, expected)
+    _assert_lines(lines, profile, source, changed=changed)
 
     # paper_groups の先頭は根拠となる紙の指示番号（1始まり）。別包・混合の文字は印ではない。
     groups = case.get("paper_groups", []) if source == "paper" else []
@@ -153,7 +156,7 @@ def test_three_origins(name):
     case = CASES[name]
     profile = TABLE["profiles"][case["profile"]]
     manual = _manual(case, 1)
-    _assert_lines(manual["lines"], profile["expected"])
+    _assert_lines(manual["lines"], profile, "manual")
     _assert_supplements(case, manual["lines"])
     assert case["check"] and all(reason and state in {"unknown", "unrecorded", "explicit_none", "not_applicable"}
                                  for state, reason in case["check"].values())
@@ -169,6 +172,9 @@ def test_three_origins(name):
         amounts = [row[3] for row in expected]
         if source == "paper":
             amounts = profile.get("paper_amounts", amounts)
+            assert [drug["potency"] for drug in drugs] == [v == "2" for v in profile["expected_potency"]["paper"]]
+        else:
+            assert all("potency" not in drug for drug in drugs)
         assert [drug["amount"] for drug in drugs] == amounts
         _assert_draft(case, source, item)
 
@@ -179,6 +185,30 @@ def test_three_origins(name):
             missing, reduced = _read(_rows(case, source, omit=index), source)
             assert _notes(missing, source) == notes[:index] + notes[index + 1:]
             _assert_draft(case, source, reduced, omit=index)
+
+
+@pytest.mark.parametrize("name,source,position,wrong", [
+    ("powder", "paper", 1, "2"), ("powder", "book", 1, "2"), ("liquid", "book", 2, "1"),
+    ("crush_mix_pack", "book", 1, ""), ("crush_mix_pack", "book", 3, "1"), ("separate", "book", 3, ""),
+    ("continuous_rescue", "book", 1, ""), ("continuous_rescue", "book", 2, ""),
+])
+def test_draft_detects_a_change_to_potency_alone(name, source, position, wrong):
+    case = CASES[name]
+    _, item = _read(_rows(case, source), source)
+    _assert_draft(case, source, item)
+    item["record"]["lines"][position - 1]["dosage"]["potency"] = wrong
+    with pytest.raises(AssertionError):
+        _assert_draft(case, source, item)
+
+
+def test_human_confirmation_resolves_the_unknown_powder_potency():
+    case = CASES["powder"]
+    profile = TABLE["profiles"][case["profile"]]
+    lines = _manual(case, 1)["lines"]
+    _assert_lines(lines, profile, "manual")
+    lines[1]["dosage"]["potency"] = ""
+    with pytest.raises(AssertionError):
+        _assert_lines(lines, profile, "manual")
 
 
 def test_group_loss_and_retargeting_are_visible_before_manual_correction():
@@ -277,7 +307,7 @@ def _assert_supplements(case, lines):
 
 def _assert_review(case, result):
     chosen, lines = case["manual"], result["lines"]
-    _assert_lines(lines, TABLE["profiles"][case["profile"]]["expected"])
+    _assert_lines(lines, TABLE["profiles"][case["profile"]], "manual")
     _assert_supplements(case, lines)
     assert [[g["kind"], g["positions"]] for g in result["prep_groups"]] == chosen.get("groups", [])
     assert [[m["rp_no"], [i for i, row in enumerate(lines, 1) if row["mix_no"] == m["mix_no"]], m["ratio_text"]]
