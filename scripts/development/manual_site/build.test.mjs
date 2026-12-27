@@ -95,7 +95,10 @@ test("cloud failures and sign-in errors lead to the corresponding troubleshootin
   const login = sections.find(section => section.text.includes("auth_required"));
   assert.ok(login.text.includes("収集") && login.text.includes("在宅台帳"));
   const html = files.get("errors/index.html").split(`<section aria-labelledby="${cloud.id}">`)[1].split("</section>")[0];
-  assert.ok(html.includes('href="../references/index.html#CLOUD_LLM"'));
+  const payment = html.split("<li>").find(item => item.includes("<code>402</code>")).split("</li>")[0];
+  assert.ok(payment.includes("Jev") && payment.includes('href="../references/index.html#CLOUD_LLM"'));
+  assert.match(cloud.text, /復元後.*再開前.*利用明細/);
+  assert.match(cloud.text, /Jevが止まっても.*Anthropic.*OpenAI.*続く/);
 });
 
 test("every chapter, section and screenshot is reachable offline", () => {
