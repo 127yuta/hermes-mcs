@@ -378,6 +378,8 @@ def _payload(body):
     {'message': 'input token count exceeds maximum of 60000 tokens per minute'},
     {'code': 'rate_limit_exceeded', 'message': 'rate limit for structured output'},
     {'message': 'You exceeded your current quota. The request used structured output.'},
+    {'message': 'Structured output requests: you exceeded your current quota.'},
+    {'code': 'model_not_found', 'message': 'structured output unavailable'},
 ])
 def test_scan_does_not_resend_or_forget_schema_for_a_model_or_rate_refusal(monkeypatch, error):
     llm = context_refresh.local_llm

@@ -143,7 +143,7 @@ def test_many_facts_are_asked_in_parts_and_joined(tmp_path):
 @pytest.mark.parametrize("status", [400, 404, 422])
 @pytest.mark.parametrize("case", [
     "split", "single", "other", "empty", "model_name", "minute", "rate_code", "length", "window", "comma",
-    "quota_detail", "context_window",
+    "quota_detail", "context_window", "model_code", "quota_prefix", "window_prefix",
 ])
 def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, status, case):
     import local_llm
@@ -159,10 +159,11 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
         sent.append(numbers)
         if case == "empty":
             return status, {}, b""
-        if case == "rate_code":
-            error = {"code": "rate_limit_exceeded", "message": "rate limit for structured output"}
+        if case in ("rate_code", "model_code"):
+            error = ({"code": "rate_limit_exceeded", "message": "rate limit for structured output"}
+                     if case == "rate_code" else {"code": "model_not_found"})
             return status, {}, json.dumps({"error": error}).encode()
-        if case in ("single", "other", "model_name", "minute", "quota_detail") or len(numbers) > 1:
+        if case in ("single", "other", "model_name", "minute", "quota_detail", "quota_prefix") or len(numbers) > 1:
             messages = {
                 "other": "unrelated",
                 "model_name": "model name is too long",
@@ -171,6 +172,9 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
                 "window": "The input (10000 tokens) is too long for this context window (8192 tokens).",
                 "comma": "This model's maximum context length is 8,192 tokens",
                 "quota_detail": "You exceeded your current quota. The request used structured output.",
+                "quota_prefix": "Your structured output request was rejected because you exceeded your current quota.",
+                "window_prefix": "The request used structured output. The maximum context window is 8,192 tokens. "
+                                 "However, you requested 10,000 tokens.",
                 "context_window": "This model's maximum context window is 8,192 tokens. "
                                   "However, you requested 10,000 tokens.",
             }
@@ -186,7 +190,7 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
             semantic_transport.set_inference_target(1, "summary")
             summary = semantic_llm.summarize(
                 semantic_transport.llm_chat, bundle, 1, _facts(1 if case == "single" else 2), {})
-        if case in ("model_name", "minute", "rate_code", "quota_detail"):
+        if case in ("model_name", "minute", "rate_code", "quota_detail", "model_code", "quota_prefix"):
             assert sent == [[0, 1]]
             assert summary is None and semantic_transport.last_llm_failure() == "http_status"
             assert not semantic_transport._format_marks()

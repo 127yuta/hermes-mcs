@@ -1293,6 +1293,10 @@ _OVERFLOW_CODE = re.compile(r"exceed_context_size|context_length_exceeded", re.I
 _FORMAT_REFUSAL = re.compile(
     r"grammar|gbnf|schema|response.?format|json_object|structured.?output|guided|"
     r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
+_REQUEST_LABEL = re.compile(
+    r"^\s*(?:(?:your|the|for) )?(?:structured[ _-]?output|json[ _-]?(?:schema|object)|response[ _-]?format)"
+    r"(?= requests?\b|\s*[:,–—-])", re.I)
+_NEGATED_LIMIT = re.compile(r"(?:\bnot|n't|\bnever)\s+exceeded\b", re.I)
 # Length and quota complaints can concern unrelated fields. Require a
 # context bound or a prompt/input length complaint before splitting the input.
 _RATE_LIMIT = re.compile(
@@ -1323,21 +1327,19 @@ _OVERFLOW_TEXT = re.compile(
     re.I)
 
 
-def _refused_model_or_quota(detail: str) -> bool:
-    # A diagnostic can describe the request's format in a separate sentence.
-    # Ignore literals quoted inside a grammar or schema complaint.
+def _refusal_causes(detail: str):
+    # "Your structured output request ..." can introduce a real refusal.
+    # Keep a diagnostic's quoted examples out of the evidence for both limits.
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", detail):
-        cause = _FORMAT_REFUSAL.split(sentence, 1)[0]
-        if _MODEL_OR_QUOTA_REFUSAL.search(cause) or (_RATE_LIMIT.search(cause) and _TOKEN_RATE.search(cause)):
-            return True
-    return False
+        if not _NEGATED_LIMIT.search(sentence):
+            sentence = _REQUEST_LABEL.sub("", sentence, 1)
+        yield _FORMAT_REFUSAL.split(sentence, 1)[0]
 
 
-def _context_overflow(detail: str) -> bool:
+def _context_overflow(detail: str, causes: tuple[str, ...]) -> bool:
     if _RATE_LIMIT.search(detail):
         return False
-    fmt = _FORMAT_REFUSAL.search(detail)
-    pair = _CONTEXT_REQUEST.search(detail, 0, fmt.start() if fmt else len(detail))
+    pair = _CONTEXT_REQUEST.search("\n".join(causes))
     if pair:
         # A capacity alone can be incidental to a format error. A stated
         # request above that capacity is direct evidence of an oversized input.
@@ -1346,7 +1348,7 @@ def _context_overflow(detail: str) -> bool:
         except ValueError:
             return False
         return requested > limit
-    return not fmt and bool(_OVERFLOW_TEXT.search(detail))
+    return not _FORMAT_REFUSAL.search(detail) and bool(_OVERFLOW_TEXT.search(detail))
 
 
 def _rejection_kind(status, raw) -> str | None:
@@ -1364,11 +1366,11 @@ def _rejection_details(status, raw) -> dict:
         if isinstance(body, dict):
             error = body.get("error", body)
             if isinstance(error, dict):
-                # An explicit quota code takes precedence over a description of the rejected request.
-                if any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota")
+                # A model or quota code takes precedence over the description of the request.
+                if any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota", "model_not_found")
                        for key in ("code", "type")):
                     return {"rejection": "http_rejection", "format_independent": True}
-                detail = " ".join(str(error.get(key) or "") for key in ("code", "message", "type"))
+                detail = "\n".join(str(error.get(key) or "") for key in ("code", "message", "type"))
             elif error is not None:
                 detail = str(error)
             elif body.get("message") is not None:
@@ -1377,9 +1379,11 @@ def _rejection_details(status, raw) -> dict:
         detail = ""
     if _OVERFLOW_CODE.search(detail):
         return {"rejection": "context_overflow"}
-    if _refused_model_or_quota(detail):
-        return {"rejection": "http_rejection", "format_independent": True}
-    if _context_overflow(detail):
+    causes = tuple(_refusal_causes(detail))
+    for cause in causes:
+        if _MODEL_OR_QUOTA_REFUSAL.search(cause) or (_RATE_LIMIT.search(cause) and _TOKEN_RATE.search(cause)):
+            return {"rejection": "http_rejection", "format_independent": True}
+    if _context_overflow(detail, causes):
         return {"rejection": "context_overflow"}
     return {"rejection": "http_rejection"}
 
