@@ -84,7 +84,9 @@ def test_the_default_settings_add_no_notice_and_no_count(world):
     (None, "2026-12-30", True, False),   # 猶予＋14日
     (None, "2026-12-31", False, True),   # 猶予＋15日
     (5, "2026-12-20", False, False), (5, "2026-12-21", True, False), (5, "2027-01-03", True, False),
-    (5, "2027-01-04", False, True)])
+    (5, "2027-01-04", False, True),
+    (14, "2026-12-29", False, False), (14, "2026-12-30", True, False),
+    (14, "2027-01-12", True, False), (14, "2027-01-13", False, True)])
 def test_the_overdue_rule_starts_after_the_grace_and_ends_fourteen_days_later(world, grace, today, overdue, stopped):
     db, actor, pid = world
     rx = _issue(db, actor, pid, "2026-12-01", 14)  # 見込み日 2026-12-15
@@ -138,6 +140,9 @@ def test_a_received_paper_is_counted_as_waiting_for_entry_never_as_missing(world
     assert OVERDUE in _rules(db, "2026-12-20")
     _receive(db, actor, pid, "2026-12-14")  # 医療機関が空: どの処方元か決められない
     assert OVERDUE not in _rules(db, "2026-12-20")
+    _receive(db, actor, pid, "2026-12-15", "未登録の合成医院")
+    assert OVERDUE not in _rules(db, "2026-12-20")
+    assert _tallies(db, "2026-12-20") == {"受取あり・処方元未照合": (1, 0)}
 
 
 def test_a_paper_from_another_known_source_does_not_answer_this_one(world):
