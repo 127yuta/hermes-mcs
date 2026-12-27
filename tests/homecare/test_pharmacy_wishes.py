@@ -76,3 +76,42 @@ def test_profile_is_the_source_not_permission_to_reuse(db):
     assert not pharmacy_wishes.applicable(db, w.patient, "doctor")
     w.wish(None, ident, response="withdrawn")
     assert not pharmacy_wishes.applicable(db, w.patient, "profile")
+
+
+@pytest.mark.parametrize("action", ["withdraw", "correct"])
+def test_reimport_cannot_drop_restrictions_from_a_retired_correction(db, action):
+    w = World(db)
+    first = w.hear("合成の確認")
+    w.wish(first, sharing="internal", purposes=["plan"])
+    old, = pharmacy_hearings.available(db, w.patient, "doctor")
+    base = {k: old[k] for k in (*pharmacy_hearings.ORIGIN, *pharmacy_hearings.CLASSIFICATION, "start", "end")}
+    base.update(speaker="family", speaker_name="合成家族")
+    scope = dict(patient=w.patient, visit=old["visit_id"], expected_visit_version=1)
+
+    def put(**extra):
+        return w.save("hearing.save", **scope, facts=[dict(base, **extra)])["fact_ids"][0]
+
+    def permitted():
+        return pharmacy_wishes.allowed_facts(db, w.patient, "doctor", pharmacy_hearings.available(db, w.patient, "doctor"))
+
+    second = put(supersedes=first, expected_version=1, reason="合成の訂正")
+    assert put() == second and not permitted()
+    if action == "withdraw":
+        w.save("hearing.withdraw", **scope, id=second, expected_version=2, reason="合成の撤回")
+    else:
+        third = put(supersedes=second, expected_version=2, reason="第二の訂正", speaker_name="合成家族乙")
+    with pytest.raises(ValueError, match="version_conflict"):
+        put()
+    other = {put(speaker_name="別の家族"), put(observed_on="2026-12-09")}
+    assert permitted() == other
+    if action == "correct":
+        put(supersedes=third, expected_version=3, reason="元の話者に戻す")
+        assert permitted() == other
+    # Simulate an earlier build that stored an independent copy of the retired classification.
+    row = dict(db.execute("SELECT * FROM pharmacy_hearing_facts WHERE fact_id=?", (second,)).fetchone())
+    del row["fact_id"]
+    row.update(identity_key="e" * 64, supersedes=None, version=1, reason="")
+    with db:
+        db.execute(f"INSERT INTO pharmacy_hearing_facts ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
+                   tuple(row.values()))
+    assert permitted() == other

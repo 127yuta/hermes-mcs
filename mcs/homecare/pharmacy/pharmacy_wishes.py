@@ -45,24 +45,35 @@ def _active(fact, today):
 
 def permissions(db, patient, purpose, facts):
     """Further narrow U1's checked candidates. A replaced statement needs a fresh decision, even after reimport."""
+    from pharmacy_hearings import FACT_IDENTITY
+
     by_id = {f["fact_id"]: f for f in facts if f["patient_id"] == patient and purpose in f["purposes"]}
     if not by_id:
         return {}
     result = dict.fromkeys(by_id, 0)
     today = site_today()
     # A change to the speaker must not restore permission for the old or replacement quote.
-    rows = db.execute("""
+    # Earlier clients could have created a new root for a retired correction. Do not treat
+    # a disconnected duplicate as a statement without sharing restrictions.
+    same = " AND ".join(f"old.{key}=f.{key}" for key in FACT_IDENTITY)
+    rows = db.execute(f"""
         WITH RECURSIVE lineage(id,root) AS (
             SELECT value,value FROM json_each(?)
             UNION ALL SELECT f.supersedes,l.root FROM lineage l JOIN pharmacy_hearing_facts f ON f.fact_id=l.id
-            WHERE f.patient_id=? AND f.supersedes IS NOT NULL)
-        SELECT l.root,w.*,n.wish_id AS replaced FROM lineage l JOIN pharmacy_wishes w ON w.fact_id=l.id
-        LEFT JOIN pharmacy_wishes n ON n.supersedes=w.wish_id WHERE w.patient_id=? ORDER BY w.wish_id""",
+            WHERE f.patient_id=? AND f.supersedes IS NOT NULL),
+        blocked AS (
+            SELECT l.root FROM lineage l JOIN pharmacy_hearing_facts f ON f.fact_id=l.id
+            WHERE f.supersedes IS NULL AND EXISTS (
+                SELECT 1 FROM pharmacy_hearing_facts old WHERE old.fact_id<f.fact_id AND {same}))
+        SELECT l.root,w.*,n.wish_id AS replaced,b.root AS blocked FROM lineage l
+        LEFT JOIN pharmacy_wishes w ON w.fact_id=l.id AND w.patient_id=?
+        LEFT JOIN pharmacy_wishes n ON n.supersedes=w.wish_id LEFT JOIN blocked b ON b.root=l.root
+        WHERE w.wish_id IS NOT NULL OR b.root IS NOT NULL ORDER BY w.wish_id""",
         (json.dumps(list(by_id)), patient, patient))
     for row in rows:
         key = row["root"]
         fact = by_id[key]
-        if (row["replaced"] or row["response"] != "stated" or row["fact_id"] != key
+        if (row["blocked"] or row["replaced"] or row["response"] != "stated" or row["fact_id"] != key
                 or row["fact_version"] != fact["version"] or not _active(fact, today)
                 or purpose not in json.loads(row["purposes"])
                 or purpose in _EXTERNAL and row["sharing"] != "selected"):

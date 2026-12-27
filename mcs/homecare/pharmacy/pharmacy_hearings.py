@@ -24,6 +24,10 @@ _SPAN = ("start", "end")
 _TABLE = "pharmacy_hearing_facts"
 
 
+# Neither a permission change nor a new correction number makes a different statement.
+FACT_IDENTITY = ("patient_id", "visit_id", "visit_date", *ORIGIN, *_SPAN, *(k for k in CLASSIFICATION if k != "purposes"))
+
+
 def _digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -284,16 +288,18 @@ def _append(db, ctx, patient, visit, values, original=None):
     if before and before["replaced_by"]:
         raise Conflict("version_conflict")
     if not withdrawal:
-        # A correction has a new identity key. Re-selecting its live meaning must not create a parallel
-        # fact which could sidestep the wish attached to that correction.
-        keys = ("patient_id", "visit_id", "visit_date", *ORIGIN, *_SPAN, *(k for k in CLASSIFICATION if k != "purposes"))
-        where = " AND ".join(f"f.{k}=?" for k in keys)
+        # Only an explicit correction may revisit an earlier classification in its own lineage.
+        # Retired rows still reserve their identity against a new fact or an unrelated supplement.
+        where = " AND ".join(f"f.{k}=?" for k in FACT_IDENTITY)
         duplicate = db.execute(
-            f"SELECT f.fact_id,f.purposes FROM {_TABLE} f WHERE {where} AND f.withdrawn=0 "
-            f"AND NOT EXISTS(SELECT 1 FROM {_TABLE} n WHERE n.supersedes=f.fact_id) AND f.fact_id<>? LIMIT 1",
-            (*[data[k] for k in keys], data["supersedes"] or 0)).fetchone()
+            f"WITH RECURSIVE prior(id) AS (SELECT ? UNION ALL SELECT p.supersedes FROM {_TABLE} p "
+            "JOIN prior ON p.fact_id=prior.id WHERE p.supersedes IS NOT NULL) "
+            f"SELECT f.fact_id,f.purposes,f.withdrawn,n.fact_id AS replaced FROM {_TABLE} f "
+            f"LEFT JOIN {_TABLE} n ON n.supersedes=f.fact_id WHERE {where} AND f.fact_id NOT IN prior "
+            "ORDER BY f.fact_id DESC LIMIT 1", (data["supersedes"] or 0, *[data[k] for k in FACT_IDENTITY])).fetchone()
         if duplicate:
-            if ref is not None or duplicate["purposes"] != data["purposes"]:
+            if (ref is not None or duplicate["replaced"] or duplicate["withdrawn"]
+                    or duplicate["purposes"] != data["purposes"]):
                 raise Conflict("version_conflict")
             return duplicate["fact_id"]
     data.update(identity_key=key, actor=ctx.actor, created_at=time.time())
