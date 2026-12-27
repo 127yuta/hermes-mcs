@@ -296,6 +296,10 @@ const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answer
   assert.match(content(moved), /合成の処方差分[\s\S]*次回処方の見込みを読み込めませんでした/);
   assert.doesNotMatch(content(moved), /旧患者|別患者/);
   assert.equal(calls.filter(([kind]) => kind === primary).length, 3);
+  answers[trend] = () => {throw Object.assign(new Error(), {code: "bad_scope"});};
+  const revoked = await show();
+  assert.match(content(revoked), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(revoked), /合成 花子|合成の処方差分|合成の確定記録|合成の変化|合成の申し送り/);
 });
 
 const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answers}) => {

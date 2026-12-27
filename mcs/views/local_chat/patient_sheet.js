@@ -511,7 +511,7 @@ function validSheetBriefPanel(panel) {
 // ``open`` shows a row's post; without it the rows carry no way out, as beside a report being written.
 // ``places`` gives each panel its own heading and counts ({key: {target, title}}) instead of one shared grid, and
 // ``pages`` the page to return to.
-async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {},
+async function sheetBrief(box, link, current, patientId, pending, {open = null, places = null, pages = {}, onError,
   retry = () => current() && openPatientTab(patientId, "sheet")} = {}) {
   const clear = () => {
     for (const place of Object.values(places || {})) {
@@ -582,7 +582,7 @@ async function sheetBrief(box, link, current, patientId, pending, {open = null, 
       target.dataset.page = page;
       const next = await readSheetBrief(patientId, link.project_id, {section: section.key, page,
         compare: link.comparison_key || (link.from_guidance ? link.guidance_key : places ? "visit" : undefined),
-        visit: link.comparison_visit?.visit_id});
+        visit: link.comparison_visit?.visit_id, onError});
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
@@ -657,7 +657,7 @@ function carryoverSource(patientId, item, current) {
     onclick: () => current() && setScreen("patients", {patient: patientId, tab: "visits",
       section: {visit: item.from_visit_id, date: item.from_visit_date}})});
 }
-function previsitCarryovers(patientId, visit, current) {
+function previsitCarryovers(patientId, visit, current, onError) {
   const box = el("div", null, "previsit-lines");
   const row = item => el("div", null, "", el("p", item.body), carryoverSource(patientId, item, current),
     item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
@@ -677,6 +677,7 @@ function previsitCarryovers(patientId, visit, current) {
       if (items.length && hc.meta?.modules?.some(module => module.name === "pharmacy"))
         box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
     } catch (error) {
+      onError(error);
       if (current()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
   };
@@ -693,12 +694,15 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
   let cycle = 0;
   const load = async () => {
     const turn = ++cycle, range = careScopeGuard();
-    const active = () => {
-      if (turn !== cycle || !current() || !box.open || !box.isConnected) return false;
-      if (range()) return true;
+    const expire = () => {
       ++cycle;
       box.replaceChildren(box.querySelector("summary"), el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
       return false;
+    };
+    const active = () => turn === cycle && current() && box.open && box.isConnected && (range() || expire());
+    const onError = error => {
+      if (active() && (patientScopeDenied(error) || [401, 403].includes(error?.status))) expire();
+      return null;
     };
     const readAt = Date.now() / 1000;
     const head = el("div"), notices = el("div"), status = el("div", null, "sheet-brief");
@@ -732,7 +736,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       // A room that was moved is looked up again, never asked for under its old number.
       const retry = () => {project = undefined; return readMcs();};
       if (project === undefined) {
-        const sheet = await patientApi("hc/sheet", scopeParams({patient: id, part: "overview"})).catch(() => null);
+        const sheet = await patientApi("hc/sheet", scopeParams({patient: id, part: "overview"})).catch(onError);
         if (!live()) return;
         if (sheet?.patient?.patient_id !== id || !sheet.mcs)
           return unread("未確認", readProblem("MCS の部屋を確認できませんでした。", null, retry));
@@ -752,7 +756,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           (answer.mcs.from_guidance || answer.mcs.guidance_missing) &&
             (answer.mcs.comparison_key || answer.mcs.guidance_key) === compare) &&
         sheetBriefMatches(answer, id, answer.mcs);
-      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, checkSnapshot: answer => {
+      const rejected = error => live() && onError(error);
+      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, onError: rejected, checkSnapshot: answer => {
         if (!live() || !matches(answer)) throw new Error("投稿の対象が変わりました。");
       }});
       if (!live()) return;
@@ -762,7 +767,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       const sections = Array.isArray(data?.sections) ? data.sections.filter(section => section?.key in places) : null;
       const same = Boolean(returning && back && link && sheetBriefMatches(result, id, back.link));
       const shown = await sheetBrief(status, link || {project_id: project}, live, id,
-        {project, result: link && {...result, data: {...data, sections}}}, {places, retry,
+        {project, result: link && {...result, data: {...data, sections}}}, {places, retry, onError: rejected,
           pages: same && back.generation === data?.snapshot?.generation_id ? {[back.section]: back.page} : {},
           // The place is kept once unsaved input is settled: a reader who stays here has not left.
           open: (row, view) => leaveEditors(hc.page, () => {
@@ -796,8 +801,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       return same;
     };
-    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active)).filter(Boolean);
-    const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active) : null;
+    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError)).filter(Boolean);
+    const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
     box.append(el("div", null, "previsit-parts", head, notices, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),

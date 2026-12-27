@@ -349,25 +349,39 @@ function previsitCarry(patientId, sheet, reload) {
   } else follow.append(el("p", "確定した訪問の記録がまだありません。", "hc-quiet"));
   return follow;
 }
+function previsitReader(read, onError) {
+  return async (route, params) => {
+    try {return await read(route, params);}
+    catch (error) {onError(error); throw error;}
+  };
+}
 function previsitReview(patientId, current, readPart = api) {
-  const title = "訪問前の1枚";
-  const part = pharmacyPart(title, current, () => previsitRead(patientId, readPart), (sheet, reload) =>
+  const title = "訪問前の1枚", node = card(title, [], {wide: true});
+  let expired = false;
+  const active = () => !expired && current();
+  const read = previsitReader(readPart, error => {
+    if (active() && (patientScopeDenied(error) || [401, 403].includes(error?.status))) {
+      expired = true;
+      node.replaceChildren(el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
+    }
+  });
+  const part = pharmacyPart(title, active, () => previsitRead(patientId, read), (sheet, reload) =>
     el("div", null, "previsit-lines", el("div", null, "previsit-material", previsitChange(patientId, sheet.prescription_diff, reload),
-      previsitForecast(patientId, sheet, current, readPart, reload), previsitCarry(patientId, sheet, reload)),
-    previsitDetails(patientId, current, sheet)));
-  const node = card(title, [part.box], {wide: true});
+      previsitForecast(patientId, sheet, active, read, reload), previsitCarry(patientId, sheet, reload)),
+    previsitDetails(patientId, active, sheet)));
+  if (!expired) node.append(part.box);
   node.dataset.registerSection = "previsit";
-  return {node, refresh: part.refresh};
+  return {node, refresh: () => active() && part.refresh()};
 }
 // The same material inside 訪問前の確認, for reading only: a day is corrected on 訪問前の1枚. The parts share the first
 // read; one that failed is read again by itself.
 const PREVISIT_RESIDUALS = 5;
 // Every page, so the counts cover all records and not only the newest ones.
-async function previsitResiduals(patientId, current) {
+async function previsitResiduals(patientId, current, readPart) {
   const items = new Map();
   let offset = 0;
   while (current()) {
-    const page = await api("hc/pharmacy/residuals", {patient: patientId, offset});
+    const page = await readPart("hc/pharmacy/residuals", {patient: patientId, offset});
     if (page.items.some(row => row.patient_id !== patientId) || page.more && !page.items.length) throw new Error();
     // A record added between two pages moves one already read onto the next page.
     for (const row of page.items) items.set(row.item_key, row);
@@ -376,19 +390,20 @@ async function previsitResiduals(patientId, current) {
   }
   return [...items.values()];
 }
-function pharmacyPrevisit(patientId, current) {
+function pharmacyPrevisit(patientId, current, onError = () => {}) {
+  const readPart = previsitReader(api, onError);
   let pending = null;
-  const read = () => pending ||= previsitRead(patientId, api).finally(() => {pending = null;});
+  const read = () => pending ||= previsitRead(patientId, readPart).finally(() => {pending = null;});
   const compared = diff => diff.evidence.length === 2;
   const check = pharmacyPart("処方の比較", current, read, sheet => compared(sheet.prescription_diff) ? el("div") :
     el("p", "処方を前回と比べられません。理由は「処方と残薬」にあります。", "hc-caution"));
   const medicines = pharmacyPart("処方の違い", current, read, (sheet, reload) => {
     const diff = sheet.prescription_diff, count = diff.items.length;
     return el("div", null, "previsit-lines", compared(diff) ? el("p", `処方の違い　${shownCount(count, count)}`, "hc-quiet") : null,
-      el("div", null, "previsit-material", previsitChange(patientId, diff, reload), previsitForecast(patientId, sheet, current, api)),
+      el("div", null, "previsit-material", previsitChange(patientId, diff, reload), previsitForecast(patientId, sheet, current, readPart)),
       previsitDetails(patientId, current, sheet));
   });
-  const residuals = pharmacyPart("残薬の記録", current, () => previsitResiduals(patientId, current), items => {
+  const residuals = pharmacyPart("残薬の記録", current, () => previsitResiduals(patientId, current, readPart), items => {
     // A count that was replaced, handed back or taken on a cancelled visit is not what is at hand.
     const rows = items.filter(row => !row.taken_at && !row.visit_cancelled && !row.recounted_on);
     const nodes = rows.map(row => {
