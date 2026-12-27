@@ -6,6 +6,7 @@ import re
 import time
 from contextlib import nullcontext, suppress
 from pathlib import Path
+import install_options  # noqa: E402
 import service_management  # noqa: E402
 import mcs_util  # noqa: E402
 import update_migrations  # noqa: E402
@@ -64,6 +65,7 @@ from update_lifecycle_context import (
 from update_preflight import (
     _freeze_schema_rollback,
     _fresh_rollback_state,
+    _install_options_snapshot,
     _provider_migration_needed,
     _provider_rollback_preflight,
     _standalone_sdk_rollback_error,
@@ -210,7 +212,7 @@ def _complete_done_bookkeeping(state: dict, *, locks) -> int:
     return _finish_resumed(state, None, locks)
 
 
-def _finish_resumed(previous, applying, locks):
+def _finish_resumed(previous, applying, locks, *, consolidated_base=None):
     """Commit one verified transition before lifting the marker or announcing recovery."""
     if not _provider_recovery_ready():
         return 1
@@ -230,6 +232,15 @@ def _finish_resumed(previous, applying, locks):
     if not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target) or head != target:
         print("適用履歴と現在の版を照合できません。更新記録を残し、管理者に確認してください。")
         return 2
+
+    if applying and not applying.get("rollback") and "install_options_base" in applying:
+        try:
+            expected = consolidated_base if consolidated_base is not None else applying["install_options_base"]
+            if not os.path.lexists(mcs_util.CONF_PATH) or _install_options_snapshot()[0] != expected:
+                raise ValueError("install_options_changed")
+        except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
+            print("導入設定を照合できないため、更新の確定を保留しました。記録を残し、管理者に確認してください。")
+            return 2
 
     def publish(before, after):
         if hasattr(_standalone_restart, "save_verified") and _standalone_restart.save_verified(
@@ -264,18 +275,20 @@ def _finish_resumed(previous, applying, locks):
         return acknowledge_restart(state, STATE_PATH, requested, publish=publish)
 
     pending = "standalone_restart" in state
-    if pending:
-        code = restart()
-        if code:
+    code = restart() if pending else 0
+    if code:
+        if code != 1 or applying is None:
             return code
-    if applying is None:
+        if not publish(state, state):
+            return 2
+    elif applying is None:
         _report("resumed_done", "completed bookkeeping after crash")
-        text = "[MCS] 中断された更新の後処理を完了しました"
     else:
         _report("resumed", "post-merge completed after crash")
-        text = "[MCS] 更新の中断を検出し、post-merge を完了しました"
+    text = ("[MCS] 中断された更新の後処理を完了しました" if applying is None else
+            "[MCS] 更新の中断を検出し、post-merge を完了しました")
     _enqueue_notice(text, notice_code="recovery_completed")
-    return 0 if pending else restart()
+    return code if pending else restart()
 
 
 def _drop_reverted(state: dict, rollback: dict) -> str | None:
@@ -761,8 +774,12 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                         _use_migrated_runtime(applying["runtime_migration"])
                     except UpdateError as e:
                         return escalate(str(e))
+                consolidated_base = None
                 if provider_recovery_needs_migration:
                     try:
+                        if "install_options_base" in applying:
+                            consolidated_base = install_options.consolidated_base(
+                                mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), applying["install_options_base"])
                         with _legacy_provider_migration_guard(
                                 state, recovery_fds=(upd_fd, run_fd),
                                 expected_mode=provider_recovery_mode) as before_publication:
@@ -799,7 +816,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 _enable_log_rotation()
                 if board_down:
                     _enqueue_notice("[MCS] 中断した更新の復旧は続けています。" + board_down, notice_code="care_board_down")
-                return _finish_resumed(state, applying, (upd_fd, run_fd))
+                return _finish_resumed(state, applying, (upd_fd, run_fd), consolidated_base=consolidated_base)
             except UpdateError as e:
                 return escalate("resume failed: " + str(e))
         if head_route == "previous":

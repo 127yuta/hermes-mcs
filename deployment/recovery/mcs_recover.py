@@ -666,7 +666,40 @@ def _provider_snapshot(root_fd, data_fd):
     return (*snapshot, _file_identity(held), tuple(files), update)
 
 
-def _provider_settings_state(*, developers=None):
+def _install_options_base(root_fd, data_fd, single):
+    """Mirror install_options.inspect without importing the interrupted checkout."""
+    def selection(obj):
+        options = obj["install_args"]
+        allowed = {"--no-brew", "--no-llm", "--no-plugin", "--no-recovery", "--with-tailscale", "--with-yomitoku"}
+        if not isinstance(options, list) or any(value not in allowed for value in options):
+            raise ValueError("install_options_invalid")
+        return sorted(set(options))
+
+    config = _strict_json(_private_bytes(root_fd, "config.json", private=False)[0])
+    if not isinstance(config, dict) or ("provider_settings" in config) != single:
+        raise ValueError("install_options_unverified")
+    central = selection(config) if "install_args" in config else None
+    legacy = digest = None
+    if not single:
+        try:
+            raw, _ = _private_bytes(data_fd, "install_options.json", private=False)
+        except FileNotFoundError:
+            pass
+        else:
+            obj = _strict_json(raw)
+            if (len(raw) > 65536 or not isinstance(obj, dict) or type(obj.get("v", 1)) is not int
+                    or obj.get("v", 1) != 1):
+                raise ValueError("install_options_invalid")
+            legacy = selection(obj)
+            if central is not None and central != legacy:
+                raise ValueError("install_options_conflict")
+            digest = hashlib.sha256(raw).hexdigest()
+    if central is None and legacy is None:
+        return "empty"
+    return hashlib.sha256(json.dumps([central, legacy, digest], separators=(",", ":")).encode()).hexdigest()
+
+
+def _provider_settings_state(*, developers=None, operation=None):
     """'legacy', verified 'split' or 'single', or the reason to hold recovery.
 
     Pending, bootstrap, incomplete, unprovable and changed-during-scan states
@@ -679,7 +712,7 @@ def _provider_settings_state(*, developers=None):
         mcs_recovery_core._check_recovery_root()
         root_fd = os.dup(mcs_recovery_core._RECOVERY_ROOT.fd) if mcs_recovery_core._RECOVERY_ROOT is not None else os.open(root, flags)
     except FileNotFoundError:
-        return unverified if os.path.lexists(root) else "legacy"
+        return unverified if operation is not None or os.path.lexists(root) else "legacy"
     except OSError:
         return unverified
     try:
@@ -691,7 +724,7 @@ def _provider_settings_state(*, developers=None):
         try:
             data_fd = os.open(os.path.basename(mcs_recovery_core.DATA), flags, dir_fd=root_fd)
         except FileNotFoundError:
-            return unverified if os.path.lexists(mcs_recovery_core.DATA) else _without_authority(root_fd)
+            return unverified if operation is not None or os.path.lexists(mcs_recovery_core.DATA) else _without_authority(root_fd)
         try:
             before = os.fstat(data_fd)
             current = os.stat(mcs_recovery_core.DATA, follow_symlinks=False)
@@ -699,8 +732,16 @@ def _provider_settings_state(*, developers=None):
                     or (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino)):
                 return unverified
             try:
-                first = _provider_snapshot(root_fd, data_fd)
-                second = _provider_snapshot(root_fd, data_fd)
+                def snapshot():
+                    value = _provider_snapshot(root_fd, data_fd)
+                    if operation is not None:
+                        if (isinstance(value, str) or _install_options_base(
+                                root_fd, data_fd, value[0] == "single") != operation["install_options_base"]):
+                            raise ValueError("install_options_changed")
+                    return value
+
+                first = snapshot()
+                second = snapshot()
                 if first != second:
                     return "provider_settings_unverified"
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -1107,7 +1148,9 @@ class StandaloneRestart:
             verify()
             expected = encode(after)
             try:
-                save(after)
+                # A failed request keeps its reservation. Recheck it without rewriting the journal.
+                if original != expected:
+                    save(after)
             except KeyboardInterrupt:
                 # A still-intact reservation can resume without republishing its request.
                 if encode(load()) == original:
@@ -1544,6 +1587,11 @@ def _recover_legacy(if_stale=False):
                 record = False
                 return _hold("update_completion_hold", 2, record=False)
 
+            if (operation and not operation.get("rollback") and "install_options_base" in operation
+                    and _provider_settings_state(operation=operation) != provider_state):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
+
             def publish(before, after):
                 return StandaloneRestart.save_verified(
                     before, after, Path(mcs_recovery_core.DATA), (upd_fd, run_fd),
@@ -1575,20 +1623,23 @@ def _recover_legacy(if_stale=False):
             outcome = "resumed_done" if operation is None else "resumed"
             plugin = entry.get("plugin_changed")
             pending = "standalone_restart" in final
-            if pending:
-                code = _finish_restart(final, outcome, plugin, publish=publish)
-                if code:
-                    if code == 2:
-                        record = False
+            code = _finish_restart(final, outcome, plugin, publish=publish) if pending else 0
+            if code:
+                if code == 2:
+                    record = False
                     return code
-            if operation is None:
-                mcs_recovery_core._report(outcome, "completed bookkeeping after crash")
-                text = "[MCS] 中断された更新の後処理を完了しました"
+                if code != 1 or operation is None:
+                    return code
+                if not publish(final, final):
+                    record = False
+                    return _hold("update_completion_hold", 2, record=False)
             else:
-                mcs_recovery_core._report(outcome, "post-merge converged after crash")
-                text = "[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました"
+                detail = "completed bookkeeping after crash" if operation is None else "post-merge converged after crash"
+                mcs_recovery_core._report(outcome, detail)
+            text = ("[MCS] 中断された更新の後処理を完了しました" if operation is None else
+                    "[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました")
             mcs_recovery_services._notify(text)
-            return 0 if pending else _finish_restart(final, outcome, plugin, publish=publish)
+            return code if pending else _finish_restart(final, outcome, plugin, publish=publish)
 
         if "done" in stages and not applying:
             return complete(state, None)

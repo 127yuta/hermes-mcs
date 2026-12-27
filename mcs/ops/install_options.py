@@ -134,10 +134,24 @@ def inspect(config_path, legacy_path, desired=None):
     if (central is not None and legacy is not None and central != legacy
             and desired not in (central, legacy)):
         raise ValueError('record_conflict')
+    return _token(central, legacy, digest)
+
+
+def _token(central, legacy, digest):
     if central is None and legacy is None:
         return 'empty'
     state = json.dumps([central, legacy, digest], separators=(',', ':')).encode()
     return hashlib.sha256(state).hexdigest()
+
+
+def consolidated_base(config_path, legacy_path, expected):
+    """Prove the previous selection and derive its token after legacy retirement."""
+    central, embedded = _central(config_path)
+    legacy, digest = _legacy(legacy_path)
+    if (embedded is None or (legacy is not None and legacy != central)
+            or _token(central, legacy, digest) != expected):
+        raise ValueError('install_options_changed')
+    return _token(central, None, None)
 
 
 def selection(config_path, legacy_path):

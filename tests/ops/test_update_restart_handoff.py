@@ -10,7 +10,9 @@ from unittest.mock import patch
 
 from mcs_standalone import service
 from ops_testkit import _load
+import install_options
 import update_apply
+import update_preflight
 import update_execution
 import update_journal
 import update_lifecycle_context
@@ -43,7 +45,6 @@ class RestartHandoff(unittest.TestCase):
         self.enterContext(patch.multiple(core, _head=lambda: self.head, _clean_stale_git_locks=lambda: []))
         self.enterContext(patch.multiple(self.tool.mcs_recovery_services, _notify=lambda *a: None,
                                          _start_care_board=lambda: None))
-        self.enterContext(patch.object(self.tool, "_provider_settings_state", lambda: "legacy"))
         self.enterContext(patch.multiple(update_lifecycle_context, DATA=core.DATA, HOME=core.HOME, STATE_PATH=self.path,
                                          UPDATE_LOCK=core.UPDATE_LOCK, RUN_LOCK=core.RUN_LOCK,
                                          MARKER_PATH=core.MARKER_PATH, REPORT_PATH=core.REPORT_PATH))
@@ -242,6 +243,19 @@ class RestartHandoff(unittest.TestCase):
             else:
                 active = dict(state["applied"].pop(), homecare_backup=None)
             state.update(applying=active, stages=[{"stage": "rollback" if phase == "rollback" else "merge"}])
+            if phase == "apply" and failed_save in ("same", "settings", "invalid", "legacy"):
+                config = self.root / "config.json"
+                legacy = self.data / "install_options.json"
+                self.enterContext(patch.object(update_preflight, "DATA", str(self.data)))
+                self.enterContext(patch.object(update_preflight.mcs_util, "CONF_PATH", str(config)))
+                self.cfg["install_args"] = ["--no-llm"]
+                config.write_text(json.dumps(self.cfg))
+                legacy.write_text(json.dumps({"v": 1, "install_args": ["--no-llm"]}))
+                active["install_options_base"] = install_options.inspect(config, legacy)
+                if failed_save == "invalid":
+                    active["install_options_base"] = None
+                if failed_save == "legacy":
+                    legacy.write_text(legacy.read_text() + " ")
             if failed_save == "spent":
                 state["executed"][active["command_id"]] = {"result": "cancelled", "at": 1}
             self.save(state)
@@ -263,6 +277,8 @@ class RestartHandoff(unittest.TestCase):
             events.append("notice")
 
         def drain(*args, **kwargs):
+            if failed_save == "settings":
+                config.write_text(json.dumps({**self.cfg, "install_args": ["--no-brew"]}))
             if failed_save == "changed":
                 current = self.load()
                 current["executed"][active["command_id"]] = {"result": "cancelled", "at": 1}
@@ -287,13 +303,36 @@ class RestartHandoff(unittest.TestCase):
                               restart_services=lambda *a, **k: events.append("restart") or True,
                               _remove_marker=self.tool.mcs_recovery_core._remove_marker,
                               _gateway_restart_if_needed=lambda state: events.append("restart") or True))
+        if failed_save == "request":
+            def failed(*args, **kwargs):
+                events.append("restart")
+                return 1 if watchdog else False
+
+            if watchdog:
+                self.enterContext(patch.object(self.tool.mcs_recovery_services, "_restart_services", failed))
+            else:
+                self.enterContext(patch.object(update_recovery, "restart_services", failed))
         with patch.object(module, name, publish):
-            self.assertEqual(recover(), 2 if failed_save else 0)
-        if failed_save in ("spent", "changed"):
+            code = recover()
+        if failed_save == "request":
+            self.assertEqual(code, 1)
+            self.assertEqual(events, ["save", "restart", "notice"])
+            pending = self.load()
+            self.assertEqual(pending["executed"]["C1"]["result"], "applied")
+            self.assertEqual(recover(), 0)
+            self.assert_resumed(pending)
+            self.assertEqual(events, ["save", "restart", "notice"])
+            return
+        self.assertEqual(code, 0 if failed_save in (None, "same") else 2)
+        if failed_save in ("settings", "invalid", "legacy"):
+            self.assertEqual(events, [])
+            self.assertEqual(self.load(), state)
+            self.assertTrue(self.marker.exists())
+        elif failed_save in ("spent", "changed"):
             self.assertEqual(events, [])
             self.assertEqual(self.load()["executed"][active["command_id"]]["result"], "cancelled")
             self.assertTrue(self.marker.exists())
-        elif failed_save:
+        elif failed_save and failed_save != "same":
             self.assertTrue(receipts.completion_pending(self.data))
             self.assertEqual(self.marker.exists(), failed_save == 1)
             self.assertEqual(self.tool.recover(), 2)
@@ -310,7 +349,8 @@ class RestartHandoff(unittest.TestCase):
     def test_applying_requires_matching_approval_and_both_verified_saves(self):
         for watchdog in (True, False):
             for phase in ("apply", "rollback"):
-                for failure in (None, 1, 2, "spent", "changed"):
+                options = ("same", "settings", "invalid", "legacy", "request") if phase == "apply" else ()
+                for failure in (None, 1, 2, "spent", "changed", *options):
                     with self.subTest(watchdog=watchdog, phase=phase, failure=failure):
                         case = RestartHandoff()
                         try:
@@ -318,6 +358,25 @@ class RestartHandoff(unittest.TestCase):
                             case.check_done_save(watchdog, failure, phase)
                         finally:
                             case.doCleanups()
+
+    def test_consolidation_must_prove_the_old_record_and_preserve_the_selection(self):
+        config = self.root / "config.json"
+        legacy = self.data / "install_options.json"
+        self.cfg["install_args"] = ["--no-llm"]
+        config.write_text(json.dumps(self.cfg))
+        legacy.write_text(json.dumps({"v": 1, "install_args": ["--no-llm"]}))
+        original = install_options.inspect(config, legacy)
+        expected = install_options.consolidated_base(config, legacy, original)
+        config.write_text(json.dumps({**self.cfg, "provider_settings": {}}))
+        self.assertEqual(install_options.consolidated_base(config, legacy, original), expected)
+        legacy.unlink()
+        with self.assertRaises(ValueError):
+            install_options.consolidated_base(config, legacy, original)
+        config.write_text(json.dumps(self.cfg))
+        self.assertNotEqual(original, expected)
+        self.assertEqual(install_options.inspect(config, legacy), expected)
+        config.write_text(json.dumps({**self.cfg, "install_args": []}))
+        self.assertNotEqual(install_options.inspect(config, legacy), expected)
 
     def test_legacy_done_waits_for_both_verified_saves(self):
         for watchdog in (True, False):
