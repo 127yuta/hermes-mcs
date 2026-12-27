@@ -383,20 +383,18 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
     """Publish the reviewed config under the shared short-lived edit lock."""
     import config_backup
     import config_edit
+    import member_epoch
     import safe_io
     body = config_edit.config_text(cfg, too_large='config_too_large')
     parent = os.path.dirname(CONF_PATH) or '.'
     os.makedirs(parent, exist_ok=True)
     with config_edit._edit_lock(CONF_PATH) as lock_fd:
-        current = _init_config_snapshot()[1]
+        previous, current = _init_config_snapshot()
         if not (_init_split_matches(initial, current) if initial[0] == 'split' else current == initial):
             raise config_edit.ConfigConflict('config_changed')
         kind = initial[0]
         if kind == 'split':
             prepared = _init_split_changes(initial[1], cfg)
-            args._config_publication_started = True
-            _publish_split_config(current, prepared, lock_fd, origin=origin)
-            return
         if kind in ('missing', 'invalid_backup'):
             # Both publish a fresh config from the reviewed answers, so both start with the
             # pending review: nothing goes to an external AI, whatever mode the config names,
@@ -404,6 +402,13 @@ def _init_save_config(cfg, initial, args, *, origin='setup_init'):
             # interrupted init can never leave a fresh config without it (a rerun sees an
             # existing config and would not add it).
             _require_review(parent)
+        # An unreadable previous configuration cannot establish a stable opt-in.
+        had_directory = None if kind == 'invalid_backup' else previous.get("care_team_metadata") is True
+        member_epoch.before_settings_save(CONF_PATH, had_directory, cfg)
+        if kind == 'split':
+            args._config_publication_started = True
+            _publish_split_config(current, prepared, lock_fd, origin=origin)
+            return
         if kind == 'invalid_backup':
             args._config_publication_started = True
             backup = config_backup.archive_and_create(CONF_PATH, initial[1], body.encode('utf-8'))

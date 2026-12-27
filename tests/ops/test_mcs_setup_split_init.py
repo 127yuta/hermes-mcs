@@ -62,6 +62,30 @@ def _set_split(root, common, providers):
          'common_policy_sha256': provider_settings.common_policy_digest(common)})
 
 
+def test_split_roster_toggle_invalidates_before_init_and_settings_publication(split, monkeypatch):
+    import config_edit
+    import mcs_util
+    import member_epoch
+
+    root, providers, owners = split
+    monkeypatch.setattr(mcs_util, 'CONF_PATH', str(root / 'config.json'))
+    monkeypatch.setattr(mcs_util, 'HOME', str(root))
+    path = root / 'data' / 'ledger.db'
+    for via_init in (True, False):
+        for enabled in (True, False):
+            before = member_epoch._read(path)
+            if via_init:
+                cfg, initial = mcs_setup._init_config_snapshot()
+                cfg['care_team_metadata'] = enabled
+                mcs_setup._init_save_config(cfg, initial, SimpleNamespace())
+            else:
+                assert not config_edit.apply({'care_team_metadata': enabled})[1]
+            assert member_epoch._read(path) not in (None, before)
+            saved = _read(root, owners)
+            assert saved['common']['care_team_metadata'] is enabled
+            assert saved['providers'] == providers
+
+
 def test_split_init_auto_selects_nonfirst_private_model_and_profiles(split, monkeypatch):
     root, providers, owners = split
     providers['openai']['model'] = openai_client.SOL_MODEL

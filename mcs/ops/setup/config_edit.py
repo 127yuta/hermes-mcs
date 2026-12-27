@@ -286,13 +286,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
         errors, _ = validate_config(cfg)
         if errors:  # unknown keys remain warnings and are preserved verbatim
             return None, errors
-        # Opt-in after even a short pause must not revive a comparison from before it.
-        # Invalidate first so an interrupted publication can only withhold an old roster.
-        if not had_directory and cfg.get("care_team_metadata") is True:
-            import member_epoch
-            ledger = Path(mcs_util.CONF_PATH).parent / "data" / "ledger.db"
-            if ledger.parent.is_dir():
-                member_epoch.invalidate(ledger)
+        import member_epoch
         if split:
             if admission is not None:
                 raw_before, stamp_before = _snapshot(root / "config.json")
@@ -303,6 +297,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 if stamp_before != expected_before:
                     raise ConfigConflict("config_changed")
                 admission(str(root / "config.json"), raw_before, stamp_before)
+            member_epoch.before_settings_save(mcs_util.CONF_PATH, had_directory, cfg)
             try:
                 result = provider_settings.commit_locked(root, state["snapshot"], common, providers,
                     selected_provider=selected, model_owners=owners, jev_model=semantic_jev.default_model(),
@@ -344,6 +339,7 @@ def apply(changes: dict, defaults: dict | None = None, *, expected: dict | None 
                 _require_legacy_settings()
                 if _snapshot()[1] != base:
                     raise ConfigConflict("config_changed")
+            member_epoch.before_settings_save(mcs_util.CONF_PATH, had_directory, cfg)
         safe_io.atomic_write(mcs_util.CONF_PATH, write_checked, 0o600,
                              tmp_prefix=".svc.", makedirs=False)
         if on_saved is not None:

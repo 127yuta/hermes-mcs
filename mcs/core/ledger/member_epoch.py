@@ -1,5 +1,6 @@
 """Invalidate older directory publications across a collection opt-out and restart."""
 from pathlib import Path
+import stat
 import uuid
 
 from member_observations import disable_team
@@ -53,10 +54,28 @@ def matches(db, path):
 
 
 def invalidate(path):
-    """Rotate the non-identifying token before enabling collection under the settings lock."""
+    """Rotate the non-identifying token before a collection setting changes under the settings lock."""
     marker = uuid.uuid4().hex
     atomic_write(str(_marker(path)), lambda f: f.write(marker), mode=0o600, makedirs=False)
     return marker
+
+
+def before_settings_save(config_path, was_enabled, cfg):
+    """Fence existing publications before either transition under the config lock.
+
+    Never roll back a published marker after a failed save. Readers cannot tell
+    whether the new settings became visible before the error.
+    """
+    if was_enabled == (cfg.get("care_team_metadata") is True):
+        return
+    ledger = Path(config_path).parent / "data" / "ledger.db"
+    try:
+        directory = ledger.parent.lstat()
+    except FileNotFoundError:
+        return  # A fresh installation has no publication to invalidate.
+    if not stat.S_ISDIR(directory.st_mode):
+        raise OSError("invalid_member_directory")
+    invalidate(ledger)
 
 
 def synchronize(db, *, enabled):

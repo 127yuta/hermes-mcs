@@ -1,5 +1,7 @@
 """A disabled roster cannot be resurrected by re-enabling it before republishing."""
 from contextlib import closing
+from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import patch
 
 from ledger import LedgerReader, publish_snapshot
@@ -65,9 +67,56 @@ def test_settings_toggle_without_intervening_run_cannot_revive_old_snapshot(tmp_
         with closing(LedgerReader(copy)) as reader:
             assert member_epoch.matches(reader.db, path)
             for enabled in (False, True):
+                before = member_epoch._read(path)
                 config, errors = config_edit.apply({"care_team_metadata": enabled})
                 assert not errors and config["care_team_metadata"] is enabled, errors
-            assert not member_epoch.matches(reader.db, path)
+                marker = member_epoch._read(path)
+                assert marker and marker != before
+                assert not member_epoch.matches(reader.db, path)
+                assert member_epoch.contact_epoch(reader.db, path) is None
+                assert not config_edit.apply({"care_team_metadata": enabled})[1]
+                assert member_epoch._read(path) == marker
+
+
+def test_init_toggle_and_interruption_fence_the_old_generation(tmp_path):
+    import os
+    import setup_config_snapshot as setup
+
+    settings = tmp_path / "config.json"
+    path = tmp_path / "data" / "ledger.db"
+    with patch.object(setup, "CONF_PATH", str(settings)):
+        def save(enabled):
+            cfg, initial = setup._init_config_snapshot()
+            cfg.update(mcs_login_id="synthetic", notify_target="local", care_team_metadata=enabled)
+            setup._init_save_config(cfg, initial, SimpleNamespace())
+
+        save(True)
+        assert setup._init_config_snapshot()[0]["care_team_metadata"] is True
+        path.parent.mkdir(exist_ok=True)
+        for enabled in (False, True):
+            before = member_epoch._read(path)
+            save(enabled)
+            marker = member_epoch._read(path)
+            assert marker and marker != before
+            save(enabled)
+            assert member_epoch._read(path) == marker
+
+        original = settings.read_bytes()
+        with patch.object(member_epoch, "invalidate", side_effect=OSError), TestCase().assertRaises(OSError):
+            save(False)
+        assert settings.read_bytes() == original and member_epoch._read(path) == marker
+
+        replace = os.replace
+
+        def fail_config_only(src, dst):
+            if str(dst) == str(settings):
+                raise OSError("synthetic config publication failure")
+            return replace(src, dst)
+
+        with patch.object(os, "replace", fail_config_only), TestCase().assertRaises(OSError):
+            save(False)
+        assert settings.read_bytes() == original
+        assert member_epoch._read(path) not in (None, marker)
 
 
 def test_bad_epoch_holds_only_the_directory(tmp_path):
