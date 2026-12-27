@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "急な訪問の登録時に、選んだ患者と登録結果を再確認",
+  "summary": "登録の確認中に患者や担当を選び直すと、前の予定案は送信しません。登録結果が予定案と一致しない場合は、画面を更新して記録を確かめるよう案内します。",
+  "upgrade": "追加の操作は不要です。",
+  "refs": ["mcs/views/local_chat/urgent.js", "tests/views/local_chat_dom/suites/coordination.js"]
+}

@@ -194,11 +194,11 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       if (!needed) reveal(progress);
       return;
     }
-    const scope = hc.scope, actor = hc.actor;
+    const actor = hc.actor, permitted = careScopeGuard();
     const values = {day: day.value, depart_time: time.value, kind: kind.value, staff: staff.value,
       minutes: Number(minutes.value), patient_ids: sequence.map(row => row.patient_id)};
     const shown = edition;
-    const valid = () => shown === edition && current() && hc.scope === scope && hc.actor === actor;
+    const valid = () => shown === edition && current() && permitted();
     const read = reads.begin(valid);
     waiting(true);
     // The retry inside the result has just been cleared with it, so the focus is put here for either button.
@@ -228,6 +228,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
           confirm.onclick = () => {
             if (!valid()) return;
             save.submit({op: "visit-proposal.confirm", body: scopeParams({proposal}), review: review.decision,
+              verify: data => confirmedVisitPlan(data, proposal, actor),
               // The controls are off while this is sent, so the focus waits on the progress, which scrolls into view.
               hold: () => {save.message.focus(); return () => reveal(save.message);},
               onResult: data => {
@@ -240,7 +241,7 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
                 const again = el("button", "続けて空きを探す", "button", {type: "button", onclick: reload});
                 save.message.replaceChildren(done, el("div", null, "urgent-actions", view, again));
                 save.message.focus(); reveal(save.message);
-              }});
+              }}, {guard: valid});
           };
           result.append(confirm);
         }
@@ -258,6 +259,19 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   box.append(summary, info, person, explain, el("div", null, "urgent-roster", picker.fields), picker.note, selected, plan, progress, result);
   reset();
   return {box, select, reset, restore, refreshActor: () => {progress.textContent = ""; reset();}};
+}
+
+// A successful transport alone cannot identify the reviewed batch. A partial reply needs a read-back.
+function confirmedVisitPlan(data, proposal, actor) {
+  const {batch, visits} = data || {};
+  return batch?.kind === "core.proposal" && batch.status === "confirmed" && batch.actor_staff_id === actor &&
+    Number.isSafeInteger(batch.batch_id) && batch.batch_id > 0 &&
+    Array.isArray(visits) && visits.length === proposal.items.length &&
+    new Set(visits.map(row => row?.visit_id)).size === visits.length &&
+    visits.every((row, index) => Number.isSafeInteger(row?.visit_id) && row.visit_id > 0 && row.status === "planned" &&
+      row.patient_id === proposal.items[index].patient_id && row.start_time === proposal.items[index].start_time &&
+      row.staff_id === proposal.staff_id && row.kind === proposal.kind && row.visit_date === proposal.day &&
+      row.planned_minutes === proposal.visit_minutes);
 }
 
 function visitProposalReview(proposal, who, byId) {

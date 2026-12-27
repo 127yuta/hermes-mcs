@@ -965,7 +965,7 @@ async function checkVisitPlanFromDirectory() {
     };
     sandbox.hcPost = async (op, body) => {asked.push([op, plain(body.patient_ids)]); return answer;};
     const {box} = run("visitPlanner")({day: input(proposal.day), time: input("09:00"), kind: input(proposal.kind),
-      minutes: input(String(proposal.visit_minutes)), save: {submit: decision => submitted.push(decision)}, form,
+      minutes: input(String(proposal.visit_minutes)), save: {submit: (decision, {guard}) => submitted.push({...decision, guard})}, form,
       current: () => true, reload() {}});
     const result = box.querySelector(".urgent-result"), plan = button(box, "予定案を表示");
     box.open = true; await box.ontoggle();
@@ -978,6 +978,19 @@ async function checkVisitPlanFromDirectory() {
     assert.doesNotMatch(content(result), /情報が変わりました/);
     button(result, "登録内容を確認").click();
     assert.deepEqual(submitted.map(({op, body}) => [op, plain(body.proposal)]), [["visit-proposal.confirm", proposal]]);
+    const [{verify, guard}] = submitted;
+    const batch = {batch_id: 7, kind: "core.proposal", status: "confirmed", actor_staff_id: home.actor};
+    const visit = {...target, visit_id: 4, staff_id: proposal.staff_id, status: "planned", visit_date: proposal.day,
+      kind: proposal.kind, planned_minutes: proposal.visit_minutes};
+    assert.equal(guard(), true);
+    assert.equal(verify({batch, visits: [visit]}), true);
+    for (const visits of [[], [null], [visit, visit], [{...visit, patient_id: 8}], [{...visit, start_time: "14:00"}]])
+      assert.equal(verify({batch, visits}), false);
+    assert.equal(verify({visits: [visit]}), false);
+    assert.equal(verify({batch: {...batch, actor_staff_id: 9}, visits: [visit]}), false);
+    // A change while the confirmation dialog is open withdraws the earlier decision too.
+    staff.onchange();
+    assert.equal(guard(), false);
     // Someone else changed the patient after the list was read.
     const patients = {...proposal.versions.patients, [target.patient_id]: proposal.versions.patients[target.patient_id] + 1};
     answer = {proposal: {...proposal, versions: {...proposal.versions, patients}}};
