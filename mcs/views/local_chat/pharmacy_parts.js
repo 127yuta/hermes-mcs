@@ -5,6 +5,15 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",
+  rejected: "不採用", withdrawn: "取消"};
+
+function inquiryState(row) {
+  if (row.status !== "sent") return INQUIRY_STATE[row.status];
+  const sent = row.kind === "inquiry" ? "照会済" : "提案済";
+  return sent + (row.answered_at ? "・回答あり・反映未確認" : "・回答の記録なし");
+}
+
 // Opens the register of one patient at one section.
 function pharmacyPatientOpen(patientId, section) {
   return () => setScreen("patients", {patient: patientId, tab: "edit", section});

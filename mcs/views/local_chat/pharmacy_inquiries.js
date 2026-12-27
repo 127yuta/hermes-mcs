@@ -3,8 +3,6 @@ const INQUIRY_KIND = {proposal: "処方提案", inquiry: "疑義照会"};
 const INQUIRY_CATEGORY = {residual: "残薬調整", duplicate: "重複", interaction: "相互作用",
   form: "剤形", support: "服薬支援", other: "その他"};
 const INQUIRY_CHANNEL = {"": "選択してください", phone: "電話", fax: "FAX", visit: "訪問", ict: "ICT"};
-const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",
-  rejected: "不採用", withdrawn: "取消"};
 
 async function inquiryDraft(patient, reload, row = {}) {
   const [visits, prescriptions] = await Promise.all([rxPaperChoices(patient, true), rxPaperChoices(patient)]);
@@ -64,12 +62,6 @@ function inquirySend(row, label, reload, context) {
   });
 }
 
-function inquiryState(row) {
-  if (row.status !== "sent") return INQUIRY_STATE[row.status];
-  const sent = row.kind === "inquiry" ? "照会済" : "提案済";
-  return sent + (row.answered_at ? "・回答あり・反映未確認" : "・回答の記録なし");
-}
-
 async function inquiryResolution(row, reload, context) {
   const versions = new Map();
   const prescriptions = await rxPaperChoices(row.patient_id, false, (choices, rx, label) => {
@@ -84,7 +76,7 @@ async function inquiryResolution(row, reload, context) {
     const id = Number(values.reflected_prescription_id) || null;
     if (values.status === "rejected" ? id || values.reflected_scope : !id) return "反映・一部反映の場合だけ、反映した処方を選択してください。";
     if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
-    if (id && !Number.isSafeInteger(versions.get(id))) return "反映する処方の版を確認できません。処方を読み直してください。";
+    if (id && !Number.isSafeInteger(versions.get(id))) return "反映する処方の版を確認できません。画面を更新してください。";
     return {id: row.inquiry_id, expected_version: row.version, ...values, reflected_prescription_id: id,
       ...(id ? {prescription_version: versions.get(id)} : {})};
   }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]);
@@ -119,11 +111,12 @@ function inquiryEntry(row, reload) {
       if (!current() || !node.isConnected || hc.patient !== patient || !scopeAllowsPatient(row.patient_id) ||
           rx?.patient_id !== row.patient_id || rx.prescription_id !== id) throw new Error("処方を照合できませんでした。");
       if (id === row.reflected_prescription_id && row.current_version && rx.version !== row.current_version)
-        return el("p", "処方が更新されました。提案・照会を読み直してください。", "state-note");
+        return el("p", "処方が更新されました。画面を更新してください。", "state-note");
       return rxSheetEntry(rx, true);
     }));
   }
   node.append(...removalHistory(row));
+  if (row.channel === "ict" && row.answered_at) node.append(inquiryReplyEvidence(row));
   const base = {id: row.inquiry_id, expected_version: row.version};
   const clinical = control => restrictToActor(control, () => hc.resident && rxProfession());
   const action = (label, op, spec, defaults = {}) => {
