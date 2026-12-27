@@ -999,7 +999,8 @@ def _read_sheet_brief(db, params, ctx):
             _brief_comparison(db, ctx, patient_id, channel, compare, before=before)
         page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
-        if page is None and compare:
+        # Background indexes were prepared under the full patient filter. A narrower view keeps only its fixed rows.
+        if page is None and compare and params.get("scope", "all") == "all":
             for module in ctx.registry.modules:
                 if (supplement := getattr(module.api, "brief_supplement", None)) is not None:
                     supplement(db, ctx, patient_id, channel, data)

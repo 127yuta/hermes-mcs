@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 import homecare_api
+import homecare_carryovers as carryovers
 import homecare_inference_bench as bench
 import homecare_inference_runs as runs
 import homecare_store as store
@@ -16,6 +17,7 @@ import homecare_testkit as kit
 import local_chat_homecare as chat
 import pharmacy_brief_digest as digest
 import pharmacy_brief_night as night
+import pharmacy_records_reports as reports
 from site_time import JST
 
 NOW = datetime(2030, 2, 27, 21, tzinfo=JST)
@@ -105,20 +107,22 @@ def world(tmp_path, monkeypatch):
         calls.append(data)
         if callback := original.get("during"):
             callback()
-        if original.get("timeout"):
-            return "timeout", None
+        if failure := original.get("failure"):
+            return failure, None
         return "done", digest.accept(data, {"groups": [["S1", "S2"]]})
 
     def prepare():
         runs.prepare_brief_digests({}, tmp_path, time.monotonic() + 470)
 
-    def show(who=actor, allowed=None, target=visit):
-        return homecare_api.read(db, "sheet-brief", dict(patient=patient, project=11, compare="guidance", visit=target),
+    def show(who=actor, allowed=None, target=visit, compare="guidance", scope="all"):
+        params = dict(patient=patient, project=11, compare=compare, visit=target, scope=scope)
+        return homecare_api.read(db, "sheet-brief", params,
                                  registry=registry, inference_runs=SimpleNamespace(root=tmp_path), allowed=allowed,
                                  actor_context={"staff_id": who, "auth_method": "session"},
                                  sheet_reader=reader, care_events=sources)["data"]
 
     monkeypatch.setattr(night, "site_now", lambda: original["now"])
+    monkeypatch.setattr(kit.visits, "site_now", lambda: original["now"])
     monkeypatch.setattr(digest, "site_dates", lambda now: (day(0), day(2)))
     monkeypatch.setattr(digest.contract, "resolve", lambda *a: ("local", original.get("model", "合成")))
     monkeypatch.setattr(digest.contract, "readiness", lambda *a, **kw: "ready" if original["ready"] else "off")
@@ -170,7 +174,7 @@ def test_late_reply_retry_and_daytime_edit(world):
     assert w.show()["digest"][0]["quote"] == w.original["quote"]
     w.original.update(model="別モデル")
     assert "digest" not in w.show()
-    w.original.update(timeout=True)
+    w.original.update(failure="timeout")
     for _ in range(3):
         w.prepare()
         w.db.execute("UPDATE pharmacy_brief_digests SET updated_at=0")
@@ -182,6 +186,9 @@ def test_cancellation_and_unlink(world):
     w.original.update(during=lambda: w.db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (w.visit,)))
     w.prepare()
     assert "digest" not in w.show(target=w.second)
+    assert tuple(w.db.execute("SELECT state,groups_json FROM pharmacy_brief_digests").fetchone()) == ("failed", "[]")
+    assert w.db.execute("SELECT json_extract(after_json,'$.state') FROM audit_events "
+                        "WHERE system_code=? AND kind='inference.result'", (digest.CODE,)).fetchone()[0] == "stale"
     w.original.update(during=None)
     w.prepare()
     assert w.show(target=w.second)["digest"]
@@ -273,3 +280,54 @@ def test_guidance_material_key_keeps_evidence_revision_without_schedule(monkeypa
     assert first != changed and shared == same
     guidance["version"] += 1
     assert keys(2)[1] != shared
+
+
+def _done(w, offset, kind="pharmacy.home_visit"):
+    return kit.visits.create(w.db, w.registry, {"patient_id": w.patient, "staff_id": w.actor, "visit_date": day(offset),
+                                               "kind": kind, "start_time": "09:00", "status": "done"}, actor=w.actor)
+
+
+def test_other_appointment_unchanged_evidence_but_guidance_correction_invalidates(world):
+    w = world
+    guided = _done(w, -8)
+    with store.transaction(w.db):
+        draft = reports.create_tx(w.db, {"patient_id": w.patient, "visit_id": guided["visit_id"],
+                                         "patient_specific": "合成所見", "guidance": "合成指導"}, actor=w.actor)
+        record = reports.confirm_tx(w.db, w.registry, draft["record_id"], expected_version=draft["version"], actor=w.actor)
+    _done(w, -1, "pharmacy.delivery")
+    w.prepare()
+    original = w.show()
+    assert original["digest"]
+    # A change to the second appointment must neither displace nor regenerate the first one.
+    kit.visits.update(w.db, w.registry, w.second, {"start_time": "10:30"}, expected_version=1, actor=w.actor)
+    w.prepare()
+    assert w.show()["digest_at"] == original["digest_at"]
+    for other in (w.show(target=w.second), w.show(compare="visit"), w.show(allowed={11}),
+                  w.show(scope="home"), w.show(scope=f"person:{w.patient}")):
+        assert "digest" not in other and "digest_at" not in other
+        assert other["sections"] == original["sections"]
+    with store.transaction(w.db):
+        reports.correct_tx(w.db, record["record_id"], {"patient_specific": "合成所見", "guidance": "合成の訂正"},
+                           reason="合成", expected_version=record["version"], actor=w.actor)
+    assert "digest" not in w.show() and len(w.calls) == 1
+    w.prepare()
+    assert w.show()["digest"] and len(w.calls) == 2
+
+
+@pytest.mark.parametrize("state", ["off", "busy", "unavailable", "timeout", "invalid"])
+def test_fallback_keeps_every_unresolved_item_even_before_the_comparison_window(world, state):
+    w = world
+    old = _done(w, -40)
+    expected = [carryovers.add(w.db, old["visit_id"], {"body": f"合成・未確認{i}"}, actor=w.actor)["carryover_id"]
+                for i in range(12)]
+    _done(w, -1, "pharmacy.delivery")
+    fixed = w.show()["sections"]
+    w.original.update(ready=state != "off", failure=state)
+    w.prepare()
+    for target in (w.visit, w.second):
+        data = w.show(target=target)
+        assert "digest" not in data and "digest_at" not in data
+        assert data["sections"] == fixed and fixed[-1]["items"][0]["text"] == "合成・未解消"
+        rows = homecare_api.read(w.db, "visit-carryovers", {"patient": w.patient}, registry=w.registry)["items"]
+        assert [row["carryover_id"] for row in rows if row["state"] == "open"] == expected
+    assert len(w.calls) == (0 if state == "off" else 1)
