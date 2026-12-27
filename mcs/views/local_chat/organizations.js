@@ -93,7 +93,7 @@ function professionalEntry(patient, row, reload) {
     staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
     saved: row.name + "をこの患者に紐付けました。",
   } : {
-    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},
+    op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id, source_revision: row.source_revision},
     verify: data => data.done === true,
     review: {title: "他職種の紐付けを解除", fields,
       description: "この患者との紐付けと追加した出典を解除します。関係機関や直通番号、MCSの投稿は残ります。", accept: "紐付けを解除"},

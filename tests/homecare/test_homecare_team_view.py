@@ -102,11 +102,23 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual(professionals.candidates(self.db, self.pid, allowed={22}, observe=self.observe)["items"], [])
         self.write(only, "unlink_source", {22})
         again, = [i for i in self.read()["items"] if i["kind"] == "source"]
+        def proof():
+            return self.db.execute(f"SELECT {professionals.source_revision_sql('p')} FROM patient_professionals p "
+                                   "WHERE professional_id=?", (primary,)).fetchone()
+
+        prior = professionals.source_revision(proof())
+        opened, = [i for i in self.read()["items"] if i["kind"] == "registered"]
         self.write(again, "link_source")
         with self.assertRaises(Conflict):
-            professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11})
+            self.write(opened, "end")
+        current = professionals.source_revision(proof())
+        self.assertNotEqual(prior, current)
+        with self.assertRaises(Conflict):
+            professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11, 22}, source_revision=prior)
+        with self.assertRaises(Conflict):
+            professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11}, source_revision=current)
         self.assertEqual(self.read({22})["items"][0]["kind"], "linked_source")
-        professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11, 22})
+        professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11, 22}, source_revision=current)
         self.assertEqual(self.read({22})["items"], [])
         self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professional_sources "
                                          "WHERE ended_at IS NULL").fetchone()[0], 0)
@@ -278,9 +290,16 @@ class TeamViewTest(unittest.TestCase):
             with self.assertRaises(Conflict):
                 submit(restricted, allowed, replace_previous=True)
             with self.assertRaises(Conflict):
-                submit(restricted, allowed)
-            with self.assertRaises(Conflict):
                 submit(original, allowed, replace_previous=True)
+            # The old registration is neither disclosed nor ended by a new room's operator.
+            with self.assertRaisesRegex(RuntimeError, "separate"):
+                with transaction(self.db):
+                    created = submit(restricted, allowed)
+                    self.assertNotEqual(created["professional_id"], old)
+                    self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professionals "
+                                                     "WHERE ended_at IS NULL").fetchone()[0], 2)
+                    self.assertIsNone(self.db.execute("SELECT ended_at FROM patient_professional_sources").fetchone()[0])
+                    raise RuntimeError("separate")
         links.unlink(self.db, self.pid, 11, actor=self.actor)
         links.link(self.db, self.pid, 11, actor=self.actor)
         with self.assertRaises(Conflict):
@@ -334,7 +353,7 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual(set(counts(page, {11, 33})), page)
         self.assertEqual(self.accessed, [{11, 33}])
         self.assertEqual(sum("max(linked_at)" in sql for sql in statements), 1)
-        self.assertEqual(sum("FROM patient_professionals WHERE patient_id IN" in sql for sql in statements), 1)
+        self.assertEqual(sum("FROM patient_professionals p WHERE patient_id IN" in sql for sql in statements), 1)
         self.assertEqual(set(counts({self.pid})), {self.pid})
         self.assertEqual(self.accessed[-1], {11, 22})
         with transaction(self.db):

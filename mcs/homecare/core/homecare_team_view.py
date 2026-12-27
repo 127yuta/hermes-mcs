@@ -39,23 +39,31 @@ def _patients(db, ids, now):
 
 
 def _registrations(db, owners, patients):
-    rows = db.execute("""
-        SELECT professional_id,patient_id,project_id,sender_id,sender_type,name,profession,organization,linked_at
-        FROM patient_professionals WHERE patient_id IN (SELECT value FROM json_each(?))
+    rows = db.execute(f"""
+        SELECT professional_id,patient_id,project_id,sender_id,sender_type,name,profession,organization,linked_at,
+               patient_link_id,{professionals.source_revision_sql("p")}
+        FROM patient_professionals p WHERE patient_id IN (SELECT value FROM json_each(?))
         AND ended_at IS NULL ORDER BY professional_id""", (json.dumps(sorted(set(owners.values()))),))
-    return [dict(row) for row in rows if owners.get(row["project_id"]) == row["patient_id"]
-            and row["linked_at"] >= patients[row["patient_id"]]["linked_at"]]
+    result = []
+    for row in rows:
+        if (owners.get(row["project_id"]) == row["patient_id"]
+                and row["patient_link_id"] == patients[row["patient_id"]]["link_id"]
+                and row["linked_at"] >= patients[row["patient_id"]]["linked_at"]):
+            registration = dict(row, source_revision=professionals.source_revision(row))
+            del registration["source_proof"]
+            result.append(registration)
+    return result
 
 
 def _linked_sources(db, owners, patients):
     rows = db.execute("""
-        SELECT p.patient_id,p.linked_at AS original_at,s.* FROM patient_professional_sources s
+        SELECT p.patient_id,p.patient_link_id,p.linked_at AS original_at,s.* FROM patient_professional_sources s
         JOIN patient_professionals p USING(professional_id)
         WHERE s.project_id IN (SELECT value FROM json_each(?)) AND s.ended_at IS NULL
           AND p.ended_at IS NULL ORDER BY s.source_id""", (json.dumps(sorted(owners)),))
     return {(r["professional_id"], r["project_id"]): dict(r) for r in rows
             if owners.get(r["project_id"]) == r["patient_id"]
-            and min(r["original_at"], r["linked_at"]) >= patients[r["patient_id"]]["linked_at"]}
+            and r["patient_link_id"] == patients[r["patient_id"]]["link_id"]}
 
 
 def _posts(db, registrations, owners):
@@ -104,6 +112,7 @@ def _member(row):
 
 def _base(patient, project, registration):
     return {**patient, "project_id": project, "professional_id": registration["professional_id"] if registration else None,
+            "_source_revision": registration.get("source_revision") if registration else None,
             "registered": _person(registration), "message_id": None, "proposal": None,
             "previous_at": None, "last_seen_at": None, "occurred_at": None, "observed_at": None,
             "historical": False, "gap": False, "continued": False, "fields": [], "actions": []}
@@ -150,7 +159,8 @@ def _seal(item, episode, scope, attempt):
     key = payload_hash([item["patient_id"], item["link_id"], item["project_id"], item["professional_id"],
                         item["kind"], episode])
     item.update(change_key=key, episode=key)
-    item["revision"] = payload_hash([item, scope, attempt])
+    sources = item.pop("_source_revision", None)
+    item["revision"] = payload_hash([item, scope, attempt, sources])
     return item
 
 
@@ -240,7 +250,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
                         and r["organization"] not in stations
                         and (not member or (member["type"] == kind and _external(
                             member, excluded, stations, known=(sid, kind) in changed_offices)))
-                        and r["linked_at"] >= patient["linked_at"]
+                        and r["patient_link_id"] == patient["link_id"]
                         and observation.get("reason") not in {"identity_changed", "identity_unknown"})
             if eligible:
                 bound[sid, kind].append(r)
@@ -425,16 +435,17 @@ def _review_rooms(db, patients, allowed, now):
             marks, bindings = in_values(values)
             clauses.append(f"{column} IN ({marks})")
             args.extend(bindings)
-    active = db.execute("SELECT patient_id,project_id,max(linked_at) FROM patient_professionals WHERE "
-                        + " AND ".join(clauses) + " GROUP BY patient_id,project_id", args).fetchall()
+    active = db.execute("SELECT patient_id,project_id,patient_link_id,max(linked_at) FROM patient_professionals WHERE "
+                        + " AND ".join(clauses) + " GROUP BY patient_id,project_id,patient_link_id", args).fetchall()
     if not active:
         return {}, {}
-    ids = {pid for pid, _, _ in active}
+    ids = {pid for pid, _, _, _ in active}
     owners = room_owners(db, ids, allowed)
     # A registration made before the latest patient re-link cannot produce a review.
     people = _patients(db, set(owners.values()), now)
-    visible = {pid for pid, project, at in active
-               if owners.get(project) == pid and pid in people and at >= people[pid]["linked_at"]}
+    visible = {pid for pid, project, decision, at in active
+               if owners.get(project) == pid and pid in people and decision == people[pid]["link_id"]
+               and at >= people[pid]["linked_at"]}
     # Keep authorised sibling rooms together for self/staff exclusions.
     return {project: pid for project, pid in owners.items() if pid in visible}, people
 

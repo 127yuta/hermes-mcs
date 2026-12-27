@@ -223,7 +223,7 @@ def phone_warnings(db, owners, items, *, versions=None):
     # Old clients terminate the registration without a review event. Seek its last
     # explicit binding, including an unconfirmed link carried across replacement.
     rows = db.execute("""
-        WITH latest AS (SELECT at FROM patient_mcs_actions WHERE patient_id=? ORDER BY link_id DESC LIMIT 1)
+        WITH latest AS (SELECT link_id,at FROM patient_mcs_actions WHERE patient_id=? ORDER BY link_id DESC LIMIT 1)
         SELECT coalesce(p.ended_at,latest.at),r.link_id,r.contact_id FROM patient_professionals p
         CROSS JOIN latest
         JOIN patient_team_reviews r ON r.review_id=coalesce(
@@ -232,12 +232,17 @@ def phone_warnings(db, owners, items, *, versions=None):
             (SELECT max(review_id) FROM patient_team_reviews WHERE result_professional_id=p.professional_id
              AND action='update'))
         WHERE p.patient_id=? AND p.project_id IN (SELECT value FROM json_each(?))
-          AND (p.ended_at IS NOT NULL OR p.linked_at<latest.at) AND r.link_id IS NOT NULL
+          AND (p.ended_at IS NOT NULL OR p.patient_link_id<>latest.link_id) AND r.link_id IS NOT NULL
     """, (patient, patient, json.dumps(sorted(owners))))
     choices = _choices(db, {patient})[patient]
     if versions is not None:
+        # After a room change the old room may no longer be visible. Give no information
+        # about it: leave every unverified number in the ordinary "unchecked" state.
+        relinked = db.execute("SELECT 1 FROM patient_mcs_actions WHERE patient_id=? AND action='link' "
+                              "ORDER BY link_id DESC LIMIT 1 OFFSET 1", (patient,)).fetchone()
         versions.extend({"link_id": link, "contact_id": contact, "version": number}
-                        for (link, contact), (_, _, number) in choices.items())
+                        for (link, contact), (_, _, number) in choices.items()
+                        if not relinked or (link, contact) in verified)
     for ended, link, contact in rows:
         key = link, contact
         if key in choices and verified.get(key, 0) <= ended:
@@ -256,19 +261,20 @@ def _replace(db, item, old, actor, action, allowed):
                 or not isinstance(new.get("profession"), str)):
             raise Conflict("version_conflict")
         if db.execute("SELECT 1 FROM patient_professionals WHERE patient_id=? AND sender_id=? AND sender_type=? "
-                      "AND organization=? AND ended_at IS NULL AND professional_id<>?",
+                      "AND organization=? AND ended_at IS NULL AND professional_id<>? AND patient_link_id=?",
                       (patient, old["sender_id"], old["sender_type"], new["organization"],
-                       old["professional_id"] if action == "update" else 0)).fetchone():
+                       old["professional_id"] if action == "update" else 0, item["link_id"])).fetchone():
             raise Conflict("version_conflict")
     if action in {"update", "end"}:
-        professionals.end(db, patient, old["professional_id"], actor=actor, allowed=allowed)
+        professionals.end(db, patient, old["professional_id"], actor=actor, allowed=allowed,
+                          source_revision=professionals.source_revision(old))
     if action not in {"update", "add"}:
         return None
     replacement = db.execute(
         "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
-        "organization,linked_by,linked_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        "organization,linked_by,linked_at,patient_link_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
         (patient, item["project_id"], old["sender_id"], old["sender_type"], new["name"], new["profession"],
-         new["organization"], actor, time.time())).lastrowid
+         new["organization"], actor, time.time(), item["link_id"])).lastrowid
     audit(db, actor, "patient_professional.link", replacement, None,
           {"patient_id": patient, "project_id": item["project_id"]})
     return replacement
@@ -353,8 +359,9 @@ def write(db, body, *, allowed, observe):
         if len(matches) != 1 or action not in matches[0]["actions"]:
             raise Conflict("version_conflict")
         item = matches[0]
-        old = db.execute("SELECT * FROM patient_professionals WHERE professional_id=? AND patient_id=? "
-                         "AND ended_at IS NULL", (item["professional_id"], patient)).fetchone()
+        old = db.execute(f"""SELECT p.*,{professionals.source_revision_sql("p")} FROM patient_professionals p
+                             WHERE professional_id=? AND patient_id=? AND patient_link_id=? AND ended_at IS NULL""",
+                         (item["professional_id"], patient, item["link_id"])).fetchone()
         current = links.personal_channels(links.current_rows(db, patient_id=patient), allowed=allowed).get(patient, ())
         secondary = item["kind"] in _SOURCES
         if (old is None or item["project_id"] not in current

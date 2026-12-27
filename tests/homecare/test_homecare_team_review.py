@@ -38,7 +38,7 @@ class TeamReviewTest(unittest.TestCase):
         with transaction(self.db):
             self.original = self.db.execute(
                 "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
-                "organization,linked_by,linked_at) VALUES(?,11,123,'staff','合成 旧名','看護師','合成 旧所属',?,?)",
+                "organization,linked_by,linked_at,patient_link_id) VALUES(?,11,123,'staff','合成 旧名','看護師','合成 旧所属',?,?,1)",
                 (self.patient, self.actor, time.time())).lastrowid
             self.org = organizations.create_tx(self.db, {"name": "合成 手入力", "kind": "other", "phone": "000"},
                                                actor=self.actor)["organization_id"]
@@ -398,6 +398,37 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         self.assertEqual(bound["items"][0]["phone"]["phone"], "111")
         world.write(bound["items"][0], "verify_phone")
         self.assertEqual(world.check()["phone_warnings"], [])
+
+    def test_new_room_cannot_clear_a_manual_phone_warning_from_a_former_room(self):
+        from test_team_scenarios import TeamScenarios
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        link, contact = world.bind_phone()
+        world.post(name="合成 旧室の表示")
+        self.assertTrue(world.check("post")["phone_warnings"])
+        links.unlink(world.db, world.pid, 11, actor=world.actor)
+        links.unlink(world.db, world.f.case.other, 33, actor=world.actor)
+        links.link(world.db, world.pid, 33, actor=world.actor)
+        world.post(3, name="合成 新室", room=33)
+        allowed = {33}
+
+        def displayed():
+            result = world.check(allowed=allowed)
+            self.assertEqual(result["projects"], [33])
+            self.assertNotIn("合成 旧室の表示", repr(result["items"]))
+            return {(r["link_id"], r["contact_id"]) for r in result["phone_versions"]}
+
+        self.assertEqual(displayed(), set())
+        choice, = professionals.candidates(world.db, world.pid, allowed=allowed, observe=world.f.observe)["items"]
+        record = professionals.link(world.db, world.pid, choice["revision"], actor=world.actor,
+                                    allowed=allowed, observe=world.f.observe)
+        world.contact = record["professional_id"]
+        world.write(world.check(allowed=allowed)["items"][0], "bind", allowed=allowed, link_id=link, contact_id=contact)
+        self.assertEqual(displayed(), set())
+        world.write(world.check(allowed=allowed)["items"][0], "verify_phone", allowed=allowed)
+        self.assertEqual(displayed(), {(link, contact)})
 
     def test_restarted_comparison_after_access_loss_requires_fresh_confirmation(self):
         from types import SimpleNamespace

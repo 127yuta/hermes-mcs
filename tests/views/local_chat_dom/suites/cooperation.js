@@ -65,7 +65,7 @@ async function checkMcsProfessionals() {
     sandbox.fetch = async (route, options) => {
       posts.push([route, JSON.parse(options.body)]);
       if (route.endsWith(".link")) {
-        linked = [{...second, revision: null, professional_id: 41}];
+        linked = [{...second, revision: null, professional_id: 41, source_revision: "sources"}];
         source = {...data, items: [first]};
         return reply({record: {patient_id: 7, professional_id: 41}});
       }
@@ -96,7 +96,7 @@ async function checkMcsProfessionals() {
     button(section, "候補を閉じる").click();
     button(section, "紐付けを解除").click(); await settle();
     await links.checkBadges(2);
-    assert.deepEqual(posts[1], ["api/hc/patient-professional.end", {patient: 7, id: 41, actor: 1}]);
+    assert.deepEqual(posts[1], ["api/hc/patient-professional.end", {patient: 7, id: 41, actor: 1, source_revision: "sources"}]);
     source = {...data, patient_version: 3};
     button(section, "MCSの所属から選ぶ").click(); await settle();
     assert.match(content(picker), /患者情報を更新/);

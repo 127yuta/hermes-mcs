@@ -2047,7 +2047,7 @@ def _write_patient_professional(db, body, op, ctx):
                                                        replace_previous=body.get("replace_previous", False),
                                                        allowed=ctx.allowed, observe=ctx.professional_posts)}
     homecare_professionals.end(db, patient, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed,
-                               observe=ctx.professional_posts)
+                               observe=ctx.professional_posts, source_revision=body.get("source_revision"))
     return {"done": True}
 
 

@@ -1,3 +1,16 @@
+-- A patient can link the same room again. Pin each registration to the decision,
+-- including the negative IDs used by automatic imports. Preserve unbound history as 0.
+ALTER TABLE patient_professionals ADD COLUMN patient_link_id INTEGER NOT NULL DEFAULT 0;
+UPDATE patient_professionals SET patient_link_id=COALESCE((
+    SELECT CASE WHEN a.action='link' AND a.kind='patient_room' THEN a.link_id END
+    FROM patient_mcs_actions a WHERE a.patient_id=patient_professionals.patient_id
+      AND a.at<=patient_professionals.linked_at ORDER BY a.link_id DESC LIMIT 1
+),0);
+DROP INDEX patient_professional_active;
+CREATE UNIQUE INDEX patient_professional_active
+    ON patient_professionals(patient_id,patient_link_id,sender_id,sender_type,organization)
+    WHERE ended_at IS NULL;
+
 -- A staff-confirmed secondary source retains only its own room's identity snapshot.
 CREATE TABLE patient_professional_sources (
     source_id INTEGER PRIMARY KEY,
