@@ -38,23 +38,24 @@ def _patients(db, ids, now):
                       linked_at=at, next_visit=upcoming.get(pid)) for pid, name, version, link, at in rows}
 
 
-def _registrations(db, owners):
+def _registrations(db, owners, patients):
     rows = db.execute("""
         SELECT professional_id,patient_id,project_id,sender_id,sender_type,name,profession,organization,linked_at
         FROM patient_professionals WHERE patient_id IN (SELECT value FROM json_each(?))
         AND ended_at IS NULL ORDER BY professional_id""", (json.dumps(sorted(set(owners.values()))),))
-    return [dict(row) for row in rows if owners.get(row["project_id"]) == row["patient_id"]]
+    return [dict(row) for row in rows if owners.get(row["project_id"]) == row["patient_id"]
+            and row["linked_at"] >= patients[row["patient_id"]]["linked_at"]]
 
 
 def _linked_sources(db, owners, patients):
     rows = db.execute("""
-        SELECT p.patient_id,s.* FROM patient_professional_sources s
+        SELECT p.patient_id,p.linked_at AS original_at,s.* FROM patient_professional_sources s
         JOIN patient_professionals p USING(professional_id)
         WHERE s.project_id IN (SELECT value FROM json_each(?)) AND s.ended_at IS NULL
           AND p.ended_at IS NULL ORDER BY s.source_id""", (json.dumps(sorted(owners)),))
     return {(r["professional_id"], r["project_id"]): dict(r) for r in rows
             if owners.get(r["project_id"]) == r["patient_id"]
-            and r["linked_at"] >= patients[r["patient_id"]]["linked_at"]}
+            and min(r["original_at"], r["linked_at"]) >= patients[r["patient_id"]]["linked_at"]}
 
 
 def _posts(db, registrations, owners):
@@ -205,6 +206,13 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         bound = defaultdict(list)
         versions = scope[pid]
         attempt = [generation, observation.get("attempt_id")]
+        # Missing evidence cannot restore a phone confirmation that was invalidated
+        # by a difference. Suspended rows stay out of the browser and proposals.
+        uncertain = (observation["state"] in {"failed", "held", "stale"}
+                     or observation.get("reason") == "unverified_head")
+        suspended = {(change["id"], change["type"]) for change in observation.get("suspended_changes", ())
+                     if change["kind"] == "facility" and min(change["occurred_at"], change["previous_at"])
+                     >= patient["linked_at"]}
         offices = defaultdict(set)
         for r in by_room[project]:
             offices[r["sender_id"], r["sender_type"]].add(r["organization"])
@@ -224,6 +232,8 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
                          and post["organization"] != r["organization"])):
                 post = None
             item = _registration_item(patient, r, post, eligible)
+            item["_phone_basis"] = observation.get("basis_id")
+            item["_phone_unavailable"] = uncertain or (sid, kind) in suspended or not eligible
             origin = post["origin"] if item["kind"] == "post" else None
             yield _seal(item, [origin, item["after"]], versions, attempt)
         historical = observation["state"] != "compared"
@@ -299,10 +309,10 @@ def _expiry(observations, now):
     return expiry
 
 
-def _result(db, patients, owners, observations, items, actor, organization, now, limit, offset):
+def _result(db, patients, owners, observations, items, actor, organization, now, limit, offset, binding_risks):
     import homecare_team_review
 
-    homecare_team_review.decorate(db, actor, items)
+    homecare_team_review.decorate(db, actor, items, binding_risks=binding_risks)
     choices = set()
     selected = []
     for item in items:
@@ -331,7 +341,8 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
     return result
 
 
-def read(db, patients, *, allowed, observe, organization="", now=None, actor=None, limit=100, offset=0):
+def read(db, patients, *, allowed, observe, organization="", now=None, actor=None, limit=100, offset=0,
+         binding_risks=None):
     """Compare only linked personal rooms in the requested patient and staff scope."""
     if observe is None:
         raise ValueError("not_available")
@@ -341,7 +352,7 @@ def read(db, patients, *, allowed, observe, organization="", now=None, actor=Non
     now = time.time() if now is None else now
     owners = room_owners(db, patients, allowed)
     owners, observations, items = _collect(db, owners, observe, now)
-    return _result(db, patients, owners, observations, items, actor, organization, now, limit, offset)
+    return _result(db, patients, owners, observations, items, actor, organization, now, limit, offset, binding_risks)
 
 
 def _collect(db, owners, observe, now, *, review_people=None):
@@ -355,7 +366,7 @@ def _collect(db, owners, observe, now, *, review_people=None):
         owners = {p: owners[p] for p in sorted(visible) if owners[p] in people}
         observations = read_team(source, {p: rooms[p] for p in owners}, now=now,
                                  generation=profile.get("directory_generation"))
-        registrations = _registrations(db, owners)
+        registrations = _registrations(db, owners, people)
         # Confirmation of a second source is separate from pending changes on a registration.
         sources = _linked_sources(db, owners, people) if review_people is None else None
         posts = _posts(source, registrations, owners)

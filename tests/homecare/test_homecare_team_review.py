@@ -59,13 +59,13 @@ class TeamReviewTest(unittest.TestCase):
         self.proposal = {"name": "合成 新名", "profession": "薬剤師", "organization": "合成 新所属"}
         self.enterContext(patch("homecare_team_view.read", self.sample, create=True))
 
-    def sample(self, db, patients, *, actor, allowed, observe, limit):
+    def sample(self, db, patients, *, actor, allowed, observe, limit, binding_risks):
         self.assertIsNone(limit)
         self.assertTrue(db.in_transaction)
         self.assertEqual(patients, {self.patient})
-        return {"items": self.items(actor)}
+        return {"items": self.items(actor, binding_risks)}
 
-    def items(self, actor=None):
+    def items(self, actor=None, binding_risks=None):
         rows = []
         for row in self.db.execute("SELECT * FROM patient_professionals WHERE ended_at IS NULL ORDER BY professional_id"):
             data = dict(row)
@@ -79,7 +79,7 @@ class TeamReviewTest(unittest.TestCase):
                 row.update(kind=self.source_kind, project_id=33, message_id=104, observed_at=100,
                            after={"name": "合成 別室名", "organization": "合成 別室所属", "profession": ""},
                            actions=["link_source", "unlink_source", "verify_phone"], source_id=1)
-        review.decorate(self.db, actor or self.actor, rows)
+        review.decorate(self.db, actor or self.actor, rows, binding_risks=binding_risks)
         return rows
 
     def save(self, action, *, actor=None, revision=None, allowed=None, **extra):
@@ -330,3 +330,62 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         self.assertNotEqual(choice["revision"], read()["source"]["revision"])
         self.assertTrue(save(read()["post"], "update")["done"])
         self.assertIn("registered", read())
+
+    def test_missing_affiliation_or_failed_read_does_not_revive_a_number(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person())
+        link, contact = world.bind_phone()
+        world.collect(person())
+        self.assertEqual(world.check()["phone_warnings"], [])
+        world.collect(person(org="乙"))
+        warning = [{"link_id": link, "contact_id": contact}]
+        self.assertEqual(world.check("facility")["phone_warnings"], warning)
+        world.collect(person(org=None))
+        for failed in (False, True):
+            if failed:
+                world.collect(total=1)
+            result = world.check()
+            self.assertEqual(result["phone_warnings"], warning)
+            row, = result["items"]
+            self.assertFalse(row["phone"]["verified"])
+            self.assertFalse(row["phone"]["person_verified"])
+            self.assertNotIn("bind", row["actions"])
+            self.assertNotIn("verify_phone", row["actions"])
+            self.assertNotIn("_phone_basis", row)
+            self.assertNotIn("_phone_unavailable", row)
+            self.assertNotIn("suspended_changes", str(result))
+            self.assertNotIn("乙", str(result))
+        world.collect(person(org="乙"))
+        self.assertEqual(world.check("facility")["phone_warnings"], warning)
+
+    def test_restarted_comparison_after_access_loss_requires_fresh_confirmation(self):
+        from types import SimpleNamespace
+        from mcs_contract import MCSError
+        import project_metadata
+        from test_team_scenarios import DAY, TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person())
+        link, contact = world.bind_phone()
+
+        def refused(*args, **kwargs):
+            raise MCSError("session_expired", status=403)
+
+        world.now += DAY
+        project_metadata._directory_walk(world.store, SimpleNamespace(_get=refused), 11,
+                                         (71, "medical"), lambda: None, account_id=99)
+        self.assertEqual(world.check()["phone_warnings"], [{"link_id": link, "contact_id": contact}])
+        world.collect(person())
+        current = world.check()
+        self.assertEqual(current["phone_warnings"], [{"link_id": link, "contact_id": contact}])
+        self.assertFalse(current["items"][0]["phone"]["person_verified"])
+        world.write(current["items"][0], "bind", link_id=link, contact_id=contact)
+        self.assertTrue(world.check()["phone_warnings"])
+        world.write(world.check()["items"][0], "verify_phone")
+        self.assertEqual(world.check()["phone_warnings"], [])

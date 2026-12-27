@@ -104,6 +104,9 @@ def _risks(items):
     # episode must invalidate it even on the registration row with no difference.
     keys = defaultdict(list)
     for item in items:
+        basis = item.pop("_phone_basis", None)
+        if basis:
+            keys[item["professional_id"]].append(payload_hash(["basis", basis]))
         if item.get("professional_id") and _risk(item):
             keys[item["professional_id"]].append(_episode(item))
     return {pid: payload_hash(sorted(values)) for pid, values in keys.items()}
@@ -124,12 +127,15 @@ def _phone(events, choices, risk):
     return None
 
 
-def decorate(db, actor, items):
+def decorate(db, actor, items, *, binding_risks=None):
     """Add decisions in bulk, binding writes to the displayed source, registration and current ledger state."""
     registered = [i for i in items if i.get("professional_id")]
     people = [i for i in registered if i["kind"] not in _SOURCES]
     enabled = table_exists(db, "patient_team_reviews")
     risks = _risks(people)
+    if binding_risks is not None:
+        binding_risks.update(risks)
+    unavailable = {item["professional_id"] for item in people if item.pop("_phone_unavailable", False)}
     history = _events(db, registered, actor) if enabled else {}
     contacts = _choices(db, {i["patient_id"] for i in people}) if enabled and people else {}
     today = site_today()
@@ -163,6 +169,8 @@ def decorate(db, actor, items):
         if personal and due(personal) > today and (not shared or personal["review_id"] > shared["review_id"]):
             item.update(deferred=True, deferred_until=due(personal))
         phone = _phone(events, choices, risks.get(professional))
+        if phone and professional in unavailable:
+            phone.update(person_verified=False, verified=False, verified_at=None)
         item["phone"] = phone
         if visit and visit <= today:
             item["actions"] = [a for a in item["actions"] if a not in {"hold", "later"}]
@@ -171,7 +179,7 @@ def decorate(db, actor, items):
             item["actions"] = []
         elif actions:
             item["contacts"] = [entry[0] for entry in choices.values()]
-            if choices:
+            if choices and professional not in unavailable:
                 actions.append("bind")
             if phone:
                 actions.append("unbind")
@@ -321,7 +329,9 @@ def write(db, body, *, allowed, observe):
     with transaction(db):
         records.require_actor(db, actor)
         links.require_patient_scope(db, patient, allowed)
-        result = homecare_team_view.read(db, {patient}, allowed=allowed, observe=observe, actor=actor, limit=None)
+        risks = {}
+        result = homecare_team_view.read(db, {patient}, allowed=allowed, observe=observe, actor=actor, limit=None,
+                                         binding_risks=risks)
         matches = [r for r in result["items"] if r.get("revision") == revision and r["patient_id"] == patient]
         if len(matches) != 1 or action not in matches[0]["actions"]:
             raise Conflict("version_conflict")
@@ -336,7 +346,7 @@ def write(db, body, *, allowed, observe):
             raise Conflict("version_conflict")
         until = _until(item, action, body)
         source = _source(db, item, action, actor)
-        binding = _binding(db, item, action, body, _risks(result["items"]).get(old["professional_id"]))
+        binding = _binding(db, item, action, body, risks.get(old["professional_id"]))
         replacement = _replace(db, item, old, actor, action, allowed)
         review = db.execute("""
             INSERT INTO patient_team_reviews(patient_id,professional_id,project_id,change_key,revision,action,
