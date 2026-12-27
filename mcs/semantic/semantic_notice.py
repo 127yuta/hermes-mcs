@@ -205,7 +205,7 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
     return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(project_id, ids, payload))
 
 
-def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accepted_notice=False):
+def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accepted_notice=None):
     """Compare a one-hop delivery rescue with its origin without rewriting either event."""
     if payload is None:
         row = _arrival_row(db, project_id, event_id)
@@ -217,7 +217,8 @@ def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accept
     # Only an already delivered summary can consume that historical pair.
     # Holds, enrollment and send-time checks still require current membership.
     if not set(targets).issubset(ids):
-        if accepted_notice and _merged_batch(project_id, ids, payload, released=True):
+        if (accepted_notice is not None and _merged_batch(project_id, ids, payload, released=True)
+                and held_receipt_matches(db, project_id, accepted_notice)):
             return event_id
         return None
     rescue = payload.get("rescue_of")
@@ -327,8 +328,8 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
                 row["state"] in ("accepted", "in_flight") or row["attempts"] > 0
                 or progress.get("sent") or progress.get("sending") is not None):
             continue
-        identity = _arrival_identity(db, project_id, event_id, ids,
-                                     accepted_notice=row["state"] == "accepted" and event_id < row["event_id"])
+        accepted = row["state"] == "accepted" and event_id < row["event_id"]
+        identity = _arrival_identity(db, project_id, event_id, ids, accepted_notice=payload if accepted else None)
         if identity is None:
             return None
         unavailable.update((identity, mid) for mid in ids if mid in want)

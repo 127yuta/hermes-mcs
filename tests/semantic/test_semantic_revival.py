@@ -961,6 +961,35 @@ class SemanticRevival(unittest.TestCase):
                 self.assertTrue(clear(src, [1]))
             self.assertEqual(clear(event, [1], degraded=True, registering=True), state == "not_sent")
 
+    def check_swapped_batch_receipt(self, group):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        with patch.object(notify_batch, "residency_group", return_value=group):
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings, cfg)
+            with patch.object(notify_batch, "split_immediate", return_value=([1], [2])):
+                self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), 1)
+            immediate = semantic_notice.origin_event_id(self.db, 1, [1])
+            self.assertGreater(immediate, batch)
+            notice = self.add_bound_notice(immediate)
+            self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+            with self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=json_set(payload,'$.src_event_id',?) "
+                                "WHERE event_id=?", (batch, notice))
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+            with self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=json_remove(payload,'$.notice_receipt_id') "
+                                "WHERE event_id=?", (notice,))
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+
+    def test_accepted_summary_cannot_switch_to_a_patient_batch(self):
+        self.check_swapped_batch_receipt(None)
+
+    def test_accepted_summary_cannot_switch_to_a_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11))
+
     def test_accepted_summary_does_not_block_immediate_release_from_an_open_batch(self):
         import notify_batch
         settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
