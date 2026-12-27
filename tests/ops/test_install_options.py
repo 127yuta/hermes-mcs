@@ -393,9 +393,17 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
         os.close(fd)
 
 
-def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch):
+@pytest.mark.parametrize("same_tick", [False, True])
+def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch, same_tick):
     import os
+    import provider_settings_files
     root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
+    original = provider_settings._identity(config.stat())
+    if same_tick:
+        def identity(info):
+            found = provider_settings._identity(info)
+            return found[:-1] + original[-1:] if found[:2] == original[:2] else found
+        monkeypatch.setattr(provider_settings_files, "_identity", identity)
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
     replace, calls = provider_settings._replace, []
@@ -413,7 +421,8 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         assert config.read_bytes() == config_before
         assert set(os.listdir(data)) == {'update.lock', '.provider-bootstrap-fresh.json'}
         monkeypatch.setattr(provider_settings, '_replace', replace)
-        # The rollback restores bytes, not the ctime-bearing identity the old proof pinned.
+        # Restoring on the same clock tick must also invalidate the old proof.
+        assert provider_settings._identity(config.stat())[:2] != original[:2]
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified') as stale:
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
         assert stale.value.__cause__.args == ('fresh_config_changed',)

@@ -309,6 +309,8 @@ class _SettingsPublication:
     def plan(self, common, providers, current, *, model_owners, jev_model, origin, command_id):
         """Name the operation and build its pending record and CHANGE_RECORD before any write."""
         actual = self.actual
+        self.fresh = origin == "install_bootstrap"
+        self.config_backup = None
         self.operation = operation = uuid.uuid4().hex
         self.pending = pending = {
             "version": 1, "operation": operation,
@@ -327,6 +329,32 @@ class _SettingsPublication:
         self.pending_snapshot = self.authority_raw = None
         self.created_settings = False
         self.pruned = set()
+
+    def _fresh_backup(self):
+        """Validate the independent copy before moving the interrupted publication."""
+        name = ".provider-settings-backup-" + self.operation + "-config.bin"
+        raw, backup = _read_file(self.data_fd, name, limit=self.config_limit)
+        if backup is None or backup != self.config_backup or raw != self.old["config"]:
+            raise ValueError("provider_backup_invalid")
+        return name
+
+    def _restore_fresh_config(self, backup_name):
+        """Restore a distinct inode even if the filesystem clock has not advanced."""
+        data, root = self.data_fd, self.root_fd
+        os.link(backup_name, "config.json", src_dir_fd=data, dst_dir_fd=root, follow_symlinks=False)
+        os.fsync(root)
+        # The two names must still refer to the private backup. Linking
+        # changes only its link count and possibly its change time.
+        expected = self.config_backup["identity"]
+        for parent, name in ((data, backup_name), (root, "config.json")):
+            info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if _identity(info)[:7] != (*expected[:4], 2, *expected[5:7]):
+                raise ValueError("provider_backup_invalid")
+        os.unlink(backup_name, dir_fd=data)
+        os.fsync(data)
+        restored, current = _read_file(root, "config.json", limit=self.config_limit)
+        if restored != self.old["config"] or current["identity"][:7] != expected[:7]:
+            raise ValueError("provider_snapshot_changed")
 
     def rollback(self, error):
         """Restore the verified pre-commit files after an I/O failure or interrupt under the held lock.
@@ -365,13 +393,17 @@ class _SettingsPublication:
                     temporaries = [entry.name for entry in entries if entry.name.startswith("new-")]
                 for name in temporaries:
                     os.unlink(name, dir_fd=stage_fd)
+            consumed = None
             for parent, name, moved_name, before, after, private, limit in reversed(targets):
                 if parent is None:
                     continue
-                current = _read_file(parent, name, private=private, limit=limit)[0]
+                current, current_snapshot = _read_file(parent, name, private=private, limit=limit)
+                fresh_config = self.fresh and moved_name == "config"
                 saved = (_read_file(stage_fd, moved_name, private=private, limit=limit)[0]
                          if stage_fd is not None else None)
                 if saved is None and current == before:
+                    if fresh_config and (moved_name in self.pruned or current_snapshot != self.actual["files"]["config"]):
+                        raise ValueError("provider_snapshot_changed")
                     continue
                 if saved is None and moved_name in self.pruned:
                     # The original was retired only after its independent backup was verified.
@@ -379,29 +411,47 @@ class _SettingsPublication:
                                           + moved_name + ".bin", limit=limit)
                     if saved != before or saved is None:
                         raise ValueError("provider_backup_invalid")
-                    _write_new(stage_fd, moved_name, saved, limit=limit)
+                    if not fresh_config:
+                        _write_new(stage_fd, moved_name, saved, limit=limit)
                 if (stage_fd is None or saved != before or after is None and not (single and moved_name in PROVIDERS)
                         or current not in ((None, after) if saved is not None else (after,))):
                     raise ValueError("provider_snapshot_changed")
+                if fresh_config and saved is not None:
+                    consumed = self._fresh_backup()
                 if current is not None:
                     discarded = "rollback-" + moved_name
                     os.rename(name, discarded, src_dir_fd=parent, dst_dir_fd=stage_fd)
                     if _read_file(stage_fd, discarded, private=private, limit=limit)[0] != after:
                         raise ValueError("provider_snapshot_changed")
                     os.unlink(discarded, dir_fd=stage_fd)
-                if saved is not None:
+                if fresh_config and consumed is not None:
+                    self._restore_fresh_config(consumed)
+                    if moved_name not in self.pruned:
+                        original = self.actual["files"]["config"]
+                        old_bytes, moved = _read_file(stage_fd, moved_name, private=False, limit=limit)
+                        if old_bytes != before or moved["identity"][:7] != original["identity"][:7]:
+                            raise ValueError("provider_snapshot_changed")
+                        os.unlink(moved_name, dir_fd=stage_fd)
+                elif saved is not None:
                     # link never overwrites a late writer's file.
                     os.link(moved_name, name, src_dir_fd=stage_fd, dst_dir_fd=parent, follow_symlinks=False)
                     os.unlink(moved_name, dir_fd=stage_fd)
                 os.fsync(stage_fd)
                 os.fsync(parent)
             for parent, name, _, before, _, private, limit in targets:
-                if parent is not None and _read_file(parent, name, private=private, limit=limit)[0] != before:
+                if parent is None:
+                    continue
+                restored, snapshot = _read_file(parent, name, private=private, limit=limit)
+                if restored != before or (consumed and name == "config.json"
+                                          and snapshot["identity"][:7] != self.config_backup["identity"][:7]):
                     raise ValueError("provider_snapshot_changed")
             # Backups are this operation's duplicates of the originals verified in place above.
             for name in (*_FILES, "authority"):
+                backup_name = ".provider-settings-backup-" + operation + "-" + name + ".bin"
+                if backup_name == consumed:
+                    continue
                 try:
-                    os.unlink(".provider-settings-backup-" + operation + "-" + name + ".bin", dir_fd=data_fd)
+                    os.unlink(backup_name, dir_fd=data_fd)
                 except FileNotFoundError:
                     pass
             if stage_fd is not None:
@@ -441,6 +491,8 @@ class _SettingsPublication:
             original = self.authority_snapshot if name == "authority" else actual["files"][name]
             if backup["sha256"] != original["sha256"] or backup["identity"][:2] == original["identity"][:2]:
                 raise ValueError("provider_backup_invalid")
+            if self.fresh and name == "config":
+                self.config_backup = backup
         if self.settings_fd is None and not self.single:
             os.mkdir("provider_settings", 0o700, dir_fd=data_fd)
             self.created_settings = True
@@ -543,9 +595,8 @@ def _commit(root, expected_snapshot, common, providers, *, selected_provider, mo
     services start. Later edits require the verified split snapshot and editor
     lock; pending and readback fence the cooperating readers during publication.
 
-    A rollback after a failure restores the bytes, but rename and link change
-    the restored files' ctime, so callers must re-read before retrying; a stale
-    snapshot or identity proof is refused as a change.
+    Re-read after rollback. An interrupted initial installation restores
+    a distinct config inode because rename and link can share one clock tick.
 
     The stage's CHANGE_RECORD is written after the files and before the
     authority (the single format then retires the staged originals):
