@@ -7,6 +7,7 @@ import pytest
 import homecare_catalog
 import homecare_notices as notices
 import homecare_records as records
+from homecare_store import Conflict
 import homecare_visits as visits
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -50,12 +51,35 @@ def test_overdue_planned_visit_is_listed_per_visit(db):
 def test_ack_hides_the_exact_key_and_the_date_brings_it_back(db):
     actor, patient = _setup(db)
     key = f"core:core.no_next_visit:patient:{patient}"
-    notices.ack(db, {"notice_id": key, "until": "2099-12-31", "_registry": REGISTRY, "today": TODAY}, actor=actor)
-    listed = notices.listing(db, REGISTRY, TODAY, include_acked=True)
+    values = {"notice_id": key, "_registry": REGISTRY, "until": "2026-12-02"}
+    notices.ack(db, {**values, "today": "2026-12-01"}, actor=actor)
+    listed = notices.listing(db, REGISTRY, "2026-12-02", include_acked=True)
     assert listed["items"] == [] and len(listed["acked_items"]) == 1 and listed["counts"]["acked"] == 1
-    # a past end date lets the notice out again
-    notices.ack(db, {"notice_id": key, "until": "2020-01-01", "_registry": REGISTRY, "today": TODAY}, actor=actor)
-    assert any(row["notice_id"] == key for row in notices.listing(db, REGISTRY, TODAY)["items"])
+    with pytest.raises(Conflict, match="^version_conflict$"):
+        notices.ack(db, {**values, "today": "2026-12-02"}, actor=actor)
+    assert any(row["notice_id"] == key for row in notices.listing(db, REGISTRY, "2026-12-03")["items"])
+    renewed = notices.ack(db, {**values, "today": "2026-12-03", "until": "2026-12-04"}, actor=actor)
+    assert notices.live_acks(db, "2026-12-03")[key]["ack_id"] == renewed["ack_id"]
+
+
+def test_staff_change_does_not_create_a_second_ack_or_disclose_an_out_of_scope_ack(db):
+    actor, patient = _setup(db)
+    other = records.create(db, "staff", {"name": "合成 交代"}, actor=actor, registry=REGISTRY)["staff_id"]
+    key = f"core:core.no_next_visit:patient:{patient}"
+    values = {"notice_id": key, "_registry": REGISTRY, "today": TODAY, "note": "合成の確認"}
+    first = notices.ack(db, values, actor=actor)
+    with pytest.raises(ValueError, match="^project_not_allowed$"):
+        notices.ack(db, values, actor=other, patients=set())
+    with pytest.raises(Conflict, match="^version_conflict$"):
+        notices.ack(db, {**values, "note": "交代後の確認"}, actor=other, patients={patient})
+    assert db.execute("SELECT count(*) FROM notice_acks").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM audit_events WHERE kind='notice.ack'").fetchone()[0] == 1
+    assert notices.live_acks(db, TODAY)[key]["acked_by"] == actor
+    notices.unack(db, first["ack_id"], actor=actor)
+    again = notices.ack(db, values, actor=other)
+    assert again["ack_id"] != first["ack_id"]
+    notices.unack(db, again["ack_id"], actor=other)
+    assert key not in notices.live_acks(db, TODAY)
 
 
 def test_unack_brings_the_notice_back_and_nothing_is_deleted(db):
