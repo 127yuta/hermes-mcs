@@ -1,7 +1,7 @@
 {
   "category": "added",
   "title": "希望に沿った目標と、聞き取りを使った先を履歴に残せます",
-  "summary": "目標に対する本人や家族の発言と薬剤師の評価を区別して残します。聞き取りの採用先、持参や介助の事実、課題との関連を判断した結果にもそれぞれの履歴を設けました。いずれもバックアップ時に件数を照合します。",
+  "summary": "目標に対する本人や家族の発言と薬剤師の評価を区別して残します。聞き取りの採用先、持参や介助の事実、課題との関連を判断した結果にもそれぞれの履歴を設けました。暗号化バックアップ（v3）を検証・復元するときは、各履歴の件数を照合します。",
   "upgrade": "更新時に保存先を追加します。追加操作は不要です。服薬の支援から実際の服用を推定したり、確定した計画書を自動で更新したりすることはありません。",
   "details": ["希望に沿った目標は、根拠にした発言とその版をたどれます。", "薬を持参した記録や服薬を手伝った記録は、本人が服用した回数に含めません。"],
   "refs": ["mcs/homecare/pharmacy/migrations/0065_wish_goals.sql", "mcs/homecare/pharmacy/migrations/0066_hearing_uses.sql", "mcs/homecare/pharmacy/migrations/0067_life_events.sql", "mcs/homecare/pharmacy/migrations/0068_problem_choices.sql"]

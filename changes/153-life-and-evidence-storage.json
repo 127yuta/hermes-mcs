@@ -1,7 +1,7 @@
 {
   "category": "added",
   "title": "生活や服薬の支援、薬剤変更の根拠、現地での確認を別々に保存",
-  "summary": "曜日ごとの支援と一日限りの変更、薬剤を変えた理由、訪問先での確認を分けて保存し、バックアップでも件数を照合します。古い処方の記録には、現在の処方や根拠の版を補いません。",
+  "summary": "曜日ごとの支援と一日限りの変更、薬剤を変えた理由、訪問先での確認を分けて保存します。暗号化バックアップ（v3）の検証・復元時に、各記録の件数を照合します。古い処方の記録には、現在の処方や根拠の版を補いません。",
   "upgrade": "更新時に保存先を追加します。追加操作は不要です。聞き取りを整理する索引には原文を残しません。夜間の整理は既定で無効です。",
   "details": ["支援者の不在など日付を指定した変更は、別の週の予定に反映しません。", "訪問先の現物を確認した記録と、家族などから聞いた内容を分けて残します。"],
   "refs": ["mcs/homecare/pharmacy/migrations/0061_life_rules.sql", "mcs/homecare/pharmacy/migrations/0062_change_reasons.sql", "mcs/homecare/pharmacy/migrations/0063_onsite_checks.sql", "mcs/homecare/pharmacy/migrations/0064_hearing_indexes.sql"]

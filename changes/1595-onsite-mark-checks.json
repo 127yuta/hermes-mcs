@@ -5,7 +5,8 @@
   "upgrade": "薬局の台帳は自動で更新されます。旧版で複数の範囲を確認した申し送りは、完了の根拠を特定できないため、履歴を残したまま再確認に戻ります。",
   "details": [
     "同じ申し送りを複数の訪問に分けて確認したときは、どの訪問でどの使用回を確認したかを記録します。訪問を取り消したときも、別の訪問で確認した分は残ります。",
-    "再確認した分は、新しい確認記録に基づいて扱います。以前の訪問実績を元の時刻に戻しても、古い確認結果は復活しません。"
+    "再確認した分は、新しい確認記録に基づいて扱います。以前の訪問実績を元の時刻に戻しても、古い確認結果は復活しません。",
+    "暗号化バックアップ（v3）の検証・復元時に、申し送りと使用回ごとの確認を結ぶ記録の件数も照合します。"
   ],
-  "refs": ["#1595", "mcs/homecare/pharmacy/migrations/0074_onsite_mark_checks.sql", "mcs/homecare/pharmacy/pharmacy_onsite_checks.py", "tests/homecare/test_pharmacy_onsite_checks.py"]
+  "refs": ["#1595", "mcs/homecare/pharmacy/migrations/0074_onsite_mark_checks.sql", "mcs/homecare/pharmacy/pharmacy_onsite_checks.py", "tests/homecare/test_pharmacy_onsite_checks.py", "mcs/homecare/pharmacy/pharmacy_tables.py", "tests/ops/test_mcs_backup_homecare.py"]
 }
