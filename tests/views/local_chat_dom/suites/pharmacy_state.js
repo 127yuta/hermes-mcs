@@ -13,14 +13,14 @@ const data = {patient_id: 7, items: [observation], rooms: {11: {analysis_label: 
 
 async function withReview(check) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc"), host = document.createElement("div");
-  const before = Object.fromEntries(["enabled", "user", "actor", "staff", "resident", "readOnly", "patient", "scope",
+  const before = Object.fromEntries(["meta", "enabled", "user", "actor", "staff", "resident", "readOnly", "patient", "scope",
     "scopeResolved", "editorDrafts"].map(key => [key, hc[key]]));
   const stubs = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const calls = [], writes = [];
   let answer = () => structuredClone(data);
   document.body.append(host);
   try {
-    Object.assign(hc, {enabled: true, user: null, actor: 1, resident: true, readOnly: false, patient: 7, scope: "all",
+    Object.assign(hc, {meta: {...hc.meta, write_level: "clinical_confirm"}, enabled: true, user: null, actor: 1, resident: true, readOnly: false, patient: 7, scope: "all",
       scopeResolved: null, editorDrafts: false, staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}]});
     run("stopPatientReads()");
     sandbox.api = async (kind, params) => {
@@ -87,5 +87,61 @@ const checkLate = () => withReview(async ({hc, show, respond}) => {
   assert.match(content(await show()), /表示できる過去の記録はありません/);
 });
 
-module.exports = [whenPharmacy(collected("state active confirmation", checkConfirmation)),
+const checkVisit = () => withReview(async ({hc, writes}) => {
+  const read = sandbox.api, meta = hc.meta, calls = [], host = document.createElement("div");
+  const quote = "合成の固定引用", half = {message_id: 2, posted_at_ts: 1768006900, quotes: [quote], source: "合成", group: ""};
+  const fixed = key => ({key, title: key, items: key === "signals" ? [] : [half], notes: [], page: 0, pages: 1,
+    total: key === "signals" ? 0 : 1, shown: key === "signals" ? 0 : 1, empty: "確認できた範囲では該当なし。"});
+  const mcs = {project_id: 11, kind: "patient_room", since: 1768006800,
+    since_visit: {visit_id: 4, visit_date: "2026-01-10", kind: "care", start_time: "10:00"}};
+  const basis = {...observation, confirmation: {value: "8", unit: "割", informant: "本人", method_label: "現認"}};
+  const recent = {...basis, key: "b".repeat(64), confirmation: {...basis.confirmation, value: "3"}};
+  const comparison = {...data, status: "ok", items: [basis, recent], baselines: [{key: "g", target: "合成朝食",
+    active: {scope: {basis: {low: "8", high: "8", unit: "割"}, observations: [{key: basis.key}]}}}],
+    changes: [{group: "g", current: recent.key, comparison: "changed", delta: "-5割", reason: "普段との差"}]};
+  const digest = [{quote, refs: [{section: "changes", message_id: 2}, {section: "replies", message_id: 2}]}];
+  const answer = {patient_id: 7, mcs, data: {since: mcs.since, snapshot: {generation_id: "a", generated_at: 1768300000},
+    state_comparison: comparison, sections: ["changes", "signals", "replies"].map(fixed)}};
+  document.body.append(host);
+  try {
+    hc.meta = {modules: [], visit_kinds: {care: "訪問"}};
+    let fail = false;
+    sandbox.api = async kind => {
+      calls.push(kind);
+      if (fail) throw new Error("取得失敗");
+      return structuredClone(answer);
+    };
+    const visit = async project => {
+      const box = vm.runInContext("previsitCheck", sandbox)({patient_id: 7, name: "合成患者"}, null, project, () => true);
+      host.replaceChildren(box);
+      box.open = true;
+      await box.ontoggle(); await settle();
+      return box;
+    };
+    for (const summaries of [undefined, digest]) {
+      answer.data.digest = summaries;
+      const box = await visit(11);
+      assert.match(content(box), /普段 8割.*今回 3割/);
+      assert.ok(!content(box).includes("確認を記録"));
+      assert.equal(Boolean(box.querySelector(".brief-digest")), Boolean(summaries));
+      assert.equal(box.querySelectorAll("section").filter(node => node.classList.contains("pharmacy-state")).length, 1);
+      assert.match(content(box), /合成の固定引用/);
+    }
+    assert.deepEqual(calls, ["hc/sheet-brief", "hc/sheet-brief"]);
+    answer.data.state_comparison = {patient_id: 7, status: "unavailable"};
+    const unavailable = await visit(11);
+    assert.match(content(unavailable), /普段との比較は未確認/);
+    assert.match(content(unavailable), /合成の固定引用/);
+    fail = true;
+    assert.doesNotMatch(content(await visit(11)), /合成朝食|合成の固定引用|8割/);
+    assert.doesNotMatch(content(await visit(null)), /合成朝食|合成の固定引用|8割/);
+    assert.equal(writes.length, 0);
+  } finally {
+    host.remove();
+    sandbox.api = read;
+    hc.meta = meta;
+  }
+});
+
+module.exports = [whenPharmacy(collected("state visit linked and unlinked", checkVisit)), whenPharmacy(collected("state active confirmation", checkConfirmation)),
   whenPharmacy(collected("state patient and range", checkLate))];

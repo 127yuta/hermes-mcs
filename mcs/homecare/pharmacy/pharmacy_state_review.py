@@ -10,6 +10,7 @@ from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
 import patient_state_sources
 import pharmacy_state_baselines as baselines
+import pharmacy_state_changes
 import pharmacy_state_comparisons as comparisons
 import pharmacy_state_rechecks as rechecks
 import pharmacy_state_witnesses as witnesses
@@ -95,7 +96,7 @@ def _identify(row, patient, link):
     row["needs_review"] = False
 
 
-def _material(db, patient, ctx):
+def _material(db, patient, ctx, *, observations=None):
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     records.get(db, "patient", patient)
     data = _publication(patient, ctx)
@@ -105,7 +106,7 @@ def _material(db, patient, ctx):
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
     prior = {(r["kind"], r["row_key"], r["source_id"], r["link"], e["item"]) for e in confirmed.values()
              for r in e["sources"]}
-    data["items"].extend(witnesses.observations(db, patient))
+    data["items"].extend(witnesses.observations(db, patient, observations))
     for row in data["items"]:
         source = row["source"]
         _identify(row, patient, links.get(source["row_key"], 0))
@@ -127,6 +128,7 @@ def _material(db, patient, ctx):
     for row in data["items"]:
         row["disputed"] = row["key"] in disputed
     data["baselines"] = baselines.groups(patient, data["items"], events, data["periods"], links)
+    data["changes"] = pharmacy_state_changes.changes(data)
     return data, events
 
 
@@ -139,9 +141,9 @@ def _selected(rows, key):
     return row
 
 
-def summary(db, patient, ctx):
+def summary(db, patient, ctx, *, observations=None):
     """Only current, scoped references for visit preparation and problem candidates."""
-    data, _ = _material(db, patient, ctx)
+    data, _ = _material(db, patient, ctx, observations=observations)
     return {k: data[k] for k in ("status", "conflicts", "reviews", "changes")}
 
 
@@ -165,15 +167,73 @@ def read(db, params, ctx):
                    if all(source in visible for source in event["sources"])]
         return dict(patient_id=patient, item=params["history"], history=history)
     # The screen already has these source rows, including their citations. Do not send them twice.
+    if "archive" in params and params["archive"] != "1":
+        raise ValueError("bad_request")
+    result = _screen(data)
+    if "archive" not in params and len(result["items"]) > 20:
+        _first(result)
+    return result
+
+
+def _first(data):
+    """Keep every live comparison and outstanding reason, plus the latest twenty observations."""
+    used = {row["key"] for row in data["items"][:20]}
+    used.update(row["key"] for row in data["items"] if row.get("needs_review") or row.get("counterpart_cancelled"))
+    used.update(_references(data))
+    data["items"] = [row for row in data["items"] if row["key"] in used]
+    data["pairs"] = [pair for pair in data["pairs"] if all(key in used for key in pair["rows"])]
+    for group in data["baselines"]:
+        group["candidates"] = [key for key in group["candidates"] if key in used]
+
+
+def _screen(data):
+    data["total"] = len(data["items"])
+    data.pop("snapshot", None)
     data.pop("conflicts")
     data.pop("periods")
     for group in data["baselines"]:
         group["candidates"] = [row["key"] for row in group["candidates"]]
         group.pop("members")
-    for review in data["reviews"]:
+    for review in data["reviews"] + data["changes"]:
         review.pop("sources")
     for pair in data["pairs"]:
         pair.pop("sources")
+    return data
+
+
+def supplement(db, ctx, patient, channel, data):
+    """Add only the current patient's comparison to an already authorized visit brief."""
+    if not getattr(ctx.care_events, "patient_read", None) or not data.get("snapshot"):
+        return
+    try:
+        material, _ = _material(db, patient, ctx)
+    except (sqlite3.OperationalError, OSError):
+        data["state_comparison"] = {"patient_id": patient, "status": "unavailable"}
+        return
+    projects = channel.get("project_ids") or [channel["project_id"]]
+    if material.get("snapshot") != data["snapshot"] or set(material["rooms"]) != set(projects):
+        data["state_comparison"] = {"patient_id": patient, "status": "unavailable"}
+        return
+    data["state_comparison"] = _brief(_screen(material))
+
+
+def _references(data):
+    used = {key for pair in data["pairs"] if pair["pending"] for key in pair["rows"]}
+    used.update(key for check in data["reviews"] for key in check["rows"])
+    for group in data["baselines"]:
+        if group["active"]:
+            used.update(r["key"] for r in group["active"]["scope"]["observations"])
+    used.update(c["current"] for c in data["changes"])
+    return used
+
+
+def _brief(data):
+    used = _references(data)
+    data.pop("total")
+    for group in data["baselines"]:
+        group["candidates"] = []
+    data["pairs"] = [pair for pair in data["pairs"] if pair["pending"]]
+    data["items"] = [row for row in data["items"] if row["key"] in used]
     return data
 
 

@@ -53,7 +53,7 @@ def boundary(row, periods, start, end):
 
 def _eligible(row):
     scope = row["confirmation"] or {}
-    return (comparable(row) and not row.get("disputed") and row["state"] != "conflicting" and scope.get("condition") not in ("", "不明")
+    return (comparable(row) and not row.get("disputed") and not row.get("recheck") and row["state"] != "conflicting" and scope.get("condition") not in ("", "不明")
             and (number(scope["value"]) is None or measured(row)))
 
 
@@ -143,5 +143,6 @@ def groups(patient, items, events, periods, links):
                     active = event
         result.append(dict(key=key, version=event["version"] + 1 if event else 1, item=identity[0],
                            label=rows[0]["label"], target=identity[2], reason=reason, active=active,
+                           unset=bool(candidates) and (not event or event["decision"] == "withdrawn"),
                            candidates=candidates, members=[r["key"] for r in rows]))
     return result

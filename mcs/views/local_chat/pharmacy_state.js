@@ -76,15 +76,21 @@ function stateBaseline(group, rows) {
     }};
 }
 
-function pharmacyStateReview(patientId, current) {
+function pharmacyStateBrief(patientId, data, current) {
+  if (data?.patient_id !== patientId || !Array.isArray(data.items))
+    return el("p", "普段との比較は未確認です。", "state-note");
+  return pharmacyStateReview(patientId, current, data);
+}
+
+function pharmacyStateReview(patientId, current, brief = null) {
   const body = el("div", null, "hc-section-body");
   const section = card("普段と今回", [body], {wide: true});
   section.classList.add("pharmacy-state", "actor-restricted");
   section.dataset.registerSection = "state-review";
   let generation = 0;
-  const permitted = patientWriteGuard(patientId);
+  const permitted = brief ? careScopeGuard() : patientWriteGuard(patientId);
   const active = () => section.isConnected && current() && permitted();
-  const edit = () => hc.resident && !hc.readOnly && rxProfession();
+  const edit = () => !brief && hc.resident && !hc.readOnly && hc.meta?.write_level === "clinical_confirm" && rxProfession();
   const canUse = turn => turn === generation && active();
   const clear = text => {
     generation++;
@@ -115,10 +121,21 @@ function pharmacyStateReview(patientId, current) {
   function original(row) {
     const place = el("div"), trigger = stateButton("原文を開く", () => {
       const output = el("div", null, "observation-source");
+      const position = trigger.getBoundingClientRect?.().top;
       place.querySelector('.observation-source')?.remove();
       place.append(output);
       return load({detail: row.key}, output, data => {
-        const close = stateButton("原文を閉じる", () => {output.remove(); trigger.focus({preventScroll: true});});
+        const close = stateButton("原文を閉じる", () => {
+          output.remove();
+          if (!active()) return;
+          trigger.focus({preventScroll: true});
+          if (Number.isFinite(position)) {
+            const delta = trigger.getBoundingClientRect().top - position;
+            const panel = trigger.closest(".patient-main, .timeline-panel");
+            if (panel && panel.scrollHeight > panel.clientHeight) panel.scrollTop += delta;
+            else if (delta) window.scrollBy(0, delta);
+          }
+        });
         output.replaceChildren(close, el("p", data.original.body_text));
         if (document.activeElement === trigger) close.focus({preventScroll: true});
       });
@@ -162,7 +179,15 @@ function pharmacyStateReview(patientId, current) {
   }
   function action(row, config) {
     const button = stateButton(config.label, () => {
-      if (active() && edit() && !button.hidden) form(row, config, button);
+      const ready = () => active() && edit() && button.isConnected && !button.hidden;
+      if (!ready()) return;
+      const previous = body.querySelector("form");
+      if (!previous) return form(row, config, button);
+      return leaveEditors(previous, () => {
+        previous.previousElementSibling.hidden = false;
+        previous.remove();
+        form(row, config, button);
+      }, {current: () => ready() && previous.isConnected});
     });
     return button;
   }
@@ -247,6 +272,30 @@ function pharmacyStateReview(patientId, current) {
       {kind: "review", label: "この理由の確認を記録", decision: "rechecked", spec: [["reason", "確認内容（必須）", "textarea"]]}));
     return box;
   }
+  function changeRow(change, group, rows) {
+    const current = rows.get(change.current), usual = group.active?.scope;
+    const label = {changed: "変化", not_comparable: "比較不可", same: "同じ条件", no_baseline: "基準なし", unconfirmed: "未確認"};
+    const describe = row => {
+      const c = row.confirmation;
+      return el("div", null, "previsit-lines", el("p", [stateWhen(row), c.informant, c.method_label].filter(Boolean).join("・")),
+        el("p", [c.place, stateScenes[c.scene], c.condition, c.denominator, c.scale].filter(Boolean).join("・"), "hc-quiet"),
+        original(row));
+    };
+    const value = current?.confirmation;
+    const measured = value?.value ? value.value + (value.unit || "") : "値は未確認";
+    const left = usual ? stateBasisText(usual) : "基準なし";
+    const right = current ? measured : "未確認";
+    const title = [group.target, label[change.comparison]].join("　");
+    const comparison = (change.comparison === "changed" || change.comparison === "same") ?
+      "普段 " + left + " ／ 今回 " + right : change.reason;
+    const columns = el("div", null, "state-comparison",
+      el("div", null, "", el("strong", "普段　" + left),
+        ...(usual?.observations || []).map(ref => describe(rows.get(ref.key)))),
+      el("div", null, "", el("strong", "今回　" + right), current ? describe(current) : null));
+    const summary = el("summary", null, "", el("span", title), el("span", comparison));
+    if (current) summary.append(el("span", [stateWhen(current), value.informant].filter(Boolean).join("・"), "hc-quiet"));
+    return el("details", null, "hc-details", summary, columns, el("p", [change.reason, change.delta].filter(Boolean).join("　")));
+  }
   function display(data, notice) {
     const nodes = [];
     if (notice) nodes.push(el("p", notice, "state-note", {role: "status"}));
@@ -259,20 +308,52 @@ function pharmacyStateReview(patientId, current) {
     }
     if (!data.available) nodes.push(el("p", "確認履歴を取得できません。画面を更新してください。", "state-note"));
     const rows = new Map(data.items.map(row => [row.key, row]));
+    const groups = new Map((data.baselines || []).map(group => [group.key, group]));
+    const changes = data.changes || [];
+    const remaining = [];
+    for (const change of changes) {
+      const entry = changeRow(change, groups.get(change.group), rows);
+      if (change.comparison === "changed") nodes.push(entry);
+      else remaining.push(entry);
+    }
+    const pending = (data.pairs || []).filter(pair => pair.pending);
+    if (pending.length) {
+      nodes.push(el("h4", "未解決の相違"));
+      for (const pair of pending) nodes.push(pairRow(pair, rows, data.available));
+    }
     if (data.reviews?.length) {
       nodes.push(el("h4", "生活の変更に伴う見直し"));
       for (const check of data.reviews) nodes.push(checkRow(check, rows, data.available));
     }
-    if (data.pairs?.length) {
-      nodes.push(el("h4", "観察の違い"));
-      for (const pair of data.pairs) nodes.push(pairRow(pair, rows, data.available));
+    nodes.push(...remaining);
+    if (brief) {
+      if (!nodes.length) nodes.push(el("p", "比較できる観察はまだありません。", "hc-quiet"));
+      body.replaceChildren(...nodes);
+      return;
     }
+    const past = (data.pairs || []).filter(pair => !pair.pending);
+    if (past.length) nodes.push(el("details", null, "hc-details", el("summary", "ほかの観察の違いと整理結果"),
+      ...past.map(pair => pairRow(pair, rows, data.available))));
     if (data.baselines?.length) {
       nodes.push(el("h4", "普段の基準"));
       for (const group of data.baselines) nodes.push(basisRow(group, rows, data.available));
     }
-    if (data.items.length) nodes.push(el("h4", "観察と確認の記録"));
-    nodes.push(...data.items.map(row => report(row, data)));
+    if (data.items.length) {
+      const records = data.items.map(row => report(row, data));
+      if (data.changes?.length || records.length > 3)
+        nodes.push(el("details", null, "hc-details", el("summary", "観察と確認の記録"), ...records));
+      else nodes.push(el("h4", "観察と確認の記録"), ...records);
+    }
+    if (data.total > rows.size) {
+      const more = stateButton("残りの観察" + (data.total - rows.size) + "件も表示", () => leaveEditors(body, () => {
+        generation++;
+        return load({archive: "1"}, body, result => {
+          display(result, "観察を全" + result.items.length + "件表示しました。");
+          body.querySelector("summary")?.focus();
+        });
+      }, {current: active, reloading: true}));
+      nodes.push(more);
+    }
     body.replaceChildren(...nodes);
   }
   function refresh(notice = "") {
@@ -280,6 +361,7 @@ function pharmacyStateReview(patientId, current) {
     generation++;
     return load({}, body, data => display(data, typeof notice === "string" ? notice : ""));
   }
-  Promise.resolve().then(refresh);
+  if (brief) display(brief, "");
+  else Promise.resolve().then(refresh);
   return section;
 }

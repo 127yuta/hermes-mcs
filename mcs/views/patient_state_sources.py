@@ -71,7 +71,7 @@ def reports(view, projects, *, cfg):
         items.extend(room["items"])
         partial |= room["partial"] or room["fresh"]["analysis"] not in ("complete", "empty", "excluded")
     status = "unavailable" if not rooms else "partial" if partial else "ok" if items else "empty"
-    return {"items": items, "rooms": rooms, "status": status}
+    return {"items": items, "rooms": rooms, "status": status, "snapshot": view.meta}
 
 
 def original(view, projects, *, cfg, source):

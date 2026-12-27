@@ -51,11 +51,13 @@ def cancelled_pairs(db, patient, items, events):
                     by_key[key]["counterpart_cancelled"] = True
 
 
-def observations(db, patient):
-    if not table_exists(db, "pharmacy_home_observations"):
-        return
-    for row in home.history(db, patient):
-        if row["stale"]:
+def observations(db, patient, rows=None):
+    if rows is None:
+        if not table_exists(db, "pharmacy_home_observations"):
+            return
+        rows = home.history(db, patient)
+    for row in rows:
+        if row["patient_id"] != patient or not row["current"] or row["stale"]:
             continue
         method = _METHOD[row["source"]]
         if row["source"] == "direct" and not row["witnessed"]:

@@ -1,0 +1,107 @@
+"""#1592 S6。取得不能を変化なしや0に換算せず、条件と基準を毎回照合する。"""
+from contextlib import contextmanager
+
+import pytest
+
+import homecare_absences
+import homecare_api
+from state_review_testkit import REGISTRY, World, observation
+
+
+def _selected(db, values=("8", "8", "3"), **scope):
+    world = World(db)
+    world.posts = [observation(i, f"2026-01-0{i}", text="合成の観察" + value)
+                   for i, value in enumerate(values, 1)]
+    for i, value in enumerate(values, 1):
+        world.confirm(i, f"2026-01-0{i}T08:00", value, **scope)
+    data = world.read()
+    group, = data["baselines"]
+    versions = {r["key"]: r["version"] for r in data["items"]}
+    refs = [dict(key=k, version=versions[k]) for k in group["candidates"][:2]]
+    world.write(group, "baseline", "selected", dict(starts_on="2026-01-01", ends_on="", observations=refs), "合成の基準")
+    return world
+
+
+def test_same_conditions_range_and_unavailable(db):
+    w = _selected(db, ("7", "8", "3"))
+    before = db.total_changes
+    changed, = w.read()["changes"]
+    assert db.total_changes == before
+    assert changed["comparison"] == "changed" and changed["delta"] == "-4割"
+    w.confirm(3, "2026-01-03T08:00", "7.5")
+    assert w.read()["changes"][0]["comparison"] == "same"
+    w.state = "partial"
+    row, = w.read()["changes"]
+    assert row["comparison"] == "unconfirmed" and row["delta"] is None
+    w.available = False
+    assert not w.read()["changes"]
+
+
+@pytest.mark.parametrize("different", [{"denominator": "半量"}, {"scene": "waking"}, {"method": "family"},
+                                        {"informant": "家族"}, {"unit": "g"}, {"scale": "別の尺度"}])
+def test_different_conditions_no_subtraction(db, different):
+    world = _selected(db)
+    changed, = world.read()["changes"]
+    assert changed["comparison"] == "changed" and changed["delta"] == "-5割"
+    world.confirm(3, "2026-01-03T08:00", "3", **different)
+    current, = world.read()["changes"]
+    assert current["comparison"] == "not_comparable" and current["delta"] is None
+    assert current["key"] != changed["key"]
+
+
+def test_no_observation_is_not_zero_withdrawal_clears_the_difference(db):
+    w = _selected(db, ("1", "1"), target="頓用", unit="回", scale="使用回数", denominator="当日")
+    assert w.read()["changes"][0]["comparison"] == "unconfirmed"
+    w.posts.append(observation(3, text="使用0回"))
+    w.confirm(3, "2026-01-03T08:00", "0", target="頓用", unit="回", scale="使用回数", denominator="当日")
+    assert w.read()["changes"][0]["delta"] == "-1回"
+    w.write(w.read()["baselines"][0], "baseline", "withdrawn", {}, "撤回")
+    current, = w.read()["changes"]
+    assert current["comparison"] == "no_baseline" and current["delta"] is None
+
+
+def test_quotes_keep_words_readmission_closes_basis(db):
+    w = _selected(db, ("眠い", "眠い", "昼は起きていた"), unit="", scale="", denominator="")
+    change, = w.read()["changes"]
+    assert change["comparison"] == "changed" and change["delta"] is None
+    homecare_absences.create(db, dict(patient_id=w.patient, kind="hospital", started_on="2026-01-05"), actor=w.actor)
+    current, = w.read()["changes"]
+    assert current["comparison"] == "not_comparable" and "入院" in current["reason"]
+
+
+def test_brief_same_snapshot_and_exact_rooms(db):
+    w = _selected(db)
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        yield [{"project_id": 11, "patient_name": "合成", "project_type": 1, "karte_id": None}], (
+            lambda channel, **params: {"snapshot": {"generation_id": "g"}, "sections": []})
+
+    def read():
+        data = homecare_api.read(db, "sheet-brief", dict(patient=w.patient, project=11, compare="visit"),
+                                 registry=REGISTRY, allowed=w.allowed, sheet_reader=reader, care_events=w.reader)["data"]
+        return data["state_comparison"]
+
+    result = read()
+    assert result["changes"][0]["delta"] == "-5割" and len(result["items"]) == 3
+    w.snapshot = {"generation_id": "other"}
+    assert read() == {"patient_id": w.patient, "status": "unavailable"}
+
+
+def test_first_page_keeps_old_conflict_and_archive_reaches_last_observation(db):
+    w = World(db)
+    w.posts = [observation(1, "2026-01-01"), observation(2, "2026-01-01")]
+    w.confirm(1, "2026-01-01T08:00", "3")
+    w.confirm(2, "2026-01-01T08:00", "8")
+    w.posts.extend(observation(i) for i in range(3, 1001))
+    first = w.read()
+    whole = w.read(archive="1")
+    assert len(first["items"]) == 22 and first["total"] == whole["total"] == 1000
+    assert first["items"][0] == whole["items"][0]
+    assert whole["items"][-1]["source"]["message_id"] in {1, 2}
+    assert {row["source"]["message_id"] for row in whole["items"]} == set(range(1, 1001))
+    assert [p for p in first["pairs"] if p["pending"]] == [p for p in whole["pairs"] if p["pending"]]
+    assert len([p for p in first["pairs"] if p["pending"]]) == 1
+    with pytest.raises(ValueError):
+        w.read(archive="0")

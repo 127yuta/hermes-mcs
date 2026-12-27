@@ -34,6 +34,8 @@ class World:
         homecare_links.link(db, self.patient, 11, actor=self.actor)
         self.posts = [observation(1)]
         self.available = True
+        self.state = "ok"
+        self.snapshot = {"generation_id": "g"}
         self.fresh = {"analysis": "complete", "generated": 1767420000, "published": 1767423000}
         self.reader = SimpleNamespace(patient_read=self._read)
         self.allowed = {11}
@@ -45,7 +47,8 @@ class World:
             post = next(row for row in self.posts if row["source"]["message_id"] == params["source"]["message_id"])
             return {"body_text": post["text"]}
         assert reader is patient_state_sources.reports
-        return dict(items=deepcopy(self.posts), rooms={11: self.fresh.copy()}, status="ok" if self.posts else "empty")
+        return dict(items=deepcopy(self.posts), rooms={11: self.fresh.copy()}, status=self.state if self.posts else "empty",
+                    snapshot=self.snapshot)
 
     def read(self, **params):
         return homecare_api.read(self.db, "pharmacy/state-review", dict(patient=self.patient, **params),
@@ -59,7 +62,7 @@ class World:
                                   actor_context={"auth_method": "session", "staff_id": self.actor}, care_events=self.reader)
 
     def confirm(self, mid, day, value, method="direct", **scope):
-        row = next(row for row in self.read()["items"] if row["source"]["message_id"] == mid)
+        row = next(row for row in self.read()["items"] if row["source"].get("message_id") == mid)
         return self.write(row, "confirm", method, conditions(day, value, **scope))
 
 
