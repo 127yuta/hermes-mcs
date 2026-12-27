@@ -7,5 +7,5 @@
     "固定欄に収まらない場合や単独表示では、引き継ぎの本文にも患者と訪問の情報、注意事項を表示します。固定欄と異なる注意事項は省略しません。",
     "現地確認では用件と一緒に方法と理由を示し、照会の回答が未登録の場合、下書き、保存した記録を区別します。訪問前に元の申し送りを開いた後、同じ用件に戻れます。"
   ],
-  "refs": ["#435", "#1595", "mcs/views/local_chat/pharmacy_visit_handoff.js", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
+  "refs": ["mcs/ops/local_chat/local_chat_assets.py", "mcs/views/local_chat/index.html", "#435", "#1595", "mcs/views/local_chat/pharmacy_visit_handoff.js", "mcs/views/local_chat/pharmacy_onsite_checks.js"]
 }

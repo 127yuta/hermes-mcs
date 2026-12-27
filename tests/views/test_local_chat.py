@@ -954,7 +954,9 @@ def test_resident_static_page_preserves_script_and_style_order_with_two_requests
         assert (int.from_bytes(strip[16:20], "big"), int.from_bytes(strip[20:24], "big")) == (266, 32)
     assert css == b"\n".join((chat.ASSETS / name).read_bytes() for name in (
         "style.css", "mcs.css", "homecare.css", "patient_profile.css",
-        "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css", "contact_topics.css", "visit_map.css"))
+        "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css", "contact_topics.css",
+        "pharmacy_life.css", "pharmacy_interventions.css", "pharmacy_onsite.css", "change_worklist.css",
+        "visit_map.css"))
     assert assets.content("", False, ["gzip"])[0] == (chat.ASSETS / "index.html").read_bytes()
     assert assets.content("app.js", True, ["gzip"])[0] == (chat.ASSETS / "app.js").read_bytes()
 

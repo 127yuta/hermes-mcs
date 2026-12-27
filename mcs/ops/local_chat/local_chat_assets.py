@@ -28,7 +28,10 @@ PAGE_SCRIPTS = {
     "developer.html": (("developer-ui.js", "ui_kit.js"), ("developer-news.js", "system_news.js"),
                        ("developer.js", "developer.js")),
 }
-_STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css", "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css", "contact_topics.css", "visit_map.css")
+_STYLES = ("style.css", "mcs.css", "homecare.css", "patient_profile.css",
+           "pharmacy_change_review.css", "pharmacy_hearings.css", "pharmacy_state.css", "contact_topics.css",
+           "pharmacy_life.css", "pharmacy_interventions.css", "pharmacy_onsite.css", "change_worklist.css",
+           "visit_map.css")
 FILES = {"": ("index.html", _HTML),
          "mcs-reactions.png": ("mcs-reactions.png", "image/png"),
          **{name: (name, _JS) for name in _SCRIPTS},
