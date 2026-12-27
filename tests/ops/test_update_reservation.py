@@ -9,7 +9,7 @@ from pathlib import Path
 import sqlite3
 import threading
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import uuid
 
 import pytest
@@ -681,6 +681,21 @@ def test_started_undo_requires_the_same_terminal_journal(installed, updater, mon
         assert result == 1 and notices == restarts == []
         assert "結果を確定していません" in capsys.readouterr().out
         assert kept == [path.read_bytes() if path.exists() else None]
+
+
+def test_manual_rollback_failure_requires_terminal_journal(installed, updater, monkeypatch, capsys):
+    _repo, _picked, notices, journal = installed
+    kept = []
+
+    def restart():
+        kept.append(journal())
+        monkeypatch.setattr(update_journal, "read_control_json", Mock(side_effect=OSError(errno.EIO, "synthetic")))
+        return ["synthetic"]
+
+    monkeypatch.setattr(update_apply, "restart_agents", restart)
+    assert updater.rollback() == 1
+    assert "結果を確定していません" in capsys.readouterr().out
+    assert notices == [] and kept == [json.loads(Path(updater.STATE_PATH).read_text())]
 
 
 @pytest.mark.parametrize("change", ["same", "stage", "target", "type", "missing", "owner", "interrupted"])

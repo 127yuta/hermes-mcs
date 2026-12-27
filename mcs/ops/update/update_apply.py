@@ -1396,14 +1396,14 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                 quiesced = False
                 if problems:
                     e = UpdateError(f"{e} restart:" + ",".join(problems))
+            if journal_open:            # the rollback journaled where the records are: keep that
+                fresh = attempt.terminal_state(STATE_PATH, state)
+                if fresh is None:
+                    return _rollback_unconfirmed(failed=True, problems=problems)
+                state = fresh
             # consume the receipt — the attempt genuinely ran and the
             # human must see a result, not an infinite retry
             if command_id:
-                if journal_open:            # the rollback journaled where the records are: keep that
-                    fresh = attempt.terminal_state(STATE_PATH, state)
-                    if fresh is None:
-                        return _rollback_unconfirmed(failed=True, problems=problems)
-                    state = fresh
                 _record_executed(state, command_id, "rollback_failed", str(e))
                 journal_store.save_state(STATE_PATH, state)
             journal_open = False   # escalate-like contract: the applying record stays, the hold is released
