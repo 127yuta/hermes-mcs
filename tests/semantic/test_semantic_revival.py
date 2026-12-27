@@ -961,6 +961,48 @@ class SemanticRevival(unittest.TestCase):
                 self.assertTrue(clear(src, [1]))
             self.assertEqual(clear(event, [1], degraded=True, registering=True), state == "not_sent")
 
+    def test_accepted_summary_does_not_block_immediate_release_from_an_open_batch(self):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings)
+        notice = self.add_bound_notice(batch)
+        self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+        pending = self.add_bound_notice(batch)
+        with patch.object(notify_batch, "split_immediate", return_value=([1], [2])):
+            self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), 1)
+        immediate = self.db.execute("SELECT max(event_id) FROM notify_outbox WHERE kind='new_messages'").fetchone()[0]
+        self.assertGreater(immediate, batch)
+        lookup = partial(semantic_notice.origin_event_id, self.db, 1)
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1)
+        self.assertEqual(lookup([1]), immediate)
+        self.assertEqual(lookup([2]), batch)
+        self.assertFalse(clear(batch, [1]))
+        self.assertTrue(clear(immediate, [1]))
+        self.ledger.outbox_hold(pending, "send_outcome_unknown")
+        self.assertIsNone(lookup([1]))
+        self.assertFalse(clear(immediate, [1]))
+
+    def test_shared_batch_can_release_every_post_of_its_first_patient(self):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        with self.db, patch.object(notify_batch, "residency_group", return_value=("facility", 11)):
+            self.db.execute("BEGIN IMMEDIATE")
+            first, second = [notify_batch.merge_messages(self.ledger, self.db, pid, [pid], 1800000000, settings, cfg)
+                             for pid in (1, 2)]
+            self.assertEqual(first, second)
+        self.ledger.outbox_mark(self.add_bound_notice(first), "accepted", accepted_ref="synthetic")
+        with closing(Ledger(self.path)) as other:
+            with patch.object(notify_batch, "split_immediate", side_effect=[([1], []), ([], [2])]):
+                self.assertEqual(notify_batch.release_immediate(other, cfg, 1800000001), 1)
+            immediate = semantic_notice.origin_event_id(other.db, 1, [1])
+            self.assertIsNotNone(immediate)
+            self.assertGreater(immediate, first)
+            self.assertFalse(semantic_notice.delivery_hold_clear(other.db, 1, first, [1]))
+
     def test_batch_coverage_can_grow_after_restart(self):
         import notify_batch
         import notify_cards

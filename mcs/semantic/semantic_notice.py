@@ -178,15 +178,18 @@ def _arrival_row(db, project_id, event_id):
         "WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
 
 
-def _merged_batch(project_id, ids, payload):
-    """The migration backfills a snapshot key, then merge_messages can extend this batch."""
-    from notify_batch import MARKER, payload_groups
+def _merged_batch(project_id, ids, payload, *, released=False):
+    """A snapshot key can predate a merge or partial release from this batch."""
+    from notify_batch import MARKER, payload_group_key, payload_groups
     if (payload.get(MARKER) is not True or "source" in payload or "rescue_of" in payload
             or not isinstance(payload.get("groups"), dict) or not payload["groups"]
             or type(payload.get("batch_window_end")) not in (int, float)):
         return False
     groups = payload_groups(payload, project_id)
-    return (project_id in groups and payload["groups"] == {str(k): v for k, v in groups.items()}
+    # A shared batch can lose all posts of its original patient.
+    if project_id not in groups and not (released and payload_group_key(payload, project_id)[0] in ("facility", "unit")):
+        return False
+    return (payload["groups"] == {str(k): v for k, v in groups.items()}
             and all(type(mid) is int for group in payload["groups"].values() for mid in group)
             and sorted(mid for group in groups.values() for mid in group) == ids)
 
@@ -202,13 +205,20 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
     return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(project_id, ids, payload))
 
 
-def _arrival_identity(db, project_id, event_id, targets, payload=None):
+def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accepted_notice=False):
     """Compare a one-hop delivery rescue with its origin without rewriting either event."""
     if payload is None:
         row = _arrival_row(db, project_id, event_id)
         payload = _origin_payload(row) if row is not None else None
     ids = _arrival_ids(payload)
-    if not ids or len(set(ids)) != len(ids) or not set(targets).issubset(ids):
+    if not ids or len(set(ids)) != len(ids):
+        return None
+    # A partial release removes posts from the original scheduled batch.
+    # Only an already delivered summary can consume that historical pair.
+    # Holds, enrollment and send-time checks still require current membership.
+    if not set(targets).issubset(ids):
+        if accepted_notice and _merged_batch(project_id, ids, payload, released=True):
+            return event_id
         return None
     rescue = payload.get("rescue_of")
     if "rescue_of" in payload and (not positive(rescue) or rescue >= event_id):
@@ -317,7 +327,8 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
                 row["state"] in ("accepted", "in_flight") or row["attempts"] > 0
                 or progress.get("sent") or progress.get("sending") is not None):
             continue
-        identity = _arrival_identity(db, project_id, event_id, ids)
+        identity = _arrival_identity(db, project_id, event_id, ids,
+                                     accepted_notice=row["state"] == "accepted" and event_id < row["event_id"])
         if identity is None:
             return None
         unavailable.update((identity, mid) for mid in ids if mid in want)
