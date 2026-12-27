@@ -142,17 +142,20 @@ function meetingOrganizations(org) {
   field.append(label, status, retry);
   org.disabled = true;
   const {view, patient} = hc, range = careRangeGuard();
-  const current = () => org.isConnected && view === hc.view && patient === hc.patient && range();
+  function checkTarget() {
+    if (!org.isConnected) return false;
+    if (view === hc.view && patient === hc.patient && range()) return true;
+    const restore = holdFocus(retry);
+    status.textContent = "表示範囲が変わりました。登録内容を開き直してください。";
+    retry.hidden = true;
+    if (!document.hidden && !org.closest("[hidden], [inert]")) restore(status);
+    return false;
+  }
   async function read() {
     const actor = hc.actor;
     status.textContent = "事業所を読み込んでいます。";
     const result = await api("hc/organizations").catch(() => null);
-    if (!org.isConnected) return;
-    if (!current()) {
-      status.textContent = "表示範囲が変わりました。登録内容を開き直してください。";
-      retry.hidden = true;
-      return;
-    }
+    if (!checkTarget()) return;
     const entries = new Map();
     const valid = Array.isArray(result?.items) && result.items.every(item => {
       const id = item?.organization_id;
@@ -179,7 +182,7 @@ function meetingOrganizations(org) {
     status.hidden = !org.disabled;
     if (!document.hidden && !org.closest("[hidden], [inert]")) restore(org.disabled ? status : org);
   }
-  bindReadButton(retry, read, current);
+  bindReadButton(retry, read, checkTarget);
   read();
 }
 

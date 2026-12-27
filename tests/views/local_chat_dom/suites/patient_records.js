@@ -466,7 +466,7 @@ async function checkRecordProblems() {
 
 async function checkMeetingForms() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.api;
-  const prior = run("({staff: hc.staff, meta: hc.meta})");
+  const prior = run("({staff: hc.staff, meta: hc.meta, assignmentRevision: hc.assignmentRevision})");
   try {
     run('hc.staff = [{staff_id: 7, name: "合成", active: true}, {staff_id: 9, name: "合成", active: false}];' +
         'hc.meta = {...hc.meta, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議", "core.discharge_conference": "退院前カンファレンス"},' +
@@ -519,13 +519,28 @@ async function checkMeetingForms() {
     await settle();
     assert.match(content(empty), /選べる事業所はありません/);
     assert.ok(button(empty, "もう一度読み込む").hidden);
+    sandbox.api = async () => {throw new Error("synthetic");};
+    const stale = run("meetingForm")(1, {caremanager_organization_id: 2}, () => {});
+    await settle();
+    const oldRetry = button(stale, "もう一度読み込む");
+    const note = stale.querySelector('[name="conveyed_note"]');
+    note.value = "合成メモ";
+    run("hc").assignmentRevision = (prior.assignmentRevision || 0) + 1;
+    sandbox.api = async () => {reads++; return {items: choices};};
+    oldRetry.focus();
+    await oldRetry.onclick();
+    assert.equal(reads, 1, "a stale form cannot retry outside its range");
+    assert.ok(oldRetry.hidden);
+    assert.match(content(document.activeElement), /登録内容を開き直してください/);
+    assert.equal(note.value, "合成メモ");
+    assert.equal(stale.querySelector('[name="caremanager_organization_id"]').value, "2");
     const review = run('firstVisitReview([], "2026-01-10", [{staff_id: 7, start_time: "09:30", status: "planned", kind: "core.other"}])');
     assert.equal(review.accept, "別の訪問を追加");
     assert.match(review.fields[1][1], /09:30.*合成/);
     assert.equal(review.collect().staff_id, null, "the first staff member is never chosen by default");
     assert.equal(review.controls[0].querySelector('[name="kind"]').required, true);
   } finally {
-    run("hc").staff = prior.staff; run("hc").meta = prior.meta;
+    Object.assign(run("hc"), prior);
     sandbox.api = before;
   }
 }
