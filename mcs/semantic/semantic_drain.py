@@ -1311,13 +1311,8 @@ def _revival_input(kind, now):
         "AND (reason_code IS NULL OR (typeof(reason_code)='text' AND octet_length(reason_code)<=256)) "
         "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' ")
     params = (kind, _REPROCESS_JOB_MAX_BYTES, runtime.MAX_SQL_INTEGER)
-    if kind == QC_JOB_KIND:
-        scope, scope_params = semantic_qc.qc_scope_sql(now)
-        query += f"AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=fetch_jobs.message_id AND {scope})"
-        params += tuple(scope_params)
-    else:
-        query += runtime._NO_INTAKE_HOLD
-    return query, params
+    scope, scope_params = runtime.revival_scope_sql(kind, now)
+    return query + scope, params + scope_params
 
 
 def _revival_payload(db, row, codec, execution, now, out):

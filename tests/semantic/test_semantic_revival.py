@@ -120,6 +120,34 @@ class SemanticRevival(unittest.TestCase):
         self.assertEqual(dict(self.db.execute("SELECT message_id,state FROM fetch_jobs WHERE kind='extract_qc'")),
                          {1: "failed", 2: "failed", 3: "failed", 4: "pending"})
 
+    def test_qc_rechecks_message_age_at_the_write_boundary(self):
+        cutoff = self.now - drain.semantic_qc.QC_REALTIME_MAX_AGE_S
+        times = {1: cutoff - 1, 2: None, 3: cutoff}
+        with self.db:
+            for mid in times:
+                self.db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts) VALUES(?,1,?)",
+                                (mid, self.now))
+                self.fail_job(mid)
+            self.db.execute("UPDATE fetch_jobs SET kind='extract_qc' WHERE kind='semantic'")
+        query = "SELECT * FROM fetch_jobs WHERE kind='extract_qc' ORDER BY message_id"
+        before = [dict(row) for row in self.db.execute(query)]
+        write = runtime.revive_failed_tx
+        with closing(sqlite3.connect(self.path)) as other:
+            def change_date(ledger, row, payload, now):
+                mid = row["message_id"]
+                with other:
+                    other.execute("UPDATE messages SET posted_at_ts=? WHERE message_id=?", (times[mid], mid))
+                return write(ledger, row, payload, now)
+
+            out = {"revived": 0, "skipped_cap": 0}
+            with patch.object(runtime, "revive_failed_tx", side_effect=change_date):
+                drain._revive_kind(self.ledger, drain.QC_JOB_KIND, self.now, None, out)
+        self.assertEqual(out, {"revived": 1, "skipped_cap": 0})
+        after = [dict(row) for row in self.db.execute(query)]
+        self.assertEqual(after[:2], before[:2])
+        self.assertEqual(after[2]["state"], "pending")
+        self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 1)
+
     def test_only_verifiable_execution_changes_can_renew_an_exhausted_budget(self):
         with self.db:
             markers = (False, "a" * 64, "b" * 64, None, "broken", "", "X" * 64)
@@ -155,6 +183,31 @@ class SemanticRevival(unittest.TestCase):
         self.assertEqual(drain.revive_failed(self.ledger, self.now + 1)["revived"], 1)
         self.assertEqual(drain.revive_failed(self.ledger, self.now + 1)["revived"], 1)
         self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 3)
+
+    def test_float_job_id_is_replaced_even_when_numerically_equal(self):
+        capped = json.dumps({**self.version, "auto_retry": drain.REVIVE_PER_INPUT})
+        with self.db:
+            for mid in range(1, 1025):
+                self.fail_job(mid, capped)
+            self.fail_job(1025)
+        last = self.rows()[1024]["job_id"]
+        key = "revival_cursor_semantic"
+        drain._sched_write(self.ledger, {key: [100, float(last), 100]})
+        self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                         {"revived": 0, "skipped_cap": 1024, "scan_pending": True})
+        saved = drain._sched_state(self.ledger)[key]
+        self.assertIs(type(saved[1]), int)
+        self.assertEqual(saved[1], last)
+        self.assertEqual(drain.revive_failed(self.ledger, self.now), {"revived": 1, "skipped_cap": 0})
+        self.assertEqual(self.rows()[1025]["state"], "pending")
+
+    def test_cursor_save_does_not_clobber_a_concurrent_type_change(self):
+        key = "revival_cursor_semantic"
+        for current in (1.0, True):
+            with self.subTest(current=current):
+                drain._sched_write(self.ledger, {key: [100, current, 100]})
+                drain._save_revival_cursor(self.ledger, key, [100, 1, 100], [100, 2, 100])
+                self.assertIs(type(drain._sched_state(self.ledger)[key][1]), type(current))
 
     def test_byte_limit_resumes_after_large_unreadable_rows(self):
         empty = json.dumps({**self.version, "auto_retry": False, "extra": ""})
@@ -287,6 +340,35 @@ class SemanticRevival(unittest.TestCase):
                          {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
         self.assertEqual(self.rows(), before)
         self.assertEqual(drain._sched_state(self.ledger), state)
+
+    def test_nul_epoch_alias_cannot_receive_a_revival_bookmark(self):
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        for suffix, epoch in (("", 8), ("another", 8), ("another", None)):
+            with self.subTest(suffix=suffix, epoch=epoch):
+                state = {"inference_reprocess": {**self.version, "phase": "waiting"},
+                         "job_state_epoch\0" + suffix: 77}
+                if epoch is not None:
+                    state["job_state_epoch"] = epoch
+                raw = json.dumps(state)  # Put the alias before the canonical key.
+                with self.db:
+                    self.db.execute("UPDATE fetch_jobs SET payload=? WHERE kind='semantic_sched'", (raw,))
+                self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                                 {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+                self.assertEqual(self.rows(), before)
+                self.assertEqual(self.db.execute(
+                    "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0], raw)
+
+    def test_missing_epoch_update_rolls_back_the_revival(self):
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        with patch("ledger.bump_semantic_job_state_epoch_tx", return_value=None):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+        self.assertEqual(self.rows(), before)
+        self.assertNotIn("job_state_epoch", drain._sched_state(self.ledger))
 
     def test_new_epoch_cannot_commit_an_unreadable_scheduler(self):
         self.check_epoch_growth(None, accepted=0)

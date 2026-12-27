@@ -469,10 +469,13 @@ def _revival_keys(db, kind, cutoff, cursor, limit, *, index_window=131072):
 
 def _save_revival_cursor(ledger, key, expected, position):
     """Merge only this kind's bookmark and never overwrite a concurrent pass."""
-    if position == expected:
+    # JSON distinguishes an integer job id from an invalid float or boolean.
+    # Use that distinction both for a no-op and for the locked comparison.
+    previous = json.dumps(expected, sort_keys=True)
+    if json.dumps(position, sort_keys=True) == previous:
         return
     with _scheduler_transaction(ledger) as (sched, _):
-        if sched.get(key) != expected:
+        if json.dumps(sched.get(key), sort_keys=True) != previous:
             return
         if position is None:
             sched.pop(key, None)

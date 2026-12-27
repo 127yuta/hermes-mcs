@@ -335,24 +335,31 @@ def failure_reason_code(code) -> str:
     return "unclassified"
 
 
+def revival_scope_sql(kind, now):
+    """Keep failed-job selection and the conditional write on the same eligibility rule."""
+    from semantic_policy import QC_JOB_KIND
+    if kind != QC_JOB_KIND:
+        return _NO_INTAKE_HOLD, ()
+    from semantic_qc import qc_scope_sql
+    scope, params = qc_scope_sql(now)
+    return (" AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=fetch_jobs.message_id "
+            f"AND {scope})", params)
+
+
 def revive_failed_tx(ledger, row, payload, now) -> bool:
     """Fence a revival, including legacy arrivals, against changed jobs and new intake holds."""
     _validate_intake_indexes(ledger.db, row['kind'])
+    scope, params = revival_scope_sql(row['kind'], now)
     changed = ledger.db.execute(
         "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,reason_code=NULL,updated_at=? "
         "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? AND state='failed' "
         "AND attempts IS ? AND updated_at IS ? AND typeof(payload)='text' "
-        "AND CAST(payload AS BLOB) IS ? AND CAST(reason_code AS BLOB) IS ?" + _NO_INTAKE_HOLD,
+        "AND CAST(payload AS BLOB) IS ? AND CAST(reason_code AS BLOB) IS ?" + scope,
         (payload, now, now, row['job_id'], row['kind'], row['project_id'], row['message_id'],
-         row['attempts'], row['updated_at'], row['payload'], row['reason'])).rowcount
+         row['attempts'], row['updated_at'], row['payload'], row['reason'], *params)).rowcount
     if changed:
-        from ledger import bump_semantic_job_state_epoch_tx
-        from semantic_scheduler_state import _check_scheduler_size, _reservation_sched
-        # Recheck after obtaining the write lock. An unreadable scheduler
-        # cannot run this job, so roll back its extra attempt as well.
-        _reservation_sched(ledger)
-        bump_semantic_job_state_epoch_tx(ledger.db)
-        _check_scheduler_size(ledger.db)
+        from semantic_scheduler_state import _record_revival
+        _record_revival(ledger)
     return changed == 1
 
 
