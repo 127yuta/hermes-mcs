@@ -7,7 +7,8 @@ from statistics import median
 import sys
 
 CASES = Path(__file__).resolve().parents[2] / "evaluation/v150_homecare/previsit_handoff.json"
-COUNTS = ("round_trips", "taps", "scrolls", "wrong_patient", "misclicks", "hesitations")
+COUNTS = ("round_trips", "taps", "scrolls", "wrong_patient", "misclicks", "hesitations",
+          "lost_edits", "return_failures")
 GROUPS = {"role": ("assigned", "cover"), "experience": ("new", "experienced"),
           "device": ("phone", "tablet", "desktop"), "case": ("A", "B"),
           "order": ("AB", "BA"), "version": ("before", "after"), "guided": (True, False)}
@@ -36,7 +37,9 @@ def summarize(rows):
         result.update(attempts=len(attempts), questions=len(attempts) * tasks,
                       results={state: totals[state] for state in STATES},
                       **{name: sum(row[name] for row in attempts) for name in COUNTS})
-        result["review_required"] = bool(result["wrong_patient"] or totals["missed"] or totals["wrong"])
+        result["by_question"] = [dict(Counter(row["results"][i] for row in attempts)) for i in range(tasks)]
+        result["review_required"] = bool(result["wrong_patient"] or result["lost_edits"] or result["return_failures"]
+                                         or totals["missed"] or totals["wrong"])
         for metric in ("wait_ms", "reading_ms"):
             values = sorted(row[metric] for row in attempts if row[metric] is not None)
             result[metric] = {"n": len(values), "missing": len(attempts) - len(values),
