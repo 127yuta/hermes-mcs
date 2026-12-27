@@ -39,6 +39,7 @@ _STALE = """((json_extract(h.details,'$.meeting_id') IS NOT NULL AND m.meeting_i
     SELECT 1 FROM pharmacy_home_observations o JOIN visits v USING(visit_id,patient_id)
     WHERE o.observation_id=json_extract(e.details,'$.observation_id') AND o.patient_id=e.patient_id
       AND o.version=json_extract(e.details,'$.observation_version') AND v.status!='cancelled' AND o.cancelled=0
+      AND o.recorded_visit_date=v.visit_date
       AND NOT EXISTS(SELECT 1 FROM pharmacy_home_observations n WHERE n.supersedes=o.observation_id)
       AND NOT EXISTS(SELECT 1 FROM json_each(o.targets) t
         LEFT JOIN pharmacy_prescriptions rx ON rx.prescription_id=json_extract(t.value,'$.prescription_id')

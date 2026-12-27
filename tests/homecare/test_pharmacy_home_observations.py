@@ -183,3 +183,26 @@ def test_discharges_reference_only_the_selected_version_and_never_another_admiss
     choices = pharmacy_api.read(db, "discharge", {"patient": pid, "observations": second["root_id"], "version": 1},
                                 registry=kit.REGISTRY)
     assert not choices["items"]
+
+
+def test_discharge_counts_reopen_after_the_observation_visit_moves(db):
+    import pharmacy_discharge
+    from test_pharmacy_discharge import _save as save_discharge
+
+    request = _case(db)
+    actor, values = request["actor"], request["values"]
+    patient = values["patient_id"]
+    header = save_discharge(db, actor, patient, hospital="合成病院")
+    observed = _write(db, request)
+    target = values["targets"][0]
+    save_discharge(db, actor, patient, header=header, state="confirmed", drug="合成錠", evidence="合成の指示",
+                   used="使用を確認", use_source="本人", observation_id=observed["observation_id"], observation_version=1,
+                   **{k: target[k] for k in ("prescription_id", "prescription_version", "position")})
+    for expected in (0, 1):
+        if expected:
+            homecare_visits.update(db, kit.REGISTRY, values["visit_id"], {"visit_date": "2026-12-25"},
+                                   expected_version=values["visit_version"], actor=actor)
+        detail = pharmacy_api.read(db, "discharge", {"patient": patient}, registry=kit.REGISTRY)
+        assert detail["counts"]["pending"] == expected
+        assert pharmacy_discharge.counts_many(db, [patient])[patient]["pending"] == expected
+        assert next(item for item in detail["items"] if item["transition_id"])["stale"] == expected
