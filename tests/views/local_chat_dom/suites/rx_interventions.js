@@ -29,8 +29,14 @@ async function individualReview() {
         {goal: "合成の旧目標", previous: true, wish_id: 1, quote: "本人の希望",
           reports: [{respondent: "patient", words: "準備しにくい"}]}]}};
     await form.onsubmit({preventDefault() {}});
-    button(panel, "合成 患者 ・ 2026-12-10 ・ 評価あり ・ 自分で準備").click();
+    const choice = panel.querySelector(".round-item");
+    assert.match(content(choice), /合成 患者（患者ID 1）[\s\S]*2026-12-10[\s\S]*自分で準備[\s\S]*評価あり/);
+    assert.equal(!!panel.querySelector(".round-filter").open, false);
+    assert.equal(form.hidden, true);
+    choice.click();
     await settle();
+    assert.equal(panel.querySelector(".round-detail").querySelector("h4").textContent, "合成 患者（患者ID 1）");
+    assert.match(content(view), /現在の目標について、基準日までに本人の実感の記録はありません/);
     assert.match(content(view), /変更前の目標　合成の旧目標\s*準備しにくい/);
     assert.equal(content(view).split("本人の希望").length - 1, 2);
     assert.doesNotMatch(content(view), /確認できません/);
@@ -38,9 +44,28 @@ async function individualReview() {
     await settle();
     assert.match(content(view), /一覧を絞り込む/);
     assert.deepEqual(h.posts, []);
+    button(panel, "実施期間・基準日を変更").click();
+    assert.equal(form.hidden, false);
     h.model.actor = 3;
     view.refreshActorRead();
     assert.doesNotMatch(content(view), /合成 患者|本人の希望|実施した介入　1回/);
   } finally {view.remove(); h.model.officeWide = wide; h.restore();}
 }
-module.exports = [whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview))];
+async function distinguishPatientsAndDeadlines() {
+  const picked = [];
+  const overdue = {...row, category: "pending", next_day: "2026-12-12", due: "overdue"};
+  const items = [overdue, {...overdue, round_id: 9, patient_id: 2}, {...row, round_id: 10, category: "difficult"},
+    {...row, round_id: 11, category: "closed", closed_on: "2026-12-12", closure: "hospital", next_day: "2026-12-16"}];
+  const list = sandbox.roundList({...data, items, count: items.length}, {}, params => picked.push(params));
+  const [first, second, difficult, closed] = list.querySelectorAll(".round-item");
+  assert.match(content(first), /患者ID 1[\s\S]*未評価[\s\S]*確認予定日 2026-12-12 ・ 期限超過/);
+  assert.match(content(second), /患者ID 2/);
+  assert.match(content(difficult), /評価困難のみ/);
+  assert.match(content(closed), /評価なく追跡終了[\s\S]*入院/);
+  assert.doesNotMatch(content(closed), /確認予定日|2026-12-16/);
+  second.click();
+  assert.equal(picked[0].patient, 2);
+  assert.equal(picked[0].detail, 9);
+}
+module.exports = [whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview)),
+  whenPharmacy(collected("1598 same name, distinct IDs, pending deadlines and closures", distinguishPatientsAndDeadlines))];

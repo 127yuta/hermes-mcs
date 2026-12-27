@@ -19,7 +19,8 @@ async function goalReport() {
     assert.deepEqual(h.reads, []);
     view.open = true;
     await view.ontoggle();
-    assert.match(content(view), /本人の実感は未聴取/);
+    assert.match(content(view.querySelector(".goal-summary")), /見直し予定　2026-12-22[\s\S]*本人の実感は未聴取/);
+    assert.match(content(view.querySelector(".goal-voice")), /薬剤師の評価[\s\S]*数値が改善/);
     assert.match(content(view), /数値が改善/);
     assert.doesNotMatch(content(view), /達成済み/);
     assert.deepEqual(h.posts, []);

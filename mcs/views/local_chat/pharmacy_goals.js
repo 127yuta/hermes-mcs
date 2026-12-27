@@ -88,8 +88,7 @@ function wishGoals(patient, anchor, openPlan, openUse) {
     if (!valid()) return el("p", "ログインした薬剤師が確認できます。", "hc-quiet");
     const data = await api("hc/pharmacy/wish-goals", {patient, ...anchor});
     if (!valid() || data.patient_id !== patient || data.items.some(row => row.patient_id !== patient)) throw new Error();
-    const box = el("div", null, "care-reviews");
-    if (data.editable) box.append(rxPaperAction("目標を結ぶ", () => goalEditor(patient, anchor, data, reload, valid)));
+    const box = el("div", null, "care-reviews goal-progress");
     if (!data.items.length) box.append(el("p", "この記録に結んだ目標はありません。", "hc-quiet"));
     for (const row of data.items) {
       if (row.unavailable) {
@@ -97,14 +96,27 @@ function wishGoals(patient, anchor, openPlan, openUse) {
         continue;
       }
       const {plan, use, problem, wish, reports} = row;
-      const status = row.withdrawn ? "撤回済み" : row.replaced_by ? "変更前" : row.stale ? "要再確認" : "見直し予定　" + row.review_on;
-      const detail = el("details", null, "rx-record", el("summary", row.goal + " ・ " + status),
-        kv([["本人の希望", wish.quote], ["発言日", wish.observed_on || "不明"], ["課題", problem?.title],
-          ["計画", plan && goalPlanLabel(plan)], ["使用回", use && goalUseLabel(use)],
-          ["記録", row.author + " ・ " + postTime(row.created_at)], ["理由", row.reason]]));
-      if (!reports.some(r => r.respondent === "patient")) detail.append(el("p", "本人の実感は未聴取です。", "hc-quiet"));
-      for (const r of reports) detail.append(el("p", null, "hc-note", el("strong", GOAL_VOICES[r.respondent] + "　"),
-        [r.respondent_name, r.observed_on, r.words, "記録者 " + r.author].filter(Boolean).join("　")));
+      const status = row.withdrawn ? "撤回済み" : row.replaced_by ? "変更前" : row.stale ? "要再確認" :
+        row.review_on ? "見直し予定　" + row.review_on : "見直し予定日なし";
+      const heard = reports.some(r => r.respondent === "patient");
+      const detail = el("details", null, "rx-record", el("summary", null, "goal-summary",
+        el("strong", row.goal), el("span", status), heard ? null : el("span", "本人の実感は未聴取です。", "hc-quiet")),
+        el("p", null, "goal-wish hc-note", el("strong", "本人の希望　"), wish.quote,
+          el("span", "発言日　" + (wish.observed_on || "不明"), "hc-quiet")));
+      if (data.editable && !row.withdrawn && !row.replaced_by && !row.stale)
+        detail.append(rxPaperAction("経過を記録", () => goalFeedback(patient, row, reload, valid)));
+      for (const role of new Set(["patient", "family", "pharmacist", ...reports.map(r => r.respondent)])) {
+        for (const r of reports.filter(entry => entry.respondent === role)) {
+          detail.append(el("div", null, "goal-voice",
+            el("div", null, "goal-attribution", el("strong", [GOAL_VOICES[role] || "出所不明", r.respondent_name].filter(Boolean).join("　")),
+              el("span", r.observed_on || "日付不明", "hc-quiet")),
+            el("div", null, "", el("p", r.words, "hc-note"),
+              el("span", "記録者 " + r.author, "hc-quiet"))));
+        }
+      }
+      detail.append(el("div", null, "goal-links", kv([["課題", problem?.title],
+        ["計画", plan && goalPlanLabel(plan)], ["使用回", use && goalUseLabel(use)],
+        ["記録", row.author + " ・ " + postTime(row.created_at)], ["理由", row.reason]])));
       if (plan && openPlan && !anchor.revision) detail.append(pharmacyReadPanel(patient, "関連する確定計画を読む", async () => {
         const {revision} = await api("hc/pharmacy/care-plan-revisions",
           {patient_id: patient, id: plan.plan_id, version: plan.current_version, revision_id: plan.revision_id});
@@ -123,13 +135,13 @@ function wishGoals(patient, anchor, openPlan, openUse) {
         }});
       }}));
       if (data.editable && !row.withdrawn && !row.replaced_by) {
-        if (!row.stale) detail.append(rxPaperAction("経過を記録", () => goalFeedback(patient, row, reload, valid)));
         detail.append(el("div", null, "card-actions",
           rxPaperAction("目標を変更", () => goalEditor(patient, anchor, data, reload, valid, row)),
           rxPaperAction("目標を撤回", () => goalEditor(patient, anchor, data, reload, valid, row, true))));
       }
       box.append(detail);
     }
+    if (data.editable) box.append(rxPaperAction("目標を結ぶ", () => goalEditor(patient, anchor, data, reload, valid)));
     return box;
   }, {className: "care-history"});
 }
