@@ -6,7 +6,7 @@ diagram-design skill（`~/.agents/skills/diagram-design`）で作成し、配色
 
 | 原本 | 掲載SVG | 掲載先 |
 |---|---|---|
-| `flow-overview.html` | `docs/assets/diagrams/flow-overview.svg` | README「仕組みと情報の行き先」 |
+| `flow-overview.html` | `docs/assets/diagrams/flow-overview.svg` | 利用者ガイド「仕組み」 |
 | `notification-flow.html` | `docs/assets/diagrams/notification-flow.svg` | README「画面イメージ — Slack」 |
 | `runtime-topology.html` | `docs/assets/diagrams/runtime-topology.svg` | 利用者ガイド「実際に稼働している構成」 |
 | `flow-pipeline.html` | `docs/assets/diagrams/flow-pipeline.svg` | 利用者ガイド「パイプライン」 |
