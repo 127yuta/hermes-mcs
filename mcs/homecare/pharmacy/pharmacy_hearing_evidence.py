@@ -47,8 +47,9 @@ def _direct(db, key):
     # Corrections and withdrawals must never release the original text to automatic copying.
     if not table_exists(db, "pharmacy_hearing_facts"):
         return []
-    return db.execute("SELECT fact_id,source_id,source_version,source_digest,field,start,end "
-                      "FROM pharmacy_hearing_facts WHERE source_kind='record' AND source_id=? "
+    return db.execute("SELECT fact_id,version AS fact_version,visit_id,visit_date,"
+                      "source_id,source_version,source_digest,field,start,end "
+                      "FROM pharmacy_hearing_facts WHERE source_kind='record' AND source_id=? AND withdrawn=0 "
                       "AND patient_id=(SELECT patient_id FROM pharmacy_visit_records WHERE record_id=?)",
                       (key, key)).fetchall()
 
@@ -108,28 +109,62 @@ def _exposed(source, facts, uses, values):
             yield field
 
 
-def shareable(db, key, patient, relation, values, *, generating=False):
-    """Check a frozen report against restrictions added after its record was copied."""
-    facts = [f for f in _direct(db, key) if values.get(f["field"]) or values.get(f["field"] + "_excerpt")]
+def _disclosed_source(db, key, patient, source_version, saved):
+    if "source" not in saved:
+        row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=?",
+                         (key, patient)).fetchone()
+        if not row:
+            raise Conflict("version_conflict")
+        saved["source"] = dict(row)
+        saved["uses"] = record_uses(db, key)
+    source = saved["source"]
+    if source_version is None or source_version == source["version"]:
+        return source
+    if source_version not in saved:
+        row = db.execute("SELECT snapshot_json FROM pharmacy_visit_record_revisions WHERE record_id=? AND version=?",
+                         (key, source_version)).fetchone()
+        if not row:
+            raise Conflict("version_conflict")
+        saved[source_version] = json.loads(row["snapshot_json"])
+    return saved[source_version]
+
+
+def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source_version=None):
+    """Locate automatic copies without returning any words. A supplied cache lives for one read snapshot only."""
+    saved = {} if cache is None else cache.setdefault((patient, key), {})
+    if "facts" not in saved:
+        saved["facts"] = _direct(db, key)
+    facts = [f for f in saved["facts"] if values.get(f["field"]) or values.get(f["field"] + "_excerpt")]
     if not facts:
-        return True
-    source = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=?",
-                        (key, patient)).fetchone()
-    if not source:
-        return False
-    uses = record_uses(db, key)
+        return []
+    source = _disclosed_source(db, key, patient, source_version, saved)
+    uses = saved["uses"]
     fields = set(_exposed(source, facts, uses, values))
     if not fields:
-        return True
+        return []
     purpose = RELATIONS.get(relation)
-    if generating or not purpose:
-        return False
-    affected = [f for f in facts if f["field"] in fields]
-    current = hearings.available(db, patient, purpose, ids=[f["fact_id"] for f in affected])
-    valid = [f for f in current if f["confirmed"] and applicable(f, f["visit_date"])]
-    allowed = wishes.allowed_facts(db, patient, purpose, valid)
-    restricted = [f for f in affected if f["fact_id"] not in allowed]
-    return not any(_exposed(source, restricted, uses, values))
+    if purpose and purpose not in saved:
+        current = hearings.available(db, patient, purpose, ids=[f["fact_id"] for f in saved["facts"]])
+        valid = [f for f in current if f["confirmed"] and applicable(f, f["visit_date"])]
+        saved[purpose] = wishes.allowed_facts(db, patient, purpose, valid)
+    allowed = saved.get(purpose, set())
+    impacts = []
+    for fact in facts:
+        if fact["field"] not in fields or not any(_exposed(source, [fact], uses, values)):
+            continue
+        item = dict(fact)
+        item.pop("source_digest")
+        item.update(source_kind="record", source_field=fact["field"],
+                    uncertain=not hearings.record_matches(fact, source[fact["field"]] or ""),
+                    restricted=fact["fact_id"] not in allowed)
+        impacts.append(item)
+    return impacts
+
+
+def shareable(db, key, patient, relation, values, *, generating=False, source_version=None):
+    """Check a frozen report against restrictions added after its record was copied."""
+    impacts = disclosure_impacts(db, key, patient, relation, values, source_version=source_version)
+    return not any(generating or item["restricted"] for item in impacts)
 
 
 def permitted_ranges(confirmed, portions, purpose, key):

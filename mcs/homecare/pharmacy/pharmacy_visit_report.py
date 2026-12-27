@@ -526,7 +526,7 @@ def header(db, request):
 
 def _can_share(db, session, values, *, generating):
     relation = session.recipient.relation if session.recipient else None
-    return all(shareable(db, pin.row_id, session.patient_id, relation, values, generating=generating)
+    return all(shareable(db, pin.row_id, session.patient_id, relation, values, generating=generating, source_version=pin.version)
                for pin in session.pins if pin.source == VISIT_RECORD.code)
 
 

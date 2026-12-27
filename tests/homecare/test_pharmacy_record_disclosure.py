@@ -4,6 +4,7 @@ import pytest
 import homecare_api
 import homecare_document_pipeline as pipeline
 import homecare_visits
+import pharmacy_hearing_evidence as evidence
 import pharmacy_report_shorten as shorten
 from homecare_document_context import ContextError
 from homecare_store import Conflict
@@ -130,3 +131,31 @@ def test_no_race_between_generating_and_registering_a_statement(world):
     with pytest.raises(ContextError, match="evidence_missing"):
         world.confirm(world.get(draft))
     assert world.confirm(world.generate(draft))["values"]["consultation"] == SAFE
+
+
+def test_disclosure_impacts_distinguish_sentences_and_replay_the_pinned_edition(world):
+    from homecare_store import transaction
+    from pharmacy_records_reports import correct_tx
+
+    visit, key = setup_record(world)
+    db, patient = world.db, world.pid
+    args, _, _ = register(world, visit, "care_manager")
+
+    def impacts(text, relation="caremanager"):
+        return evidence.disclosure_impacts(db, key, patient, relation, {"consultation": text}, source_version=2)
+
+    assert not impacts(SAFE)
+    item, = impacts(TEXT)
+    assert item["fact_id"] == args[-1] and not item["restricted"]
+    assert not item["uncertain"] and QUOTE not in str(item)
+    assert impacts(TEXT, "physician")[0]["restricted"]
+    post(db, *args[:3], op="withdraw", id=args[-1], expected_version=1, reason="合成の撤回")
+    src = next(s for s in sources(db, patient, visit["visit_id"])["sources"] if s["field"] == "consultation")
+    second, = post(db, *args[:3], facts=[select(src, 0, TEXT.index("。"))])
+    assert [r["fact_id"] for r in impacts("合成の一般事項。")] == [second]
+    with transaction(db):
+        correct_tx(db, key, {"consultation": "訂正後の別の記載。", "patient_specific": "合成の確認結果"},
+                   reason="合成の訂正", expected_version=2, actor=world.pharmacist)
+    rows = impacts(TEXT)
+    assert {r["fact_id"] for r in rows} == {args[-1], second}
+    assert len(rows) == 2 and all(r["restricted"] and not r["uncertain"] for r in rows)
