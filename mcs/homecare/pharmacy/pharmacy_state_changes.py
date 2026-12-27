@@ -2,7 +2,7 @@
 from collections import defaultdict
 
 from mcs_util import payload_hash
-from pharmacy_state_baselines import needs_check
+from pharmacy_state_baselines import needs_check, within_period
 from pharmacy_state_comparisons import comparable, conditions, measured, moment, number
 
 
@@ -36,6 +36,9 @@ def _evaluate(group, basis, latest, complete):
         return "unconfirmed", "観察の違いと前提を確認してください", None
     if not comparable(latest):
         return "unconfirmed", "今回の観察は未確認です", None
+    scope = group["active"]["scope"]
+    if not within_period([latest], scope["starts_on"], scope["ends_on"]):
+        return "not_comparable", "対象期間が違います", None
     old, current = basis[0]["confirmation"], latest["confirmation"]
     if conditions(basis[0]) != conditions(latest):
         return "not_comparable", "場面・単位・観察条件が違います", None
@@ -44,7 +47,7 @@ def _evaluate(group, basis, latest, complete):
     if any((r["confirmation"]["starts_on"], r["confirmation"]["ends_on"]) !=
            (current["starts_on"], current["ends_on"]) for r in basis):
         return "not_comparable", "対象期間が違います", None
-    return _difference(group["active"]["scope"]["basis"], latest)
+    return _difference(scope["basis"], latest)
 
 
 def changes(data):

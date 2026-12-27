@@ -116,8 +116,9 @@ def _selected(candidates, references):
     return sorted(rows, key=lambda row: (moment(row), row["key"]))
 
 
-def _within(rows, start, end):
+def within_period(rows, start, end):
     """A continuous observation must fit in full, even if the reviewer left the period blank."""
+    end = end or homecare_visits.site_today()
     for row in rows:
         day = moment(row)[:10]
         check = row["confirmation"]
@@ -139,7 +140,7 @@ def choose(group, values, decision, periods):
         raise records.InvalidFields(["starts_on"])
     rows = _selected(group["candidates"], values["observations"])
     until = end or homecare_visits.site_today()
-    if not _within(rows, start, until) or boundary(rows[0], periods, start, until):
+    if not within_period(rows, start, until) or boundary(rows[0], periods, start, until):
         raise records.InvalidFields(["starts_on"])
     scope = dict(starts_on=start, ends_on=end, count=len(rows), basis=_content(rows, decision),
                  observations=[dict(key=r["key"], version=r["version"]) for r in rows])
@@ -193,7 +194,7 @@ def groups(patient, items, events, periods, links):
             else:
                 scope = event["scope"]
                 reason = boundary(sources[0], periods, scope["starts_on"], today)
-                if not _within(sources, scope["starts_on"], scope["ends_on"] or today):
+                if not within_period(sources, scope["starts_on"], scope["ends_on"] or today):
                     reason = "観察が療養期間をまたいでいます。基準を再確認してください"
                 if scope["ends_on"] and scope["ends_on"] < today:
                     reason = "基準にした期間が終了しました"
