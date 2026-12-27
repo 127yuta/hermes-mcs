@@ -1,11 +1,11 @@
 """Synthetic contracts for the seven-day patient board and its ingestion-time marks."""
-import sqlite3
 import time
 
 import ledger
 import patient_board
 import patient_day_marks
 import mcs_view
+from views_testkit import board_mark_reads
 
 JST_DAY = 1793631600  # 2026-11-03 00:00 JST
 
@@ -38,17 +38,9 @@ def test_board_reads_ingestion_marks_and_distinguishes_incomplete_patients(tmp_p
         try:
             # The ledger keeps post histories, but this board does not need their source references.
             assert view.db.execute("SELECT count FROM patient_day_marks WHERE kind='post'").fetchone()[0] == 1
-            fetched = []
-
-            def observe(cursor, values):
-                row = sqlite3.Row(cursor, values)
-                if "source_refs" in row.keys():
-                    fetched.append(row["kind"])
-                return row
-
-            view.db.row_factory = observe
-            found = patient_board.board(view, None, now=JST_DAY + 7200)
-            assert fetched == ["urgent"]
+            with board_mark_reads(view.db) as fetched:
+                found = patient_board.board(view, None, now=JST_DAY + 7200)
+            assert fetched == [(1, "urgent")]
             assert found["computed"] is True and len(found["days"]) == 7
             first, second = found["items"]
             marks = first["days"][-1]["marks"]

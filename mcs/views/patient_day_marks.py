@@ -36,10 +36,11 @@ def _inputs_digest(patients, cursors):
     return str(int(hashlib.sha256(document.encode()).hexdigest(), 16))
 
 
-def _followup_rows(db, floor_day):
+def _urgent_followup_rows(db, floor_day):
     """Follow-up rows per first-seen day. A stored count survives a failed run, a shared timestamp and a clock step."""
     counts = {}
-    for row in db.execute("SELECT first_seen_at FROM followup_items WHERE first_seen_at>=?", (_day_start(floor_day),)):
+    for row in db.execute("SELECT first_seen_at FROM followup_items WHERE kind='urgent' AND first_seen_at>=?",
+            (_day_start(floor_day),)):
         day = _day(row["first_seen_at"])
         counts[day] = counts.get(day, 0) + 1
     return counts
@@ -99,9 +100,10 @@ def _refs(item):
 def _rebuild_day(db, day, *, now, urgency_refresh=False):
     start, end = _day_start(day), _day_start(day) + 86400
     grouped = {}
+    scope = " AND kind='urgent'" if urgency_refresh else ""
     rows = db.execute(
-        """SELECT project_id,kind,message_id,signal_key FROM followup_items
-           WHERE first_seen_at>=? AND first_seen_at<?""", (start, end)).fetchall()
+        "SELECT project_id,kind,message_id,signal_key FROM followup_items "
+        "WHERE first_seen_at>=? AND first_seen_at<?" + scope, (start, end)).fetchall()
     for row in rows:
         ref = {"message_id": row["message_id"]} if row["message_id"] is not None else {"signal_key": row["signal_key"]}
         _add(grouped, row["project_id"], day, row["kind"], ref)
@@ -113,7 +115,7 @@ def _rebuild_day(db, day, *, now, urgency_refresh=False):
     for message in messages:
         _add(grouped, message["project_id"], day, "post", {"message_id": message["message_id"]})
         facts = mcs_queries.current_message_facts(db, message["message_id"])
-        kinds = _fact_kinds(facts)
+        kinds = set() if urgency_refresh else _fact_kinds(facts)
         # The follow-up inbox's own reading: a raw "high" alone proves neither the patient nor the present,
         # and a rule reading counts when no model verdict supersedes it.
         if clinical_urgency.message_urgency_details(db, message["message_id"], facts=facts)["source"] is not None:
@@ -182,7 +184,7 @@ def _touched_days(db, state, floor_wall):
 
 
 def sync(db, *, now=None):
-    """Refresh only days touched by newly stored posts, edits, new extraction artifacts or new follow-up rows.
+    """Refresh only days touched by newly stored posts, edits, new extraction artifacts or new urgent follow-ups.
 
     A changed patient name or project type, or a new marks version, refreshes every kept day.
 
@@ -198,7 +200,7 @@ def sync(db, *, now=None):
     # Read the inputs before classifying: a change that lands during the rebuild is found by the next run.
     patients = [tuple(row) for row in db.execute(
         "SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")]
-    followup_rows = _followup_rows(db, floor_day)
+    followup_rows = _urgent_followup_rows(db, floor_day)
     days, urgent_days, advanced = _touched_days(db, state, floor_wall)
     # Fewer rows means retention removed closed ones; the recorded history of that day stays.
     urgent_days.update(day for day, count in followup_rows.items()

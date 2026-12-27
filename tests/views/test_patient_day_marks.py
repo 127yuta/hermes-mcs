@@ -349,3 +349,33 @@ def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigg
         assert _sync(store, NOW + 120)["days"] == 0
     finally:
         store.close()
+
+
+def test_extra_refreshes_only_track_urgent_followups(tmp_path):
+    store = _store(tmp_path)
+    try:
+        db = store.db
+        with db:
+            _post(db, 1)
+            _post(db, 2)
+            _followup(db, 1, kind="mention")
+            _followup(db, None, kind="task", key="task:1")
+            _followup(db, None, kind="task", key="task:2")
+        _sync(store)
+        history = _marks(db, "mention"), _marks(db, "task")
+        with db:
+            _followup(db, 2, kind="mention")
+        assert _sync(store)["days"] == 0
+        with db:
+            _followup(db, 2)
+        assert _sync(store)["days"] == 1
+        assert _marks(db) == {(1, TODAY): (1, [{"message_id": 2}])}
+        assert (_marks(db, "mention"), _marks(db, "task")) == history
+        # The original post trigger still rebuilds all kinds, including repeated task references.
+        with db:
+            _post(db, 3, ts=DAY + 120)
+        _sync(store)
+        assert _marks(db, "mention") == {(1, TODAY): (2, [{"message_id": 1}, {"message_id": 2}])}
+        assert _marks(db, "task") == {(1, TODAY): (2, [{"signal_key": None}])}
+    finally:
+        store.close()
