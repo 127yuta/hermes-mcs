@@ -577,19 +577,25 @@ def set_failover_judge(judge):
     _failover_judge = judge
 
 
-def _pricing_records_unverified(ledger, model):
+def _pricing_records_unverified(ledger, model, settings):
     """Whether a stop, circuit or usage record behind ``model``'s sends cannot be verified.
 
     Reads the latest stop of the model's provider, the provider-neutral and the provider's own
-    circuit, and the month's tally. An unreadable circuit counts even after the cooldown that
-    reopens sends: that cooldown never proves the accounting. A failed read raises."""
+    circuit, the month's tally and any active period budget's history. An unreadable circuit
+    counts even after the cooldown that reopens sends. A failed read raises."""
     from cloud_circuit import _circuit_state, provider_stop_reason
     provider = model_provider(model)
     if provider is not None and provider_stop_reason(ledger, provider) == "pricing_unverified":
         return True
-    return (any(_circuit_state(ledger, kind="cloud_circuit", provider=name)["failure_class"] == "pricing_unverified"
-                for name in dict.fromkeys((None, provider)))
-            or cloud_usage_tally._tally(ledger).invalid)
+    if any(_circuit_state(ledger, kind="cloud_circuit", provider=name)["failure_class"] == "pricing_unverified"
+           for name in dict.fromkeys((None, provider))) or cloud_usage_tally._tally(ledger).invalid:
+        return True
+    if settings.get("window_budget_usd") is not None and setting_block_reason(settings) is None:
+        # A period can include charges from before this month. A broken tally raises.
+        if window_history_pruned(ledger, settings):
+            return True
+        window_spend(ledger, settings)
+    return False
 
 
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
@@ -620,7 +626,10 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
                 cfg, model_provider(model), route=route, purpose=purpose, root=root, ledger=ledger)
             return PROVIDER_FAILOVER if moved else code
         if code == "pricing_unverified":
-            if pricing_valid(model=model) or (ledger is not None and _pricing_records_unverified(ledger, model)):
+            if pricing_valid(model=model):
+                return code
+            if ledger is not None and _pricing_records_unverified(
+                    ledger, model, _cfg(cfg) if settings is None else settings):
                 return code
             return "price_expired"
         if code == "window_history_unverified":

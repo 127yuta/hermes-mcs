@@ -222,6 +222,55 @@ def test_an_expired_price_never_hides_a_damaged_record(cloud, monkeypatch, recor
     assert named() == "pricing_unverified"
 
 
+def test_an_expired_price_checks_the_active_period_even_before_this_month(cloud, monkeypatch):
+    ledger, cfg, _, calls = cloud
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+    month = policy._periods(now)[1]
+
+    def start(stamp):
+        return time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(stamp))
+
+    def named(settings=None):
+        return policy.refusal_code(cfg, "pricing_unverified", model=anthropic_client.MODEL,
+                                   ledger=ledger, settings=settings)
+
+    cfg["cloud_llm"].update(window_start=start(month - 3 * 86400), window_budget_usd=0)
+    active, errors = policy.cloud_config(cfg)
+    assert not errors and named() == "price_expired"
+    aid = ledger.artifact_add("cloud_usage_result", "{}", project_id=1, model=anthropic_client.MODEL,
+                              meta={"reservation_id": "synthetic-orphan"})
+    with ledger.db:
+        ledger.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?", (month - 86400, aid))
+    changes = ledger.db.total_changes
+    assert not policy.cloud_usage_tally._tally(ledger).invalid
+    assert named() == "pricing_unverified"
+    cfg["cloud_llm"].update(window_start=start(month))
+    assert named() == "price_expired"  # the damaged row precedes this period
+    assert named(active) == "pricing_unverified"  # the settings at the decision take precedence
+    cfg["cloud_llm"].update(window_start=start(time.time() - 70 * 86400))
+    assert named() == "price_expired"  # the period has aged out
+    cfg["cloud_llm"].update(window_start=None, window_budget_usd=None)
+    assert named() == "price_expired"
+    assert ledger.db.total_changes == changes and not calls
+
+
+@pytest.mark.parametrize("mark", ["cut", "duplicate", "broken"])
+def test_an_expired_price_does_not_mask_missing_period_history(cloud, monkeypatch, mark):
+    ledger, cfg, _, calls = cloud
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
+    now = time.time()
+    start = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(now - 3 * 86400))
+    cfg["cloud_llm"].update(window_start=start, window_budget_usd=50)
+    cutoff = str(now - (1 if mark == "cut" else 6) * 86400)
+    for _ in range(2 if mark == "duplicate" else 1):
+        ledger.artifact_add(policy.PRUNE_MARK_KIND, "broken" if mark == "broken" else cutoff)
+    unit = _unit(ledger, cfg)
+    _refused(unit, cloud_inference.CloudFallback, "cloud_send_blocked")
+    assert unit.refusal == ("pre_send", "pricing_unverified") and not calls
+
+
 def test_a_record_read_that_fails_keeps_the_price_unverified(cloud, monkeypatch):
     ledger, cfg, _, _ = cloud
     monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
