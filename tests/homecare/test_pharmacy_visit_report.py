@@ -572,10 +572,20 @@ def test_precheck_counts_only_confirmed_recipients_for_an_approved_row(world, mo
                      actor=world.pharmacist, staff_id=world.pharmacist, registry=REGISTRY)
     manager = world.generate(world.open(visit, "caremanager"))
     assert not reviewed(world, manager)["issues"]
-    issue, = reviewed(world, document)["issues"]
+    first = reviewed(world, document)
+    issue, = first["issues"]
     assert issue["row"] == "K2" and "ケアマネジャー" in issue["found"]
+    answer = {"rows": {"K2": "meeting"}}
+    assert review.receipt(first, first["digest"], answer)["checklist_rows"] == (("K2", row.edition),)
     world.confirm(manager)
-    assert not reviewed(world, document)["issues"]
+    both = reviewed(world, document)
+    assert not both["issues"]
+    assert review.receipt(both, both["digest"], {})["checklist_rows"] == (("K2", row.edition),)
+    monkeypatch.setattr(proposals, "ROWS", (replace(row, item="合成の改訂"),))
+    changed = reviewed(world, document)
+    assert not changed.get("checklist_rows") and changed["digest"] != both["digest"]
+    with pytest.raises(Conflict, match="version_conflict"):
+        review.receipt(changed, both["digest"], {})
 
 
 def test_correction_keeps_only_uncancelled_provisions_for_current_version(world, monkeypatch):
@@ -1074,22 +1084,39 @@ def test_a_choice_without_a_source_row_is_never_marked_as_uncompared(world):
     assert "resaved" not in world.save_event()
 
 
-def test_a_passing_excerpt_changed_while_generating_keeps_its_behaviour_after_a_correction(world):
-    """照合が通る短縮文は見比べた版に依らない。途中で変えた値を戻せば、作り直しを求めない。"""
+def test_a_passing_excerpt_changed_while_generating_expires_after_a_correction(world):
+    """照合が通る短縮文でも、訂正前の記録を見て採った文は使わない。"""
     _, record, document = drafted(world, "caremanager", guidance="合成の説明。用紙を整理。")
     world.save(document, {"guidance_excerpt": HELD})
     world.generate(document)
     corrected_guidance(world, record, "合成の説明。用紙を整理。合成の追記。")
     assert saved_while_generating(world, document, "用紙を整理。")["problems"] == ["selection_changed"]
-    assert world.save(document, {"guidance_excerpt": HELD})["problems"] == []
+    assert world.generate(document)["values"]["guidance"] == "合成の説明。用紙を整理。合成の追記。"
+    assert world.save(document, {"guidance_excerpt": HELD})["problems"] == ["selection_changed"]
+    assert world.generate(document)["values"]["guidance"] == HELD
     world.save(document, {"guidance_excerpt": "用紙を整理。"})
     assert "resaved" not in world.save_event()
     assert world.generate(document)["values"]["guidance"] == "用紙を整理。"
 
 
-def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world):
-    """担当の交代は束縛を外すので、保留の採用は全文に戻る。同じ文を採り直せば、また書面に使う。"""
-    original, held = "合成の見出し\n合成の説明。用紙を整理。", "合成の説明。"
+def test_a_passing_excerpt_is_not_carried_across_confirmation_changes(world):
+    original = "合成の説明。用紙を整理。"
+    _, record, document = drafted(world, "caremanager", guidance=original)
+    world.save(document, {"guidance_excerpt": HELD})
+    assert world.generate(document)["values"]["guidance"] == HELD
+    corrected = original + "合成の追記。"
+    corrected_guidance(world, record, corrected)
+    for _ in range(2):
+        assert world.generate(document)["values"]["guidance"] == corrected
+    world.save(document, {"guidance_excerpt": HELD})
+    assert world.save_event()["resaved"] == ["guidance_excerpt"]
+    assert world.generate(document)["values"]["guidance"] == HELD
+
+
+@pytest.mark.parametrize("original", [HELD_SOURCE, "合成の説明。用紙を整理。"])
+def test_a_held_excerpt_adopted_before_a_handover_can_be_adopted_again(world, original):
+    """担当の交代で短縮は失効し、同じ文を採り直せば、また書面に使う。"""
+    held = HELD
     _, _, document = drafted(world, "caremanager", guidance=original)
     world.save(document, {"guidance_excerpt": held})
     assert world.generate(document)["values"]["guidance"] == held

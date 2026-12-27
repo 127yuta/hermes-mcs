@@ -372,13 +372,18 @@ function reportChecklistSettings(current) {
     const details = el("details", null, "", el("summary", title + "（" + state + "）", "button"));
     const target = [row.insurances.map(k => k === "medical" ? "医療保険" : "介護保険").join("・") || "保険の別を問わない",
       ...row.visit_kinds.map(kindLabel), row.care_levels.join("・")].filter(Boolean).join("　");
-    const fields = [["対象", target], ["適用開始日", row.effective_from || row.effective_from_notice]];
+    const fields = [["対象", target], ["点検方法", row.method === "manual" ? "薬剤師が確認" : "記録と照合"],
+      row.effective_from ? ["適用開始日", row.effective_from] : ["", row.effective_from_notice]];
     if (active) fields.push(["適用終了日", row.decision.effective_until || "指定なし"]);
     for (const source of [row.source, ...row.additional_sources]) {
       fields.push([source.origin, source.title + "　" + source.section], ["原文", source.quotation],
         ["確認日", source.checked_on || "未確認"]);
     }
-    for (const [label, value] of fields) details.append(el("p", label + "　" + value));
+    for (const [label, value] of fields) details.append(el("p", label ? label + "　" + value : value));
+    if (!active && row.source.origin === "転載") {
+      details.append(el("p", "一次資料を確認するまで、この行は承認できません。", "hc-quiet"));
+      return details;
+    }
     if (!canDecide() || !(active || row.can_approve)) return details;
     const action = active ? "この行を停止" : "この行を承認";
     const button = el("button", action, "button", {type: "button"});

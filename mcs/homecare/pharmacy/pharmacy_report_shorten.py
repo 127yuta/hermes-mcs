@@ -80,7 +80,7 @@ def candidates(materials, items, *, ask):
 def selections(reading, source, record):
     """Revalidate even a manually saved selection against the current confirmed record.
 
-    A held selection counts only while the record is the version the pharmacist compared it with."""
+    Every selection expires on a correction or a change of recipient, even when its text still matches."""
     chosen = {}
     for key, item in EXCERPTS.items():
         if item not in reading.items:
@@ -94,7 +94,7 @@ def selections(reading, source, record):
         if not all(line in parts for line in value.split("\n")):
             continue
         finding = checks.screen(checks.CORE_CHECKS, ("core.excerpt",), value, (text,))
-        if finding is None or finding.held and reading.chosen_against(item, source, record["record_id"], applied_to=key):
+        if (finding is None or finding.held) and reading.chosen_against(item, source, record["record_id"], applied_to=key):
             chosen[key] = value
     return chosen
 

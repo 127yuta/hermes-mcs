@@ -16,18 +16,20 @@ def db(monkeypatch):
     conn.executescript("""
         CREATE TABLE visits(visit_id,patient_id,visit_date,kind);
         INSERT INTO visits VALUES(1,10,'2026-05-02','pharmacy.transition_initial'),(2,10,'2026-05-03','pharmacy.home_visit');
+        ALTER TABLE visits ADD COLUMN request_on;
+        ALTER TABLE visits ADD COLUMN request_note;
         CREATE TABLE documents(document_id,visit_id,patient_id,kind,status,confirmed_version,recipient_relation);
         CREATE TABLE document_versions(document_id,confirmed_version);
         CREATE TABLE pharmacy_visit_records(record_id,visit_id,patient_id);
         INSERT INTO pharmacy_visit_records VALUES(5,1,10),(6,2,10);
         CREATE TABLE pharmacy_reports(record_id,patient_id,status,recipient_kind);
-        CREATE TABLE pharmacy_checklist_decisions(decision_id,row_code,edition,row_digest,state,effective_from,effective_until);
+        CREATE TABLE pharmacy_checklist_decisions(decision_id,row_code,edition,row_digest,state,effective_from,effective_until,source_origin);
     """)
     rows = tuple(replace(r, effective_from="2026-05-01") for r in proposals.ROWS)
     monkeypatch.setattr(proposals, "ROWS", rows)
     monkeypatch.setattr(rules.coverages, "on_day", lambda *_: None)
     for i, row in enumerate(rows, 1):
-        conn.execute("INSERT INTO pharmacy_checklist_decisions VALUES(?,?,1,?,'approved','2026-05-01','')",
+        conn.execute("INSERT INTO pharmacy_checklist_decisions VALUES(?,?,1,?,'approved','2026-05-01','','一次資料')",
                      (i, row.code, checklist.digest(row)))
     yield conn
     conn.close()
@@ -59,3 +61,35 @@ def test_choices_for_care_manager(db, monkeypatch):
     db.execute("INSERT INTO pharmacy_reports VALUES(6,10,'confirmed','physician')")
     issue, = rules.review(db, 2).issues
     assert issue.row == "K2" and "meeting" in dict(issue.choices)
+
+
+def test_secondary_only_legacy_decision_and_unavailable_coverage_are_not_zero_findings(db):
+    db.execute("UPDATE pharmacy_checklist_decisions SET source_origin='転載'")
+    missing = rules.review(db, 1)
+    assert not missing.editions and not missing.issues and "未適用" in missing.notices[0]
+    assert "判定不可" in rules.review(db, 2).notices[0]
+
+
+def test_approved_request_rule_and_manual_checks_are_distinct_and_limited_to_output(db, monkeypatch):
+    db.execute("UPDATE visits SET kind='pharmacy.emergency_visit' WHERE visit_id=1")
+    monkeypatch.setattr(rules.coverages, "on_day", lambda *_: {"kind": "medical"})
+    base = proposals.ROWS[1]
+    row = replace(base, rule="emergency_request", item="合成の依頼を確認")
+    manual = replace(base, code="Q1", method="manual", item="合成の手動確認")
+    later = replace(manual, code="Q2", stage="transcribed")
+    monkeypatch.setattr(proposals, "ROWS", (row, manual, later))
+    assert not rules.review(db, 1).editions  # 旧版の承認は新しい判定には使わない
+    for index, approved in enumerate((row, manual, later), 10):
+        db.execute("INSERT INTO pharmacy_checklist_decisions VALUES(?,?,1,?,'approved','2026-05-01','','一次資料')",
+                   (index, approved.code, checklist.digest(approved)))
+    checked = rules.review(db, 1)
+    assert checked.editions == (("M5", 1), ("Q1", 1))
+    missing, requested = checked.issues
+    assert missing.item == "request_on" and "依頼の日・依頼の内容" in missing.found
+    assert requested.row == "Q1" and "薬剤師が確認" in requested.found
+    db.execute("UPDATE visits SET request_on='2026-05-01' WHERE visit_id=1")
+    assert rules.review(db, 1).issues[0].item == "request_note"
+    db.execute("UPDATE visits SET request_note='合成の依頼' WHERE visit_id=1")
+    assert [i.row for i in rules.review(db, 1).issues] == ["Q1"]
+    monkeypatch.setattr(proposals, "ROWS", (row,))
+    assert "指摘は0件" in rules.review(db, 1).notices[0]

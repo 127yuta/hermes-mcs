@@ -104,6 +104,14 @@ def test_one_key_message_goes_into_every_new_draft_and_never_over_an_existing_on
     assert {entry["relation"]: entry["document"]["key_message"] for entry in shown["recipients"]} == key_messages(world)
 
 
+def test_both_recipients_receive_the_same_thousand_character_message(world):
+    record = done_record(world)
+    message = "合成" * 500
+    assert states(prepare(world, record, key_message=message, actor=world.pharmacist)) == {
+        "physician": "created", "caremanager": "created"}
+    assert key_messages(world) == {"physician": message, "caremanager": message}
+
+
 def test_a_key_message_from_someone_who_is_not_a_pharmacist_opens_nothing(world):
     record = done_record(world)
     with pytest.raises(ValueError, match="not_qualified"):
@@ -218,6 +226,20 @@ def test_a_report_confirmed_to_the_predecessor_is_read_only_and_a_new_one_goes_t
     assert count(world) == 3 and documents.row(world.db, held)["version"] == confirmed["version"]
 
 
+def test_a_predecessor_now_at_another_office_does_not_supply_a_contact_name(world):
+    record = done_record(world)
+    previous = contact_of(world, world.manager)
+    held = document_of(prepare(world, record), "caremanager")
+    world.confirm(documents.get(world.db, REGISTRY, held, today=TODAY))
+    succeed(world, world.manager)
+    world.db.execute("UPDATE organization_contacts SET organization_id=?,name='合成 別事業所' WHERE contact_id=?",
+                     (world.physician, previous))
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    manager = next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
+    assert manager["former"] == [{"document_id": held, "status": "confirmed", "contact": ""}]
+    assert not manager["selected"]
+
+
 def test_an_existing_document_does_not_skip_the_check_of_its_recipient(world):
     record = done_record(world)
     first = prepare(world, record)
@@ -246,6 +268,7 @@ def test_a_correction_between_two_generations_fails_the_rest_and_the_made_one(wo
     monkeypatch.setattr(report_set.pipeline, "complete", correcting)
     result = prepare(world, record)
     assert states(result) == {"caremanager": "failed", "physician": "failed"}
+    assert [r["relation"] for r in result["results"] if r.get("attempted") is False] == ["caremanager"]
     codes = {entry["relation"]: entry["code"] for entry in result["results"]}
     assert codes["caremanager"] == "version_conflict"  # 医師あての後の訂正で、残りは作らない
     assert codes["physician"] == "version_conflict"  # 作った医師あても、最後の確かめで版が変わっている
@@ -266,6 +289,7 @@ def test_a_correction_while_the_materials_are_read_makes_nothing(world, monkeypa
     result = prepare(world, record)
     assert states(result) == {"caremanager": "failed", "physician": "failed"}
     assert {entry["code"] for entry in result["results"]} == {"version_conflict"}
+    assert [r["relation"] for r in result["results"] if r.get("attempted") is False] == ["caremanager"]
     assert not world.db.execute("SELECT 1 FROM document_sessions WHERE state='running'").fetchone()
     assert not any(documents.row(world.db, entry["document_id"])["binding_json"] for entry in result["results"])
 
@@ -317,6 +341,22 @@ def test_confirmed_and_correcting_documents_are_not_touched(world):
 
 # ---- 範囲と止める条件 ----
 
+def test_materials_do_not_mix_another_patients_visit_or_another_offices_contact(world):
+    record = done_record(world)
+    world.db.execute("UPDATE patient_organizations SET contact_id=? WHERE organization_id=?",
+                     (contact_of(world, world.manager), world.physician))
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    assert [candidate["relation"] for candidate in shown["recipients"]] == ["caremanager"]
+    other = homecare_records.create(world.db, "patient", {"name": "合成 別人", "phone": "0"}, actor=world.pharmacist,
+                                    registry=REGISTRY)["patient_id"]
+    world.db.execute("UPDATE visits SET patient_id=? WHERE visit_id=?", (other, record["visit_id"]))
+    with pytest.raises(ValueError, match="^not_found$"):
+        report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    with pytest.raises(ValueError, match="^not_found$"):
+        prepare(world, record)
+    assert count(world) == 0
+
+
 def test_outside_the_scope_and_a_missing_record_answer_the_same(world):
     record = done_record(world)
     for record_id, allowed in ((record["record_id"], frozenset()), (record["record_id"] + 99, None), ("1", None)):
@@ -345,6 +385,22 @@ def test_an_unconfirmed_record_a_missing_office_name_and_bad_recipients_stop_the
                        [both(world)[0], both(world)[0]], "physician"):
         with pytest.raises(homecare_records.InvalidFields):
             prepare(world, record, recipients)
+    assert count(world) == 0
+
+
+def test_an_old_form_for_another_patient_cannot_be_shown_or_acknowledged(world):
+    record = done_record(world)
+    world.setting("pharmacy.report.document_form", False)
+    with homecare_store.transaction(world.db):
+        old = records_reports.draft_report_tx(world.db, REGISTRY, record["record_id"], "physician", actor=world.clerk)
+    world.setting("pharmacy.report.document_form", True)
+    other = homecare_records.create(world.db, "patient", {"name": "合成 別人", "phone": "0"}, actor=world.pharmacist,
+                                    registry=REGISTRY)["patient_id"]
+    world.db.execute("UPDATE pharmacy_reports SET patient_id=? WHERE report_id=?", (other, old["report_id"]))
+    with pytest.raises(ValueError, match="^not_found$"):
+        report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    with pytest.raises(ValueError, match="^not_found$"):
+        prepare(world, record, seen_old_reports=[old["report_id"]])
     assert count(world) == 0
 
 
@@ -377,6 +433,7 @@ def test_the_first_selection_follows_the_visit_and_the_insurance(world, visit, c
         world.coverage(**coverage)
     record = done_record(world, **visit)
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    assert shown["record"]["patient_id"] == world.pid
     assert shown["selection_reason"] == reason
     assert {entry["relation"] for entry in shown["recipients"] if entry["selected"]} == selected
     assert [entry["relation"] for entry in shown["recipients"]] == ["caremanager", "physician"]

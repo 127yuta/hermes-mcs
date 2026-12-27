@@ -31,18 +31,20 @@ TRANSITION_INITIAL = "pharmacy.transition_initial"
 _GENERATION_REFUSALS = (ValueError,)
 
 
-def _record(db, record_id, allowed):
-    """記録の行。存在しない番号と起動の範囲の外は、同じ not_found にする。"""
-    row = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=?",
-                     (record_id,)).fetchone() if type(record_id) is int and record_id > 0 else None
+def _record_and_visit(db, record_id, allowed):
+    """患者が一致する記録と訪問だけを読む。範囲外と不一致は同じ not_found にする。"""
+    if type(record_id) is not int or record_id < 1:
+        raise ValueError("not_found")
+    row = db.execute(
+        "SELECT r.record_id,r.patient_id,r.version AS record_version,r.status AS record_status,"
+        "v.visit_id,v.version,v.visit_date,v.status,v.kind,v.staff_id "
+        "FROM pharmacy_visit_records r JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id "
+        "WHERE r.record_id=?", (record_id,)).fetchone()
     if row is None or not links.patient_in_scope(db, row["patient_id"], allowed):
         raise ValueError("not_found")
-    return row
-
-
-def _visit(db, visit_id):
-    return db.execute("SELECT visit_id,version,visit_date,status,kind,staff_id FROM visits WHERE visit_id=?",
-                      (visit_id,)).fetchone()
+    record = {"record_id": row["record_id"], "patient_id": row["patient_id"],
+              "version": row["record_version"], "status": row["record_status"]}
+    return record, row
 
 
 def _links(db, patient_id, today):
@@ -50,8 +52,9 @@ def _links(db, patient_id, today):
     return [dict(row) for row in db.execute(
         "SELECT p.relation,p.organization_id,o.name AS organization,p.contact_id,c.name AS contact "
         "FROM patient_organizations p JOIN organizations o ON o.organization_id=p.organization_id "
-        "LEFT JOIN organization_contacts c ON c.contact_id=p.contact_id "
-        "WHERE p.patient_id=? AND o.active=1 AND p.started_on<=? AND (p.ended_on IS NULL OR p.ended_on>=?) "
+        "LEFT JOIN organization_contacts c ON c.contact_id=p.contact_id AND c.organization_id=p.organization_id "
+        "WHERE p.patient_id=? AND o.active=1 AND (p.contact_id IS NULL OR c.contact_id IS NOT NULL) "
+        "AND p.started_on<=? AND (p.ended_on IS NULL OR p.ended_on>=?) "
         "ORDER BY p.relation,p.link_id", (patient_id, today, today))]
 
 
@@ -74,28 +77,29 @@ def _existing(db, record, visit_id, organization_id, relation, contact_id):
     (今の担当者あての文書, 宛先を今の担当者に替えて使う前の担当あての下書き, 前の担当あての確定済み・訂正中の文書)。
     前の担当あての確定版は訂正も確定もできない（所有者の決定 20-2）ので、今の担当者あてに新しく作る。"""
     rows = db.execute(
-        "SELECT document_id,recipient_contact_id,status,version FROM documents WHERE kind=? AND patient_id=? "
-        "AND visit_id=? AND recipient_organization_id=? AND recipient_relation=? AND status<>'discarded' "
-        "ORDER BY document_id DESC",
+        "SELECT d.document_id,d.recipient_contact_id,d.status,d.version,c.name AS contact FROM documents d "
+        "LEFT JOIN organization_contacts c ON c.contact_id=d.recipient_contact_id "
+        "AND c.organization_id=d.recipient_organization_id WHERE d.kind=? AND d.patient_id=? "
+        "AND d.visit_id=? AND d.recipient_organization_id=? AND d.recipient_relation=? AND d.status<>'discarded' "
+        "ORDER BY d.document_id DESC",
         (visit_report.KIND, record["patient_id"], visit_id, organization_id, relation)).fetchall()
     current = next((row for row in rows if row["recipient_contact_id"] == contact_id), None)
     others = [row for row in rows if row["recipient_contact_id"] != contact_id]
     draft = None if current is not None else next((row for row in others if row["status"] == "draft"), None)
-    return current, draft, [row for row in others if row["status"] != "draft"]
+    former = [{"document_id": row["document_id"], "status": row["status"], "contact": row["contact"] or ""}
+              for row in others if row["status"] != "draft"]
+    return current, draft, former
 
 
-def _former(db, rows):
-    return [{"document_id": row["document_id"], "status": row["status"], "contact": (db.execute(
-        "SELECT name FROM organization_contacts WHERE contact_id=?", (row["recipient_contact_id"],)).fetchone() or
-        {"name": ""})["name"]} for row in rows]
-
-
-def _old_reports(db, record_id, relations):
-    """同じ記録・同じ宛先の種類の、旧い様式の報告。"""
+def _old_reports(db, record, relations):
+    """同じ記録・同じ宛先の種類の、旧い様式の報告。患者が違えば作成も確認も止める。"""
     marks = ",".join("?" * len(relations))
-    return [dict(row) for row in db.execute(
-        f"SELECT report_id,recipient_kind,status FROM pharmacy_reports WHERE record_id=? AND recipient_kind IN ({marks}) "
-        "ORDER BY report_id", (record_id, *relations))] if relations else []
+    rows = db.execute(
+        f"SELECT report_id,patient_id,recipient_kind,status FROM pharmacy_reports WHERE record_id=? AND recipient_kind IN ({marks}) "
+        "ORDER BY report_id", (record["record_id"], *relations)).fetchall() if relations else []
+    if any(row["patient_id"] != record["patient_id"] for row in rows):
+        raise ValueError("not_found")
+    return [{key: row[key] for key in ("report_id", "recipient_kind", "status")} for row in rows]
 
 
 def _shown(db, registry, document_id, *, allowed, today):
@@ -114,9 +118,8 @@ def _prescription_rows(db, ids):
 def materials(db, registry, record_id, *, allowed=None, today=None):
     """作成の前に見せる材料。宛先の候補と初期の選択・その理由、既にある文書と旧い様式の報告、作れない宛先、
     載る処方（外す候補）、今の訪問と保険、作成を止める理由と事業所の設定の不足。台帳には書かない。"""
-    record = _record(db, record_id, allowed)
+    record, visit = _record_and_visit(db, record_id, allowed)
     today = today or visits.site_today()
-    visit = _visit(db, record["visit_id"])
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
     selected, reason = _initial(registry, visit, coverage)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
@@ -140,10 +143,10 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
             document["retarget"] = True
         # 前の担当あての確定版があるときは、初期には選ばない（選べば今の担当者あてに新しく作る）。
         candidates.append({**link, "contact": link["contact"] or "",
-                           "selected": link["relation"] in selected and not former, "former": _former(db, former),
+                           "selected": link["relation"] in selected and not former, "former": former,
                            "document": document,
-                           "old_reports": _old_reports(db, record["record_id"], (link["relation"],))})
-    return {"record": {"record_id": record["record_id"], "version": record["version"], "status": record["status"]},
+                           "old_reports": _old_reports(db, record, (link["relation"],))})
+    return {"record": record,
             "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
                 key: coverage[key] for key in ("coverage_id", "kind", "care_level")},
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
@@ -187,7 +190,7 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。
 
     key_message（空なら無し）は、ここで新しく開いた下書きにだけ人の保存として入れる。既にある文書は変えない。"""
-    record = _record(db, record_id, allowed)
+    record, visit = _record_and_visit(db, record_id, allowed)
     if key_message and visit_report.PHARMACIST not in records.qualifications(db, actor):
         raise ValueError("not_qualified")
     for expected in (expected_record_version, expected_visit_version):
@@ -195,7 +198,6 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
             raise Conflict("version_conflict")
     records_reports.confirmed_record(db, record_id, expected_record_version=expected_record_version,
                                      expected_visit_version=expected_visit_version)
-    visit = _visit(db, record["visit_id"])
     problem = visit_report.visit_problem(db, visit)
     if problem is not None:
         raise Conflict(problem)
@@ -213,7 +215,7 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
                for link in _links(db, record["patient_id"], today) if link["relation"] in RELATIONS}
     if any((recipient.organization_id, recipient.contact_id, recipient.relation) not in current for recipient in wanted):
         raise context.ContextError("unlinked_recipient")
-    old = _old_reports(db, record_id, tuple(recipient.relation for recipient in wanted))
+    old = _old_reports(db, record, tuple(recipient.relation for recipient in wanted))
     if sorted(report["report_id"] for report in old) != sorted(seen_old_reports):
         return old, []
     opened = []
@@ -238,7 +240,7 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
 def _versions_held(db, record_id, record_version, visit_version):
     """記録と訪問の版が、呼出し側が見たままか。"""
     row = db.execute("SELECT r.version AS record_version,v.version AS visit_version FROM pharmacy_visit_records r "
-                     "JOIN visits v ON v.visit_id=r.visit_id WHERE r.record_id=?", (record_id,)).fetchone()
+                     "JOIN visits v ON v.visit_id=r.visit_id AND v.patient_id=r.patient_id WHERE r.record_id=?", (record_id,)).fetchone()
     return row is not None and (row["record_version"], row["visit_version"]) == (record_version, visit_version)
 
 
@@ -255,7 +257,7 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
 
     生成するのは、状態が draft で、まだ生成していないか problems があるものだけ。確定済み・訂正中には触れない。
     宛先ごとに created・regenerated・kept・failed（符号つき）を返し、1件の失敗でほかを取り消さない。
-    もう一度呼ぶと、失敗した分だけが続く。生成は transaction の中では動かないので、呼出し側は transaction を
+    記録の変更で着手しなかった宛先には attempted=False を付ける。再試行は失敗・未着手の分だけが続く。生成は transaction の中では動かないので、呼出し側は transaction を
     開かずに呼ぶ。"""
     wanted = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
@@ -282,8 +284,8 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
             results.append({**entry, "state": "kept", "status": document["status"]})
             continue
         # 生成の途中で記録か訪問が訂正されたら、残りを作らない（宛先ごとに違う版で作らない）。
-        if stale:
-            results.append({**entry, "state": "failed", "status": "draft", "code": "version_conflict"})
+        if stale or (results and not _versions_held(db, record_id, expected_record_version, expected_visit_version)):
+            results.append({**entry, "state": "failed", "status": "draft", "code": "version_conflict", "attempted": False})
             continue
         try:
             job = pipeline.begin(db, registry, document_id, actor=actor, allowed=allowed, now=now, today=today,

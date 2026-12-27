@@ -49,15 +49,19 @@ function visitReportExcludedInput(entry, value, id, record) {
     status.textContent = "元の訪問記録が分からないため、載る処方の候補を出せません。";
     return {node, input: holder, sync};
   }
-  const patientId = record.patient_id;
+  const permit = documentIntent(record.patient_id);
   api("hc/pharmacy/visit-report-materials", {record_id: recordId}).then(materials => {
-    if (hc.patient !== patientId || materials?.record?.record_id !== recordId) return;
+    if (!node.isConnected || !permit() || materials?.record?.record_id !== recordId ||
+        materials.record.patient_id !== record.patient_id || record.visit_id != null && materials.visit?.visit_id !== record.visit_id) {
+      status.textContent = "処方の候補を照合できませんでした。書面を開き直してください。";
+      return;
+    }
     known = materials.prescriptions?.items || [];
     for (const item of known) if (!boxes.has(String(item.prescription_id))) add(String(item.prescription_id));
     for (const key of boxes.keys()) name(key);
     status.textContent = known.length ? "" : "この訪問で載る処方はありません。";
   }, () => {
-    if (hc.patient === patientId) status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
+    if (node.isConnected && permit()) status.textContent = "載る処方の候補を読み込めませんでした。書面を開き直してください。";
   });
   return {node, input: holder, sync};
 }
@@ -192,12 +196,15 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
     onChanged?.(update);
   };
   for (const result of results) {
-    const recipient = recipients.find(entry => entry.relation === result.relation);
+    const recipient = recipients.find(entry => entry.relation === result.relation && entry.organization_id === result.organization_id);
     const name = `${VISIT_REPORT_RELATIONS[result.relation]}　${recipient?.organization || `事業所ID ${result.organization_id}`}`;
     const outcome = VISIT_REPORT_STATES[result.state] || result.state;
-    const text = result.state === "failed" ? `${outcome}（${visitReportResultProblem(result.code)}）` : outcome;
+    const text = result.attempted === false ? "本文は未着手です。訪問か記録が変わりました。" :
+      result.state === "failed" ? `${outcome}（${visitReportResultProblem(result.code)}）` : outcome;
     const row = el("li", null, "visit-report-result", el("span", `${name}：${text}`, result.state === "failed" ? "hc-caution" : ""));
-    if (result.state === "failed" && result.document_id) {
+    if (result.attempted === false) {
+      row.append(el("p", "下書きは残っています。「最新の材料で続きを作る」で宛先と内容を確認してください。", "hc-quiet"));
+    } else if (result.state === "failed" && result.document_id) {
       row.append(el("p", "下書きは残っています。下の「最新の材料で続きを作る」を押すか、書面を開いて" +
         "「記録から下書きを作る」か「下書きを作り直す」を押してください。", "hc-quiet"));
     }
@@ -212,7 +219,8 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
     holder.dataset.editingDocument = String(result.document_id);
     opener.onclick = () => {
       if (!holder.firstChild) {
-        holder.append(documentEditor(result.document_id, {patientId, onChanged: moved}));
+        holder.append(documentEditor(result.document_id, {patientId, visitId: visit.visit_id,
+          kind: "pharmacy.visit_report", recipient: recipient || null, onChanged: moved}));
         opener.textContent = "書面を閉じる"; opener.setAttribute("aria-expanded", "true");
         return;
       }
@@ -226,9 +234,12 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
     list.append(row);
   }
   const section = el("section", null, "visit-report-result-list", {"aria-label": "作成の結果"}, heading, list, set);
-  if (results.some(result => result.state === "failed")) {
+  const failed = results.filter(result => result.state === "failed");
+  if (failed.length) {
     const again = el("button", "最新の材料で続きを作る", "button", {type: "button"});
-    again.onclick = () => leaveEditors(section, retry, {closing: true}).catch(fail);
+    const targets = failed.map(result => VISIT_REPORT_RELATIONS[result.relation]).join("・");
+    const review = () => retry(`作成を続ける宛先は${targets}です。最新の材料と宛先を確認してください。`, failed);
+    again.onclick = () => leaveEditors(section, review, {closing: true}).catch(fail);
     section.append(again);
   }
   const made = results.find(result => result.document_id)?.document_id;
@@ -310,12 +321,15 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
     reset.compare();
   }
   const selected = () => recipients.filter(row => row.box.checked);
-  const retry = notice => reread({notice, kept: {message: key.value,
-    selected: new Set(selected().map(({entry}) => documentRecipientKey(entry)))}});
+  const retry = (notice, failed) => reread({notice, kept: {message: key.value,
+    selected: new Set(selected().filter(({entry}) => !failed || failed.some(row =>
+      row.relation === entry.relation && row.organization_id === entry.organization_id)).map(({entry}) => documentRecipientKey(entry)))}});
+  const permit = patientWriteGuard(patientId);
   form.onsubmit = async event => {
     event.preventDefault();
     if (!form.isConnected || make.disabled || !form.contains(make)) return;
-    const current = patientWriteGuard(patientId);
+    const pending = documentIntent(patientId);
+    const current = () => permit() && pending();
     if (!current() || !canDraftClinical()) {
       status.replaceChildren(el("p", current() ? "下書きを作る権限が変わりました。送信していません。" : WRITE_GUARD_MOVED,
         "hc-caution", {role: "alert"}));
@@ -401,13 +415,24 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
 function visitReportMaker({patientId, visitId = null, done, onChanged}) {
   const box = el("div", null, "visit-report-maker");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  const valid = () => box.isConnected && hc.patient === patientId;
+  const permit = patientWriteGuard(patientId);
+  function beginRead() {
+    const pending = documentIntent(patientId);
+    const {current, signal} = reads.begin(() => box.isConnected && hc.patient === patientId);
+    const valid = () => {
+      if (!current()) return false;
+      if (permit() && pending()) return true;
+      area.replaceChildren(el("p", "操作者か表示範囲が変わりました。報告書の作成画面を開き直してください。", "hc-caution", {role: "alert"}));
+      return false;
+    };
+    return {current: valid, signal};
+  }
   let records = [], chosenId = null, wantFocus = false;
   const picker = el("div");
   const area = el("div");
   box.append(picker, area);
   async function readMaterials({notice = "", kept = null} = {}) {
-    const {current, signal} = reads.begin(valid);
+    const {current, signal} = beginRead();
     const chosen = records.find(row => row.record_id === chosenId);
     // The form is temporarily absent. Its text and choices still guard a record switch or a closed page.
     trackEditor(area, Boolean(kept), "報告書の作成");
@@ -417,7 +442,7 @@ function visitReportMaker({patientId, visitId = null, done, onChanged}) {
       materials = await api("hc/pharmacy/visit-report-materials", {record_id: chosenId}, {signal});
       if (!current()) return;
       if (!Number.isSafeInteger(chosen?.visit_id) || materials?.record?.record_id !== chosenId ||
-          materials.visit?.visit_id !== chosen.visit_id || !Array.isArray(materials.recipients)) {
+          materials.record.patient_id !== patientId || materials.visit?.visit_id !== chosen.visit_id || !Array.isArray(materials.recipients)) {
         throw new Error("読み込んだ材料が選んだ訪問記録と合いません。表示を更新してください。");
       }
     } catch (error) {
@@ -432,7 +457,7 @@ function visitReportMaker({patientId, visitId = null, done, onChanged}) {
     wantFocus = false;
   }
   async function readRecords() {
-    const {current, signal} = reads.begin(valid);
+    const {current, signal} = beginRead();
     picker.replaceChildren();
     area.replaceChildren(el("p", "確定した訪問記録を確かめています…", "hc-quiet", {role: "status"}));
     try {
@@ -505,7 +530,8 @@ function visitReportContext(patientId) {
   box.ontoggle = async () => {
     if (!box.open || read) return;
     read = true;
-    const {current} = reads.begin(() => box.isConnected && hc.patient === patientId);
+    const permit = documentIntent(patientId);
+    const {current} = reads.begin(() => box.isConnected && permit());
     body.replaceChildren(el("p", "患者コンテキストを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       // The same read as the patient sheet, so the room carries the same last-visit mark the brief is checked against.
@@ -608,6 +634,9 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     showTools(false);
   }
   const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
+  const matches = (record, row) => record?.document_id === row.document_id && record.patient_id === patientId &&
+    documentMatches(record, {visitId, kind: "pharmacy.visit_report", recipient: {
+      relation: row.recipient_kind, organization_id: row.organization_id, contact_id: row.contact_id}});
   box.classList.add("actor-restricted");
   box.refreshActor = () => {
     showTools(false);
@@ -635,14 +664,13 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         if (row.document_id === update?.documentId) {
           const record = await update.reading;
           if (!current()) return;
-          if (record?.document_id === row.document_id && record.patient_id === patientId && record.visit_id === visitId &&
-              record.version === row.version && record.status === row.status) return record;
+          if (matches(record, row) && record.version === row.version && record.status === row.status) return record;
         }
         return (await api("hc/document", {id: row.document_id}, {signal}))?.record;
       }));
       if (!current()) return;
       drafts = new Map(open.map((row, index) => [row.document_id, records[index]]));
-      if ([...drafts].some(([id, record]) => record?.document_id !== id || record.patient_id !== patientId)) {
+      if (open.some(row => !matches(drafts.get(row.document_id), row))) {
         throw new Error("下書きを照合できませんでした。");
       }
     } catch (error) {
@@ -749,7 +777,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
         return;
       }
       if (!here()) return;
-      if (fresh.some((record, index) => record?.document_id !== targets[index].row.document_id || record.patient_id !== patientId ||
+      if (fresh.some((record, index) => !matches(record, targets[index].row) ||
           record.version !== targets[index].record.version || record.digest !== targets[index].record.digest ||
           record.status !== targets[index].record.status || visitReportSetReasons(targets[index].row, record).length)) {
         message.textContent = "表示の後に文書が変わりました。最新の内容を確かめてからもう一度押してください。";
