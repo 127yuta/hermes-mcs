@@ -140,7 +140,9 @@ def read(db, params, ctx):
             record = writes.lookup(db, actor, patient, visit, ident, params["operation_id"], clinical)
             result = {"patient_id": patient, "visit": entry, "fact_id": ident, "record": record,
                       "status": record["status"] if record else "unknown"}
-            if record is None and clinical and "version" in params and "actor" in params:
+            # lookup rejects another actor's receipt and restricted destinations. Only a missing
+            # receipt reaches this check, including for staff allowed to edit internal drafts.
+            if record is None and "version" in params and "actor" in params:
                 requested = records.record_id(params["version"])
                 # The receipt and visit are from one snapshot. After the visit advances, write() can no
                 # longer accept a delayed request for the old version. Absence alone proves nothing.

@@ -8,10 +8,10 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
     controller = new AbortController();
     const {signal} = controller;
     const current = () => valid() && allowed() && !signal.aborted;
-    const invalidate = () => {
+    const invalidate = error => {
       if (!current()) return;
       panel.refreshActorRead();
-      panel.onReferenceInvalid?.();
+      panel.onReferenceInvalid?.(error);
     };
     const read = async options => {
       if (!current()) throw new Error(WRITE_GUARD_MOVED);
@@ -20,7 +20,7 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
       catch (error) {
         if (!current()) throw new Error(WRITE_GUARD_MOVED);
         if (pharmacyReferenceDenied(error)) {
-          invalidate();
+          invalidate(error);
           // A denied read may originate outside the panel render (pagination or editing).
           // The enclosing reference has already been notified for this request.
           throw new Error(WRITE_GUARD_MOVED);
@@ -51,6 +51,16 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
   panel.ontoggle = () => {
     if (!panel.open && !hasEditors(panel)) controller?.abort();
     return toggle();
+  };
+  return panel;
+}
+
+// Only losing the patient's scope retires the chart. A pharmacist-only refusal ends at the reference.
+function rxChartReference(panel, patient, current, owner) {
+  panel.onReferenceInvalid = error => {
+    if (!patientScopeDenied(error) || !panel.isConnected || hc.patient !== patient || (current && !current())) return;
+    if (hc.page?.contains(panel)) return invalidatePatient();
+    owner.replaceChildren(readProblem("表示範囲を確認し、一覧から患者を選び直してください。"));
   };
   return panel;
 }

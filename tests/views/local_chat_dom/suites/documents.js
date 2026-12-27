@@ -1567,6 +1567,120 @@ async function checkEditorMarksRuleItemsAndIgnoresLook() {
   });
 }
 
+async function checkReportMissingFinding() {
+  await withEditor(async h => {
+    const staff = run("hc.staff"), page = run("hc.page"), opener = sandbox.openRegisterSearchHit;
+    const reached = [], field = {item: "patient_specific", method: "rule", required: true, label: "患者個別の確認結果"};
+    const ref = ["pharmacy.visit_record", 43];
+    const draft = synthetic({kind: "pharmacy.visit_report", form: [...FORM, field], changed: [],
+      missing: [field.item], evidence: {[field.item]: [ref]}});
+    const action = "訪問記録を確認する";
+    run('hc.staff = [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}]');
+    sandbox.openRegisterSearchHit = (hit, target) => reached.push([{...hit}, target]);
+    try {
+      h.answers = [draft];
+      const box = await open(h);
+      run("hc").page = box;
+      const go = button(box, action);
+      const hint = box.querySelector(".document-rule-help");
+      assert.match(content(hint), /患者個別の確認結果.*空欄/);
+      assert.match(content(hint), /聞き取り.*下書きを作り直す/);
+      assert.equal(h.reads, 1);
+      const paper = run("documentPaper")(draft);
+      assert.match(content(paper), /患者個別の確認結果[\s\S]*記載なし/);
+      assert.doesNotMatch(content(paper), /聞き取り|記録なし|訪問記録を確認する/);
+      assert.match(run("visitReportSetReasons")({}, draft).join(""), /患者個別の確認結果/);
+      assert.equal(h.posts.length + h.reviews.length, 0);
+      await go.onclick();
+      assert.deepEqual(reached, [[{source: "records", patient_id: 3, record_id: 43}, "records"]]);
+      await button(box, "確定する").onclick();
+      await settle();
+      assert.equal(document.activeElement, go);
+      assert.equal(h.posts.length + h.reviews.length, 0);
+      type(box, "observed", "合成の編集中");
+      h.review = () => false;
+      await go.onclick();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(named(box, "observed").value, "合成の編集中");
+      h.review = () => {run("hc.actor = 2"); return true;};
+      await go.onclick();
+      assert.equal(reached.length, 1);
+      assert.equal(run("hasEditors")(box), true);
+      run("hc.actor = 1");
+      box.remove();
+
+      const current = await open(h);
+      run("hc").page = current;
+      const previous = button(current, action);
+      h.answers = [{...draft, changed: [ref], problems: ["evidence_corrected"]}];
+      await button(current, "確定する").onclick();
+      await settle();
+      assert.ok(!current.contains(previous));
+      assert.match(content(current), /元の記録に変更あり/);
+      await previous.onclick();
+      assert.equal(reached.length, 1);
+      assert.equal(h.posts.length, 0);
+      current.remove();
+      h.review = () => true;
+      for (const [change, message] of [[{problems: ["link_changed"]}, /対応付けが変わりました/],
+        [{problems: ["unlinked_recipient"]}, /宛先の関係が変わりました/],
+        [{evidence: {[field.item]: [["pharmacy.visit_record", 55]]}}, /文書が変わりました/],
+        [{generated: false}, /文書が変わりました/]]) {
+        h.answers = [draft];
+        const stale = await open(h);
+        run("hc").page = stale;
+        const was = button(stale, action);
+        h.answers = [{...draft, ...change}];
+        await button(stale, "確定する").onclick();
+        await settle();
+        assert.equal(button(stale, action), null);
+        assert.match(content(stale), message);
+        assert.ok(button(stale, "画面を更新する"));
+        assert.notEqual(document.activeElement, was);
+        await was.onclick();
+        assert.equal(reached.length, 1);
+        assert.equal(h.posts.length, 0);
+        stale.remove();
+      }
+      for (const latest of [draft, {...draft, version: draft.version + 1, digest: "合成の次版"}]) {
+        const visits = reached.length, posts = h.posts.length;
+        h.answers = [draft, latest];
+        const compared = await open(h);
+        run("hc").page = compared;
+        h.write = async () => {throw Object.assign(new Error("不明"), {code: "outcome_unknown", fields: []});};
+        type(compared, "observed", "合成の記入途中");
+        await button(compared, "変更を保存").onclick();
+        await settle();
+        await button(compared, "最新の記録と比べる").onclick();
+        await settle();
+        const restored = button(compared, action);
+        assert.ok(restored);
+        assert.equal(button(compared, "確定する").disabled, true);
+        h.review = () => false;
+        const decisions = h.reviews.length;
+        await restored.onclick();
+        assert.equal(h.reviews.length, decisions + 1);
+        assert.equal(run("hasEditors")(compared), true);
+        assert.equal(named(compared, "observed").value, "合成の記入途中");
+        assert.equal(reached.length, visits);
+        h.review = () => true;
+        await restored.onclick();
+        assert.equal(reached.length, visits + 1);
+        assert.equal(h.posts.length, posts + 1);
+        compared.remove();
+      }
+      for (const change of [{changed: [ref]}, {changed: null}, {generated: false}, {missing: ["observed"]},
+        {evidence: {}}, {evidence: {[field.item]: [ref, ref]}}, {evidence: {[field.item]: [["pharmacy.prescription", 43]]}},
+        {evidence: {[field.item]: [["pharmacy.visit_record", 0]]}}, {values: {[field.item]: "合成の記載"}}]) {
+        assert.equal(run("visitReportMissingFinding")({...draft, ...change}), null);
+      }
+    } finally {
+      Object.assign(run("hc"), {staff, page});
+      sandbox.openRegisterSearchHit = opener;
+    }
+  });
+}
+
 // A cited record opens its own screen when the profession names one.
 async function checkEditorOpensTheCitedRecord() {
   await withEditor(async h => {
@@ -5119,6 +5233,7 @@ module.exports = [
   each(checkEditorHoldsInputDuringOperations),
   each(checkEditorMarksRuleItemsAndIgnoresLook),
   each(checkEditorOpensTheCitedRecord),
+  whenPharmacy(each(checkReportMissingFinding)),
   each(checkDocumentListOpensTheEditor),
   each(checkDocumentListKeepsReturnFocus),
   whenPharmacy(each(checkReportSearchDestination)),

@@ -55,15 +55,22 @@ function roundEditor(data, old, reload, valid) {
     }});
 }
 
-function interventionRounds(row, current) {
+function interventionRounds(row, current, refreshProposal = null) {
   const patient = row.patient_id;
   return pharmacyReadPanel(patient, "介入回と実施者", async (reload, active) => {
     const valid = () => active() && current() && wishAccess();
     const data = await api("hc/pharmacy/intervention-rounds", {patient, inquiry: row.inquiry_id, inquiry_version: row.inquiry_version});
     if (!valid() || data.patient_id !== patient || data.inquiry_id !== row.inquiry_id ||
-        data.inquiry_version !== row.inquiry_version || data.history_version !== row.version) throw new Error();
+        data.inquiry_version !== row.inquiry_version) throw new Error();
+    if (data.history_version !== row.version || data.round_revision !== row.round_revision)
+      throw Object.assign(new Error(), {code: "version_conflict"});
     const box = el("div", null, "care-reviews", el("p", "実施者を選び、同じ日に一緒に実施した薬を1回にまとめます。実施日は使用の記録から読み取ります。", "hc-quiet"));
-    const edit = old => rxPaperAction(old ? "介入回を更新" : "介入回を記録", () => roundEditor(data, old, reload, valid));
+    // A changed due date also changes whether the proposal belongs in the outer list.
+    // A read-back has no receipt. The proposal is still known from the checked editor.
+    const refresh = refreshProposal ? Object.assign(record => {
+      if (valid()) return refreshProposal(record, row.inquiry_id);
+    }, reload) : reload;
+    const edit = old => rxPaperAction(old ? "介入回を更新" : "介入回を記録", () => roundEditor(data, old, refresh, valid));
     const history = el("details", null, "work-history", el("summary", "変更前の記録"));
     for (const r of data.items) {
       const entry = el("details", null, "work-history", el("summary", [r.implemented_on || "実施日なし",

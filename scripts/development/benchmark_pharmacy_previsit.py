@@ -2,7 +2,8 @@
 
 Copy this harness to scripts/development/ in each source archive. Run only through
 scripts/run_tests.sh --synthetic-benchmark with --csv-base SHA and --residual-view matching the UI.
-The 2026-12-28 comparison used f932e58e3 (absent), c75ecbc7c (offset), 7bac1994e (first-five).
+The 2026-12-28 comparison used f932e58e3 (absent), c75ecbc7c (offset), and both
+7bac1994e and 91a05ec12 (first-five).
 'first' means a newly opened connection, without evicting OS caches. Each subsequent read
 sequence uses that same connection. Timings include the API and JSON encoding only.
 Residual checkpoints are cumulative within a trial. Do not sum them or count them as new trials.

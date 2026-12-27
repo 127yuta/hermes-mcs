@@ -366,6 +366,7 @@ async function checkVisitTwoTaps({host, posts}) {
   const [[op, body]] = COPY(posts);
   assert.deepEqual([op, body.visit, body.expected_version, body.values.result, body.values.decision, body.values.recipient_kind],
     ["visit-contact.record", 31, 2, "reached", "confirmed", "keyperson"]);
+  assert.deepEqual(body.expected_contacts, {"31": 0});
   assert.equal("visit_date" in body.values, false);
   assert.deepEqual([posts.length, asked, saves], [1, 0, 1]);
   assert.equal(document.activeElement, add.button, "the focus is back where it began");
@@ -432,6 +433,7 @@ async function checkVisitRound({host, posts}) {
   await button(form, "この日時で確定").onclick();
   await settle();
   const [, body] = COPY(posts)[0];
+  assert.deepEqual(body.expected_contacts, {"31": 44, "32": 0});
   assert.deepEqual([body.round, body.expected_version, body.expected_digest, body.values.recipient_kind, "visit" in body],
     [8, 5, "合成の要約", "facility", false]);
 }
@@ -648,3 +650,129 @@ async function staleFollowup({host, posts}) {
   }
 }
 module.exports.push(collected("今日で折返しの末尾が変わった場合は続きにも新規にも保存させない", withContacts(staleFollowup)));
+
+async function visitTailChanged({host}) {
+  const read = sandbox.api;
+  const live = {...row, visit_id: VISIT.visit_id, about: {visit_date: VISIT.visit_date, call_size: 1}};
+  sandbox.api = async (...args) => {
+    const data = await read(...args);
+    return data.recipients ? {...data, items: [{...thread, rows: [live]}]} : data;
+  };
+  const {form} = await openVisitForm(host, {visit: VISIT});
+  live.contact_id = 27;
+  let writes = 0;
+  sandbox.hcPost = async (op, body) => {
+    writes++;
+    assert.deepEqual(COPY(body.expected_contacts), {"31": 21});
+    throw Object.assign(Error(), {code: "version_conflict", fields: []});
+  };
+  await button(form, "折り返し待ち").onclick();
+  assert.equal(writes, 1);
+  assert.match(content(form), /変更は保存していません/);
+  assert.ok(button(form, "画面を更新する"));
+}
+module.exports.push(collected("訪問前の折返しはフォームに表示した連絡の続きにだけ保存する", withContacts(visitTailChanged)));
+
+async function visitBeyondHistory({host, posts}) {
+  const read = sandbox.api, requests = [];
+  const visits = [{...VISIT, contact: {recorded: true, last_id: 21}},
+    {...VISIT, visit_id: 32, patient_id: 4, contact: {recorded: true, last_id: 22}}];
+  const desk = {kind: "facility", id: 6, name: "合成 窓口", phone: "000-3", hours: "", group: "general"};
+  const call = {...row, recipient_kind: desk.kind, recipient_id: desk.id, recipient_name: desk.name,
+    result_label: "連絡がついた", visit_id: VISIT.visit_id, about: {call_size: 2, visit_date: VISIT.visit_date}};
+  sandbox.api = async (path, params) => {
+    if (path !== "hc/patient-contacts") return read(path, params);
+    requests.push(COPY(params));
+    return {items: params.visit === VISIT.visit_id ? [{...thread, open: false, rows: [call]}] : [],
+      omitted: params.visit ? 0 : 1, recipients: [desk], choices: CHOICES};
+  };
+  for (const target of [{visit: visits[0]}, {round: {round_id: 8, version: 5, visits_digest: "合成", visits}}]) {
+    const {form} = await openVisitForm(host, target);
+    assert.match(content(form), /合成 窓口/);
+    await button(form, "折り返し待ち").onclick();
+    await settle();
+  }
+  assert.deepEqual(requests, [{patient: 3, visit: 31}, {patient: 3, visit: 31}]);
+  assert.deepEqual(posts.map(([, body]) => body.expected_contacts), [{"31": 21}, {"31": 21, "32": 22}]);
+}
+module.exports.push(collected("履歴の先頭にない訪問前連絡も単独・巡回別に元の連絡へ追記する", withContacts(visitBeyondHistory)));
+
+async function verifyOpenDraft({host, posts}) {
+  const read = sandbox.api;
+  let latest = {...row, due_time: "14:00"}, reads = 0;
+  sandbox.api = async (path, params) => {
+    if (path === "hc/contact-followups") {
+      reads++;
+      return {items: latest ? [latest] : [], omitted: 0};
+    }
+    return {...await read(path, params), items: [{...thread, rows: [latest]}]};
+  };
+  const panel = sandbox.contactFollowups(null);
+  host.append(panel);
+  await panel.loaded;
+  await button(panel, "続きを記録").onclick();
+  await settle();
+  const form = panel.querySelector("form"), memo = input(form, "memo");
+  try {
+    pick(form, "result", "callback");
+    input(form, "due_time").value = "16:30";
+    memo.value = "合成の入力中の伝言";
+    form.listeners.input({target: memo});
+    memo.focus();
+    await panel.reread({verify: true});
+    assert.match(content(panel), /返事待ち 1件.*14:00/s);
+    assert.ok(!button(form, "続きを記録").disabled);
+    latest = {...latest, contact_id: 22, due_time: "15:00"};
+    await panel.reread({verify: true});
+    assert.match(content(panel), /返事待ち 1件.*15:00/s);
+    assert.doesNotMatch(content(panel), /14:00/);
+    assert.ok(panel.querySelectorAll(".notice-row").some(line => line.contactId === 22));
+    assert.equal(button(form, "続きを記録").disabled, true);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 0);
+    latest = null;
+    await panel.reread({verify: true});
+    assert.equal(reads, 4);
+    assert.match(content(panel), /返事待ち 0件/);
+    assert.doesNotMatch(content(panel), /返事待ち 1件|14:00|15:00|返事の記録がありません/);
+    assert.ok(!panel.hidden && sandbox.hasEditors(panel));
+    assert.equal(input(form, "due_time").value, "16:30");
+    assert.equal(memo.value, "合成の入力中の伝言");
+    assert.equal(document.activeElement, memo);
+    assert.equal(panel.querySelector("form"), form);
+    assert.deepEqual(posts, []);
+  } finally {sandbox.trackEditor(form, false);}
+}
+module.exports.push(collected("返事待ちの復帰時に最新の件数と期限を示し入力を別の連絡に移さない", withContacts(verifyOpenDraft)));
+
+async function followupResumeGuard({host, posts, hc}) {
+  const panel = sandbox.contactFollowups(null);
+  host.append(panel);
+  await panel.loaded;
+  await button(panel, "続きを記録").onclick();
+  await settle();
+  const form = panel.querySelector("form"), memo = input(form, "memo");
+  memo.value = "合成の下書き";
+  form.listeners.input({target: memo});
+  try {
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const delayed = panel.reread({verify: true});
+    hc.actor = 2;
+    finish({items: [{...row, patient: "合成 切替前"}]});
+    await delayed;
+    assert.doesNotMatch(content(panel), /合成 切替前/);
+    hc.actor = 1;
+    sandbox.api = async () => {throw Error("通信断");};
+    await panel.reread({verify: true});
+    assert.match(content(panel), /最新の記録を読み込めませんでした/);
+    assert.equal(panel.querySelector("form"), form);
+    assert.equal(memo.value, "合成の下書き");
+    sandbox.api = async () => {throw Object.assign(Error(), {code: "project_not_allowed"});};
+    await panel.reread({verify: true});
+    assert.equal(panel.querySelector("form"), null);
+    assert.doesNotMatch(content(panel), /合成 花子|合成 家族/);
+    assert.deepEqual(posts, []);
+  } finally {sandbox.trackEditor(form, false);}
+}
+module.exports.push(collected("返事待ちの編集中に職員切替・通信断と範囲拒否を区別する", withContacts(followupResumeGuard)));

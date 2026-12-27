@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "訪問前の連絡を入力中に別の記録が加わったら保存を停止",
+  "summary": "訪問日時が変わらなくても、別の職員が連絡を記録した場合は、古い画面から折返しなどを追記できなくなります。画面を更新して最新の連絡を確認してください。",
+  "upgrade": "設定の変更は不要です。更新前から開いている画面は読み直してください。",
+  "details": [
+    "その訪問で初めて連絡を記録する場合も、入力中に別の記録が加わっていないか確かめます。",
+    "巡回先の施設への連絡では、予定中の訪問のうち1人分でも連絡が変わると、全員分の保存を止めます。"
+  ],
+  "refs": ["#1205", "#1587", "mcs/homecare/core/homecare_contacts.py", "mcs/views/local_chat/contacts.js", "tests/homecare/test_visit_contact_tail.py", "tests/views/local_chat_dom/suites/contacts.js"]
+}

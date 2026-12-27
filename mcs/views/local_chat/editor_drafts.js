@@ -2,8 +2,18 @@
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
 function editorDraftTransport({request, status, live, restored, audience = false}) {
-  let opening, tail, stored, desired, idle, limit, last, uncertainSave, version = "";
+  let opening, tail, stored, desired, idle, limit, state, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
+  let queuedEdit, sending;
+  // Only automatic edits wait for worklist verification. The serialized
+  // stream knows exactly when a request leaves the queue.
+  function editState() {
+    return {
+      queued: queuedEdit === revision && desired !== undefined,
+      removing: sending === null && desired === null,
+      ownsCopy: !held && (stored != null || sending != null || uncertainSave !== undefined),
+    };
+  }
   function cancel() {
     clearTimeout(idle);
     clearTimeout(limit);
@@ -19,8 +29,8 @@ function editorDraftTransport({request, status, live, restored, audience = false
     return !stopped;
   }
   function show(code) {
-    if (last === code) return;
-    last = code;
+    if (state === code) return;
+    state = code;
     status(code);
   }
   async function send(op, value, token = version, checking) {
@@ -98,11 +108,21 @@ function editorDraftTransport({request, status, live, restored, audience = false
     tail = tail.then(async () => {
       if (!current() || needsRead || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
+      queuedEdit = undefined;
       if (desired !== stored) {
         show("saving");
-        if (!current() || revision !== at || !await send(desired === null ? "drop" : "save", desired)) return false;
-        // An older acknowledgement advances the version but cannot mark newer input as saved.
         if (!current() || revision !== at) return false;
+        sending = desired;
+        try {
+          if (!await send(sending === null ? "drop" : "save", sending)) return false;
+        } finally {sending = undefined;}
+        if (!current()) return false;
+        if (revision !== at) {
+          // A paused edit can return to empty while this drop is in flight.
+          // Its receipt settles only that removal, never a newer save or leave.
+          if (stored === null && desired === undefined && state === "pendingRemoval") show("cleared");
+          return false;
+        }
       }
       desired = undefined;
       if (!audience && stored === null) retireOnly = false;
@@ -118,6 +138,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     desired = value;
     revision++;
     if (held) return;
+    queuedEdit = revision;
     clearTimeout(idle);
     idle = setTimeout(flush, 500);
     limit ??= setTimeout(flush, 3000);
@@ -146,8 +167,10 @@ function editorDraftTransport({request, status, live, restored, audience = false
     show("cleared");
     return true;
   }
-  function clear({leaving = false, discard = false} = {}) {
+  function clear({leaving = false, discard = false, automatic = false} = {}) {
     if (!current()) return Promise.resolve(false);
+    // input and the later change on blur can describe the same empty field.
+    if (automatic && desired === null) return tail;
     cancel();
     revision++;
     if (!audience && retireOnly && !leaving && !discard) return Promise.resolve(false);
@@ -159,15 +182,16 @@ function editorDraftTransport({request, status, live, restored, audience = false
     }
     // Returning to the initial form forgets pending input, not an unchosen restored draft.
     desired = held || !version ? undefined : null;
+    if (automatic && desired === null) queuedEdit = revision;
     const clearing = flush();
     // Leaving abandons the current input only. A prior draft still awaiting a choice belongs to neither action.
     return leaving ? clearing.then(ok => ok || current() && held) : clearing;
   }
-  function pause() {
+  function pause(reason = "invalid") {
     cancel();
     desired = undefined;
     revision++;
-    if (!held && !retireOnly && !needsRead && current()) show("invalid");
+    if (!held && !retireOnly && !needsRead && current()) show(reason);
   }
   async function verify() {
     if (!current() || needsRead || !held) return false;
@@ -194,7 +218,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     });
     return tail;
   }
-  return {start, change, flush, clear, stop, pause, verify, retire};
+  return {start, change, flush, clear, stop, pause, verify, retire, editState};
 }
 
 // Keep recovery separate from the ledger. Only explicitly bound editors can send a draft.
@@ -289,7 +313,7 @@ async function retireEditorDraft(form) {
   delete form.dataset.draftBound;
   return true;
 }
-function bindEditorDraft(form, identity, permitted = () => true) {
+function bindEditorDraft(form, identity, permitted = () => true, editable = () => true) {
   if (hc.editorDrafts === false || !globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
@@ -316,6 +340,8 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   };
   const states = {
     invalid: "入力途中の値があるため一時保存を待っています。",
+    unverified: "元の作業を確認できるまで、追記は一時保存していません。",
+    pendingRemoval: "元の作業を確認できるまで、下書きの削除を待っています。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
@@ -344,62 +370,141 @@ function bindEditorDraft(form, identity, permitted = () => true) {
         signature === JSON.stringify(now.map(draftFieldSignature));
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
+    let id, refreshChoice, deferred = false, pendingRemoval = false;
     const request = async body => {
-      const id = await key;
+      // Only the first read awaits the key. Dispatch an already verified
+      // change in the same turn as its final ownership check.
+      id ??= await key;
       if (!sameOwner()) throw new Error();
+      // An obsolete version may still need an explicit read and drop of its own draft.
+      if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
-    const changes = () => fields.flatMap((f, i) =>
-      draftValue(f) === initial[i] || f.matches(":disabled") ? [] : [[i, draftValue(f)]]);
+    // Use the same explicit-edit rule for recovery, replacement and every subsequent save.
+    const changes = () => fields.flatMap((f, i) => {
+      const changed = f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
+      return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
+    });
+    const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      const applicable = () => sameOwner() && structure() && draftRestoreValues(form, fields, entries);
+      const applicable = () => sameOwner() && editable() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
-      const discard = el("button", "前の下書きを破棄", "text-button", {type: "button"});
+      const discard = el("button", "", "text-button", {type: "button"});
+      const message = el("span");
+      let checking = false, refused = false, previous;
+      function refresh(invalid = incomplete(), changed = changes().length > 0) {
+        const state = !editable() ? "unverified" : invalid ? "invalid" : changed ? "replace" : checking ? "checking" :
+          refused || !applicable() ? "incompatible" : "restore";
+        const busy = composing || checking || applying;
+        restore.disabled = busy || state !== "restore";
+        discard.disabled = busy || invalid || state === "unverified";
+        if (previous === state) return true;
+        previous = state;
+        restore.hidden = state !== "restore" && state !== "checking";
+        discard.hidden = state === "unverified";
+        discard.textContent = changed ? "今の入力で置き換える" : "前の下書きを破棄";
+        message.textContent = {
+          restore: "前の下書きがあります。",
+          checking: "前の下書きを確認中…",
+          unverified: "元の作業を確認できるまで、前の下書きは復元も置換もできません。",
+          replace: "今の入力は未保存です。前の下書きが残っています。",
+          invalid: "入力途中のため一時保存できません。前の下書きは残っています。",
+          incompatible: "入力欄が変わったため、前の下書きは復元できません。"
+        }[state];
+        return false;
+      }
       restore.onclick = async () => {
-        if (composing || applying || !restore.isConnected) return;
-        if (restore.disabled) return;
-        restore.disabled = discard.disabled = true;
+        if (!restore.isConnected || !sameOwner() || !refresh() || restore.disabled) return;
+        checking = true;
+        refresh();
         const verified = await stream.verify();
-        restore.disabled = discard.disabled = false;
-        if (!restore.isConnected) return;
+        checking = false;
         if (!sameOwner()) return display("担当や表示範囲が変わったため復元を止めました。");
-        if (!verified || composing) return;
-        const values = applicable();
-        const refuse = () => display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
-        if (!values || changes().length) return refuse();
+        if (!verified || refreshChoice !== refresh) return;
+        refresh();
+        if (!restore.isConnected || restore.disabled) return;
         applying = true;
         try {
-          if (!applyDraftValues(form, values, sameOwner, applicable, choose)) return refuse();
+          const values = applicable();
+          refused = !values || !applyDraftValues(form, values, sameOwner, applicable, choose);
         } finally {applying = false;}
+        if (refused) return refresh();
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
-        if (sameOwner() && discard.isConnected && !composing && !applying) {
-          display("");
-          // Include edits made while automatic saving was suspended.
-          active.edit();
-          choose("replace");
-        }
+        // Never switch a visible discard to a replacement (or vice versa) on the same click.
+        if (!discard.isConnected || !sameOwner() || !refresh() || discard.disabled) return;
+        if (!active.edit()) return;
+        const next = fields[changes()[0]?.[0] ?? 0];
+        refreshChoice = null;
+        display("");
+        choose("replace");
+        if (sameOwner() && next.isConnected) next.focus();
       };
-      display("前の下書きがあります。", ...(applicable() ? [restore] : []), discard);
+      refreshChoice = refresh;
+      refresh();
+      display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
-    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => display(states[code] || "")});
-    active = {stream, sameOwner, clean: () => structure() && !changes().length, edit() {
+    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+      if (code === "cleared") {
+        if (pendingRemoval) form.retainDraftRemoval?.(false);
+        pendingRemoval = false;
+      }
+      refreshChoice = null;
+      display(states[deferred && code === "ready" ? "unverified" : code] || "");
+    }});
+    // Pausing an unsent edit advances its revision. An older acknowledgement
+    // can update the server version, but cannot mark the new text as saved.
+    function retainRemoval(empty) {
+      // Returning to the original fields removes the ordinary edit guard. A
+      // saved or in-flight copy still needs this form and its original key.
+      pendingRemoval = empty && Boolean(form.retainDraftRemoval) && stream.editState().ownsCopy;
+      if (pendingRemoval) form.retainDraftRemoval(true);
+    }
+    function deferEdit() {
+      retainRemoval(!incomplete() && !changes().length);
+      if (pendingRemoval && stream.editState().removing) return;
+      deferred = true;
+      stream.pause(pendingRemoval ? "pendingRemoval" : "unverified");
+      refreshChoice?.();
+    }
+    function edit() {
+      if (!editable()) {
+        deferEdit();
+        return false;
+      }
+      deferred = false;
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
+        return false;
+      }
+      const invalid = incomplete(), values = changes();
+      refreshChoice?.(invalid, values.length > 0);
+      if (invalid) {stream.pause(); return false;}
+      retainRemoval(!values.length);
+      if (values.length) stream.change(JSON.stringify(values));
+      else stream.clear({automatic: true});
+      return true;
+    }
+    active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
+      composing: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
+    form.refreshDraftAvailability = () => {
+      if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
+      if (!editable()) {
+        if (stream.editState().queued) deferEdit();
+        else refreshChoice?.();
         return;
       }
-      if (fields.some(f => f.validity?.badInput || f.draftInvalid?.())) return stream.pause();
-      const values = changes();
-      if (values.length) stream.change(JSON.stringify(values));
-      else stream.clear();
-    }};
-    stream.start();
+      stream.start();
+      if (deferred && !composing && !applying) active.edit();
+      else refreshChoice?.();
+    };
+    if (editable()) stream.start();
   }
   const update = event => {
     if (!applying && !composing && !event.isComposing && event.target.closest?.("[data-draft-bound]") === form) {
@@ -417,7 +522,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     }
   });
   listen("beforeinput", begin);
-  listen("compositionstart", () => {composing = true;});
+  listen("compositionstart", () => {composing = true; active?.composing();});
   listen("compositionend", event => {composing = false; update(event);});
   listen("input", update);
   listen("change", update);
@@ -426,6 +531,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     if (composing || applying) return false;
     const editor = active;
     if (!editor) return true;
+    editor.cancelDeferred();
     const retired = await editor.stream.retire();
     if (editor !== active) return false;
     if (!editor.sameOwner()) {
@@ -436,6 +542,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   }, clear(options) {
     if ((options?.leaving || options?.discard) && (composing || applying)) return Promise.resolve(false);
     if (!active) return;
+    active.cancelDeferred();
     clearing = active.stream.clear(options);
     return clearing;
   }, stop() {

@@ -11,7 +11,28 @@
 .hearing-panel .hearing-selection .hc-checks { display: flex; flex-wrap: wrap; column-gap: var(--space-12); }
 .hearing-panel .hearing-selection .hc-checks label { display: inline-flex; align-items: center; gap: var(--space-6); }
 .hearing-panel .state-note:empty { display: none; }
+.hearing-entry, .hearing-brief, .hearing-input { min-inline-size: 0; }
+.hearing-entry:only-child { border: 0; padding: 0; }
+.hearing-entry > summary { min-block-size: var(--control); align-items: center; }
+.hearing-entry > summary::before { flex-shrink: 0; }
+.hearing-entry:only-child[open] > summary,
+.hearing-entry[open] .hearing-brief > .hc-quiet,
+.hearing-entry:not(:only-child) .hearing-selection > .hc-memo-old,
+.hearing-context { display: none; }
+.hearing-brief { display: flex; flex-wrap: wrap; gap: var(--space-4) var(--space-8); }
+.hearing-brief > strong { color: var(--accent-ink); }
+.hearing-brief > .hc-quiet { flex-basis: 100%; font-weight: 400; }
+.hearing-input { container: hearing / inline-size; }
+.hearing-context .hc-note { white-space: pre-wrap; }
+.hearing-context mark { background: var(--accent-soft); color: var(--accent-ink); font-weight: 700; }
 @container hearing (width > 38em) {
+  .hearing-pair:has(.hearing-context:not(:empty)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: var(--space-16);
+    align-items: start;
+  }
+  .hearing-context:not(:empty) { display: block; padding-block: var(--space-12); }
   .hearing-reuse .hearing-compare { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; }
   .hearing-panel fieldset.hearing-selection {
     display: grid;
@@ -32,7 +53,12 @@
   gap: var(--space-12);
 }
 .hearing-panel .hearing-selection > legend { color: var(--accent-ink); font-weight: 700; }
-.hearing-panel .hearing-selection .work-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9em), 1fr)); }
+.hearing-panel .hearing-selection .work-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9em), 1fr));
+  align-items: end;
+}
+.hearing-selection .work-fields:has(input[type="date"]) { display: flex; flex-wrap: wrap; }
+.hearing-selection .work-fields:has(input[type="date"]) .hc-field { flex: 1 1 max-content; }
 .hearing-panel .hearing-selection .hc-memo-old {
   margin: 0 0 var(--space-12);
   padding: var(--space-10);

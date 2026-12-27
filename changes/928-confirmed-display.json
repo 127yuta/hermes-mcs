@@ -1,0 +1,11 @@
+{
+  "category": "changed",
+  "title": "「普段と今回」で表示する投稿だけを開きます",
+  "summary": "確認済みの投稿が多い患者でも、直近20件と、相違や再確認、普段との比較に必要な投稿に絞って本文と数値を読み込みます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "訪問前の概要でも、以前の報告に残る相違を含めて照合し、表示する分だけ本文を読み込みます。閲覧範囲と確認内容は毎回照合します。",
+    "原文や全件の表示、確認履歴の閲覧はこれまでどおりです。"
+  ],
+  "refs": ["mcs/views/patient_state_sources.py", "mcs/homecare/pharmacy/pharmacy_state_review.py"]
+}

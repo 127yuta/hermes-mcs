@@ -210,6 +210,44 @@ function savedScheduleAction(record) {
   return {label: visit_id ? "変更した訪問を見る" : "保存した予定を見る", current,
     run: () => changeScheduleDay(date, {savedTarget})};
 }
+// Native reflow preserves focus but can leave a focused day or visit below the fold.
+// Track only the active schedule. A reader scrolling away has chosen a different place.
+function watchScheduleRotation(signal) {
+  if (!signal || !globalThis.addEventListener) return;
+  let width = globalThis.innerWidth, landscape = width > globalThis.innerHeight, focused = null;
+  const options = {signal, passive: true, capture: true};
+  const release = () => {focused = null;};
+  globalThis.addEventListener("focusin", ({target}) => {
+    focused = target.matches("button:focus-visible, summary:focus-visible") && !target.closest("form") &&
+      target.closest(".day-nav, .day-week-content, .calendar-moves, .calendar-day, .day-staff, .visit-wrap, .time-grid-scroll") ? target : null;
+  }, options);
+  for (const type of ["wheel", "pointerdown", "touchstart", "compositionstart"]) globalThis.addEventListener(type, release, options);
+  globalThis.addEventListener("keydown", event => {
+    if (event.isComposing || ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key)) release();
+  }, options);
+  globalThis.addEventListener("resize", () => {
+    if (width === globalThis.innerWidth) return;
+    width = globalThis.innerWidth;
+    const next = width > globalThis.innerHeight;
+    if (landscape === next) return;
+    landscape = next;
+    const target = focused;
+    if (!target || target !== document.activeElement || !hc.page?.contains(target) || !target.matches(":focus-visible")) return;
+    const grid = target.closest(".time-grid-scroll");
+    if (grid) {
+      const cell = target.getBoundingClientRect(), header = grid.querySelector(".time-grid-hour").getBoundingClientRect();
+      if (cell.top < header.bottom || cell.bottom > grid.getBoundingClientRect().bottom) revealTimeCell(target);
+    }
+    const area = scroller(), rect = target.getBoundingClientRect();
+    const bottom = area === $("timeline-panel") ? area.getBoundingClientRect().bottom : area.clientHeight;
+    const start = postStart(area, target);
+    const end = rect.bottom - bottom + (parseFloat(getComputedStyle(area).scrollPaddingBottom) || 0);
+    if (!rect.height) return;
+    if (start < 0) area.scrollTop += start;
+    else if (end > 0) area.scrollTop += Math.min(start, end);
+  }, options);
+}
+
 async function showDay(date, {period = null, from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
   visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null, chartTarget = null} = {}) {
   const current = hcScreen();
@@ -223,6 +261,7 @@ async function showDay(date, {period = null, from = date, focus = "", weekOpen =
     return;
   }
   hc.day = date;
+  watchScheduleRotation(signal);
   if (savedTarget && hc.notice) hc.notice.action = null;
   if (chartTarget?.current() && chartTarget.date === date) period = chartTarget.period;
   if (searchTarget || shortcut) period = null;

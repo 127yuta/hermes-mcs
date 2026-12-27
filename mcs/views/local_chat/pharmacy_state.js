@@ -99,6 +99,10 @@ function stateBaseline(group, rows) {
     }};
 }
 
+function stateReferenceInvalid(error) {
+  return pharmacyReferenceDenied(error) || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error?.code);
+}
+
 function pharmacyStateBrief(patientId, data, current) {
   if (data?.patient_id !== patientId || !Array.isArray(data.items))
     return el("p", "普段との比較は未確認です。", "state-note");
@@ -119,6 +123,10 @@ function pharmacyStateReview(patientId, current, brief = null) {
     generation++;
     body.replaceChildren(el("p", text, "state-note", {role: "status"}));
   };
+  const invalidate = (error, text = "元の記録または閲覧範囲が変わりました。画面を更新してください。") => {
+    clear(text);
+    section.onReferenceInvalid?.(error, pharmacyReferenceDenied(error));
+  };
   section.refreshActor = section.refreshActorRead = () => {
     if (permitted()) return;
     clear("操作者または閲覧範囲が変わりました。画面を更新してください。");
@@ -131,19 +139,24 @@ function pharmacyStateReview(patientId, current, brief = null) {
     target.replaceChildren(el("p", "記録を確認しています…", "state-note", {role: "status"}));
     try {
       const data = await patientApi("hc/pharmacy/state-review", scopeParams({patient: patientId, ...params}), null, answer => {
-        if (!canUse(turn) || !target.isConnected || answer.patient_id !== patientId)
+        if (!canUse(turn) || !target.isConnected) throw new Error(WRITE_GUARD_MOVED);
+        if (answer.patient_id !== patientId)
           throw Object.assign(new Error(), {code: "version_conflict"});
       });
       if (!canUse(turn) || !target.isConnected) return;
       if (data?.patient_id !== patientId || params.detail && data.key !== params.detail ||
-          params.history && data.item !== params.history) return clear("対象を確認できません。画面を更新してください。");
+          params.history && data.item !== params.history) return invalidate(null, "対象を確認できません。画面を更新してください。");
       if ((params.detail || params.history) && viewKey !== data.view_key)
-        return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
+        return invalidate(null);
       render(data);
     } catch (error) {
-      if (!canUse(turn) || !target.isConnected) return;
-      if (lostScope(error) || ["version_conflict", "cursor_scope_or_generation_changed", "not_found"].includes(error.code))
-        return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
+      if (turn !== generation || !permitted()) return;
+      if (stateReferenceInvalid(error)) {
+        // A collapsed brief can still own a rejection. Its parent checks the visit and snapshot.
+        if (!active() || !target.isConnected) return brief && section.onReferenceInvalid?.(error, pharmacyReferenceDenied(error));
+        return invalidate(error);
+      }
+      if (!active() || !target.isConnected) return;
       target.replaceChildren(readProblem("記録を取得できませんでした。", error, () => load(params, target, render)));
     }
   }

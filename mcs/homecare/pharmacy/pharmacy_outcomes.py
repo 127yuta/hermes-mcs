@@ -3,13 +3,15 @@ from collections import defaultdict
 import json
 import time
 
+from homecare_auth import require_level
 import homecare_links
 import homecare_scope
 from homecare_records import (InvalidFields, calendar_date, page_offset, record_id, require_same_version,
                               text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
 from pharmacy_receipts import local_minute
-from pharmacy_staff import require_pharmacist
+from mcs_util import payload_hash
+from pharmacy_staff import PHARMACIST, require_pharmacist
 
 RESULTS = {"scope": ("included", "excluded", "unknown"), "use": ("used", "unused", "unknown"),
            "assessment": ("better", "same", "worse", "uncertain")}
@@ -101,7 +103,7 @@ def direct_uses(db, patient):
         ORDER BY x.outcome_id DESC""", (record_id(patient),))]
 
 
-def live_history(db, patient, start, end, *, by_use=False, include_stale=False):
+def live_history(db, patient, start, end, *, by_use=False, include_stale=False, snapshot=None):
     """Timeline for an already scoped patient. An unknown date stays unknown even on the recording day."""
     if not calendar_date(start) or not calendar_date(end) or end < start:
         raise InvalidFields(["from", "to"])
@@ -118,15 +120,34 @@ def live_history(db, patient, start, end, *, by_use=False, include_stale=False):
             WHERE NOT p.cancelled AND NOT EXISTS (
                 SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id)"""
     anchor = "coalesce(substr(nullif(u.observed_at,''),1,10),day)" if by_use else "day"
-    return [dict(row) for row in db.execute(f"""
-        WITH proposals AS ({_PROPOSALS}), {_LIVE}, history AS ({history})
+    query = f"""
+        WITH proposals AS ({_PROPOSALS}), {_LIVE}, history AS ({history}), visible AS (
         SELECT x.*,l.line_kind,l.route,l.drug_code,l.code_system,u.outcome_id IS NOT NULL AS use_valid,
                u.observed_at AS use_observed_at,u.precision AS use_precision,u.version AS use_version,
                coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
         FROM history x LEFT JOIN live u ON NOT x.stale AND u.outcome_id=x.use_id
         LEFT JOIN pharmacy_prescription_lines l ON NOT x.stale AND l.prescription_id=x.prescription_id AND l.position=x.position
-        WHERE x.kind IN ('use','assessment') AND {anchor} BETWEEN ? AND ? ORDER BY day,x.observed_at,x.outcome_id""",
-        (record_id(patient), start, end))]
+        WHERE x.kind IN ('use','assessment') AND {anchor} BETWEEN ? AND ?)"""
+    # Both windows share a patient revision even if one has no matching day. Never publish IDs
+    # outside the window. A correction can move an assessment into or out of either window.
+    if snapshot is None:
+        query += " SELECT * FROM visible"
+    else:
+        query += """
+        SELECT v.*,CASE WHEN row_number() OVER ()=1 THEN (
+            SELECT json_group_array(json_array(outcome_id,stale)) FROM (
+                SELECT outcome_id,stale FROM history WHERE kind IN ('use','assessment') ORDER BY outcome_id))
+            END AS basis
+        FROM (SELECT 1) LEFT JOIN visible v ON true"""
+    rows = [dict(row) for row in db.execute(query + " ORDER BY day,observed_at,outcome_id", (record_id(patient), start, end))]
+    if snapshot is not None:
+        basis = next(item for row in rows if (item := row.get("basis")) is not None)
+        snapshot["outcome_revision"] = payload_hash([patient, basis])
+        for row in rows:
+            del row["basis"]
+        if rows[0]["outcome_id"] is None:
+            return []
+    return rows
 
 
 def _open_plans(db, patient):
@@ -182,6 +203,19 @@ def for_prescription(db, patient, key):
     return items
 
 
+def _round_reader(ctx):
+    # Check the session here, and active staff and qualifications in the list query itself.
+    session = getattr(ctx, "actor_context", None) or {}
+    actor = session.get("staff_id")
+    if session.get("auth_method") != "session" or type(actor) is not int:
+        return None, "[]"
+    try:
+        require_level("clinical_confirm")
+    except ValueError:
+        return None, "[]"
+    return actor, json.dumps(list(ctx.registry.done_requires.get("pharmacy.home_visit") or (PHARMACIST,)))
+
+
 def read(db, params, ctx):
     """Filter whole proposals before paging. Only explicitly selected lines participate in evaluation."""
     patient = record_id(params.get("patient"))
@@ -214,6 +248,7 @@ def read(db, params, ctx):
     previsit = params.get("planned") == "previsit"
     # Only handovers already shown for this visit qualify. No IDs means none, even if
     # there are open handovers from a later visit. A review date stands on its own.
+    args.extend(_round_reader(ctx))
     plans = [] if previsit and "carryovers" not in params else _open_plans(db, patient)
     if previsit or params.get("planned") == "1" or selected == "unplanned":
         if "carryovers" in params:
@@ -236,6 +271,11 @@ def read(db, params, ctx):
     items = [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}{where}), {_PENDING}
         SELECT p.*,count(*) OVER () AS total,
+            CASE WHEN NOT p.cancelled AND EXISTS (
+                SELECT 1 FROM staff s JOIN staff_qualifications q USING(staff_id)
+                WHERE s.active=1 AND s.staff_id=? AND q.code IN (SELECT value FROM json_each(?)))
+            THEN coalesce((SELECT max(r.round_id) FROM pharmacy_intervention_rounds r
+                WHERE r.patient_id=p.patient_id AND r.inquiry_id=p.inquiry_id),0) END AS latest_round,
             (SELECT json_group_object(id.value,r.review_on) FROM round_plans r,json_each(r.use_ids) id
              WHERE r.inquiry_id=p.inquiry_id) AS round_dates
         FROM proposals p WHERE {condition}
@@ -243,6 +283,9 @@ def read(db, params, ctx):
     count = items[0]["total"] if items else 0
     _attach(db, patient, items)
     for proposal in items:
+        latest = proposal.pop("latest_round")
+        if latest is not None:
+            proposal["round_revision"] = payload_hash([patient, proposal["inquiry_id"], latest])
         dates = json.loads(proposal.pop("round_dates"))
         for event in proposal["history"]:
             if day := dates.get(str(event["outcome_id"])):

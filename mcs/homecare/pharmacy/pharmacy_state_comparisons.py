@@ -162,24 +162,92 @@ def source_identity(source):
     return source["kind"], source["row_key"], source["source_id"], source.get("link", 0)
 
 
-def post_replacements(items):
+def post_replacements(items, *, include_facts=False):
     """A revised post or OCR page can contain several observations. Never choose one by publication order."""
     grouped = defaultdict(list)
     for row in items:
-        if row["source"]["kind"] in ("post", "attachment_ocr"):
-            grouped[(source_identity(row["source"]), row["item"])].append(row)
+        source = row["source"]
+        if source["kind"] in ("post", "attachment_ocr"):
+            key = (source_identity(source), row["item"])
+            grouped[key].append(row)
+            # OCR requires an unambiguous page even if the same text reappears.
+            if include_facts and source["kind"] == "post":
+                grouped[(*key, source["fact_id"])].append(row)
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 
 
-def _with_previous(items, decisions, successors, adjacent):
+def replacement(source, item, posts, *, was_single):
+    """A changed fact id requires a single observation on both sides of the correction."""
+    key = (source_identity(source), item)
+    exact = posts.get((*key, source["fact_id"]))
+    if exact:
+        return exact
+    row = posts.get(key)
+    if row and (source["fact_id"] == row["source"]["fact_id"] or was_single):
+        return row
+    return None
+
+
+def prior_decisions(events):
+    """Only allow a changed fact ID when no later decision saw a non-unique source."""
+    # _events returns newest first. A comparison can establish ambiguity even when
+    # the post was not confirmed again, and vice versa. Never change the saved scope.
+    blocked = set()
+    for event in events:
+        if event["kind"] == "confirm":
+            keys = [event["subject_key"]]
+            single = keys if event.get("single_fact") else ()
+        elif event["kind"] == "resolve":
+            keys = event["scope"]["rows"]
+            single = event.get("single_rows", ())
+        else:
+            continue
+        eligible = set()
+        for key, source in zip(keys, event["sources"], strict=True):
+            ref = (source_identity(source), event["item"])
+            if key not in single:
+                blocked.add(ref)
+            elif ref not in blocked:
+                eligible.add(key)
+        yield event, eligible
+
+
+def _fact(source, item, successors):
+    if source["kind"] == "observation" and source["source_id"] in successors:
+        source = successors[source["source_id"]]["source"]
+    return source_identity(source), item, source["fact_id"]
+
+
+def prior_pairs(items, events, successors):
+    """Share the same current pair for reopening and missing-counterpart checks."""
+    if not any(e["kind"] == "resolve" for e in events):
+        return
     by_key = {row["key"]: row for row in items}
+    posts = post_replacements(items, include_facts=True)
+    seen = set()
+    for event, single in prior_decisions(events):
+        item = event["item"]
+        if event["kind"] != "resolve":
+            continue
+        pair = frozenset(_fact(s, item, successors) for s in event["sources"])
+        if pair in seen:
+            continue
+        seen.add(pair)
+        found = []
+        for key, source in zip(event["scope"]["rows"], event["sources"], strict=True):
+            row = by_key.get(key)
+            if source["kind"] == "observation":
+                row = row or successors.get(source["source_id"])
+            else:
+                row = row or replacement(source, item, posts, was_single=key in single)
+            found.append(row)
+        yield event, found
+
+
+def _with_previous(items, events, successors, adjacent):
     replaced = successors if successors is not None else {
         row["replaces"]: row for row in items if row.get("replaces")}
-    posts = post_replacements(items) if decisions else {}
-    for event in decisions.values():
-        found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation"
-                                     else posts.get((source_identity(src), event["item"])))
-                 for key, src in zip(event["scope"]["rows"], event["sources"], strict=True)]
+    for _, found in prior_pairs(items, events, replaced):
         if all(found) and found[0] is not found[1]:
             yield found[0], found[1], True
     for first, second in _pairs(items, adjacent):
@@ -189,7 +257,7 @@ def _with_previous(items, decisions, successors, adjacent):
 def comparisons(items, events=(), *, visible=None, successors=None, adjacent=None):
     decisions = {e["subject_key"]: e for e in events if e["kind"] == "resolve"}
     result = {}
-    for a, b, reopened in _with_previous(items, decisions, successors, adjacent):
+    for a, b, reopened in _with_previous(items, events, successors, adjacent):
         if visible is not None and (a["key"] not in visible or b["key"] not in visible):
             continue
         first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))

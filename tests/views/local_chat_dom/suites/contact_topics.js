@@ -75,9 +75,9 @@ async function checkContactTopics() {
 
 module.exports = [collected("1587 電話の相手と用件の版を分け、交代時は選択と遅延応答を破棄する", checkContactTopics)];
 
-async function checkGroupedContact(expired = false) {
+async function checkGroupedContact(expired = false, denied = "") {
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const methods = ["hcPost", "newRequestKey", "showNotice", "reviewAction", "patientApi", "readContacts"];
+  const methods = ["hcPost", "newRequestKey", "showNotice", "reviewAction", "patientApi", "readContacts", "invalidatePatient"];
   const saved = Object.fromEntries(methods.map(key => [key, sandbox[key]])), requests = [], notices = [];
   const patient = {patient_id: 1, name: "合成 甲", version: 1};
   const choices = {directions: {out: "こちらから"}, channels: {phone: "電話"}, open_results: ["waiting", "callback"]};
@@ -89,11 +89,13 @@ async function checkGroupedContact(expired = false) {
   sandbox.newRequestKey = () => "synthetic-receipt-001";
   sandbox.reviewAction = async () => true;
   sandbox.showNotice = text => notices.push(text);
+  sandbox.invalidatePatient = () => {hc.patient = null;};
   let historyReads = 0;
   sandbox.patientApi = async () => page;
   sandbox.readContacts = async () => {historyReads++; return {items: []};};
   sandbox.hcPost = async (op, body, {verify}) => {
     requests.push({op, body});
+    if (denied) throw Object.assign(Error(), {code: denied, fields: []});
     const items = body.topics.map((topic, i) => ({...topic, contact_id: 41 + i, next_staff_id: topic.next_staff_id ?? null,
       due_date: topic.due_date ?? "", due_time: topic.due_time ?? ""}));
     const record = {group_id: 41, patient_id: 1, items};
@@ -123,6 +125,12 @@ async function checkGroupedContact(expired = false) {
     field("result", 2).value = "skip";
     await form.onsubmit({preventDefault() {}});
     assert.equal(requests.length, 1);
+    if (denied) {
+      assert.equal(hc.patient, null);
+      assert.equal(form.querySelector("input"), null);
+      assert.doesNotMatch(content(form), /合成の返事|合成医院|用件7/);
+      return;
+    }
     assert.equal(requests[0].op, "contact.topics");
     const data = requests[0].body.topics;
     assert.equal(data.length, 2);
@@ -133,6 +141,23 @@ async function checkGroupedContact(expired = false) {
     button(form, "画面を更新する").onclick();
     await settle();
     assert.equal(requests.length, 1);
+    if (!expired) {
+      sandbox.patientApi = async () => {throw Error("合成の通信失敗");};
+      await button(form, "連絡履歴を確認").onclick();
+      assert.ok(button(form, "同じ内容で再送して確認"));
+      assert.equal(field("memo", 0).value, "合成の返事");
+      assert.equal(historyReads, 0);
+      sandbox.patientApi = async () => ({...page, recipient_version: "v2"});
+      const record = {thread_id: 7, patient_id: 1, recipient_kind: "organization", recipient_id: 1,
+        contacted_at: "2026-12-21T09:00", memo: "元の相手の履歴"};
+      sandbox.readContacts = async () => ({items: [{thread_id: 7, rows: [record,
+        {...record, patient_id: 2, memo: "別患者"}, {...record, recipient_id: 2, memo: "別の相手"}]}]});
+      await button(form, "もう一度読み込む").onclick();
+      await settle();
+      assert.match(content(form), /連絡先が変わりました[^]*元の相手の履歴/);
+      assert.doesNotMatch(content(form), /別患者|別の相手/);
+      assert.equal(requests.length, 1);
+    }
     await button(form, "同じ内容で再送して確認").onclick();
     assert.deepEqual(requests[0], requests[1]);
     if (expired) {
@@ -145,6 +170,7 @@ async function checkGroupedContact(expired = false) {
       button(form, "連絡履歴を確認").onclick();
       await settle();
       assert.equal(historyReads, 1);
+      assert.equal(button(form, "同じ内容で再送して確認"), null);
       assert.equal(field("due_time", 1).value, "14:00");
       assert.equal(restored, 0);
       return;
@@ -244,3 +270,8 @@ async function preserveCallWhileReversing() {
   }
 }
 module.exports.push(collected("1587 担当と期限の競合を反映し、別件取消後も元の受付番号で確認できる", preserveCallWhileReversing));
+
+for (const code of ["project_not_allowed", "not_qualified"]) {
+  module.exports.push(collected("通話を保存する権限を失ったときは入力と根拠を消す " + code,
+    () => checkGroupedContact(false, code)));
+}

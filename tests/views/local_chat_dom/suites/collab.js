@@ -233,8 +233,41 @@ async function checkTaskDueSettings(run) {
     const quick = build("task", {preset: {dueDate: after(3), dueTime: "15:30"}});
     await settle();
     assert.equal(field(quick, "due_date").value, after(3));
+    assert.equal(field(quick, "due_date").getAttribute("data-draft-clock"), null, "a visit date identifies its draft");
     assert.doesNotMatch(content(quick), /期限設定を取得できません/);
     quick.remove();
+
+    read = snapshot;
+    task.remove();
+    run("pageDrafts.delete(collabState.taskDraftsByActor.get(hc.actor))");
+    state.taskDraftsByActor.delete(home.actor);
+    const original = build("task", {});
+    host.append(original);
+    toggle(original, true); await settle();
+    const assign = (node, value) => {
+      const select = field(node, "assignee");
+      select.value = value;
+      select.onchange();
+    };
+    assign(original, "1");
+    original.remove();
+    const returned = build("task", {});
+    host.append(returned);
+    assign(returned, "");
+    enter(field(returned, "detail"), "合成の追記");
+    const automatic = field(returned, "due_date");
+    assert.equal(automatic.value, after(4));
+    assert.equal(automatic.draftChanged(), false, "returning from a tab must not persist the automatic date");
+    assert.notEqual(automatic.getAttribute("data-draft-clock"), null, "setting arrival must not change the draft key");
+    enter(automatic, after(4));
+    returned.remove();
+    const manual = build("task", {});
+    host.append(manual);
+    assert.equal(field(manual, "due_date").draftChanged(), true, "explicitly choosing the same day survives a tab switch");
+    const suggested = build("task", {preset: {sourceMessageId: 17}});
+    await settle();
+    assert.notEqual(field(suggested, "due_date").getAttribute("data-draft-clock"), null);
+    suggested.remove();
   } finally {
     run("trackEditor(hc.page.querySelector('.settings-form'), false); pageDrafts.delete(collabState.taskDraftsByActor.get(hc.actor))");
     state.taskDraftsByActor.clear();

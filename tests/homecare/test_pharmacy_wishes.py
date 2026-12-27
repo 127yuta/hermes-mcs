@@ -52,6 +52,32 @@ def test_wish_history_rechecks_source_and_current_use(db):
     assert not pharmacy_wishes.allowed_facts(db, w.patient, "plan", pharmacy_hearings.available(db, w.patient, "plan"))
 
 
+def test_wish_editor_rechecks_the_original_even_at_the_same_wish_revision(db):
+    w = World(db)
+    original = w.hear("自分で準備する")
+    other = w.hear("家族が準備する", speaker="family", name="合成家族甲")
+    ident = w.wish(original, summary="本人の希望", sharing="selected", purposes=["doctor"])
+    assert "current" not in w.read(select="1")
+    current = w.read(select="1", id=ident, revision=ident)
+    assert current["current"]["quote"] == "自分で準備する"
+    assert "doctor" in current["current"]["available_purposes"]
+    assert [item["fact_id"] for item in current["items"]] == [other]
+    homecare_memos.add(db, current["current"]["visit_id"], "元記録を訂正", actor=w.actor)
+    changed = w.read(select="1", id=ident, revision=ident)
+    retired = changed["current"]
+    assert changed["revision"] == ident and retired["stale"] and not retired["summary"]
+    assert "quote" not in retired and "available_purposes" not in retired
+    assert changed["items"] == current["items"]
+    next_id = w.wish(other, ident, sharing="internal", purposes=["plan"])
+    withdrawn = w.wish(None, next_id, response="withdrawn")
+    for inactive in (ident, next_id, withdrawn):
+        with pytest.raises(ValueError, match="version_conflict"):
+            w.read(select="1", id=inactive, revision=withdrawn)
+    w.allowed = set()
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        w.read(select="1", id=ident)
+
+
 def test_unasked_undecided_and_unstated_require_separate_records(db):
     w = World(db)
     w.wish(None, subject="patient", response="unasked")

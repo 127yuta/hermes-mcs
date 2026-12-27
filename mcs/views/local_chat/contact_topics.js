@@ -1,6 +1,10 @@
 "use strict";
 // A telephone checklist belongs to a single patient, recipient, operator and launch scope.
 const topicActor = () => hc.actor == null ? {} : {actor: hc.actor};
+function topicDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error?.status) || ["forbidden", "auth_required", "actor_required",
+    "not_qualified", "pharmacist_required", "role_not_allowed", "staff_inactive"].includes(error?.code);
+}
 function topicStaff(row) {
   if (row.next_staff_name && !hc.staff.some(person => person.staff_id === row.next_staff_id)) {
     return row.next_staff_name + "（職員ID " + row.next_staff_id + "）";
@@ -78,12 +82,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
       render(answer);
     } catch (error) {
       if (!valid()) return;
-      if (patientScopeDenied(error)) {reset(); return invalidatePatient();}
-      if ([401, 403].includes(error.status) || ["forbidden", "auth_required", "actor_required", "not_qualified"].includes(error.code)) {
-        reset();
-        root.append(note("サインインした職員と職種を確認してください。"));
-        return;
-      }
+      if (topicDenied(error)) {reset(); return invalidatePatient();}
       if (error.code === "version_conflict") {
         if (extra.thread) return load(extra.thread);
         chosen.clear();
@@ -267,24 +266,47 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   let sent = null, uncertain = false, historyOnly = false;
   const reload = () => patientApi("hc/contact-topics", {patient: id, recipient_kind: person.kind, recipient_id: person.id,
     ...topicActor(), selected: items.map(item => item.row.thread_id).join(",")});
+  function denied(error) {
+    if (!topicDenied(error)) return false;
+    sent = null;
+    actions.controls.disabled = true;
+    trackEditor(form, false);
+    form.replaceChildren();
+    invalidatePatient();
+    return true;
+  }
+  function retryButton() {
+    return el("button", "同じ内容で再送して確認", "button", {type: "button", onclick: () => {
+      if (!valid() || !form.isConnected || !uncertain || historyOnly || !sent) return;
+      actions.controls.disabled = false;
+      return send(sent).finally(() => {if (uncertain) actions.controls.disabled = true;});
+    }});
+  }
   async function history() {
     if (!valid() || !form.isConnected) return;
     actions.message.textContent = "連絡履歴を確認しています…";
-    let latest;
+    let latest, changed;
     try {
-      const current = await reload();
+      // Operator access is checked before the recipient. A retired recipient still has a recorded history.
+      try {changed = (await reload()).recipient_version !== page.recipient_version;}
+      catch (error) {
+        if (topicDenied(error) || error.code !== "version_conflict") throw error;
+        changed = true;
+      }
       if (!valid() || !form.isConnected) return;
-      if (current.recipient_version !== page.recipient_version) throw new Error();
       latest = await readContacts(id);
     } catch (error) {
       if (!valid() || !form.isConnected) return;
-      if (patientScopeDenied(error)) return invalidatePatient();
+      if (denied(error)) return;
       actions.message.replaceChildren(readProblem("履歴を確認できませんでした。入力と受付番号を残しています。", error, history));
+      if (!historyOnly) actions.message.append(retryButton());
+      actions.message.focus();
       return;
     }
     if (!valid() || !form.isConnected) return;
     delete actions.message.dataset.callPending;
-    actions.message.replaceChildren(el("p", "入力した日時と結果を履歴と照らし合わせてください。確認中の内容は再送しません。"));
+    actions.message.replaceChildren(el("p", "入力した日時と結果を履歴と照らし合わせてください。履歴を開くだけでは再送されません。"));
+    if (changed) actions.message.append(el("p", "連絡先が変わりました。連絡した当時の相手と用件の履歴を表示します。"));
     for (const topic of sent.body.topics) {
       const found = latest.items.find(item => item.thread_id === topic.thread_id);
       const rows = found?.rows?.filter(row => row.thread_id === topic.thread_id && row.patient_id === id &&
@@ -292,6 +314,7 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
       actions.message.append(el("strong", items.find(item => item.row.thread_id === topic.thread_id).row.purpose_label),
         rows.length ? contactHistory(rows, true) : el("p", "この用件の履歴を確認できませんでした。"));
     }
+    if (!historyOnly) actions.message.append(retryButton());
     actions.message.append(el("button", "連絡の記録に戻る", "text-button", {type: "button", onclick: () => {
       if (valid() && form.isConnected) return leaveEditors(form, saved);
     }}));
@@ -303,18 +326,14 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
     if (uncertain) {
       // Do not auto-resubmit. The same frozen payload and receipt are offered only in this session.
       actions.message.replaceChildren(el("p", "保存結果が不明です。内容を変えず、同じ受付番号で確認できます。"),
-        el("button", "同じ内容で再送して確認", "button", {type: "button", onclick: () => {
-          if (!valid() || !form.isConnected) return;
-          actions.controls.disabled = false;
-          return send(sent).finally(() => {if (uncertain) actions.controls.disabled = true;});
-        }}), el("button", "連絡履歴を確認", "text-button", {type: "button", onclick: history}));
+        retryButton(), el("button", "連絡履歴を確認", "text-button", {type: "button", onclick: history}));
       actions.message.focus();
       return;
     }
     let latest;
     try {latest = await reload();}
     catch (error) {
-      if (patientScopeDenied(error)) invalidatePatient();
+      if (!valid() || !form.isConnected || denied(error)) return "";
       if (error.code === "version_conflict") {submit.disabled = true; return "連絡先が変わりました。画面を更新して相手を選び直してください。";}
       return "用件を確認できませんでした。入力を残しています。画面を更新して確認してください。";
     }
@@ -364,6 +383,7 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   function send(request) {
     return actions.submit({op: "contact.topics", body: request.body, review: request.review,
       verify: data => verifiedTopicCall(data?.record, request.body),
+      onDenied: denied,
       onReviewChanged: uncertain ? null : () => {sent = null; return reconcile();},
       // Refusing a retry cannot establish what happened to the first write.
       hold: () => {historyOnly = uncertain;},
@@ -457,10 +477,9 @@ function patientContactsCard(patient, sheetCurrent) {
     let data = null, problem = null;
     try {data = await readContacts(id);} catch (error) {problem = error;}
     if (seq !== turn || !current()) return;
-    if (patientScopeDenied(problem)) return invalidatePatient();
+    if (topicDenied(problem)) return invalidatePatient();
     const previous = controls.querySelector(".contact-topics");
-    const keep = previous?.holdsCall() &&
-      ![401, 403].includes(problem?.status) && !["forbidden", "auth_required", "actor_required", "not_qualified"].includes(problem?.code);
+    const keep = previous?.holdsCall();
     const restore = !keep && controls.contains(document.activeElement);
     if (!keep) {
       controls.replaceChildren();

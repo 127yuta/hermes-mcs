@@ -49,7 +49,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
   actions.controls.append(grid, submit);
   form.append(actions.box);
   const reset = guardForm(form, label, inline ? dirty => {
-    actions.message.textContent = dirty ? "保存できていません。" : "";
+    actions.message.textContent = dirty ? "入力した内容は未登録です。" : "";
   } : null);
   if (draft) {
     // Only the caller knows the identity and version. Constructing a request here would run submit logic.
@@ -58,7 +58,17 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       if (input) input.dataset.noDraft = "true";
     }
     if (clock) grid.querySelector('[name="' + clock + '"]').dataset.draftClock = "true";
-    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)]);
+    // An outstanding worklist GET suspends registration, not ownership of an in-flight draft.
+    // A retired task may discard its own draft, but cannot save new values or restore it.
+    const owner = reload?.readBackRoot?.writeOwner;
+    const permitted = owner && reload.ownsDraft ? () => reload.ownsDraft() && owner.permitsDraft() &&
+      form.isConnected && reload.readBackRoot.contains(form) : inline?.current;
+    // Worklist refreshes replace clean forms. A pending draft removal must
+    // stay mounted, and its receipt must not clear a more recent edit.
+    if (owner) form.retainDraftRemoval = pending => {
+      if (!form.dataset.unsaved) trackEditor(form, pending, label + "の下書き");
+    };
+    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], permitted, owner?.editable);
   }
   form.onsubmit = event => {
     event.preventDefault();
@@ -80,13 +90,15 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
-      failure: inline ? error => "保存できていません。" + error.message : failure,
+      onDenied: reload?.onDenied, onReadBack: reload?.onReadBack, readBackRoot: reload?.readBackRoot,
+      failure: inline ? error => error.code === "outcome_unknown" ?
+        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";
         if (inline.once) actions.controls.disabled = true;
         const result = inline.saved(record);
-        if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()]);
+        if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()], inline?.current);
         return result;
       } : null,
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&

@@ -427,15 +427,33 @@ def _read_report_document(db, params, ctx):
         expected_version=_id(params.get("version")) if selected else None)}
 
 
+def _plan_print_actor(db, params, ctx):
+    """Use the issue route's live launch ceiling and staff rule on the paper's read snapshot."""
+    import homecare_api
+    import homecare_auth
+
+    if "issue_key" in params or "plan_id" not in params or "version" not in params:
+        raise ValueError("bad_request")
+    actor = _id(params["print_actor"])
+    session = ctx.actor_context or {}
+    if session.get("auth_method") == "session" and session.get("staff_id") != actor:
+        raise ValueError("actor_required")
+    with homecare_auth.bounded(homecare_api.launch_level(db, ctx.registry, ctx.actor_context)):
+        homecare_auth.require_level(WRITES["care-plan-document.issue"]["level"])
+    require_actor(db, actor)
+    return actor
+
+
 def _read_care_plan_document(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
+    proof = {"print_actor": _plan_print_actor(db, params, ctx)} if "print_actor" in params else {}
     if "issue_key" in params:
         actor = (ctx.actor_context or {}).get("staff_id") or _id(params.get("actor"))
         return {"receipt": plan_document.issue_status(
             db, _id(patient_id), _id(params.get("plan_id")), _id(params.get("version")), actor, params["issue_key"])}
-    return {"document": plan_document.render_html(
+    return {**proof, "document": plan_document.render_html(
         db, ctx.registry, _id(patient_id), allowed=ctx.allowed, use_draft=params.get("draft") == "1",
         plan_id=_id(params["plan_id"]) if "plan_id" in params else None,
         expected_version=_id(params["version"]) if "version" in params else None)}

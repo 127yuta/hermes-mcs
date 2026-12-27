@@ -107,3 +107,73 @@ async function checkPharmacyProblems() {
 }
 
 module.exports = [whenPharmacy(collected("1580 課題の根拠を開いて戻り、患者・職員の切替で破棄する", checkPharmacyProblems))];
+
+async function lateProblemRead(mode) {
+  const model = vm.runInContext("hc", sandbox), previous = {...model}, api = sandbox.patientApi;
+  const problem = {problem_id: 3, title: "合成の課題", version: 2, status: "tracking"};
+  const items = [1, 2].map(link_id => ({link_id, kind: "post", relation: "observation",
+    occurred: "2026-12-01", situation: "関連付けた抜粋" + link_id}));
+  const reads = [];
+  let finish;
+  sandbox.patientApi = async (route, params) => {
+    reads.push(route);
+    if (route === "hc/pharmacy/problems") return {items: [problem], closed_count: 0};
+    if (route === "hc/pharmacy/problem") return {problem, items, confirmed_at: 1795018702};
+    if (params.link === 2) return {source: {kind: "post", situation: "後から開いた原文"}};
+    return new Promise((resolve, reject) => {
+      finish = () => mode === "success" ? resolve({source: {kind: "post", situation: "最初の原文"}}) :
+        reject(Object.assign(new Error(), {offline: {status: 503}, changed: {code: "version_conflict"},
+          removed: {status: 404}, qualification: {code: "not_qualified"}}[mode] || {status: 403}));
+    });
+  };
+  Object.assign(model, {patient: 1, scope: "all", actor: 1, resident: false});
+  const box = sandbox.pharmacyProblems(1, () => true);
+  const outside = sandbox.el("button", "別の操作");
+  document.body.append(box, outside);
+  try {
+    await button(box, "課題を開く").onclick();
+    await button(box, problem.title).onclick();
+    const [first, second] = box.querySelectorAll("button").filter(b => content(b) === "原文を開く");
+    const pending = first.onclick();
+    const original = box.querySelector(".hc-form-row").children[0];
+    await second.onclick();
+    // remove() in the synthetic DOM detaches only the row. Its cell also
+    // loses isConnected in the browser.
+    assert.ok(!box.contains(original));
+    original.isConnected = false;
+    assert.match(content(box), /後から開いた原文/);
+    if (mode === "outside") outside.focus();
+    if (mode === "patient") model.patient = 2;
+    if (mode === "operator") model.actor = 2;
+    if (mode === "list") await button(box, "課題の一覧").onclick();
+    finish();
+    await pending;
+    assert.doesNotMatch(content(box), /最初の原文/);
+    if (mode === "list") {
+      assert.match(content(box), /追跡中の課題/);
+      assert.equal(button(box, "もう一度読み込む"), null);
+      return;
+    }
+    assert.equal(reads.length, 4);
+    if (["patient", "operator", "success", "offline"].includes(mode)) {
+      assert.match(content(box), /後から開いた原文/);
+      assert.equal(button(box, "もう一度読み込む"), null);
+      return;
+    }
+    assert.doesNotMatch(content(box), /関連付けた抜粋|後から開いた原文/);
+    assert.equal(button(box, "原文を開く"), null);
+    const retry = button(box, "もう一度読み込む");
+    assert.ok(retry);
+    assert.equal(document.activeElement, mode === "outside" ? outside : retry);
+    await retry.onclick();
+    assert.equal(reads.length, 5);
+    assert.match(content(box), /追跡中の課題/);
+  } finally {
+    box.remove(); outside.remove();
+    sandbox.patientApi = api;
+    Object.assign(model, previous);
+  }
+}
+for (const mode of ["denied", "changed", "removed", "qualification", "outside", "success", "offline", "list", "patient", "operator"]) {
+  module.exports.push(whenPharmacy(collected("1580 原文を続けて開いたときの遅延応答 " + mode, () => lateProblemRead(mode))));
+}

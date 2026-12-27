@@ -351,6 +351,10 @@ function dtGrid(view) {
   }
   return scroll;
 }
+function dtChangeReasons(view, item, version, owner) {
+  const panel = rxChangeReasons(view.patientId, item.prescription_id, version, item.position);
+  return rxChartReference(panel, view.patientId, view.current, view.card || owner);
+}
 function dtDetail(view) {
   const box = el("section", null, "dt-detail");
   box.setAttribute("aria-label", "選んだ印の詳細");
@@ -396,7 +400,7 @@ function dtDetail(view) {
       ["変化のきっかけ", (view.data.causes || []).filter(cause => cause.prescription_id === item.prescription_id)
         .map(cause => dtCauseName(view, cause)).join("\n")],
     ], [open, ...dtLinkAction(view, row, item)]);
-    if (rx?.version) box.append(rxChangeReasons(view.patientId, item.prescription_id, rx.version, item.position));
+    if (rx?.version) box.append(dtChangeReasons(view, item, rx.version, box));
   };
   view.showGap = (row, gap, label, mark) => {
     if (hasEditors(box)) return leaveEditors(box, () => view.showGap(row, gap, label, mark), {current: view.current});
@@ -555,7 +559,7 @@ function dtChanges(view) {
         if (item.switched_from && !item.changes?.length) what.push(`${item.switched_from.name} から ${item.drug_name} へ切り替え`);
         if (what.length) {
           const change = el("li", `${item.drug_name || row.name}：${what.join("、")}`);
-          if (rx.version) change.append(rxChangeReasons(view.patientId, item.prescription_id, rx.version, item.position));
+          if (rx.version) change.append(dtChangeReasons(view, item, rx.version, box));
           list.append(change);
         }
       }
@@ -960,7 +964,7 @@ function drugTimeline(patientId, current, readPart = api) {
   };
   const load = async (end, focusTo, focusKey = null, months = state.months) => {
     const turn = ++generation;
-    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart, nearGuard,
+    const view = {patientId, months, ...dtWindow(end, months), current, read: readPart, nearGuard, card: box,
       held: () => !!changedSource, reload: key => load(state.end, null, key)};
     const restorePeriod = () => {
       state.months = shown?.months || state.months;

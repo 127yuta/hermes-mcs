@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "同じ希望の変更と撤回が重なったときに古い発言を残さない",
+  "summary": "同じ希望の変更と撤回を続けて選んでも、先に開いた入力欄や遅れて届いた原記録で新しい入力が置き換わることはありません。未保存の入力があるときは、今の内容を確認してから次の操作に進めます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "入力せずに閉じた欄は開くたびに原記録を確認します。入力中の欄は閉じても内容を保ちます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_wishes.js",
+    "tests/views/local_chat_dom/suites/rx_wishes.js"
+  ]
+}

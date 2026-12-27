@@ -133,6 +133,65 @@ async function outcomeWrite() {
   } finally {host.remove(); h.restore();}
 }
 
+async function refusedAssessment(code, lostOnRead = false) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const panel = sandbox.proposalOutcomes({...proposal, version: 4});
+  const invalid = [];
+  panel.onReferenceInvalid = error => invalid.push(error);
+  document.body.append(panel);
+  try {
+    h.answers[route] = sample;
+    panel.open = true;
+    await panel.ontoggle();
+    button(panel, "再評価を記録").click();
+    await settle();
+    const form = panel.querySelector("form");
+    for (const [key, value] of Object.entries({target: "6:1", result: "uncertain", source_kind: "direct",
+      item: "合成の痛み", informant: "本人", evidence: "合成の再評価の根拠", observed_at: "2026-12-12T12:00"})) {
+      form.querySelector('[name="' + key + '"]').value = value;
+    }
+    form.dispatchEvent(new sandbox.Event("input"));
+    assert.ok(sandbox.hasEditors(panel));
+    h.writes["pharmacy/outcome.record"] = () => {
+      if (code === "http") panel.open = false; // closing while the server is deciding must not keep the denied editor
+      return code === "outcome_unknown" ? {unknown: true, data: {}} :
+        {ok: false, status: code === "http" ? 403 : 409, data: {error: code}};
+    };
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    const writes = () => h.posts.filter(([path]) => path.endsWith("outcome.record")).length;
+    const history = () => h.reads.filter(([path]) => path === route).length;
+    assert.equal(writes(), 1);
+    if (["outcome_unknown", "version_conflict"].includes(code)) {
+      assert.equal(invalid.length, 0);
+      assert.equal(history(), 1);
+      if (code === "outcome_unknown") {
+        assert.match(content(form), /保存結果を確認できません/);
+        assert.doesNotMatch(content(form), /保存できていません/);
+      }
+      assert.equal(form.querySelector('[name="evidence"]').value, "合成の再評価の根拠");
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(writes(), 1);
+      h.review(() => false);
+      await button(form, "画面を更新する").onclick();
+      assert.ok(form.isConnected && sandbox.hasEditors(panel));
+      h.review(() => true);
+      if (lostOnRead) h.answers[route] = () => {throw Object.assign(new Error(), {code: "project_not_allowed"});};
+      await button(form, "画面を更新する").onclick();
+      await settle();
+      assert.equal(history(), 2);
+    }
+    assert.equal(panel.querySelector("form"), null);
+    assert.ok(!sandbox.hasEditors(panel));
+    if (lostOnRead || !["outcome_unknown", "version_conflict"].includes(code)) {
+      assert.equal(invalid.length, 1);
+      assert.doesNotMatch(content(panel), /合成薬|合成の再評価の根拠/);
+      assert.equal(button(panel, "再評価を記録"), null);
+    }
+    assert.equal(writes(), 1);
+  } finally {panel.remove(); h.restore();}
+}
+
 async function outcomeInvalidation() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
@@ -266,7 +325,11 @@ async function outcomeProblem() {
   } finally {host.remove(); h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompleted review", previsitPlan)),
+module.exports = [
+  ...["project_not_allowed", "not_qualified", "http", "version_conflict", "outcome_unknown"].map(code =>
+    whenPharmacy(collected("1581 保存結果と権限の再照合 " + code, () => refusedAssessment(code)))),
+  whenPharmacy(collected("1581 再照会での権限失効", () => refusedAssessment("outcome_unknown", true))),
+  whenPharmacy(collected("1581 postponed visit keeps one uncompleted review", previsitPlan)),
   whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
   whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
   whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),

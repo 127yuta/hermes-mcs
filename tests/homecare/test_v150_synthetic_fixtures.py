@@ -248,3 +248,37 @@ def test_previsit_handoff_keeps_questions_sources_missing_measurements_and_guida
     assert initial["review_required"] and not guided["review_required"]
     assert guided["first_view"]["next_action"]["correct_rate"] is None
     assert guided["first_view"]["patient"]["correct_rate"] == 1
+
+
+def test_previsit_handoff_cli_excludes_unrun_values_and_preserves_measured_zero():
+    counts = ("round_trips", "taps", "scrolls", "wrong_patient", "misclicks", "hesitations", "lost_edits", "return_failures")
+    unavailable = dict(role="cover", experience="new", device="phone", case="A", order="AB", version="before",
+                       guided=False, first_view=dict(patient="correct", reference_day="not_run", next_action="unavailable"),
+                       results=["unavailable"] * 10, wait_ms=None, reading_ms=None, **dict.fromkeys(counts))
+    legacy = unavailable | dict.fromkeys(counts, 0) | dict(results=["not_run"] * 10, reading_ms=10, wait_ms=0, taps=4)
+    mixed = legacy | dict(results=["not_run", "unavailable"] * 5, lost_edits=1)
+    measured = legacy | dict(version="after", results=["timeout"] + ["not_run"] * 9, reading_ms=0, taps=0)
+    rows = [unavailable, legacy, mixed, measured, measured | dict(taps=None, reading_ms=40, wait_ms=None),
+            legacy | dict(version="after")]
+
+    def score(attempts):
+        return subprocess.run([sys.executable, str(ROOT / "scripts/development/score_previsit_handoff.py")],
+                              input="".join(json.dumps(row) + "\n" for row in attempts), text=True, capture_output=True)
+
+    response = score(rows)
+    assert response.returncode == 0, response.stderr
+    before, after = json.loads(response.stdout)
+    assert before["attempts"] == 3 and before["questions"] == 30
+    assert before["results"]["unavailable"] == before["results"]["not_run"] == 15
+    assert before["first_view"]["patient"]["tested"] == 3 and before["review_required"]
+    for field in counts:
+        assert before[field] is None and before["count_samples"][field] == {"n": 0, "missing": 3}
+    for field in ("reading_ms", "wait_ms"):
+        assert before[field] == {"n": 0, "missing": 3, "median": None, "p90": None}
+    assert all(row[k] is None for row in before["trials"] for k in (*counts, "reading_ms", "wait_ms"))
+    assert after["taps"] == 0 and after["count_samples"]["taps"] == {"n": 1, "missing": 2}
+    assert after["reading_ms"] == {"n": 2, "missing": 1, "median": 20, "p90": 40}
+    assert after["wait_ms"] == {"n": 1, "missing": 2, "median": 0, "p90": 0}
+    assert after["trials"][0]["taps"] == 0 and after["trials"][1]["taps"] is None
+    for invalid in (-1, False, "0"):
+        assert score([legacy | dict(taps=invalid)]).returncode != 0

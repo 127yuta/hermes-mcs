@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "使用・再評価の記録と介入回の更新を別々に照合",
+  "summary": "「生活と服薬」と「症状と頓用」で表示する日が異なっていても、同じ患者の使用・再評価の記録が更新されたかを照合できるようにしました。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "提案の一覧と介入回の詳細では、使用や評価の内容が同じでも、次の確認日が変わったことを区別できます。介入回の更新を照合する情報は、閲覧できる担当者にだけ返します。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_outcomes.py",
+    "mcs/homecare/pharmacy/pharmacy_rounds.py",
+    "tests/homecare/test_pharmacy_rounds.py"
+  ]
+}

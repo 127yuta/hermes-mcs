@@ -199,6 +199,99 @@ async function fallbackRefresh() {
   });
 }
 
+async function scopedStateOriginal() {
+  const changes = ["version_conflict", "view_key", "first_version", "cursor_scope_or_generation_changed", "cancel", "resume_cursor"];
+  const failures = ["initial", "detail", "close_initial", "close_detail", "resume", ...changes];
+  for (const failure of failures) await withVisit(async ({hc, patient, visit, data}) => {
+    const nested = ["detail", "version_conflict", "view_key", "close_detail"].includes(failure);
+    const changed = changes.includes(failure);
+    hc.scope = "mine";
+    hc.scopeResolved = {patients: [5], projects: [11]};
+    const rows = ["朝の支援", "夕方の支援", "夜の支援"].map((title, i) =>
+      ({...data.items[0], source: "state", key: String(i), revision: String(i), title}));
+    const observation = {text: "合成の支援抜粋", key: "a".repeat(64), label: "食事", needs_review: true,
+      source: {project_id: 11, revision: 1}};
+    const answer = {patient_id: 5, view_key: "first", available: true, status: "ok", items: [observation], rooms: {}};
+    const calls = [];
+    let denied = false, later, rejectRead;
+    sandbox.api = async (route, params) => {
+      if (route === "hc/pharmacy/onsite-checks") {
+        if (denied && failure === "resume_cursor") throw Object.assign(new Error(), {code: "cursor_scope_or_generation_changed"});
+        if (denied && failure === "resume") throw Object.assign(new Error(), {code: "project_not_allowed"});
+        return {...data, items: denied && failure === "cancel" ? rows.slice(0, 2) : rows, missing: []};
+      }
+      assert.equal(route, "hc/pharmacy/state-review");
+      calls.push({...params});
+      if (denied && failure.startsWith("close_")) return new Promise((_ok, reject) => {rejectRead = reject;});
+      if (denied && ["view_key", "first_version"].includes(failure)) return {...answer, key: params.detail, view_key: "second", original: {body_text: "別の版"}};
+      if (denied && ["version_conflict", "cursor_scope_or_generation_changed"].includes(failure)) throw Object.assign(new Error(), {code: failure});
+      if (denied && params.scope === "mine") throw Object.assign(new Error(), nested ?
+        {status: 403, code: "project_not_allowed"} : {code: "bad_scope"});
+      if (params.detail) return {...answer, key: params.detail, original: {body_text: "合成の原文"}};
+      if (calls.length === 3) return new Promise(resolve => {later = resolve;});
+      return answer;
+    };
+    const fallback = sandbox.el("div", "以前の申し送り");
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {fallback});
+    const mount = sandbox.el("div", null, "visit-run", panel, fallback);
+    let expired = false;
+    mount.expireVisit = () => {expired = true;};
+    document.body.append(mount);
+    try {
+      await settle();
+      const refs = panel.querySelectorAll(".review-evidence");
+      const read = ref => {ref.open = true; return ref.ontoggle();};
+      await read(refs[0]);
+      assert.deepEqual(calls[0], {patient: 5, scope: "mine", actor: 3});
+      await button(refs[0], "原文を開く").onclick();
+      assert.match(content(panel), /合成の原文/);
+      const detail = panel.querySelector(".onsite-line").querySelector("details");
+      detail.open = true;
+      detail.ontoggle();
+      const note = detail.querySelector('[name="note"]');
+      note.value = "合成の未保存入力";
+      const pending = read(refs[1]);
+      if (nested) await read(refs[2]);
+      denied = true;
+      if (failure === "cancel" || failure.startsWith("resume")) {
+        sandbox.trackEditor(note, true, "現地確認");
+        try {await panel.resumeChecks();}
+        finally {sandbox.trackEditor(note, false);}
+      } else {
+        const opening = nested ? button(refs[2], "原文を開く").onclick() : read(refs[2]);
+        if (failure.startsWith("close_")) {
+          await settle();
+          refs[2].open = false;
+          await refs[2].ontoggle();
+          rejectRead(Object.assign(new Error(), {code: "bad_scope"}));
+        }
+        await opening;
+      }
+      assert.ok(calls.every(p => p.scope === "mine" && p.actor === 3 && p.patient === 5));
+      if (changed) {
+        assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|別の版/);
+        later(answer);
+        await pending;
+        assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|別の版/);
+        assert.match(content(mount), /朝の支援/);
+        assert.equal(panel.querySelector('[name="note"]'), note);
+        assert.equal(note.value, "合成の未保存入力");
+        denied = false;
+        await read(refs[0]);
+        assert.match(content(panel), /合成の支援抜粋/);
+        return;
+      }
+      assert.ok(expired, failure);
+      assert.match(content(panel), /画面を更新してください/);
+      assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|朝の支援|以前の申し送り|3件/);
+      later(answer);
+      await pending;
+      await panel.resumeChecks();
+      assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|朝の支援|以前の申し送り|3件/);
+    } finally {mount.remove();}
+  });
+}
+
 async function movedVisit() {
   await withVisit(async ({node, data, calls}) => {
     const row = {...data.items[0], origin: 12, origin_day: "2026-11-05", current_visit_day: "2026-12-03",
@@ -374,6 +467,7 @@ async function previsitCount() {
 }
 
 module.exports = [
+  whenPharmacy(collected("onsite state originals retain scope and retire all stale evidence on denial", scopedStateOriginal)),
   whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
   whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
   whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),

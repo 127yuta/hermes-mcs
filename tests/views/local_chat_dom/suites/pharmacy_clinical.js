@@ -173,7 +173,7 @@ function checkUseGaps() {
   }
 }
 
-async function checkOutcomeRefresh() {
+async function withTimelines(check) {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
   try {
@@ -190,9 +190,9 @@ async function checkOutcomeRefresh() {
       content: "合成の提案", target_version: 1, lines: [{...use, line_kind: "prn"}], history: [use, review], version: 2};
     const daily = "hc/pharmacy/life-timeline", symptoms = "hc/pharmacy/symptoms";
     h.answers["hc/pharmacy/outcomes"] = () => ({items: [entry], count: 1, plans: []});
-    h.answers[daily] = () => ({day, patient_id, rules: [], exceptions: [], unmatched: [],
+    h.answers[daily] = () => ({day, patient_id, outcome_revision: String(entry.version), rules: [], exceptions: [], unmatched: [],
       items: [{...row, uses: entry.history[0].result === "used" ? [use] : [], reports: entry.history.slice(1)}]});
-    h.answers[symptoms] = () => ({patient_id, from: day, to: day, uses_available: true, timeline,
+    h.answers[symptoms] = () => ({patient_id, outcome_revision: String(entry.version), from: day, to: day, uses_available: true, timeline,
       coverage: {state: "missing"}, items: entry.history});
     h.writes["pharmacy/outcome.record"] = body => {
       const index = entry.history.findIndex(e => e.outcome_id === body.supersedes);
@@ -205,7 +205,7 @@ async function checkOutcomeRefresh() {
     host.append(left, right);
     for (const panel of [left, right]) {panel.open = true; await panel.ontoggle();}
     assert.match(content(right), /NRS 1/);
-    const save = async (parent, name, label, result, value) => {
+    const edit = async (parent, name, label, result, value) => {
       const child = find(parent, n => n.tagName === "summary" && n.textContent === name).parentNode;
       child.open = true; await child.ontoggle();
       find(child, n => n.tagName === "button" && n.textContent === label).click();
@@ -214,9 +214,21 @@ async function checkOutcomeRefresh() {
       form.querySelector('[name="result"]').value = result;
       form.querySelector('[name="reason"]').value = "合成の訂正";
       if (value) form.querySelector('[name="value"]').value = value;
+      form.dispatchEvent(new sandbox.Event("input"));
+      return form;
+    };
+    const save = async (...inputs) => {
+      const form = await edit(...inputs);
       await form.onsubmit({preventDefault() {}});
       await settle();
+      return form;
     };
+    await check({h, host, left, right, daily, symptoms, save, edit});
+  } finally {host.remove(); h.restore();}
+}
+
+async function checkOutcomeRefresh() {
+  await withTimelines(async ({h, left, right, daily, symptoms, save}) => {
     await save(right, "この使用回の再評価", "記録12を訂正", "worse", "6");
     for (const panel of [left, right]) {
       assert.match(content(panel), /NRS 6/);
@@ -227,10 +239,173 @@ async function checkOutcomeRefresh() {
     assert.match(content(right), /頓用の実使用は未確認/);
     assert.equal(h.posts.length, 2);
     for (const route of [daily, symptoms]) assert.equal(h.reads.filter(([r]) => r === route).length, 3);
-  } finally {host.remove(); h.restore();}
+  });
+}
+
+const assessment = ["この使用回の再評価", "記録12を訂正", "worse", "6"];
+const accessLost = () => Object.assign(new Error(), {code: "project_not_allowed", status: 403});
+
+async function deniedTimeline(where) {
+  await withTimelines(async ({h, host, left, right, symptoms, save}) => {
+    const child = panel => find(panel, n => n.tagName === "summary" && n.textContent === "この使用回の再評価").parentNode;
+    const basis = find(right, n => n.tagName === "summary" && n.textContent === "元の記録").parentNode;
+    h.answers[symptoms] = q => ({patient_id: 1, reference: q.detail, text: "合成の原文候補"});
+    basis.open = true;
+    await basis.ontoggle();
+    assert.match(content(basis), /合成の原文候補/);
+    if (where === "save") {
+      h.writes["pharmacy/outcome.record"] = () => ({ok: false, status: 403, data: {error: "not_qualified"}});
+      await save(right, ...assessment);
+    } else if (where === "basis") {
+      h.answers[symptoms] = () => {throw accessLost();};
+      await basis.ontoggle();
+    } else {
+      h.answers["hc/pharmacy/outcomes"] = () => {throw accessLost();};
+      const node = child(left);
+      node.open = true;
+      await node.ontoggle();
+    }
+    assert.doesNotMatch(content(host), /NRS 1|合成薬|合成の確認|使用記録 11|合成の原文候補/);
+    assert.match(content(host), /閲覧権限/);
+    assert.equal(host.querySelector(".visit-task-form"), null);
+    assert.equal(h.posts.length, where === "save" ? 1 : 0);
+  });
+}
+
+async function lateTimeline() {
+  await withTimelines(async ({h, left, right, daily, save}) => {
+    const read = h.answers[daily], stale = read();
+    let releaseOld, releaseNew;
+    h.answers[daily] = () => new Promise(resolve => {releaseOld = () => resolve(stale);});
+    const inFlight = left.ontoggle();
+    h.answers[daily] = () => new Promise(resolve => {releaseNew = () => resolve(read());});
+    const saved = save(right, ...assessment);
+    assert.ok(await Promise.race([saved, (async () => {await settle(); await settle(); await settle(); return false;})()]),
+      "保存の終了はもう一方の画面の応答を待たない");
+    assert.match(content(right), /NRS 6/);
+    releaseOld();
+    await inFlight;
+    assert.doesNotMatch(content(left), /NRS 1/);
+    releaseNew();
+    await settle();
+    assert.match(content(left), /NRS 6/);
+    assert.equal(h.posts.length, 1);
+  });
+}
+
+async function uncertainTimeline() {
+  await withTimelines(async ({h, left, right, save}) => {
+    const write = h.writes["pharmacy/outcome.record"];
+    h.writes["pharmacy/outcome.record"] = body => {write(body); return {unknown: true, data: {}};};
+    const form = await save(right, ...assessment);
+    assert.match(content(form), /保存結果を確認できません/);
+    await find(form, n => n.tagName === "button" && n.textContent === "画面を更新する").onclick();
+    await settle();
+    for (const panel of [left, right]) {
+      assert.match(content(panel), /NRS 6/);
+      assert.doesNotMatch(content(panel), /NRS 1/);
+    }
+    assert.equal(h.posts.length, 1);
+  });
+}
+
+async function newTimelineOwner() {
+  await withTimelines(async ({h, left, right, daily}) => {
+    const child = find(right, n => n.tagName === "summary" && n.textContent === assessment[0]).parentNode;
+    let refuse;
+    h.answers["hc/pharmacy/outcomes"] = () => new Promise((resolve, reject) => {refuse = () => reject(accessLost());});
+    child.open = true;
+    const pending = child.ontoggle();
+    h.model.actor = 2;
+    h.model.staff.push({...h.model.staff[0], staff_id: 2, name: "合成の交代職員"});
+    for (const parent of [left, right]) parent.refreshActorRead();
+    left.open = true;
+    await left.ontoggle();
+    const count = h.reads.filter(([route]) => route === daily).length;
+    refuse();
+    await pending;
+    assert.ok(left.open);
+    assert.match(content(left), /NRS 1/);
+    assert.doesNotMatch(content(right), /NRS 1|閲覧権限/);
+    assert.equal(h.reads.filter(([route]) => route === daily).length, count);
+  });
+}
+
+async function closedTimelineDenial() {
+  for (const side of ["left", "right"]) await withTimelines(async ({h, left, right, host, edit}) => {
+    const parent = side === "left" ? left : right;
+    let release;
+    h.writes["pharmacy/outcome.record"] = () => new Promise(resolve => {
+      release = () => resolve({ok: false, status: 403, data: {error: "project_not_allowed"}});
+    });
+    const form = await edit(parent, ...assessment);
+    const writing = form.onsubmit({preventDefault() {}});
+    await settle();
+    parent.open = false;
+    await parent.ontoggle();
+    assert.ok(parent.querySelector("form"));
+    release();
+    await writing;
+    await settle();
+    assert.doesNotMatch(content(host), /合成薬|NRS 1/);
+    assert.equal(host.querySelector("form"), null);
+    assert.match(content(host), /閲覧権限/);
+    assert.equal(h.posts.length, 1);
+  });
+}
+
+async function mixedTimeline() {
+  await withTimelines(async ({h, left, right, daily, symptoms, save}) => {
+    const old = structuredClone(h.answers[symptoms]()), write = h.writes["pharmacy/outcome.record"];
+    h.writes["pharmacy/outcome.record"] = body => {write(body); return {unknown: true, data: {}};};
+    const form = await save(right, ...assessment);
+    const read = h.answers[symptoms];
+    assert.equal(old.items[1].value, "1");
+    assert.equal(read().items[1].value, "6");
+    h.answers[symptoms] = () => old;
+    await find(form, n => n.tagName === "button" && n.textContent === "画面を更新する").onclick();
+    await settle();
+    h.answers[symptoms] = read;
+    for (const panel of [left, right]) {
+      assert.match(content(panel), /再評価の記録が変わりました/);
+      assert.doesNotMatch(content(panel), /NRS [16]/);
+    }
+    for (const name of [daily, symptoms]) assert.equal(h.reads.filter(([route]) => name === route).length, 2);
+    for (const panel of [left, right]) {
+      await find(panel, n => n.tagName === "button" && n.textContent === "もう一度読み込む").onclick();
+      await settle();
+      assert.match(content(panel), /NRS 6/);
+    }
+    assert.equal(h.posts.length, 1);
+  });
+}
+
+async function editingTimeline() {
+  await withTimelines(async ({h, left, right, save, edit}) => {
+    const form = await edit(left, "この提案の実施確認・再評価", "記録11を訂正", "unused");
+    left.open = false;
+    await left.ontoggle();
+    await save(right, ...assessment);
+    left.open = true;
+    await left.ontoggle();
+    assert.match(content(right), /NRS 6/);
+    assert.match(content(left), /再表示を保留/);
+    assert.equal(form.querySelector('[name="reason"]').value, "合成の訂正");
+    assert.ok(sandbox.hasEditors(left));
+    assert.equal(h.posts.length, 1);
+    sandbox.trackEditor(form, false);
+  });
 }
 
 module.exports = [
+  ...["read", "save", "basis"].map(where =>
+    whenPharmacy(collected("930 親と原文から権限外の使用回を外す " + where, () => deniedTimeline(where)))),
+  whenPharmacy(collected("930 閉じた時系列の保存拒否を両方へ反映", closedTimelineDenial)),
+  whenPharmacy(collected("930 再照会で異なる評価版を混ぜずに保留", mixedTimeline)),
+  whenPharmacy(collected("930 更新中の時系列に旧応答を戻さない", lateTimeline)),
+  whenPharmacy(collected("930 保存結果の再照会で両方の時系列を更新", uncertainTimeline)),
+  whenPharmacy(collected("930 同時編集中の別の入力を残す", editingTimeline)),
+  whenPharmacy(collected("930 交代前の拒否で次の職員の時系列を消さない", newTimelineOwner)),
   whenPharmacy(collected("930 refreshes both open timelines after a linked correction", checkOutcomeRefresh)),
   whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),

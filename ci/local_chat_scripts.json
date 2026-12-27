@@ -1963,6 +1963,7 @@
     "patientContactsCard",
     "topicActor",
     "topicCallForm",
+    "topicDenied",
     "topicStaff",
     "verifiedTopicCall"
    ],
@@ -1988,7 +1989,8 @@
      "guardForm",
      "leaveEditors",
      "newRequestKey",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "contacts.js": [
      "contactAdder",
@@ -2097,6 +2099,7 @@
      "ledgerIdentity",
      "openPatient",
      "patientRef",
+     "patientScopeDenied",
      "recordActions",
      "scopeAllowsPatient",
      "scopedRows",
@@ -2425,6 +2428,7 @@
    "name": "visit_run.js",
    "provides": [
     "VISIT_RUN_STEPS",
+    "resumeVisitCarryovers",
     "visitAccessLost",
     "visitPreparationPosts",
     "visitRunButton",
@@ -3785,7 +3789,8 @@
      "readProblem"
     ],
     "app.js": [
-     "api"
+     "api",
+     "readerMoved"
     ],
     "record_forms.js": [
      "field",
@@ -4281,11 +4286,13 @@
     "visitTimeReview",
     "visitTimeSpec",
     "visitWork",
+    "watchScheduleRotation",
     "weekStrip",
     "writeVisitPeriod"
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "boardTools",
      "chip",
      "el",
@@ -5583,7 +5590,9 @@
     "documentOperations",
     "documentProblem",
     "documentRecipientChange",
+    "documentRuleRecovery",
     "documentSaving",
+    "documentSourceButton",
     "documentSourceLink",
     "documentSourceRow",
     "documentSuggestionReader",
@@ -6028,6 +6037,9 @@
     ],
     "patient_sheet.js": [
      "previsitCheck"
+    ],
+    "pharmacy_discharge.js": [
+     "pharmacyDischarge"
     ]
    },
    "needs_at_load": {}
@@ -6076,9 +6088,6 @@
      "contactsEnabled",
      "readContacts"
     ],
-    "visit_run.js": [
-     "visitAccessLost"
-    ],
     "homecare.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
@@ -6094,6 +6103,7 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyReadPanel",
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_home_observations.js": [
@@ -6108,7 +6118,8 @@
      "matchingPanel"
     ],
     "pharmacy_state.js": [
-     "pharmacyStateBrief"
+     "pharmacyStateBrief",
+     "stateReferenceInvalid"
     ]
    },
    "needs_at_load": {}
@@ -7049,7 +7060,8 @@
      "field",
      "formValues",
      "guardForm",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "homecare.js": [
      "adder",
@@ -7090,8 +7102,11 @@
     "clinicalReferenceForm",
     "pharmacyWishes",
     "wishAccess",
+    "wishAction",
     "wishEditor",
+    "wishEntry",
     "wishLabel",
+    "wishMethod",
     "wishOrigin",
     "wishOriginLabel",
     "wishSpeaker",
@@ -7102,11 +7117,9 @@
     "ui_kit.js": [
      "card",
      "el",
+     "icon",
      "kv",
      "postTime"
-    ],
-    "app.js": [
-     "api"
     ],
     "editor_drafts.js": [
      "bindEditorDraft"
@@ -7114,7 +7127,8 @@
     "record_forms.js": [
      "field",
      "formValues",
-     "guardForm"
+     "guardForm",
+     "hasEditors"
     ],
     "homecare.js": [
      "hc",
@@ -7187,10 +7201,16 @@
     ],
     "record_forms.js": [
      "field",
-     "leaveEditors"
+     "leaveEditors",
+     "preserveEditors"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "patientWriteGuard"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_wishes.js": [
      "clinicalReferenceForm",
@@ -7675,6 +7695,7 @@
      "rxMentionReview"
     ],
     "pharmacy_change_impact.js": [
+     "rxChartReference",
      "rxImpactPanel"
     ]
    },
@@ -7687,6 +7708,7 @@
     "RX_IMPACT_STEP",
     "RX_IMPACT_WHY",
     "rxChangePanel",
+    "rxChartReference",
     "rxImpactClinical",
     "rxImpactDocument",
     "rxImpactEvidence",
@@ -7712,6 +7734,8 @@
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
+     "invalidatePatient",
+     "patientScopeDenied",
      "scopeAllowsPatient"
     ],
     "document_paper.js": [
@@ -7808,7 +7832,8 @@
      "siteToday"
     ],
     "pharmacy_parts.js": [
-     "pharmacyOpenRegister"
+     "pharmacyOpenRegister",
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -7906,6 +7931,7 @@
     "dtCauseJoin",
     "dtCauseLines",
     "dtCauseName",
+    "dtChangeReasons",
     "dtChanges",
     "dtCompare",
     "dtContextMark",
@@ -8020,6 +8046,9 @@
      "rxComparisonLabel",
      "rxDose",
      "rxLineCount"
+    ],
+    "pharmacy_change_impact.js": [
+     "rxChartReference"
     ],
     "pharmacy_change_reasons.js": [
      "rxChangeReasons"
@@ -8423,7 +8452,9 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
+     "preserveEditors",
      "staffOptionLabel"
     ],
     "patient_visits.js": [
@@ -8438,6 +8469,7 @@
      "scopeAllowsPatient"
     ],
     "pharmacy_parts.js": [
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_editor.js": [
@@ -8545,6 +8577,7 @@
     "stateDetails",
     "stateEdition",
     "stateMethods",
+    "stateReferenceInvalid",
     "stateResolutions",
     "stateRoles",
     "stateScenes",
@@ -8575,6 +8608,7 @@
      "leaveEditors"
     ],
     "homecare.js": [
+     "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
      "patientScopeDenied",
@@ -8582,6 +8616,7 @@
      "recordActions"
     ],
     "pharmacy_parts.js": [
+     "pharmacyReferenceDenied",
      "rxPatient"
     ],
     "pharmacy_editor.js": [
@@ -8972,6 +9007,7 @@
     "HEARING_RESERVED",
     "HEARING_USES",
     "hearingButton",
+    "hearingEntry",
     "hearingInfo",
     "hearingOrigin",
     "hearingPanel",
@@ -8996,6 +9032,7 @@
      "changedField",
      "editingControls",
      "focusChangedEditor",
+     "formProblems",
      "formValues",
      "hasEditors",
      "leaveEditors",
@@ -9368,6 +9405,7 @@
     "visitReportForm",
     "visitReportKeptProblem",
     "visitReportMaker",
+    "visitReportMissingFinding",
     "visitReportOpenVisit",
     "visitReportPeriod",
     "visitReportPeriodCheck",
@@ -9451,6 +9489,7 @@
     ],
     "document_paper.js": [
      "carePaper",
+     "documentBlank",
      "documentPaper",
      "documentPaperTitle",
      "documentRecipientKey",
@@ -9463,6 +9502,7 @@
      "documentControlText",
      "documentEditor",
      "documentEditors",
+     "documentEvidenceCheck",
      "documentHasEdits",
      "documentIntent",
      "documentKinds",

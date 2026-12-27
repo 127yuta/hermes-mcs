@@ -5,8 +5,8 @@ const {collected, whenPharmacy} = require("../registry");
 const {visitParts} = require("./visit_parts");
 const {rxWorkspaceHarness} = require("../rx_support");
 
-async function scenario(test) {
-  const h = rxWorkspaceHarness({pharmacist: true});
+async function scenario(test, {pharmacist = true} = {}) {
+  const h = rxWorkspaceHarness({pharmacist});
   const assignment = h.model.assignmentRevision;
   const visit = {visit_id: 7, patient_id: 1, visit_date: "2026-12-10", version: 3};
   const fact = {fact_id: 11, version: 1, quote: "🌱勤務変更、朝に支援", purposes: ["doctor", "care_manager"]};
@@ -14,13 +14,18 @@ async function scenario(test) {
     targets: ["doctor", "care_manager"].map((purpose, i) => ({purpose, office: i ? "居宅" : "医院", target_id: i + 4,
       target_version: 3, field: "key_message", label: "一番伝えたいこと", value: i ? "居宅への追記" : "以前の入力",
       token: String(i).repeat(64), ranges: [[6, 10]]}))};
+  if (!pharmacist) {
+    fact.purposes = ["record"];
+    data.targets = [{purpose: "record", target_id: 0, target_version: 0, field: "support", label: "服薬支援",
+      value: "", token: "a".repeat(64), ranges: [[0, [...fact.quote].length]]}];
+  }
   let valid = true, invalidations = 0;
   const old = sandbox.navBadgesStale, previousKey = sandbox.newRequestKey;
   sandbox.newRequestKey = () => "synthetic-only-0001";
   sandbox.navBadgesStale = () => {};
   h.answers["hc/pharmacy/hearing-reuse"] = () => data;
   const open = () => sandbox.hearingReuse({patient: 1, visit, fact, guard: () => valid, invalidate: () => invalidations++,
-    refresh: () => {}, labels: {doctor: "医師", care_manager: "ケアマネ"},
+    refresh: () => {}, labels: {doctor: "医師", care_manager: "ケアマネ", record: "訪問記録"},
     button: (text, onclick) => sandbox.el("button", text, "", {type: "button", onclick})});
   const view = open();
   document.body.append(view);
@@ -245,6 +250,38 @@ async function missedBeforeVisitChange() {
   });
 }
 
+async function clerkRecordAfterVisitChange() {
+  await scenario(async ({h, view, data, open}) => {
+    button(view, "選んだ箇所を全文引用する").onclick();
+    h.writes["pharmacy/hearing-reuse.save"] = () => ({unknown: true});
+    await button(view, "下書きに追記").onclick();
+    const [, op] = h.posts[0];
+    view.remove();
+    data.visit.version++;
+    data.targets[0].token = "b".repeat(64);
+    h.answers["hc/pharmacy/hearing-reuse"] = params => {
+      if (!params.operation_id) return data;
+      assert.deepEqual([params.actor, params.operation_id, params.version], [h.model.actor, op.operation_id, 3]);
+      return {patient_id: 1, visit: data.visit, fact_id: 11, record: null, status: "not_applied",
+        operation_id: op.operation_id, version: 1, requested_version: 3};
+    };
+    const again = open();
+    document.body.append(again);
+    try {
+      again.open = true;
+      await again.ontoggle();
+      assert.match(content(again), /訪問記録への変更は保存されていません/);
+      assert.doesNotMatch(content(again), /同じ内容を再送|勤務変更|ケアマネ|医師/);
+      assert.equal(h.reads.length, 2);
+      await button(again, "最新の訪問で選び直す").onclick();
+      const latest = again.querySelector("select");
+      assert.equal(latest.value, "");
+      assert.equal(document.activeElement, latest);
+      assert.equal(h.posts.length, 1);
+    } finally {sandbox.trackEditor(again, false); again.remove();}
+  }, {pharmacist: false});
+}
+
 async function changingActor() {
   await scenario(async ({h, view, leave}) => {
     button(view, "引用する　朝に支援").onclick();
@@ -465,4 +502,4 @@ async function chooseRemovedAgain() {
   });
 }
 
-module.exports = [missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [clerkRecordAfterVisitChange, missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "介入を絞り込んだ後と通信断の後も同じ位置から確認を再開",
+  "summary": "介入を絞り込んだときやページを移ったときは、該当する件数の位置から読み進められます。期間を変更したり別の項目へ移ったりしても、遅れた応答に操作を妨げられません。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "通信が切れた場合は「もう一度読み込む」で同じ版の介入やページを確認できます。記録の版や閲覧範囲が変わった場合は、以前の患者や介入を指定せず、同じ期間と条件で一覧を読み直します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_interventions.js",
+    "tests/views/local_chat_dom/suites/rx_interventions.js"
+  ]
+}

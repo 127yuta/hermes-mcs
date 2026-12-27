@@ -386,7 +386,8 @@ def visit_contacts(db, visit_ids):
                                   "ask_before_done": bool(ask) and state in PENDING_STATES}
         if rows:
             last = rows[-1]
-            out[visit["visit_id"]].update(result_label=RESULTS.get(last["result"], ""), contacted_at=last["contacted_at"],
+            out[visit["visit_id"]].update(last_id=last["contact_id"], result_label=RESULTS.get(last["result"], ""),
+                                          contacted_at=last["contacted_at"],
                                           recipient_name=last["recipient_name"])
     return out
 
@@ -499,9 +500,21 @@ def record_visits_tx(db, registry, target, values, *, actor, patients=None):
         raise records.InvalidFields(sorted(set(bad)))
     contact = {field: values[field] for field in _VISIT_FIELDS if field in values}
     saved, call_id = [], None
-    for visit in _planned_visits(db, target, patients):
-        previous = _linked(db, [visit["visit_id"]]).get(visit["visit_id"])
-        last = _last(db, previous[-1]["thread_id"]) if previous else None
+    planned = _planned_visits(db, target, patients)
+    linked = _linked(db, [visit["visit_id"] for visit in planned])
+    latest = {ident: _last(db, rows[-1]["thread_id"]) for ident, rows in linked.items()}
+    # An undecided call need not change the visit version. Bind every displayed tail, including no call yet.
+    if "expected_contacts" in target:
+        expected = target["expected_contacts"]
+        if (not isinstance(expected, dict) or set(expected) != {str(v["visit_id"]) for v in planned}
+                or any(type(value) is not int or value < 0 for value in expected.values())):
+            raise records.InvalidFields(["expected_contacts"])
+        for visit in planned:
+            last = latest.get(visit["visit_id"])
+            if expected[str(visit["visit_id"])] != (last["contact_id"] if last else 0):
+                raise Conflict("version_conflict")
+    for visit in planned:
+        last = latest.get(visit["visit_id"])
         after = _decide(db, registry, visit, decision, move, actor=actor,
                         expected_leaves_round=target.get("expected_leaves_round"))
         row = _add(db, registry, visit["patient_id"], contact if last else {**contact, "purpose": _VISIT_PURPOSE}, last,
@@ -676,12 +689,19 @@ def _shown(row, registry, names):
             "next_staff_name": names.get(row["next_staff_id"], "")}
 
 
-def for_patient(db, registry, patient_id, *, today=None):
+def for_patient(db, registry, patient_id, *, today=None, visit_id=None):
     """One patient's matters, the latest first, each with every record it has, and whom staff may contact now."""
     today = today or visits.site_today()
     whom = recipients(db, patient_id, today=today)
     threads, reversals, ended = {}, {}, {}
-    for row in map(dict, db.execute("SELECT * FROM contact_logs WHERE patient_id=? ORDER BY contact_id DESC", (patient_id,))):
+    # Select the whole visit thread (including reversals), before the ordinary history limit.
+    query = "SELECT * FROM contact_logs WHERE patient_id=?"
+    args = (patient_id,)
+    if visit_id is not None:
+        query += (" AND thread_id IN (SELECT c.thread_id FROM contact_log_visits l "
+                  "JOIN contact_logs c USING(contact_id) WHERE l.visit_id=? AND c.patient_id=?)")
+        args += (visit_id, patient_id)
+    for row in map(dict, db.execute(query + " ORDER BY contact_id DESC", args)):
         if row["reverses_id"]:
             reversals[row["reverses_id"]] = row
         elif row["settles_id"]:
@@ -691,10 +711,11 @@ def for_patient(db, registry, patient_id, *, today=None):
     names, last = _staff_names(db), {}
     for thread_id, rows in threads.items():
         last[thread_id] = next((row for row in rows if row["contact_id"] not in reversals), None)
+    visit_filter = " AND l.visit_id=?" if visit_id is not None else ""
     of_visit = {row["contact_id"]: dict(row) for row in db.execute(
         "SELECT l.contact_id,l.visit_date,l.start_time,v.status,(SELECT count(*) FROM contact_log_visits o "
         "WHERE o.call_id=l.call_id) AS call_size FROM contact_log_visits l JOIN visits v USING(visit_id) "
-        "WHERE v.patient_id=?", (patient_id,))}
+        "WHERE v.patient_id=?" + visit_filter, (patient_id, visit_id) if visit_filter else (patient_id,))}
     over = {row["thread_id"] for row in last.values()
             if row and of_visit.get(row["contact_id"], {}).get("status", "planned") != "planned"}
     waiting = [row for row in last.values() if row and row["result"] in OPEN and row["thread_id"] not in over]

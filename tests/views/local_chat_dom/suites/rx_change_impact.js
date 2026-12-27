@@ -1,8 +1,8 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, sandbox, content} = require("../runtime");
+const {document, sandbox, content, button, settle} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {rxWorkspaceHarness} = require("../rx_support");
+const {rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
 
 const route = "hc/pharmacy/change-impact";
 const ref = {patient_id: 1, prescription_id: 2, version: 3, issued_on: "2026-10-03", institution: "合成医院"};
@@ -145,7 +145,79 @@ async function deniedSibling() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function deniedParent(kind, code, switchTo = "", embedded = false) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const rx = rxPreviousRecord(ref);
+  const original = sandbox.invalidatePatient, oldPage = h.model.page;
+  const host = sandbox.el("div");
+  let finish, invalidated = 0;
+  document.body.append(host);
+  const clock = h.run("Date"), now = clock.now;
+  clock.now = () => Date.UTC(2026, 11, 24, 3);
+  h.model.page = embedded ? sandbox.el("div") : host;
+  sandbox.invalidatePatient = () => {invalidated++; host.replaceChildren();};
+  try {
+    const residual = {kind: "residual", id: 3, version: 1, group: "unknown", reasons: ["unrecorded"]};
+    h.answers[route] = params => params.detail ? new Promise((_, reject) => {
+      finish = () => reject(Object.assign(new Error("合成の失敗"), {code}));
+    }) : {...page, prescription_id: params.prescription, version: params.version, items: [residual]};
+    const current = () => true;
+    let parent;
+    if (kind === "history") {
+      parent = sandbox.rxEntry(rx, () => {}, "read", null, current);
+      host.append(parent);
+      await open(parent);
+      assert.match(content(parent), /この処方で調剤/);
+    } else {
+      const sample = require("../../../fixtures/drug_timeline_reply.json").reply;
+      const timeline = JSON.parse(JSON.stringify(sample));
+      timeline.prescriptions = timeline.prescriptions.map(row => ({...row, patient_id: 1, institution: ref.institution}));
+      h.answers["hc/pharmacy/change-reasons"] = params => ({...ref, prescription_id: params.prescription,
+        version: params.version, current_version: params.version, items: [], observations: [], sources: []});
+      parent = sandbox.drugTimeline(1, current, async () => ({timeline}));
+      host.append(parent);
+      await button(parent, "年表を開く").onclick();
+      await settle();
+      if (kind === "timeline") parent.querySelectorAll(".dt-hit").find(hit => hit.fill.className.includes("dt-bar")).onclick();
+      parent = parent.querySelector(kind === "timeline" ? ".dt-detail" : ".dt-changes");
+      await open(parent.querySelector("details"));
+    }
+    const panel = parent.querySelectorAll("details").find(node =>
+      node.querySelector("summary")?.textContent === "処方の変更で見直す箇所");
+    await open(panel);
+    assert.match(content(host), /合成医院/);
+    const pending = open(panel.querySelector("details"));
+    if (switchTo) h.model[switchTo] = 2;
+    finish();
+    await pending;
+    if (!switchTo && ["project_not_allowed", "bad_scope"].includes(code)) {
+      assert.equal(invalidated, embedded ? 0 : 1);
+      assert.doesNotMatch(content(host), /合成医院|見本錠|合成薬|調剤|印刷/);
+    } else {
+      assert.equal(invalidated, 0);
+      assert.match(content(host), /合成医院/);
+      if (code === "offline") assert.match(content(panel), /参照先を確認できませんでした/);
+      if (code === "pharmacist_required") assert.doesNotMatch(content(panel), /残薬の活用/);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {
+    clock.now = now;
+    sandbox.invalidatePatient = original;
+    h.model.page = oldPage;
+    host.remove();
+    h.restore();
+  }
+}
+
 module.exports = [
+  ...["history", "timeline", "changes"].map(kind => whenPharmacy(collected("1586 patient scope denial in " + kind,
+    () => deniedParent(kind, kind === "changes" ? "bad_scope" : "project_not_allowed")))),
+  whenPharmacy(collected("1586 distinguish connection loss, operator and patient changes", async () => {
+    for (const kind of ["history", "timeline"]) await deniedParent(kind, "bad_scope", "", true);
+    await deniedParent("history", "offline");
+    await deniedParent("history", "pharmacist_required");
+    for (const key of ["actor", "patient"]) await deniedParent("history", "project_not_allowed", key);
+  })),
   whenPharmacy(collected("1586 qualification loss clears sibling and delayed comparisons", deniedSibling)),
   whenPharmacy(collected("1586 transmitted edition belongs to the original prescription", originalInquiry)),
   whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),

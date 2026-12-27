@@ -20,9 +20,8 @@ async function scenario(check) {
   try {await check({hc, visit, handoff, box, data, calls, open});}
   finally {
     box.remove();
+    for (const key of ["assignmentRevision", "readOnly"]) if (!Object.hasOwn(before, key)) delete hc[key];
     Object.assign(hc, before);
-    // The revision only exists after the first assignment change.
-    if (!Object.hasOwn(before, "assignmentRevision")) delete hc.assignmentRevision;
     sandbox.api = api;
   }
 }

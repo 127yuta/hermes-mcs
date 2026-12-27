@@ -993,15 +993,116 @@ async function checkEditorDraftComposition() {
   await draftCompositionInTabs(false, true);
 }
 
-async function draftCompositionInTabs(inPanel, parked = false) {
+async function checkDraftRecovery() {
+  await draftCompositionInTabs(false, false, async ({field, form, emit, calls}) => {
+    field.value = "先に入力した合成記録";
+    emit("input");
+    await settle();
+    const restore = button(form, "下書きを復元");
+    assert.ok(restore.hidden);
+    assert.match(content(form), /今の入力は未保存/);
+    restore.click();
+    emit("focusout");
+    await runTimers();
+    assert.equal(field.value, "先に入力した合成記録");
+    assert.deepEqual(calls.map(c => c.op), ["read"]);
+    field.value = ""; emit("input");
+    assert.ok(!restore.hidden && !restore.disabled);
+    const discard = button(form, "前の下書きを破棄");
+    emit("compositionstart");
+    discard.click();
+    assert.ok(discard.disabled && restore.disabled);
+    field.draftInvalid = () => true;
+    emit("compositionend");
+    discard.click();
+    await settle();
+    assert.match(content(form), /入力途中/);
+    assert.equal(calls.length, 1);
+    delete field.draftInvalid;
+    field.value = "新しい合成記録"; emit("input");
+    button(form, "今の入力で置き換える").click();
+    await settle();
+    assert.deepEqual(calls.map(c => c.op), ["read", "save"]);
+    assert.equal(calls[1].version, "a".repeat(64));
+    assert.equal(calls[1].value, JSON.stringify([[0, field.value]]));
+    assert.match(content(form), /一時保存済み（未登録）/);
+    assert.equal(document.activeElement, field);
+  });
+  for (const choice of ["today", "explicit", "default"]) {
+    await draftCompositionInTabs(false, false, async ({field, detail, form, emit, calls}) => {
+      let manual = false;
+      field.draftChanged = () => manual;
+      field.value = "2030-03-05";
+      await settle();
+      const restore = button(form, "下書きを復元");
+      assert.equal(restore.hidden, false);
+      if (choice !== "default") {
+        manual = true;
+        if (choice === "today") field.value = "2030-03-01";
+        emit("input");
+        assert.equal(restore.hidden, true, "an explicit choice of the original date counts as an edit");
+        restore.click();
+        assert.equal(calls.length, 1);
+      } else {
+        detail.value = "合成の依頼";
+        emit("input");
+      }
+      const date = manual ? [[0, field.value]] : [];
+      button(form, "今の入力で置き換える").click();
+      await settle();
+      assert.equal(calls[1].value, JSON.stringify(manual ? date : [[1, detail.value]]));
+      detail.value = "合成の追記";
+      detail.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      emit("focusout");
+      await runTimers();
+      assert.equal(calls[2].value, JSON.stringify([...date, [1, detail.value]]), choice);
+    }, true);
+  }
+  for (const change of ["input", "patient", "actor", "assignmentRevision", "version", "offline", "parked"]) {
+    await draftCompositionInTabs(false, false, async ({hc, field, form, emit, calls}) => {
+      await settle();
+      let finish;
+      sandbox.csrfPost = async (path, body) => new Promise(resolve => {
+        calls.push(body);
+        finish = () => resolve(change === "offline" ? {ok: false, status: 503} :
+          {ok: true, data: {version: (change === "version" ? "b" : "a").repeat(64), value: '[[0,"以前の合成記録"]]'}});
+      });
+      const discard = button(form, "前の下書きを破棄");
+      const checking = button(form, "下書きを復元").onclick();
+      await settle();
+      assert.ok(discard.disabled);
+      assert.match(content(form), /下書きを確認中/);
+      discard.click();
+      if (change === "parked") document.createElement("div").append(form);
+      else if (change === "input") {field.value = "確認中の入力"; emit("input");}
+      else if (!["version", "offline"].includes(change)) hc[change] = (hc[change] || 0) + 1;
+      finish(); await checking;
+      assert.deepEqual(calls.map(c => c.op), ["read", "read"]);
+      assert.equal(field.value, change === "input" ? "確認中の入力" : "");
+      if (change === "parked") {
+        document.body.append(form);
+        assert.equal(button(form, "下書きを復元").disabled, false);
+      }
+      if (change === "input") assert.match(content(form), /今の入力は未保存/);
+      if (change === "offline") assert.match(content(form), /取得できません/);
+      if (change === "version") assert.match(content(form), /状態を確認できません/);
+    });
+  }
+}
+
+async function draftCompositionInTabs(inPanel, parked = false, check = null, withDetail = false) {
   const hc = vm.runInContext("hc", sandbox), before = {...hc}, focus = document.activeElement;
   const initialConnect = globalThis.connectByParent;
   const previous = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
     TextEncoder: sandbox.TextEncoder, csrfPost: sandbox.csrfPost};
   const form = document.createElement("form"), field = document.createElement("textarea"), calls = [];
   // Only select elements have options. The runtime has no bare [data-*] presence selector.
-  Object.defineProperty(field, "options", {value: undefined});
-  field.hasAttribute = name => field.getAttribute(name) !== null;
+  const detail = withDetail ? document.createElement("textarea") : null;
+  if (withDetail) field.value = "2030-03-01";
+  for (const input of [field, detail].filter(Boolean)) {
+    Object.defineProperty(input, "options", {value: undefined});
+    input.hasAttribute = name => input.getAttribute(name) !== null;
+  }
   form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) :
     Element.prototype.matches.call(form, selector);
   const panel = document.createElement("div");
@@ -1009,6 +1110,7 @@ async function draftCompositionInTabs(inPanel, parked = false) {
   panel.matches = selector => selector === '[role="tabpanel"]' ? panel.getAttribute("role") === "tabpanel" :
     Element.prototype.matches.call(panel, selector);
   panel.append(field);
+  if (detail) panel.append(detail);
   form.append(panel);
   document.body.append(form);
   const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
@@ -1028,6 +1130,7 @@ async function draftCompositionInTabs(inPanel, parked = false) {
     sandbox.bindEditorDraft(form, ["record", "patient", 7]);
     assert.equal(calls.length, 0);
     emit("focusin");
+    if (check) return await check({hc, field, detail, form, emit, calls});
     const strip = document.createElement("div"), tab = document.createElement("button");
     strip.setAttribute("role", "tablist");
     strip.append(tab);
@@ -1078,6 +1181,7 @@ async function draftCompositionInTabs(inPanel, parked = false) {
     form.remove();
     globalThis.connectByParent = initialConnect;
     document.activeElement = focus;
+    if (!("assignmentRevision" in before)) delete hc.assignmentRevision;
     Object.assign(hc, before);
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete sandbox[key]; else sandbox[key] = value;
@@ -2591,6 +2695,7 @@ module.exports = [
   direct(checkEditorDraftTransport),
   direct(checkEditorDiscardRecovery),
   direct(checkEditorDraftComposition),
+  direct(checkDraftRecovery),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),
   direct(checkMemoEditor),

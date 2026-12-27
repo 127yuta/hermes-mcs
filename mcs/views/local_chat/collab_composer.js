@@ -516,6 +516,9 @@ function buildComposer(kind, {onCreated, preset = null}) {
   if (task && !quick && !pageDrafts.has(draft) && !draft.pending) {
     draft.dueDate = initial.dueDate;
     draft.dueState = "";
+  } else if (task && ["default", "unavailable"].includes(draft.dueState)) {
+    // A tab switch rebuilds the form, but the retained draft already resolved its default.
+    initial.dueDate = draft.dueDate;
   }
   const owner = quick ? el("dialog", null, "action-review compose-dialog", {"aria-label": caption})
     : el("details", null, "card collab-composer", {open: Boolean(draft.open)});
@@ -816,6 +819,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
     dueRead = read;
   }
   if (task) {
+    // Focus may precede or follow the settings read. Only a preset date identifies the source.
+    if (!preset?.dueDate) editor.date.setAttribute("data-draft-clock", "");
+    // An asynchronously supplied default is not an edit. Explicitly choosing even today's date is.
+    editor.date.draftChanged = () => draft.dueState === "manual" || editor.date.value !== initial.dueDate;
     editor.date.onchange = () => {
       if (!active()) return;
       dueRead = null;

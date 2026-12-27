@@ -517,7 +517,10 @@ async function checkSharedWorkstation() {
     for (const [answer, status, code] of [
       [{ok: false, status: 403, headers: {get: () => null}, json: async () => ({error: "login_not_allowed"})}, 403, "login_not_allowed"],
       [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new SyntaxError("not JSON");}}, 200, undefined],
-      // A body cut off mid-read is a lost connection: no status, so a shared PC keeps waiting instead of locking.
+      // A rejected read remains rejected even when the body is lost.
+      ...[403, 409, 503].map(status => [{ok: false, status, headers: {get: () => null},
+        json: async () => {throw new TypeError("network error");}}, status, "connection_failed"]),
+      // A successful header without a complete body has no status, so a shared PC waits instead of locking.
       [{ok: true, status: 200, headers: {get: () => null}, json: async () => {throw new TypeError("network error");}}, undefined, "connection_failed"]]) {
       sandbox.fetch = async () => answer;
       const error = await vm.runInContext('api("session")', sandbox).then(() => null, failure => failure);

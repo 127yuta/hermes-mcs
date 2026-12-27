@@ -11,9 +11,15 @@ function pharmacyVisitEffort(visit) {
   if (work?.initial) parts.push("初回の聞き取り");
   if (work?.physical) parts.push("現物の未確認 " + work.physical + "件");
   if (work?.discharge) parts.push("退院後の照合 " + work.discharge + "件");
+  if (work?.verify_posts) parts.push("退院時の投稿は再照合待ち");
   if (work?.present) parts.push("同席の指定あり");
-  for (const [key, label] of [["physical", "現物"], ["discharge", "退院後の照合"], ["present", "同席の指定"]])
-    if (work?.[key] == null) parts.push(label + "は未取得");
+  const failed = [];
+  for (const [key, label] of [["physical", "現物"], ["discharge", "退院後の照合"], ["present", "同席の指定"]]) {
+    if (key === "present" && work?.verify_presence) parts.push("同席の要否は訪問前に確認");
+    else if (work?.failed?.includes(key)) failed.push(label);
+    else if (work?.[key] == null) parts.push(label + "は未取得");
+  }
+  if (failed.length) parts.push(failed.join("、") + "を取得できませんでした");
   const label = [parts.join("・") || "現地の用件", description].join("　");
   const summary = el("summary", label, "", {"aria-label": visitActionLabel(label, visit)});
   const details = el("details", null, "hc-details", summary);
@@ -40,7 +46,10 @@ function pharmacyVisitEffort(visit) {
         history.physician ? "医師同行あり" : ""].filter(Boolean).join("・")]);
     if (history.excluded) fields.push(["除外", excluded.join("、") || "なし"]);
     details.append(kv(fields));
-    details.append(previsitCheck({patient_id: id, name: visit.patient_name}, visit, undefined, current, "この訪問で確かめること"));
+    if (failed.length) details.append(el("p", "予定表を更新して、取得できなかった用件を確かめてください。", "state-note"));
+    if (work?.verify_posts) details.append(pharmacyDischarge(id, current, {verify_posts: work.verify_posts}));
+    const check = work?.verify_presence ? "同席の要否と訪問の用件を確認" : "この訪問で確かめること";
+    details.append(previsitCheck({patient_id: id, name: visit.patient_name}, visit, undefined, current, check));
   };
   return details;
 }

@@ -170,6 +170,45 @@ const checkVisit = () => withReview(async ({hc, writes}) => {
     assert.equal(mine.querySelector(".brief-digest"), null);
     assert.match(content(mine.querySelectorAll("section").find(node => node.classList.contains("pharmacy-state")).querySelector("summary")), /普段 8割.*今回 3割.*-5割/s);
     assert.ok(button(mine, "今回の原文を開く"));
+    const readBrief = sandbox.api;
+    for (const replaced of [false, true]) {
+      const scoped = await visit(11);
+      let rejectRead;
+      host.className = "visit-run";
+      host.expireVisit = () => host.replaceChildren(sandbox.el("p", "訪問を終了"));
+      sandbox.api = () => new Promise((_ok, reject) => {rejectRead = reject;});
+      const opening = button(scoped, "今回の原文を開く").onclick();
+      await settle();
+      scoped.open = false;
+      await scoped.ontoggle();
+      sandbox.api = readBrief;
+      if (replaced) {
+        scoped.open = true;
+        await scoped.ontoggle();
+        await settle();
+      }
+      rejectRead(Object.assign(new Error(), {code: "bad_scope"}));
+      await opening;
+      if (replaced) assert.match(content(host), /合成の固定引用/);
+      else assert.equal(content(host).trim(), "訪問を終了");
+      host.className = "";
+      delete host.expireVisit;
+    }
+    for (const code of ["bad_scope", "project_not_allowed"]) {
+      const scoped = await visit(11);
+      const post = scoped.querySelector('[data-post="2"]');
+      assert.ok(post);
+      sandbox.api = async (kind, params) => {
+        assert.equal(kind, "hc/pharmacy/state-review");
+        assert.equal(params.scope, "mine");
+        throw Object.assign(new Error(), {code});
+      };
+      await button(scoped, "今回の原文を開く").onclick();
+      assert.match(content(scoped), /閲覧範囲が変わりました/);
+      assert.doesNotMatch(content(scoped), /普段 8割|合成患者|合成の固定引用|投稿を開く/);
+      assert.equal(scoped.querySelector('[data-post="2"]'), null);
+      sandbox.api = readBrief;
+    }
     answer.data.state_comparison = {...data, status: "empty", items: [{...observation,
       witness: {observed_at: "2026-12-23T18:00"}, source: {kind: "observation"}, counterpart_missing: true}]};
     const orphan = await visit(11);

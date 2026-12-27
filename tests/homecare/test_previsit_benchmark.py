@@ -1,8 +1,10 @@
 """合成のAPI計測。段階の重複、欠測のゼロ扱い、推論の起動を防ぐ。"""
+from collections import Counter
 from contextlib import redirect_stdout
 import csv
 import importlib.util
 from io import StringIO
+from itertools import product
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -43,19 +45,41 @@ def test_legacy_rows_and_absent_views_are_not_timed_as_zero():
     with (ROOT / "evaluation/previsit_baseline.csv").open(encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     legacy = [r for r in rows if not r["measured_on_jst"]]
-    assert {r["base"] for r in legacy} >= {"f932e58e3", "d0040ab55", "0a281dc54"}
+    assert Counter(r["base"] for r in legacy) == {"f932e58e3": 42, "d0040ab55": 42, "0a281dc54": 42}
     assert all(not r["inference_starts"] for r in legacy)
     comparison = [r for r in rows if r["measured_on_jst"] == "2026-12-28"]
-    assert {r["base"] for r in comparison} >= {"f932e58e3", "c75ecbc7c", "7bac1994e"}
+    # The first two versions returned the entire sheet even when asked for the prescription diff.
+    views = {"f932e58e3": ("absent", "full-sheet"), "c75ecbc7c": ("offset", "full-sheet"),
+             "7bac1994e": ("first-five", "diff-only"), "91a05ec12": ("first-five", "diff-only")}
+    assert Counter(r["base"] for r in comparison) == dict.fromkeys(views, 126)
     missing = [r for r in comparison if r["residual_view"] == "absent"]
-    assert missing and all(r["outcome"] == "not-available" and r["trials"] == "0" and
-                           not any(r[k] for k in ("selects", "rows", "json_bytes_min", "inference_starts", "p95_ms"))
-                           for r in missing)
-    counts = {base: sum(int(r["trials"]) * int(r["requests"] or 0) for r in comparison
-                        if r["base"] == base and r["scope"] not in ("initial", "total"))
-              for base in ("f932e58e3", "c75ecbc7c", "7bac1994e")}
-    assert counts == {"f932e58e3": 1200, "c75ecbc7c": 1920, "7bac1994e": 2400}
+    metrics = ("selects", "rows", "json_bytes_min", "json_bytes_max", "requests", "inference_starts",
+               "median_ms", "p90_ms", "p95_ms")
+    assert len(missing) == 72 and all(r["outcome"] == "not-available" and r["trials"] == "0" and
+                                      not any(r[k] for k in metrics) for r in missing)
+    # The initial and total residual stages are cumulative and already included in all.
+    counts = Counter()
     for row in comparison:
-        if row["outcome"] != "not-available":
-            assert row["outcome"] == "measured" and row["trials"] == "20" and row["inference_starts"] == "0"
-            assert 0 < float(row["median_ms"]) <= float(row["p90_ms"]) <= float(row["p95_ms"])
+        view = views[row["base"]][0] if row["read_request"] == "residuals" else ""
+        assert row["residual_view"] == view
+        if view == "absent":
+            continue
+        assert row["outcome"] == "measured" and row["trials"] == "20" and row["inference_starts"] == "0"
+        assert 0 < float(row["median_ms"]) <= float(row["p90_ms"]) <= float(row["p95_ms"])
+        assert 0 < int(row["json_bytes_min"]) <= int(row["json_bytes_max"])
+        assert min(int(row[k]) for k in ("selects", "rows", "requests")) > 0
+        if row["scope"] not in ("initial", "total"):
+            counts[row["base"]] += int(row["trials"]) * int(row["requests"])
+    assert counts == {"f932e58e3": 1200, "c75ecbc7c": 1920, "7bac1994e": 2400, "91a05ec12": 2400}
+
+    scenarios = {("previsit-sheet", "full-sheet", ""), ("visit-report-materials", "two-recipients", ""),
+                 ("schedule", "two-days-month-boundary", "")}
+    scenarios.update((request, "single", "") for request in
+                     ("visit-report-materials", "schedule", "care-plans", "patient", "expected-next"))
+    scenarios.update(product(("residuals",), ("initial", "total", "all"), ("1", "5", "6", "106")))
+    for base, (_, scope) in views.items():
+        requests = scenarios | {("prescription_diff", scope, "")}
+        expected = set(product(("1", "100", "1000"), ("first", "repeat"), requests))
+        observed = {(r["prescriptions"], r["connection"], (r["read_request"], r["scope"], r["residual_items"]))
+                    for r in comparison if r["base"] == base}
+        assert observed == expected, base

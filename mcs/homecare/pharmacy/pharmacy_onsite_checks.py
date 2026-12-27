@@ -70,7 +70,11 @@ _SAME_VISIT = """(v.version=c.visit_version OR (v.version>c.visit_version AND v.
 
 def _decisions(db, visit):
     rows = db.execute(f"""
-        SELECT c.*,s.name AS actor_name, {_SAME_VISIT} AS current_visit
+        SELECT c.*,s.name AS actor_name, {_SAME_VISIT} AS current_visit,
+               (v.status='planned' OR NOT EXISTS (
+                   SELECT 1 FROM audit_events a WHERE a.entity_id=c.visit_id AND a.kind='visit.update'
+                     AND json_extract(a.after_json,'$.version') BETWEEN c.visit_version+1 AND v.version
+               )) AS task_only
         FROM pharmacy_onsite_checks c JOIN staff s ON s.staff_id=c.actor
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
         WHERE c.patient_id=? AND c.visit_id=? AND NOT EXISTS (
@@ -80,28 +84,39 @@ def _decisions(db, visit):
     return {row["scope_key"]: dict(row) for row in rows}
 
 
-def _previous_scopes(db, visit, questions):
-    """Only a signed decision on the same evidence from a still-valid, earlier visit can travel."""
-    keys = [key for key, row in questions.items() if row.get("multiple") and row["order"] == "earlier"]
-    if not keys:
+def previous_scopes(db, targets, *, plans_only=False):
+    """Newest valid evidence for each requested patient, visit and use, in one read."""
+    wanted = {}
+    for visit, key in targets:
+        wanted.setdefault((visit["patient_id"], key), []).append(visit)
+    if not wanted:
         return {}
-    target = homecare_visits.visit(db, visit["visit_id"])
+    # A schedule needs no answer text or name from the earlier visit.
+    fields = ("c.patient_id,c.scope_key,c.visit_id,c.action,c.check_id,c.completed,c.reason"
+              if plans_only else "c.*,s.name AS actor_name")
     rows = db.execute(f"""
-        SELECT c.*,s.name AS actor_name,v.visit_date,v.status,v.actual_start_time,
+        SELECT {fields},v.visit_date,v.status,v.actual_start_time,
                v.actual_end_time,v.actual_end_next_day FROM pharmacy_onsite_checks c
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
             AND v.staff_id=c.actor AND v.status!='cancelled'
             AND {_SAME_VISIT}
         JOIN staff s ON s.staff_id=c.actor
-        WHERE c.patient_id=? AND c.visit_id!=? AND c.source_kind='carryover'
-            AND c.scope_key IN (SELECT value FROM json_each(?))
-        ORDER BY v.visit_date,v.actual_start_time,c.check_id""",
-        (visit["patient_id"], visit["visit_id"], json.dumps(keys)))
+        WHERE c.source_kind='carryover' AND (c.patient_id,c.scope_key) IN (
+            SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
+        ORDER BY v.visit_date,v.actual_start_time,c.check_id""", (json.dumps(list(wanted)),))
     prior = {}
     for old in rows:
-        if homecare_carryovers.earlier_visit(old, target):
-            prior[old["scope_key"]] = dict(old)
+        for target in wanted[old["patient_id"], old["scope_key"]]:
+            if homecare_carryovers.earlier_visit(old, target):
+                prior[target["visit_id"], old["scope_key"]] = dict(old)
     return prior
+
+
+def covers_plan(plan, old, visit):
+    """Earlier evidence can satisfy a matching plan, but never a later instruction or an unresolved answer."""
+    return (plan["action"] == "plan" and plan["current_visit"] and plan["actor"] == visit["staff_id"]
+            and old["action"] == "checked" and plan["check_id"] < old["check_id"]
+            and plan["methods"] == old["completed"] and plan["reason"] == old["reason"])
 
 
 def _material(db, visit, ctx):
@@ -110,10 +125,15 @@ def _material(db, visit, ctx):
     questions, missing, support = sources.material(db, patient, visit, ctx)
     try:
         selected = _decisions(db, visit)
-        earlier = _previous_scopes(db, visit, questions)
+        keys = [key for key, row in questions.items() if row.get("multiple") and row["order"] == "earlier"]
+        earlier = {}
+        if keys:
+            target = homecare_visits.visit(db, visit["visit_id"])
+            earlier = previous_scopes(db, ((target, key) for key in keys))
     except sqlite3.OperationalError:
         missing.append("methods")
         selected, earlier = {}, {}
+    inherited = sources.task_decisions(questions, selected, visit)
     answers.candidates(db, visit, questions, ctx)
     phones = answers.phone_answers(db, patient, questions, missing)
     for key, row in questions.items():
@@ -121,17 +141,19 @@ def _material(db, visit, ctx):
         row["version"] = previous["version"] if previous else 0
         row["reason"] = "現物の場所と状態を確認するため" if row["physical"] else ""
         legacy = row.pop("legacy_key", None)
-        previous = previous or selected.get(legacy)
+        previous = previous or selected.get(legacy) or inherited.get(key)
         prior = selected.get(row.pop("prior_key", None))
         if not previous and not row.get("reviews") and prior and prior["action"] in ("missed", "other"):
             previous = prior
-        old = earlier.get(key)
-        if not previous and old and old["action"] in ("checked", "missed", "other"):
+        old = earlier.get((visit["visit_id"], key))
+        if old and (not previous and old["action"] in ("checked", "missed", "other")
+                    or previous and covers_plan(previous, old, visit)):
             row["previous_day"] = old["visit_date"]
             previous = old
         if previous:
             same_version = previous["visit_version"] == visit["version"]
-            usable = same_version or (row.get("multiple") and previous.get("current_visit"))
+            task_only = row["source"] in ("carryover", "outcome") and previous.get("task_only")
+            usable = same_version or (previous.get("current_visit") and (row.get("multiple") or task_only))
             if "previous_day" in row or (usable and previous["actor"] == visit["staff_id"]):
                 if row.get("multiple") and previous["action"] == "checked":
                     row["recheck"] = False

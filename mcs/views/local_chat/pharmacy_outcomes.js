@@ -26,34 +26,62 @@ function outcomeOldBasis(row) {
     row.reflection_version && "反映先 第" + row.reflection_version + "版"].filter(Boolean).join("　");
 }
 
-// Both timelines can be open in the same visit sheet. A saved correction invalidates both totals.
-function outcomeTimelineSave(patient, box, summary, valid, reload) {
+// Register before either GET. A new read retires the in-flight generation even without a rendered row.
+function outcomeTimelineSave(patient, summary, valid, reload) {
   const panel = summary.parentNode;
-  box.dataset.outcomeOwner = "true";
-  box.refreshOutcome = id => {
-    if (id !== patient || !valid()) return;
-    if (!preserveEditors(box, reload, summary.textContent)) return reload();
+  const peers = () => Array.from(panel.parentNode?.children || []).filter(other => other !== panel && other.refreshOutcome);
+  let revision = null;
+  const mismatch = "使用・再評価の記録が変わりました。両方の表示を更新してから確認してください。";
+  panel.refreshOutcome = (id, action, otherRevision) => {
+    if (id !== patient || !reload.ownsPanel()) return;
+    if (action === "denied") {panel.refreshActorRead(); return;}
+    if (action === "compare") {
+      if (!revision || revision === otherRevision) return;
+      revision = null;
+      reload.hold(mismatch);
+      return true;
+    }
+    revision = null;
+    if (preserveEditors(panel.querySelector(".pharmacy-evidence"), reload, summary.textContent) || !valid()) return;
+    // Each panel renders or reports its own failure. Never hold a save open for another pending read.
+    void reload();
   };
-  return async () => {
+  reload.onAccessLost = () => {
+    for (const peer of peers()) peer.refreshOutcome(patient, "denied");
+  };
+  const saved = () => {
     if (!valid()) return;
     summary.focus();
-    const siblings = Array.from(panel.parentNode?.children || []).filter(node => node !== panel && node.open);
-    await Promise.all([box, ...siblings.map(node => node.querySelector('[data-outcome-owner="true"]'))]
-      .map(node => node?.refreshOutcome?.(patient)));
+    for (const owner of [panel, ...peers()]) owner.refreshOutcome(patient);
   };
+  saved.compare = value => {
+    if (!value || !valid()) return;
+    revision = value;
+    if (peers().some(peer => peer.refreshOutcome(patient, "compare", value))) {
+      revision = null;
+      reload.hold(mismatch);
+    }
+  };
+  return Object.assign(saved, {onDenied: reload.onDenied, onReadBack: saved});
 }
 
 function proposalOutcomes(row, use = null, current = () => true, saved = null) {
-  return proposalOutcomeList(row.patient_id, current, null, {...row, use, saved});
+  const panel = proposalOutcomeList(row.patient_id, current, null, {...row, use, saved});
+  if (saved?.onDenied) panel.onReferenceInvalid = saved.onDenied;
+  return panel;
 }
 
 function proposalOutcomeList(patient, current, plans = null, original = null) {
   const requested = original?.use;
   const title = requested ? "この使用回の再評価" : original ? "この提案の実施確認・再評価" : plans ? "提案の再評価（確認予定・申し送り）" : "実施確認・再評価";
   let filter = original || plans ? "all" : "pending";
-  const panel = pharmacyReadPanel(patient, title, async (reload, active) => {
+  let returnTo = null;
+  const panel = pharmacyReadPanel(patient, title, async (reload, active, summary) => {
+    const resume = returnTo;
+    returnTo = null;
     const pharmacist = rxProfession(), resident = hc.resident;
     const valid = () => active() && pharmacist === rxProfession() && resident === hc.resident;
+    valid.ownsWrite = active.ownsWrite;
     const query = {patient, filter};
     if (original) query.id = original.inquiry_id;
     if (plans) query.planned = "previsit";
@@ -89,11 +117,19 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
     }
     if (!data.items.length) box.append(el("p", original ? "提案を照合できません。提案を開き直してください。" :
       "該当する提案はありません。", "hc-quiet"));
-    const actions = {reload, saved: async () => {
+    const refresh = async (record, roundInquiry = null) => {
       if (!valid()) return;
-      await original?.saved?.();
-      if (valid()) await reload();
-    }};
+      if (record) await original?.saved?.();
+      else original?.saved?.onReadBack?.();
+      if (!valid() || preserveEditors(box, reload, title)) return;
+      if (roundInquiry) {
+        returnTo = roundInquiry;
+        summary.focus();
+      }
+      await reload();
+    };
+    const actions = {reload, resume, saved: refresh};
+    if (original?.saved?.onReadBack) reload.onReadBack = () => refresh();
     const render = row => {
       if (!requested) return outcomeEntry(row, data.plans, valid, actions, !!original, null, original?.fromProblem);
       const use = row.history.find(e => outcomeLive(e) && e.kind === "use" && e.result === "used" && e.source_kind === "direct" &&
@@ -101,7 +137,7 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
       if (!use) return el("p", "使用の記録が変わりました。画面を更新して使用回を選び直してください。", "state-note");
       const history = row.history.filter(e => e.kind === "scope"
         ? use.prescription_id && e.prescription_id === use.prescription_id && e.position === use.position
-        : e === use || e.use_id === use.outcome_id);
+        : e === use || e.use_id === use.outcome_id && outcomeLineKey(e) === outcomeLineKey(use));
       return outcomeEntry({...row, history}, data.plans, valid, actions, true, use, original?.fromProblem);
     };
     box.append(list, historyPages(list, data, render, fetchPage, "さらに表示", valid, reload));
@@ -117,6 +153,8 @@ function outcomeProgress(row) {
   const separate = new Set(row.lines.filter(line => line.line_kind === "prn").map(outcomeLineKey));
   const direct = uses.filter(e => e.result === "used" && e.source_kind === "direct");
   const seen = new Set(), individual = new Map();
+  const byId = new Map(direct.map(use => [use.outcome_id, outcomeLineKey(use)]));
+  const matchesUse = event => byId.get(event.use_id) === outcomeLineKey(event);
   for (const use of direct) {
     const key = outcomeLineKey(use);
     if (seen.has(key)) separate.add(key);
@@ -125,7 +163,8 @@ function outcomeProgress(row) {
   for (const use of direct) {
     if (separate.has(outcomeLineKey(use))) individual.set(use.outcome_id, new Set());
   }
-  for (const review of reviews) individual.get(review.use_id)?.add(outcomeResult(review));
+  const linked = reviews.filter(matchesUse);
+  for (const review of linked) individual.get(review.use_id)?.add(outcomeResult(review));
   const outstanding = [...individual.values()].filter(results => !results.size).length;
   const groups = new Map();
   for (const event of current) {
@@ -135,17 +174,29 @@ function outcomeProgress(row) {
   }
   const pending = !current.length || [...groups.values()].some(events => !events.some(e => e.kind === "assessment"));
   const useText = [...new Set(uses.map(outcomeResult))].join("・") || "実施の記録なし";
-  const unspecified = event => event.kind === "assessment" && !event.use_id && separate.has(outcomeLineKey(event));
-  const status = [outstanding ? `未評価の使用記録 ${outstanding}件` : pending && "未評価",
-    individual.size > outstanding && `再評価済み ${individual.size - outstanding}件`,
-    reviews.some(unspecified) && "使用回未特定の再評価あり",
-    ...new Set(reviews.filter(e => !separate.has(outcomeLineKey(e))).map(outcomeResult))].filter(Boolean).join("・");
-  const useIds = new Set(uses.map(e => e.outcome_id));
-  return {current, groups, individual, useIds, useText, status, unspecified};
+  const unspecified = event => event.kind === "assessment" && !matchesUse(event);
+  // Show a result in the headline only when one line and one use identify its subject.
+  const roundPending = direct.some(use => use.round_review_on);
+  const single = groups.size === 1 && direct.length === 1;
+  const results = single ? [...new Set(linked.map(outcomeResult))].join("・") : "";
+  const reviewed = new Set(linked.map(review => review.use_id)).size;
+  let status;
+  if (roundPending) {
+    status = ["介入回は未評価", single && (results ? "使用記録の評価　" + results : "使用記録も未評価"),
+      !single && direct.length > reviewed && `未評価の使用記録 ${direct.length - reviewed}件`,
+      !single && reviewed > 0 && `再評価済みの使用記録 ${reviewed}件`];
+  } else {
+    status = [outstanding ? `未評価の使用記録 ${outstanding}件` : pending && "未評価",
+      individual.size > outstanding && `再評価済み ${individual.size - outstanding}件`,
+      !individual.size && (results || (reviewed > 0 && `再評価済みの使用記録 ${reviewed}件`))];
+  }
+  if (reviews.some(unspecified)) status.push("使用回未特定の再評価あり");
+  if (results) status.unshift("評価対象　" + outcomeLineName(direct[0]));
+  return {current, groups, individual, matchesUse, useText, status: status.filter(Boolean).join("・"), unspecified};
 }
 
 function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromProblem = false) {
-  const {current, groups, individual, useIds, useText, status, unspecified} = outcomeProgress(row);
+  const {current, groups, individual, matchesUse, useText, status, unspecified} = outcomeProgress(row);
   const state = row.cancelled ? "取消済み" : inquiryState(row);
   const content = el("div", null, "rx-content outcome-review", el("p", outcomeCaption(row), "hc-note"));
   if (!single) {
@@ -162,10 +213,12 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
       [...new Set(events.filter(e => e.kind === kind).map(outcomeResult))].join("・") ||
         ["反映範囲未確認", "実施の記録なし"][i]);
     const attempts = events.filter(e => individual.has(e.outcome_id));
+    const pendingRound = events.some(e => e.round_review_on);
     const assessments = events.filter(e => e.kind === "assessment");
-    const unlinked = assessments.filter(e => !individual.has(e.use_id));
-    const general = unlinked.length ? (unspecified(unlinked[0]) ? "使用回未特定　" : "") +
-      [...new Set(unlinked.map(outcomeResult))].join("・") : !attempts.length ? "未評価" : "";
+    const unlinked = assessments.filter(unspecified);
+    const linked = assessments.filter(matchesUse);
+    const general = !attempts.length && (linked.length ? [...new Set(linked.map(outcomeResult))].join("・") :
+      pendingRound || !unlinked.length ? "未評価" : "");
     const other = events.filter(e => !individual.has(e.outcome_id));
     const days = [...new Set(other.map(e => e.review_on).filter(Boolean))].sort();
     const group = el("div", null, "outcome-line",
@@ -184,7 +237,9 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
       useDetails.set(use, linked);
       group.append(linked);
     }
-    if (general) group.append(el("strong", general));
+    if (pendingRound) group.append(el("strong", "介入回は未評価"));
+    if (general) group.append(el("strong", pendingRound ? "使用記録の評価　" + general : general));
+    if (unlinked.length) group.append(el("strong", "使用回未特定　" + [...new Set(unlinked.map(outcomeResult))].join("・")));
     for (const day of days) group.append(el("p", "確認予定日　" + day, "hc-quiet"));
     for (const day of new Set(other.map(e => e.round_review_on).filter(Boolean))) {
       group.append(el("p", "介入回の確認予定日　" + day, "hc-quiet"));
@@ -211,13 +266,14 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
     }}));
   }
   const writable = () => !fromProblem && valid() && !row.cancelled && hc.resident && !hc.readOnly && rxProfession();
+  writable.ownsWrite = valid.ownsWrite;
   const action = (kind, old = null, use = fixedUse) => {
     const label = old ? "記録" + old.outcome_id + "を訂正" : use ? "この使用回を再評価" : OUTCOME_LABEL[kind] + "を記録";
     return rxPaperAction(label, () => outcomeForm(label, kind, row, plans, old, writable, actions, use));
   };
   if (row.history.length > useDetails.size) content.append(el("h5", "記録と根拠"));
   for (const event of [...row.history].reverse()) {
-    const linked = useIds.has(event.use_id);
+    const linked = matchesUse(event);
     const assessed = individual.get(event.outcome_id);
     const plan = plans.find(p => p.carryover_id === event.carryover_id);
     const detail = useDetails.get(event) || el("details", null, "work-history",
@@ -246,7 +302,16 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
     if (!assessed) content.append(detail);
   }
   if (writable()) {
-    if (!fixedUse) content.append(interventionRounds(row, writable));
+    if (!fixedUse) {
+      const rounds = interventionRounds(row, writable, actions.saved);
+      rounds.onReferenceInvalid = error => {
+        if (!actions.reload.onDenied(error) && error.code === "version_conflict") {
+          actions.reload.hold("介入回か使用・評価の記録が変わりました。提案を読み直してください。");
+        }
+      };
+      if (actions.resume === row.inquiry_id) rounds.open = true;
+      content.append(rounds);
+    }
     content.append(el("div", null, "rx-draft", !fixedUse && row.reflected_prescription_id ? action("scope") : null,
       fixedUse ? null : action("use"), action("assessment")));
   }
@@ -256,10 +321,12 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
   const describe = (name, entries) => entries.length ? name + "　" + entries[0] +
     (entries.length > 1 ? ` ほか${entries.length - 1}日` : "") : "";
   const schedule = [describe("確認予定日", dates), describe("介入回の確認予定日", roundDates)].filter(Boolean).join("　") || "確認予定日なし";
-  return el("details", null, "rx-record", el("summary", null, "rx-headline",
+  const entry = el("details", null, "rx-record", el("summary", null, "rx-headline",
     el("strong", outcomeCaption(row), "rx-main-date"),
     el("span", null, "rx-origin previsit-lines", el("span", state), el("span", schedule)),
     el("span", useText), el("span", status)), content);
+  if (actions.resume === row.inquiry_id) entry.open = true;
+  return entry;
 }
 
 function outcomeForm(label, kind, row, plans, old, current, {reload, saved}, fixedUse) {

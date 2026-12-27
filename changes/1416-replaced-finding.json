@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "確認結果を訂正した後、報告書を作り直せます",
+  "summary": "「患者個別の確認結果」を別の内容に訂正したとき、共有しない発言が元の欄にあっても、新しい確認結果で報告書を作り直せます。",
+  "upgrade": "画面を更新し、訂正した訪問記録から報告書を作り直してください。",
+  "details": [
+    "訂正前の版で元の発言を照合し、残っている引用は文ごと自動転記から除きます。訂正前の内容を照合できない欄は引き続き自動で転記しません。",
+    "確定済みの報告書と提供記録は変更しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_hearing_evidence.py",
+    "mcs/homecare/pharmacy/pharmacy_records_reports.py"
+  ]
+}

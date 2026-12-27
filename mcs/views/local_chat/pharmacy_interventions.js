@@ -108,7 +108,7 @@ function roundList(data, params, load) {
   filters.onsubmit = event => {event.preventDefault(); return load({...period, ...formValues(filters, spec)});};
   const query = {...period, filter: params.filter || "", closure: params.closure || "", revision: data.revision};
   const summary = el("p", data.count ? data.count + "回のうち " + (data.offset + 1) + "〜" +
-    (data.offset + data.items.length) + "回目" : "該当する介入はありません。", "hc-quiet", {role: "status", tabIndex: -1});
+    (data.offset + data.items.length) + "回目" : "該当する介入はありません。", "hc-quiet round-range", {role: "status", tabIndex: -1});
   const active = [ROUND_CATEGORY[params.filter] || ROUND_DUE[params.filter], ROUND_CLOSURES[params.closure]].filter(Boolean);
   const filter = el("details", null, "round-filter",
     el("summary", active.length ? "絞り込み　" + active.join(" ・ ") : "評価・期限・終了理由で絞り込む"), filters);
@@ -141,36 +141,44 @@ function myInterventions(day) {
     clear();
     if (!panel.open || !allowed()) return;
     const scope = careScopeGuard(), actor = hc.actor;
-    const live = () => section.isConnected && panel.open && scope() && allowed();
     const spec = [["from", "実施日・開始", "date"], ["to", "実施日・終了", "date"], ["as_of", "評価の基準日", "date"]];
     const defaults = {from: day.slice(0, 7) + "-01", to: day, as_of: day};
     const output = el("div", null, "round-result", {role: "region", "aria-label": "介入の集計"});
+    const live = () => section.isConnected && panel.open && body.contains(output) && scope() && allowed();
+    const pending = el("p", "集計しています…", "hc-quiet", {role: "status"});
     const submit = el("button", "集計する", "button", {type: "submit"});
     const form = el("form", null, "work-fields", spec.map(entry => field(entry, defaults[entry[0]], "rounds")), submit);
     const reset = () => {turn++; output.replaceChildren();};
     const change = el("button", "実施期間・基準日を変更", "text-button", {type: "button", hidden: true, onclick: () => {
+      if (output.contains(pending)) reset();
       form.hidden = false;
       change.hidden = true;
       form.querySelector("input")?.focus();
     }});
-    const show = (...items) => {
-      form.hidden = true;
-      change.hidden = false;
-      output.replaceChildren(...items);
-      output.querySelector("h4")?.focus();
-    };
     form.oninput = reset;
     const load = async (params, returnTo) => {
       if (!live()) return;
       const request = ++turn, valid = () => request === turn && live();
-      output.replaceChildren(el("p", "集計しています…", "hc-quiet", {role: "status"}));
+      const origin = document.activeElement;
+      const local = origin === document.body || body.contains(origin);
+      const following = () => local && !readerMoved(origin);
+      const show = (items, target) => {
+        const follow = following();
+        if (follow || !form.contains(document.activeElement)) {
+          form.hidden = true;
+          change.hidden = false;
+        }
+        output.replaceChildren(...items);
+        if (follow) (target || output.querySelector("h4"))?.focus();
+      };
+      output.replaceChildren(pending);
       try {
         const data = await api("hc/pharmacy/my-interventions", {...params, actor, scope: hc.scope || "all"});
         if (!valid()) return;
         if (data.actor != null && data.actor !== actor || data.start !== params.from ||
             data.end !== params.to || data.as_of !== params.as_of) throw new Error();
-        if (data.actor == null) {show(roundNumbers(data)); return;}
-        if (!Number.isSafeInteger(data.revision)) throw new Error();
+        if (data.actor == null) {show([roundNumbers(data)]); return;}
+        if (!Number.isSafeInteger(data.revision) || params.revision != null && params.revision !== data.revision) throw new Error();
         if (params.detail) {
           const {detail, patient, ...query} = params;
           const row = data.detail;
@@ -182,18 +190,27 @@ function myInterventions(day) {
             reset();
             output.append(el("p", "閲覧範囲か記録が変わりました。画面を更新してください。", "state-note", {role: "alert"}));
           };
-          show(area);
+          show([area]);
           return;
         }
         if (!Array.isArray(data.items) || data.items.some(r => !scopeAllowsPatient(r.patient_id)) ||
             data.offset !== (params.offset || 0)) throw new Error();
         const numbers = roundNumbers(data), list = roundList(data, params, load);
-        show(numbers, list);
         const target = returnTo && list.querySelector('[data-round="' + returnTo + '"]');
-        target?.focus();
+        // Start at the total once. Filtering and paging continue at the matching rows.
+        const range = params.filter != null || params.offset != null ? list.querySelector(".round-range") : null;
+        show([numbers, list], target || range);
       } catch (error) {
-        if (valid()) output.replaceChildren(readProblem("介入の集計を読み込めませんでした。", error,
-          () => load({from: params.from, to: params.to, as_of: params.as_of, filter: params.filter, closure: params.closure})));
+        if (!valid()) return;
+        // Only a transport failure can resume the exact page and patient at the same revision.
+        const {from, to, as_of, filter, closure} = params;
+        const resume = error?.status == null && (error?.code === "connection_failed" || error?.name === "TimeoutError");
+        const retry = resume ? () => load(params, returnTo) : () => load({from, to, as_of, filter, closure});
+        const message = params.detail ? resume ? "介入の詳細を読み込めませんでした。" :
+          "介入の詳細を確認できません。一覧を更新して選び直してください。" : "介入の集計を読み込めませんでした。";
+        const notice = readProblem(message, error, retry, valid);
+        output.replaceChildren(notice);
+        if (following()) notice.querySelector("button").focus();
       }
     };
     form.onsubmit = event => {

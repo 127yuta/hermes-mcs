@@ -55,32 +55,31 @@ def _successors(db, patient, events):
     return latest
 
 
+def _published_room(source, rooms, links):
+    project = source["row_key"]
+    room = rooms.get(project)
+    # Automatic registration starts at version zero. An absent room never proves deletion.
+    return (room is not None and links.get(project, 0) == source["link"]
+            and room.get("analysis") in ("complete", "empty", "excluded")
+            and room.get("publication", "published" if room.get("published") else None) == "published")
+
+
 def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
     """Mark visible counterparts and return only replacements present in the authorized view."""
-    events = [event for event in events if event["kind"] == "resolve"]
-    if not events:
+    resolutions = [event for event in events if event["kind"] == "resolve"]
+    if not resolutions:
         return {}
-    latest = _successors(db, patient, events)
+    latest = _successors(db, patient, resolutions)
     current = {row["source"]["source_id"]: row for row in items if "witness" in row}
     successors = {old: current[new] for old, new in latest.items() if new in current}
-    by_key = {row["key"]: row for row in items}
-    posts = comparisons.post_replacements(items)
-    for event in events:
-        sources = event["sources"]
-        found = [by_key.get(key) or (successors.get(s["source_id"]) if s["kind"] == "observation" else None)
-                 for key, s in zip(event["scope"]["rows"], sources, strict=True)]
-        missing = [s for row, s in zip(found, sources, strict=True) if not row]
+    for event, found in comparisons.prior_pairs(items, events, successors):
+        missing = [s for row, s in zip(found, event["sources"], strict=True) if not row]
         if len(missing) != 1:
             continue
         source, = missing
         if source["kind"] == "observation" and latest.get(source["source_id"], 0) is None:
             flag = "counterpart_cancelled"
-        elif (source["kind"] == "post" and status in ("ok", "empty")
-              and rooms.get(source["row_key"], {}).get("analysis") in ("complete", "empty")
-              and links.get(source["row_key"]) == source["link"]):
-            replacement = posts.get((comparisons.source_identity(source), event["item"]))
-            if replacement and replacement["key"] not in event["scope"]["rows"]:
-                continue
+        elif source["kind"] == "post" and status in ("ok", "empty") and _published_room(source, rooms, links):
             flag = "counterpart_missing"
         else:
             continue

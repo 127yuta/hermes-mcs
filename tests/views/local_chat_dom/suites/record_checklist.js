@@ -357,27 +357,36 @@ async function checkLostAnswerIsReadBack() {
     assert.ok(!sandbox.hasEditors(h.host));
   });
   // The first read failed. A new operator or assignment arrives while checking whether the write reached the ledger.
-  for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
-    const hc = vm.runInContext("hc", sandbox), initial = hc[key], present = Object.hasOwn(hc, key);
-    try {
-      h.answer = lost;
-      h.type("guidance", "合成の指導");
-      await h.list.saveNow();
-      let release;
-      sandbox.api = () => new Promise(resolve => {release = resolve;});
-      const pending = button(h.list, "保存できたか確かめる").onclick();
-      hc[key] = (initial || 0) + 1;
-      release({records: []});
-      await pending;
-      assert.equal(h.posts.length, 1);
-      assert.match(content(h.list), /再送を止めました/);
-      assert.equal(h.field("guidance"), null);
-      assert.ok(!sandbox.hasEditors(h.host));
-    } finally {
-      if (present) hc[key] = initial;
-      else delete hc[key];
-    }
-  });
+  const hc = vm.runInContext("hc", sandbox);
+  const hadRevision = Object.hasOwn(hc, "assignmentRevision"), previous = hc.assignmentRevision;
+  try {
+    hc.assignmentRevision = 1;
+    for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
+      const initial = hc[key];
+      assert.equal(initial, 1);
+      try {
+        h.answer = lost;
+        h.type("guidance", "合成の指導");
+        await h.list.saveNow();
+        let release;
+        sandbox.api = () => new Promise(resolve => {release = resolve;});
+        const pending = button(h.list, "保存できたか確かめる").onclick();
+        hc[key] = 2;
+        assert.notEqual(hc[key], initial);
+        release({records: []});
+        await pending;
+        assert.equal(h.posts.length, 1);
+        assert.match(content(h.list), /再送を止めました/);
+        assert.equal(h.field("guidance"), null);
+        assert.ok(!sandbox.hasEditors(h.host));
+      } finally {
+        hc[key] = initial;
+      }
+    });
+  } finally {
+    if (hadRevision) hc.assignmentRevision = previous;
+    else delete hc.assignmentRevision;
+  }
   // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
   await withChecklist(async h => {
     h.answer = lost;

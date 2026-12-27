@@ -469,6 +469,11 @@ def test_the_reply_has_the_shape_of_the_sample_the_screen_is_checked_with(world)
     assert result["prep_state"] == "ok" and {event["kind"] for event in result["prep_changes"]} == {"default", "prescription"}
     assert any(row["gaps"] for row in result["rows"]) and len(result["causes"]) == 2
     _assert_sample_shape(result)
+    assert {cause["kind"]: (cause["prescription_version"], cause["target_version"])
+            for cause in result["causes"]} == {
+        "visit": (saved["version"], visit["version"]),
+        "inquiry": (saved["version"], result["inquiries"][0]["version"]),
+    }
     lines = {(rx["prescription_id"], line["position"]): line for rx in result["prescriptions"] for line in rx["lines"]}
     for row in result["rows"]:
         for item in row["items"]:

@@ -29,10 +29,18 @@ _FIELDS = {"target": 100, "place": 80, "scene": 20, "role": 20, "informant": 80,
 _REQUIRED = ("target", "place", "scene", "role", "informant")
 
 
-def _event(row):
+def _event(row, *, current):
     event = dict(row)
     for key in ("sources", "scope"):
         event[key] = json.loads(event[key])
+    if event["kind"] == "confirm":
+        single = event["scope"].pop("_single_fact", False)
+        if current:
+            event["single_fact"] = single
+    elif event["kind"] == "resolve":
+        rows = event["scope"].pop("_single_rows", ())
+        if current:
+            event["single_rows"] = rows
     return event
 
 
@@ -46,7 +54,7 @@ def _events(db, patient, *, history=None):
     else:
         sql += " AND r.item=?"
         args = (patient, history)
-    return [_event(r) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
+    return [_event(r, current=history is None) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
 
 
 def _publication(db, patient, ctx, *, limit=None, detail=None, events=()):
@@ -93,11 +101,13 @@ def _confirmation(row, values, method):
     return dict(scope, precision="minute" if "T" in when else "day" if when else "unknown")
 
 
-def _identify(row, patient, link):
+def _identify(row, patient, link, *, indexed):
     source = row["source"]
     # No text, observation or judgement survives a change of the patient's room association.
-    source["link"] = link
-    row["key"] = payload_hash([patient, source])
+    # The publication index already binds its key to this patient, source and link.
+    if not indexed or source.get("link") != link:
+        source["link"] = link
+        row["key"] = payload_hash([patient, source])
     row["version"] = 1
     row["confirmation"] = None
     row["needs_review"] = False
@@ -122,7 +132,8 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
         data["total"] += len(physical)
     data["items"].extend(physical)
     for row in data["items"]:
-        _identify(row, patient, links.get(row["source"]["row_key"], 0))
+        project = row["source"]["row_key"]
+        _identify(row, patient, links.get(project, 0), indexed=project in editions and "witness" not in row)
     # Include all currently accessible citations, even when the first page omits some. Changes to
     # another source, the care period or the effective day must invalidate the open comparison.
     periods = baselines.periods(db, patient) if head and data["items"] else []
@@ -137,7 +148,7 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
 def _material(db, patient, ctx, *, observations=None, first=False):
     data, events, links = _sources(db, patient, ctx, observations=observations, first=first)
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
-    prior = rechecks.prior_scopes(data["items"], confirmed.values())
+    prior = rechecks.prior_scopes(data["items"], events)
     for row in data["items"]:
         source = row["source"]
         event = confirmed.get(row["key"])
@@ -229,6 +240,7 @@ def read(db, params, ctx):
     result.update(identity)
     if "archive" not in params and len(result["items"]) > 20:
         _first(result)
+    patient_state_sources.expand(result["items"])
     return result
 
 
@@ -293,7 +305,15 @@ def _brief(data):
         group["candidates"] = []
     data["pairs"] = [pair for pair in data["pairs"] if pair["pending"]]
     data["items"] = [row for row in data["items"] if row["key"] in used]
+    patient_state_sources.expand(data["items"])
     return data
+
+
+def _single_rows(data):
+    # Only a complete publication at decision time establishes the original cardinality.
+    if data["status"] != "ok":
+        return set()
+    return {r["key"] for r in comparisons.post_replacements(data["items"]).values()}
 
 
 def _decision(data, body, kind):
@@ -303,7 +323,9 @@ def _decision(data, body, kind):
     if kind == "resolve":
         pair = _selected(data["pairs"], body.get("key"))
         records.require_same_version(pair, body.get("expected_version"))
-        return comparisons.resolve(pair, decision, values)
+        item, sources, scope = comparisons.resolve(pair, decision, values)
+        scope["_single_rows"] = sorted(_single_rows(data).intersection(pair["rows"]))
+        return item, sources, scope
     if kind == "review":
         row = _selected(data["reviews"], body.get("key"))
         records.require_same_version(row, body.get("expected_version"))
@@ -318,7 +340,9 @@ def _decision(data, body, kind):
     records.require_same_version(row, body.get("expected_version"))
     if "witness" in row:
         raise records.InvalidFields(["key"])
-    return row["item"], [row["source"]], _confirmation(row, values, decision)
+    scope = _confirmation(row, values, decision)
+    scope["_single_fact"] = row["key"] in _single_rows(data)
+    return row["item"], [row["source"]], scope
 
 
 def write(db, body, op, ctx):

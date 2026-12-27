@@ -246,3 +246,46 @@ def test_previous_visit_without_receipt_can_no_longer_write(db):
     homecare_memos.add(db, visit, "根拠が変更された", actor=actor)
     with pytest.raises(homecare_store.Conflict):
         check()
+
+
+def test_clerk_can_verify_only_their_own_record_request_after_visit_change(db):
+    import homecare_auth
+
+    pharmacist, patient, visit, fact = example(db)
+    clerk = kit.staff(db, pharmacist)["staff_id"]
+    args = clerk, patient, visit, fact
+    other = save(db, choice(db, (pharmacist, patient, visit, fact), "record", "consultation"))
+    own = save(db, choice(db, args, "record", "guidance"))
+    pending = choice(db, args, "record", "support")
+    query = dict(patient=patient, visit=visit, id=fact, actor=clerk, version=1, operation_id=pending["operation_id"])
+
+    def check(*, allowed=None, **changes):
+        return homecare_api.read(db, "pharmacy/hearing-reuse", query | changes, registry=kit.REGISTRY,
+                                 allowed=allowed, actor_context=session(clerk))
+
+    assert check()["status"] == "unknown"
+    kit.visits.update(db, kit.REGISTRY, visit, {"note": "合成の変更"}, expected_version=1, actor=pharmacist)
+    before = db.total_changes
+    assert check(operation_id=own["operation_id"])["record"] == own
+    with pytest.raises(homecare_store.Conflict):
+        check(operation_id=other["operation_id"])
+    with pytest.raises(ValueError):
+        check(actor=pharmacist)
+    with pytest.raises(ValueError):
+        check(allowed=set())
+    with homecare_auth.bounded("clinical_draft"), pytest.raises(ValueError):
+        check()
+    with pytest.raises(ValueError):
+        impacts(db, clerk, patient)
+    proof = check()
+    assert proof == {"patient_id": patient, "visit": {"visit_id": visit, "visit_date": "2026-12-10", "version": 2},
+                     "fact_id": fact, "record": None, "status": "not_applied", "operation_id": pending["operation_id"],
+                     "requested_version": 1, "version": 1}
+    assert db.total_changes == before
+    with pytest.raises(homecare_store.Conflict):
+        save(db, pending)
+    with pytest.raises(homecare_store.Conflict):
+        save(db, choice(db, args, "record", "consultation"))
+    fresh = choice(db, args, "record", "support")
+    assert fresh["operation_id"] != pending["operation_id"]
+    assert save(db, fresh)["visit_version"] == 2

@@ -365,15 +365,57 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     panel.open = false;
   };
   const reload = async () => {
-    if (hasEditors(panel)) return;
+    if (hasEditors(panel)) {
+      for (const form of panel.querySelectorAll("form")) form.refreshDraftAvailability?.();
+      return;
+    }
     clear();
     if (!panel.open) return;
     const request = turn, same = careScopeGuard(), selected = hc.patient;
-    const valid = () => request === turn && panel.isConnected && panel.open && current() && same() &&
+    const attached = () => request === turn && panel.isConnected && same() &&
       selected === hc.patient && scopeAllowsPatient(patient);
+    const owned = () => attached() && current();
+    const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
     body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    // A save and a late read can retire only their own mounted panel, never a replacement.
+    const refresh = () => reload();
+    refresh.readBackRoot = panel;
+    // A worklist can suspend a retained form while checking its row. A reply still belongs
+    // to that form, even when it is temporarily barred from displaying or submitting data.
+    const owner = panel.writeOwner;
+    // A collapsed ancestor can retain the submitted form. Its visibility restricts new
+    // actions, not a rejection of that same write. Replaced generations stay isolated.
+    const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() :
+      (current.ownsWrite || current)());
+    valid.ownsWrite = refresh.ownsPanel = ownsWrite;
+    refresh.hold = (message, retry = reload) => {
+      if (!ownsWrite() || preserveEditors(body, retry, label, false, message)) return;
+      const focus = body.contains(document.activeElement);
+      clear();
+      body.append(readProblem(message, null, retry));
+      if (focus && panel.open) summary.focus();
+    };
+    if (owner) {
+      refresh.ownsDraft = ownsWrite;
+      refresh.onReadBack = () => {
+        if (ownsWrite()) return current() ? reload() : owner.reload();
+      };
+    }
+    refresh.onDenied = error => {
+      if (!ownsWrite() || !pharmacyReferenceDenied(error)) return false;
+      refresh.onAccessLost?.();
+      panel.onReferenceInvalid?.(error);
+      if (ownsWrite()) {
+        clear();
+        const notice = "記録を表示できません。職員と閲覧権限を確認してください。";
+        if (panel.open) body.append(el("p", notice, "state-note", {role: "alert"}));
+        else summary.textContent = label + "　" + notice;
+        summary.focus();
+      }
+      return true;
+    };
     // Rechecking an original can invalidate the surrounding counts and excerpts as well.
     const original = async (route, params) => {
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
@@ -382,23 +424,19 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
-        if (valid() && (patientScopeDenied(error) || error?.code === "version_conflict")) {
-          summary.focus();
-          if (patientScopeDenied(error)) panel.refreshActorRead();
-          else await reload();
+        if (valid() && !refresh.onDenied(error) && error?.code === "version_conflict") {
+          panel.onReferenceInvalid?.(error);
+          if (valid()) {summary.focus(); await reload();}
         }
         throw error;
       }
     };
     try {
-      const node = await render(reload, valid, summary, original);
+      const node = await render(refresh, valid, summary, original);
       if (valid()) body.replaceChildren(node);
     } catch (error) {
-      // A nested original may already have closed itself on scope loss. Retire its enclosing
-      // summary as well, but never signal a replacement screen or a different operator.
-      if (panel.isConnected && same() && (pharmacyReferenceDenied(error) || error?.code === "version_conflict")) {
-        panel.onReferenceInvalid?.();
-      }
+      if (!valid() || refresh.onDenied(error)) return;
+      if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
     }
   };

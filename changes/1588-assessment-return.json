@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "「今日」と訪問予定で、再評価の保存中に画面を離れた場合の表示を修正",
+  "summary": "再評価の保存中に閲覧を拒否された場合は、画面に戻っても患者情報や入力欄を表示しません。保存結果が分からないときや記録が更新されたときは、元の作業が一覧から消えていても、入力の破棄を承認すると最新の一覧を確認できます。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "閲覧を拒否された後に、先に読み込みを始めた一覧が届いても、元の入力欄は復活しません。",
+    "破棄を取り消した場合や、別の端末で下書きが更新されていた場合は、入力を残します。"
+  ],
+  "refs": ["mcs/views/local_chat/change_worklist.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_receipts.js", "tests/views/local_chat_dom/suites/change_worklist.js"]
+}

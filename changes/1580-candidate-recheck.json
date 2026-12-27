@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "課題の原文を開き直したときに古い候補から判断を記録するのを防止",
+  "summary": "原文を閲覧できなくなった場合は、課題に関連する候補の抜粋と判断欄も画面から取り除きます。原文の版が変わっていた場合は、同じページの候補を読み直します。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "原文の版が変わっていた場合は、候補の見出しに戻ります。ほかの候補の判断を入力中なら、その入力を残して再読込を案内します。古い原文を開いたときの応答が遅れて届いても、読み直した候補には反映しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_problem_candidates.js",
+    "tests/views/local_chat_dom/suites/rx_problem_candidates.js"
+  ]
+}

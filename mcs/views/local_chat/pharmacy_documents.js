@@ -156,8 +156,23 @@ function visitReportCopies(record, onChanged, intent) {
   return panel;
 }
 
+// An empty report field is not evidence of an empty visit record. Only offer the
+// shortcut for one current, cited visit record. Never infer what was withheld.
+function visitReportMissingFinding(record) {
+  const item = "patient_specific", refs = record.evidence?.[item];
+  if (!record.generated || !record.missing?.includes(item) || !documentBlank(record.values?.[item]) ||
+      !record.form?.some(field => field.item === item && field.method === "rule" && field.required) ||
+      !Array.isArray(refs) || refs.length !== 1 || refs[0]?.[0] !== "pharmacy.visit_record" ||
+      !Number.isSafeInteger(refs[0][1]) || refs[0][1] <= 0 || !Array.isArray(record.changed) || record.problems?.length ||
+      documentEvidenceCheck(record)(refs)) return null;
+  return {item, ref: refs[0], reason: "「患者個別の確認結果」が空欄です。",
+    detail: "聞き取りに登録した文は自動で載りません。必要に応じて訪問記録を訂正し、「下書きを作り直す」を押してください。",
+    label: "訪問記録を確認する"};
+}
+
 documentKinds["pharmacy.visit_report"] = {
   history: visitReportCopies,
+  missingRule: visitReportMissingFinding,
   confirmation: {allowed: rxProfession, note: "確定は薬剤師が行います。", notice: visitReportPeriodCheck},
   suggestion: {purpose: "pharmacy.report_shorten", qualification: "pharmacy.pharmacist", label: "短縮案",
     clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
@@ -176,7 +191,7 @@ documentKinds["pharmacy.visit_report"] = {
   // The report's own heading (header.drafter, fixed at confirmation): the pharmacist who visited under the office, the
   // care manager in charge on the visit day after the patient, and the office's fixed note after the body. An older
   // version without these, or a blank one, adds nothing.
-  paper: {date: "報告日", lines: header => {
+  paper: {date: "報告日", empty: "記載なし", lines: header => {
     const drafter = header.drafter || {}, manager = drafter.care_manager;
     const managerText = manager?.organization ? `${manager.organization}${manager.contact ? `（${manager.contact}）` : ""}` : "";
     return {issuer: [["訪問した薬剤師", drafter.pharmacist]], patient: [["担当ケアマネジャー", managerText]],
@@ -725,7 +740,11 @@ function visitReportSetName(row) {
 function visitReportSetReasons(row, record) {
   if (!record) return row.message ? [row.message] : [];
   const reasons = (record.problems || []).map(code => DOCUMENT_PROBLEMS[code] || documentNotices(record) || code);
-  if (record.missing?.length) reasons.push(`未記入の必須項目が${record.missing.length}か所あります。`);
+  if (record.missing?.length) {
+    const finding = visitReportMissingFinding(record);
+    if (finding) reasons.push(finding.reason);
+    if (!finding || record.missing.length > 1) reasons.push(`未記入の必須項目が${record.missing.length}か所あります。`);
+  }
   if (!record.generated) reasons.push("まだ記録から作っていません。");
   return [...new Set(reasons)];
 }
@@ -1193,10 +1212,12 @@ function planDocumentAction(patientId, plan, reload) {
   const matches = doc => doc?.patient_id === patientId && doc.plan_id === plan.plan_id &&
     doc.version === plan.version && doc.confirmed === !draft && Boolean(doc.watermark) === draft &&
     doc.digest && doc.fields?.length;
-  const read = async () => {
+  const read = async (printActor = null) => {
     try {
-      const {document: doc} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
-        plan_id: plan.plan_id, version: plan.version, draft: draft ? "1" : "0"});
+      const {document: doc, print_actor} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId,
+        plan_id: plan.plan_id, version: plan.version, draft: draft ? "1" : "0",
+        ...(printActor !== null ? {print_actor: printActor} : {})});
+      if (printActor !== null && print_actor !== printActor) return null;
       return matches(doc) ? doc : null;
     } catch (error) {
       if (["version_conflict", "not_found"].includes(error.code)) return null;
@@ -1277,6 +1298,11 @@ function planDocumentAction(patientId, plan, reload) {
     // Only a negative receipt lookup unlocks this retry. Bind a fresh decision to the same key.
     const changed = saved && saved.digest !== doc.digest;
     const key = saved?.key || doc.issue_key;
+    // Match what the operator reviewed, including the fields actually drawn in the print tray.
+    const paper = row => JSON.stringify([row.title, row.watermark, row.as_of, row.fields]);
+    const reviewed = paper(doc), digest = doc.digest;
+    const samePaper = row => matches(row) && row.digest === digest && row.review?.digest === digest && paper(row) === reviewed;
+    const verified = row => samePaper(row) && Number.isSafeInteger(row.output_id) && row.output_id > 0;
     const request = {
       op: "pharmacy/care-plan-document.issue",
       body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest,
@@ -1302,7 +1328,7 @@ function planDocumentAction(patientId, plan, reload) {
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {
-        if (!matches(issued) || issued.digest !== doc.digest || !issued.output_id) {
+        if (!verified(issued)) {
           waitForReceipt("発行結果を確認できません。再発行の前に発行記録を確認してください。", true);
           return;
         }
@@ -1315,12 +1341,12 @@ function planDocumentAction(patientId, plan, reload) {
         action.message.textContent = "発行を記録しました。";
         pharmacyDocument(issued, print)?.requirePrintCheck?.(async () => {
           if (!live()) return false;
-          const fresh = await read();
-          return live() && fresh?.digest === issued.digest && fresh.review?.digest === issued.digest;
+          const fresh = await read(actor);
+          return live() && samePaper(fresh);
         }, "印刷を中止しました。計画と現在の資料、発行できる範囲を確認してください。発行記録は残ります。");
       }
     };
-    request.verify = data => matches(data?.document) && data.document.digest === doc.digest && !!data.document.output_id;
+    request.verify = data => verified(data?.document);
     return documentReview.withChecks({values: plan}, doc.review, request);
   }, {guard: current});
   return action.box;

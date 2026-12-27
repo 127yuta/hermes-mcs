@@ -81,6 +81,45 @@ async function pickTwo() {
   });
 }
 
+async function compareTwo() {
+  await withHearing(async ({h, form, select}) => {
+    const first = select(2, BODY.indexOf("、"));
+    change(first.querySelector('[name="speaker"]'), "patient");
+    const doctor = first.querySelectorAll('[name="purpose"]').find(n => n.value === "doctor");
+    doctor.checked = true;
+    doctor.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+    change(first.querySelector('[name="starts_on"]'), "2027-01-01");
+    const end = first.querySelector('[name="ends_on"]');
+    change(end, "2026-12-31");
+    const second = select(BODY.indexOf("、") + 1, BODY.length - 1);
+    const entries = form.querySelectorAll(".hearing-entry");
+    assert.deepEqual(entries.map(node => node.open), [false, true]);
+    const preview = content(entries[0].querySelector("summary"));
+    assert.match(preview, /1件目/);
+    assert.match(preview, /自分で管理したい/);
+    assert.match(preview, /本人から/);
+    assert.match(preview, /医師への報告/);
+    assert.doesNotMatch(preview, /来月から|ケアマネ/);
+    assert.equal(content(entries[0].querySelector("mark")), "自分で管理したい");
+    assert.equal(content(entries[1].querySelector("mark")), "来月から朝の準備が難しい");
+    change(second.querySelector('[name="speaker"]'), "family");
+    await form.onsubmit(event);
+    assert.equal(entries[0].open, true);
+    assert.ok(document.activeElement === end);
+    assert.match(content(form.querySelector(".form-problems")), /1件目.*開始日以降/);
+    assert.equal(end.getAttribute("aria-invalid"), "true");
+    assert.match(content(end.parentNode.querySelector(".field-problem")), /開始日以降/);
+    assert.equal(second.values().speaker, "family");
+    entries[0].open = false;
+    button(second, "選択を外す").onclick();
+    assert.equal(entries[0].open, true);
+    assert.equal(end.value, "2026-12-31");
+    assert.equal(form.querySelector(".form-problems").hidden, true);
+    assert.equal(doctor.checked, true);
+    assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  });
+}
+
 async function missingReply() {
   await withHearing(async ({h, panel, data, select, form}) => {
     select(2, 5);
@@ -140,6 +179,80 @@ async function memoChanged() {
     assert.equal(h.reads.length, 1, JSON.stringify(h.reads));
     assert.equal(h.posts[0][1].expected_memo_id, 8);
     assert.equal(h.posts[0][1].expected_visit_version, 3);
+    // Returning the text to the previous edition during the next write must not
+    // reload the sources before its receipt has been checked.
+    let finish;
+    h.writes["visit_memo.add"] = () => new Promise(resolve => {finish = resolve;});
+    const writing = button(panel, "メモを保存").onclick();
+    change(area, "合成の訂正");
+    finish({ok: true, data: {record: {memo_id: 10, supersedes: 8, visit_id: 7, patient_id: 1,
+      written_by: 1, body: "合成の訂正中の加筆"}}});
+    await writing;
+    await settle();
+    assert.equal(h.reads.length, 1, "an unverified receipt must not refresh a hearing");
+    assert.ok(button(panel, "最新のメモを確認"));
+    assert.ok(sandbox.hasEditors(panel));
+    assert.equal(panel.querySelector(".hearing-choices").hidden, true);
+    assert.equal(h.posts[1][1].expected_memo_id, 9);
+  });
+}
+
+async function memoOwnsSources() {
+  for (const result of ["saved", "retry", "unknown", "changed", "moved"]) await withHearing(async ({h, panel, source, select, visit}) => {
+    const choices = panel.querySelector(".hearing-choices");
+    const memo = panel.querySelector(".hc-memo-text");
+    const body = "更新した本人の希望";
+    const latest = {memo_id: 9, supersedes: 8, visit_id: 7, patient_id: 1, written_by: 1, body};
+    let release;
+    h.writes["visit_memo.add"] = () => new Promise(resolve => {release = resolve;});
+    change(memo, body);
+    const saving = button(panel, "メモを保存").onclick();
+    assert.equal(choices.hidden, true, "do not begin editing a superseded source while saving its replacement");
+    assert.equal(select(2, 5), undefined);
+    assert.equal(h.posts.length, 1);
+    if (result === "moved") h.model.actor = 2;
+    if (result === "retry") {
+      release({ok: false, data: {error: "invalid_fields"}});
+      await saving;
+      assert.equal(choices.hidden, false);
+      assert.ok(select(2, 5));
+      await button(panel, "メモを保存").onclick();
+      assert.equal(h.posts.length, 1, "an unsaved selection blocks a second memo write");
+      return;
+    }
+    Object.assign(source, {body, source_id: 9, source_version: 9, ranges: [[0, body.length]]});
+    if (result === "unknown" || result === "changed") {
+      release({unknown: true});
+      await saving;
+      const again = button(panel, "最新のメモを確認");
+      assert.equal(choices.hidden, true);
+      h.answers["hc/visits"] = () => {throw Error("unavailable");};
+      await again.onclick();
+      assert.equal(choices.hidden, true, "a failed reconciliation cannot release the old source");
+      assert.equal(select(2, 5), undefined);
+      h.answers["hc/visits"] = {items: [{...visit, memo: {latest: result === "changed" ? {...latest, body: "さらに訂正"} : latest}}]};
+      await again.onclick();
+      if (result === "changed") {
+        assert.equal(choices.hidden, true);
+        button(panel, "確認して入力を続ける").onclick();
+        assert.equal(memo.value, body);
+        assert.equal(panel.querySelector(".hearing-source"), null);
+        assert.ok(sandbox.hasEditors(panel));
+        return;
+      }
+    } else {
+      release({ok: true, data: {record: latest}});
+      await saving;
+    }
+    await settle();
+    assert.equal(h.posts.length, 1);
+    if (result === "moved") {
+      assert.equal(panel.open, false);
+      assert.equal(panel.querySelector(".hc-memo-text"), null);
+      return;
+    }
+    assert.equal(panel.querySelector(".hearing-source").querySelector("textarea").value, body);
+    assert.ok(!sandbox.hasEditors(panel));
   });
 }
 
@@ -229,6 +342,12 @@ async function peopleScopeAndReturn() {
 }
 
 async function reservedRecord() {
+  await withHearing(async ({form, select}) => {
+    select(BODY.indexOf("、") + 1, BODY.length - 1);
+    const context = form.querySelector(".hearing-context");
+    assert.doesNotMatch(content(context), /自分で管理したい/);
+    assert.match(content(context), /来月から朝の準備が難しい/);
+  }, source => Object.assign(source, {source_kind: "record", reserved: [[1, 9]]}));
   await withHearing(async ({h, form, select}) => {
     const original = form.querySelector(".hearing-source");
     assert.equal(original.querySelector("textarea").value, BODY);
@@ -294,5 +413,6 @@ async function reservedAfterRead() {
   }, source => {source.source_kind = "record";});
 }
 
-module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
+module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, pickTwo, compareTwo,
+  correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));
