@@ -233,13 +233,13 @@ required when its input/output components are available.
 - `oldest_pending_job_age_s`: drain開始時の最古pending jobの経過秒数。未来の再試行待ちも含み、pendingなしはnull。
 - `job_metrics`: 実際に処理を開始したjobごとの `job_id`、`project_id`、`generation`、`status`、`elapsed_s`、開始時の `job_age_s`、`jev_requests`。捕捉した例外もerrorとして含む。開始前に予算・停止条件で保留したjobは含まない。
 
-経過時間は単調時計で測定する。本文・氏名・認証値は追加しない。jobの世代を確定・更新する証拠ではなく、staleを含む実行観測値である。要求数は既存の予算台帳と同じ実要求差分を用い、台帳への二重加算はしない。
+経過時間は単調時計で測定する。本文・氏名・認証値は追加しない。jobの世代を確定・更新する証拠ではなく、staleを含む実行観測値である。Jev の `jev_requests` は送信した可能性のある要求を数える。送信前に利用枠を予約するため、予算台帳の予約件数とは異なる場合がある。この集計で台帳に二重加算はしない。
 
 この出力だけでは患者単位/run単位のp50/p95評価は完成しない。同じ患者の複数jobの合計は意味処理に費やした時間であり、取得・待機・通知を含む患者全体の遅延ではない。プロセス強制終了で結果JSONが出なかった実行の計測値を復元するものでもない。API token使用量と評価器への集計方法は下記の節を参照。
 
 ### 失敗したjobの理由と回答の検証失敗
 
-semantic jobの状態遷移（`semantic_runtime.transition_tx`）は、どの遷移でも `fetch_jobs.reason_code` を同じUPDATEで書く。試行を使う再試行と失敗は `job_metrics.retry_reason` と同じ固定ラベル（例: `fact_extract_model`、`assess_scope_invalid`）を書き、例外は `exception`、試行上限超過の行は `attempt_limit`、それ以外の値は `unclassified` にする。本文・識別子・例外文は書かない。完了と先送りは理由を空にする。`revive_failed` と、入力変更などでjobをpendingへ戻す再投入は理由を空にし、同じ入力のまま失敗に留まる再投入は理由を残す。`semantic_payload_invalid` は取込み保留だけが書き、自動再試行の対象外のまま。巡回の健全性（`attention.failed_jobs_24h`）と並べて、24時間以内に失敗したsemantic jobの理由別件数を `attention.failed_semantic_reasons_24h` に出す（理由のない行は `unrecorded`）。
+semantic jobの状態遷移（`semantic_runtime.transition_tx`）は、どの遷移でも `fetch_jobs.reason_code` を同じUPDATEで書く。試行を使う再試行と失敗は `job_metrics.retry_reason` と同じ固定ラベル（例: `fact_extract_model`、`assess_scope_invalid`）を書き、例外は `exception`、試行上限超過の行は `attempt_limit`、それ以外の値は `unclassified` にする。本文・識別子・例外文は書かない。同じ入力・実行世代でクラウドへの送信を見送ったときは、確定済みの要求の繰り返し、または終了済みの要求のローカル処理への引継ぎ拒否による保留だけを数える。ワーカー待ち、予算待ち、容量待ちは数えない。連続保留の上限で失敗した場合は `semantic_unsent_defer_limit` を書く。完了と通常の先送りでは理由を空にする。ただし、クラウド送信を担当するワーカーを待つ保留には `cloud_worker_wait` を書く。クラウドへの要求が終了し、ローカル処理に引き継げずに新着以外のジョブを保留するときは `cloud_handover_refused` を書く。`revive_failed` と、入力変更などでjobをpendingへ戻す再投入は理由を空にし、同じ入力のまま失敗に留まる再投入は理由を残す。`semantic_payload_invalid` は取込み保留だけが書き、自動再試行の対象外のまま。巡回の健全性（`attention.failed_jobs_24h`）と並べて、24時間以内に失敗したsemantic jobの理由別件数を `attention.failed_semantic_reasons_24h` に出す（理由のない行は `unrecorded`）。
 
 事実抽出の回答は、最初の `{` から始まる1つのJSON objectだけを読む（`mcs_util.json_answer_object`）。文字列内の生の制御文字（原文のTABを含む逐語引用）は読み、それ以外の文法は緩めない。全体が壊れた回答から内側のobjectを拾い直さない。読めない回答、`facts` が配列でない回答、無効な項目を落とした回答は、既存の失敗規則どおりchunkの `model` 失敗とし、クラウドの有料回答なら既存の `cloud_usage_validation_failure` 注記を付ける。注記のある回答は同じ要求の再利用（`recover_response`）に使われず、次の試行は既存の送信上限（`FAILED_SEND_BILLED_LIMIT`）・試行上限・予算の範囲で別に課金される新しい送信になる。有料の結果記録自体は変更しない。修復要求の使えない回答はjobの失敗ではないため注記しない。
 
