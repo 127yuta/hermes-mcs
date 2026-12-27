@@ -277,11 +277,7 @@ def _read_expected_next(db, params, ctx):
     if not patient_id:
         raise ValueError("bad_request")
     patient_id = _id(patient_id)
-    _whole, readings = pharmacy_expected.reception_many(db, [patient_id])[patient_id]
-    # The patient-wide reading speaks for the newest issue day alone; the lists also count the other sources.
-    return {"expected": pharmacy_expected.expected_with_width(db, patient_id),
-            "correctable": pharmacy_expected.correctable(db, patient_id),
-            "earliest_runout": pharmacy_expected.earliest_runout(readings)}
+    return {"patient_id": patient_id, **pharmacy_expected.forecast_details(db, patient_id)}
 
 
 def _pharmacy_visit(db, params, ctx):

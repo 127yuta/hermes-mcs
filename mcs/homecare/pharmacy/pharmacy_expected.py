@@ -416,6 +416,19 @@ def correctable(db, patient_id):
     return correctable_many(db, [patient_id])[patient_id]
 
 
+def forecast_details(db, patient_id):
+    """Share the same issue history across the patient, individual sources and pharmacist corrections."""
+    import pharmacy_supply_observations
+
+    def assemble(rows, adjustments, observations):
+        return {"expected": _with_width(rows, adjustments),
+                "correctable": _correctable(rows, adjustments, observations),
+                "earliest_runout": earliest_runout(_source_readings(rows, adjustments))}
+
+    observations = pharmacy_supply_observations.done_many(db, [patient_id])
+    return _read_many(db, [patient_id], assemble, observations)[patient_id]
+
+
 def correctable_many(db, patient_ids):
     """The same for many patients in a constant number of queries.
 

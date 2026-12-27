@@ -120,6 +120,24 @@ def corrected(world):
     return db, actor, pid, rx, visit
 
 
+def test_expected_next_reads_the_history_once_for_all_sources_and_the_correction(corrected):
+    db, actor, pid, _, _ = corrected
+    _issue(db, actor, pid, day="2026-01-06", hospital="合成第二医院")
+    _, readings = expected.reception_many(db, [pid])[pid]
+    reference = {"patient_id": pid, "expected": expected.expected_with_width(db, pid),
+                 "correctable": expected.correctable(db, pid),
+                 "earliest_runout": expected.earliest_runout(readings)}
+    assert len(reference["correctable"]) == 2
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        result = pharmacy_api.read(db, "expected-next", {"patient_id": pid}, registry=REGISTRY)
+    finally:
+        db.set_trace_callback(None)
+    assert result == reference
+    assert sum("from pharmacy_prescription_lines l" in sql.lower() for sql in queries) == 1
+
+
 def test_a_recount_is_named_on_the_correction_and_never_moves_it(corrected):
     db, actor, pid, rx, visit = corrected
     _save(db, actor, visit, rx, 7, version=1)
