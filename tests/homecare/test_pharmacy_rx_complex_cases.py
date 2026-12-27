@@ -146,8 +146,10 @@ def _assert_draft(case, source, item, *, omit=None, changed=False):
             if i == 1 or lines[i - 2]["rp_no"] != row["rp_no"]:
                 comments.extend(by_target.get(f"rp{row['rp_no']}", []))
         assert row["comment"] == "、".join(comments)
-        # X01 時点では該当する紙の181・221は注意として照合する。構造化はR04等で対応する。
-        assert not row["direction"]["supplements"] and not row["dosage"]["portions"]
+        # R04 で紙の 221 不均等用量は dosage.portions へ構造化される。
+        assert not row["direction"]["supplements"]
+        if source != "paper":
+            assert not row["dosage"]["portions"]
         assert not any(row.get(k) for k in ("route", "started_on", "interval_days", "mix_no", "pack_exclusion"))
 
 
