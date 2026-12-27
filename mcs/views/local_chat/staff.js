@@ -1065,3 +1065,70 @@ function localAIAllowed() {
 }
 officeScreens.register("staff", {label: "職員", order: 10, show: ({organization, staff} = {}) =>
   organization || staff ? showStaff(organization ? "organizations" : "staff", organization || staff) : showStaff()});
+
+async function showProfessionalDirectory() {
+  const current = hcScreen(), inScope = careScopeGuard();
+  closeDetail(); markPatient(null);
+  shell.heading("他職種一覧", "MCSの投稿から事業所とスタッフを探す");
+  const root = el("div", null, "professional-directory");
+  hcMain(officePage("professionals", root));
+  const active = () => current() && inScope() && root.isConnected;
+  async function load(retry = false) {
+    if (!active()) return;
+    root.replaceChildren(el("p", "他職種一覧を読み込んでいます…", "state-note is-loading", {role: "status"}));
+    const data = await api("hc/professional-directory", scopeParams(), {signal: current.signal}).catch(() => null);
+    if (!active()) return;
+    if (!Array.isArray(data?.items)) {
+      root.replaceChildren(readProblem("他職種一覧を取得できませんでした。", null, () => load(true)));
+      if (retry && document.activeElement === document.body) root.querySelector("button")?.focus();
+      return;
+    }
+    const search = el("input", null, "", {type: "search", autocomplete: "off",
+      placeholder: "事業所名・氏名・職種", "aria-label": "他職種を絞り込む"});
+    const count = el("span", null, "hc-quiet", {role: "status"});
+    const list = el("div", null, "staff-rows");
+    const more = el("button", "続きを表示", "text-button", {type: "button"});
+    const entries = data.items.map(row => ({row, keys: [row.organization, row.name, row.profession].map(directoryKey)}));
+    const filter = () => {
+      const key = directoryKey(search.value);
+      const matches = key ? entries.filter(item => item.keys.some(value => value.includes(key))) : entries;
+      const people = new Set(matches.map(({row}) => row.sender_type + ":" + row.sender_id));
+      const groups = new Map();
+      list.replaceChildren();
+      let shown = 0;
+      function appendPage() {
+        const page = matches.slice(shown, shown + 40);
+        let first;
+        for (const {row} of page) {
+          if (!groups.has(row.organization)) {
+            const rows = el("ul", null, "professional-list", {"aria-label": row.organization});
+            groups.set(row.organization, rows);
+            list.append(card(row.organization, [rows]));
+          }
+          const when = row.observed_at == null ? "投稿日時未取得" : "投稿 " + postTime(row.observed_at);
+          const title = el("div", null, "professional-name", el("strong", row.name), chip(row.profession || "職種未取得"));
+          const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + "（" + row.sender_type + "）", "hc-quiet");
+          const item = el("li", null, "professional-entry", title, details);
+          groups.get(row.organization).append(item);
+          first ||= item;
+        }
+        if (shown && first) {first.tabIndex = -1; first.focus();}
+        shown += page.length;
+        more.hidden = shown >= matches.length;
+        count.textContent = matches.length ? `${people.size}人 ・ 所属 ${shown} / ${matches.length}件を表示` :
+          entries.length ? "条件に一致するスタッフはいません。" : "この範囲の投稿で所属を確認できたスタッフはいません。";
+      }
+      more.onclick = appendPage;
+      appendPage();
+    };
+    search.oninput = filter;
+    filter();
+    root.replaceChildren(el("div", null, "staff-tools", search, count),
+      el("p", "選択範囲の個人の部屋で、所属が分かる直近の投稿をもとに表示します。複数の所属がある場合は各事業所に同じ職種を表示します。自事業所と判別できた職員は除いています。", "hc-quiet"),
+      list, more);
+    if (retry && document.activeElement === document.body) search.focus();
+  }
+  await load();
+}
+officeScreens.register("professionals", {label: "他職種一覧", order: 15, show: showProfessionalDirectory,
+  available: () => Boolean(hc.enabled && !hc.readOnly)});

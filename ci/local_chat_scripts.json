@@ -2140,6 +2140,7 @@
     "renderStaffDirectory",
     "renderStaffWorkspace",
     "showDeviceGuide",
+    "showProfessionalDirectory",
     "showStaff",
     "staffAssignmentForm",
     "staffAssignments",
@@ -2157,10 +2158,12 @@
      "$",
      "boardTools",
      "captureTabStripFocus",
+     "card",
      "chip",
      "el",
      "fitReview",
      "fmt",
+     "postTime",
      "readProblem",
      "reviewAction",
      "setBoardToolsActive",
@@ -2170,6 +2173,7 @@
      "api",
      "closeDetail",
      "focusReadingStart",
+     "scopeParams",
      "shell"
     ],
     "record_forms.js": [
@@ -2199,6 +2203,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "adder",
+     "careScopeGuard",
      "downloadBlob",
      "hc",
      "hcMain",

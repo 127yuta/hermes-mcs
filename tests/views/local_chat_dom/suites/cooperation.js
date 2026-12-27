@@ -1052,5 +1052,48 @@ module.exports = [
   direct(checkGroupLinkScreens),
   direct(checkModuleCheckRules),
   direct(checkMcsProfessionals),
+  direct(checkProfessionalDirectory),
   direct(checkStaleSnapshotBand),
 ];
+
+async function checkProfessionalDirectory() {
+  const run = code => vm.runInContext(code, sandbox);
+  const fixture = linkFixture(run, true), home = run("hc");
+  const {mode, officeSection, readOnly} = home;
+  const main = document.getElementById("panel-view");
+  try {
+    Object.assign(home, {mode: "office", readOnly: false, scope: "mine", actor: 1});
+    const row = {name: "合成 あお", profession: "看護師", sender_id: "2305843009213693953",
+      sender_type: "staff", organization: "合成事業所Ａ", observed_at: 1764900001};
+    const items = [row, {...row, organization: "合成訪問室"}, {...row, sender_id: "88", profession: "", observed_at: null}];
+    fixture.respond(() => ({items}));
+    await run('showOffice({section:"professionals"})');
+    assert.deepEqual(fixture.reads, [["hc/professional-directory", {scope: "mine", actor: 1}]]);
+    assert.match(content(main), /2人 ・ 所属 3 \/ 3件/);
+    assert.match(content(main), /職種未取得/);
+    assert.match(content(main), /投稿日時未取得/);
+    assert.match(content(main), /2305843009213693953/);
+    const search = main.querySelector(".professional-directory").querySelector("input");
+    for (const [value, size] of [["訪問室", 1], ["事業所a", 2], ["看護師", 2], ["あお", 3], ["該当なし", 0]]) {
+      search.value = value; search.oninput();
+      assert.equal(main.querySelectorAll(".professional-entry").length, size);
+    }
+    assert.match(content(main), /条件に一致/);
+    assert.equal(fixture.reads.length, 1);
+    fixture.respond(() => {throw new Error("synthetic");});
+    await run("showProfessionalDirectory()");
+    assert.match(content(main), /取得できません/);
+    fixture.respond(() => ({items: []}));
+    await button(main, "もう一度読み込む").onclick(); await settle();
+    assert.match(content(main), /所属を確認できたスタッフはいません/);
+    let finish;
+    fixture.respond(() => new Promise(resolve => {finish = resolve;}));
+    const pending = run("showProfessionalDirectory()");
+    home.actor = 2;
+    finish({items}); await pending;
+    assert.doesNotMatch(content(main), /合成事業所/);
+  } finally {
+    Object.assign(home, {mode, officeSection, readOnly});
+    fixture.restore();
+  }
+}
