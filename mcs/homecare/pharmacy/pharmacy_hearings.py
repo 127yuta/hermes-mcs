@@ -28,6 +28,19 @@ _TABLE = "pharmacy_hearing_facts"
 FACT_IDENTITY = ("patient_id", "visit_id", "visit_date", *ORIGIN, *_SPAN, *(k for k in CLASSIFICATION if k != "purposes"))
 
 
+def same_fact_sql(left, right=None):
+    """The patient has one identity. For other speakers and subjects the name can distinguish people."""
+    clauses = []
+    for key in FACT_IDENTITY:
+        value = f"{right}.{key}" if right else "?"
+        match = f"{left}.{key}={value}"
+        if key in ("speaker_name", "subject_name"):
+            role = key.removesuffix("_name")
+            match = f"({left}.{role}='patient' OR {match})"
+        clauses.append(match)
+    return " AND ".join(clauses)
+
+
 def _digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
@@ -290,16 +303,16 @@ def _append(db, ctx, patient, visit, values, original=None):
     if not withdrawal:
         # Only an explicit correction may revisit an earlier classification in its own lineage.
         # Retired rows still reserve their identity against a new fact or an unrelated supplement.
-        where = " AND ".join(f"f.{k}=?" for k in FACT_IDENTITY)
+        where = same_fact_sql("f")
         duplicate = db.execute(
             f"WITH RECURSIVE prior(id) AS (SELECT ? UNION ALL SELECT p.supersedes FROM {_TABLE} p "
             "JOIN prior ON p.fact_id=prior.id WHERE p.supersedes IS NOT NULL) "
-            f"SELECT f.fact_id,f.purposes,f.withdrawn,n.fact_id AS replaced FROM {_TABLE} f "
+            f"SELECT f.fact_id,f.purposes,f.withdrawn,f.speaker_name,f.subject_name,n.fact_id AS replaced FROM {_TABLE} f "
             f"LEFT JOIN {_TABLE} n ON n.supersedes=f.fact_id WHERE {where} AND f.fact_id NOT IN prior "
             "ORDER BY f.fact_id DESC LIMIT 1", (data["supersedes"] or 0, *[data[k] for k in FACT_IDENTITY])).fetchone()
         if duplicate:
             if (ref is not None or duplicate["replaced"] or duplicate["withdrawn"]
-                    or duplicate["purposes"] != data["purposes"]):
+                    or any(duplicate[k] != data[k] for k in ("purposes", "speaker_name", "subject_name"))):
                 raise Conflict("version_conflict")
             return duplicate["fact_id"]
     data.update(identity_key=key, actor=ctx.actor, created_at=time.time())

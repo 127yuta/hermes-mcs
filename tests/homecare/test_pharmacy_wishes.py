@@ -115,3 +115,36 @@ def test_reimport_cannot_drop_restrictions_from_a_retired_correction(db, action)
         db.execute(f"INSERT INTO pharmacy_hearing_facts ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
                    tuple(row.values()))
     assert permitted() == other
+
+
+def test_patient_alias_cannot_reopen_a_withdrawn_statement_or_restore_external_sharing(db):
+    w = World(db)
+    first = w.hear("合成の本人発言")
+    w.wish(first, sharing="internal", purposes=["plan"])
+    old, = pharmacy_hearings.available(db, w.patient, "doctor")
+    base = {k: old[k] for k in (*pharmacy_hearings.ORIGIN, *pharmacy_hearings.CLASSIFICATION, "start", "end")}
+    scope = dict(patient=w.patient, visit=old["visit_id"], expected_visit_version=1)
+
+    def put(**extra):
+        return w.save("hearing.save", **scope, facts=[dict(base, **extra)])["fact_ids"][0]
+
+    assert put() == first
+    with pytest.raises(ValueError, match="version_conflict"):
+        put(speaker_name="本人")
+    second = put(supersedes=first, expected_version=1, speaker_name="本人", reason="呼び名を訂正")
+    assert put(speaker_name="本人") == second
+    w.save("hearing.withdraw", **scope, id=second, expected_version=2, reason="合成の撤回")
+    for change in ({"speaker_name": "ご本人"}, {"subject_name": "ご本人"}, {"speaker_name": "本人", "subject_name": "本人"}):
+        with pytest.raises(ValueError, match="version_conflict"):
+            put(**change)
+    others = {put(speaker="family", speaker_name=name) for name in ("合成家族甲", "合成家族乙")}
+    others.add(put(observed_on="2026-12-09"))
+    assert len(others) == 3
+    # An independent copy written by an earlier client cannot escape the same restriction.
+    row = dict(db.execute("SELECT * FROM pharmacy_hearing_facts WHERE fact_id=?", (first,)).fetchone())
+    del row["fact_id"]
+    row.update(identity_key="e" * 64, speaker_name="別の呼び名", subject_name="本人")
+    db.execute(f"INSERT INTO pharmacy_hearing_facts ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
+               tuple(row.values()))
+    available = pharmacy_hearings.available(db, w.patient, "doctor")
+    assert pharmacy_wishes.allowed_facts(db, w.patient, "doctor", available) == others

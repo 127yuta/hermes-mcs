@@ -45,7 +45,7 @@ def _active(fact, today):
 
 def permissions(db, patient, purpose, facts):
     """Further narrow U1's checked candidates. A replaced statement needs a fresh decision, even after reimport."""
-    from pharmacy_hearings import FACT_IDENTITY
+    from pharmacy_hearings import same_fact_sql
 
     by_id = {f["fact_id"]: f for f in facts if f["patient_id"] == patient and purpose in f["purposes"]}
     if not by_id:
@@ -55,7 +55,7 @@ def permissions(db, patient, purpose, facts):
     # A change to the speaker must not restore permission for the old or replacement quote.
     # Earlier clients could have created a new root for a retired correction. Do not treat
     # a disconnected duplicate as a statement without sharing restrictions.
-    same = " AND ".join(f"old.{key}=f.{key}" for key in FACT_IDENTITY)
+    same = same_fact_sql("old", "f")
     rows = db.execute(f"""
         WITH RECURSIVE lineage(id,root) AS (
             SELECT value,value FROM json_each(?)
