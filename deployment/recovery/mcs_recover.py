@@ -1038,9 +1038,17 @@ class StandaloneRestart:
                 and type(pending.get("at")) in (int, float) and 0 < pending["at"] <= time.time() + 2
                 and cls._receipt(state, pending.get("sha"), pending.get("rollback_tag")) == pending["at"])
 
+    @classmethod
+    def save_verified(cls, before, after, data, locks, load, save):
+        """Fence both legacy completion and restart cleanup, including retry attempts."""
+        try:
+            cls._save_transition(before, after, data, locks, load, save)
+            return True
+        except (_RecoveryRootChanged, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            return False
+
     @staticmethod
-    def _save_resumed(state, data, locks, load, save):
-        """Fence the last save after a retry, even when the journal disappears."""
+    def _save_transition(before, after, data, locks, load, save):
         def encode(value):
             return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
 
@@ -1062,9 +1070,10 @@ class StandaloneRestart:
                         raise ValueError("restart_lock_changed")
 
             check_owner()
-            original = encode(state)
+            original = encode(before)
             receipt = ".update-completion.pending"
-            body = encode({"v": 1, "kind": "update-completion", "phase": "restart",
+            phase = "restart" if "standalone_restart" in before else "done"
+            body = encode({"v": 1, "kind": "update-completion", "phase": phase,
                            "operation": uuid.uuid4().hex, "start_digest": hashlib.sha256(original).hexdigest(),
                            "root": list(root.target[:2]), "data": [info.st_dev, info.st_ino]}) + b"\n"
             fd = os.open(receipt, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root.fd)
@@ -1090,10 +1099,9 @@ class StandaloneRestart:
             if encode(load()) != original:
                 raise ValueError("restart_journal_changed")
             verify()
-            cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
-            expected = encode(cleaned)
+            expected = encode(after)
             try:
-                save(cleaned)
+                save(after)
             except KeyboardInterrupt:
                 # A still-intact reservation can resume without republishing its request.
                 if encode(load()) == original:
@@ -1130,8 +1138,8 @@ class StandaloneRestart:
                         or live["update_marker"] is not None or live["restart_reservation"] is not None
                         or os.path.lexists(marker) or not cls._publish(Path(marker).parent, expected)):
                     return False
-            cls._save_resumed(state, Path(marker).parent, locks, load, save)
-            return True
+            cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+            return cls.save_verified(state, cleaned, Path(marker).parent, locks, load, save)
         except (_RecoveryRootChanged, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             return False
 
@@ -1191,13 +1199,17 @@ def _pending_restart(state, sha, rollback_tag=None):
                                   mcs_recovery_core.MARKER_PATH)
 
 
-def _finish_restart(state, result, plugin_changed):
+def _finish_restart(state, result, plugin_changed, *, publish=None):
     pending = "standalone_restart" in state
     extra = {"restart_key": StandaloneRestart.key(state)} if pending else {}
     code = mcs_recovery_services._restart_services(
         result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed), **extra)
     if not code and pending:
-        mcs_recovery_core._save_state({k: v for k, v in state.items() if k != "standalone_restart"})
+        cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+        if publish is None:
+            mcs_recovery_core._save_state(cleaned)
+        elif not publish(state, cleaned):
+            return _hold("update_completion_hold", 2, record=False)
     return code
 
 
@@ -1522,19 +1534,38 @@ def _recover_legacy(if_stale=False):
                     or mcs_recovery_core._head() != target):
                 record = False
                 return _hold("update_completion_hold", 2, record=False)
+
+            def publish(before, after):
+                return StandaloneRestart.save_verified(
+                    before, after, Path(mcs_recovery_core.DATA), (upd_fd, run_fd),
+                    mcs_recovery_core._load_state, mcs_recovery_core._save_state)
+
+            previous = state
+            state = dict(previous)
             cid = applied[-1].get("command_id")
             if cid:
-                state.setdefault("executed", {})[cid] = {
+                state["executed"] = dict(previous.get("executed", {}))
+                state["executed"][cid] = {
                     "result": "applied", "at": time.time(),
                     # verified later by the main tree's daily check (the
                     # recovery tool itself stays verification-free on purpose)
                     "postcheck": "pending"}
             _pending_restart(state, target)
-            mcs_recovery_core._save_state(state)
+            if not publish(previous, state):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
             mcs_recovery_core._remove_marker()
+            plugin = applied[-1].get("plugin_changed")
+            pending = "standalone_restart" in state
+            if pending:
+                code = _finish_restart(state, "resumed_done", plugin, publish=publish)
+                if code:
+                    if code == 2:
+                        record = False
+                    return code
             mcs_recovery_core._report("resumed_done", "completed bookkeeping after crash")
             mcs_recovery_services._notify("[MCS] 中断された更新の後処理を完了しました")
-            return _finish_restart(state, "resumed_done", applied and applied[-1].get("plugin_changed"))
+            return 0 if pending else _finish_restart(state, "resumed_done", plugin)
         if not applying:
             # pre-'applying' remnant: nothing was ever mutated
             return _finish(state, "interrupted_pre_merge", removed)

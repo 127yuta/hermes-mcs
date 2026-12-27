@@ -887,7 +887,10 @@ class _ApplyRun:
         # gateway descendant (S12)
         applied_entry = self.state.get("applied") or [{}]
         self._verify_terminal()
-        if self.completion is not None and self.completion.notice_due:
+        notice_due = self.completion is not None and self.completion.notice_due
+        # Hermes flushes this notice before restarting. Only standalone has a later journal save.
+        standalone = self.cfg.get("runtime_mode") == "standalone" or "standalone_restart" in self.state
+        if notice_due and not standalone:
             _announce_applied(applied_entry[-1], _enqueue_notice)
         requested = restart_services(self.cfg, applied_entry[-1].get("plugin_changed"), notice_handoff=True)
         self._verify_terminal()
@@ -897,6 +900,8 @@ class _ApplyRun:
             self._verify_terminal()
         if self.completion is not None and (rc == 0 or "standalone_restart" in self.state):
             self.completion.finish()
+        if notice_due and standalone and rc == 0:
+            _announce_applied(applied_entry[-1], _enqueue_notice)
         return rc
 
     def _verify_terminal(self):

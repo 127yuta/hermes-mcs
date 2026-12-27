@@ -56,6 +56,7 @@ from update_lifecycle_context import (
     _report,
     _restore_writer_hold_marker,
     _service_paths,
+    _standalone_restart,
     acquire_update_lock,
     journal,
 )
@@ -198,7 +199,7 @@ def _rotate_homecare_copies() -> None:
     local_backup.rotate_homecare_preupdate()
 
 
-def _complete_done_bookkeeping(state: dict) -> int:
+def _complete_done_bookkeeping(state: dict, *, locks) -> int:
     """Finish the parent's bookkeeping after the child journaled 'done'."""
     if not _provider_recovery_ready():
         return 1
@@ -212,16 +213,34 @@ def _complete_done_bookkeeping(state: dict) -> int:
     if not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target) or head != target:
         print("適用履歴と現在の版を照合できません。更新記録を残し、管理者に確認してください。")
         return 2
+
+    def publish(before, after):
+        if hasattr(_standalone_restart, "save_verified") and _standalone_restart.save_verified(
+                before, after, Path(STATE_PATH).parent, locks,
+                lambda: journal_store.load_state(STATE_PATH), lambda value: journal_store.save_state(STATE_PATH, value)):
+            return True
+        print("更新履歴の保存を確認できません。記録を残し、管理者に確認してください。")
+        return False
+
+    previous = state
+    state = dict(previous)
     cid = applied[-1].get("command_id")
     if cid:
+        state["executed"] = dict(previous.get("executed", {}))
         _record_executed(state, cid, "applied")
     pending_restart(state, target)
-    journal_store.save_state(STATE_PATH, state)
+    if not publish(previous, state):
+        return 2
     _rotate_homecare_copies()
     _remove_marker()
+    pending = "standalone_restart" in state
+    if pending:
+        code = acknowledge_restart(state, STATE_PATH, _gateway_restart_if_needed(state), publish=publish)
+        if code:
+            return code
     _report("resumed_done", "completed bookkeeping after crash")
     _enqueue_notice("[MCS] 中断された更新の後処理を完了しました", notice_code="recovery_completed")
-    return acknowledge_restart(state, STATE_PATH, _gateway_restart_if_needed(state))
+    return 0 if pending else acknowledge_restart(state, STATE_PATH, _gateway_restart_if_needed(state))
 
 
 def _drop_reverted(state: dict, rollback: dict) -> str | None:
@@ -605,7 +624,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
                 return _provider_migration_recovery_hold()
             # child wrote 'done' then died before the parent finished
             # bookkeeping — complete it
-            return _complete_done_bookkeeping(state)
+            return _complete_done_bookkeeping(state, locks=(upd_fd, run_fd))
         if journal_route == "finish_pre_merge":
             # pre-'applying' remnant: nothing was ever mutated — safe
             # to clean (previously wedged all updates, F10)

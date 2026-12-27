@@ -172,6 +172,7 @@ class RestartHandoff(unittest.TestCase):
             run.completion = receipts.CompletionReceipt(
                 self.data, update_journal.completion_digest(run.state), run.upd_fd, run.run_fd)
             run.completion.begin()
+            run.completion.notice_due = True
             run.attempt.post_merge_started = run.attempt.child_completed = True
             return run._record_success()
 
@@ -189,9 +190,11 @@ class RestartHandoff(unittest.TestCase):
 
         run._lock_update = complete
         with patch.object(update_journal, "save_state", publish), patch.object(
-                update_apply, "restart_services", return_value=True) as dispatch:
+                update_apply, "restart_services", return_value=True) as dispatch, patch.object(
+                update_apply, "_announce_applied") as announce:
             self.assertEqual(run._run_steps(), 1)
             dispatch.assert_called_once()
+            announce.assert_not_called()
         self.assertTrue(receipts.completion_pending(self.data))
         self.assertEqual(update_recovery.recover_interrupted(), 2)
         self.assertEqual(self.tool.recover(), 2)
@@ -206,6 +209,58 @@ class RestartHandoff(unittest.TestCase):
 
     def test_final_restart_save_must_be_read_back(self):
         self.check_final_publication("silent")
+
+    def check_done_save(self, watchdog, failed_save):
+        self.marker.write_text("synthetic")
+        self.marker.chmod(0o600)
+        events = []
+        save = update_journal.save_state
+
+        def publish(*args):
+            self.assertTrue(receipts.completion_pending(self.data))
+            events.append("save")
+            if events.count("save") == failed_save:
+                Path(self.path).unlink()
+            else:
+                save(self.path, args[-1])
+
+        def notice(*args, **kwargs):
+            self.assertFalse(receipts.completion_pending(self.data))
+            events.append("notice")
+
+        if watchdog:
+            module, name, recover = self.tool.mcs_recovery_core, "_save_state", self.tool.recover
+            self.enterContext(patch.multiple(self.tool.mcs_recovery_services, _notify=notice,
+                              _restart_services=lambda *a, **k: events.append("restart") or 0))
+        else:
+            module, name, recover = update_journal, "save_state", update_recovery.recover_interrupted
+            self.enterContext(patch.multiple(update_recovery, _enqueue_notice=notice,
+                              _remove_marker=self.tool.mcs_recovery_core._remove_marker,
+                              _gateway_restart_if_needed=lambda state: events.append("restart") or True))
+        with patch.object(module, name, publish):
+            self.assertEqual(recover(), 2 if failed_save else 0)
+        if failed_save:
+            self.assertTrue(receipts.completion_pending(self.data))
+            self.assertEqual(self.marker.exists(), failed_save == 1)
+            self.assertEqual(self.tool.recover(), 2)
+            self.assertEqual(update_recovery.recover_interrupted(), 2)
+            self.assertFalse(Path(self.path).exists())
+            self.assertEqual(events, ["save"] if failed_save == 1 else ["save", "restart", "save"])
+        else:
+            self.assertEqual(events, ["save", "restart", "save", "notice"])
+            self.assertNotIn("standalone_restart", self.load())
+            self.assertEqual(self.load()["executed"]["C1"]["result"], "applied")
+
+    def test_legacy_done_waits_for_both_verified_saves(self):
+        for watchdog in (True, False):
+            for failed_save in (1, 2, None):
+                with self.subTest(watchdog=watchdog, failed_save=failed_save):
+                    case = RestartHandoff()
+                    try:
+                        case.setUp()
+                        case.check_done_save(watchdog, failed_save)
+                    finally:
+                        case.doCleanups()
 
     def test_legacy_done_requires_an_applied_version_matching_head(self):
         state = self.load()
