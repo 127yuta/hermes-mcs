@@ -364,3 +364,28 @@ def test_old_ledger_upgrade_collision_and_reopen(tmp_path):
             assert db.execute("SELECT patient_id FROM patients").fetchone()[0] == patient
             assert not db.execute("SELECT * FROM pharmacy_hearing_indexes").fetchall()
             assert store.verified_migration_versions(db, kit.REGISTRY.modules)["pharmacy"] >= 64
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_missing_config_only_at_completion_allows_one_retry_after_recovery(scene, monkeypatch, recover):
+    w = scene
+    w.save()
+    w.authorise()
+    settings = {"value": {}}
+    monkeypatch.setattr(night, "load_config_checked", lambda **kw: settings["value"])
+    w.state["during"] = lambda: settings.update(value=None)
+    w.prepare()
+    assert w.read()["state"] == "pending" and not w.read()["items"]
+    settings["value"] = {}
+    if recover:
+        del w.state["during"]
+    w.prepare()
+    assert w.calls == [FIRST]
+    for _ in range(3):
+        w.db.execute("UPDATE pharmacy_hearing_indexes SET updated_at=0")
+        w.prepare()
+        settings["value"] = {}
+    assert w.calls == [FIRST, FIRST]
+    assert w.read()["state"] == ("available" if recover else "partial")
+    assert bool(w.read()["items"]) == recover
+    assert w.read()["matches"]

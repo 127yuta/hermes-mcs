@@ -22,7 +22,8 @@ def _due(row, revision, now):
         return False
     if row["revision"] != revision:
         return True
-    return (row["state"] in ("failed", "running") and row["attempt"] < 2
+    # A temporary failure to recheck the setting can leave a still-eligible revision stale.
+    return (row["state"] in ("failed", "running", "stale") and row["attempt"] < organize.MAX_ATTEMPTS
             and row["updated_at"] <= now - LEASE)
 
 

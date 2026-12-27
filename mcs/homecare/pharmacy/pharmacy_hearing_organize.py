@@ -24,6 +24,7 @@ TERMS = (
     ("連絡", r"電話|折り返し|折返し|連絡|伝言"),
 )
 MAX_QUOTE = 1200
+MAX_ATTEMPTS = 2
 
 
 def keywords(quote):
@@ -163,7 +164,8 @@ def _result(db, facts, *, ready):
         if not ready:
             continue
         row = cache.get(key)
-        if not row or row["revision"] != item.revision or row["state"] in ("running", "stale"):
+        if (not row or row["revision"] != item.revision or row["state"] == "running"
+                or row["state"] == "stale" and row["attempt"] < MAX_ATTEMPTS):
             pending = True
             continue
         if row["state"] != "done":
