@@ -71,7 +71,7 @@ def _verify_posts(db, patient, reader, rows):
     for offset in range(0, len(headers), sources.PAGE):
         batch = headers[offset:offset + sources.PAGE]
         refs = [h["details"]["post"] for h in batch]
-        for header, post in zip(batch, sources.resolve(db, patient, reader, refs)):
+        for header, (post, _change) in zip(batch, sources.resolve(db, patient, reader, refs)):
             if post:
                 header["post_recorded"] = post["recorded"]
             else:
