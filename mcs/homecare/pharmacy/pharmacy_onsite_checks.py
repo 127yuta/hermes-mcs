@@ -52,17 +52,20 @@ def _visit(db, params, ctx, *, writing=False):
     return {key: visit[key] for key in ("patient_id", "visit_id", "visit_date", "start_time", "kind", "staff_id", "status", "version")}
 
 
-# An initial completion may add actual times. A later correction, changed day, kind or operator
-# cannot reuse that exception. Both the same appointment and the next one apply this rule.
-_SAME_VISIT = """(v.version=c.visit_version OR (v.status='done' AND v.version=c.visit_version+1 AND EXISTS (
-                SELECT 1 FROM audit_events a WHERE a.kind='visit.update' AND a.entity_id=c.visit_id
-                    AND json_extract(a.before_json,'$.version')=c.visit_version
-                    AND json_extract(a.before_json,'$.status')='planned'
-                    AND json_extract(a.before_json,'$.visit_date')=v.visit_date
-                    AND json_extract(a.before_json,'$.staff_id')=v.staff_id
-                    AND json_extract(a.before_json,'$.kind')=v.kind
-                    AND json_extract(a.after_json,'$.version')=v.version
-                    AND json_extract(a.after_json,'$.status')='done')))"""
+# Every increment must be proven: a task-only touch or the first completion of the same visit.
+# A gap (including an old task save with no visit version), a correction or a move breaks the chain.
+_SAME_VISIT = """(v.version=c.visit_version OR (v.version>c.visit_version AND v.version-c.visit_version=(
+    SELECT COUNT(DISTINCT json_extract(a.after_json,'$.version')) FROM audit_events a
+    WHERE a.entity_id=c.visit_id AND a.kind IN ('pharmacy.visit-tasks.save','visit.update')
+      AND json_extract(a.after_json,'$.version') BETWEEN c.visit_version+1 AND v.version
+      AND json_extract(a.before_json,'$.version')+1=json_extract(a.after_json,'$.version')
+      AND ((a.kind='pharmacy.visit-tasks.save' AND json_extract(a.after_json,'$.patient_id')=v.patient_id)
+          OR (a.kind='visit.update' AND v.status='done'
+          AND json_extract(a.before_json,'$.status')='planned'
+          AND json_extract(a.before_json,'$.visit_date')=v.visit_date
+          AND json_extract(a.before_json,'$.staff_id')=v.staff_id
+          AND json_extract(a.before_json,'$.kind')=v.kind
+          AND json_extract(a.after_json,'$.status')='done')))))"""
 
 
 def _decisions(db, visit):
@@ -101,7 +104,8 @@ def _previous_scopes(db, visit, questions):
     return prior
 
 
-def _material(db, visit, ctx, *, proofs=None):
+def _material(db, visit, ctx):
+    proofs = {}
     patient = visit["patient_id"]
     questions, missing, support = sources.material(db, patient, visit, ctx)
     try:
@@ -131,8 +135,7 @@ def _material(db, visit, ctx, *, proofs=None):
             if "previous_day" in row or (usable and previous["actor"] == visit["staff_id"]):
                 if row.get("multiple") and previous["action"] == "checked":
                     row["recheck"] = False
-                    if proofs is not None:
-                        proofs[key] = previous["check_id"]
+                    proofs[key] = previous["check_id"]
                 row.update(methods=json.loads(previous["methods"]), reason=previous["reason"],
                            action=previous["action"], carryover_id=previous["carryover_id"],
                            note=previous["note"], recorded_by=previous["actor_name"], recorded_at=previous["created_at"])
@@ -140,13 +143,14 @@ def _material(db, visit, ctx, *, proofs=None):
                 row["recheck"] = True
         answers.attach(row, phones, missing)
         row["revision"] = payload_hash([visit, row])
-    return questions, missing, support
+    answers.offer_completion(questions, proofs, missing)
+    return questions, missing, support, proofs
 
 
 def read(db, params, ctx):
     """Read a single authorized appointment. Return neither another worker's drafts nor unrelated contacts."""
     visit = _visit(db, params, ctx)
-    questions, missing, support = _material(db, visit, ctx)
+    questions, missing, support, _ = _material(db, visit, ctx)
     data = {"visit": visit, "items": list(questions.values()), "missing": missing}
     if params.get("handoff") == "1":
         data["handoff"] = pharmacy_visit_handoff.read(db, visit, ctx, support)
@@ -174,9 +178,13 @@ def _choice(row, values):
     return dict(action="plan", methods=methods, reason=reason, completed=[], note="", carryover_id=None)
 
 
+def _link_checks(db, mark_id, row, current, proofs):
+    db.executemany("INSERT INTO pharmacy_onsite_mark_checks(mark_id,check_id) VALUES(?,?)",
+                   ((mark_id, proofs[item["key"]]) for item in answers.siblings(row, current)))
+
+
 def _append(db, body, ctx, visit):
-    proofs = {}
-    current, missing, _ = _material(db, visit, ctx, proofs=proofs)
+    current, missing, _, proofs = _material(db, visit, ctx)
     mark_id = None
     key = body.get("key")
     row = current.get(key) if isinstance(key, str) else None
@@ -195,6 +203,11 @@ def _append(db, body, ctx, visit):
         if row["source"] == "carryover" and "outcome" in missing:
             raise Conflict("version_conflict")
         decision, mark_id = answers.decide(db, visit, row, values, current)
+    if decision["action"] == "complete":
+        # The mark has its own audit and receipt. Do not overwrite or repeat individual answers.
+        _link_checks(db, mark_id, row, current, proofs)
+        return {"record": dict(check_id=proofs[key], patient_id=visit["patient_id"], visit_id=visit["visit_id"],
+                               version=row["version"], action="complete", carryover_id=int(row["id"]), mark_id=mark_id)}
     fields = dict(patient_id=visit["patient_id"], visit_id=visit["visit_id"], visit_version=visit["version"],
                   actor=ctx.actor, scope_key=key, source_kind=row["source"], source_id=row["id"],
                   source_version=row["source_version"], version=row["version"] + 1, created_at=time.time(), **decision)
@@ -204,8 +217,7 @@ def _append(db, body, ctx, visit):
                        tuple(fields.values())).lastrowid
     if mark_id is not None:
         proofs[key] = ident
-        db.executemany("INSERT INTO pharmacy_onsite_mark_checks(mark_id,check_id) VALUES(?,?)",
-                       ((mark_id, proofs[item["key"]]) for item in answers.siblings(row, current)))
+        _link_checks(db, mark_id, row, current, proofs)
     result = dict(check_id=ident, patient_id=visit["patient_id"], visit_id=visit["visit_id"], version=fields["version"],
                   action=fields["action"], carryover_id=fields["carryover_id"])
     audit(db, ctx.actor, "pharmacy.onsite.save", ident, None, result)

@@ -811,7 +811,7 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
             assert restored.execute("PRAGMA freelist_count").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("version", [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74])
+@pytest.mark.parametrize("version", [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75])
 def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
     """An older inventory omits future tables. Once introduced, even an empty table must be counted."""
     path = tmp_path / "synthetic.db"
@@ -841,7 +841,7 @@ def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
 
 @pytest.mark.parametrize(("core", "pharmacy"), [
     (66, 48), (80, 51), (82, 55), (82, 56), (83, 60), (83, 64), (84, 65), (84, 68), (84, 69),
-    (84, 70), (84, 71), (84, 72), (84, 73),
+    (84, 70), (84, 71), (84, 72), (84, 73), (84, 74),
 ])
 def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
     prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
@@ -863,11 +863,11 @@ def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, p
         finally:
             db.close()
     current = backup_evidence.homecare_inventory_snapshot(updated)
-    assert current["migrations"] == {"core": 84, "pharmacy": 74}
+    assert current["migrations"] == {"core": 84, "pharmacy": 75}
     assert len(current["counts"]) == 86
     if pharmacy >= 55:
         assert saved["counts"]["schema_migrations"] == core + pharmacy
-        assert current["counts"] == {**saved["counts"], "schema_migrations": 84 + 74, "pharmacy_hearing_facts": 0,
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 84 + 75, "pharmacy_hearing_facts": 0,
                                      "pharmacy_state_reviews": 0, "pharmacy_wishes": 0,
                                      "pharmacy_home_observations": 0, "contact_topic_links": 0,
                                      "pharmacy_life_rules": 0, "pharmacy_life_exceptions": 0,

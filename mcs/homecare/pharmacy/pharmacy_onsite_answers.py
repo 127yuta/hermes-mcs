@@ -5,6 +5,7 @@ import homecare_carryovers
 import homecare_contact_topics
 import homecare_records as records
 from homecare_store import Conflict
+from mcs_util import payload_hash
 import pharmacy_matching
 
 
@@ -52,10 +53,32 @@ def siblings(row, peers):
     return (item for item in peers.values() if item["source"] == "carryover" and item["id"] == row["id"])
 
 
+def offer_completion(questions, proofs, missing):
+    """Two independently checked visits can first become ordered after both actual times arrive."""
+    if {"phone", "methods", "outcome"} & set(missing):
+        return
+    groups = {}
+    for row in questions.values():
+        if row.get("multiple"):
+            groups.setdefault(row["id"], []).append(row)
+    for group in groups.values():
+        if len(group) > 1 and all(row["order"] == "earlier" and row["key"] in proofs and _ready(row)
+                                  for row in group):
+            target = next((r for r in group if "previous_day" not in r), group[0])
+            members = [(r["revision"], proofs[r["key"]]) for r in group]
+            target.update(can_complete=True, check_id=proofs[target["key"]],
+                          revision=payload_hash([target["revision"], members]))
+
+
+def _ready(row):
+    return not (row.get("stale") or row.get("phone_unavailable") or "undecided" in row["methods"]
+                or row.get("status") in ("future", "planned", "stale"))
+
+
 def _handover(db, visit, row, action, note, peers):
     """Reuse the open handover. Its final mark covers all scopes, never the first of several uses."""
     actor = visit["staff_id"]
-    checked = action == "checked"
+    checked = action in ("checked", "complete")
     if row["source"] != "carryover":
         previous = row.get("carryover_id")
         if previous or checked:
@@ -80,12 +103,13 @@ def _handover(db, visit, row, action, note, peers):
 def decide(db, visit, row, values, peers):
     """Write the answer and the existing handover in the caller's transaction."""
     action = values.get("action")
-    if action not in ("checked", "missed", "other", "reopen") or records.unknown_fields(values, ("action", "note")):
+    if action not in ("checked", "missed", "other", "reopen", "complete") or records.unknown_fields(values, ("action", "note")):
         raise records.InvalidFields(["action"])
-    if (row.get("action") == "checked") != (action == "reopen"):
+    if action == "complete" and not row.get("can_complete"):
         raise Conflict("version_conflict")
-    if action == "checked" and (row.get("stale") or row.get("phone_unavailable") or "undecided" in row["methods"]
-                                or row.get("status") in ("future", "planned", "stale")):
+    if (row.get("action") == "checked") != (action in ("reopen", "complete")):
+        raise Conflict("version_conflict")
+    if action == "checked" and not _ready(row):
         raise records.InvalidFields(["methods"])
     bad = []
     note = records.text_field(values, bad, "note", 200, required=True)
