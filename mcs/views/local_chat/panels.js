@@ -241,7 +241,9 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   const controller = globalThis.AbortController ? new AbortController() : null;
   const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
   if (step) syncSearchSteps();
-  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!opener || opener.isConnected);
+  const sameReader = hit?.source_revision ? patientReadGuard(state.project) : null;
+  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!sameReader || sameReader()) &&
+    (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");
     opener.setAttribute("aria-disabled", "true");
@@ -252,7 +254,7 @@ async function openPost(project, message, hit = null, opener = null, step = fals
     if (!current()) return;
     if (hit?.source_revision && (source.source_hash !== hit.content_hash || source.body_state === "deleted")) {
       if (state.panel === "states") await loadPanel(true);
-      throw new Error("投稿が変わりました。患者の状態を読み直してください。");
+      throw new Error("投稿が変わりました。画面を更新してください。");
     }
     if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
     return openDetail(source, {fromEvidence: true, hit, opener, expandOriginal});
@@ -362,8 +364,8 @@ async function loadPanel(follow = false, registeredAt = null, history = null, re
   if (!state.project) return;
   const project = state.project, section = state.panel;
   const registered = section === "registered";
-  const range = section === "states" ? careScopeGuard() : null;
-  const {signal, current} = sectionReads.main.begin(() => project === state.project && (!range || range()));
+  const {signal, current} = sectionReads.main.begin(section === "states" ? patientReadGuard(project) :
+    () => project === state.project);
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {

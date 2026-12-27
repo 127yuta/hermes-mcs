@@ -606,6 +606,11 @@ function visibleChannel(row) {
   const ids = channelIds(row);
   return ids.length > 0 && ids.every(id => Number.isSafeInteger(id) && id > 0 && scopeAllowsProject(id));
 }
+// A panel and its source lookup must still belong to the same reader when their responses arrive.
+function patientReadGuard(project) {
+  const range = careScopeGuard();
+  return () => state.project === project && range();
+}
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
   // Mirror the server's omission: an absent key is a single room, never an invalid pair.

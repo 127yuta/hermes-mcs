@@ -3,6 +3,6 @@
   "title": "患者の状態から項目別の経過を確認",
   "summary": "食事や痛みなどの経過を項目ごとに開き、観察日、報告した人の職種、元の投稿と版を確認できます。相反する報告は両方の原文を開けます。",
   "upgrade": "追加操作は不要です。まちそいの「患者の状態」で使えます。",
-  "details": ["日付の分からない報告は経過の末尾に表示します。元の投稿に戻れない場合は理由を表示します。新しい推論や通知は行いません。"],
-  "refs": ["mcs/views/patient_brief.py", "mcs/views/local_chat/panels.js", "mcs/views/local_chat_view.py", "mcs/ops/mcs_local_chat.py"]
+  "details": ["日付の分からない報告は経過の末尾に表示します。元の投稿に戻れない場合は理由を表示します。職員や閲覧範囲が変わると、以前に開いた経過や原文の読込み結果を破棄します。新しい推論や通知は行いません。"],
+  "refs": ["mcs/views/patient_brief.py", "mcs/views/local_chat/panels.js", "mcs/views/local_chat/app.js", "mcs/views/local_chat_view.py", "mcs/ops/mcs_local_chat.py"]
 }
