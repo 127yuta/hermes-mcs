@@ -189,22 +189,88 @@ function renderProfessionalReview(box, entries, data, ctx) {
 }
 
 // An ended registration may no longer be in items. Only a fresh comparison covering every room can clear the notice.
-function professionalPhoneWarnings(phones, mcs, page = null) {
+function professionalPhoneState(line, mcs, page) {
   const projects = channelIds(mcs);
-  const checked = page && !mcs.restricted && !mcs.on_hold && projects.length &&
-    projects.every(id => page.rooms.some(room => room.project_id === id));
-  for (const {linkId, contactId, version, warning, link} of phones || []) {
-    const risk = page?.phone_warnings.some(row => row.link_id === linkId && row.contact_id === contactId);
-    const same = checked && typeof version === "string" && version && Array.isArray(page.phone_versions) &&
-      page.phone_versions.some(row => row.link_id === linkId && row.contact_id === contactId && row.version === version);
-    warning.hidden = Boolean(same && !risk);
-    warning.textContent = risk ? "電話の前に担当者と番号を再確認" : "未照合・電話前に確認";
+  if (!Array.isArray(page?.rooms) || !Array.isArray(page.phone_warnings) || !Array.isArray(page.phone_versions) ||
+      !projects.length || mcs.restricted || mcs.on_hold || projects.length !== page.rooms.length ||
+      !projects.every(id => page.rooms.some(room => room?.project_id === id))) return "unknown";
+  const matches = row => row?.link_id === line.linkId && row.contact_id === line.contactId;
+  if (page.phone_warnings.some(matches)) return "risk";
+  const version = page.phone_versions.find(matches)?.version;
+  return typeof version === "string" && version && version === line.version ? "same" : "changed";
+}
+
+function professionalPhoneWarnings(phones, mcs, page = null) {
+  for (const line of phones || []) {
+    const {linkId, contactId, warning, link} = line;
+    const state = professionalPhoneState(line, mcs, page);
+    warning.hidden = state === "same";
+    warning.textContent = state === "risk" ? "電話の前に担当者と番号を再確認" : "未照合・電話前に確認";
     if (!link) continue;
+    line.reset?.();
     if (warning.hidden) link.removeAttribute("aria-describedby");
     else {
       warning.id = "call-check-" + linkId + "-" + (contactId ?? "main");
       link.setAttribute("aria-describedby", warning.id);
     }
+  }
+}
+
+// Keep the final tel: activation native. A late reply must never launch a call.
+function prepareProfessionalCalls(phones, patientId, mcs, active, current, reload) {
+  let close;
+  for (const line of phones) {
+    const {link, warning} = line;
+    if (!link || !warning.hidden || !link.parentNode) continue;
+    const number = link.textContent;
+    const check = el("button", number, "text-button", {type: "button", "aria-label": number + " の発信先を確認"});
+    const status = el("span", null, "state-note", {role: "status", hidden: true});
+    const refresh = el("button", "番号を読み直す", "text-button", {type: "button", hidden: true, onclick: reload});
+    link.before(check, status, refresh);
+    link.hidden = true;
+    let pending = 0, expiry;
+    function dismiss() {
+      clearTimeout(expiry);
+      pending++;
+      status.hidden = refresh.hidden = link.hidden = true;
+      link.onclick = null;
+      link.removeAttribute("aria-label");
+      link.textContent = number;
+    }
+    line.reset = () => {
+      dismiss();
+      link.hidden = false;
+      check.remove(); status.remove(); refresh.remove();
+      delete line.reset;
+    };
+    check.onclick = async () => {
+      if (!active() || !check.isConnected) return;
+      if (close === dismiss && !status.hidden) return;
+      close?.();
+      close = dismiss;
+      const request = ++pending, started = Date.now();
+      status.textContent = "未照合・電話前に確認";
+      status.hidden = link.hidden = false;
+      link.textContent = "表示中の番号に電話";
+      link.setAttribute("aria-label", number + " に電話");
+      link.onclick = () => setTimeout(() => {if (request === pending) dismiss();}, 0);
+      const params = scopeParams({patient: patientId, actor: hc.actor, limit: 1});
+      const result = await api("hc/team", params, {signal: current.signal}).catch(() => null);
+      if (request !== pending || !active() || !check.isConnected) return;
+      const expires = Math.min(started + result?.valid_for_seconds * 1000, result?.valid_until * 1000);
+      const state = expires > Date.now() ? professionalPhoneState(line, mcs, result) : "unknown";
+      status.textContent = state === "same" ? "表示中の番号と一致" :
+        state === "risk" ? "電話の前に担当者と番号を再確認" :
+        state === "changed" ? "番号が変わった可能性があります" : "照合できません。電話前に確認してください";
+      refresh.hidden = state === "same";
+      if (state === "same") {
+        expiry = setTimeout(() => {
+          if (request !== pending) return;
+          status.textContent = "照合の期限切れ・電話前に確認";
+          refresh.hidden = false;
+        }, Math.max(0, expires - Date.now()));
+      }
+    };
   }
 }
 
@@ -268,6 +334,7 @@ function professionalReview(patient, mcs, current, reload) {
     const active = () => live() && Date.now() < expires;
     if (!active()) return expired();
     professionalPhoneWarnings(phones, mcs, page);
+    prepareProfessionalCalls(phones, patientId, mcs, active, current, reload);
     attached = renderProfessionalReview(box, entries, {...page, items}, {patient, mcs, active, reload, phones});
     box.hidden = !box.children.length;
     if (!box.hidden || attached.length || phones.length) {

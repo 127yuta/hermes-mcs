@@ -1606,6 +1606,7 @@
   {
    "name": "professional_review.js",
    "provides": [
+    "prepareProfessionalCalls",
     "professionalChangeTitle",
     "professionalDecision",
     "professionalDecisions",
@@ -1614,6 +1615,7 @@
     "professionalHistory",
     "professionalIdentity",
     "professionalNumber",
+    "professionalPhoneState",
     "professionalPhoneWarnings",
     "professionalReview",
     "renderProfessionalReview"
