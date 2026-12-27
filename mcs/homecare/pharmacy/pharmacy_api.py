@@ -10,6 +10,7 @@ import homecare_write_requests
 from homecare_records import InvalidFields, calendar_date, get as records_get, page, record_id as _id, require_actor, unknown_fields
 from homecare_store import Conflict, in_values, read_snapshot, transaction
 import pharmacy_conversation
+import pharmacy_dispensing_api as dispensing_api
 import pharmacy_adopted as adopted
 import pharmacy_directions as directions
 import pharmacy_drug_search as drug_search
@@ -1492,7 +1493,7 @@ def _write_prescription_create(db, body, op, ctx):
     if "request_key" not in body:
         # A read can expire before we know whether its registration committed.
         # Only the dated receipt can establish that outcome without a second write.
-        if body.get("read") is not None:
+        if body.get("read") is not None or body.get("dispensing_link") is not None:
             raise InvalidFields(["request_key"])
         return _register_prescription(db, body, ctx, sample)
     actor, staff_id = ctx.actor, ctx.staff_id
@@ -1500,7 +1501,7 @@ def _write_prescription_create(db, body, op, ctx):
             or "actor" in body and (type(body["actor"]) is not int or body["actor"] != actor)):
         raise ValueError("actor_required")
     with transaction(db):
-        if body.get("confirm_periods") is True:
+        if body.get("confirm_periods") is True or body.get("dispensing_link") is not None:
             pharmacy_staff.require_pharmacist(db, actor, ctx.registry)
         else:
             require_actor(db, actor)
@@ -1513,8 +1514,12 @@ def _write_prescription_create(db, body, op, ctx):
                           "AND version=? AND voided_at IS NULL",
                           (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
             raise Conflict("version_conflict")
+        dispensing_api.recheck_combined(db, body, answer, ctx)
         # A source merge or undo does not change the prescription's version.
-        return _prescription_result(db, record)
+        result = _prescription_result(db, record)
+        if "dispensing_source" in answer:
+            result["dispensing_source"] = answer["dispensing_source"]
+        return result
 
 
 def _register_prescription(db, body, ctx, sample):
@@ -1528,9 +1533,21 @@ def _register_prescription(db, body, ctx, sample):
     with transaction(db):
         # お薬手帳のコードからの登録（#1429）は、撮った時の条件をこの取引の中で確かめ直す。
         read = _verified_read(db, body, body.get("values"), ctx)
+        expected_digest = body.get("expected_digest", prescriptions.UNREVIEWED)
+        if body.get("dispensing_link") is not None:
+            values = body.get("values")
+            docs = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
+                    if read and isinstance(values, dict) and values.get("patient_id") else ())
+            draft = prescriptions.draft(db, values,
+                                        registration_choice=body.get("registration_choice", registration.OMITTED),
+                                        expected_source_version=body.get("expected_source_version"),
+                                        expected_previous_key=body.get("expected_previous_key"),
+                                        read=read, documents=docs)
+            dispensing_api.review_combined(db, body, draft, read, ctx, saving=True)
+            expected_digest = draft["digest"]
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
                                          registration_choice=body.get("registration_choice", registration.OMITTED),
-                                         expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
+                                         expected_digest=expected_digest,
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
@@ -1542,10 +1559,14 @@ def _register_prescription(db, body, ctx, sample):
                                                       actor=ctx.actor, registry=ctx.registry)
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
+        linked_source = dispensing_api.link_combined_tx(db, body, record, read, ctx)
         pharmacy_entry_stats.count_tx(db, sample)
         if read is not None:
             ctx.confirmed_reads.add(read["id"])
-        return _prescription_result(db, record)
+        result = _prescription_result(db, record)
+        if linked_source is not None:
+            result["dispensing_source"] = linked_source
+        return result
 
 
 def _use_dispensed_on(body):
@@ -1578,6 +1599,8 @@ def _write_prescription_preview(db, body, op, ctx):
                                                 values.get("copied_from"), ctx.allowed)
     if body.get("read") is not None and prescription_id is not None:
         raise InvalidFields(["read"])
+    if body.get("dispensing_link") is not None and prescription_id is not None:
+        raise InvalidFields(["dispensing_link"])
     read = _verified_read(db, body, values, ctx)
     documents = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                  if read else ())
@@ -1586,6 +1609,7 @@ def _write_prescription_preview(db, body, op, ctx):
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
+    combined = dispensing_api.review_combined(db, body, draft, read, ctx, saving=False)
     selection = draft["selection"]
     previous = selection["previous"]
     shown = read_matches.display(draft) if "matches" in draft else {}
@@ -1593,9 +1617,11 @@ def _write_prescription_preview(db, body, op, ctx):
         shown["registration"] = draft["registration"]
     if read is not None:
         shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
+    if combined is not None:
+        shown["dispensing_link"] = combined["dispensing_link"]
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
-                       if field in draft}, "digest": draft["digest"],
+                       if field in draft}, "digest": combined["digest"] if combined is not None else draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
