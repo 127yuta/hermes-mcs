@@ -249,3 +249,22 @@ def test_receipt_precedes_an_open_dispensing_order_even_after_an_explicit_no(db)
         receipts.change_tx(db, "receipt.cancel", {"id": fax["receipt_id"], "expected_version": 2,
                                                    "reason": "合成の取消"}, actor=actor)
     assert _day(db)[0]["preparation"] == {"stage": "no_receipt"}
+
+
+def test_missing_receipt_precedes_unmatched_order_for_another_prescription_of_the_same_visit(db):
+    actor, patient = kit.staff_and_patient(db)
+    vid = _visit(db, actor, patient)["visit_id"]
+    eid = episodes.create_episode(db, {"visit_id": vid}, actor=actor)["episode_id"]
+    first, second = (prescriptions.create(db, {"patient_id": patient, "issued_on": DAY,
+                                              "lines": [line(name, days=7)]}, actor=actor)["prescription_id"]
+                     for name in ("合成薬A", "合成薬B"))
+    _write(db, actor, "create", prescription=first, expected_version=1, episode_id=eid)
+    for rid, expected in ((second, "receipt_unknown"), (first, "unlinked")):
+        with homecare_store.transaction(db):
+            receipt = receipts.record_tx(db, dict(patient_id=patient, visit_id=vid, channel="visit_family",
+                                                   received_at=DAY + "T10:00"), actor=actor)
+            receipts.link_tx(db, receipt["receipt_id"], rid, expected_version=1, actor=actor)
+        assert _day(db)[0]["preparation"] == {"stage": expected}
+    version = prescriptions.prescription(db, second)["version"]
+    _write(db, actor, "create", prescription=second, expected_version=version, episode_id=eid)
+    assert _day(db)[0]["preparation"] == {"stage": "input"}

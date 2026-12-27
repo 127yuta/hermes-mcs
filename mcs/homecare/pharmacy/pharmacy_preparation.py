@@ -37,6 +37,11 @@ def _stage(visit, papers, orders, phase):
     if any(order["voided_at"] is not None or order["content_changed"] for order in orders):
         return "corrected"
     ordered = {order["prescription_id"] for order in orders}
+    # A fax can be tied to the prescription rather than the appointment. A receipt
+    # recorded on another visit of the same patient is not evidence for this one.
+    received = papers | {order["prescription_id"] for order in orders if order["office_receipt"]}
+    if ordered - received:
+        return "no_receipt" if visit["no_receipt"] and not received else "receipt_unknown"
     if papers - ordered:
         return "unlinked"
     if not orders:
@@ -45,11 +50,6 @@ def _stage(visit, papers, orders, phase):
         if visit["latest"] is None:
             return "no_record"
         return "import_unknown" if visit["latest"] == "import" else "receipt_unknown"
-    # A fax can be tied to the prescription rather than the appointment. A receipt
-    # recorded on another visit of the same patient is not evidence for this one.
-    received = papers | {order["prescription_id"] for order in orders if order["office_receipt"]}
-    if ordered - received:
-        return "no_receipt" if visit["no_receipt"] and not received else "receipt_unknown"
     # A recorded step describes the order alone. It cannot attest to receipt or delivery.
     pending = [order["step"] for order in orders if order["status"] == "open"]
     if pending:
