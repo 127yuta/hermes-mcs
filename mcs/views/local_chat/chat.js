@@ -549,7 +549,7 @@ function chatPost(row, cs, {feed = false, cont = false} = {}) {
   chatOriginalDensity(content, cs, card.dataset.message, density);
   // A text not fetched yet says how to read it again (#1066); the body itself stays as the post card draws it.
   if (chatRowBasis(row) === "unfetched") {
-    const retry = el("p", "収集が進んだあと、「更新」を押すと本文を確認できます。", "state-note chat-body-retry");
+    const retry = el("p", "収集が進んだら、画面上部の「更新」か「更新あり」を押して、本文を取得できたか確かめてください。", "state-note chat-body-retry");
     if (footer) footer.before(retry);
     else content.append(retry);
   }
