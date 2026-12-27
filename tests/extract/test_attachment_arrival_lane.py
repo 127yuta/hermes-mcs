@@ -158,9 +158,37 @@ def test_steady_arrivals_do_not_stop_history(case):
         case.ocr()
         if step % 2 == 0:
             assert case.cursor('ocr')['after'] > before
-    # Every other call kept working through the old rows, and the new ones went in arrival order.
-    assert [aid for aid in case.read[1:] if aid < 100] == [2, 3, 4, 5]
-    assert [aid for aid in case.read[1:] if aid >= 100] == [100, 101, 102, 103]
+    # Every other call kept working through the old rows, one of the others went to the patient
+    # lane, and the new rows went in arrival order.
+    assert [aid for aid in case.read[1:] if aid < 100] == [2, 3, 4, 5, 6, 7]
+    assert [aid for aid in case.read[1:] if aid >= 100] == [100, 101]
+
+
+@pytest.mark.parametrize('name,arrival', [('ocr', 'recent_at'), ('inference_local', 'recent')])
+@pytest.mark.parametrize('per_call', [1, 3])
+def test_steady_arrivals_bound_the_wait_of_every_lane(case, name, arrival, per_call):
+    run, started = (case.ocr, case.read) if name == 'ocr' else (case.infer, case.asked)
+
+    def add(aid):
+        case.attach(aid, BASE + aid)
+        if name != 'ocr':
+            case.text(aid)
+
+    for aid in range(1, 11):              # waiting before the arrival position exists
+        add(aid)
+    run()
+    moved = {'offset': [], 'after': [], arrival: []}
+    for call in range(1, 17):
+        for extra in range(per_call):
+            add(100 + call * per_call + extra)
+        before = case.cursor(name)
+        run()
+        for key, calls in moved.items():
+            if case.cursor(name)[key] != before[key]:
+                calls.append(call)
+    assert len(started) == 17             # every call started one row
+    # History keeps every other call; recent active patients and new rows wait at most four calls.
+    assert moved == {'offset': [2, 6, 10, 14], 'after': [1, 3, 5, 7, 9, 11, 13, 15], arrival: [4, 8, 12, 16]}
 
 
 def test_worked_arrival_lane_does_not_fall_through_ocr(case):
@@ -186,7 +214,8 @@ def test_steady_new_ocr_results_do_not_stop_inference_history(case):
         if step % 2 == 0:
             assert case.cursor('inference_local')['after'] > before
     assert [key for key in case.asked[1:] if key in old] == old[:4]
-    assert [key for key in case.asked[1:] if key in fresh] == fresh[:4]
+    assert [key for key in case.asked[1:] if key in fresh] == [
+        fresh[0], fresh[1], fresh[3], fresh[2]]      # the patient lane takes its newest result first
 
 
 def test_worked_arrival_lane_does_not_fall_through_inference(case):

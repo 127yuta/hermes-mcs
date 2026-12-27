@@ -923,6 +923,16 @@ def _settle(ledger, source, doc, root, generation, settings, deadline=None, *, r
             os.close(fd)
 
 
+def lane_order(turn):
+    """The two lanes one run looks at; the second runs only when the first one started nothing.
+
+    Every lane goes first at least once in four turns, so a steady flow of new attachments
+    cannot stop the other two. History keeps every other turn."""
+    if turn % 2:
+        return "history", "arrival"
+    return ("priority", "arrival") if turn % 4 else ("arrival", "priority")
+
+
 def _load_cursor(db, path):
     """Read the lane positions. An unusable arrival position restarts at the newest download on
     record, so rows that were already waiting then stay with the priority and history lanes."""
@@ -1017,10 +1027,7 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
         used = 0
 
         def candidates():
-            # New downloads go first on even turns; history goes first on odd turns, so a
-            # steady flow of new downloads cannot stop it. The second lane runs only when
-            # the first one started nothing.
-            for lane in ("arrival", "priority") if cursor["turn"] % 2 == 0 else ("history", "arrival"):
+            for lane in lane_order(cursor["turn"]):
                 rows = _lane_rows(ledger.db, cursor, lane)
                 for row in rows:
                     yield lane, row

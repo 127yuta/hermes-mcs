@@ -329,11 +329,9 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
         used = 0
 
         def candidates():
-            # Alternate recent active patients with a keyset history lane. The local stage adds
-            # newly saved OCR results: before the patient lane, but after history, so a steady
-            # flow of new results cannot stop history. The second lane runs only when the first
-            # one started nothing.
-            for lane in ('arrival', 'priority') if cursor['turn'] % 2 == 0 else ('history', 'arrival'):
+            # Alternate recent active patients with a keyset history lane. Only the local stage
+            # adds newly saved OCR results.
+            for lane in attachment_ocr.lane_order(cursor['turn']):
                 if lane == 'arrival' and stage != 'local':
                     continue
                 for row in _lane_rows(ledger.db, cursor, lane):

@@ -101,7 +101,7 @@ REVIEWED = {
     # A fully rejected local pair can pause the page, without saving either answer.
     # The arrival lane changes only which waiting page is visited first.
     # A damaged scan cursor restarts the sweep. Page contents and held-post decisions do not change.
-    'attachment_inference': 'adf919615d81476da69136adc52f377a14c4223ffc957d1ffef8444995dd5b40',
+    'attachment_inference': '95c86357fd2e3225060b51add3a3b1f0524d883ef9e090922219a08858563e7d',
     'clinical_allergies': 'ad15fad18f19e153f607066f3634cd46b32e3597b3e5bccb70c1bba37df7f29b',
     'clinical_care_detail': '54c015cc26708059b452425121dced189fdac6bfb528d977f8d0fa080cb70d3a',
     'clinical_chunking': '2cbb005ec370c38fdd633f29c63d04d5686447bf3994e59b4d860dfc9b5b8a02',
