@@ -111,7 +111,7 @@ def _apply(items, changes, day, rules):
         row["exceptions"] = own
         row["conflict"] = any(sum(c["status"] == state for c in own) > 1 for state in ("planned", "confirmed"))
         row["changed"] = any(c["status"] == "confirmed" for c in own)
-        if row["changed"] or any(c["stale"] for c in own):
+        if row["stale"] or row["changed"] or any(c["stale"] for c in own):
             row["unconfirmed"] = True
             row["supporter"] = ""
             row["supporter_id"] = None

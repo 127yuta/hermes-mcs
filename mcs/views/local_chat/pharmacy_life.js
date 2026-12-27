@@ -5,15 +5,18 @@ const LIFE_BANDS = {unknown: "時刻不明", irregular: "不定", morning: "朝"
 const lifeRange = rule => rule.starts_on === rule.ends_on ? rule.starts_on : rule.starts_on + " 〜 " + (rule.ends_on || "終了日なし");
 function lifeTitle(row) {
   const who = row.supporter || (row.role === "none" ? "" : "担当未確認");
-  return [LIFE_SCENES[row.scene], row.at_time || LIFE_BANDS[row.time_band], row.place, LIFE_ROLES[row.role], who].filter(Boolean).join(" ・ ");
+  const role = row.stale && row.role === "none" && row.supporter_kind === "unknown" ? "支援の有無を確認" : LIFE_ROLES[row.role];
+  return [LIFE_SCENES[row.scene], row.at_time || LIFE_BANDS[row.time_band], row.place, role, who].filter(Boolean).join(" ・ ");
 }
 function lifeBasis(row) {
   const days = row.weekdays.map(d => WEEKDAY_LABELS[d]).join("・");
-  return el("details", null, "hc-details", el("summary", "分担の根拠 ・ 第" + row.version + "版"),
+  const basis = el("details", null, "hc-details", el("summary", "分担の根拠 ・ 第" + row.version + "版"),
     kv([["期間", lifeRange(row)], ["曜日", days], ["出所", row.source],
       ["聞き取り", row.fact?.quote], ["外部予定", row.external_id ? "予定 " + row.external_id + " ・ 第" + row.external_version + "版" : ""],
-      ["記録者", row.actor_name]].filter(([, value]) => value)),
-    row.stale ? el("p", "元の記録が変わりました。今の分担を確認してください。", "state-note") : null);
+      ["記録者", row.actor_name]].filter(([, value]) => value)));
+  if (!row.stale) return basis;
+  const message = row.external_id && (!row.fact_id || row.fact) ? "外部予定が変わりました。" : "元の記録が変わりました。";
+  return el("div", null, "previsit-lines", el("p", message + "今の分担を確認してください。", "state-note"), basis);
 }
 function lifeFactField(data) {
   const facts = {"": "紐付けなし"};
@@ -152,7 +155,7 @@ function pharmacyLife(patient, current) {
     for (const r of data.items) {
       const row = el("div", null, "hc-section-body", el("strong", lifeTitle(r)), lifeBasis(r));
       const base = rulesById.get(r.rule_id);
-      if (r.changed && base) row.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
+      if (r.changed && base && !r.stale) row.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
       if (r.conflict) row.append(el("p", "同じ決定状況の変更が複数あります。両方の根拠を確認してください。", "state-note"));
       for (const change of r.exceptions || []) {
         row.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
@@ -170,7 +173,7 @@ function pharmacyLife(patient, current) {
     const rules = el("details", null, "hc-details", el("summary", "すべての期間と訂正履歴"));
     for (const r of data.rules) {
       const section = el("div", null, "hc-section-body", el("p", (r.current ? "" : "訂正前 ・ ") + lifeRange(r)),
-        el("strong", lifeTitle(r)), lifeBasis(r));
+        el("strong", (r.stale ? "登録時の分担　" : "") + lifeTitle(r)), lifeBasis(r));
       if (editable && r.current) section.append(lifeEditor(data, valid, refresh, r), lifeEditor(data, valid, refresh, r, true));
       rules.append(section);
     }

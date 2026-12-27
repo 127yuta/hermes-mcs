@@ -166,7 +166,12 @@ def test_life_closed_period_keeps_only_its_own_day_and_assignment(db):
     with transaction(db):
         external.update_tx(db, kit.REGISTRY, plan["external_id"], {"weekday": 1}, expected_version=1, actor=actor)
     assert not _read(db, pid, "2026-12-22")["items"]
-    assert _read(db, pid, "2026-12-28")["items"][0]["stale"]
+    old_day = _read(db, pid, "2026-12-28")
+    current, = old_day["items"]
+    assert current["stale"] and current["unconfirmed"] and not current["exceptions"]
+    assert (current["supporter"], current["supporter_id"], current["supporter_kind"]) == ("", None, "unknown")
+    recorded = next(r for r in old_day["rules"] if r["rule_id"] == saved["rule_id"])
+    assert recorded["supporter"] == normal["supporter"] and recorded["external_version"] == 1
     assert _read(db, pid)["items"][0]["unconfirmed"]
     # Changing the assignment itself must not carry the old closure onto the new helper.
     assigned = dict(normal, **people[2], external_id=None, external_version=None, weekdays=[0])

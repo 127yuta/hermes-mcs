@@ -33,6 +33,35 @@ async function living() {
   } finally {h.restore();}
 }
 
+async function movedSchedule() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const day = "2026-12-21", rule = {patient_id: 1, rule_id: 3, version: 1, current: true, starts_on: day, ends_on: "",
+      weekdays: [], scene: "lunch", time_band: "noon", place: "通所先", role: "carry", supporter: "合成 一郎",
+      external_id: 8, external_version: 1, stale: true, unconfirmed: true};
+    const item = {...rule, supporter: "", supporter_kind: "unknown", supporter_id: null, exceptions: []};
+    h.answers["hc/pharmacy/life-support"] = {patient_id: 1, day, revision: 13, rules: [rule], supporters: [],
+      facts: [], external: [], changes: [], exceptions: [], items: [item]};
+    const panel = run("pharmacyLife")(1, () => true);
+    panel.open = true; await panel.ontoggle();
+    const title = find(panel, n => n.tagName === "strong");
+    const current = title.parentNode;
+    assert.match(content(title), /持参.*担当未確認/);
+    assert.doesNotMatch(content(current), /合成 一郎/);
+    const warning = current.querySelector(".state-note");
+    assert.match(content(warning), /外部予定が変わりました。今の分担を確認/);
+    assert.equal(warning.closest("details"), panel);
+    assert.match(content(panel), /登録時の分担.*合成 一郎/);
+    assert.match(content(current), /予定 8 ・ 第1版/);
+    const none = {...item, role: "none"};
+    assert.match(run("lifeTitle")(none), /支援の有無を確認/);
+    assert.doesNotMatch(run("lifeTitle")(none), /支援なし/);
+    assert.match(run("lifeTitle")({...none, supporter_kind: "none"}), /支援なし/);
+    assert.equal(h.reads.length, 1);
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 async function closedPeriod() {
   const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
   try {
@@ -61,4 +90,5 @@ async function closedPeriod() {
   } finally {sandbox.newRequestKey = key; h.restore();}
 }
 module.exports = [whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
+  whenPharmacy(collected("1590 separates the registered helper from an outdated assignment", movedSchedule)),
   whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod))];
