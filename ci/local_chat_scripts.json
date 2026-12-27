@@ -1584,6 +1584,7 @@
      "sameDirectoryValues"
     ],
     "professional_review.js": [
+     "professionalPhoneWarnings",
      "professionalReview"
     ],
     "homecare.js": [
@@ -2213,7 +2214,8 @@
     "teamCoverage",
     "teamDirectory",
     "teamDirectoryEntry",
-    "teamDirectoryStatus"
+    "teamDirectoryStatus",
+    "teamOldestRoom"
    ],
    "needs": {
     "ui_kit.js": [
