@@ -114,7 +114,7 @@ function installerLink(root) {
 
 export function home(edition, dimensions) {
   const title = "まちそいの使い方";
-  const lead = "出勤したら「今日」で予定と依頼を確認し、「チャット」で原文を読みます。";
+  const lead = "出勤したら「今日」で予定と依頼を確認し、「MCSチャット」で原文を読みます。";
   const link = id => pageLink(id, "./");
   return frame({id: "", title, lead, ...edition}, `<main id="content" tabindex="-1">
   <div class="cover"><div class="wrap cover-inner">
