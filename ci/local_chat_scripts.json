@@ -1234,6 +1234,7 @@
     "homecare.js": [
      "adder",
      "dayLabel",
+     "dayOf",
      "longDay",
      "patientRef",
      "recordActions",
@@ -3915,6 +3916,7 @@
      "focusReadingStart"
     ],
     "editor_drafts.js": [
+     "bindEditorDraft",
      "clearEditorDraft"
     ],
     "record_forms.js": [
@@ -3947,6 +3949,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careScopeGuard",
      "hc",
      "hcPost",
      "kindLabel",
