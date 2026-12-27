@@ -44,18 +44,38 @@ function briefDigest(groups, places, created, sections) {
 }
 
 // The fixed grid owns the reader's place. Append the optional result after the fixed sections, never above them.
-function deferBriefDigest(box, data, places, sections, current) {
-  const scope = careScopeGuard();
-  Promise.resolve().then(() => {
-    if (!current() || !scope() || !box.isConnected ||
-        Object.values(places).some(place => Number(place.target.dataset.page))) return;
-    const host = box.querySelector(".previsit-parts");
-    if (!host) return;
+function deferBriefDigest(box, data, places, sections, current, request) {
+  const scope = careScopeGuard(), host = box.querySelector(".previsit-parts");
+  const active = () => current() && scope() && box.isConnected && host?.isConnected &&
+    !Object.values(places).some(place => Number(place.target.dataset.page));
+  Promise.resolve().then(async () => {
+    if (!active()) return;
+    if (data.digest_state === "deferred") {
+      if (hc.scope !== "all" || !request || !data.snapshot?.generation_id) return;
+      const {id, link, signal, onError} = request;
+      const generation = data.snapshot.generation_id;
+      const matches = answer => active() && sheetBriefDataMatches(answer, id, link) &&
+        answer.data.snapshot?.generation_id === generation;
+      let stale = false;
+      const answer = await readSheetBrief(id, link.project_id, {
+        compare: link.comparison_key || "guidance", visit: link.comparison_visit?.visit_id, digest: "only", signal,
+        checkSnapshot: value => {
+          if (!matches(value)) {
+            stale = true;
+            throw new Error("訪問前の確認の対象が変わりました。");
+          }
+        },
+        onError: error => {if (!stale && active()) onError?.(error);}
+      });
+      if (stale || !active() || signal?.aborted || (answer && !matches(answer))) return;
+      data = answer?.data || {digest_state: "unavailable"};
+    }
     if (data.digest?.length) {
       host.append(briefDigest(data.digest, places, data.digest_at, sections));
       return;
     }
     const status = {
+      unavailable: "引用の整理結果を取得できませんでした。接続を確認してください。",
       disabled: "引用の自動整理は無効です。",
       pending: "引用はまだ整理されていません。",
       empty: "まとめる引用はありません。",

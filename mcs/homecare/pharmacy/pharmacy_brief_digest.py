@@ -40,7 +40,8 @@ def accept(data, answer):
             continue
         accepted.append(sorted(refs, key=lambda key: int(key[1:])))
         used.update(refs)
-    return {"groups": accepted}
+    # An explicit empty answer is permitted. Discarded citations are not a successful empty result.
+    return {"groups": accepted} if accepted or not answer["groups"] else None
 
 
 class DigestPurpose(contract.Purpose):
@@ -65,7 +66,7 @@ PURPOSE = DigestPurpose(
     {"type": "object", "required": ["groups"], "additionalProperties": False,
      "properties": {"groups": {"type": "array", "items": {"type": "array", "minItems": 2,
          "maxItems": len(SECTIONS), "items": {"type": "string", "pattern": "^S[1-9][0-9]*$"}}}}},
-    250, 3800, 1, accept)
+    250, 3800, 2, accept)
 
 
 def evidence(channel, data):
@@ -151,7 +152,7 @@ def targets(db, first, last, *, patient=None):
     return unique
 
 
-def supplement(db, ctx, patient, channel, data):
+def supplement(db, ctx, patient, channel, data, *, defer=False):
     """A failed optional read must never hide or replace a fixed row. No screen starts a worker."""
     actor = ctx.actor_context or {}
     if ctx.allowed is not None or not ctx.inference_runs or actor.get("auth_method") != "session":
@@ -173,6 +174,12 @@ def supplement(db, ctx, patient, channel, data):
                 "SELECT 1 FROM visit_staff WHERE visit_id=? AND staff_id=?",
                 (visit["visit_id"], actor["staff_id"])).fetchone():
             return
+        if defer:
+            # The fixed rows never wait for optional model readiness, cached data or source hashes.
+            data["digest_state"] = "deferred"
+            return
+        # Only an authorized reader may see the outcome, including a failure to check the cache.
+        data["digest_state"] = "partial"
         cfg, root = load_config_checked(wait=False), ctx.inference_runs.root
         if cfg is None or contract.readiness(db, ctx.registry, CODE, cfg, root=root) != "ready":
             data["digest_state"] = "disabled"

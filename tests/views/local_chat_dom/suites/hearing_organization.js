@@ -113,6 +113,62 @@ const fallback = () => withPanel(async ({h, input}) => {
   } finally {box.remove();}
 });
 
+async function optionalVisitDigest() {
+  const h = rxWorkspaceHarness({pharmacist: true}), el = h.run("el"), defer = h.run("deferBriefDigest");
+  const fixed = el("button", "合成の未解決事項"), area = el("div", null, "previsit-parts", fixed);
+  const box = el("div", null, "", area);
+  const link = {project_id: 11, kind: "patient_room", comparison_key: "confirmed", project_ids: [11, 12],
+    comparison_visit: {visit_id: 8, version: 3}};
+  const snapshot = {generation_id: "g"};
+  const base = {patient_id: 1, mcs: link, snapshot, data: {snapshot, digest_state: "partial", project_ids: [11, 12]}};
+  const start = () => defer(box, {digest_state: "deferred", snapshot}, {}, [], () => true, {id: 1, link});
+  document.body.append(box);
+  try {
+    let release;
+    h.answers["hc/sheet-brief"] = () => new Promise(resolve => {release = resolve;});
+    fixed.focus();
+    start();
+    await settle();
+    assert.equal(content(area).trim(), "合成の未解決事項");
+    assert.equal(h.reads.length, 1);
+    const [, params] = h.reads[0];
+    assert.deepEqual([params.patient, params.project, params.visit, params.compare, params.digest], [1, 11, 8, "confirmed", "only"]);
+    release(base);
+    await settle();
+    assert.match(content(area), /完了できません/);
+    assert.equal(document.activeElement, fixed);
+    area.replaceChildren(fixed);
+    for (const changed of [{patient_id: 2}, {mcs: {...link, comparison_key: "changed"}},
+      {mcs: {...link, comparison_visit: {visit_id: 8, version: 4}}}, {data: {...base.data, project_ids: [11]}},
+      {snapshot: {generation_id: "g2"}, data: {...base.data, snapshot: {generation_id: "g2"}}}]) {
+      start();
+      await settle();
+      release({...base, ...changed});
+      await settle();
+      assert.equal(content(area).trim(), "合成の未解決事項");
+    }
+    start();
+    await settle();
+    h.model.actor = 2;
+    release(base);
+    await settle();
+    assert.equal(content(area).trim(), "合成の未解決事項");
+    h.model.actor = 1;
+    h.model.scope = "mine";
+    const count = h.reads.length;
+    start();
+    await settle();
+    assert.equal(h.reads.length, count);
+    h.model.scope = "all";
+    h.answers["hc/sheet-brief"] = () => {throw new Error("合成の切断");};
+    start();
+    await settle();
+    assert.match(content(area), /接続を確認/);
+    assert.doesNotMatch(content(area), /引用はありません/);
+    assert.deepEqual(h.posts, []);
+  } finally {box.remove(); h.restore();}
+}
+
 async function manualSave() {
   const before = sandbox.navBadgesStale;
   const submitted = [];
@@ -170,6 +226,7 @@ async function manualSave() {
 }
 
 module.exports = [
+  whenPharmacy(collected("1599 keep the fixed list live while checking optional citations", optionalVisitDigest)),
   whenPharmacy(collected("1599 manual save keeps the same receipt with or without organization", manualSave)),
   whenPharmacy(collected("1599 do not move an editor on late completion", delayed)),
   whenPharmacy(collected("1599 separate partial, disabled and network failure", unavailable)),
