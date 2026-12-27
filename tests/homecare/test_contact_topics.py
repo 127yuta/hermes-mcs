@@ -233,3 +233,39 @@ def test_topic_batch_cannot_include_a_visit_appointment(calls):
         c.write("contact.topics", **body)
     assert _counts(c.db) == before
     assert homecare_visits.visit(c.db, planned["visit_id"])["version"] == planned["version"]
+
+
+def test_same_reception_number_does_not_follow_a_patient_to_a_new_facility(calls):
+    import homecare_facilities as homes
+
+    c = calls
+
+    def enroll(name, started):
+        home = homes.create_facility(c.db, {"name": name}, actor=c.actor)["facility_id"]
+        desk = homes.create_contact(c.db, {"facility_id": home, "role": "受付", "phone": "003"},
+                                    actor=c.actor)["contact_id"]
+        stay = homes.start_residency(c.db, {"patient_id": c.patient, "facility_id": home, "started_on": started},
+                                     actor=c.actor)
+        return desk, stay
+
+    previous, stay = enroll("合成の前の施設", "2026-12-01")
+    c.start(recipient_kind="facility", recipient=previous)
+    before = c.read(recipient_kind="facility", recipient_id=previous)
+    assert len(before["items"]) == 1
+    homes.end_residency(c.db, stay["residency_id"], "2026-12-21", expected_version=1, actor=c.actor)
+    current, _ = enroll("合成の次の施設", "2026-12-22")
+    with pytest.raises(Conflict):
+        c.read(recipient_kind="facility", recipient_id=previous)
+    assert not c.read(recipient_kind="facility", recipient_id=current)["items"]
+
+
+def test_read_rechecks_staff_at_the_time_of_the_recipient_change(calls):
+    c = calls
+    c.start()
+    assert c.read(actor=str(c.actor))["items"]
+    with pytest.raises(ValueError, match="actor_required"):
+        c.read(actor=999)
+    c.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (c.actor,))
+    c.db.commit()
+    with pytest.raises(ValueError, match="actor_required"):
+        c.read()

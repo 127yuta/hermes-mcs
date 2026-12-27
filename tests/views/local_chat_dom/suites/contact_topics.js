@@ -54,7 +54,7 @@ async function checkContactTopics() {
     pending.shift()(answer);
     await settle();
     assert.doesNotMatch(content(box), /合成の内容|合成病院/);
-    assert(asked.every(read => read.route === "hc/contact-topics"));
+    assert(asked.every(read => read.route === "hc/contact-topics" && read.params.actor === 1));
   } finally {
     box.remove();
     Object.assign(hc, before);

@@ -285,6 +285,9 @@ def test_a_round_call_is_recorded_and_taken_back_for_everyone_or_no_one(world):
     call = _call(db, actor, row, desk, "callback", "")["record"]["call_id"]
     (waiting,) = _read(db, "contact-followups")["items"]
     assert waiting["others"] == 2
+    for patient in people:
+        topics = _read(db, "contact-topics", patient=patient, actor=actor, recipient_kind="facility", recipient_id=desk)
+        assert not topics["items"]  # The group decision remains one round contact.
     with pytest.raises(ValueError, match="project_not_allowed"):
         _write(db, actor, "contact.reverse", allowed={13}, id=call, reason="誤り")
     ids = [visit["visit_id"] for visit in row["visits"]]

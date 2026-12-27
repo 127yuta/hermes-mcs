@@ -283,3 +283,34 @@ def test_removed_residual_can_be_kept_only_on_existing_draft(world):
     assert edited["content"] == "合成の訂正" and edited["residual_item_key"] == item["item_key"]
     with pytest.raises(ValueError, match="invalid_fields"):
         write(db, actor, "save", values=values)
+
+
+def test_source_merge_does_not_combine_contact_targets_and_answer_wins_over_an_older_call(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from contact_topic_testkit import Calls
+    from homecare_store import Conflict
+    import pharmacy_sources
+    from datetime import datetime
+
+    now = datetime(2026, 12, 22, 10, tzinfo=homecare_visits.SITE_TIME)
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: now)
+    with closing(kit.connect(tmp_path / "topics.db")) as db:
+        c = Calls(db)
+        target = c.start()
+        sent = c.inquiry()
+        c.start(recipient=c.another)
+        first, second = [rx.create(db, {
+            "patient_id": c.patient, "issued_on": "2026-12-10", "institution": name,
+            "lines": [line("合成錠A", days=7)]}, actor=c.actor)["source_id"] for name in ("医療法人合成病院", "合成病院")]
+        before = c.read()
+        pharmacy_sources.merge(db, first, second, "同じ病院の表記", expected_version=1, actor=c.actor)
+        assert c.read() == before and len(before["items"]) == 2
+        request = c.call({"result": "replied", "answer_kind": "direct", "memo": "合成の回答"},
+                         {"result": "callback", "answer_kind": "none"})
+        write(db, c.actor, "answer", sent, **dict(ANSWER, answered_at="2026-12-20T10:00"))
+        contacts = db.execute("SELECT COUNT(*) FROM contact_logs").fetchone()[0]
+        with pytest.raises(Conflict):
+            c.write("contact.topics", **request)
+        assert db.execute("SELECT COUNT(*) FROM contact_logs").fetchone()[0] == contacts
+        assert [r["after"] for r in c.read()["items"]] == [target["contact_id"]]

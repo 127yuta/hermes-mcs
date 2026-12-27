@@ -114,6 +114,13 @@ def _summary(row, registry, today, names):
 
 
 def read(db, params, ctx):
+    # A normal launch can open the patient before choosing an operator. Never retain a revoked selection.
+    signed_in = (ctx.actor_context or {}).get("staff_id")
+    claimed = records.record_id(params["actor"]) if "actor" in params else signed_in
+    if signed_in is not None and signed_in != claimed:
+        raise ValueError("actor_required")
+    if claimed is not None:
+        records.require_actor(db, claimed)
     patient = records.record_id(params.get("patient"))
     today = visits.site_today()
     person, version = _person(db, patient, params, today)

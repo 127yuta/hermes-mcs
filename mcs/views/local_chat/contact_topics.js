@@ -1,5 +1,6 @@
 "use strict";
 // A telephone checklist belongs to a single patient, recipient, operator and launch scope.
+const topicActor = () => hc.actor == null ? {} : {actor: hc.actor};
 function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   const id = patient.patient_id, chosen = new Map();
   const button = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});
@@ -54,7 +55,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     target.replaceChildren(note("用件を確認しています…"));
     try {
       const answer = await patientApi("hc/contact-topics",
-        {patient: id, recipient_kind: person.kind, recipient_id: person.id, ...extra}, controller.signal);
+        {patient: id, recipient_kind: person.kind, recipient_id: person.id, ...topicActor(), ...extra}, controller.signal);
       if (!valid()) return;
       if ((version && answer.recipient_version !== version) || (answer.recipient && (
         contactKey(answer.recipient) !== key || person.name !== answer.recipient.name || person.phone !== answer.recipient.phone))) {
@@ -218,7 +219,7 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   bind();
   let sent = null, uncertain = false;
   const reload = () => patientApi("hc/contact-topics", {patient: id, recipient_kind: person.kind, recipient_id: person.id,
-    selected: items.map(item => item.row.thread_id).join(",")});
+    ...topicActor(), selected: items.map(item => item.row.thread_id).join(",")});
   async function reconcile() {
     if (!valid() || !form.isConnected) return;
     if (uncertain) {
