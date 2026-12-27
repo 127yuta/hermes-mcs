@@ -35,6 +35,7 @@ import pharmacy_count_exceptions as count_exceptions
 import pharmacy_coverages as coverages
 import pharmacy_episodes as episodes
 import pharmacy_records_reports as records_reports
+import scope_read_testkit as scoped
 from homecare_document_context import ContextRequest, Recipient
 from homecare_document_contract import Field, Schema
 from homecare_modules import Module, ReceivedKind, RecordRetention, Registry, Workflow
@@ -200,9 +201,13 @@ def _seed(db, actor, patient_id, facility_id, text):
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
     recording = _seed_transcript(db, actor, patient_id, visit, text)
-    return {"patient": patient_id, "problem": problem, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
-            "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
-            "audio": recording, "facility": facility_id}
+    ids = {"patient": patient_id, "problem": problem, "residual": residual, "visit": visit, "rx": rx, "absence": absence,
+           "external": outside_visit, "record": record, "report": report, "plan": plan, "case": case, "letter": letter,
+           "order": order, "audio": recording, "facility": facility_id}
+    ids.update(scoped.prepare(db, REGISTRY, actor, patient_id, visit, text, TODAY))
+    ids["rx_version"] = db.execute("SELECT version FROM pharmacy_prescriptions WHERE prescription_id=?", (rx,)).fetchone()[0]
+    ids["requests"] = scoped.requests(ids, actor, TODAY)
+    return ids
 
 
 @pytest.fixture
@@ -226,6 +231,8 @@ def world(tmp_path):
 
 def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
+    if route in ids["requests"] and route != "visit-carryovers":
+        return ids["requests"][route]
     if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
     if route == "pharmacy/problem":
@@ -253,12 +260,12 @@ def _named(route, ids):
     return {**SHARED, "patient": str(ids["patient"]), "patient_id": str(ids["patient"])}
 
 
-def _ask(db, route, params, allowed):
+def _ask(db, route, params, allowed, *, signed=False):
     """The answer as text, or None for a refusal. Any other error fails the test instead of hiding a leak."""
     rooms = [{"project_id": 11, "patient_name": "範囲内 花子", "project_type": "patient"},
              {"project_id": 12, "patient_name": MARK + " 花子", "project_type": "patient"}]
     try:
-        context = {"staff_id": 1, "auth_method": "session"} if route == "pharmacy/conversation-marks" else None
+        context = scoped.session(1) if signed or route == "pharmacy/conversation-marks" else None
         answer = homecare_api.read(db, route, params, registry=REGISTRY, allowed=allowed, mcs_patients=lambda: rooms,
                                    actor_context=context)
     except ValueError:
@@ -276,8 +283,39 @@ def test_a_restricted_launch_never_shows_the_patient_it_did_not_name(world):
     db, inside, _outside = world
     leaked = {(route, how) for route, subject in ROUTES.items() if subject != "self"
               for how, params in (("in-scope patient", _named(route, inside)), ("no patient", SHARED), ("bare", {}))
-              if _marked(_ask(db, route, params, {11}))}
+              for signed in ([False, True] if route in inside["requests"] else [False])
+              if _marked(_ask(db, route, params, {11}, signed=signed))}
     assert leaked == set()
+
+
+def test_scoped_work_and_intervention_counts_follow_the_visible_patients(world):
+    db, inside, outside = world
+    for route in ("pharmacy/change-worklist", "pharmacy/my-interventions"):
+        params = _named(route, inside)
+        for allowed, visible in (({11}, [inside]), ({12}, [outside]), (None, [inside, outside]), (set(), [])):
+            result = json.loads(_ask(db, route, params, allowed, signed=True))
+            assert {row["patient_id"] for row in result["items"]} == {r["patient"] for r in visible}
+            assert result["total"] == len(result["items"])
+            if route == "pharmacy/change-worklist":
+                assert result["patients"] == result["visits"] == len(visible)
+            else:
+                assert result["total"] == result["counts"]["pending"] == len(visible)
+                summary = json.loads(_ask(db, route, dict(params, aggregate="1"), allowed, signed=True))
+                assert summary["counts"] == result["counts"] and summary["total"] == len(visible)
+                assert "items" not in summary
+
+
+def test_new_patient_reads_refuse_the_hidden_patient_with_a_valid_session(world):
+    db, inside, outside = world
+    routes = outside["requests"].keys() - {"pharmacy/change-worklist", "pharmacy/my-interventions"}
+    assert routes <= PATIENT_ROUTES
+    for route in sorted(routes):
+        params = outside["requests"][route]
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            homecare_api.read(db, route, params, registry=REGISTRY, allowed={11}, actor_context=scoped.session(1))
+        assert _marked(_ask(db, route, params, {12}, signed=True)), route
+        answer = _ask(db, route, inside["requests"][route], {11}, signed=True)
+        assert answer is not None and not _marked(answer), route
 
 
 def test_the_facility_sheet_only_says_there_is_a_resident_outside_the_launch(world):
@@ -300,10 +338,15 @@ def test_the_probe_reaches_every_patient_route(world):
     """The control for the test above: the routes really answer, and the mark is really there to be found."""
     db, inside, outside = world
     asked = PATIENT_ROUTES - NEEDS_SNAPSHOT - NEEDS_SIGN_IN
-    assert {route for route in asked if _ask(db, route, _named(route, inside), {11}) is None} == set()
-    assert {route for route in asked if _ask(db, route, _named(route, outside), {11}) is not None} == set()
+
+    def query(route, person, allowed):
+        signed = route in person["requests"] and route != "visit-carryovers"
+        return _ask(db, route, _named(route, person), allowed, signed=signed)
+
+    assert {route for route in asked if query(route, inside, {11}) is None} == set()
+    assert {route for route in asked if query(route, outside, {11}) is not None} == set()
     # Dates, revision lists and fixed candidates carry no text of the patient; no file or event is seeded.
-    assert {route for route in asked if not _marked(_ask(db, route, _named(route, outside), None))} == {
+    assert {route for route in asked if not _marked(query(route, outside, None))} == {
         "inference-run", "pharmacy/conversation-marks", "pharmacy/visit-marks", "pharmacy/visits-missing-marks",
         "external-visit-occurrences", "files", "pharmacy/care-plan-revisions", "pharmacy/cooperation/events",
         "pharmacy/usage-candidates", "pharmacy/visit-record-revisions", "visit-move-slots", "document-review"}

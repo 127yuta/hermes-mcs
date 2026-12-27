@@ -112,7 +112,8 @@ def test_every_write_op_carries_a_scope_decision():
     a record id in ``_WRITE_ROW_REFS``), office-wide and refused in a restricted launch, or reference data
     with no patient rows at all. Registering a new op fails this test until the decision is made."""
     import pharmacy_api
-    direct = {"discharge.save", "matching.review", "problem.create", "problem.update", "problem.close",
+    direct = {"state.baseline", "state.confirm", "state.resolve", "state.review",
+              "discharge.save", "matching.review", "problem.create", "problem.update", "problem.close",
               "problem.reopen", "problem.link", "problem.unlink",
               "building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
@@ -139,6 +140,8 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
                                                             "lines": [{"drug_name": "合成薬"}]}}),
         ("prescription.create", {"actor": actor, "values": {"patient_id": unlinked, "issued_on": "2026-02-01",
                                                             "lines": [{"drug_name": "合成薬"}]}}),
+        *((op, {"actor": actor, "patient": outside}) for op in
+          ("state.baseline", "state.confirm", "state.resolve", "state.review")),
         ("prep-default.save", {"actor": actor, "patient": outside}),
         ("coverage.create", {"actor": actor, "values": {"patient_id": outside, "kind": "medical",
                                                         "started_on": "2026-02-01", "confirmed_on": "2026-02-01",
@@ -294,8 +297,10 @@ def hidden(world):
     def find(table, column):
         if (table, column) not in made:
             names = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+            assert {column, "patient_id"} <= names, (table, column)
             made[table, column] = _insert(db, table, patient_id=outside,
                                           **{name: value for name, value in links_to.items() if name in names})
+            assert db.execute(f"SELECT patient_id FROM {table} WHERE {column}=?", (made[table, column],)).fetchone()[0] == outside
         return made[table, column]
 
     return find
@@ -331,6 +336,7 @@ def test_every_indirect_read_answers_a_missing_row_like_an_out_of_scope_one(worl
         ("pharmacy/dispensing.order", "id", "pharmacy_dispensing_orders", "order_id"),
         ("external-visit-occurrences", "id", "external_visits", "external_id"),
         ("visit-carryovers", "visit", "visits", "visit_id"),
+        ("visit-carryovers", "target", "visits", "visit_id"),
         ("history/visit", "id", "visits", "visit_id"),
         ("visit-move-preview", "id", "visits", "visit_id"),
         ("visit-move-slots", "id", "visits", "visit_id"),
