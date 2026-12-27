@@ -317,10 +317,12 @@ function openRegisterSearchHit(item, section, {caption, documentsForVisit, openD
   // A profession can have both register entries and shared documents with the same number.
   const sheet = field === "document_id";
   const options = {patient, tab: sheet ? "sheet" : "edit", section: sheet ? "documents" : section};
-  if (workTarget) options.workTarget = workTarget;
+  // Document targets identify the row to verify, not a visit navigation callback.
+  if (workTarget && !sheet) options.workTarget = workTarget;
   if (key) {
-    const current = careScopeGuard();
-    const active = () => current() && hc.mode === "patients" && hc.patient === patient &&
+    const current = careScopeGuard(), intent = scopeRequest;
+    const active = () => current() && (!sheet || intent === scopeRequest) &&
+      hc.mode === "patients" && hc.patient === patient &&
       hc.patientIdentity?.patient_id === patient;
     const label = MODULE_SEARCH[item.source]?.records[field] || CARE_SEARCH_GROUPS[item.source];
     const record = {key, field, label, id: item[field], caption, documentsForVisit, openDocument, workTarget};
