@@ -57,7 +57,12 @@ def _local(db, patient, kind, refs, offset):
         f"{occurred} AS occurred,{alias}.created_at AS stamp,{situation} AS situation,{action} AS action,"
         f"{result} AS result FROM {table} WHERE {alias}.patient_id=? AND {valid}{clause} "
         f"ORDER BY occurred DESC,source_id DESC,row_key{limit}", (patient, *args))
-    return [dict(row, kind=kind, recorded=_time(row["stamp"])) for row in rows]
+    items = []
+    for row in rows:
+        item = dict(row, kind=kind)
+        item["recorded"] = _time(item.pop("stamp"))
+        items.append(item)
+    return items
 
 
 def _posts(patient, reader, refs, *, full=False):
@@ -99,15 +104,42 @@ def checked(db, patient, reader, ref, *, full=False):
     source, = resolve(db, patient, reader, [ref], full=full)
     if source is None:
         raise Conflict("version_conflict")
-    if full:
-        ident = source["source_id"]
-        if source["kind"] == "visit":
-            source["original"] = visit(db, ident)
-        elif source["kind"] == "record":
-            source["original"], = pharmacy_records_reports.of_patient(db, patient, record_id=ident)
-        elif source["kind"] == "prescription":
-            source["original"] = pharmacy_prescriptions.prescription(db, ident, for_review=True)
+    return _original(db, patient, source) if full else source
+
+
+def _original(db, patient, source):
+    ident = source["source_id"]
+    if source["kind"] == "visit":
+        source["original"] = visit(db, ident)
+    elif source["kind"] == "record":
+        source["original"], = pharmacy_records_reports.of_patient(db, patient, record_id=ident)
+    elif source["kind"] == "prescription":
+        source["original"] = pharmacy_prescriptions.prescription(db, ident, for_review=True)
     return source
+
+
+def preview(db, patient, reader, params):
+    """One candidate selected for review. Its version travels in the response and the subsequent write only."""
+    kind = params.get("kind")
+    if kind not in KINDS:
+        raise ValueError("bad_request")
+    ref = {"kind": kind, "source_id": records.record_id(params.get("source_id")),
+           "row_key": records.record_id(params.get("row_key")) if kind in ("post", "prescription") else 0}
+    rows = _posts(patient, reader, [ref], full=True)[0] if kind == "post" else _local(db, patient, kind, [ref], 0)
+    for row in rows:
+        if _key(row) == _key(ref):
+            return _original(db, patient, row)
+    raise ValueError("not_found")
+
+
+def outstanding(db, patient, problem_id):
+    """Only links still matching the current version count as outstanding handover notes."""
+    table, key, alias, valid, version, *_ = _LOCAL["carryover"]
+    return db.execute(
+        f"SELECT count(*) FROM {table} JOIN pharmacy_problem_links ref ON ref.source_id={key} "
+        f"WHERE {alias}.patient_id=? AND ref.problem_id=? AND ref.kind='carryover' AND ref.removed_at IS NULL "
+        f"AND {valid} AND COALESCE(m.action,'')!='checked' AND ref.source_version=({version})",
+        (patient, problem_id)).fetchone()[0]
 
 
 def candidates(db, patient, reader, params):

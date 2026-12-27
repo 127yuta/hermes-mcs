@@ -99,6 +99,10 @@ def test_problem_permissions_scope_and_history(world):
 def test_post_has_two_links_but_no_copy_and_stale_content_is_hidden(world):
     w = world
     source = _ref(w.read("problem-sources", kind="post")["items"][0])
+    preview = dict(kind="post", source_id=23, row_key=17)
+    assert _ref(w.read("problem-sources", **preview)["source"]) == source
+    with pytest.raises(ValueError, match="not_found"):
+        w.read("problem-sources", pid=w.other, **preview)
     first, second = [w.write("create", values=dict(w.values, title=name)) for name in ("合成の便秘", "合成の食事")]
     other = w.write("create", values=w.values, pid=w.other)
     with pytest.raises(homecare_store.Conflict):
@@ -164,6 +168,7 @@ def test_same_day_stable_pages_and_target_correction(world):
     source = _ref(w.read("problem-sources", kind="carryover")["items"][0])
     w.write("link", problem, source=source, relation="review")
     assert w.read(id=ident, kind="carryover")["items"][0]["result"] == "未解決"
+    assert w.read(id=ident, kind="visit")["outstanding"] == 1
     assert homecare_carryovers.for_patient(w.db, w.patient)[0]["carryover_id"] == carry["carryover_id"]
 
 

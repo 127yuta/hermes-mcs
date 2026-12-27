@@ -47,6 +47,8 @@ def list_problems(db, params, ctx):
 def sources(db, params, ctx):
     patient = _patient(db, params)
     if "link" not in params:
+        if "source_id" in params:
+            return {"source": evidence.preview(db, patient, ctx.care_events, params)}
         return evidence.candidates(db, patient, ctx.care_events, params)
     problem = _get(db, patient, params.get("id"))
     records.require_same_version(problem, records.record_id(params.get("version")))
@@ -101,7 +103,8 @@ def detail(db, params, ctx):
     timeline = _timeline(db, problem, params, ctx.care_events)
     confirmed = db.execute("SELECT MAX(created_at) FROM pharmacy_problem_revisions WHERE problem_id=?",
                            (problem["problem_id"],)).fetchone()[0]
-    return {"problem": problem, "confirmed_at": confirmed, **timeline}
+    return {"problem": problem, "confirmed_at": confirmed,
+            "outstanding": evidence.outstanding(db, problem["patient_id"], problem["problem_id"]), **timeline}
 
 
 def _values(db, values, registry):

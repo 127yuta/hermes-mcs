@@ -1473,7 +1473,18 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-clip { display: block; max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .hc-form-row > td { padding: var(--space-4) var(--space-12) var(--space-16) 26px; background: var(--bg-soft); }
 .hc-form-row:hover { background: none; }
+.problem-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.problem-list > button { justify-content: space-between; flex-wrap: wrap; text-align: start; white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.problem-history { table-layout: fixed; }
+[data-register-section="problems"] .board-options { margin-block: var(--space-8); }
+[data-register-section="problems"] .work-fields { width: 100%; align-items: end; }
+[data-register-section="problems"] .card-actions { flex-wrap: wrap; justify-content: start; }
+.problem-history .problem-heading { display: none; }
+.problem-history.hc-table td { vertical-align: top; }
+[data-register-section="problems"] :is(button, input, select) { min-height: var(--size-44); }
+.problem-edit .record-actions { display: grid; gap: var(--space-12); }
 .hc-section-body:has(> .visit-records),
+[data-register-section="problems"] > .hc-section-body,
 [data-register-section="cooperation"] > .hc-section-body { container: register-rows / inline-size; }
 @container register-rows (max-width: 45rem) {
   .hc-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
@@ -1481,6 +1492,8 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-10); padding: var(--space-8) var(--space-4); border-bottom: 1px solid var(--line); }
   .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
   .hc-table td.hc-none { display: none; }
+  .problem-history.hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
+  .problem-history .problem-heading { display: inline; font-weight: 600; margin-inline-end: var(--space-6); }
   .visit-records .hc-open > td:nth-child(n+3) { flex-basis: 100%; padding-block: 3px; }
   .visit-records .hc-open > td:nth-child(n+3)::before { color: var(--muted); display: block; }
   .visit-records .hc-open > td:nth-child(3)::before { content: "目的"; }
