@@ -1,7 +1,7 @@
 "use strict";
 // Facility kind, contacts, problems, meetings, the profile, files, sheets, conditions and allergies.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle, reply} = require("../runtime");
+const {document, sandbox, content, button, settle, reply, StubEvent} = require("../runtime");
 const {direct, whenPharmacy} = require("../registry");
 
 async function checkFacilityKindForm() {
@@ -216,6 +216,20 @@ async function checkPatientProfile() {
     assert.equal(run("profileMatches")({...patient, patient_id: 10}, schema), false);
     assert.equal(run("profileMatches")({...patient, profile: {otherPatient: "unknown"}}, schema), false);
     const editor = run("profileEditor")(schema, patient.profile);
+    const form = document.createElement("form");
+    const sex = run("field")(["sex", "性別", "select", {"": "未登録", female: "女性"}], "", "patient");
+    form.append(sex, ...editor.pages.flatMap(page => page.groups));
+    run("patientEditHints")(form, {...patient, updated_at: 1000, sex: null}, editor.entries, false);
+    const change = (input, value) => {input.value = value; input.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+    change(sex.querySelector("select"), "female");
+    assert.match(content(sex.querySelector(".profile-before")), /変更前.*未登録.*患者情報の更新/);
+    change(sex.querySelector("select"), "");
+    assert.equal(sex.querySelector(".profile-before"), null, "reverting removes the old value from the DOM");
+    const originalCourse = editor.entries.get("course");
+    change(originalCourse.input, "合成の変更");
+    assert.match(content(originalCourse.box.querySelector(".profile-before")), /合成経過/);
+    change(originalCourse.input, patient.profile.course);
+    assert.equal(originalCourse.box.querySelector(".profile-before"), null);
     const draft = {};
     editor.collect(null, draft);
     assert.deepEqual(draft, {}, "unmodified fields stay off the wire");

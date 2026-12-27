@@ -154,6 +154,40 @@ function patientContactSnapshot(patient) {
   return {preferred: patient.preferred_contact, order: keypersonEntries(patient).map(row => [row.keyperson_id, row.version])};
 }
 
+// Only changed fields carry a second copy of the saved value. The date belongs to
+// the patient record, not to a particular answer or the day a visit took place.
+function patientEditHints(form, patient, entries, restored) {
+  const previous = patientFields(patient);
+  if (!previous) return;
+  const basic = new Map(PATIENT_FORM.map(([key, , kind, options]) => [key, {kind, options}]));
+  const updated = Number.isFinite(patient.updated_at) ? `　患者情報の更新 ${shortDate(patient.updated_at)}` : "";
+  function reflect(input) {
+    const name = input.name || "", item = name.startsWith("profile-") && entries.get(name.slice(8));
+    const spec = item ? item.spec : basic.get(name);
+    if (!spec) return;
+    const box = item ? item.box : input.closest(".hc-field");
+    if (!box) return;
+    const before = item ? patient.profile[spec.key] ?? (spec.kind === "multi" ? [] : "") : previous[name];
+    const value = item ? item.read() : input.value;
+    const hint = box.querySelector(".profile-before");
+    if (box.hidden || JSON.stringify(before) === JSON.stringify(value)) {
+      hint?.remove();
+      return;
+    }
+    if (hint) return;
+    const text = spec.kind === "multi" ? before.map(code => spec.options[code]).join("・")
+      : spec.kind === "select" ? spec.options[before] : before;
+    box.firstChild.after(el("small", `変更前　${text || "（空欄）"}${updated}`, "profile-before hc-quiet"));
+  }
+  for (const type of ["input", "change"]) form.addEventListener(type, event => {
+    if (!event.isComposing) reflect(event.target);
+  });
+  if (restored) {
+    for (const [key] of basic) reflect(form.querySelector(`[name="${key}"]`));
+    for (const {input} of entries.values()) reflect(input);
+  }
+}
+
 function patientEditor(patient, schema, current, section = "", restored = null) {
   const expectedContacts = patient && patientContactSnapshot(patient);
   function request(record, values, extra) {
@@ -198,7 +232,8 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
   async function compare(record, basic, active) {
     const draft = {...basic};
     const id = record.patient_id;
-    const valid = () => current() && active() && scopeAllowsPatient(id) && hc.patient === id;
+    const reviewed = careScopeGuard();
+    const valid = () => reviewed() && current() && active() && scopeAllowsPatient(id) && hc.patient === id;
     if (!valid()) return null;
     const {patient: latest, mcs} = await api("hc/patient", {patient: id, profile: "1"});
     if (!valid()) return null;
@@ -221,8 +256,9 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     if (latest.version === record.version && JSON.stringify(before) !== JSON.stringify(saved)) throw new Error("invalid version");
     const {additions, closed} = conditions.differences(latest.conditions, fields, before, saved, draft);
     const differences = patientDifferences(before, saved, draft, fields);
-    if (draft.preferred_contact === "keyperson" &&
-        JSON.stringify(expectedContacts.order) !== JSON.stringify(patientContactSnapshot(latest).order)) {
+    const changedOrder = draft.preferred_contact === "keyperson" &&
+      JSON.stringify(expectedContacts.order) !== JSON.stringify(patientContactSnapshot(latest).order);
+    if (changedOrder) {
       differences.node.append(el("p", "キーパーソンの情報または連絡順が変わりました。最新の連絡順を確認してください。", "state-note"));
       const list = el("ol");
       for (const row of keypersonEntries(latest)) list.append(el("li", null, null, keypersonNode(row)));
@@ -243,8 +279,16 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
       const notice = hc.notice;
       const clear = () => {if (hc.notice === notice && current()) showNotice(null);};
       for (const type of ["input", "change"]) next.addEventListener(type, clear, {once: true});
-      scroller().scrollTop = 0;
-      next.querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
+      const first = Object.keys(differences.choices[0]?.patch || {})[0] || (changedOrder && "preferred_contact");
+      const conflict = first && next.querySelector(`[name="${first}"]`);
+      if (conflict) {
+        revealEditorField(conflict);
+        conflict.focus({preventScroll: true});
+        conflict.scrollIntoView({block: "center", inline: "nearest"});
+      } else {
+        scroller().scrollTop = 0;
+        next.querySelector(".tab[aria-selected=true]")?.focus({preventScroll: true});
+      }
     }};
   }
   const form = recordForm("patient", PATIENT_FORM, patient, async saved => {
@@ -279,6 +323,7 @@ function patientEditor(patient, schema, current, section = "", restored = null) 
     profile.entries.get("requester_phone").input.dispatchEvent(new Event("change", {bubbles: true}));
     form.querySelector('[name="birth_date"]').dispatchEvent(new Event("input", {bubbles: true}));
   }
+  if (patient) patientEditHints(form, patient, profile.entries, restored);
   return el("section", null, "card patient-create", {"aria-label": patient ? "患者情報の編集" : "患者の登録"},
     operatorPrompt(), form);
 }

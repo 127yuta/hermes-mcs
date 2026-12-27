@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -120,11 +121,16 @@ def _held(db, patient_id):
         "SELECT tag_id FROM patient_tags WHERE patient_id=? AND removed_at IS NULL ORDER BY tag_id", (patient_id,))]
 
 
-def _revision(db, held):
-    """Changes when the patient's marks or any tag's name or state does. Tags are never deleted and their versions
-    only grow, so the sum never returns to an earlier value."""
-    versions = db.execute("SELECT COALESCE(SUM(version),0) FROM tags").fetchone()[0]
-    return f"{versions}:{','.join(map(str, held))}"
+def _revision(db, patient_id, held):
+    """Bind the tag set to this patient and the last assignment, independently of basic record edits.
+
+    The indexed audit history also distinguishes an empty set that was changed and cleared again.
+    Never expose the office-wide audit sequence in the response."""
+    versions, event = db.execute("""
+        SELECT (SELECT COALESCE(SUM(version),0) FROM tags),
+               (SELECT MAX(event_id) FROM audit_events WHERE kind='patient_tag.update' AND entity_id=?)
+    """, (patient_id,)).fetchone()
+    return hashlib.sha256(json.dumps([patient_id, versions, event, held]).encode()).hexdigest()
 
 
 def of_patient(db, patient_id):
@@ -132,7 +138,7 @@ def of_patient(db, patient_id):
     records.get(db, "patient", patient_id)
     held = _held(db, patient_id)
     return {"patient_id": patient_id, "tags": for_patients(db, [patient_id], "visit_sheet").get(patient_id, []),
-            "tag_ids": held, "limit": PATIENT_LIMIT, "revision": _revision(db, held),
+            "tag_ids": held, "limit": PATIENT_LIMIT, "revision": _revision(db, patient_id, held),
             "choices": [tag for tag in catalogue(db) if tag["active"] or tag["tag_id"] in held]}
 
 
@@ -142,7 +148,7 @@ def save_for_patient(db, patient_id, tag_ids, *, expected_revision, actor):
         records.require_actor(db, actor)
         records.get(db, "patient", patient_id)
         held = _held(db, patient_id)
-        if expected_revision != _revision(db, held):
+        if expected_revision != _revision(db, patient_id, held):
             raise Conflict("version_conflict")
         if (not isinstance(tag_ids, list) or not all(positive(tag_id) for tag_id in tag_ids)
                 or len(set(tag_ids)) != len(tag_ids) or len(tag_ids) > PATIENT_LIMIT):

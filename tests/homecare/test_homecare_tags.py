@@ -129,6 +129,30 @@ def test_a_stale_screen_cannot_replace_the_tags_of_another(world):
     assert tags.of_patient(db, pid)["tag_ids"] == [ids[0]]
 
 
+def test_tag_revision_is_patient_specific_and_tracks_restored_assignments(world):
+    db, actor, pid = world
+    other = patient(db, actor)["patient_id"]
+    colleague = staff(db, actor)["staff_id"]
+    tag = _tag(db, actor, "合成確認")["tag_id"]
+    initial = tags.of_patient(db, pid)["revision"]
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        tags.save_for_patient(db, other, [tag], expected_revision=initial, actor=actor)
+    records.update(db, "patient", pid, {"contact_note": "合成メモ"}, actor=actor, expected_version=1, registry=REGISTRY)
+    assert tags.of_patient(db, pid)["revision"] == initial
+    held = _give(db, colleague, pid, tag)["revision"]
+    _give(db, colleague, pid)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        tags.save_for_patient(db, pid, [tag], expected_revision=initial, actor=actor)
+    _give(db, colleague, pid, tag)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        tags.save_for_patient(db, pid, [], expected_revision=held, actor=actor)
+    latest = tags.of_patient(db, pid)["revision"]
+    tags.update(db, tag, {"active": False}, expected_version=1, actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        tags.save_for_patient(db, pid, [], expected_revision=latest, actor=actor)
+    assert records.get(db, "patient", pid)["version"] == 2
+
+
 def test_a_disabled_tag_is_kept_where_it_was_and_not_given_again(world):
     db, actor, pid = world
     other = patient(db, actor)["patient_id"]

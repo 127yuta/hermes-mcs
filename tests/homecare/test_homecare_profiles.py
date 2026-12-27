@@ -63,6 +63,26 @@ def test_registration_keeps_reported_information_separate_from_clinical_records(
     assert glance["procedures"] == "CVポート・透析"
 
 
+def test_request_date_initial_visit_and_end_without_start_remain_separate(db):
+    actor = kit.first_staff(db)["staff_id"]
+    row = kit.patient(db, actor, profile={"received_date": "2026-11-01"})
+    pid = row["patient_id"]
+
+    def change(**values):
+        return _write(db, "patient.update", actor, id=pid, expected_version=_patient(db, pid)["version"], values=values)
+
+    change(care_ended_on="2026-11-05", status="ended")
+    change(care_ended_on="", status="active")
+    kit.visits.create(db, kit.REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                        "visit_date": "2026-11-08", "start_time": "12:00", "status": "done"}, actor=actor)
+    with pytest.raises(records.InvalidFields):
+        change(care_ended_on="2026-11-07")
+    change(care_ended_on="2026-11-08")
+    now = _patient(db, pid)
+    assert now["first_visit_on"] == "2026-11-08" and now["care_started_on"] is None
+    assert now["sex"] is None and now["profile"]["received_date"] == "2026-11-01"
+
+
 def test_refused_initial_answers_roll_back_the_whole_registration(db):
     actor = kit.first_staff(db)["staff_id"]
     before = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]

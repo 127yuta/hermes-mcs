@@ -88,6 +88,8 @@
 .saved-condition { border-bottom: 1px solid var(--line); }
 .saved-condition > summary { padding: 7px var(--space-6); font-weight: 600; color: var(--accent-ink); overflow-wrap: anywhere; }
 .saved-condition:last-child { margin-bottom: 7px; }
+.hc-link-accept .difference-choices { justify-self: stretch; }
+.profile-before { white-space: pre-wrap; overflow-wrap: anywhere; grid-column: 1 / -1; flex-basis: 100%; }
 .profile-group { min-width: 0; padding: 0; }
 .profile-group > summary {
   display: list-item; background: var(--bg-soft); color: var(--ink-2); padding: var(--space-6) 9px;
@@ -133,6 +135,11 @@
 .profile-answers.kv > div { display: block; min-width: 0; overflow-wrap: anywhere; }
 .profile-answers.kv dd { white-space: pre-wrap; }
 @container profile (min-width: 43rem) {
+  .profile-fields label.hc-field:has(> .profile-before) {
+    grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr)); column-gap: var(--space-8);
+  }
+  .profile-fields label.hc-field > .profile-before { grid-column: auto; }
+  .profile-fields label.hc-field:has(> .profile-before) > span { grid-column: 1 / -1; }
   .profile-row.profile-cols-2:has(.profile-choices) { grid-template-columns: minmax(0, 2fr) minmax(10rem, 1fr); }
   .profile-row.profile-cols-3:has([name="profile-shortage"], [name="profile-remaining_note"]) { grid-template-columns: minmax(10rem, 1fr) minmax(9rem, 1fr) 2fr; }
 }
