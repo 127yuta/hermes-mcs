@@ -250,8 +250,8 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   const controller = globalThis.AbortController ? new AbortController() : null;
   const lookup = state.postLookup = {controller, opener, label: opener?.textContent, step};
   if (step) syncSearchSteps();
-  const sameReader = hit?.source_revision ? patientReadGuard(state.project) : null;
-  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && (!sameReader || sameReader()) &&
+  const sameReader = patientReadGuard(state.project);
+  const current = () => lookup === state.postLookup && inCurrentChannel(sourceId) && sameReader() &&
     (!opener || opener.isConnected);
   if (opener) {
     opener.setAttribute("aria-busy", "true");

@@ -1510,7 +1510,11 @@ const hcScreens = {
 };
 hcScreens.register("today", {label: "今日", order: 20, show: options => showToday(options), available: () => true, listKind: "none"});
 
-async function openLinkedPatient(projectId) {
+async function openLinkedPatient(projectId, fromPatient = null) {
+  if (fromPatient) {
+    if (fromPatient.sourceProject === projectId) return openMcs(projectId, fromPatient);
+    return openPatientRoom(fromPatient.patient, fromPatient.room);
+  }
   if (!pendingSnapshotGeneration && hc.mode === "patients" && hc.patientView === "mcs" && scopeAllowsProject(projectId)) {
     const row = state.patients.find(patient => channelIds(patient).includes(projectId));
     if (row) return selectPatient(row);
@@ -1519,11 +1523,12 @@ async function openLinkedPatient(projectId) {
 }
 
 async function openLinkedMessage(projectId, messageId, fromPatient = null, hit = null) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openLinkedMessage(projectId, messageId, fromPatient, hit));
-  const opening = fromPatient ? openPatientRoom(fromPatient.patient, fromPatient.room) : openLinkedPatient(projectId);
+  const sameReader = postReadGuard();
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => sameReader() && openLinkedMessage(projectId, messageId, fromPatient, hit));
+  const opening = openLinkedPatient(projectId, fromPatient);
   const request = state.patientRequest;
   await opening;
-  if (request === state.patientRequest) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);
+  if (request === state.patientRequest && sameReader()) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);
 }
 
 // One select of ``[value, label]`` pairs, the first entry chosen.
@@ -2906,15 +2911,18 @@ function setMode(mode) {
   return setScreen(legacy.screen, legacy);
 }
 async function loadNotification(item) {
-  const request = state.patientRequest, detail = state.detailRequest;
-  const current = () => request === state.patientRequest && detail === state.detailRequest && !closingSession;
+  const request = state.patientRequest, detail = state.detailRequest, sameReader = postReadGuard();
+  const lookup = pendingNotification = sectionReads.main.begin(
+    () => request === state.patientRequest && detail === state.detailRequest);
   let target, message = "通知の投稿を確認できません。元の通知を開き直すか、一覧から患者を選んでください。";
   try {
-    target = await api("item", {item});
+    target = await api("item", {item}, {signal: lookup.signal});
   } catch (error) {
     message = error.message || message;
+  } finally {
+    if (pendingNotification === lookup) pendingNotification = null;
   }
-  if (!current()) return;
+  if (!lookup.current() || !sameReader()) return;
   if (target?.item_id === item && Number.isSafeInteger(target.project_id) && target.project_id > 0 &&
       Number.isSafeInteger(target.message_id) && target.message_id > 0) {
     if (scopeAllowsProject(target.project_id)) return openLinkedMessage(target.project_id, target.message_id);

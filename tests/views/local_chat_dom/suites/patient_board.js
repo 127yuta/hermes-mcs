@@ -1603,6 +1603,8 @@ async function checkSheetPost(patient) {
     return data;
   };
   try {
+    // The same signed-in reader must open the sheet, the reply and its attachment.
+    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await run('showHcPatient(1, "timeline")');
     assert.ok(button(byId("heading-actions"), "患者情報"));
     assert.ok(button(byId("heading-actions"), "MCS投稿"));
@@ -1630,7 +1632,6 @@ async function checkSheetPost(patient) {
     await detail.querySelector(".read-problem").querySelector("button").onclick();
     const reply = detail.querySelector(".thread-reply");
     assert.match(content(reply), /合成の返信/);
-    Object.assign(home, {resident: true, user: {staff_id: 7}, readOnly: false});
     await button(reply, "添付・記録の状態").onclick();
     const href = find(byId("message-info"), item => item.tagName === "a" && item.href.includes("mcs-attachment"))?.href;
     assert.deepEqual(Object.fromEntries(new URLSearchParams(href.split("?")[1])),

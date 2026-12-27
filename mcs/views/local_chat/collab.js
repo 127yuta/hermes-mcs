@@ -723,9 +723,10 @@ function collabRecordLinks(item) {
       scopeAllowsPatient(item.patient_id), () => openPatient(item.patient_id));
   }
   if (item.project_id) {
+    const source = item.patient_id == null ? null : {patient: item.patient_id, sourceProject: item.project_id};
     add(item.mcs_message_id ? "元のMCS投稿 #" + item.mcs_message_id : "MCSの部屋", "link", "planned",
-      scopeAllowsProject(item.project_id), () => item.mcs_message_id
-        ? openLinkedMessage(item.project_id, item.mcs_message_id) : openLinkedPatient(item.project_id));
+      scopeAllowsProject(item.project_id) && (!source || scopeAllowsPatient(source.patient)), () => item.mcs_message_id
+        ? openLinkedMessage(item.project_id, item.mcs_message_id, source) : openLinkedPatient(item.project_id, source));
   }
   return controls;
 }

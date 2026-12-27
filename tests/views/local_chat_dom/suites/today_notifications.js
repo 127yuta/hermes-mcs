@@ -57,7 +57,154 @@ async function checkDirectPatientTargets() {
     complete({message: {project_id: 2, message_id: 4}});
     await selected;
     assert.deepEqual(opened, [hit]);
+    await checkCollabRoomTargets(run, byId, previous.openDetail);
   } finally {Object.assign(sandbox, previous);}
+}
+
+async function checkCollabRoomTargets(run, byId, openDetail) {
+  const calls = [], opened = [];
+  const pair = {project_id: 21, project_ids: [21, 22], kind: "patient_room"};
+  const group = {project_id: 30, kind: "facility_group"};
+  const rooms = [pair, group].map(({kind, ...room}) => ({...room, heading: "合成 同名",
+    is_group: kind === "facility_group", project_type: kind === "facility_group" ? "group" : "patient", message_count: 1}));
+  let verified, evidence;
+  sandbox.api = async (kind, params) => {
+    calls.push(kind);
+    if (kind === "patients") return {items: rooms, next_cursor: null};
+    if (kind === "hc/sheet-timeline") {
+      assert.equal(params.patient, 7);
+      assert.equal(params.project, verified.mcs?.project_id ?? 21);
+      return verified;
+    }
+    if (kind === "evidence") {
+      if (typeof evidence === "function") return evidence(params);
+      return evidence ?? {message: {project_id: params.project, message_id: params.message}};
+    }
+    return {items: [], next_cursor: null};
+  };
+  sandbox.openDetail = message => opened.push([message.project_id, message.message_id]);
+  const channel = (mcs, patient_id = 7) => ({patient: {patient_id}, mcs, timeline: {...mcs, items: []}});
+  const source = (project_id, mcs_message_id = 9, patient_id = 7) =>
+    run("collabRecordLinks")({patient_id, project_id, mcs_message_id})[0];
+  for (const data of [channel(pair, 8), channel({...pair, project_ids: [21, 23]}),
+    channel({...pair, kind: "facility_group"}), {patient: {patient_id: 7}, mcs: {project_id: null}}]) {
+    verified = data;
+    calls.length = 0;
+    await source(22).onclick();
+    assert.equal(run("state.project"), null);
+    assert.match(byId("timeline-status").textContent, /紐付け/);
+    assert(!calls.includes("evidence") && !calls.includes("timeline"), "no unverified room fallback");
+    assert(!sandbox.location.hash.includes("project="));
+  }
+  verified = channel(pair);
+  calls.length = 0;
+  await source(22).onclick();
+  assert.deepEqual(opened, [[22, 9]]);
+  assert.equal(run("state.project"), 21);
+  assert.equal(calls.filter(kind => kind === "hc/sheet-timeline").length, 1);
+  assert(!calls.includes("hc/patient") && !calls.includes("timeline"));
+  verified = channel(group);
+  await source(30, null).onclick();
+  assert.equal(run("state.project"), 30);
+  assert.deepEqual(opened, [[22, 9]], "a room link should not open any post");
+  calls.length = 0;
+  await source(30, 11, null).onclick();
+  assert.deepEqual(opened, [[22, 9], [30, 11]]);
+  assert(!calls.includes("hc/sheet-timeline"), "a room-only record has no ledger patient");
+  const actor = run("hc.actor");
+  try {
+    let release;
+    verified = new Promise(resolve => {release = resolve;});
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes("hc/sheet-timeline"));
+    run("hc").actor = actor === 1 ? 2 : 1;
+    release(channel(pair));
+    await pending;
+    assert.equal(run("state.project"), null);
+    assert(!calls.includes("evidence"));
+  } finally {run("hc").actor = actor;}
+  const roundTrip = () => {
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+  };
+  // Returning to the same operator cannot resume an earlier room check or post lookup.
+  for (const room of [true, false]) {
+    let finish;
+    const held = new Promise(resolve => {finish = resolve;});
+    verified = room ? held : channel(pair);
+    evidence = room ? null : held;
+    calls.length = 0;
+    const pending = source(22).onclick();
+    await new Promise(setImmediate);
+    assert(calls.includes(room ? "hc/sheet-timeline" : "evidence"));
+    roundTrip();
+    finish(room ? channel(pair) : {message: {project_id: 22, message_id: 9}});
+    await pending;
+    assert.equal(calls.includes("evidence"), !room);
+    assert.deepEqual(opened, [[22, 9], [30, 11]]);
+    assert.equal(run("state.postLookup"), null);
+  }
+  // A handover can also happen after the room was verified, while the post is in flight.
+  verified = channel(pair);
+  for (const field of ["actor", "assignmentRevision"]) {
+    const prior = run("hc")[field];
+    try {
+      let finish;
+      evidence = new Promise(resolve => {finish = resolve;});
+      calls.length = 0;
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert(calls.includes("evidence"));
+      run("hc")[field] = prior === 1 ? 2 : 1;
+      finish({message: {project_id: 22, message_id: 9}});
+      await pending;
+      assert.deepEqual(opened, [[22, 9], [30, 11]], "do not show a late post after changing " + field);
+      assert.equal(run("state.postLookup"), null);
+    } finally {run("hc")[field] = prior;}
+  }
+  // The lookup can finish before its reply's parent. Exercise the real detail panel, including
+  // an interrupted request which completes despite cancellation.
+  sandbox.openDetail = openDetail;
+  for (const [field, refresh] of [[null], ["actor", false], ["actor", true], ["assignmentRevision", true]]) {
+    const prior = run("hc")[field], requests = [];
+    let finish;
+    evidence = ({project, message}) => {
+      requests.push([project, message]);
+      if (message === 9) return {message: {project_id: project, message_id: 9, parent_id: 7, body: "合成の返信"}};
+      return new Promise(resolve => {finish = resolve;});
+    };
+    try {
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert.deepEqual(requests, [[22, 9], [22, 7]]);
+      if (field) {
+        run("hc")[field] = prior === 1 ? 2 : 1;
+        if (refresh) {
+          run("checkPatientStateScope()");
+          assert.equal(byId("detail").classList.contains("open"), false);
+          run("hc")[field] = prior; // Returning to the previous operator cannot revive that request.
+        }
+      }
+      finish({message: {project_id: 22, message_id: 7, body: "合成の親投稿", stored_replies: 1}});
+      await pending;
+      await new Promise(setImmediate);
+      assert.equal(byId("detail-content").querySelectorAll(".post").length, field ? 0 : 2);
+      if (!field) {
+        const actor = run("hc.actor");
+        run("hc").actor = actor === 1 ? 2 : 1;
+        run("checkPatientStateScope()");
+        run("hc").actor = actor;
+        assert.equal(byId("detail-content").querySelectorAll(".post").length, 0);
+      }
+    } finally {
+      if (field) run("hc")[field] = prior;
+      run("closeDetail()");
+    }
+  }
 }
 
 async function checkNotificationLinks() {
@@ -115,6 +262,22 @@ async function checkNotificationLinks() {
     assert.deepEqual(lookups, ["a", "b", "c", "a"], "ambiguous links are not looked up");
     await visit(item("d"));
     assert.equal(run("state.project"), null, "an answer for another item is rejected");
+    const actor = run("hc.actor");
+    finish = null;
+    await visit(item("c"));
+    assert.equal(typeof finish, "function");
+    const status = document.getElementById("timeline-status");
+    assert.match(content(status), /照合しています/);
+    run("hc").actor = actor === 1 ? 2 : 1;
+    run("checkPatientStateScope()");
+    assert.equal(status.classList.contains("is-loading"), false);
+    assert.match(content(status), /元の通知を開き直して/);
+    run("hc").actor = actor;
+    run("checkPatientStateScope()");
+    finish();
+    await tick();
+    assert.equal(run("state.project"), null, "an interrupted notification lookup stays retired");
+    assert.match(content(status), /元の通知を開き直して/);
     run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
     await visit(item("b"));
     assert.equal(run("state.project"), null);
