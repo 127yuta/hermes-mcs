@@ -220,13 +220,13 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   const params = {patient: id, visit: visit.visit_id, version: visit.version, actor, scope: hc.scope || "all"};
   if (profile) params.handoff = "1";
   const panel = el("section", null, "onsite-checks actor-restricted previsit-lines", {"aria-label": "訪問で確かめること"});
-  let turn = 0, last = "";
+  let turn = 0, last = "", retired = false;
   const shown = new Set();
   const displayed = new Map();
-  const valid = () => panel.isConnected && current() && same() && onsiteAssigned(id, visit) && hc.patient === selected &&
+  const valid = () => !retired && panel.isConnected && current() && same() && onsiteAssigned(id, visit) && hc.patient === selected &&
     visit.patient_id === id && visit.visit_id === params.visit && visit.version === params.version && visit.staff_id === actor;
   const dedupe = () => {
-    if (!fallback) return;
+    if (!fallback || retired) return;
     const lines = [...fallback.querySelectorAll("[data-onsite-carryover]")];
     for (const line of lines) {
       line.hidden = shown.has(line.dataset.onsiteCarryover) && (handoff || !line.querySelector("form, input, textarea, select"));
@@ -244,13 +244,34 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     }
     dedupe();
   };
-  const clear = panel.refreshActor = panel.refreshActorRead = () => {
+  const clear = () => {
     turn++; last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
   };
+  // Only an incomplete read within the same access scope may reveal the original rows again.
+  const retireIfLost = error => {
+    const active = valid();
+    if (!active || visitAccessLost(error) || [401, 403].includes(error?.status) ||
+        ["actor_required", "version_conflict", "not_found"].includes(error?.code)) {
+      retired = true;
+      clear();
+      if (fallback) {
+        const title = fallback.previousElementSibling;
+        if (handoff && title?.matches("h4")) title.hidden = true;
+        fallback.hidden = true;
+        fallback.replaceChildren();
+        fallback.remove();
+      }
+      if (active) panel.append(el("p", "担当や訪問の内容を確認できません。画面を更新してください。", "state-note", {role: "status"}));
+      return true;
+    }
+    return false;
+  };
+  panel.refreshActor = panel.refreshActorRead = () => {if (!retireIfLost()) clear();};
   const read = async () => {
     const data = await api("hc/pharmacy/onsite-checks", params);
     if (!valid() || data?.visit?.patient_id !== id || data.visit.staff_id !== actor || data.visit.visit_id !== params.visit ||
-        data.visit.version !== params.version || !Array.isArray(data.items)) throw new Error(WRITE_GUARD_MOVED);
+        data.visit.version !== params.version) throw Object.assign(new Error(WRITE_GUARD_MOVED), {code: "version_conflict"});
+    if (!Array.isArray(data.items)) throw new Error(WRITE_GUARD_MOVED);
     if (profile && (data.handoff?.patient_id !== id || !data.handoff.revision || !data.handoff.name ||
         patient.name && data.handoff.name !== patient.name))
       throw Object.assign(new Error(WRITE_GUARD_MOVED), {code: "version_conflict"});
@@ -267,9 +288,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     let data;
     try {data = await read();}
     catch (error) {
-      if (request === turn) reconcile();
-      if (!valid() || visitAccessLost(error) || [401, 403].includes(error?.status) ||
-          ["version_conflict", "not_found"].includes(error?.code)) clear();
+      if (request === turn && !retireIfLost(error)) reconcile();
       return "最新の記録を取得できません。入力は保存していません。";
     }
     if (request !== turn || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
@@ -287,7 +306,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     return diff + "　入力は保存していません。画面を更新してください。";
   };
   const load = async focus => {
-    if (!valid()) {clear(); return;}
+    if (retired || retireIfLost()) return;
     const request = ++turn;
     try {
       const data = await read();
@@ -339,13 +358,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       if (focus) (target || title).focus();
     } catch (error) {
       if (request !== turn) return;
-      if (!valid()) {clear(); return;}
-      if (patientScopeDenied(error) || [401, 403].includes(error?.status) ||
-          ["auth_required", "actor_required", "version_conflict", "not_found"].includes(error?.code)) {
-        clear();
-        panel.append(el("p", "担当や訪問の内容を確認できません。画面を更新してください。", "state-note", {role: "status"}));
-        return;
-      }
+      if (retireIfLost(error)) return;
       reconcile();
       if (preserveEditors(panel, () => load(true), "確認すること", true)) return holdProfile();
       clear();

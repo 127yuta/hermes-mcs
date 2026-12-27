@@ -130,6 +130,15 @@ async function fallbackRefresh() {
       const actions = sandbox.carryoverActions({separate_checks: true, from_visit_id: 1}, visit, () => {});
       assert.doesNotMatch(content(actions), /確かめた/);
       assert.match(content(actions), /範囲ごと/);
+      sandbox.api = async () => {throw Object.assign(new Error(), {status: 403, code: "project_not_allowed"});};
+      await panel.resumeChecks();
+      assert.doesNotMatch(content(mount), /未確認の申し送り|朝だけ確認|前の訪問で確認済み/);
+      assert.equal(fallback.hidden, true);
+      assert.equal(mount.querySelector("h4").hidden, true);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(fallback.hidden, true);
+      assert.doesNotMatch(content(mount), /未確認の申し送り/);
     } finally {mount.remove();}
   });
 }

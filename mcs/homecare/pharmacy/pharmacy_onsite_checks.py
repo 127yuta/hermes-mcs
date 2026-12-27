@@ -66,10 +66,14 @@ def _previous_scopes(db, visit, questions):
                v.actual_end_time,v.actual_end_next_day FROM pharmacy_onsite_checks c
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
             AND v.staff_id=c.actor AND v.status!='cancelled'
-            AND (v.version=c.visit_version OR (v.status='done' AND EXISTS (
-                SELECT 1 FROM visit_carryover_results r JOIN visit_carryover_marks m USING(mark_id)
-                WHERE r.carryover_id=c.carryover_id AND r.visit_id=c.visit_id AND r.action='carried'
-                    AND m.visit_version=c.visit_version)))
+            AND (v.version=c.visit_version OR (v.status='done' AND v.version=c.visit_version+1 AND EXISTS (
+                SELECT 1 FROM audit_events a WHERE a.kind='visit.update' AND a.entity_id=c.visit_id
+                    AND json_extract(a.before_json,'$.version')=c.visit_version
+                    AND json_extract(a.before_json,'$.status')='planned'
+                    AND json_extract(a.before_json,'$.visit_date')=v.visit_date
+                    AND json_extract(a.before_json,'$.staff_id')=v.staff_id
+                    AND json_extract(a.after_json,'$.version')=v.version
+                    AND json_extract(a.after_json,'$.status')='done')))
         JOIN staff s ON s.staff_id=c.actor
         WHERE c.patient_id=? AND c.visit_id!=? AND c.source_kind='carryover'
             AND c.scope_key IN (SELECT value FROM json_each(?))

@@ -326,6 +326,28 @@ def test_generic_check_stays_available_without_linked_scopes_and_fails_closed_on
     assert _generic_check(db, params, key, kit.REGISTRY)["mark"]["action"] == "checked"
 
 
+def test_completed_visit_preserves_one_checked_use_without_a_carried_mark(db):
+    params, key = _two_uses(db)
+    first, _ = _read(db, params)["items"]
+    _write(db, params, _body(params, first, action="plan", methods=["self"]))
+    first, _ = _read(db, params)["items"]
+    _write(db, params, _body(params, first, action="checked", note="昼だけ本人に確認"))
+    assert not homecare_carryovers.for_patient(db, params["patient"])[0]["marks"]
+    done = homecare_visits.update(db, kit.REGISTRY, params["visit"], {"status": "done"},
+                                  actor=params["actor"], expected_version=params["version"])
+    later = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=params["patient"], staff_id=params["actor"],
+                                    visit_date="2026-12-03", kind="pharmacy.home_visit"), actor=params["actor"])
+    future = {**params, "visit": later["visit_id"], "version": later["version"]}
+    a, b = _read(db, future)["items"]
+    assert a.get("action") == "checked" and a["note"] == "昼だけ本人に確認" and not b.get("action")
+    assert a["previous_day"] == "2026-12-02"
+    with _reject(Conflict):
+        _generic_check(db, future, key, kit.REGISTRY)
+    homecare_visits.update(db, kit.REGISTRY, params["visit"], {"actual_start_time": "12:05", "actual_end_time": "12:20"},
+                           actor=params["actor"], expected_version=done["version"])
+    assert all(not row.get("action") for row in _read(db, future)["items"])
+
+
 def test_completed_visit_keeps_each_reason_until_the_remaining_use_is_confirmed(db):
     params, key = _two_uses(db)
     for row in _read(db, params)["items"]:
