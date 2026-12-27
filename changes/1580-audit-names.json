@@ -1,7 +1,12 @@
 {
   "category": "changed",
   "title": "課題と根拠の監査記録を照合",
-  "summary": "課題の登録・訂正・終了・再開と、根拠の関連付け・解除の監査名を、台帳の定義と照合できるようにしました。記録する内容や操作方法は変わりません。",
+  "summary": "課題の登録・訂正・終了・再開と、根拠の関連付け・解除の監査名を、台帳の定義と照合できるようにしました。",
   "upgrade": "追加操作は不要です。保存済みの監査記録は変更しません。",
-  "refs": ["mcs/homecare/pharmacy/pharmacy_problems.py"]
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_problems.py"
+  ],
+  "details": [
+    "記録する内容や操作方法は変わりません。"
+  ]
 }
