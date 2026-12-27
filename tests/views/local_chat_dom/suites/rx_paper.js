@@ -123,10 +123,12 @@ async function inquiryStates() {
     content: "合成の照会", category: "other", sent_at: "2026-12-10T09:00", version: 2};
   const draw = props => sandbox.inquiryEntry({...row, ...props}, () => {});
   const sent = draw({});
-  assert.match(content(sent), /照会済/);
+  assert.match(content(sent), /照会済・回答の記録なし/);
   assert.ok(button(sent, "回答を記録"));
   assert.equal(button(sent, "結果を確定"), null);
   const answered = draw({answered_at: "2026-12-10T09:30", answer: "合成の回答"});
+  assert.match(content(answered), /回答あり・反映未確認/);
+  assert.doesNotMatch(content(draw({status: "withdrawn", answered_at: row.sent_at})), /反映未確認|回答の記録なし/);
   assert.ok(button(answered, "回答を訂正"));
   const model = require("node:vm").runInContext("hc", sandbox);
   const old = {staff: model.staff, actor: model.actor, resident: model.resident};
@@ -142,9 +144,16 @@ async function inquiryStates() {
   } finally {Object.assign(model, old);}
   assert.match(content(sandbox.rxInquiryLinks({patient_id: 1, prescription_id: 2, inquiry_count: 3})), /3件/);
   assert.match(content(draw({reflected_voided_at: 1})), /反映先の処方は取消済み/);
-  const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A"});
+  const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A",
+    reflected_version: 3, current_version: 4, content_changed: true});
+  assert.match(content(final), /疑義照会 1 ・ 第2版/);
+  assert.match(content(final), /反映時は第3版 ・ 現在は第4版/);
+  assert.match(content(final), /反映後に処方の内容が変わりました/);
+  assert.match(content(final), /反映範囲　合成薬A/);
   assert.match(content(final), /一部反映/);
-  assert.ok(button(final, "反映した処方を開く"));
+  assert.ok(button(final, "反映先の現在の処方を開く"));
+  assert.ok(button(draw({status: "reflected", reflected_prescription_id: 2, reflected_version: 3, current_version: 3}),
+    "反映した処方を開く"));
   assert.equal(button(final, "記録を取り消す"), null);
 }
 module.exports.push(whenPharmacy(collected("436 inquiry states", inquiryStates)));
@@ -277,6 +286,22 @@ async function visitPaperInputs() {
     button(host, "下書きを直す").onclick();
     await settle();
     assert.equal(host.querySelector('[name="visit_id"]').value, "5");
+    // What was chosen in the review may be superseded before the pharmacist submits the result.
+    sandbox.api = async () => ({items: [{patient_id: 7, prescription_id: 12, version: 6, issued_on: "2026-12-10"}]});
+    const resolution = await sandbox.inquiryResolution({...visit, inquiry_id: 4, version: 3, answer: "合成の回答"}, () => {}, []);
+    host.replaceChildren(resolution);
+    assert.match(content(resolution), /第6版/);
+    resolution.querySelector('[name="status"]').value = "partial";
+    resolution.querySelector('[name="reflected_prescription_id"]').value = "12";
+    resolution.querySelector('[name="reflected_scope"]').value = "合成薬Aのみ";
+    sandbox.hcPost = async (op, body) => {
+      sent = {op, body};
+      return {record: {inquiry_id: 4, version: 4, status: "partial"}};
+    };
+    await resolution.onsubmit({preventDefault() {}});
+    assert.equal(sent.op, "pharmacy/inquiry.resolve");
+    assert.deepEqual({...sent.body}, {id: 4, expected_version: 3, status: "partial", reflected_prescription_id: 12,
+      reflected_scope: "合成薬Aのみ", prescription_version: 6});
   } finally {
     host.remove();
     Object.assign(sandbox, saved);

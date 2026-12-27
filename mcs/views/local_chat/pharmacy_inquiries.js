@@ -64,14 +64,41 @@ function inquirySend(row, label, reload, context) {
   });
 }
 
+function inquiryState(row) {
+  if (row.status !== "sent") return INQUIRY_STATE[row.status];
+  const sent = row.kind === "inquiry" ? "照会済" : "提案済";
+  return sent + (row.answered_at ? "・回答あり・反映未確認" : "・回答の記録なし");
+}
+
+async function inquiryResolution(row, reload, context) {
+  const versions = new Map();
+  const prescriptions = await rxPaperChoices(row.patient_id, false, (choices, rx, label) => {
+    versions.set(rx.prescription_id, rx.version);
+    choices[rx.prescription_id] = label + " ・ 第" + rx.version + "版";
+  });
+  return rxPaperForm("結果を確定", "inquiry.resolve", [
+    ["status", "結果（必須）", "select", {"": "選択してください", reflected: "反映", partial: "一部反映", rejected: "不採用"}],
+    ["reflected_prescription_id", "反映・一部反映の場合の処方", "select", prescriptions],
+    ["reflected_scope", "反映範囲（一部反映では必須）", "textarea"]
+  ], {}, reload, values => {
+    const id = Number(values.reflected_prescription_id) || null;
+    if (values.status === "rejected" ? id || values.reflected_scope : !id) return "反映・一部反映の場合だけ、反映した処方を選択してください。";
+    if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
+    if (id && !Number.isSafeInteger(versions.get(id))) return "反映する処方の版を確認できません。処方を読み直してください。";
+    return {id: row.inquiry_id, expected_version: row.version, ...values, reflected_prescription_id: id,
+      ...(id ? {prescription_version: versions.get(id)} : {})};
+  }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]);
+}
+
 function inquiryEntry(row, reload) {
-  const kind = INQUIRY_KIND[row.kind], state = row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status];
+  const kind = INQUIRY_KIND[row.kind], state = inquiryState(row);
   const change = row.reflected_voided_at ? "反映先の処方は取消済み" :
     row.content_changed ? "反映後に処方の内容が変わりました" : "";
   const summary = el("summary", [kind, row.target_drug, state, change, row.target_voided_at && "対象処方は取消済み", row.sent_at?.slice(0, 10),
     row.answered_at && "回答 " + row.answered_at.slice(0, 10)].filter(Boolean).join("・"));
   summary.style.minHeight = "44px";
   const node = el("details", null, "rx-record", summary);
+  node.append(el("p", `${kind} ${row.inquiry_id} ・ 第${row.version}版`, "hc-quiet"));
   const context = [rxPatient(row.patient_id), [kind, row.content], ["根拠", row.rationale],
     ["相手", row.to_whom], ["伝達方法", INQUIRY_CHANNEL[row.channel] || "未記入"]];
   for (const [name, value] of [...context.slice(1), ["区分", INQUIRY_CATEGORY[row.category]], ["訪問", row.visit_date],
@@ -79,11 +106,20 @@ function inquiryEntry(row, reload) {
     ["回答の根拠", row.answer_source], ["反映範囲", row.reflected_scope], ["訂正・取消理由", row.reason]]) {
     if (value) node.append(el("p", name + "　" + value));
   }
-  for (const [id, text] of [[row.prescription_id, "対象の処方を開く"], [row.reflected_prescription_id, "反映した処方を開く"]]) {
+  if (row.reflected_version) {
+    const current = row.current_version ? "現在は第" + row.current_version + "版" : "現在の版は未確認";
+    node.append(el("p", `反映先の処方 ・ 反映時は第${row.reflected_version}版 ・ ${current}`));
+  }
+  const reflected = row.current_version && row.current_version !== row.reflected_version ? "反映先の現在の処方を開く" : "反映した処方を開く";
+  for (const [id, text] of [[row.prescription_id, "対象の処方を開く"], [row.reflected_prescription_id, reflected]]) {
     if (id) node.append(rxPaperAction(text, async () => {
+      const current = careScopeGuard(), patient = hc.patient;
       const result = await api("hc/pharmacy/prescriptions", {patient: row.patient_id, id});
       const rx = result.items[0];
-      if (rx?.patient_id !== row.patient_id || rx.prescription_id !== id) throw new Error("処方を照合できませんでした。");
+      if (!current() || !node.isConnected || hc.patient !== patient || !scopeAllowsPatient(row.patient_id) ||
+          rx?.patient_id !== row.patient_id || rx.prescription_id !== id) throw new Error("処方を照合できませんでした。");
+      if (id === row.reflected_prescription_id && row.current_version && rx.version !== row.current_version)
+        return el("p", "処方が更新されました。提案・照会を読み直してください。", "state-note");
       return rxSheetEntry(rx, true);
     }));
   }
@@ -107,28 +143,21 @@ function inquiryEntry(row, reload) {
       ["answer_source", "回答者・確認方法（必須）"]];
     if (row.answered_at) spec.push(["reason", "訂正理由（必須）"]);
     action(row.answered_at ? "回答を訂正" : "回答を記録", "answer", spec, {...row, answered_at: row.answered_at || rxReceivedNow()});
-    if (row.answered_at) node.append(clinical(rxPaperAction("結果を確定", async () => rxPaperForm("結果を確定", "inquiry.resolve", [
-      ["status", "結果（必須）", "select", {"": "選択してください", reflected: "反映", partial: "一部反映", rejected: "不採用"}],
-      ["reflected_prescription_id", "反映・一部反映の場合の処方", "select", await rxPaperChoices(row.patient_id)],
-      ["reflected_scope", "反映範囲（一部反映では必須）", "textarea"]
-    ], {}, reload, values => {
-      const id = Number(values.reflected_prescription_id) || null;
-      if (values.status === "rejected" ? id || values.reflected_scope : !id) return "反映・一部反映の場合だけ、反映した処方を選択してください。";
-      if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
-      return {...base, ...values, reflected_prescription_id: id};
-    }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]))));
+    if (!row.answered_at && row.channel === "ict") node.append(inquiryReplyPicker(row, reload, context, spec));
+    if (row.answered_at) node.append(clinical(rxPaperAction("結果を確定", () => inquiryResolution(row, reload, context))));
   }
   if (contactsEnabled() && canWriteNonclinical() && ["draft", "sent"].includes(row.status)) {
     node.append(rxPaperAction("伝える文面を作る", () =>
       contactTextPanel(row.patient_id, "pharmacy.proposal", {drug: row.target_drug, proposal: row.content})));
   }
   if (["draft", "sent"].includes(row.status)) action("記録を取り消す", "withdraw", [["reason", "取消理由（必須）"]]);
+  if (row.kind === "proposal" && row.sent_at) node.append(proposalOutcomes(row));
   return node;
 }
 
 function pharmacyInquiries(patient, current) {
   return rxPaperList("提案・照会", "inquiries", patient, current, inquiryEntry,
-    reload => rxPaperAction("下書きを作る", () => inquiryDraft(patient, reload)));
+    reload => el("div", null, "", proposalOutcomeList(patient, current), rxPaperAction("下書きを作る", () => inquiryDraft(patient, reload))));
 }
 
 function rxInquiryLinks(rx) {
@@ -140,7 +169,7 @@ function visitProposals(visit, current, changed) {
   const patient = visit.patient_id;
   return visitPaperSection(visit, current, changed, "処方の提案・疑義照会", "inquiries",
     row => [INQUIRY_KIND[row.kind], row.target_drug, row.content,
-      row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status]].filter(Boolean).join(" ・ "),
+      inquiryState(row)].filter(Boolean).join(" ・ "),
     inline => rxPaperForm("下書きを保存", "inquiry.save", [
       ["kind", "種類（必須）", "select", INQUIRY_KIND],
       ["category", "区分（必須）", "select", {"": "選択してください", ...INQUIRY_CATEGORY}],

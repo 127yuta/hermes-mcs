@@ -84,6 +84,31 @@ def test_clerk_can_record_but_cannot_confirm_and_a_call_does_not_change_rx(world
         write(db, pharmacist, "resolve", answered, status="reflected", reflected_prescription_id=rid)
 
 
+def test_answer_time_evidence_and_reviewed_prescription_version(world):
+    db, actor, clerk, patient, _ = world
+    rid = prescription(db, actor, patient)
+    draft_row = write(db, clerk, "save", values=draft(patient))
+    sent = write(db, actor, "send", draft_row, sent_at=SENT)
+    for invalid in ({"answered_at": "2026-12-10T08:59"}, {"answer": " "}, {"answer_source": ""}):
+        with pytest.raises(ValueError, match="invalid_fields"):
+            write(db, clerk, "answer", sent, **(ANSWER | invalid))
+    answered = write(db, clerk, "answer", sent, **ANSWER)
+    assert answered["status"] == "sent" and answered["answered_at"] == ANSWER["answered_at"]
+    with pytest.raises(ValueError, match="version_conflict"):
+        write(db, clerk, "answer", sent, **ANSWER)
+    rx.update(db, rid, {"prescriber": "合成 代行医"}, expected_version=1, actor=actor)
+    result = {"status": "partial", "reflected_prescription_id": rid, "reflected_scope": "合成薬Aのみ"}
+    for stale in (1, True, None):
+        with pytest.raises(ValueError, match="version_conflict"):
+            write(db, actor, "resolve", answered, prescription_version=stale, **result)
+    final = write(db, actor, "resolve", answered, prescription_version=2, **result)
+    assert (final["reflected_version"], final["reflected_scope"]) == (2, "合成薬Aのみ")
+    with pytest.raises(ValueError, match="version_conflict"):
+        write(db, actor, "resolve", answered, prescription_version=2, **result)
+    found, = pharmacy_api.read(db, "inquiries.of-prescription", {"patient": patient, "prescription": rid})["items"]
+    assert (found["inquiry_id"], found["version"]) == (final["inquiry_id"], final["version"])
+
+
 def test_outcomes_and_links_on_both_prescriptions(world):
     db, actor, clerk, pid, _ = world
     source, target = (prescription(db, actor, pid) for _ in range(2))

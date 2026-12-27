@@ -21,7 +21,7 @@ WRITE_FIELDS = {
     "inquiry.send": ("sent_at",),
     "inquiry.answer": ("answered_at", "answer", "answer_source", "reason"),
     "inquiry.withdraw": ("reason",),
-    "inquiry.resolve": ("status", "reflected_prescription_id", "reflected_scope"),
+    "inquiry.resolve": ("status", "reflected_prescription_id", "prescription_version", "reflected_scope"),
 }
 DRAFT_FIELDS = ("residual_item_key", "patient_id", "visit_id", "prescription_id", "kind", "category", "target_drug",
                 "content", "rationale", "channel", "to_whom")
@@ -113,10 +113,13 @@ def _transition(db, op, body, before, actor, registry):
                 bad.append("reflected_prescription_id")
             else:
                 target = active_prescription(db, before["patient_id"], rx)
+                # Older clients supplied only the prescription ID. Compare the displayed version when present.
+                if "prescription_version" in body:
+                    require_same_version(target, body["prescription_version"])
                 result.update(reflected_prescription_id=target["prescription_id"], reflected_version=target["version"],
                               prescription_digest=dispensing.content_digest(target))
             result["reflected_scope"] = text_field(body, bad, "reflected_scope", 500, required=status == "partial")
-        elif rx is not None or body.get("reflected_scope"):
+        elif rx is not None or body.get("reflected_scope") or "prescription_version" in body:
             bad.append("reflected_prescription_id")
     if bad:
         raise InvalidFields(bad)

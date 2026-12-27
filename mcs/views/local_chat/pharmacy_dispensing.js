@@ -867,7 +867,7 @@ function removalTargets(patient, item) {
       const row = items[0];
       if (row.patient_id !== patient || row[key] !== id) throw new Error();
       if (key === "item_key") return residualDescription(row);
-      return el("div", null, "", el("strong", INQUIRY_KIND[row.kind] + " ・ " + INQUIRY_STATE[row.status]),
+      return el("div", null, "", el("strong", INQUIRY_KIND[row.kind] + " ・ " + inquiryState(row)),
         el("p", [row.visit_date, row.target_drug, row.content, row.rationale, row.answer].filter(Boolean).join(" ・ ")));
     }));
   }
