@@ -3098,7 +3098,7 @@ async function checkMoveWhileSwitchingStaff(visit) {
 async function checkVisitPeriods(visit) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), page = () => home.page;
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, writeHashParams: sandbox.writeHashParams};
-  const restore = {dayStaff: home.dayStaff, visitPeriod: home.visitPeriod, day: home.day, meta: home.meta};
+  const restore = {dayStaff: home.dayStaff, visitPeriod: home.visitPeriod, day: home.day, meta: home.meta, staff: home.staff};
   const requests = [], hashes = [], day = "2028-02-29", kind = "pharmacy.home_visit";
   const cell = () => page().querySelectorAll(".calendar-day").find(node => node.dataset.date === day);
   const last = () => hashes.at(-1);
@@ -3169,6 +3169,21 @@ async function checkVisitPeriods(visit) {
     const back = run("dayChartTarget")({dayRecord: {visitId: 1}}, {selectedStaff: () => 2});
     assert.equal(back.period.from, day);
     assert.equal(back.period.kind, kind);
+    home.staff = [...home.staff, {staff_id: 3, active: false, name: "合成 旧担当"}];
+    Object.assign(days[26], {planned: 1, by_staff: {3: {planned: 1}}});
+    await run("showDay")(day, {period});
+    const former = page().querySelector(".day-staff").querySelector("select");
+    former.value = "3"; former.onchange();
+    assert.doesNotMatch(cell().getAttribute("aria-label"), /予定 1件/);
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), 3);
+    assert.equal(page().querySelectorAll(".visit-card").length, 0);
+    assert.match(content(page().querySelector(".day-staff")), /合成 旧担当（非稼働）/);
+    assert.equal(last().has("owner"), false);
+    assert.equal(hashes.some(params => [...params.values()].some(value => value.includes("旧担当"))), false);
+    home.actor = 2;
+    assert.equal(run("heldVisitStaff")(), undefined);
+    home.actor = 1;
     sandbox.api = async () => ({days: days.slice(0, 28)});
     await run("showDay")(day, {period});
     assert.match(content(page()), /この月の訪問件数を取得できませんでした/);

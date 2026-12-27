@@ -68,6 +68,9 @@ function writeVisitPeriod(params) {
   if (period.hideCancelled) params.set("cancelled", "hide");
   if (period.owner) params.set("owner", period.owner);
 }
+function heldVisitStaff() {
+  return hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
+}
 function visitOwnerKey(key) {
   return key === "all" || key === "none" ? key : key === hc.actor ? "mine" : "";
 }
@@ -140,14 +143,16 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
   }
   const rows = periodVisitDays(answer.days, period);
   const keys = new Set(hc.staff.filter(row => row.active).map(row => String(row.staff_id)));
-  for (const key of new Set(rows.flatMap(day => Object.keys(day.by_staff)))) {
+  const held = heldVisitStaff();
+  const seen = new Set(rows.flatMap(day => Object.keys(day.by_staff)));
+  if (Number.isSafeInteger(held)) seen.add(String(held));
+  for (const key of seen) {
     if (key === "none" || keys.has(key)) continue;
     keys.add(key);
     owner.append(new Option(assignedName(Number(key)), key));
   }
-  const held = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key :
-    globalThis.matchMedia?.("(max-width: 699px)").matches ? hc.actor : undefined;
-  owner.value = held === "none" || keys.has(String(held)) ? String(held) : "all";
+  const initial = held ?? (globalThis.matchMedia?.("(max-width: 699px)").matches ? hc.actor : undefined);
+  owner.value = initial === "none" || keys.has(String(initial)) ? String(initial) : "all";
   owner.disabled = false;
   const draw = keep => {
     const marks = [], sums = {planned: 0, done: 0, cancelled: 0};
@@ -1904,11 +1909,12 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
   const booked = new Map([...visitGridRows(data.items, data.items, "all"), ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
-  // Keep the roster in the same order on every date. Archived staff only appear on their own records.
+  // Keep the roster in the same order on every date. Also retain a selected colleague on days with no bookings.
   const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
   for (const [key, name] of booked) staff.set(key, name);
-  // An explicitly chosen filter must not revert to everyone when the last visit gets an assignee.
-  if (hc.dayStaff?.actor === hc.actor && hc.dayStaff?.key === "none") staff.set("none", assignedName(null));
+  const held = returnStaff ?? heldVisitStaff();
+  if (held === "none") staff.set("none", assignedName(null));
+  else if (Number.isSafeInteger(held) && !staff.has(held)) staff.set(held, assignedName(held));
   let who = dayStaffStart(staff, booked, returnStaff);
   list.selectedStaff = () => who;
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
@@ -2070,7 +2076,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
 }
 // Follow an explicit choice even on an empty day. Initially show one's own entries only when present.
 function dayStaffStart(staff, booked, returnStaff) {
-  const chosen = returnStaff ?? (hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined);
+  const chosen = returnStaff ?? heldVisitStaff();
   if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
   return hc.actor != null && (booked.has(hc.actor) || (staff.has(hc.actor) && globalThis.matchMedia?.("(max-width: 699px)").matches))
     ? hc.actor : "all";
