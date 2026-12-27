@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "折返しの続きを記録する前に、最新の連絡と照合します",
+  "summary": "「今日」の返事待ちを表示した後で別の職員が回答した場合や、元の用件が一覧から外れた場合は、続きの入力を止めます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "表示した連絡が変わっている場合は、新規の用件として入力を始めることもありません。最新の連絡を開き直してください。",
+    "「今日」と訪問予定で作業の閲覧を拒否された場合は、編集中でも作業の一覧や入力を画面から消します。一時的に通信できない場合は入力を残し、作業を再確認できるまで保存を止めます。",
+    "作業から開いた再評価を保存すると、一覧を読み直し、再評価が済んだ作業を外します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/change_worklist.js",
+    "mcs/views/local_chat/contacts.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js",
+    "tests/views/local_chat_dom/suites/contacts.js"
+  ]
+}

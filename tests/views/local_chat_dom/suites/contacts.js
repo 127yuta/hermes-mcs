@@ -631,3 +631,20 @@ module.exports = [
   collected("a visit's contact in every list of today", withContacts(checkVisitEverywhere)),
   collected("a visit's contact on a narrow screen", withContacts(checkVisitNarrow)),
 ];
+
+async function staleFollowup({host, posts}) {
+  const api = sandbox.api;
+  for (const items of [[{...thread, last_id: 27, rows: [{...row, contact_id: 27}, row]}], []]) {
+    const panel = sandbox.contactFollowups(null);
+    host.replaceChildren(panel);
+    await panel.loaded;
+    sandbox.api = async (path, params) => path === "hc/patient-contacts" ?
+      {...await api(path, params), items} : api(path, params);
+    button(panel, "続きを記録").onclick();
+    await settle();
+    assert.equal(panel.querySelector("form"), null);
+    assert.match(content(panel), /折返しの記録が変わりました/);
+    assert.deepEqual(posts, []);
+  }
+}
+module.exports.push(collected("今日で折返しの末尾が変わった場合は続きにも新規にも保存させない", withContacts(staleFollowup)));

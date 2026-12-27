@@ -73,7 +73,7 @@ function changeWorkAction(row, current, remember, reload) {
       if (!group.details) {
         const use = row.direct_use ? {patient_id: patient, inquiry_id: row.inquiry_id, outcome_id: row.id, version: row.version,
           prescription_id: row.prescription_id, position: row.position} : null;
-        group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live);
+        group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live, reload);
         group.append(group.details);
       }
       group.details.open = true;
@@ -84,11 +84,21 @@ function changeWorkAction(row, current, remember, reload) {
 }
 async function readChangeWork(params, signal) {
   const page = await api("hc/pharmacy/change-worklist", scopeParams({...params, actor: hc.actor}), {signal});
-  if (page?.date !== params.date || !Array.isArray(page.items) ||
-      page.items.some(row => !row.patient_id || !scopeAllowsPatient(row.patient_id))) throw new Error("表示範囲を確認できません。");
+  if (page?.date !== params.date || !Array.isArray(page.items)) throw new Error("作業の一覧を確認できません。");
+  if (page.items.some(row => !row.patient_id || !scopeAllowsPatient(row.patient_id))) {
+    throw Object.assign(new Error("表示範囲を確認できません。"), {code: "bad_scope"});
+  }
   return page;
 }
 
+// A failed network read can keep the editor, an explicit denial cannot keep patient information visible.
+function changeWorkDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error.status) || ["pharmacist_required", "not_qualified",
+    "forbidden", "actor_required", "auth_required", "role_not_allowed", "staff_inactive"].includes(error.code);
+}
+function changeWorkAccessNotice() {
+  return el("p", "作業を表示できません。職員と閲覧権限を確認してください。", "state-note", {role: "alert"});
+}
 function changeWorkGaps(page, reload) {
   if (!page.gaps?.length) return null;
   const names = {contact: "連絡", handover: "申し送り", document: "文書", assessment: "再評価", order: "調剤"};
@@ -266,6 +276,12 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       }
     } catch (error) {
       if (!read.current()) return;
+      if (changeWorkDenied(error)) {
+        clear();
+        box.hidden = false;
+        box.append(changeWorkAccessNotice());
+        return;
+      }
       if (keep && hasEditors(box)) {
         verifyChangeEditors(box, null, day, () => load(siteToday()), read.current);
         return;
@@ -386,6 +402,16 @@ function scheduleWorkDay(day, batch) {
       }
     } catch (error) {
       if (!current()) return;
+      if (changeWorkDenied(error)) {
+        for (const {slot} of mounted()) {
+          slot.replaceChildren();
+          slot.hidden = true;
+        }
+        const first = mounted()[0].slot;
+        first.hidden = false;
+        first.append(changeWorkAccessNotice());
+        return;
+      }
       for (const {slot} of mounted()) {
         if (hasEditors(slot)) verifyChangeEditors(slot, null, day, load, current);
         else slot.replaceChildren();

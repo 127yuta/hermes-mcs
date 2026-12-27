@@ -214,15 +214,20 @@ function contactReader(label, build, {current, saved}) {
   return add;
 }
 
+function currentFollowup(thread, threadId, contactId) {
+  return Number.isSafeInteger(contactId) && thread?.open && thread.thread_id === threadId && thread.last_id === contactId &&
+    thread.rows.some(row => row.contact_id === contactId && row.thread_id === threadId && !row.reversed);
+}
+function changedFollowup() {
+  return el("p", "折返しの記録が変わりました。作業を読み直してください。", "state-note", {role: "alert"});
+}
 function contactAdder(label, patient, {threadId = null, expectedLastId = null, notice = null, current, saved}) {
   return contactReader(label, async reload => {
     const data = await readContacts(patient.patient_id);
     // The matter already begun for this notice goes on, instead of a second one beside it.
     const thread = data.items.find(item => item.last_id && (threadId ? item.thread_id === threadId :
       notice && item.open && item.rows[0].notice_key === notice.notice_id)) || null;
-    if (expectedLastId !== null && (!thread?.open || thread.last_id !== expectedLastId ||
-        !thread.rows.some(row => row.contact_id === expectedLastId && row.thread_id === threadId)))
-      return el("p", "折返しの記録が変わりました。作業を読み直してください。", "state-note", {role: "alert"});
+    if (expectedLastId !== null && !currentFollowup(thread, threadId, expectedLastId)) return changedFollowup();
     return contactForm(patient, data, {thread, notice, current, reload});
   }, {current, saved});
 }
@@ -359,6 +364,11 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
       visit && api("hc/visits", {patient: visit.patient_id, visit: visit.visit_id})]);
     const row = visit && read?.items?.find(item => item.visit_id === visit.visit_id);
     if (visit && !row || fixed && row.version !== visit.version) throw new Error(HC_ERRORS.version_conflict);
+    if (visit?.thread_id && visit.contact_id) {
+      const thread = data.items.find(item => item.thread_id === visit.thread_id);
+      if (!currentFollowup(thread, visit.thread_id, visit.contact_id) ||
+          visitContactRows(row, data).find(item => !item.reversed)?.contact_id !== visit.contact_id) return changedFollowup();
+    }
     if (round || writable && row.status === "planned") {
       return visitContactForm({visit: row && {...row, patient_name: visit.patient_name}, round}, data, {fixed, onSaved, reload, current});
     }
@@ -523,7 +533,7 @@ function contactFollowups(screenSignal, read = api) {
     } else if (canWriteNonclinical()) {
       const current = () => line.isConnected;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
-        contactAdder("続きを記録", patient, {threadId: row.thread_id, current, saved: async () => {
+        contactAdder("続きを記録", patient, {threadId: row.thread_id, expectedLastId: row.contact_id, current, saved: async () => {
           await box.reread();
           const keep = box.querySelector(".draft-refresh");
           if (keep && document.activeElement === add.button) focusReadingStart(keep.querySelector("button"), keep);
