@@ -177,7 +177,7 @@ function renderPanel(view, onPage, openRow = null, onHistory = null) {
   if (measurementRows) {
     box.append(renderMeasurementsTable(view.title || "測定値", measurementRows));
   } else {
-    let group;
+    let group, comparison;
     for (const item of view.states?.length ? view.states : view.items || []) {
       if (item.group && item.group !== group) {
         group = item.group;
@@ -186,7 +186,16 @@ function renderPanel(view, onPage, openRow = null, onHistory = null) {
           box.append(el("button", `${group}の経過を見る`, "text-button", {type: "button", "data-history": item.item,
             onclick: () => onHistory(item.item)}));
       }
-      box.append(panelItem(item, openRow));
+      if (view.states && item.state === "conflicting") {
+        if (!comparison || comparison.dataset.group !== group) {
+          comparison = el("div", null, "state-comparison", {"data-group": group});
+          box.append(comparison);
+        }
+        comparison.append(panelItem(item, openRow));
+      } else {
+        comparison = null;
+        box.append(panelItem(item, openRow));
+      }
     }
   }
   if (!view.items?.length && !measurementRows?.length && view.body == null) box.append(el("p", view.empty || "表示できる記録はありません。", "empty"));
@@ -253,8 +262,12 @@ async function openPost(project, message, hit = null, opener = null, step = fals
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
     if (!current()) return;
     if (hit?.source_revision && (source.source_hash !== hit.content_hash || source.body_state === "deleted")) {
-      if (state.panel === "states") await loadPanel(true);
-      throw new Error("投稿が変わりました。画面を更新してください。");
+      const message = "投稿が変わりました。画面を更新してください。";
+      if (state.panel === "states") {
+        $("panel-view").replaceChildren(readProblem(message, null, () => loadPanel(true)));
+        return;
+      }
+      throw new Error(message);
     }
     if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
     return openDetail(source, {fromEvidence: true, hit, opener, expandOriginal});

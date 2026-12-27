@@ -366,6 +366,7 @@ async function checkStateHistory() {
     await run("loadPanel()");
     assert.deepEqual(calls, [["panel", "overview"]]);
     assert.doesNotMatch(content(view), /以前の合成報告/);
+    assert.equal(view.querySelector(".state-comparison").querySelectorAll(".panel-item").length, 2);
     assert.equal(view.querySelectorAll("button").filter(node => node.getAttribute("aria-controls") === "detail").length, 2);
     await button(view, "痛みの経過を見る").onclick();
     assert.match(content(view), /以前の合成報告/);
