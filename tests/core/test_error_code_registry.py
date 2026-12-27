@@ -72,9 +72,11 @@ def test_new_update_and_visit_errors_do_not_change_the_analysis_vocabulary():
     import patient_context_refresh_state as refresh
     from error_codes import HOMECARE_ERROR_CODES, INGEST_ERROR_CODES, UPDATE_ERROR_CODES
 
-    assert {"bad_transition", "episode_closed"} <= HOMECARE_ERROR_CODES
+    assert {"bad_transition", "episode_closed", "not_available"} <= HOMECARE_ERROR_CODES
     assert {"agreed_on_required", "agreed_with_required", "developer_login_invalid",
-            "model_lock_missing", "release_unconfirmed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
+            "legacy_archive_changed", "legacy_archive_exists", "legacy_archive_missing", "legacy_archive_scan_limit",
+            "legacy_archive_unverified", "model_lock_missing", "release_unconfirmed", "update_completion_unverified",
+            "update_lock_changed", "update_offer_too_large"} <= UPDATE_ERROR_CODES
     assert "drain_schedule_invalid" in INGEST_ERROR_CODES
     for code in UPDATE_ERROR_CODES | INGEST_ERROR_CODES:
         assert mcs_util.safe_error_code(ValueError(code)) == code
