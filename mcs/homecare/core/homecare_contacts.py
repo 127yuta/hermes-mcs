@@ -689,12 +689,19 @@ def _shown(row, registry, names):
             "next_staff_name": names.get(row["next_staff_id"], "")}
 
 
-def for_patient(db, registry, patient_id, *, today=None):
+def for_patient(db, registry, patient_id, *, today=None, visit_id=None):
     """One patient's matters, the latest first, each with every record it has, and whom staff may contact now."""
     today = today or visits.site_today()
     whom = recipients(db, patient_id, today=today)
     threads, reversals, ended = {}, {}, {}
-    for row in map(dict, db.execute("SELECT * FROM contact_logs WHERE patient_id=? ORDER BY contact_id DESC", (patient_id,))):
+    # Select the whole visit thread (including reversals), before the ordinary history limit.
+    query = "SELECT * FROM contact_logs WHERE patient_id=?"
+    args = (patient_id,)
+    if visit_id is not None:
+        query += (" AND thread_id IN (SELECT c.thread_id FROM contact_log_visits l "
+                  "JOIN contact_logs c USING(contact_id) WHERE l.visit_id=? AND c.patient_id=?)")
+        args += (visit_id, patient_id)
+    for row in map(dict, db.execute(query + " ORDER BY contact_id DESC", args)):
         if row["reverses_id"]:
             reversals[row["reverses_id"]] = row
         elif row["settles_id"]:
@@ -704,10 +711,11 @@ def for_patient(db, registry, patient_id, *, today=None):
     names, last = _staff_names(db), {}
     for thread_id, rows in threads.items():
         last[thread_id] = next((row for row in rows if row["contact_id"] not in reversals), None)
+    visit_filter = " AND l.visit_id=?" if visit_id is not None else ""
     of_visit = {row["contact_id"]: dict(row) for row in db.execute(
         "SELECT l.contact_id,l.visit_date,l.start_time,v.status,(SELECT count(*) FROM contact_log_visits o "
         "WHERE o.call_id=l.call_id) AS call_size FROM contact_log_visits l JOIN visits v USING(visit_id) "
-        "WHERE v.patient_id=?", (patient_id,))}
+        "WHERE v.patient_id=?" + visit_filter, (patient_id, visit_id) if visit_filter else (patient_id,))}
     over = {row["thread_id"] for row in last.values()
             if row and of_visit.get(row["contact_id"], {}).get("status", "planned") != "planned"}
     waiting = [row for row in last.values() if row and row["result"] in OPEN and row["thread_id"] not in over]

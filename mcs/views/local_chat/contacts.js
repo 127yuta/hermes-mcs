@@ -7,8 +7,8 @@ const contactKey = recipient => `${recipient.kind}:${recipient.id}`;
 const contactWhen = row => `${dayLabel(row.contacted_at.slice(0, 10))} ${row.contacted_at.slice(11)}`;
 const contactDue = row => row.due_date && [dayLabel(row.due_date), row.due_time].filter(Boolean).join(" ");
 
-async function readContacts(patientId, options = {}) {
-  const data = await api("hc/patient-contacts", {patient: patientId}, options);
+async function readContacts(patientId, {visit, ...options} = {}) {
+  const data = await api("hc/patient-contacts", {patient: patientId, ...(visit ? {visit} : {})}, options);
   if (!Array.isArray(data?.items) || !Array.isArray(data.recipients) || !data.choices) throw new Error("連絡の記録を確認できませんでした。");
   return data;
 }
@@ -366,7 +366,7 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
   const writable = target.status === "planned" && canWriteNonclinical();
   if (!writable && (round || !target.contact?.recorded)) return null;
   const add = contactReader(writable ? label : "連絡の記録を見る", async reload => {
-    const [data, read] = await Promise.all([readContacts(target.patient_id),
+    const [data, read] = await Promise.all([readContacts(target.patient_id, {visit: target.visit_id}),
       visit && api("hc/visits", {patient: visit.patient_id, visit: visit.visit_id})]);
     const row = visit && read?.items?.find(item => item.visit_id === visit.visit_id);
     if (visit && !row || fixed && row.version !== visit.version) throw new Error(HC_ERRORS.version_conflict);

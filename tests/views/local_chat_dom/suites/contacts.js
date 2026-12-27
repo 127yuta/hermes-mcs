@@ -672,3 +672,27 @@ async function visitTailChanged({host}) {
   assert.ok(button(form, "画面を更新する"));
 }
 module.exports.push(collected("訪問前の折返しはフォームに表示した連絡の続きにだけ保存する", withContacts(visitTailChanged)));
+
+async function visitBeyondHistory({host, posts}) {
+  const read = sandbox.api, requests = [];
+  const visits = [{...VISIT, contact: {recorded: true, last_id: 21}},
+    {...VISIT, visit_id: 32, patient_id: 4, contact: {recorded: true, last_id: 22}}];
+  const desk = {kind: "facility", id: 6, name: "合成 窓口", phone: "000-3", hours: "", group: "general"};
+  const call = {...row, recipient_kind: desk.kind, recipient_id: desk.id, recipient_name: desk.name,
+    result_label: "連絡がついた", visit_id: VISIT.visit_id, about: {call_size: 2, visit_date: VISIT.visit_date}};
+  sandbox.api = async (path, params) => {
+    if (path !== "hc/patient-contacts") return read(path, params);
+    requests.push(COPY(params));
+    return {items: params.visit === VISIT.visit_id ? [{...thread, open: false, rows: [call]}] : [],
+      omitted: params.visit ? 0 : 1, recipients: [desk], choices: CHOICES};
+  };
+  for (const target of [{visit: visits[0]}, {round: {round_id: 8, version: 5, visits_digest: "合成", visits}}]) {
+    const {form} = await openVisitForm(host, target);
+    assert.match(content(form), /合成 窓口/);
+    await button(form, "折り返し待ち").onclick();
+    await settle();
+  }
+  assert.deepEqual(requests, [{patient: 3, visit: 31}, {patient: 3, visit: 31}]);
+  assert.deepEqual(posts.map(([, body]) => body.expected_contacts), [{"31": 21}, {"31": 21, "32": 22}]);
+}
+module.exports.push(collected("履歴の先頭にない訪問前連絡も単独・巡回別に元の連絡へ追記する", withContacts(visitBeyondHistory)));

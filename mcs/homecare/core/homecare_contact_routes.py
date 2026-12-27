@@ -13,7 +13,8 @@ from homecare_store import transaction
 
 def read_patient_contacts(db, params, ctx):
     """1人の患者の連絡の記録と、連絡できる相手。"""
-    return contacts.for_patient(db, ctx.registry, _id(params.get("patient")))
+    visit = _id(params["visit"]) if "visit" in params else None
+    return contacts.for_patient(db, ctx.registry, _id(params.get("patient")), visit_id=visit)
 
 
 def read_followups(db, params, ctx):
