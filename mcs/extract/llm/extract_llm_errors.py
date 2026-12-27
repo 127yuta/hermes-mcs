@@ -14,7 +14,8 @@ from clinical_chunking import PLAN_VERSION
 import local_llm
 from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select
 import mcs_util
-from mcs_queries import (ELIGIBLE_MESSAGE, current_extract_pred,
+import mcs_queries
+from mcs_queries import (current_extract_pred,
                          json_or_null)
 from mcs_util import loads_dict
 from writer_lock import acquire_run_lock
@@ -192,7 +193,7 @@ def _revival_source_sql() -> str:
     return ("EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
             "AND (artifacts.project_id IS NULL OR "
             "(typeof(artifacts.project_id)='integer' AND artifacts.project_id=m.project_id)) "
-            f"AND {ELIGIBLE_MESSAGE} "
+            f"AND {mcs_queries.ELIGIBLE_MESSAGE} "
             f"AND (json_type({safe},'$.hash') IS NULL OR json_extract({safe},'$.hash')=m.content_hash))")
 
 
