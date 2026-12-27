@@ -1517,9 +1517,8 @@ def _register_prescription(db, body, ctx, sample):
                                          expected_previous_key=body.get("expected_previous_key"),
                                          expected_allergies_digest=_allergies_review(body),
                                          expected_patient_version=body.get("expected_patient_version"), read=read)
-        for text, code, version in read["remember"] if read else ():
-            # 人が選んだ用法だけを、登録と同じ取引で覚える。
-            read_mappings.remember_tx(db, text, code, actor=ctx.actor, expected_version=version)
+        if read and read["remember"]:
+            read_mappings.remember_many_tx(db, read["remember"], actor=ctx.actor)
         if confirm:
             record = prescriptions.confirm_periods_tx(db, record["prescription_id"], expected_version=record["version"],
                                                       actor=ctx.actor, registry=ctx.registry)

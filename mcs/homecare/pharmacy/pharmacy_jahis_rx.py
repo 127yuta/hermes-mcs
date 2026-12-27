@@ -403,7 +403,8 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
 
     # 薬名・規格の照合は手帳と同じ（pharmacy_read_draft._drug）。
     record, checks = draft._draft({**rx, "dispensed_on": None}, known, excluded, mappings,
-                                  [{"kind": "patient"}] if match == "unknown" else [], candidates)
+                                  [{"kind": "patient"}] if match == "unknown" else [], candidates,
+                                  source_rps=parsed["source"]["rps"])
     record["issued_on"] = rx["issued_on"]
     groups = _prep_groups(rx)
     if groups:

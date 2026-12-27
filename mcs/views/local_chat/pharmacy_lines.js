@@ -119,7 +119,12 @@ function drugPicker(row, name, line) {
     // A copied prescription retains the recorded name, not a live search digest.
     const revised = priorDigest && row.selectionDigest ? priorDigest !== row.selectionDigest :
       picked && rxDrugKey(row.dataset.name) !== rxDrugKey(item.name);
-    if (prior && (prior !== next || row.dataset.system !== item.code_system || revised)) row.checkAmount("薬品を変更");
+    const changed = prior && (prior !== next || row.dataset.system !== item.code_system || revised);
+    // An unresolved read may carry a full dose before its first selection. Do not carry a
+    // product-specific conversion or potency to a new product, including a revised master.
+    const reviewRead = picked && row.closest("form")?.readOriginal?.(row) &&
+      (changed || !priorDigest || !row.selectionDigest);
+    if (changed || reviewRead) row.checkAmount("薬品を変更", reviewRead);
     // Keep a recorded amount and its unit together when changing products.
     // Doses typed before picking a drug still get that drug's missing unit.
     if (row.masterUnitFilled && !row.hasAmount()) unit.value = "";
@@ -416,7 +421,8 @@ function rxLineRow(line = {}) {
   const op = rxMenuButton("薬剤の操作");
   const detail = el("button", "内訳", "text-button rx-amount-detail", {type: "button"});
   const extra = el("span", "", "rx-amount-summary");
-  const changed = el("span", "");
+  const changed = el("span", "", "", {id: id + "-amount-change"});
+  amount.setAttribute("aria-describedby", changed.id);
   const confirm = el("button", "用量を確認", "text-button", {type: "button"});
   const check = el("div", null, "rx-review-note", changed, confirm);
   check.hidden = true;
@@ -433,7 +439,7 @@ function rxLineRow(line = {}) {
   const update = rxAmountDetails(row, id, detail, extra);
   row.hasAmount = () => [amount, potency, single, ...portions, standard, conversion].some(input => input.value.trim());
   // Keep the last accepted basis on the medicine through a blank form, move or undo.
-  let acceptedForm = "", pendingChange = "";
+  let acceptedForm = "", pendingChange = "", reviewRead = false;
   const currentUnit = () => unit.value.trim().normalize("NFKC");
   // A dose cannot be confirmed between clearing the previous medicine and choosing its replacement.
   const canConfirm = () => Boolean(name.value.trim() && system.value && code.value.trim() && currentUnit());
@@ -442,12 +448,23 @@ function rxLineRow(line = {}) {
     const changedUnit = acceptedUnit && row.hasAmount() && currentUnit() !== acceptedUnit;
     const changedForm = row.epForm && acceptedForm && row.epForm !== acceptedForm;
     changed.textContent = pendingChange || (changedUnit ? "単位を変更" : "") || (changedForm ? "剤形を変更" : "");
+    if (reviewRead) {
+      if (!potency.value) changed.textContent += "。力価区分を選び直してください。";
+      const master = row.dataset.masterUnit;
+      if (master && currentUnit() !== master.normalize("NFKC")) {
+        changed.textContent += ` 選んだ薬の単位は${master}です。内訳で単位換算を確認してください。`;
+      }
+    }
     check.hidden = !changed.textContent;
     confirm.disabled = !canConfirm();
     row.amountCheck = check.hidden ? null : confirm;
   };
-  row.checkAmount = reason => {
+  row.checkAmount = (reason, resetProduct = false) => {
     if (!row.hasAmount()) return;
+    if (resetProduct) {
+      potency.value = standard.value = conversion.value = "";
+      reviewRead = true;
+    }
     pendingChange = reason;
     amountWarning();
   };
@@ -457,8 +474,10 @@ function rxLineRow(line = {}) {
   };
   confirm.onclick = () => {
     if (!canConfirm()) return;
+    if (reviewRead && !potency.value) {potency.focus(); return;}
     acceptedUnit = currentUnit();
     pendingChange = "";
+    reviewRead = false;
     if (row.epForm) acceptedForm = row.epForm;
     amountWarning();
     rxNotify(amount, {byStaff: true});

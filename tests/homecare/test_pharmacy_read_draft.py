@@ -150,19 +150,19 @@ def test_spelling_differences_of_the_same_name_are_not_asked_again(read):
 
 @pytest.mark.parametrize("read, master", [("合成薬B錠5mg", "合成薬A錠５ｍｇ"),
                                           ("合成薬A錠5mg「合成」", "合成薬A錠５ｍｇ「見本」")])  # 屋号が両方にあって違う
-def test_another_name_with_the_same_strength_is_filled_but_both_names_must_be_checked(read, master):
+def test_another_name_with_the_same_strength_is_left_unselected_with_both_names(read, master):
     item = one(simple(oral_rp(1, name=read)), known={"690000001": {**ITEM, "name": master}})
     [line] = item["record"]["lines"]
-    assert line["drug_code"] == "690000001" and line["selection_digest"]
-    [check] = [c for c in item["checks"] if c["kind"] == "drug_name"]
-    assert (check["line"], check["read"], check["master"]) == (1, read, master)
+    assert not line["drug_name"] and not line["drug_code"] and "selection_digest" not in line
+    [check] = [c for c in item["checks"] if c["kind"] == "drug_conflict"]
+    assert (check["line"], check["read"], check["master"], check["reason"]) == (1, read, master, "name")
 
 
 CANDIDATE = {"code": {"9990000F9999": ("690000001", ITEM)}, "name": {"合成薬A錠5mg": ("690000001", ITEM)}}
 
 
 @pytest.mark.parametrize("code_type, code, basis", [("4", "9990000F9999", "code"), ("3", "9990000F9999", "code"),
-                                                   ("4", "9990000F1111", "name"), ("6", "999000001", "name"),
+                                                   ("6", "999000001", "name"),
                                                    ("1", "", "name")])
 def test_a_single_exact_candidate_is_filled_and_always_shown_for_checking(code_type, code, basis):
     item = one(simple(oral_rp(1, code_type=code_type, code=code, usage=OFFICIAL)), known={})
@@ -195,6 +195,43 @@ def test_a_code_candidate_with_another_strength_is_shown_as_a_conflict():
     [check] = [c for c in result["drafts"][0]["checks"] if c["kind"] == "drug_conflict"]
     assert (check["read"], check["master"]) == ("合成薬A錠10mg", "合成薬A錠５ｍｇ")
     assert result["drafts"][0]["record"]["lines"][0]["drug_code"] == ""
+
+
+@pytest.mark.parametrize("kind", ["3", "4"])
+def test_price_code_lookup_never_falls_back_to_a_name_even_for_a_unique_name(kind):
+    item = parsed(simple(oral_rp(1, code_type=kind, code="9990000F1111")))
+    assert draft.candidate_queries(item) == ({"9990000F1111"}, set())
+    result, = draft.build(item, LEDGER, OWN, {}, {}, candidates=CANDIDATE)["drafts"]
+    line, = result["record"]["lines"]
+    assert not line["drug_code"] and "selection_digest" not in line and "drug" in kinds(result)
+
+
+@pytest.mark.parametrize("code", ["000000000", "666660000", "630011001", "69000000"])
+def test_a_retired_or_invalid_receipt_code_cannot_be_resurrected_by_a_catalog_row(code):
+    result = one(simple(oral_rp(1, code=code)), known={code: ITEM})
+    line, = result["record"]["lines"]
+    assert not line["drug_code"] and "selection_digest" not in line
+    assert any(c.get("reason") == "excluded" and c["code"] == code for c in result["checks"])
+
+
+@pytest.mark.parametrize("unit,listed,form,reason", [
+    ("mg", "μg", "1", "unit"), ("g", "錠", "1", "unit"), ("錠", "錠", "6", "form"),
+])
+def test_unit_and_dosage_form_disagreements_keep_the_raw_amount_without_selecting_a_product(unit, listed, form, reason):
+    item = one(simple(oral_rp(1, unit=unit)), known={"690000001": {**ITEM, "unit": listed, "form_code": form}})
+    line, = item["record"]["lines"]
+    check, = [c for c in item["checks"] if c["kind"] == "drug_conflict"]
+    assert not line["drug_name"] and not line["drug_code"] and "selection_digest" not in line
+    assert item["record"]["product_units"] == {}
+    assert (line["dosage"]["amount"], line["dosage"]["unit"]) == ("2", unit)
+    assert (check["reason"], check["unit"], check["master_unit"]) == (reason, unit, listed)
+
+
+def test_a_name_only_candidate_needs_the_entire_name_including_the_maker():
+    data = parsed(simple(oral_rp(1, code_type="1", code="")))
+    exact = {"name": {"合成薬A錠5mg": ("690000001", {**ITEM, "name": "合成薬A錠5mg「合成」"})}}
+    item, = draft.build(data, LEDGER, OWN, {}, {}, candidates=exact)["drafts"]
+    assert not item["record"]["lines"][0]["drug_code"] and "drug_conflict" in kinds(item)
 
 
 def test_receipt_codes_lists_only_nine_digit_receipt_codes_of_non_materials():
@@ -241,6 +278,23 @@ def test_without_a_usage_the_field_is_blank_and_no_timing_is_guessed():
     [line] = item["record"]["lines"]
     assert line["usage"] == "" and line["direction"]["code"] == "" and "timings" not in line and "per_day" not in line
     assert {"kind": "usage", "rp": 1, "read": "【分２ 朝夕食後服用】", "source": None} in item["checks"]
+
+
+def test_an_ambiguous_official_label_is_not_automatically_resolved(monkeypatch):
+    monkeypatch.setattr(master, "_by_official_name", lambda: {OFFICIAL: ["1012040400000000", "1013044400000000"]})
+    item = one(simple(oral_rp(1, usage=OFFICIAL)))
+    line, = item["record"]["lines"]
+    assert not line["usage"] and not line["direction"]["code"] and "per_day" not in line
+
+
+@pytest.mark.parametrize("text,code", [("合成未登録", "1012040400000000"), (OFFICIAL, "1013044400000000")])
+def test_a_handbook_usage_code_alone_cannot_supply_or_overrule_the_official_usage(text, code):
+    drug, _ = oral_rp(1)
+    item = one(simple([drug, f"301,1,{text},14,日分,1,2,{code},1"]))
+    line, = item["record"]["lines"]
+    assert not line["usage"] and not line["direction"]["code"] and "per_day" not in line
+    if text == OFFICIAL:
+        assert any(c.get("reason") == "code" for c in item["checks"])
 
 
 @pytest.mark.parametrize("form, ledger, days, times", [
@@ -313,7 +367,9 @@ def test_a_fully_resolved_line_passes_the_save_validation_as_read():
 
 
 def test_an_undecided_potency_is_left_for_the_editor_to_require():
-    [line] = one(simple(oral_rp(1, usage=OFFICIAL, unit="g")))["record"]["lines"]
+    known = {"690000001": {**ITEM, "name": "合成散", "unit": "g"}}
+    [line] = one(simple(oral_rp(1, name="合成散", usage=OFFICIAL, unit="g")), known=known)["record"]["lines"]
+    assert line["selection_digest"]
     errors = []
     prescriptions._clean_line(line, errors, "lines.1")
     assert errors == ["lines.1.dosage.potency"]
@@ -325,10 +381,14 @@ def test_a_matching_code_with_another_strength_is_left_for_a_person_with_both_na
     [line] = item["record"]["lines"]
     assert (line["drug_name"], line["code_system"], line["drug_code"]) == ("", "", "")
     assert "selection_digest" not in line and item["record"]["product_units"] == {}
-    assert {"kind": "drug_conflict", "line": 1, "read": "合成薬A錠10mg", "master": "合成薬A錠５ｍｇ"} in item["checks"]
+    assert {"kind": "drug_conflict", "line": 1, "read": "合成薬A錠10mg", "master": "合成薬A錠５ｍｇ",
+            "code_type": "receipt", "code": "690000001", "unit": "錠", "master_unit": "錠",
+            "reason": "strength"} in item["checks"]
 
 
-@pytest.mark.parametrize("read, listed", [("5mg/10mg", "10mg/5mg"), ("１　25mg", "125mg")])
+@pytest.mark.parametrize("read, listed", [("5mg/10mg", "10mg/5mg"), ("１　25mg", "125mg"),
+                                         ("1.0mg", "10mg"), ("5mg", "5μg"), ("0.5％", "5％"),
+                                         ("1mg/mL", "1mg/2mL")])
 def test_strength_order_and_numeric_boundaries_must_match(read, listed):
     item = one(simple(oral_rp(1, name="合成薬A錠" + read)), known={"690000001": {**ITEM, "name": "合成薬A錠" + listed}})
     line, = item["record"]["lines"]

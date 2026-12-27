@@ -224,7 +224,18 @@ def test_explicit_daily_count_overrides_conflicting_official_or_remembered_usage
     item, = paper.build(paper.parse_rx(data), PATIENT, KNOWN, mappings)["drafts"]
     line, = item["record"]["lines"]
     assert line["per_day"] == 3 and line["usage"] == line["direction"]["code"] == ""
-    assert {"kind": "usage", "rp": 1, "source": None, "read": text, "per_day": 3} in item["checks"]
+    assert {"kind": "usage", "rp": 1, "source": None, "read": text, "per_day": 3,
+            "reason": "frequency"} in item["checks"]
+
+
+@pytest.mark.parametrize("text,code", [("合成用法", "1012040400000000"),
+                                        ("１日２回朝夕食後　服用", "1013044400000000")])
+def test_code_in_the_other_usage_system_cannot_set_or_override_a_direction(text, code):
+    item, = build(raw(HEAD + [RP[0], f"111,1,2,{code},{text},", RP[2]]))["drafts"]
+    line, = item["record"]["lines"]
+    assert not line["usage"] and not line["direction"]["code"] and "per_day" not in line
+    if text != "合成用法":
+        assert any(c.get("reason") == "code" for c in item["checks"])
 
 
 def test_daily_count_supplied_only_on_a_drug_also_requires_a_consistent_usage():
@@ -293,6 +304,38 @@ def test_same_code_different_strength_is_not_selected():
     assert (check["line"], check["read"], check["master"]) == (1, "合成薬A錠10mg", "合成薬A錠5mg")
 
 
+@pytest.mark.parametrize("name,listed,unit,form,reason", [
+    ("合成薬B錠5mg", "合成薬A錠5mg", "錠", "1", "name"),
+    ("合成錠1.0mg", "合成錠10mg", "錠", "1", "strength"),
+    ("合成錠5μg", "合成錠5mg", "錠", "1", "strength"),
+    ("合成錠5mg/10mg", "合成錠10mg/5mg", "錠", "1", "strength"),
+    ("合成液0.5％", "合成液5％", "錠", "1", "strength"),
+    ("合成錠5mg", "合成錠5mg", "mg", "1", "unit"),
+    ("合成錠5mg", "合成錠5mg", "錠", "6", "form"),
+    ("合成錠５ＭＧ", "合成錠5mg", "錠", "1", None),
+])
+def test_a_paper_receipt_code_must_agree_with_name_strength_unit_and_form(name, listed, unit, form, reason):
+    data = raw(HEAD + RP[:2] + [f"201,1,1,1,2,690000001,{name},2,1,{unit}"])
+    known = {"690000001": {**KNOWN["690000001"], "name": listed, "form_code": form}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, known, {})["drafts"]
+    line, = item["record"]["lines"]
+    if not reason:
+        assert line["drug_name"] == listed and line["selection_digest"]
+        return
+    assert not line["drug_name"] and not line["drug_code"] and "selection_digest" not in line
+    check, = [c for c in item["checks"] if c["kind"] == "drug_conflict"]
+    assert (check["read"], check["master"], check["reason"], check["unit"]) == (name, listed, reason, unit)
+
+
+@pytest.mark.parametrize("kind,code", [("3", "9990000F1111"), ("4", "9990000F1111"), ("7", "")])
+def test_a_paper_price_code_mismatch_or_general_name_never_falls_back_to_a_brand(kind, code):
+    data = raw(HEAD + RP[:2] + [f"201,1,1,1,{kind},{code},合成薬A錠,2,1,錠"])
+    match = {"name": {"合成薬A錠": ("690000001", KNOWN["690000001"])}}
+    item, = paper.build(paper.parse_rx(data), PATIENT, KNOWN, {}, candidates=match)["drafts"]
+    line, = item["record"]["lines"]
+    assert not line["drug_name"] and "selection_digest" not in line
+
+
 def test_omitted_name_receipt_code_fills_strength_named_product_or_shows_code():
     data = raw(HEAD + RP[:2] + ["201,1,1,1,2,690000001,,2,1,錠",
                                "201,1,2,1,2,690000009,,1,1,錠"])
@@ -302,7 +345,8 @@ def test_omitted_name_receipt_code_fills_strength_named_product_or_shows_code():
     assert found["drug_name"] == "合成薬A錠5mg" and found["drug_code"] == "690000001" and found["selection_digest"]
     assert not missing["drug_name"] and not missing["drug_code"] and "selection_digest" not in missing
     assert not any(c["kind"] == "drug_conflict" for c in item["checks"])
-    assert {"kind": "drug_name", "line": 1, "read": "", "master": "合成薬A錠5mg"} in item["checks"]
+    assert {"kind": "drug_name", "line": 1, "read": "", "master": "合成薬A錠5mg",
+            "code_type": "receipt", "code": "690000001"} in item["checks"]
     assert {"kind": "drug", "line": 2, "read": "", "code_type": "receipt", "code": "690000009"} in item["checks"]
 
 

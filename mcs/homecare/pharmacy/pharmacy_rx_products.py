@@ -92,6 +92,12 @@ def prescription_unit(code, unit):
     return _FIXED_UNITS.get(code) or (unit or "")
 
 
+def form_conflicts(form, item):
+    """読取の候補にも登録時と同じ剤形の矛盾だけを適用する。"""
+    expected, actual = _MASTER_FORM.get(form), item.get("form_code")
+    return expected is not None and actual in _MASTER_FORM.values() and actual != expected
+
+
 def _lookup(codes):
     if not codes:
         return {}
@@ -191,9 +197,7 @@ def validate(lines, bad, *, identities=None, selections=None):
             unverified.append(position)
         if item and item["name"] != line["drug_name"]:
             bad.append(prefix + "drug_name")
-        expected = _MASTER_FORM.get(line["direction"]["form"])
-        actual = item.get("form_code")
-        if expected and actual in _MASTER_FORM.values() and actual != expected:
+        if form_conflicts(line["direction"]["form"], item):
             bad.append(prefix + "direction.form.product")
         if line.get("dosage") and line["code_system"] != "mhlw_material":
             conflict = _unit_error(line, item)

@@ -75,6 +75,7 @@ def _held(usages):
                              source_issued_on=None, dispensed_on=None, source_institution=None, source_department=None,
                              source_institution_code=None, source_lines=(), mapping_versions=MappingProxyType({}),
                              line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages),
+                             usage_rules=(("1", None, None),) * len(usages),
                              expires=0.0)
 
 
@@ -89,7 +90,15 @@ def _held(usages):
 ])
 def test_only_one_official_choice_for_a_text_is_remembered(directions, remembered):
     held = _held(["【合成の用法】", "【合成の用法】"])
-    assert read_session._remembered(held, [{"direction": item} for item in directions], [1, 2]) == remembered
+    lines = []
+    for item in directions:
+        entry = master.get(item["code"]) if isinstance(item, dict) else None
+        lines.append({"direction": {**item, "edition": master.EDITION} if entry else item,
+                      "usage": entry["name"] if entry else ""})
+    assert read_session._remembered(held, lines, [1, 2], {1, 2}) == remembered
+    # 同じ文字を持つ別の元行に自動入力・移動が混じれば、登録する用法が同じでも覚えない。
+    assert read_session._remembered(held, lines, [1, 2], {1}) == []
+    assert read_session._remembered(held, lines, [1, 2], set()) == []
 
 
 def test_a_text_that_is_already_an_official_name_is_not_a_key_to_remember():
@@ -295,6 +304,53 @@ def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
     assert answer["unreadable"] == 0 and answer["reason"] == "unrelated"
 
 
+@pytest.mark.parametrize("kind", ["911", "append"])
+def test_after_completion_same_number_is_idempotent_only_for_the_same_content(world, kind):
+    from rx_origin_cases import joined
+
+    def pair(date):
+        rows = example(date=date)
+        if kind == "911":
+            return split(rows, 4), [None, None]
+        return tuple(zip(*joined(encode(rows))))
+
+    data, positions = pair("R061201")
+    changed, same_positions = pair("R061210")  # 日付の最後の2桁を入れ替えるとパリティも同じ。
+    assert positions == same_positions
+    first = scan(world, data, appends=positions)
+    store, key = world["store"], first["scan_id"]
+    initial, = first["drafts"]
+    expires = store._reads[initial["read_id"]].expires
+    world["clock"].now += 590
+    again = scan(world, data[:1], appends=positions[:1], scan_id=key)
+    assert again["reason"] == "complete" and again["logical_count"] == 2 and not store._scans[key].pieces
+    new, = again["drafts"]
+    assert new["source_ref"] == initial["source_ref"] and initial["read_id"] not in store._reads
+    assert store._reads[new["read_id"]].expires == expires
+    rejected = scan(world, changed, appends=same_positions, scan_id=key)
+    assert rejected["reason"] == "mixed" and rejected["unreadable"] == 1 and not rejected["drafts"]
+    assert not store._scans and not store._reads
+
+
+def test_a_completed_paper_is_never_held_again_while_waiting_for_a_book(world):
+    from rx_origin_cases import cases, joined
+
+    paper = cases(lambda rows: encode(rows, eof=True))["paper"].symbols[0][0]
+    first, last = split(example(), 4)
+    key = scan(world, [paper])["scan_id"]
+    held = world["store"]._scans[key]
+    for symbols in ([(paper, None)], joined(paper)):
+        world["clock"].now += 590
+        raws, appends = zip(*symbols, (first, None))
+        waiting = scan(world, raws, appends=appends, scan_id=key)
+        assert waiting["missing"] == [1] and not waiting["drafts"] and not world["store"]._reads
+        assert len(held.pieces) == 1 and held.pieces[0].raw == first
+    done = scan(world, [last], scan_id=key)
+    assert done["reason"] == "complete" and len(done["drafts"]) == 2 and not held.pieces
+    world["store"].discard(key, staff_id=world["clerk"])
+    assert not held.fingerprints and not held.book_parts and not held.assembled
+
+
 @pytest.mark.parametrize("size", [8191, 8192, 8193])
 def test_unfinished_qr_fragment_is_size_checked_before_the_head_arrives(world, size):
     answer = scan(world, [encode(example()), b"x" * size], appends=[None, (1, 2, 100)])
@@ -317,6 +373,9 @@ def test_maximum_number_of_held_fragments_counts_before_assembly(world, count):
     assert answer["logical_count"] == count
     assert answer["reason"] == ("too_large" if count > 64 else "complete")
     assert len(answer["drafts"]) == len(world["store"]._reads) == int(count <= 64)
+    if count == 64:
+        repeated = scan(world, [parts[-1]], scan_id=first["scan_id"])
+        assert repeated["logical_count"] == 64 and repeated["reason"] == "complete" and len(repeated["drafts"]) == 1
     if count > 64:
         assert not world["store"]._scans
         assert scan(world, [encode(example())])["reason"] == "complete"
@@ -329,6 +388,26 @@ def test_a_scan_is_refused_as_soon_as_its_minimum_size_exceeds_capacity(world):
     impossible = scan(world, [encode(example(date="R061202"))], scan_id=waiting["scan_id"])
     assert impossible["reason"] == "too_large" and impossible["missing"] == [] and not impossible["drafts"]
     assert not world["store"]._scans and not world["store"]._reads
+
+
+@pytest.mark.parametrize("head", [b"JAHISTC02\r\n", b"JAHISTC07,1\r\n", b"JAHISTC08,2\r\n"])
+def test_a_different_version_or_output_class_cannot_supply_a_missing_911_part(world, head):
+    first = encode([*example(), "911,12345678901234,63,1"])
+    result = scan(world, [first, head], appends=[None, (0, 2, 17)])
+    assert result["reason"] == "too_large" and not result["missing_unknown"] and not result["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
+def test_two_unfinished_appends_cannot_both_fill_one_matching_911_position(world):
+    first = encode([*example(), "911,12345678901234,60,1"])
+    second = encode(["JAHISTC08,2", "998,x", "911,12345678901235,2,1"])
+    heads = [b"JAHISTC08,2\r\n", b"JAHISTC08,2\r\n"]
+    appends = [None, None, (0, 2, 17), (0, 2, 18)]
+    result = scan(world, [first, second, *heads], appends=appends)
+    assert result["reason"] == "too_large" and not world["store"]._scans
+    # 一方の出力区分がまだ不明なら、64個で完成できる可能性が残る。
+    result = scan(world, [first, second, b"JAHISTC08,", heads[1]], appends=appends)
+    assert result["reason"] == "missing" and result["missing_unknown"] and not result["drafts"]
 
 
 @pytest.mark.parametrize("count", [59, 60, 61])
@@ -500,22 +579,65 @@ def test_a_late_continuation_cannot_revive_expired_initial_values(world):
     assert not world["store"]._reads and not world["store"]._scans
 
 
-@pytest.mark.parametrize("count", [63, 64, 65])
-def test_every_read_must_fit_in_the_shared_capacity_or_none_are_issued(world, count):
+def _many_prescriptions(count):
     rows = example()[:6]
     for number in range(1, count + 1):
         rows.extend([f"55,合成医{number},,1", *oral_rp(number, name="合成薬", usage="合成用法")])
-    assert len(encode(rows)) < 8192
+    data = encode(rows)
+    assert len(data) < 8192
+    return data
+
+
+@pytest.mark.parametrize("count", [63, 64, 65])
+def test_every_read_must_fit_in_the_shared_capacity_or_none_are_issued(world, count):
+    data = _many_prescriptions(count)
     if count > 64:
-        assert code_of(lambda: scan(world, [encode(rows)])) == "scan_limit"
+        assert code_of(lambda: scan(world, [data])) == "scan_limit"
         assert not world["store"]._reads and not world["store"]._scans
         assert scan(world, [encode(example())])["reason"] == "complete"
     else:
-        answer = scan(world, [encode(rows)])
+        answer = scan(world, [data])
         assert len(answer["drafts"]) == len(world["store"]._reads) == count
         if count == 64:
             assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
             assert set(world["store"]._reads) == {d["read_id"] for d in answer["drafts"]}
+
+
+def test_a_registered_read_still_uses_one_slot_before_and_during_an_additional_photo(world, monkeypatch):
+    def registered(db, keys, *, patient_id):
+        if len(keys) == 1:
+            return {}, set()
+        return {keys[0]: {"patient_id": patient_id, "shown": None}}, set()
+
+    monkeypatch.setattr(read_session, "_registered", registered)
+    store = world["store"]
+    assert code_of(lambda: scan(world, [_many_prescriptions(65)])) == "scan_limit"
+    assert not store._scans and not store._reads
+    answer = scan(world, [_many_prescriptions(64)])
+    assert answer["drafts"][0]["blocked"] == "already_registered" and len(store._reads) == 63
+    assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+    waiting = scan(world, [split(example(), 4)[0]], scan_id=answer["scan_id"])
+    assert waiting["missing"] == [1] and not store._reads
+    assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+    assert set(store._scans) == {answer["scan_id"]}
+
+
+def test_a_hidden_registered_read_expires_without_extending_it_or_revoking_a_later_read(world, monkeypatch):
+    store, clock = world["store"], world["clock"]
+    initial = scan(world, [encode(example())])
+    key = initial["scan_id"]
+    entry = store._reads[initial["drafts"][0]["read_id"]]
+    registered = {entry.read_key: {"patient_id": world["patient"], "shown": None}}
+    monkeypatch.setattr(read_session, "_registered", lambda db, keys, *, patient_id: (registered, set()))
+    extra = encode(example(date="R061202"))
+    for _ in range(3):
+        clock.now += 590
+        old, new = scan(world, [extra], scan_id=key)["drafts"]
+        assert old["read_id"] is None and new["read_id"] in store._reads
+    clock.now = entry.expires
+    assert store.read(new["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
+    assert not store._scans[key].completed and len(store._reads) == 1
+    assert code_of(lambda: scan(world, [extra], scan_id=key)) == "scan_expired"
 
 
 def test_all_32_reservations_and_the_three_per_operator_are_bounded_and_released(world):

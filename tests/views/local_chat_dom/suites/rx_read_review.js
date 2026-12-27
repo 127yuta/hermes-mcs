@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const {sandbox, document, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
+const {rxWorkspaceHarness, rxElectronicLine, rxChecked, rxOfficial, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 function draft(id = "one") {
@@ -16,6 +16,13 @@ const submit = form => form.onsubmit({preventDefault() {}});
 const saved = (values, fields = {}) => ({ok: true, data: {record: {...values, prescription_id: 100, version: 1,
   entry_method: "read", dispensed_on: "2026-12-20", rp_numbers: [1], ...fields}}});
 
+async function pickUsage(h, form, rp, query = "朝食後", selector = ".rx-usage-choice") {
+  h.type(form, query, rp.inputs.usage);
+  h.flush();
+  await settle();
+  await rp.querySelector(selector).onclick();
+}
+
 // Registering a read prescription takes the same one review as a typed one: nothing has to be ticked first.
 async function checkReadRegister() {
   const crypto = sandbox.crypto;
@@ -23,6 +30,8 @@ async function checkReadRegister() {
   try {
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
     const first = draft(), second = draft("two");
+    first.record.lines[0].direction.code = first.record.lines[0].usage = "";
+    first.checks[1].source = null;
     second.voided_before = true;
     second.record.lines = [rxElectronicLine("", {entry: {name: "", code: ""}, code_system: "", drug_code: "", potency: ""})];
     second.checks = [{kind: "unknown", count: 3}, {kind: "usage", rp: 1, read: "合成の用法", source: null, per_day: 2},
@@ -34,6 +43,10 @@ async function checkReadRegister() {
     const day = issued.closest(".rx-kind-field");
     assert.match(content(area), /未保存の処方が1件/);
     assert.ok(!button(form, "登録").disabled);
+    const rp = form.grid.rps()[0], usage = rp.inputs.usage;
+    assert.equal(rp.directions.selected(), null);
+    assert.equal(usage.getAttribute("aria-describedby"), rp.querySelector(".rx-read-text").id);
+    await pickUsage(h, form, rp);
     assert.equal(form.grid.rps()[0].directions.selected().per_day, 1);
     assert.match(content(usageOf(form)), /読取 合成の用法/);
     assert.match(content(form), /氏名か生年月日を照合できませんでした/);
@@ -68,10 +81,11 @@ async function checkReadRegister() {
     assert.deepEqual(again, body);
     assert.equal(body.values.issued_on, "2026-12-19");
     assert.equal(body.values.lines[0].selection_digest, "d".repeat(64));
-    assert.deepEqual(body.read, {id: "one", row_ids: [1], excluded: []});
+    assert.deepEqual(body.read, {id: "one", row_ids: [1], excluded: [], selected_usage_rows: [1]});
     assert.deepEqual(h.posts.find(([path]) => path.endsWith("prescription.preview"))[1].read, body.read);
     assert.match(content(form), /お薬手帳から登録済み/);
     assert.doesNotMatch(content(form), /読取 合成の用法|照合できませんでした/);
+    assert.equal(usage.getAttribute("aria-describedby"), null);
 
     // What could not be settled is left empty beside what the code said, and stops the way an empty typed field does.
     button(area, "次の処方を開く（未保存 1件）").onclick();
@@ -88,6 +102,118 @@ async function checkReadRegister() {
     assert.equal(h.created().length, 2);
     assert.equal(h.reviews.length, 2);
   } finally {if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto; h.restore();}
+}
+
+async function checkReadUsageChoice() {
+  const h = rxWorkspaceHarness();
+  try {
+    const item = draft();
+    item.record.lines.push(rxElectronicLine("合成錠B", {drug_code: "690000002"}),
+      rxElectronicLine("合成錠C", {drug_code: "690000003", rp_no: 2}));
+    const form = h.run("rxForm")(1, item.record, () => {});
+    const grid = form.grid, read = h.run("rxReadNotes")(form, item);
+    const picked = () => Array.from(read.request().selected_usage_rows || []);
+    const [a, b, c] = grid.rows(), original = grid.rpOf(a);
+    assert.equal(original.directions.selected().per_day, 1);
+    assert.ok(!Object.hasOwn(read.request(), "selected_usage_rows"), "an automatic mapping is not a pick");
+    h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([RX_TEST_AM], [{number: 3, text: "合成検索"}]);
+    await pickUsage(h, form, original, "3", ".rx-usage-shortcut");
+    assert.deepEqual(picked(), [], "a shortcut only searches");
+    await pickUsage(h, form, original);
+    assert.deepEqual(picked(), [1, 2]);
+    grid.split(b);
+    const split = grid.rpOf(b);
+    assert.notEqual(split, original);
+    assert.equal(split.directions.direction().code, RX_TEST_AM.code);
+    assert.deepEqual(picked(), [1], "a copied official usage is not a pick");
+    await pickUsage(h, form, split);
+    assert.deepEqual(picked(), [1, 2]);
+    grid.moveRow(c, split);
+    assert.equal(grid.rpOf(c), split);
+    assert.deepEqual(picked(), [1, 2], "a prior choice cannot cover a later move");
+    grid.insertRow(split, b, null, rxElectronicLine("追記錠"));
+    await pickUsage(h, form, split);
+    assert.deepEqual(picked(), [1, 2, 3]);
+    assert.deepEqual(Array.from(read.request().row_ids), [1, 2, null, 3]);
+    grid.removeRow(c);
+    assert.deepEqual(picked(), [1, 2]);
+    assert.deepEqual(Array.from(read.request().excluded), [3]);
+    await pickUsage(h, form, split, "合成の指示", ".rx-usage-other");
+    assert.equal(split.directions.direction().code, h.run("RX_EP_DUMMY"));
+    assert.deepEqual(picked(), [1], "using the original text cannot teach the mapping");
+    h.type(form, "", original.inputs.usage);
+    h.type(form, RX_TEST_AM.name, original.inputs.usage);
+    assert.deepEqual(picked(), [], "typing the same name does not restore a cleared pick");
+  } finally {h.restore();}
+}
+
+async function checkReadDrugChoice() {
+  const h = rxWorkspaceHarness(), area = document.createElement("div");
+  try {
+    const item = draft(), text = h.run("rxReadText");
+    const conflict = {kind: "drug_conflict", line: 1, read: "合成薬甲", master: "合成薬乙",
+      code_type: "receipt", code: "690000002", unit: "g", master_unit: "錠", reason: "unit"};
+    for (const [reason, label] of [["name", "薬名"], ["unit", "単位"], ["form", "剤形"], ["strength", "規格"]]) {
+      assert.equal(text({...conflict, reason}), `読取 合成薬甲　単位 g　マスター 合成薬乙　単位 錠（${label}が違います）`);
+    }
+    for (const [reason, label] of [["form", "剤形"], ["frequency", "1日の回数"], ["code", "用法コード"]]) {
+      assert.equal(text({kind: "usage", reason, read: "合成指示", per_day: 2}), `読取 合成指示 1日2回 （${label}が一致しません）`);
+    }
+    assert.match(text({...conflict, read: ""}), /レセプト電算コード 690000002（薬名の記載なし）/);
+    assert.match(text({kind: "drug_candidate", basis: "code", read: "", code_type: "yj", code: "9990000F9999"}),
+      /YJコード 9990000F9999.*コードが一致した薬/);
+    assert.match(text({kind: "drug", reason: "generic", read: "合成一般名", unit: "g"}), /合成一般名　単位 g（一般名）/);
+    assert.match(text({kind: "drug", reason: "excluded", read: "合成薬"}), /合成薬（選択対象外）/);
+    assert.match(text({kind: "drug", read: "合成薬"}), /合成薬（薬品を特定できません）/);
+    item.record.lines = [rxElectronicLine("", {drug_code: "", code_system: "", amount: "0.5", unit: "g", potency: "2"}),
+      rxElectronicLine("合成薬丙", {drug_code: "690000003", selection_digest: "c".repeat(64)})];
+    item.record.product_units = {"2": "錠"};
+    item.checks = [conflict, {kind: "drug_name", read: "", line: 2, code: "690000003", code_type: "receipt"}];
+    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    await settle();
+    const form = area.querySelector("form"), [row, omitted] = form.grid.rows();
+    const {drug_name: name, potency, unit, amount} = row.inputs;
+    const {standard_unit: standard, conversion} = row.more;
+    assert.equal(name.getAttribute("aria-describedby"), row.querySelector(".rx-read-text").id);
+    assert.match(content(omitted.querySelector(".rx-c-name")), /読取 レセプト電算コード 690000003（薬名の記載なし）/);
+    const choose = async digest => {
+      h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{code: "690000002", code_system: "mhlw_medicine",
+        name: "合成薬乙", form_code: "1", unit: "錠", selection_digest: digest}]};
+      await row.reselectDrug();
+      row.querySelector(".rx-choices").firstChild.onclick();
+      assert.equal(document.activeElement, amount);
+      assert.equal(h.run("rxDrugValues")(row).selection_digest, digest);
+    };
+    h.type(form, "合成薬", name);
+    await choose("a".repeat(64));
+    assert.equal(amount.value, "0.5");
+    assert.equal(unit.value, "g");
+    assert.equal(potency.value, "");
+    assert.match(content(row.querySelector(".rx-review-note")), /力価区分.*選んだ薬の単位は錠.*単位換算/);
+    row.amountCheck.onclick();
+    assert.equal(document.activeElement, potency);
+    assert.ok(row.amountCheck);
+    await submit(form);
+    assert.ok(!h.posts.some(([path]) => path.endsWith("prescription.preview")));
+    assert.equal(h.created().length, 0);
+    h.type(form, "1", potency);
+    h.type(form, "錠", standard);
+    h.type(form, "2", conversion);
+    row.amountCheck.onclick();
+    await choose("a".repeat(64));
+    assert.equal(row.amountCheck, null);
+    assert.equal(potency.value, "1");
+    assert.equal(standard.value, "錠");
+    assert.equal(conversion.value, "2");
+    await choose("b".repeat(64));
+    assert.ok(row.amountCheck, "a changed identity behind the same code needs a new review");
+    assert.deepEqual([amount.value, unit.value, potency.value, standard.value, conversion.value], ["0.5", "g", "", "", ""]);
+    h.type(form, "合成薬を再検索", name);
+    assert.equal(h.run("rxDrugValues")(row).selection_digest, undefined);
+    await choose(undefined);
+    assert.ok(h.run("rxProblems")(form).some(issue => issue.input === name && issue.text.includes("候補から選んで")));
+    assert.equal(h.created().length, 0);
+  } finally {h.restore();}
 }
 
 async function checkReadRows() {
@@ -276,6 +402,8 @@ async function checkReadOriginLines() {
 }
 
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1605 checkReadUsageChoice", checkReadUsageChoice)),
+  whenPharmacy(collected("1605 checkReadDrugChoice", checkReadDrugChoice)),
   whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),
   whenPharmacy(collected("1424 checkPrescriptionCode", checkPrescriptionCode)),
   whenPharmacy(collected("1429 checkReadRegister", checkReadRegister)),

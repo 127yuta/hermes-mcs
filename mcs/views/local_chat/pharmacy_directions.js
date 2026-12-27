@@ -227,6 +227,8 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const entry = first.direction_master;
   const official = dir?.edition === RX_EP_EDITION && entry?.code === dir.code && entry?.name === first.usage;
   let selected = dir?.code ? {...(official ? entry : {}), code: dir.code, name: first.usage, edition: dir.edition} : null;
+  // Only a pick in this list applies to these rows. A copied direction carries no such choice.
+  let chosenFor = null;
   // Preserve a conflicting manual count for explicit review, just as on a fresh selection.
   const canFix = item => Boolean(item?.per_day && (!perDay.value || Number(perDay.value) === item.per_day));
   let fixed = canFix(selected);
@@ -252,6 +254,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!selected) return;
     linkedCount = null;
     selected = null;
+    chosenFor = null;
     if (fixed) perDay.value = "";
     fixed = false;
     hint();
@@ -259,6 +262,7 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const choose = entry => {
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
+    chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
     usage.value = entry.name;
     const previous = perDay.value;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
@@ -310,5 +314,6 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    save: () => ({selected, fixed}), restore: state => {selected = state.selected; fixed = state.fixed; hint();}};
+    chosenFor: row => chosenFor?.has(row) && usage.value === selected.name,
+    save: () => ({selected, fixed}), restore: state => {chosenFor = null; selected = state.selected; fixed = state.fixed; hint();}};
 }

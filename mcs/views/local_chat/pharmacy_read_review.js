@@ -4,20 +4,35 @@
 // empty, and the fields required of a typed prescription are what stop the registration.
 const RX_READ_DRUG = ["drug", "drug_conflict", "drug_name", "drug_candidate", "material"];
 const RX_READ_HEADER = {institution: "医療機関", department: "診療科", prescriber: "処方医"};
-const rxReadDrug = c => c.read ? "読取 " + c.read : c.code && `読取 コード ${c.code}（薬名の記載なし）`;
+const rxReadDrug = c => {
+  const label = {receipt: "レセプト電算", mhlw: "薬価基準", yj: "YJ", hot: "HOT"}[c.code_type];
+  const type = label && !["drug", "material"].includes(c.kind) ? label : "";
+  const name = c.read || (c.code ? `${type}コード ${c.code}（薬名の記載なし）` : "薬名の記載なし");
+  return "読取 " + name + (c.unit ? "　単位 " + c.unit : "");
+};
 const RX_READ_TEXT = {
-  drug: rxReadDrug,
-  material: rxReadDrug,
-  drug_name: c => c.read ? "読取 " + c.read : "コードに薬名の記載がありません",
+  drug: c => {
+    const reason = {generic: "一般名", excluded: "選択対象外"}[c.reason] || "薬品を特定できません";
+    return `${rxReadDrug(c)}（${reason}）`;
+  },
+  material: c => rxReadDrug(c) + "（材料）",
+  drug_name: c => c.read || c.code ? rxReadDrug(c) : "コードに薬名の記載がありません",
   drug_candidate: c => {
     const why = c.basis === "code" ? "コードが一致した薬" : c.basis === "name" ? "名前が一致した薬" : "候補の薬";
-    return c.read ? `読取 ${c.read}（${why}）` : why;
+    return c.read || c.code ? `${rxReadDrug(c)}（${why}）` : why;
   },
-  drug_conflict: c => `読取 ${c.read}　マスター ${c.master}（規格が違います）`,
+  drug_conflict: c => {
+    const reason = {name: "薬名", strength: "規格", unit: "単位", form: "剤形"}[c.reason] || "規格";
+    const unit = c.master_unit ? "　単位 " + c.master_unit : "";
+    return `${rxReadDrug(c)}　マスター ${c.master}${unit}（${reason}が違います）`;
+  },
   amount: c => c.read ? "読取 " + c.read : "用量の記載がありません",
   // The official name is already in the field.
-  usage: c => c.source !== "name" && (c.read || c.per_day) &&
-    ["読取", c.read, c.per_day && `1日${c.per_day}回`].filter(Boolean).join(" "),
+  usage: c => {
+    if (c.source === "name" || !(c.read || c.per_day || c.reason)) return "";
+    const reason = {form: "剤形", frequency: "1日の回数", code: "用法コード"}[c.reason];
+    return ["読取", c.read, c.per_day && `1日${c.per_day}回`, reason && `（${reason}が一致しません）`].filter(Boolean).join(" ");
+  },
   form: c => ({"6": "読取 浸煎", "7": "読取 湯"})[c.read] || (c.name ? "読取 " + c.name : "剤形の記載が分かりません"),
   comment: () => "コメントが200字を超えています。「内訳」で短くしてください。",
   patient: () => "患者の氏名か生年月日を照合できませんでした。患者を見直してください。",
@@ -32,6 +47,7 @@ function rxReadNotes(form, draft) {
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
   const originals = grid.rows().slice(), ids = new Map(originals.map((row, i) => [row, i + 1]));
   const top = el("div", null, "rx-read-notices"), duplicated = el("p", "", "hc-caution", {role: "status"}), notes = [top];
+  const described = new Map();
   const duplicate = item => {
     duplicated.textContent = item ? `同じ処方元・交付日・薬の処方があります（${item.issued_on}、処方ID ${item.prescription_id}）。` +
       "数量が異なる場合もあります。" : "";
@@ -60,6 +76,13 @@ function rxReadNotes(form, draft) {
     const row = originals[c.line ? c.line - 1 : lines.findIndex(line => line.rp_no === c.rp)];
     if (!row) continue;
     const note = el("p", text, "rx-read-text");
+    const field = RX_READ_DRUG.includes(c.kind) ? row.inputs.drug_name : c.kind === "usage" ? grid.rpOf(row).inputs.usage : null;
+    if (field) {
+      const previous = field.getAttribute("aria-describedby");
+      if (!described.has(field)) described.set(field, previous);
+      note.id = row.inputs.drug_name.id + "-read-" + notes.length;
+      field.setAttribute("aria-describedby", [previous, note.id].filter(Boolean).join(" "));
+    }
     if (c.rp) {
       const tools = grid.rpOf(row).querySelector(".rx-instruction-meta");
       tools.parentNode.insertBefore(note, tools);
@@ -86,10 +109,20 @@ function rxReadNotes(form, draft) {
   };
   const request = () => {
     const rows = grid.rows(), kept = new Set(rows);
-    return {id: draft.read_id, row_ids: rows.filter(row => row.inputs.drug_name.value.trim()).map(row => ids.get(row) || null),
+    const named = rows.filter(row => row.inputs.drug_name.value.trim());
+    const selected = named.filter(row => ids.has(row) && grid.rpOf(row).directions.chosenFor(row)).map(row => ids.get(row));
+    return {id: draft.read_id, row_ids: named.map(row => ids.get(row) || null),
+      ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
-  return {top, duplicate, request, review, original: row => ids.has(row), remove: () => {for (const note of notes) note.remove();}};
+  const remove = () => {
+    for (const note of notes) note.remove();
+    for (const [field, previous] of described) {
+      if (previous) field.setAttribute("aria-describedby", previous);
+      else field.removeAttribute("aria-describedby");
+    }
+  };
+  return {top, duplicate, request, review, original: row => ids.has(row), remove};
 }
 
 function rxReadQueue(area, drafts, close, active, patientId, reload) {

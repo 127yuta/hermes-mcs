@@ -58,7 +58,7 @@ ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "s
 SETTING_ENABLED = "pharmacy.read.enabled"
 SETTING_CODE = "pharmacy.read.institution_code"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
-_READ_KEYS = frozenset({"id", "row_ids", "excluded"})
+_READ_KEYS = frozenset({"id", "row_ids", "excluded", "selected_usage_rows"})
 _RECORD = re.compile(rb"(?:\A|[\r\n])[ \t]*(?:JAHIS|[0-9]{1,3},)")
 
 
@@ -73,17 +73,26 @@ class _Reservation:
 
 class _Scan:
     __slots__ = ("staff_id", "patient_id", "allowed", "generation", "pieces", "reads", "busy", "expires",
-                 "order", "completed", "fingerprints", "started")
+                 "order", "completed", "fingerprints", "assembled", "book_parts", "started")
 
     def __init__(self, staff_id, patient_id, allowed, generation, now):
         self.staff_id, self.patient_id, self.allowed, self.generation = staff_id, patient_id, allowed, generation
         self.pieces, self.reads, self.busy, self.expires = [], [], False, now + SCAN_SECONDS
         self.completed, self.fingerprints, self.started = (), frozenset(), False
+        self.assembled, self.book_parts = set(), {}
         self.order = next(_ORDER)
 
     def clear(self):
         self.pieces.clear()
         self.completed, self.fingerprints = (), frozenset()
+        self.assembled.clear()
+        self.book_parts.clear()
+
+    def retained(self):
+        """入力開始前は、登録済みで ID がない分も、追加撮影で ID を止めた分も資料の中にある。"""
+        if not self.completed:
+            return len(self.reads)
+        return sum(d.read is not None for doc in self.completed for d in doc.drafts)
 
     def holding(self):
         return bool(self.pieces)
@@ -131,14 +140,12 @@ class Store:
                     scan.reads.remove(read_id)
                     del self._reads[read_id]
                     scan.start()  # 先に発行した分を、後から撮った分で復活させない。
-            if scan.started or now >= scan.expires:
+            if (scan.started or now >= scan.expires
+                    or any(d.read and d.read.expires <= now for doc in scan.completed for d in doc.drafts)):
                 if scan.reads:
                     scan.start()  # 10分後も発行済みの ID は元の登録期限まで照合できる。
                 else:
                     self._drop_scan(key)
-            elif scan.holding() and any(d.read and d.read.expires <= now
-                                       for doc in scan.completed for d in doc.drafts):
-                self._drop_scan(key)
 
     def _revoke(self, scan):
         for read_id in scan.reads:
@@ -224,10 +231,9 @@ class Store:
                 scan.completed = tuple(completed)
                 scan.fingerprints |= _fingerprints(scan.pieces)
                 scan.pieces.clear()
-            # 追加中で ID が止まっている初期値も、同じ保持上限に含める。
-            waiting = sum(d.read is not None for s in self._scans.values() if not s.reads and s.holding()
-                          for doc in s.completed for d in doc.drafts)
-            if len(self._reads) + len(reads) + waiting > MAX_READS:
+            # 完成資料の Read と発行する ID が指す Read は同じもの。二重に数えない。
+            other = sum(s.retained() for s in self._scans.values() if s is not scan)
+            if other + max(scan.retained(), len(reads)) > MAX_READS:
                 self._drop_scan(scan_id)
                 raise ContractError("scan_limit")
             for read in reads:
@@ -335,9 +341,20 @@ def gate(db, registry, *, actor, patient_id, allowed, scan_id=None, store=None):
                                        code["value"], master.EDITION)
 
 
+def _fingerprint(piece):
+    return piece.index, piece.total, piece.parity, hashlib.sha256(piece.raw).digest()
+
+
 def _fingerprints(pieces):
     """確定済みの片を撮り直しても重複計上しない。元のバイト列は持たない。"""
-    return frozenset((p.index, p.total, p.parity, hashlib.sha256(p.raw).digest()) for p in pieces)
+    return frozenset(map(_fingerprint, pieces))
+
+
+def _book_fingerprint(part):
+    """手帳の照合は連接の分け方や EOF によらず、techo.assemble と同じ版・区分・総数・連番・行で行う。"""
+    data_id, total, seq = part.split
+    body = "\r\n".join((part.version, part.output_class, str(total), *part.lines))
+    return hashlib.sha256(data_id.encode("ascii")).digest(), seq, hashlib.sha256(body.encode("utf-8")).digest()
 
 
 def read_key(document_digest, index):
@@ -363,13 +380,16 @@ def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires)
     """照合に必要な元行と番号だけを保持し、保険・患者欄と備考本文は受け継がない。"""
     rx = parsed["prescriptions"][index]
     usages = tuple(_memorable((block["usage"] or {}).get("name")) for block in rx["rps"])
+    sources = parsed.get("source", {}).get("rps")
+    rules = tuple(read_draft.usage_rules(block["usage"] or {}, sources[i] if sources else None)
+                  for i, block in enumerate(rx["rps"]))
     return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
                 scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
                 source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
                 dispensed_on=draft["dispensed_on"], patient_match=match,
                 source_institution=(rx["institution"] or {}).get("name") or None, source_department=rx["department"] or None,
                 source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
-                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages,
+                line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages, usage_rules=rules,
                 mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires)
 
 
@@ -395,8 +415,18 @@ def _parts(scan, symbols, result, failures):
         captured[piece] += 1
     # 一緒に撮り直せた片は、以前の写真に頼らず今回の写真だけで照合できる。
     held = {piece: piece for piece in scan.pieces}
-    held.update((piece, replace(piece, photo=photo)) for piece in captured)
-    result["logical_count"] = len(scan.fingerprints | _fingerprints(held))
+    completed = {parity for _, _, parity, _ in scan.fingerprints if parity is not None}
+    conflicts = set()
+    for piece in captured:
+        if _fingerprint(piece) in scan.fingerprints:
+            continue
+        # 完成済みの連接では全ての番号が埋まっている。総数や同じ位置の内容が違えば混在。
+        if piece.parity in completed:
+            conflicts.add(piece.parity)
+            continue
+        held[piece] = replace(piece, photo=photo)
+    failures["split"] += len(conflicts)
+    result["logical_count"] = len(scan.fingerprints) + len(held)
     if result["logical_count"] > MAX_PARTS:
         failures["too_large"] += 1
     else:
@@ -414,20 +444,33 @@ def _failure_reason(failures, has_other):
     return "unreadable" if failures["unreadable"] or failures["encoding"] else "malformed"
 
 
-def _pending(pieces, book_missing):
-    """連接の残りが 911 の 1 片を兼ねる可能性を考慮して、追加が必要な QR の下限を求める。"""
+def _pending(pieces, parts, missing):
+    """未完の連接が、同じ版・出力区分の手帳の不足片を一つ兼ねられる場合だけ差し引く。"""
+    headers = {part.split[0]: f"JAHISTC{part.version},{part.output_class}\r\n".encode("ascii")
+               for part in parts if part.split}
+    slots = Counter()
+    for data_id, count in missing.items():
+        slots[headers[data_id]] += count
     linked = {}
     for piece in pieces:
         if piece.total > 1:
             linked.setdefault((piece.parity, piece.total), {})[piece.index] = piece.raw
-    needed = possible_books = 0
+    needed, prefixes = 0, []
     for (_, total), members in linked.items():
         if len(members) < total:
             needed += total - len(members)
-            if jahis.identify(members.get(0)) != "rx":
-                possible_books += 1
-    # 完成した連接 1 組から読める 911 は多くても 1 片。まだ復元していない間は所属を断定しない。
-    return needed + max(0, book_missing - possible_books), bool(book_missing and possible_books)
+            if slots:
+                gap = next(i for i in range(total) if i not in members)
+                prefixes.append(b"".join(members[i] for i in range(gap)))
+    # 長い接頭辞ほど行き先が限られる。先頭待ち（空の接頭辞）は最後に、まだ埋まらない枠だけに当てる。
+    overlap = False
+    for prefix in sorted(prefixes, key=len, reverse=True):
+        for header, count in slots.items():
+            if count and (prefix.startswith(header) or header.startswith(prefix)):
+                slots[header] -= 1
+                overlap = True
+                break
+    return needed + slots.total(), overlap
 
 
 def _documents(scan, result, failures, captured):
@@ -435,33 +478,55 @@ def _documents(scan, result, failures, captured):
     collected = jahis.collect(scan.pieces)
     failures["split"] += collected["rejected"]
     parts, papers = [], []
+    assembled_keys, book_parts, repeated, conflicts = set(), {}, set(), set()
     for members in collected["documents"]:
         try:
             raw = jahis.assemble(members)
+            digest = hashlib.sha256(raw).digest()
+            if digest in scan.assembled:
+                repeated.update(members)
+                continue
             photos = frozenset(p.photo for p in members)
             if techo.is_techo(raw):
                 part = techo.read_part(raw, limit=techo.MAX_TEXT_BYTES)
+                if part.split:
+                    key, seq, stamp = _book_fingerprint(part)
+                    previous = scan.book_parts.get(key)
+                    if previous is not None:
+                        if previous.get(seq) != stamp:
+                            conflicts.add(key)
+                        else:
+                            repeated.update(members)
+                        continue
+                    book_parts.setdefault(key, {})[seq] = stamp
                 parts.append(replace(part, photos=photos))
             elif raw.startswith((b"https://", b"http://")) and not _RECORD.search(raw):
                 # 連接の末尾だけでは対象外と分からなかった URL。開かず、保持もしない。
                 result["ignored"] += sum(captured[p] for p in members)
                 scan.pieces[:] = [p for p in scan.pieces if p not in members]
                 result["logical_count"] = len(scan.fingerprints | _fingerprints(scan.pieces))
+                continue
             else:
                 papers.append((paper.read_lines(raw), len(photos)))
+            assembled_keys.add(digest)
         except jahis.JahisError as error:
             failures[error.reason] += 1
+    if repeated:
+        # 同じ原本を別の連接で撮った場合も、ほかの組を待つ間に完成済みのバイト列を持ち直さない。
+        scan.fingerprints |= _fingerprints(repeated)
+        scan.pieces[:] = [p for p in scan.pieces if p not in repeated]
     assembled = techo.assemble(parts)
-    failures["split"] += len(assembled["rejected_ids"])
+    failures["split"] += len(assembled["rejected_ids"]) + len(conflicts)
     failures["too_large"] += assembled["rejected_too_large"] + len(assembled["rejected_digests"])
     missing = [*assembled["missing"].values(), *collected["missing"].values()]
     needs_head = collected["needs_head"]
-    needed, unknown = _pending(scan.pieces, sum(assembled["missing"].values()))
+    needed, unknown = _pending(scan.pieces, parts, assembled["missing"])
     if not failures.total() and result["logical_count"] + needed > MAX_PARTS:
         failures["too_large"] += 1
     if failures.total():
         result["unreadable"] = failures.total()
-        result["reason"] = _failure_reason(failures, missing or needs_head or assembled["documents"] or papers)
+        result["reason"] = _failure_reason(failures, scan.completed or missing or needs_head
+                                           or assembled["documents"] or papers)
         return []
     if missing or needs_head:
         result.update(missing=[] if unknown else missing, missing_unknown=unknown, needs_head=needs_head,
@@ -470,6 +535,8 @@ def _documents(scan, result, failures, captured):
     if not (assembled["documents"] or papers):
         result["reason"] = "unrelated" if result["ignored"] else "no_codes"
         return []
+    scan.assembled.update(assembled_keys)
+    scan.book_parts.update(book_parts)
     return _parse_documents(assembled["documents"], papers, result)
 
 
@@ -703,30 +770,43 @@ def _int_list(value, limit):
     return isinstance(value, list) and len(value) <= limit and all(type(item) is int for item in value)
 
 
-def _require_rows(held, lines, row_ids, excluded):
+def _require_rows(held, lines, row_ids, excluded, selected):
     """明細と下書きの対応: 下書きの明細はどれも 1 度ずつ、いまの明細に使うか、意図して外す。"""
     count = len(held.line_rps)
     if (not isinstance(lines, list) or not isinstance(row_ids, list) or len(row_ids) != len(lines)
-            or not all(item is None or type(item) is int for item in row_ids) or not _int_list(excluded, count)):
+            or not all(item is None or type(item) is int for item in row_ids)
+            or not _int_list(excluded, count) or not _int_list(selected, count)):
         raise InvalidFields(["read"])
     used = [item for item in row_ids if item is not None]
-    if Counter(used + excluded) != Counter(range(1, count + 1)):
+    if Counter(used + excluded) != Counter(range(1, count + 1)) or not Counter(selected) <= Counter(used):
         raise ContractError("read_rows")
 
 
-def _remembered(held, lines, row_ids):
-    """この登録で覚える用法:（読んだ用法の文字, 選んだ正式なコード, 撮った時の対応の版）。読んだ文字ごとに 1 件。
+def _remembered(held, lines, row_ids, selected):
+    """元のRPに対する正式な選択が同一文字の全行で一致した時だけ、撮影時の版とともに渡す。
 
-    同じ文字に違う用法を選んだときと、原文指定を選んだときは覚えない。用法の形はこの後の登録の検査が確かめる。"""
-    chosen = {}
+    画面が伝えるのは人が選んだ元行の番号だけ。自動入力、未選択、原文指定、原本と矛盾した選択は覚えない。"""
+    chosen, entries = {}, {}
     for line, source in zip(lines, row_ids):
-        text = "" if source is None else held.usages[held.line_rps[source - 1] - 1]
-        if text:
-            direction = line.get("direction") if isinstance(line, dict) else None
-            code = direction.get("code") if isinstance(direction, dict) else None
-            chosen.setdefault(text, set()).add(code if isinstance(code, str) else "")
+        if source is None:
+            continue
+        index = held.line_rps[source - 1] - 1
+        text = held.usages[index]
+        if not text:
+            continue
+        direction = line.get("direction") if source in selected and isinstance(line, dict) else None
+        code = direction.get("code") if isinstance(direction, dict) else None
+        if not isinstance(code, str) or code == master.DUMMY_CODE:
+            code = None
+        if code and code not in entries:
+            entries[code] = master.get(code)
+        entry = entries.get(code)
+        if (not entry or entry["name"] != line.get("usage") or direction.get("edition") != master.EDITION
+                or read_draft.usage_conflict(entry, *held.usage_rules[index])):
+            code = None
+        chosen.setdefault(text, set()).add(code)
     return [(text, *codes, held.mapping_versions.get(text)) for text, codes in chosen.items()
-            if len(codes) == 1 and codes.isdisjoint({"", master.DUMMY_CODE})]
+            if len(codes) == 1 and None not in codes]
 
 
 def verify(db, registry, read, values, *, staff_id, allowed, store=None):
@@ -753,17 +833,21 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
         raise
     lines, row_ids = values.get("lines"), read.get("row_ids")
     excluded = read.get("excluded", [])
-    _require_rows(held, lines, row_ids, excluded)
+    selected = read.get("selected_usage_rows", [])
+    _require_rows(held, lines, row_ids, excluded, selected)
     for index, (line, source) in enumerate(zip(lines, row_ids), 1):
         # 下書きから来た薬は、選んだ時の証跡（selection_digest）で登録の時の品目と照らす。
         if (source is not None and isinstance(line, dict) and line.get("code_system") == "mhlw_medicine"
                 and "selection_digest" not in line):
             raise InvalidFields([f"lines.{index}.selection_digest"])
-    remember = (_remembered(held, lines, row_ids)
-                if scope is None and pharmacy_staff.can_edit_master(db, staff_id) else [])
+    remember = (_remembered(held, lines, row_ids, set(selected))
+                if selected and scope is None and pharmacy_staff.can_edit_master(db, staff_id) else [])
     terms = {"row_ids": row_ids, "excluded": sorted(excluded), "dispensed_on": held.dispensed_on,
              # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。
              "read_key": held.read_key}
+    if selected:
+        # 既存対応の同時変更は登録を止めない。確認していない選択や、権限変更による新たな記憶は止める。
+        terms.update(selected_usage_rows=sorted(selected), can_remember=bool(remember))
     return {"id": read["id"], "terms": terms, **held.origin(), "read_key": held.read_key, "remember": remember}
 
 

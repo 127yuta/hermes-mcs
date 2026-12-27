@@ -63,6 +63,7 @@ class Read:
     source_lines: tuple[SourceLine, ...]
     line_rps: tuple[int, ...]  # 画面の RP は処方ごとに 1 から振り直している。
     usages: tuple[str, ...]
+    usage_rules: tuple[tuple[str, int | None, str | None], ...]  # 台帳の剤形・明示回数・原本の用法コード
     mapping_versions: MappingProxyType
     expires: float
 
