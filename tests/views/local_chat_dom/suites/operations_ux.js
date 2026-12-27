@@ -226,6 +226,9 @@ async function checkDailyWorkUx() {
       try {
         run('hc.mode = "today"; openMenuScreen("today", {})');
         assert.equal(button(work(), "処理結果を確認"), check, "reselecting Today keeps the only way to check this receipt");
+        const rooms = run('setScreen("today", {focusUncounted: true})');
+        assert.equal(await rooms.catch(assert.fail), false);
+        assert.equal(button(work(), "処理結果を確認"), check, "the collection warning must keep the same receipt");
       } finally {run("hc").mode = mode;}
       await again().onclick();
       const pick = byId("followup-filter");
