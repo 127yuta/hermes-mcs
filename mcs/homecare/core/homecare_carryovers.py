@@ -38,7 +38,26 @@ def _order(source, target):
     return "unknown", "元の訪問の終了と今回の開始が同時か、実績が重なっています。"
 
 
-def for_patient(db, patient_id, *, visit_id=None, target_id=None):
+def earlier_visit(source, target):
+    """Compare two complete visit rows using the same actual-time rules as a checked mark."""
+    origin = {"patient_id": source["patient_id"], "from_visit_status": source["status"]}
+    for name in ("visit_id", "visit_date", "actual_start_time", "actual_end_time", "actual_end_next_day"):
+        origin["from_" + name] = source[name]
+    return _order(origin, target)[0] == "earlier"
+
+
+def _separate_checks(db, patient, keys, modules):
+    """Consult installed extensions even when inactive. Only return whether a single mark is safe."""
+    blocked = set()
+    if keys:
+        for module in modules:
+            check = getattr(module.api, "carryover_scopes", None)
+            if check:
+                blocked.update(check(db, patient, keys))
+    return blocked
+
+
+def for_patient(db, patient_id, *, visit_id=None, target_id=None, modules=()):
     """Open items first, oldest first within each group. A visit filter names the source."""
     records.get(db, "patient", patient_id)
     if target_id is not None:
@@ -67,6 +86,9 @@ def for_patient(db, patient_id, *, visit_id=None, target_id=None):
             item["carried"] += 1
         else:
             item["state"] = mark["action"]
+    pending = {key for key, item in items.items() if item["state"] == "open"}
+    for key in _separate_checks(db, patient_id, pending, modules):
+        items[key]["separate_checks"] = True
     if target_id is not None:
         for item in items.values():
             item["order"], item["order_reason"] = _order(item, target)
@@ -125,7 +147,7 @@ def add(db, visit_id, body, *, actor):
         return item
 
 
-def mark(db, key, visit_id, body, *, actor):
+def mark(db, key, visit_id, body, *, actor, modules=()):
     with transaction(db):
         records.require_actor(db, actor)
         action = body.get("action")
@@ -135,6 +157,8 @@ def mark(db, key, visit_id, body, *, actor):
                             "JOIN visits v ON v.visit_id=c.from_visit_id WHERE c.carryover_id=?", (key,)).fetchone()
         if source is None:
             raise ValueError("not_found")
+        if action == "checked" and key in _separate_checks(db, source["patient_id"], {key}, modules):
+            raise Conflict("version_conflict")
         source_version = body.get("expected_source_version")
         if source_version is not None and (type(source_version) is not int
                                            or source_version != source["from_visit_version"]):

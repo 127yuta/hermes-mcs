@@ -122,6 +122,11 @@ async function fallbackRefresh() {
       sandbox.api = async () => ({...good, items: []});
       await panel.resumeChecks();
       assert.equal(original.hidden, false);
+      sandbox.api = async () => ({...good, items: [{...item, action: "checked", previous_day: "2026-11-30",
+        recorded_by: "合成 担当", recorded_at: 1796000000, revision: "v2", note: "朝だけ確認"}]});
+      await panel.resumeChecks();
+      assert.match(content(panel), /前の訪問で確認済み.*2026-11-30の訪問.*朝だけ確認/s);
+      assert.doesNotMatch(content(panel), /今回確認済み/);
       const actions = sandbox.carryoverActions({separate_checks: true, from_visit_id: 1}, visit, () => {});
       assert.doesNotMatch(content(actions), /確かめた/);
       assert.match(content(actions), /範囲ごと/);

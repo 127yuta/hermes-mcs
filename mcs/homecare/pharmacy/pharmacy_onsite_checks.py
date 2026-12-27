@@ -3,6 +3,7 @@ import json
 import sqlite3
 import time
 
+import homecare_carryovers
 import homecare_links
 import homecare_records as records
 import homecare_scope
@@ -54,25 +55,59 @@ def _decisions(db, visit):
     return {row["scope_key"]: dict(row) for row in rows}
 
 
+def _previous_scopes(db, visit, questions):
+    """Only a signed decision on the same evidence from a still-valid, earlier visit can travel."""
+    keys = [key for key, row in questions.items() if row.get("multiple") and row["order"] == "earlier"]
+    if not keys:
+        return {}
+    target = homecare_visits.visit(db, visit["visit_id"])
+    rows = db.execute("""
+        SELECT c.*,s.name AS actor_name,v.visit_date,v.status,v.actual_start_time,
+               v.actual_end_time,v.actual_end_next_day FROM pharmacy_onsite_checks c
+        JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
+            AND v.staff_id=c.actor AND v.status!='cancelled'
+            AND (v.version=c.visit_version OR (v.status='done' AND EXISTS (
+                SELECT 1 FROM visit_carryover_results r JOIN visit_carryover_marks m USING(mark_id)
+                WHERE r.carryover_id=c.carryover_id AND r.visit_id=c.visit_id AND r.action='carried'
+                    AND m.visit_version=c.visit_version)))
+        JOIN staff s ON s.staff_id=c.actor
+        WHERE c.patient_id=? AND c.visit_id!=? AND c.source_kind='carryover'
+            AND c.scope_key IN (SELECT value FROM json_each(?))
+        ORDER BY v.visit_date,v.actual_start_time,c.check_id""",
+        (visit["patient_id"], visit["visit_id"], json.dumps(keys)))
+    prior = {}
+    for old in rows:
+        if homecare_carryovers.earlier_visit(old, target):
+            prior[old["scope_key"]] = dict(old)
+    return prior
+
+
 def _material(db, visit, ctx):
     patient = visit["patient_id"]
     questions, missing, support = sources.material(db, patient, visit, ctx)
     try:
         selected = _decisions(db, visit)
+        earlier = _previous_scopes(db, visit, questions)
     except sqlite3.OperationalError:
         missing.append("methods")
-        selected = {}
+        selected, earlier = {}, {}
     answers.candidates(db, visit, questions, ctx)
     phones = answers.phone_answers(db, patient, questions, missing)
     for key, row in questions.items():
         previous = selected.get(key)
         row["version"] = previous["version"] if previous else 0
         row["reason"] = "現物の場所と状態を確認するため" if row["physical"] else ""
+        legacy = row.pop("legacy_key", None)
+        previous = previous or selected.get(legacy)
         prior = selected.get(row.pop("prior_key", None))
         if not previous and not row.get("reviews") and prior and prior["action"] in ("missed", "other"):
             previous = prior
+        old = earlier.get(key)
+        if not previous and old and old["action"] in ("checked", "missed", "other"):
+            row["previous_day"] = old["visit_date"]
+            previous = old
         if previous:
-            if previous["visit_version"] == visit["version"] and previous["actor"] == visit["staff_id"]:
+            if "previous_day" in row or (previous["visit_version"] == visit["version"] and previous["actor"] == visit["staff_id"]):
                 row.update(methods=json.loads(previous["methods"]), reason=previous["reason"],
                            action=previous["action"], carryover_id=previous["carryover_id"],
                            note=previous["note"], recorded_by=previous["actor_name"], recorded_at=previous["created_at"])

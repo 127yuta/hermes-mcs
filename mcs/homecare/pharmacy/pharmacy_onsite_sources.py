@@ -41,6 +41,7 @@ def _carryovers(db, patient, visit):
             old = payload_hash([row["from_visit_version"], row["target_version"], prior.get("mark_id", 0),
                                 row["version"] - 1, row["order"], bool(prior.get("recheck"))])
             question["prior_key"] = _question("carryover", row["carryover_id"], old, "", "", "")["key"]
+        question["_recheck_id"] = next((m["mark_id"] for m in reversed(marks) if m["recheck"]), 0)
         yield question
 
 
@@ -62,55 +63,92 @@ def _observations(observations, day):
                             reported_by=row["source"], result=row["result"])
 
 
-def _reviews(db, patient, day, carryovers, ctx):
-    params = {"patient": patient, "planned": "previsit"}
+def _review_events(db, patient, carryovers, ctx, *, dated):
+    params = {"patient": patient, "planned": "previsit" if dated else "1"}
     if carryovers:
-        params["carryovers"] = ",".join(carryovers)
+        params["carryovers"] = ",".join(map(str, carryovers))
     offset = 0
     while True:
         page = pharmacy_outcomes.read(db, {**params, "offset": offset}, ctx)
         for proposal in page["items"]:
-            reply = {key: proposal.get(key) for key in ("inquiry_id", "inquiry_version", "channel", "status",
-                                                        "answered_at", "answer", "answer_source")}
+            if proposal.get("status") == "rejected":
+                continue
             for event in proposal["history"]:
-                if event["replaced_by"] or proposal.get("status") == "rejected":
-                    continue
-                linked = carryovers.get(str(event["carryover_id"]))
-                if event["stale"]:
-                    if linked and reply["answered_at"]:
-                        linked.setdefault("older_answers", {})[str(reply["inquiry_id"])] = reply
-                    continue
-                if linked:
-                    # The same handover, reached through a second route, is still one question.
-                    linked.setdefault("reviews", []).append({"reply": reply, **{
-                        k: event[k] for k in ("inquiry_id", "outcome_id", "version", "prescription_id", "position",
-                                              "kind", "use_id", "review_on", "drug_name", "evidence")}})
-                elif event["review_on"] and event["review_on"] <= day:
-                    scope = {k: event[k] for k in ("inquiry_id", "inquiry_version", "prescription_id",
-                                                   "position", "use_id", "review_on")}
-                    if event["kind"] == "use":
-                        scope["use_id"] = event["outcome_id"]
-                    yield _question("outcome", event["outcome_id"], event["version"],
-                                    event["drug_name"] or proposal["target_drug"] or "提案後の再評価",
-                                    event["evidence"], event["review_on"], scope=scope, actor_name=event["evaluator"], reply=reply)
+                if not event["replaced_by"]:
+                    yield proposal, event
         if not page["more"]:
             return
         offset += len(page["items"])
 
 
+def _reviews(db, patient, day, carryovers, ctx):
+    for proposal, event in _review_events(db, patient, carryovers, ctx, dated=True):
+        reply = {key: proposal.get(key) for key in ("inquiry_id", "inquiry_version", "channel", "status",
+                                                    "answered_at", "answer", "answer_source")}
+        linked = carryovers.get(str(event["carryover_id"]))
+        if event["stale"]:
+            if linked and reply["answered_at"]:
+                linked.setdefault("older_answers", {})[str(reply["inquiry_id"])] = reply
+            continue
+        if linked is not None:
+            # The same handover, reached through a second route, is still one question.
+            linked.setdefault("reviews", []).append({"reply": reply, **{
+                k: event[k] for k in ("inquiry_id", "outcome_id", "version", "prescription_id", "position",
+                                      "kind", "use_id", "review_on", "drug_name", "evidence")}})
+        elif event["review_on"] and event["review_on"] <= day:
+            scope = {k: event[k] for k in ("inquiry_id", "inquiry_version", "prescription_id",
+                                           "position", "use_id", "review_on")}
+            if event["kind"] == "use":
+                scope["use_id"] = event["outcome_id"]
+            yield _question("outcome", event["outcome_id"], event["version"],
+                            event["drug_name"] or proposal["target_drug"] or "提案後の再評価",
+                            event["evidence"], event["review_on"], scope=scope, actor_name=event["evaluator"], reply=reply)
+
+
+def _scope(event):
+    use = event["outcome_id"] if event["kind"] == "use" else event["use_id"]
+    return event["inquiry_id"], event["prescription_id"], event["position"], use, event["review_on"]
+
+
+def _group_reviews(row):
+    groups = {}
+    for event in row.get("reviews", []):
+        groups.setdefault(_scope(event), []).append(event)
+    return groups
+
+
+def carryover_scopes(db, patient, keys):
+    """A generic check cannot cover independent scopes. Never expose a disabled module's evidence."""
+    if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='pharmacy_intervention_outcomes'").fetchone():
+        return set()
+    grouped = {}
+    try:
+        for _, event in _review_events(db, patient, keys, None, dated=False):
+            key = event["carryover_id"]
+            if key in keys and not event["stale"]:
+                grouped.setdefault(key, set()).add(_scope(event))
+    except (sqlite3.OperationalError, OSError):
+        return keys
+    return {key for key, scopes in grouped.items() if len(scopes) > 1}
+
+
 def _split_scopes(questions, carryovers):
     """Keep independent uses/lines separate even when they reference the same handover."""
     for row in carryovers.values():
-        groups = {}
-        for event in row.get("reviews", []):
-            use = event["outcome_id"] if event["kind"] == "use" else event["use_id"]
-            scope = (event["inquiry_id"], event["prescription_id"], event["position"], use, event["review_on"])
-            groups.setdefault(scope, []).append(event)
+        groups = _group_reviews(row)
+        epoch = row.pop("_recheck_id", 0)
         if not groups:
             continue
         del questions[row["key"]]
         for scope, evidence in groups.items():
-            key = payload_hash([row["key"], scope, [(e["outcome_id"], e["version"]) for e in evidence]])
+            editions = [(e["outcome_id"], e["version"]) for e in evidence]
+            key = payload_hash([row["key"], scope, editions])
+            if len(groups) > 1:
+                # A sibling's carried mark changes the handover version but not this use. A correction
+                # to the source, evidence or order still retires its result. Keep old per-visit keys readable.
+                row["legacy_key"] = key
+                key = payload_hash(["split", row["id"], row["from_version"], row["order"], epoch, scope, editions])
+                row["carried_note"] = ""
             questions[key] = dict(row, key=key, reviews=evidence, reply=evidence[0]["reply"], multiple=len(groups) > 1, scope={
                 "inquiry_id": scope[0], "prescription_id": scope[1], "position": scope[2],
                 "use_id": scope[3], "review_on": scope[4]})

@@ -29,8 +29,8 @@ function onsiteAnswer(row) {
     "照会への回答。今回の確認は別に記録します。"].join("　"));
   for (const old of Object.values(row.older_answers || {})) info.push([old.answered_at, old.answer_source,
     old.answer, "照会の版が変わったため、元の対象を再確認してください。"].join("　"));
-  if (row.action && row.action !== "plan") info.push([ONSITE_ACTIONS[row.action], row.recorded_by,
-    postTime(row.recorded_at), row.note].join("　"));
+  if (row.action && row.action !== "plan") info.push([row.previous_day && row.previous_day + "の訪問",
+    ONSITE_ACTIONS[row.action], row.recorded_by, postTime(row.recorded_at), row.note].filter(Boolean).join("　"));
   if (row.carried_note && row.carried_note !== row.note) info.push("今回の持越し　" + row.carried_note);
   return info.join("\n");
 }
@@ -313,11 +313,12 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         "を取得できませんでした。", "state-note", {role: "status"}));
       if (!data.items.length) panel.append(el("p", data.missing.length ? "取得できた範囲に用件はありません。" :
         "この訪問に該当する用件はありません。", "hc-quiet"));
-      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []]]);
+      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []], ["前の訪問で確認済み", []]]);
       let target;
       for (const row of data.items) {
         const remote = row.methods.includes("remote") && !row.methods.some(key => key === "physical" || key === "present");
-        const group = row.action === "checked" ? "今回確認済み" : row.answered ? "電話で回答済み" :
+        const group = row.action === "checked" ? (row.previous_day ? "前の訪問で確認済み" : "今回確認済み") :
+          row.answered ? "電話で回答済み" :
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
         const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff,
@@ -328,7 +329,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       }
       for (const [label, lines] of groups) if (lines.length) {
         const count = label + "　" + lines.length + "件";
-        if (["電話・薬局で可", "電話で回答済み", "今回確認済み"].includes(label)) panel.append(el("details", null, "hc-details", {open: !!target && lines.some(l => l.contains(target))},
+        if (["電話・薬局で可", "電話で回答済み", "今回確認済み", "前の訪問で確認済み"].includes(label)) panel.append(el("details", null, "hc-details", {open: !!target && lines.some(l => l.contains(target))},
           el("summary", count), ...lines));
         else panel.append(el("strong", count), ...lines);
       }

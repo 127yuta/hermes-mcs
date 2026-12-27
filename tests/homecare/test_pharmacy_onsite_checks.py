@@ -244,3 +244,121 @@ def test_reply_hints_share_one_patient_snapshot_and_never_adopt_candidates(db):
     assert requests[0]["reply"]["candidates"]["count"] == 1
     assert requests[0]["reply"]["candidates"] == requests[1]["reply"]["candidates"]
     assert requests[2]["reply"]["candidates"] == {"state": "missing"}
+
+
+def _generic_check(db, params, key, registry):
+    body = dict(visit=params["visit"], actor=params["actor"], action="checked", carryover=key)
+    return homecare_api.write(db, "visit_carryover.mark", body, registry=registry, allowed=None)
+
+
+def _two_uses(db):
+    import pharmacy_prescriptions
+    from rx_testkit import line
+
+    params = _setup(db)
+    key = int(_read(db, params)["items"][0]["id"])
+    patient = params["patient"]
+
+    def write(op, **fields):
+        return homecare_api.write(db, "pharmacy/" + op, dict(actor=params["actor"], **fields),
+                                  **_context(params))["record"]
+
+    rid = pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-12-01",
+                                       "lines": [line("合成薬A", days=7)]}, actor=params["actor"])["prescription_id"]
+    inquiry = write("inquiry.save", values=dict(patient_id=patient, prescription_id=rid, kind="proposal", category="residual",
+                    target_drug="合成薬A", content="合成の提案", rationale="合成の根拠", channel="phone", to_whom="合成医"))
+    ident = inquiry["inquiry_id"]
+    write("inquiry.send", id=ident, expected_version=1, sent_at="2026-12-01T10:00")
+    write("inquiry.answer", id=ident, expected_version=2, answered_at="2026-12-01T11:00",
+          answer="合成の回答", answer_source="合成医")
+    for version, at in enumerate(("12:00", "18:00")):
+        write("outcome.record", id=ident, patient=patient, inquiry_version=3, target_version=1, reflection_version=None,
+              expected_version=version, carryover_id=key, values=dict(kind="use", result="used", source_kind="direct",
+              observed_at="2026-12-01T" + at, precision="minute", informant="本人", evidence="合成の使用記録",
+              position=1, prescription_id=rid))
+    return params, key
+
+
+def test_split_checks_survive_another_visit_but_not_a_cancelled_one(db):
+    params, key = _two_uses(db)
+    inactive = kit.homecare_modules.Registry([], bundled=kit.REGISTRY.bundled)
+    first, second = _read(db, params)["items"]
+    for item in (first, second):
+        _write(db, params, _body(params, item, action="plan", methods=["self"]))
+    first, second = _read(db, params)["items"]
+    _write(db, params, _body(params, first, action="checked", note="昼だけ確認"))
+    for registry in (kit.REGISTRY, inactive):
+        result = homecare_api.read(db, "visit-carryovers", {"patient": params["patient"], "target": params["visit"]},
+                                   registry=registry)
+        assert result["items"][0]["separate_checks"]
+        assert "合成の使用記録" not in str(result)
+        with _reject(Conflict):
+            _generic_check(db, params, key, registry)
+    missed = _body(params, second, action="missed", note="夕は家族が不在")
+    _write(db, params, missed)
+    assert _write(db, params, missed)["record"]["carryover_id"] == key
+    marks = homecare_carryovers.for_patient(db, params["patient"])[0]["marks"]
+    assert [(mark["action"], mark["note"]) for mark in marks] == [("carried", "夕は家族が不在")]
+    later = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=params["patient"], staff_id=params["actor"],
+                                    visit_date="2026-12-03", kind="pharmacy.home_visit"), actor=params["actor"])
+    future = {**params, "visit": later["visit_id"], "version": later["version"]}
+    a, b = _read(db, future)["items"]
+    assert (a["action"], b["action"]) == ("checked", "missed")
+    assert a["note"] == "昼だけ確認" and b["note"] == "夕は家族が不在"
+    assert a["previous_day"] == b["previous_day"] == "2026-12-02"
+    with _reject(Conflict):
+        _generic_check(db, future, key, kit.REGISTRY)
+    # Cancel the prior visit while this form is open. Its scoped answers cannot complete the later appointment.
+    homecare_visits.update(db, kit.REGISTRY, params["visit"], {"status": "cancelled"},
+                           actor=params["actor"], expected_version=params["version"])
+    with _reject(Conflict):
+        _write(db, future, _body(future, b, action="checked", note="夕を確認"))
+    updated = _read(db, future)["items"]
+    assert all(not row.get("action") and not row.get("carried_note") for row in updated)
+
+
+def test_generic_check_stays_available_without_linked_scopes_and_fails_closed_on_read_error(db):
+    params = _setup(db)
+    key = int(_read(db, params)["items"][0]["id"])
+    with patch.object(sources.pharmacy_outcomes, "read", side_effect=sqlite3.OperationalError()):
+        with _reject(Conflict):
+            _generic_check(db, params, key, kit.REGISTRY)
+    assert _generic_check(db, params, key, kit.REGISTRY)["mark"]["action"] == "checked"
+
+
+def test_completed_visit_keeps_each_reason_until_the_remaining_use_is_confirmed(db):
+    params, key = _two_uses(db)
+    for row in _read(db, params)["items"]:
+        _write(db, params, _body(params, row, action="plan", methods=["self"]))
+    a, b = _read(db, params)["items"]
+    _write(db, params, _body(params, a, action="checked", note="昼だけ確認"))
+    _write(db, params, _body(params, b, action="missed", note="夕は家族が不在"))
+    homecare_visits.update(db, kit.REGISTRY, params["visit"], {"status": "done"},
+                           actor=params["actor"], expected_version=params["version"])
+    later = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=params["patient"], staff_id=params["actor"],
+                                    visit_date="2026-12-03", kind="pharmacy.home_visit"), actor=params["actor"])
+    future = {**params, "visit": later["visit_id"], "version": later["version"]}
+    a, b = _read(db, future)["items"]
+    assert a["action"] == "checked" and b["action"] == "missed" and b["note"] == "夕は家族が不在"
+    _write(db, future, _body(future, b, action="checked", note="夕も確認"))
+    marks = homecare_carryovers.for_patient(db, params["patient"])[0]["marks"]
+    assert [(m["carryover_id"], m["action"]) for m in marks] == [(key, "carried"), (key, "checked")]
+    assert not _read(db, future)["items"]
+
+
+def test_uninstalled_module_does_not_block_a_core_check(db):
+    from contextlib import closing
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    import homecare_store
+
+    inactive = kit.homecare_modules.Registry([], bundled=kit.REGISTRY.bundled)
+    with TemporaryDirectory() as folder, closing(homecare_store.connect(Path(folder) / "core.db", inactive.modules)) as core:
+        actor, patient = kit.staff_and_patient(core, qualifications=("core.clerk",))
+        visits = [homecare_visits.create(core, inactive, dict(patient_id=patient, staff_id=actor, visit_date=day,
+                  kind="core.other"), actor=actor)["visit_id"] for day in ("2026-12-01", "2026-12-02")]
+        key = homecare_carryovers.add(core, visits[0], {"body": "合成の確認"}, actor=actor)["carryover_id"]
+        result = homecare_api.read(core, "visit-carryovers", {"patient": patient, "target": visits[1]}, registry=inactive)
+        assert not result["items"][0].get("separate_checks")
+        assert _generic_check(core, dict(visit=visits[1], actor=actor), key, inactive)["mark"]["action"] == "checked"

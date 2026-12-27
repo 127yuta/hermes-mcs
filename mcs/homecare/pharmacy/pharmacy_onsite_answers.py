@@ -61,9 +61,9 @@ def _handover(db, visit, row, action, note, peers):
     key = int(row["id"])
     if row["order"] != "earlier":
         raise records.InvalidFields(["visit"])
-    if row.get("multiple") and (not checked or any(
+    if checked and row.get("multiple") and any(
             other["key"] != row["key"] and other["source"] == "carryover" and other["id"] == row["id"]
-            and other.get("action") != "checked" for other in peers.values())):
+            and other.get("action") != "checked" for other in peers.values()):
         return key
     if checked or not row["carried_here"]:
         homecare_carryovers.mark(db, key, visit["visit_id"], {
