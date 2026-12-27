@@ -197,6 +197,15 @@ def snapshot_for_demo(folder):
                                        project_id=pid, message_id=mid,
                                        meta={"hash": digest, sample.VERSION_KEY: sample.CURRENT_VERSION,
                                              "projection_version": sample.PROJECTION_VERSION})
+            # Newer ledgers bind derived rosters to the file that created them. Only remove
+            # this fixture's own marker. The public seed gate still rejects any other state.
+            if ledger.db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='member_directory_state'").fetchone():
+                from mcs_util import payload_hash
+
+                info = path.stat()
+                source = payload_hash([info.st_dev, info.st_ino, getattr(info, "st_birthtime", None)])
+                ledger.db.execute("DELETE FROM member_directory_state WHERE project_id=-1 AND artifact_id IS NULL "
+                                  "AND content IS NULL AND digest=?", (source,))
         return sample.publish_snapshot(str(path), str(folder / "public"))
     finally:
         ledger.close()
