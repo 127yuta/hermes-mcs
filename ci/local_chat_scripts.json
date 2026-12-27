@@ -6732,7 +6732,8 @@
     "rxMatchButton",
     "rxMatchDialog",
     "rxMatchScope",
-    "rxMatchSummary"
+    "rxMatchSummary",
+    "rxReconcileActions"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6749,6 +6750,7 @@
      "careScopeGuard",
      "dayLabel",
      "hc",
+     "hcPost",
      "scopeAllowsPatient"
     ],
     "pharmacy_parts.js": [

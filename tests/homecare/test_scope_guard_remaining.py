@@ -119,7 +119,8 @@ def test_every_write_op_carries_a_scope_decision():
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
               "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
-              "prescription.scan", "prescription.scan-start"}
+              "prescription.scan", "prescription.scan-start",
+              "prescription.reconcile-preview", "prescription.reconcile"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
@@ -162,6 +163,11 @@ def test_direct_patient_writes_are_refused_outside_the_scope(world):
         # #1429: 写真の経路の後半も、範囲の外の患者には片を足さない
         ("prescription.scan", {"actor": actor, "patient_id": outside, "symbols": [], "unreadable": 0}),
         ("prescription.scan-start", {"actor": actor, "patient_id": outside, "read_ids": []}),
+        ("prescription.reconcile-preview", {"actor": actor, "patient_id": outside, "expected_patient_version": 1,
+                                            "action": "hold", "read_id": "invalid"}),
+        ("prescription.reconcile", {"actor": actor, "patient_id": outside, "expected_patient_version": 1,
+                                    "action": "hold", "read_id": "invalid", "request_key": "k" * 24,
+                                    "expected_digest": "0" * 64}),
     )
     for op, body in probes:
         with pytest.raises(ValueError, match="project_not_allowed"):

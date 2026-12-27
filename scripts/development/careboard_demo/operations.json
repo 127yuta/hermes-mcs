@@ -117,6 +117,7 @@
     "GET api/hc/pharmacy/coverage-on",
     "GET api/hc/pharmacy/coverages",
     "GET api/hc/pharmacy/discharge",
+    "GET api/hc/pharmacy/dispensing-sources",
     "GET api/hc/pharmacy/dispensing.board",
     "GET api/hc/pharmacy/dispensing.by-visits",
     "GET api/hc/pharmacy/dispensing.order",
@@ -541,6 +542,8 @@
     "POST api/hc/document.suggest",
     "POST api/hc/inference.cancel",
     "POST api/hc/inference.start",
+    "POST api/hc/pharmacy/prescription.reconcile",
+    "POST api/hc/pharmacy/prescription.reconcile-preview",
     "POST api/hc/pharmacy/prescription.scan",
     "POST api/hc/pharmacy/prescription.scan-discard",
     "POST api/hc/pharmacy/prescription.scan-start"

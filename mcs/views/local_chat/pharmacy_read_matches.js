@@ -146,3 +146,67 @@ function rxMatchDialog(patientId, {matches = [], more, reading, issued, target, 
   else (list.querySelector("button") || close).focus();
   return dialog;
 }
+
+// Q18: 既存処方を開く（純粋閲覧）・調剤資料として保留・既存処方へ照合記録・資料履歴からの解除/取消/復元を
+// 同じ画面の権限境界の中で実行する。新規処方の登録や調剤作業は増やさない。
+function rxReconcileActions({patientId, patientVersion, readId = null, source = null, match = null,
+    canClinical = false, onDone = null, isCurrent = () => true}) {
+  const box = el("div", null, "rx-reconcile-actions");
+  const status = el("p", "", "hc-quiet", {role: "status"});
+  const run = async (action, extra = {}) => {
+    if (!isCurrent()) return;
+    status.textContent = "確認しています…";
+    try {
+      const base = {patient_id: patientId, expected_patient_version: patientVersion, action, ...extra};
+      if (readId) base.read_id = readId;
+      else if (source) {
+        base.read_source_id = source.read_source_id;
+        base.expected_version = source.version;
+      }
+      const preview = await hcPost("pharmacy/prescription.reconcile-preview", base);
+      if (!isCurrent()) return;
+      if (!preview?.digest) {
+        status.textContent = "組合せを確定してから記録してください。";
+        return;
+      }
+      const key = `${Date.now()}-${Math.random().toString(16).slice(2).padEnd(16, "0")}`;
+      const saved = await hcPost("pharmacy/prescription.reconcile",
+        {...base, expected_digest: preview.digest, request_key: key});
+      if (!isCurrent()) return;
+      status.textContent = action === "hold" ? "調剤資料として保留しました（処方・調剤作業は増えていません）。" :
+        action === "link" ? "既存の処方へ調剤資料を関連付けました。" :
+        action === "unlink" ? "調剤資料の関連付けを解除しました。" :
+        action === "void" ? "調剤資料を取り消しました。" : "調剤資料を復元しました。";
+      onDone?.(saved?.record || null, action);
+    } catch (error) {
+      if (!isCurrent()) return;
+      status.textContent = error?.message || "操作を完了できませんでした。最新の状態を確認してください。";
+    }
+  };
+  if (readId) {
+    box.append(el("button", "調剤資料として保留", "text-button", {type: "button", onclick: () => run("hold")}));
+  }
+  if (canClinical && match && match.kind === "prescription") {
+    box.append(el("button", "この処方と照合して記録", "text-button", {
+      type: "button",
+      onclick: () => run("link", {prescription_id: match.id, prescription_version: match.version,
+        pairs: match.pairs || []}),
+    }));
+  }
+  if (canClinical && source) {
+    if (source.state === "linked") {
+      box.append(el("button", "関連を解除", "text-button", {type: "button",
+        onclick: () => run("unlink", {reason: "wrong_link"})}));
+    }
+    if (source.state !== "voided") {
+      box.append(el("button", "資料を取り消す", "text-button", {type: "button",
+        onclick: () => run("void", {reason: "duplicate"})}));
+    } else {
+      box.append(el("button", "資料を復元", "text-button", {type: "button",
+        onclick: () => run("restore", {reason: "voided_in_error"})}));
+    }
+  }
+  box.append(status);
+  return box;
+}
+

@@ -1,0 +1,11 @@
+{
+  "id": "1617-q18-q20-reconcile-ui-e2e",
+  "category": "feat",
+  "summary": "調剤資料の履歴取得・保留・既存処方照合APIを正式ルートとして登録し、1画面から権限別に保留・照合・解除・取消・復元を実行できるUI部品と、手帳全経路の通し検証（二重登録・競合・権限・読取停止後の継続）を追加した。",
+  "issues": [1617, 1619],
+  "files": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_read_matches.js",
+    "scripts/development/careboard_demo/operations.json"
+  ]
+}
