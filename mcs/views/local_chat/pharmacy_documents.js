@@ -1022,7 +1022,13 @@ documentKinds["pharmacy.visit_report"].open = visitReportMaker;
 // Build the local preview as text. Reuse the print tray, so the current page and patient list stay off paper.
 function pharmacyDocument(doc, trigger) {
   const head = [{text: doc.watermark || "確定済み", className: doc.watermark ? "draft-label" : ""}];
-  return showPrintPreview(doc.title, trigger, carePaper({title: doc.title, head, rows: doc.fields, watermark: doc.watermark}));
+  if (doc.plan_id && doc.as_of) {
+    const patient = doc.fields.find(([key]) => key === "患者")?.[1];
+    head.push({text: [patient, "患者ID " + doc.patient_id, "計画 " + doc.plan_id, "第" + doc.version + "版",
+      "資料の基準日 " + doc.as_of].join(" ・ ")});
+  }
+  return showPrintPreview(doc.title, trigger, carePaper({title: doc.title, head, rows: doc.fields, watermark: doc.watermark,
+    className: doc.plan_id ? "pharmacy-document care-paper" : "pharmacy-document"}));
 }
 function planRef(plan) {
   return `計画 ${plan.plan_id} ・ 第${plan.version}版 ・ ${plan.status === "confirmed" ? "確定済み" : "下書き"}`;
@@ -1030,7 +1036,7 @@ function planRef(plan) {
 function planDocumentAction(patientId, plan, reload) {
   const draft = plan.status === "draft";
   const label = draft ? "下書きの書面を確認" : "書面を確認";
-  const source = "病名・保険・処方・担当者は現在の台帳から補っています。";
+  const source = "現在の資料で再作成します。病名・保険・処方・担当者は現在の台帳の内容です。";
   const matches = doc => doc?.patient_id === patientId && doc.plan_id === plan.plan_id &&
     doc.version === plan.version && doc.confirmed === !draft && Boolean(doc.watermark) === draft &&
     doc.digest && doc.fields?.length;
@@ -1051,24 +1057,56 @@ function planDocumentAction(patientId, plan, reload) {
         return doc && el("div", null, "pharmacy-record-text", el("p", source, "hc-quiet"), kv(doc.fields));
       }, reload));
   }
-  const action = recordActions(`${planRef(plan)}の書面`, reload);
+  let pending = null, checking = false;
+  const action = recordActions(`${planRef(plan)}の書面`, async () => {
+    if (!pending) return reload();
+    if (checking || !pending.current()) return;
+    checking = true;
+    try {
+      const {receipt} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId, plan_id: plan.plan_id,
+        version: plan.version, issue_key: pending.key, actor: pending.actor});
+      if (!action.box.isConnected || !pending.current()) return;
+      if (receipt === null) {
+        // A delayed first write may still arrive. The next decision reuses its key.
+        action.message.textContent = "発行記録はまだありません。同じ内容で再度、発行を確認できます。";
+        action.controls.disabled = false;
+        print.focus();
+      } else if (receipt?.output_id && receipt.digest === pending.digest) {
+        action.message.textContent = `発行済みです（記録 ${receipt.output_id}）。印刷や提供の結果は確認できません。`;
+        action.message.focus();
+      } else throw new Error("receipt");
+    } catch {
+      if (action.box.isConnected && pending.current()) showNotice("発行結果を確認できません。もう一度、画面を更新してください。");
+    } finally {checking = false;}
+  });
   const print = el("button", label, "text-button", {type: "button"});
   const stale = "計画か台帳の内容が変わりました。書面は発行していません。表示を更新して内容を確認してください。";
   // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
   const closed = () => print.closest("details")?.open === false;
   print.onclick = () => action.submit(async () => {
+    const current = careScopeGuard();
+    if (pending && !pending.current()) return {notice: "操作する職員か範囲が変わりました。発行履歴を確認してください。"};
     const doc = await read();
     if (closed()) return {notice: "計画を閉じたため、発行していません。"};
-    if (!doc) return {notice: stale, stale: true};
-    return {
+    if (!doc || (pending && pending.digest !== doc.digest)) return {notice: stale, stale: true};
+    const key = pending?.key || doc.issue_key, actor = hc.actor;
+    const request = {
       op: "pharmacy/care-plan-document.issue",
       body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest},
-      review: {title: draft ? "下書きの書面を確認" : "計画書の内容を確認",
+      blocked: () => closed() || !current() || !canWriteNonclinical() ? "対象が変わったため、発行していません。" : "",
+      failure: error => {
+        if (!key || error.code !== "outcome_unknown") return error.message;
+        pending = {key, actor, current, digest: doc.digest};
+        return "発行したか確認できません。画面を更新して先に発行記録を確認してください。";
+      },
+      review: {controls: [], title: draft ? "下書きの書面を確認" : "計画書の内容を確認",
         fields: [rxPatient(patientId), ["対象", planRef(plan)], ...doc.fields.map(([k, v]) => [k === "患者" ? "書面の氏名" : k, v])],
-        description: source + "印刷を取り消しても発行記録は残ります。",
+        description: source + (doc.as_of ? "資料の基準日 " + doc.as_of + "。" : "") +
+          "印刷を取り消しても発行記録は残ります。印刷・PDF保存や提供の完了は記録しません。",
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {
+        pending = null;
         if (!matches(issued) || issued.digest !== doc.digest) {
           action.message.textContent = "発行結果を確認できません。再発行せず、画面を更新してください。";
           action.controls.disabled = true;
@@ -1083,7 +1121,13 @@ function planDocumentAction(patientId, plan, reload) {
         pharmacyDocument(issued, print);
       }
     };
-  });
+    if (!doc.review) return request;
+    if (!key || doc.review.digest !== doc.digest) return {notice: stale, stale: true};
+    request.body.issue_key = key;
+    request.body.expected_actor = actor;
+    request.verify = data => matches(data?.document) && data.document.digest === doc.digest && !!data.document.output_id;
+    return documentReview.withChecks({values: plan}, doc.review, request);
+  }, {guard: careScopeGuard()});
   action.controls.append(print);
   return action.box;
 }

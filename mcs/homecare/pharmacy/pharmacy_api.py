@@ -362,8 +362,12 @@ def _read_care_plan_document(db, params, ctx):
     patient_id = params.get("patient_id")
     if not patient_id:
         raise ValueError("bad_request")
+    if "issue_key" in params:
+        actor = (ctx.actor_context or {}).get("staff_id") or _id(params.get("actor"))
+        return {"receipt": plan_document.issue_status(
+            db, _id(patient_id), _id(params.get("plan_id")), _id(params.get("version")), actor, params["issue_key"])}
     return {"document": plan_document.render_html(
-        db, ctx.registry, _id(patient_id), use_draft=params.get("draft") == "1",
+        db, ctx.registry, _id(patient_id), allowed=ctx.allowed, use_draft=params.get("draft") == "1",
         plan_id=_id(params["plan_id"]) if "plan_id" in params else None,
         expected_version=_id(params["version"]) if "version" in params else None)}
 
@@ -372,6 +376,8 @@ def _read_care_plan_materials(db, params, ctx):
     patient_id = _id(params.get("patient"))
     if params.get("summary") == "1":
         return {"available": plan_document.material_availability(db, patient_id)}
+    if params.get("summary") == "review":
+        return {"materials": plan_document.review_materials(db, patient_id)}
     return {"materials": plan_document.draft_materials(db, ctx.registry, patient_id)}
 
 
@@ -391,7 +397,8 @@ def _read_care_plan_revisions(db, params, ctx):
     if "version" in params or "patient_id" in params or "revision_id" in params:
         care_plans.versioned(db, plan_id, _id(params.get("version")), patient_id=_id(params.get("patient_id")))
     if "revision_id" in params:
-        return {"revision": care_plans.revision(db, plan_id, _id(params.get("revision_id")))}
+        revision = care_plans.revision(db, plan_id, _id(params.get("revision_id")))
+        return {"revision": revision, "outputs": plan_document.revision_outputs(db, revision)}
     return {"revisions": care_plans.revisions(db, plan_id)}
 
 
@@ -1266,10 +1273,17 @@ def _write_report_provided(db, body, op, ctx):
 
 def _write_care_plan_document_issue(db, body, op, ctx):
     actor = ctx.actor
+    if not body.get("plan_id") or not body.get("expected_digest"):
+        raise Conflict("version_conflict")
+    if ("issue_key" in body or "expected_actor" in body) and _id(body.get("expected_actor")) != actor:
+        raise Conflict("version_conflict")
+    if type(body.get("draft", False)) is not bool:
+        raise ValueError("bad_request")
     return {"document": plan_document.issue(
         db, ctx.registry, _id(body.get("patient")), actor=actor, use_draft=bool(body.get("draft")),
         plan_id=_id(body["plan_id"]) if "plan_id" in body else None, expected_version=body.get("expected_version"),
-        expected_digest=body.get("expected_digest"))}
+        expected_digest=body.get("expected_digest"), expected_check=body.get("expected_check"),
+        checked=body.get("checked"), issue_key=body.get("issue_key"), allowed=ctx.allowed)}
 
 
 def _write_care_plan_create(db, body, op, ctx):
@@ -1278,25 +1292,34 @@ def _write_care_plan_create(db, body, op, ctx):
         return {"record": care_plans.create_tx(db, body.get("values"), actor=actor)}
 
 
+def _selected_plan(db, body):
+    plan_id = _id(body.get("id"))
+    if "patient" in body:
+        care_plans.versioned(db, plan_id, body.get("expected_version"), patient_id=_id(body["patient"]))
+    return plan_id
+
+
 def _write_care_plan_update(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": care_plans.update_tx(db, _id(body.get("id")), body.get("values"),
-                                               expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": care_plans.update_tx(db, _selected_plan(db, body), body.get("values"),
+                                               expected_version=body.get("expected_version"), actor=actor,
+                                               reviewed_fields=body.get("reviewed_fields"))}
 
 
 def _write_care_plan_confirm(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": care_plans.confirm_tx(db, ctx.registry, _id(body.get("id")),
+        return {"record": care_plans.confirm_tx(db, ctx.registry, _selected_plan(db, body),
                                                 expected_version=body.get("expected_version"), actor=actor)}
 
 
 def _write_care_plan_revise(db, body, op, ctx):
     actor = ctx.actor
     with transaction(db):
-        return {"record": care_plans.revise_tx(db, _id(body.get("id")), body.get("values"),
-                                               expected_version=body.get("expected_version"), actor=actor)}
+        return {"record": care_plans.revise_tx(db, _selected_plan(db, body), body.get("values"),
+                                               expected_version=body.get("expected_version"), actor=actor,
+                                               reviewed_fields=body.get("reviewed_fields"))}
 
 
 def _prescription_result(db, record):

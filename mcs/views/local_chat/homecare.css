@@ -980,6 +980,10 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 }
 .plan-history, .plan-compare, .plan-change { display: grid; min-width: 0; gap: var(--space-8); }
 .plan-compare h4, .plan-change b { margin: var(--space-6) 0 0; font-size: var(--type-16); }
+@media (min-width: 700px) and (min-height: 501px) {
+  .plan-change .kv { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-12); }
+  .plan-change .kv > div { display: block; min-width: 0; }
+}
 .plan-compare .hc-note, .plan-change dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .plan-form .note-group textarea { min-height: 4.5rem; }
 @media (max-width: 1100px) {

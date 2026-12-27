@@ -824,6 +824,28 @@ async function checkElementAttributes() {
     assert.doesNotMatch(content(changes), /同じ値/);
     assert.match(content(run('planInfo({instruction_note: "医師の内容", consent_note: "同意の記録", emergency_doc_on: "2028-02-29"})')),
       /医師の内容[\s\S]*同意の記録[\s\S]*2028-02-29/);
+    {
+      // A concurrent edit changes only untouched fields; the operator decides each overlap.
+      const draft = run("new Map(PLAN_FIELDS.map(([key]) => [key, document.createElement('textarea')]))");
+      const conflicts = document.createElement("div");
+      draft.get("management").value = "合成の手入力";
+      draft.get("frequency").value = "週1回";
+      draft.get("guidance").value = "合成の指導";
+      const before = {management: "初回", frequency: "週1回", guidance: "変更前"};
+      const saved = {management: "合成の最新", frequency: "月1回", guidance: "", plan_id: 8, version: 3, status: "draft"};
+      const unresolved = run("planConflicts")(conflicts, draft, before, saved);
+      assert.equal(draft.get("frequency").value, "月1回");
+      assert.equal(draft.get("management").value, "合成の手入力");
+      assert.equal(unresolved.size, 2);
+      assert.equal(draft.get("management").readOnly, true);
+      button(conflicts, "入力を残す").click();
+      assert.equal(draft.get("management").value, "合成の手入力");
+      assert.equal(draft.get("management").readOnly, false);
+      assert.equal(unresolved.size, 1);
+      button(conflicts, "台帳の内容を使う").click();
+      assert.equal(draft.get("guidance").value, "");
+      assert.equal(unresolved.size, 0);
+    }
     const record = run("pharmacyRecordContents({patient_specific: '見本の確認', leftover_none: 1, leftover: '見本の補足'})");
     assert.match(content(record), /見本の確認/);
     assert.match(content(record), /残薬なし/);
