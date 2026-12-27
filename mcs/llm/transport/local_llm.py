@@ -1368,8 +1368,8 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     deferred by admission (``busy``), whose
     deadline expired before the request was handed to the wire
     (``not_sent``), refused by the connection (``unreachable``) or
-    answered 503 (server not ready) returns ``None`` so callers can
-    defer instead of caching a blind verdict.
+    answered 408, 429 or 503 returns ``None`` so callers can defer.
+    A deadline between candidate formats also leaves the probe incomplete.
     *slot* pins the probe's wire ``id_slot``; ``None`` resolves it via
     :func:`request_slot`, so the per-process ``MCS_LLM_SLOT`` override —
     or the caller's own slot decision — governs probes exactly as it
@@ -1414,12 +1414,12 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     operation_deadline = time.monotonic() + timeout
     if deadline is not None:
         operation_deadline = min(operation_deadline, deadline)
-    attempted = False
     for mode, rf in candidates:
         remaining = operation_deadline - time.monotonic()
         if remaining <= 0:
-            break
-        attempted = True
+            # Earlier replies remain send evidence, never a rejection
+            # of a constraint we had no time to try.
+            return None
         try:
             payload = {"id_slot": id_slot}
             if admission_token is not None:
@@ -1446,9 +1446,11 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             sts = error_out.setdefault("statuses", [])
             if response["status"] not in sts and len(sts) < 8:
                 sts.append(response["status"])
-            if response["status"] == 503:
-                error_out["status"] = 503  # evidence beside kind, never a rewrite
-                return None  # server not ready (model loading): no verdict
+            if response["status"] in (408, 429, 503):
+                # Timeout, throttling or an unavailable server: do not
+                # immediately send another probe or an unconstrained body.
+                error_out["status"] = response["status"]
+                return None
             if response["status"] != 200:
                 continue
             # endpoint health evidence is a completed answer, not any 200:
@@ -1468,9 +1470,7 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             error_out["sent"] = True
             error_out.setdefault("kind", "transport")
             break                   # transport dead — stop probing
-    # a deadline spent before the first send is an unobserved probe —
-    # None defers it like a busy GPU turn, never a cached "plain" verdict
-    return "plain" if attempted else None
+    return "plain"
 
 
 # Shared response-format ladder state. The first rung a caller probes is
@@ -1558,8 +1558,8 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     ``memory`` is keyed by ``(endpoint, model)`` and holds ``(mode, monotonic_ts)``.
     The probe returns ``None`` when it is unobserved or its plain answer is
     unconfirmed by transport, so a stale verdict cannot wave a body through.
-    A plain answer reached past a server error is returned for this call but
-    stored already expired: a 5xx refuses no format, so the next call probes again.
+    A fallback reached past a server error or malformed response is returned
+    for this call but stored already expired: the next call probes again.
     A durable plain rejection short-circuits probing until its cooldown ends."""
     if durable_path is not None and format_key(endpoint, model) in format_rejection_marks(durable_path, retry_s):
         return "plain"
@@ -1597,7 +1597,7 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
         return None
     if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
         return None
-    unproven = mode == "plain" and any(
+    unproven = err_out.get("kind") == "protocol" or any(
         type(status) is int and status >= 500 for status in err_out.get("statuses", ()))
     memory[(endpoint, model)] = (mode, -math.inf if unproven else (clock or time.monotonic)())
     return mode

@@ -247,3 +247,47 @@ def test_plain_verdict_reached_past_a_server_error_is_not_remembered(
     recovered = "object" if schema is None else "schema"
     assert probe() == (recovered if probes_again else "plain")
     assert len(posts) == len(statuses) + probes_again
+
+
+@pytest.mark.parametrize("status,first_mode,expected_posts", [
+    (400, None, ["json_schema"]),  # deadline between formats
+    (408, None, ["json_schema"]),
+    (429, None, ["json_schema"]),
+    (503, None, ["json_schema"]),
+    (200, "plain", ["json_schema"]),  # malformed HTTP 200
+    (500, "object", ["json_schema", "json_object"]),
+])
+def test_transient_probe_failure_recovers_schema_on_next_call(
+        monkeypatch, status, first_mode, expected_posts):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    now = [100.0]
+    monkeypatch.setattr(local_llm.time, "monotonic", lambda: now[0])
+    posts = []
+    memory = {}
+
+    def send(endpoint, method, body, timeout, deadline):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            if status == 400:
+                now[0] = deadline
+            return status, {}, b""
+        text = '{"probe":"schema"}' if posts[-1] == "json_schema" else '{"ok":true}'
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": text}, "finish_reason": "stop"}]}).encode()
+
+    def probe(error):
+        return local_llm.probe_format_cached(
+            local_llm.ENDPOINT, "synthetic", _SCHEMA, memory=memory,
+            client_route="mcs.extract", request_fn=send, error_out=error)
+
+    error = {}
+    assert probe(error) == first_mode
+    assert posts == expected_posts
+    assert error["sent"] is True
+    if first_mode is None:
+        assert not memory
+        assert error["statuses"] == [status]
+    assert probe({}) == "schema"
+    assert posts == [*expected_posts, "json_schema"]
