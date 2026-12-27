@@ -81,6 +81,12 @@ const checkLate = () => withReview(async ({hc, show, respond}) => {
   hc.scope = "all";
   respond(() => ({...data, patient_id: 8}));
   assert.doesNotMatch(content(await show()), /先月|合成の食事記録/);
+  respond(() => ({...data, view_key: "before"}));
+  const prior = await show();
+  respond(({detail}) => ({patient_id: 7, key: detail, view_key: "after", original: {body_text: "残った片方"}}));
+  await button(prior, "原文を開く").onclick(); await settle();
+  assert.doesNotMatch(content(prior), /残った片方|合成の食事記録/);
+  assert.match(content(prior), /画面を更新/);
   respond(() => ({...data, status: "unavailable", items: []}));
   assert.match(content(await show()), /原資料を取得できません/);
   respond(() => ({...data, status: "empty", items: []}));

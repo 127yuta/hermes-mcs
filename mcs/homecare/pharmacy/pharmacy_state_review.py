@@ -147,17 +147,29 @@ def summary(db, patient, ctx, *, observations=None):
     return {k: data[k] for k in ("status", "conflicts", "reviews", "changes")}
 
 
+def _view_key(data):
+    # A still-visible citation must not leave a withdrawn second citation or comparison on screen.
+    return payload_hash([data["patient_id"], data["status"], (data.get("snapshot") or {}).get("generation_id"),
+                         [(row["key"], row["version"]) for row in data["items"]],
+                         [(pair["key"], pair["version"]) for pair in data["pairs"] if pair.get("resolution")],
+                         [(check["key"], check["status"]) for check in data["reviews"]],
+                         [change["key"] for change in data["changes"]]])
+
+
 def read(db, params, ctx):
     patient = records.record_id(params.get("patient"))
     data, _ = _material(db, patient, ctx)
+    identity = {"patient_id": patient, "view_key": _view_key(data)}
+    if data.get("snapshot"):
+        identity["snapshot"] = data["snapshot"]
     if "detail" in params:
         row = _selected(data["items"], params["detail"])
         if "witness" in row:
-            return dict(patient_id=patient, key=row["key"], original=witnesses.original(db, patient, row["source"]))
+            return dict(identity, key=row["key"], original=witnesses.original(db, patient, row["source"]))
         post = ctx.care_events.patient_read(patient, patient_state_sources.original, source=row["source"])
         if not post or row["text"] not in post["body_text"]:
             raise Conflict("version_conflict")
-        return dict(patient_id=patient, key=row["key"], original=post)
+        return dict(identity, key=row["key"], original=post)
     if "history" in params:
         rows = [row for row in data["items"] if row["item"] == params["history"]]
         if not rows or not data["available"]:
@@ -165,11 +177,12 @@ def read(db, params, ctx):
         visible = [row["source"] for row in rows]
         history = [event for event in _events(db, patient, history=params["history"])
                    if all(source in visible for source in event["sources"])]
-        return dict(patient_id=patient, item=params["history"], history=history)
+        return dict(identity, item=params["history"], history=history)
     # The screen already has these source rows, including their citations. Do not send them twice.
     if "archive" in params and params["archive"] != "1":
         raise ValueError("bad_request")
     result = _screen(data)
+    result.update(identity)
     if "archive" not in params and len(result["items"]) > 20:
         _first(result)
     return result
@@ -214,6 +227,7 @@ def supplement(db, ctx, patient, channel, data):
     if material.get("snapshot") != data["snapshot"] or set(material["rooms"]) != set(projects):
         data["state_comparison"] = {"patient_id": patient, "status": "unavailable"}
         return
+    material["view_key"] = _view_key(material)
     data["state_comparison"] = _brief(_screen(material))
 
 

@@ -54,6 +54,10 @@ def test_confirmation_version_and_source_access_are_rechecked(db):
     assert revised["pending"] and revised["key"] != pair["key"]
     with pytest.raises(Conflict):
         w.write(current, "resolve", "corrected", {}, "古い画面")
+    visible = w.read()
+    key = next(row["key"] for row in visible["items"] if row["source"]["message_id"] == 1)
+    assert w.read(detail=key)["view_key"] == visible["view_key"]
     w.posts.pop()
+    assert w.read(detail=key)["view_key"] != visible["view_key"]
     assert not w.read()["pairs"]
     assert all(event["kind"] != "resolve" for event in w.read(history="nutrition")["history"])

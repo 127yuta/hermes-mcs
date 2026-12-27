@@ -87,7 +87,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
   const section = card("普段と今回", [body], {wide: true});
   section.classList.add("pharmacy-state", "actor-restricted");
   section.dataset.registerSection = "state-review";
-  let generation = 0;
+  let generation = 0, viewKey;
   const permitted = brief ? careScopeGuard() : patientWriteGuard(patientId);
   const active = () => section.isConnected && current() && permitted();
   const edit = () => !brief && hc.resident && !hc.readOnly && hc.meta?.write_level === "clinical_confirm" && rxProfession();
@@ -105,15 +105,20 @@ function pharmacyStateReview(patientId, current, brief = null) {
     if (!canUse(turn)) return;
     target.replaceChildren(el("p", "記録を確認しています…", "state-note", {role: "status"}));
     try {
-      const data = await patientApi("hc/pharmacy/state-review", scopeParams({patient: patientId, ...params}));
+      const data = await patientApi("hc/pharmacy/state-review", scopeParams({patient: patientId, ...params}), null, answer => {
+        if (!canUse(turn) || !target.isConnected || answer.patient_id !== patientId)
+          throw Object.assign(new Error(), {code: "version_conflict"});
+      });
       if (!canUse(turn) || !target.isConnected) return;
       if (data?.patient_id !== patientId || params.detail && data.key !== params.detail ||
           params.history && data.item !== params.history) return clear("対象を確認できません。画面を更新してください。");
+      if ((params.detail || params.history) && viewKey !== data.view_key)
+        return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
       render(data);
     } catch (error) {
       if (!canUse(turn) || !target.isConnected) return;
       if (patientScopeDenied(error) || [401, 403].includes(error.status) ||
-          ["version_conflict", "not_found", "auth_required", "forbidden"].includes(error.code))
+          ["version_conflict", "cursor_scope_or_generation_changed", "not_found", "auth_required", "forbidden"].includes(error.code))
         return clear("元の記録または閲覧範囲が変わりました。画面を更新してください。");
       target.replaceChildren(readProblem("記録を取得できませんでした。", error, () => load(params, target, render)));
     }
@@ -297,6 +302,7 @@ function pharmacyStateReview(patientId, current, brief = null) {
     return el("details", null, "hc-details", summary, columns, el("p", [change.reason, change.delta].filter(Boolean).join("　")));
   }
   function display(data, notice) {
+    viewKey = data.view_key;
     const nodes = [];
     if (notice) nodes.push(el("p", notice, "state-note", {role: "status"}));
     const status = {unavailable: "原資料を取得できません。患者と部屋の紐付けや閲覧範囲を確認してください。",
