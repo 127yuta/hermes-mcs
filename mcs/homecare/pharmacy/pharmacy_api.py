@@ -1772,8 +1772,10 @@ WRITES = {
 }
 
 
+REGISTER_WORK_SECTIONS = frozenset({"prescriptions", "sources", "reports", "visit-records"})
 
-def register_sections(db, ctx, patient_id):
+
+def register_sections(db, ctx, patient_id, *, focus=None):
     """First pages shown together in the pharmacy part of the patient information tab."""
     patient = {"patient": str(patient_id)}
     by_id = {"patient_id": str(patient_id)}
@@ -1784,6 +1786,9 @@ def register_sections(db, ctx, patient_id):
                      "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
+    if focus in ("work", "rest"):
+        requests = {name: params for name, params in requests.items()
+                    if (name in REGISTER_WORK_SECTIONS) == (focus == "work")}
     return homecare_registry.initial_reads(db, ctx, READS, requests)
 
 

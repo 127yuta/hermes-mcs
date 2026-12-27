@@ -69,6 +69,63 @@ class PatientInitialReadsTest(unittest.TestCase):
         core = self.read("patient", {**params, "register": "1"})["register"]
         self.assertEqual(set(core), {key for key in pages if "/" not in key})
 
+    def test_work_and_rest_partition_the_normal_register_without_changing_patient_data(self):
+        params = {"patient": "1", "actor": str(self.actor), "profile": "1", "register": "1"}
+        pharmacy_prescriptions.create(self.db, {"patient_id": 1, "issued_on": "2026-10-02",
+                                               "lines": [line("合成確認用", days=14)]}, actor=self.actor)
+        full = self.read("patient", params)
+        work = self.read("patient", {**params, "register_focus": "work"})
+        rest = self.read("patient", {**params, "register_focus": "rest"})
+        self.assertEqual(work.pop("register_focus"), "work")
+        first = work.pop("register")
+        later = rest.pop("register")
+        self.assertEqual(set(first), {"pharmacy/prescriptions", "pharmacy/sources",
+                                      "pharmacy/visit-records", "pharmacy/reports"})
+        self.assertEqual(len(later), 19)
+        self.assertTrue(first.keys().isdisjoint(later))
+        self.assertEqual(full.pop("register"), {**first, **later})
+        self.assertEqual(full, work)
+        self.assertEqual(full, rest)
+
+    def test_register_focus_requires_register_permission_and_provider_support(self):
+        params = {"patient": "1", "register": "1"}
+        full = self.read("patient", params)
+        self.assertEqual(full, self.read("patient", {**params, "register_focus": "unknown"}))
+        restricted = self.read("patient", params, allowed={22})
+        self.assertTrue(restricted["clinical_restricted"])
+        for focus in ("work", "rest"):
+            self.assertEqual(restricted, self.read("patient", {**params, "register_focus": focus}, allowed={22}))
+            for query in ({"patient": "1"}, {"patient": "1", "visits": "1"}):
+                self.assertEqual(self.read("patient", query), self.read("patient", {**query, "register_focus": focus}))
+        legacy = homecare_modules.Module("legacy", "合成", api=SimpleNamespace(
+            register_sections=lambda db, ctx, pid: {"example": {"params": {}, "data": {"id": pid}}}))
+        for modules in ([], [legacy], [self.registry.module("pharmacy"), legacy]):
+            self.registry = homecare_modules.Registry(modules)
+            normal = self.read("patient", params)
+            for focus in ("work", "rest"):
+                self.assertEqual(normal, self.read("patient", {**params, "register_focus": focus}))
+
+    def test_register_focus_only_runs_requested_pages_and_omits_failed_pages(self):
+        params = {"patient": "1", "register": "1"}
+        calls = []
+
+        def failed(name):
+            def read(*args):
+                calls.append(name)
+                raise sqlite3.OperationalError("synthetic")
+            return homecare_registry.read(read, subject="patient")
+
+        with patch.dict(pharmacy_api.READS, {key: failed(key) for key in ("reports", "care-plans")}):
+            work = self.read("patient", {**params, "register_focus": "work"})
+            self.assertEqual(calls, ["reports"])
+            self.assertEqual(work["register_focus"], "work")
+            self.assertNotIn("pharmacy/reports", work["register"])
+            self.assertIn("pharmacy/visit-records", work["register"])
+            rest = self.read("patient", {**params, "register_focus": "rest"})
+            self.assertEqual(calls, ["reports", "care-plans"])
+            self.assertNotIn("pharmacy/care-plans", rest["register"])
+            self.assertIn("visits", rest["register"])
+
     def test_plan_readiness_uses_current_registration_without_sending_prescription_details_twice(self):
         patient, other = self.patients
         route = "pharmacy/care-plan-materials"

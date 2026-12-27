@@ -191,18 +191,34 @@ function focusRegisterSection(section, target = section?.querySelector("h3")) {
   target.addEventListener("blur", stop, options);
   observer?.observe(register);
 }
-function registerIndex(groups, workSection = "") {
+function registerIndex(groups, workSection = "", prepare = null) {
   const page = el("div", null, "hc-register");
   const focused = workSection && groups.flatMap(([, entries]) => entries)
     .find(section => section.dataset.registerSection === workSection);
   const others = [];
-  const revealAll = () => {
+  let opening = false;
+  const revealAll = async target => {
+    if (opening) return;
+    if (prepare) {
+      opening = true;
+      expand.disabled = true;
+      try {
+        if (!await prepare()) return;
+        prepare = null;
+      } catch (error) {
+        if (page.isConnected && error.name !== "AbortError") fail(error);
+        return;
+      } finally {
+        opening = false;
+        expand.disabled = false;
+      }
+    }
     for (const entry of others) entry.hidden = false;
     expand.remove();
+    focusRegisterSection(target);
   };
   const expand = el("button", "すべての登録内容を表示", "button", {type: "button", onclick: () => {
-    revealAll();
-    focusRegisterSection(focused);
+    revealAll(focused);
   }});
   const menu = el("details", null, "ledger-index");
   const rows = el("nav", null, "ledger-links", {"aria-label": "登録内容の目次"});
@@ -230,7 +246,7 @@ function registerIndex(groups, workSection = "") {
       const button = el("button", label, "ledger-link", {type: "button"});
       button.onclick = () => {
         menu.open = false;
-        if (focused && section !== focused) revealAll();
+        if (focused && section !== focused) return revealAll(section);
         focusRegisterSection(section);
       };
       links.append(button);
@@ -341,8 +357,39 @@ function registerReader(pages) {
   };
 }
 
+// A work shortcut mounts the register once so the open draft survives expansion.
+// Hidden sections share one later response and never refill the active work pages.
+function registerReads(patientId, data, current) {
+  const work = registerReader(data.register);
+  if (data.register_focus !== "work") return {work, read: work};
+  const version = data.patient.version, room = data.history?.[0]?.link_id, scope = careRangeGuard();
+  let release;
+  const ready = new Promise(resolve => {release = resolve;});
+  const live = () => current() && scope() && hc.patient === patientId;
+  async function prepare() {
+    if (!live()) return false;
+    const actor = hc.actor;
+    const params = {patient: patientId, register: "1", register_focus: "rest"};
+    if (actor != null) params.actor = actor;
+    const fresh = await patientApi("hc/patient", params, current.signal);
+    if (!live()) return false;
+    if (actor !== hc.actor || !fresh?.register || fresh.clinical_restricted || fresh.patient?.patient_id !== patientId ||
+        fresh.patient.version !== version || fresh.history?.[0]?.link_id !== room ||
+        JSON.stringify(fresh.mcs) !== JSON.stringify(data.mcs)) {
+      throw new Error("患者情報が変わりました。入力内容を確認してから患者情報を更新してください。");
+    }
+    release(registerReader(fresh.register));
+    return true;
+  }
+  const read = (...args) => ready.then(reader => {
+    if (!live()) throw new DOMException("Patient changed", "AbortError");
+    return reader(...args);
+  });
+  return {work, read, prepare};
+}
+
 function registerView(patientId, data, current) {
-  const readPart = registerReader(data.register);
+  const {work, read: readPart, prepare} = registerReads(patientId, data, current);
   // Saving the basic form refreshes only the heading and the list, so open visit or prescription forms keep their input.
   const basic = card("基本情報", [recordForm("patient", PATIENT_FORM, data.patient, async saved => {
     if (!current()) return;
@@ -374,7 +421,7 @@ function registerView(patientId, data, current) {
     {label: "＋ 繰り返しを作る", form: added => seriesForm(data.patient, async () => {await added(); await reloadVisits?.();})});
   const parts = hc.meta.modules.filter(module => hc.modules[module.name]?.patient).map(module => {
     const entry = hc.modules[module.name];
-    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null)];
+    return [module.label, entry.patient(patientId, current, readPart, entry.registerProfile ? data.patient : null, work)];
   });
   const keypersonBody = keypersonSection(data.patient, current);
   const [conditionBody, allergyBody] = clinicalSections(data.patient, current);
@@ -394,5 +441,5 @@ function registerView(patientId, data, current) {
     ["療養・生活", [conditionBody, allergyBody, absences, preferences]],
     ["訪問・会議", [visits.card, seriesSec, externalVisits, meetings]],
     ...parts,
-  ], current.workTarget?.section);
+  ], current.workTarget?.section, prepare);
 }

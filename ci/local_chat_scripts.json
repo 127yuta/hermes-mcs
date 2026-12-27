@@ -4207,6 +4207,7 @@
     "patientFields",
     "registerIndex",
     "registerReader",
+    "registerReads",
     "registerView",
     "renderKeypersons"
    ],
@@ -4216,11 +4217,13 @@
      "card",
      "chip",
      "el",
+     "fail",
      "icon",
      "reviewAction"
     ],
     "app.js": [
-     "api"
+     "api",
+     "patientApi"
     ],
     "record_forms.js": [
      "field",
@@ -4264,6 +4267,7 @@
      "PATIENT_FORM",
      "PATIENT_GROUPS",
      "adder",
+     "careRangeGuard",
      "hc",
      "loadHcPatients",
      "patientHeading",

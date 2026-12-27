@@ -1234,6 +1234,11 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
   // A dated visit opens its own day. Only the unfiltered history can reuse the bundled page.
   if (tab === "edit") {
     params.register = "1";
+    const work = current.workTarget;
+    if (work?.patient === patientId && work.section && work.current() &&
+        hc.meta.modules?.some(({name}) => hc.modules[name]?.registerWork?.includes(work.section))) {
+      params.register_focus = "work";
+    }
     if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
   if (hc.actor != null && (tab === "sheet" || params.register || params.visits)) params.actor = hc.actor;

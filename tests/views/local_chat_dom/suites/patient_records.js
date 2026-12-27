@@ -356,6 +356,58 @@ function checkRegisterNavigation() {
   assert.equal(document.activeElement.textContent, "基本情報");
 }
 
+async function checkDeferredRegisterReads() {
+  const home = vm.runInContext("hc", sandbox);
+  const before = {patient: home.patient, actor: home.actor};
+  const oldApi = sandbox.api, oldPatient = sandbox.patientApi;
+  const calls = [], individual = [];
+  const page = value => ({params: {patient: "7"}, data: {value}});
+  const data = {patient: {patient_id: 7, version: 2}, history: [{link_id: 1}], mcs: {project_id: 11},
+    register_focus: "work", register: {active: page(1)}};
+  const rest = {...data, register: {deferred: page(2)}};
+  try {
+    home.patient = 7; home.actor = 3;
+    sandbox.api = async route => {individual.push(route); return {value: 3};};
+    let next;
+    sandbox.patientApi = async (route, params) => {
+      calls.push([route, structuredClone(params)]);
+      return next;
+    };
+    let current = true;
+    const plan = sandbox.registerReads(7, data, () => current);
+    const waiting = plan.read("hc/deferred", {patient: 7});
+    assert.equal((await plan.work("hc/active", {patient: 7})).value, 1);
+    assert.equal(calls.length, 0);
+    for (const changed of [{clinical_restricted: true}, {patient: {patient_id: 8, version: 2}},
+      {patient: {patient_id: 7, version: 3}}, {mcs: {project_id: 12}}, {history: [{link_id: 2}]}]) {
+      next = {...rest, ...changed};
+      await assert.rejects(plan.prepare(), /患者情報/);
+    }
+    assert.deepEqual(individual, []);
+    next = rest;
+    const basic = sandbox.card("基本情報"), rx = sandbox.card("処方");
+    rx.dataset.registerSection = "prescriptions";
+    const work = sandbox.registerIndex([["本人", [basic, rx]]], "prescriptions", plan.prepare);
+    const expand = button(work, "すべての登録内容を表示");
+    expand.click(); expand.click();
+    await settle();
+    assert.equal(calls.length, 6);
+    assert.deepEqual(calls.at(-1), ["hc/patient", {patient: 7, register: "1", register_focus: "rest", actor: 3}]);
+    assert.equal(basic.parentNode.hidden, false);
+    assert.equal((await waiting).value, 2);
+    assert.equal((await plan.read("hc/deferred", {patient: 7})).value, 3);
+    assert.deepEqual(individual, ["hc/deferred"]);
+    const stale = sandbox.registerReads(7, data, () => current);
+    const opening = stale.prepare();
+    current = false;
+    assert.equal(await opening, false);
+    assert.equal(sandbox.registerReads(7, {...data, register_focus: null}, () => true).prepare, undefined);
+  } finally {
+    Object.assign(home, before);
+    sandbox.api = oldApi; sandbox.patientApi = oldPatient;
+  }
+}
+
 async function checkRecordProblems() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.fetch;
   {
@@ -796,6 +848,7 @@ module.exports = [
   direct(checkPatientFiles),
   direct(checkSheetPrescriptions),
   direct(checkRegisterNavigation),
+  direct(checkDeferredRegisterReads),
   direct(checkConditionAllergyDisplay),
   whenPharmacy(direct(checkChartCopy)),
 ];

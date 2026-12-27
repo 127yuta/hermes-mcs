@@ -1104,23 +1104,30 @@ def _read_patients(db, params, ctx):
     return result
 
 
-def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None):
+def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None, focus=None):
     """Only the sections mounted by the chosen tab, scoped to one confirmed patient."""
     patient = {"patient": str(patient_id)}
     visit_query = {**patient, "actor": str(actor)} if actor is not None else patient
     if visits_only:
-        return homecare_registry.initial_reads(db, ctx, READS, {"visits": visit_query})
-    requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
-    requests["visits"] = visit_query
-    requests["organizations"] = {}
-    requests["patient-organizations"] = {**patient, "professionals": "1"}
-    pages = homecare_registry.initial_reads(db, ctx, READS, requests)
-    for module in ctx.registry.modules:
-        prepare = getattr(getattr(module, "api", None), "register_sections", None)
-        if prepare:
-            for name, page in prepare(db, ctx, patient_id).items():
-                pages[f"{module.name}/{name}"] = page
-    return pages
+        return {"register": homecare_registry.initial_reads(db, ctx, READS, {"visits": visit_query})}
+    providers = [module for module in ctx.registry.modules
+                 if getattr(getattr(module, "api", None), "register_sections", None)]
+    # Split only when every register provider supports both halves. Legacy hooks take no keywords.
+    if focus not in ("work", "rest") or not providers or not all(
+            getattr(module.api, "REGISTER_WORK_SECTIONS", None) for module in providers):
+        focus = None
+    pages = {}
+    if focus != "work":
+        requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
+        requests["visits"] = visit_query
+        requests["organizations"] = {}
+        requests["patient-organizations"] = {**patient, "professionals": "1"}
+        pages = homecare_registry.initial_reads(db, ctx, READS, requests)
+    options = {"focus": focus} if focus else {}
+    for module in providers:
+        for name, page in module.api.register_sections(db, ctx, patient_id, **options).items():
+            pages[f"{module.name}/{name}"] = page
+    return {"register": pages, **({"register_focus": "work"} if focus == "work" else {})}
 
 
 def _read_patient(db, params, ctx):
@@ -1157,14 +1164,15 @@ def _read_patient(db, params, ctx):
     row["allergies_digest"] = homecare_conditions.allergies_digest(patient_id, row["allergies"])
     if params.get("profile") == "1":
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
-    sections = None
+    sections = {}
     if params.get("register") == "1" or params.get("visits") == "1":
         # Keep the register on the same room identities used for this patient's channel.
         register_ctx = homecare_registry.context(**{**vars(ctx), "mcs_patients": lambda: list(scope.values())})
         sections = _register_sections(db, register_ctx, patient_id, visits_only=params.get("register") != "1",
+                                      focus=params.get("register_focus"),
                                       actor=(ctx.actor_context or {}).get("staff_id") or _opt_int(params, "actor"))
     return {"patient": row, **link_data,
-            **({"register": sections} if sections is not None else {}),
+            **sections,
             "team": team.current(db, patient_id),
             "absences": homecare_absences.for_patient(db, patient_id)}
 
