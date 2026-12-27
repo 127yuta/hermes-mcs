@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "再評価で消した入力が下書きに戻る問題を修正",
+  "summary": "「今日」と予定表で再評価の入力をすべて消すと、一覧の更新と重なっても、元の作業を確認して下書きを削除します。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "元の作業を確認できない間は、下書きの削除を待っていることを表示します。職員や作業の版が変わった場合は削除を始めません。",
+    "削除中に書き直した内容は残します。復元も置き換えも選んでいない以前の下書きは削除しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "mcs/views/local_chat/pharmacy_receipts.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js"
+  ]
+}

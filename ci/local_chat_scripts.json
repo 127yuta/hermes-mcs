@@ -6901,7 +6901,8 @@
      "field",
      "formValues",
      "guardForm",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "homecare.js": [
      "adder",

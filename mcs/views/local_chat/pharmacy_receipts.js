@@ -63,6 +63,11 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
     const owner = reload?.readBackRoot?.writeOwner;
     const permitted = owner && reload.ownsDraft ? () => reload.ownsDraft() && owner.permitsDraft() &&
       form.isConnected && reload.readBackRoot.contains(form) : inline?.current;
+    // Worklist refreshes replace clean forms. A pending draft removal must
+    // stay mounted, and its receipt must not clear a more recent edit.
+    if (owner) form.retainDraftRemoval = pending => {
+      if (!form.dataset.unsaved) trackEditor(form, pending, label + "の下書き");
+    };
     bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], permitted, owner?.editable);
   }
   form.onsubmit = event => {

@@ -677,7 +677,9 @@ async function draftDuringWorkRead(mode, schedule = false) {
         const result = {ok: true, data: {value, version: "a".repeat(64)}};
         if (mode === "restore" && h.posts.length === 2) return new Promise(resolve => {finish = () => resolve(result);});
         if (body.op === "save" && ++saves === 1) return new Promise(resolve => {finish = () => resolve(result);});
-        if (body.op === "drop" && mode === "discard-pending") return new Promise(resolve => {finishDrop = () => resolve(result);});
+        if (body.op === "drop" && ["discard-pending", "erase-again", "erase-first", "erase-retype"].includes(mode)) {
+          return new Promise(resolve => {finishDrop = () => resolve(result);});
+        }
         return result;
       };
       let reload;
@@ -722,6 +724,17 @@ async function draftDuringWorkRead(mode, schedule = false) {
         return reload();
       };
       emit("focusin");
+      if (mode === "restore-erase") {
+        await settle();
+        field.value = "今回の入力";
+        emit("input");
+        const refresh = readAgain("verified");
+        field.value = "";
+        emit("input");
+        release(); await refresh; await settle();
+        assert.deepEqual(h.posts.map(([, body]) => body.op), ["read"]);
+        return;
+      }
       if (mode === "restore-pending") {
         await settle();
         const restore = form.querySelector(".editor-draft-actions").querySelector("button");
@@ -753,6 +766,80 @@ async function draftDuringWorkRead(mode, schedule = false) {
       emit("input"); emit("focusout");
       await settle();
       assert.equal(saves, 1);
+      if (mode === "erase-first") {
+        finish(); await settle();
+        field.value = "";
+        emit("input");
+        const refresh = readAgain("verified");
+        await settle();
+        assert.ok(finishDrop);
+        emit("change");
+        release(); await refresh; await settle();
+        assert.ok(sandbox.hasEditors(group));
+        finishDrop(); await settle();
+        assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
+        assert.ok(!sandbox.hasEditors(group));
+        return;
+      }
+      if (mode.startsWith("erase-")) {
+        const late = mode === "erase-late";
+        if (!late) {finish(); await settle();}
+        const refresh = readAgain(mode === "erase-revised" ? "revised" : mode === "erase-failed" ? "failed" : "verified");
+        field.value = "";
+        emit("input"); emit("change"); emit("focusout");
+        await settle();
+        const ops = () => h.posts.map(([, body]) => body.op);
+        assert.deepEqual(ops(), ["read", "save"]);
+        assert.ok(sandbox.hasEditors(group));
+        assert.doesNotMatch(content(form), /一時保存済み/);
+        if (mode === "erase-retake") {
+          field.value = "書き直した内容";
+          emit("input");
+        }
+        if (mode === "erase-actor") home.actor = 2;
+        release(); await refresh; await settle();
+        if (late) {finish(); await settle();}
+        if (mode === "erase-actor") {
+          emit("focusout"); await settle();
+          assert.deepEqual(ops(), ["read", "save"]);
+          return;
+        }
+        if (mode === "erase-revised" || mode === "erase-failed") {
+          assert.deepEqual(ops(), ["read", "save"]);
+          assert.ok(sandbox.hasEditors(group) && !group.verified);
+          if (mode === "erase-revised") return;
+          const retry = readAgain("verified");
+          release(); await retry; await settle();
+        }
+        if (mode === "erase-again") {
+          assert.ok(finishDrop && sandbox.hasEditors(group));
+          const again = readAgain("verified");
+          release(); await again; await settle();
+          finishDrop(); await settle();
+        }
+        if (mode === "erase-retype") {
+          assert.ok(finishDrop && sandbox.hasEditors(group));
+          field.value = "削除中の追記";
+          emit("input");
+          finishDrop(); await settle();
+          emit("focusout"); await settle();
+          assert.deepEqual(ops(), ["read", "save", "drop", "save"]);
+          assert.match(h.posts.at(-1)[1].value, /削除中の追記/);
+          assert.ok(sandbox.hasEditors(group));
+          return;
+        }
+        emit("focusout"); await settle();
+        if (mode === "erase-retake") {
+          assert.deepEqual(ops(), ["read", "save", "save"]);
+          assert.match(h.posts.at(-1)[1].value, /書き直した内容/);
+          assert.ok(sandbox.hasEditors(group));
+        } else {
+          assert.deepEqual(ops(), ["read", "save", "drop"]);
+          assert.ok(!sandbox.hasEditors(group));
+          assert.equal(field.value, "");
+        }
+        return;
+      }
       if (mode === "discard-pending") {
         finish(); await settle();
         const refresh = readAgain("verified");
@@ -838,7 +925,9 @@ for (const mode of ["verified", "revised", "failed", "actor", "patient", "staff"
   module.exports.push(whenPharmacy(collected("1588 作業照合中の再評価の一時保存 " + mode, () => draftDuringWorkRead(mode))));
 }
 for (const schedule of [false, true]) {
-  for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending"]) {
+  for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending",
+    "erase-verified", "erase-late", "erase-failed", "erase-revised", "erase-retake", "erase-again", "erase-first",
+    "restore-erase", "erase-actor", "erase-retype"]) {
     module.exports.push(whenPharmacy(collected("1588 再照合中の追記 " + (schedule ? "予定 " : "今日 ") + mode,
       () => draftDuringWorkRead(mode, schedule))));
   }

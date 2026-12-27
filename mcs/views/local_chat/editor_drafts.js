@@ -317,6 +317,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
   const states = {
     invalid: "入力途中の値があるため一時保存を待っています。",
     unverified: "元の作業を確認できるまで、追記は一時保存していません。",
+    pendingRemoval: "元の作業を確認できるまで、下書きの削除を待っています。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
     conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
@@ -345,11 +346,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         signature === JSON.stringify(now.map(draftFieldSignature));
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
+    let ownCopy = false, pendingRemoval = false;
     const request = async body => {
       const id = await key;
       if (!sameOwner()) throw new Error();
       // An obsolete version may still need an explicit read and drop of its own draft.
       if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
+      if (body.op === "save") ownCopy = true;
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
@@ -423,15 +426,28 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
     const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
+      if (code === "saved") ownCopy = true;
+      if (code === "cleared") {
+        ownCopy = false;
+        if (pendingRemoval) form.retainDraftRemoval?.(false);
+        pendingRemoval = false;
+      }
       queued = code === "pending";
       refreshChoice = null;
       display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
     // Pausing an unsent edit advances its revision. An older acknowledgement
     // can update the server version, but cannot mark the new text as saved.
+    function retainRemoval(empty) {
+      // Returning to the original fields removes the ordinary edit guard. A
+      // saved or in-flight copy still needs this form and its original key.
+      pendingRemoval = ownCopy && empty && Boolean(form.retainDraftRemoval);
+      if (pendingRemoval) form.retainDraftRemoval(true);
+    }
     function deferEdit() {
       deferred = true;
-      stream.pause("unverified");
+      retainRemoval(!incomplete() && !changes().length);
+      stream.pause(pendingRemoval ? "pendingRemoval" : "unverified");
       refreshChoice?.();
     }
     function edit() {
@@ -448,6 +464,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       const invalid = incomplete(), values = changes();
       refreshChoice?.(invalid, values.length > 0);
       if (invalid) {stream.pause(); return false;}
+      retainRemoval(!values.length);
       if (values.length) stream.change(JSON.stringify(values));
       else stream.clear();
       return true;
