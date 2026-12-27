@@ -488,7 +488,7 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
 const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answers}) => {
   hc.meta.modules = [{name: "pharmacy"}];
   const route = "hc/pharmacy/residuals";
-  const row = key => ({patient_id: 7, item_key: key, drug_name: "合成薬" + key, quantity: key, unit: "錠"});
+  const row = key => ({patient_id: 7, item_key: key, visit_id: key, drug_name: "合成薬" + key, quantity: key, unit: "錠"});
   const page = (end, size, more = false) => ({patient_id: 7, revision: 57, more,
     items: Array.from({length: size}, (_, i) => row(end - i))});
   const count = {patient_id: 7, revision: 57, total: 57};
@@ -522,6 +522,14 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   await button(first, "次の50件を見る（残り52件）").onclick();
   assert.match(content(first), /1〜55件目 \/ 57件/);
   assert.match(content(document.activeElement), /合成薬52/);
+  const group = document.activeElement;
+  assert.match(content(group), /6〜55件目/);
+  assert.equal((content(first).match(/残薬を確認した訪問を見る/g) || []).length, 55);
+  button(group, "表示中の最後へ").onclick();
+  assert.match(content(document.activeElement), /合成薬3・/);
+  button(group, "続きへ").onclick();
+  assert.equal(document.activeElement, button(first, "残り2件を見る"));
+  assert.equal(queries.length, 3, "moving within a page must not request another page");
   const last = button(first, "残り2件を見る"), pending = last.onclick();
   await last.onclick();
   assert.deepEqual(queries.map(p => p.before), [undefined, undefined, 53, 3]);
@@ -545,6 +553,13 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   await button(back, "残り2件を見る").onclick();
   assert.match(content(back), /1〜57件目 \/ 57件/);
   assert.equal((content(back).match(/合成薬\d+・/g) || []).length, 57);
+  const finalGroup = document.activeElement;
+  assert.match(content(finalGroup), /56〜57件目/);
+  assert.doesNotMatch(content(finalGroup), /続きへ/);
+  button(back, "続きへ").onclick();
+  assert.equal(document.activeElement, finalGroup, "go to the next loaded group without fetching");
+  button(finalGroup, "表示中の最後へ").onclick();
+  assert.match(content(document.activeElement), /合成薬1・/);
   assert.equal(parts(), reads, "the sheet is not reloaded with the list");
 
   for (const invalid of [{...page(2, 2), revision: 58}, page(3, 2), {...page(2, 2), items: [row(2), row(2)]},
@@ -576,6 +591,21 @@ const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answ
   const denied = await show();
   assert.match(content(denied), /閲覧範囲が変わりました/);
   assert.doesNotMatch(content(denied), /合成薬|合成の確定記録|合成 花子/);
+  answers[route] = ({part, before}) => {
+    if (part === "previsit-count") return count;
+    if (before === 3) throw Object.assign(new Error(), {status: 403});
+    return before ? page(52, 50, true) : page(57, 5, true);
+  };
+  const revoked = await show();
+  await button(revoked, "次の50件を見る（残り52件）").onclick();
+  const jump = button(revoked, "続きへ");
+  jump.onclick();
+  await button(revoked, "残り2件を見る").onclick();
+  assert.match(content(revoked), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(revoked), /合成薬|続きへ|表示中の最後へ/);
+  const focus = document.activeElement;
+  jump.onclick();
+  assert.equal(document.activeElement, focus, "a removed shortcut cannot move focus");
 });
 
 // The place lasts for the room of the opened post and the way back, not for a later visit to the chart.

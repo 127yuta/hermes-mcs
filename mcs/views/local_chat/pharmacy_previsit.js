@@ -431,6 +431,25 @@ function previsitResiduals(patientId, current, readPart) {
     const list = el("div", null, "previsit-residuals", el("h4", "残薬の記録"), count, ...first.items.map(entry));
     if (!first.more) return list;
     const tail = el("div"), live = () => list.isConnected && current();
+    const moveTo = target => {
+      if (!live() || !list.contains(target)) return;
+      if (target.tagName !== "BUTTON") target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "nearest"});
+    };
+    const addRows = (rows, more) => {
+      const last = rows.at(-1);
+      if (rows.length > 1) {
+        // Resolve destinations on activation. The next group may already have replaced the load button.
+        const next = () => moveTo(last.nextElementSibling === tail ? tail.querySelector("button") : last.nextElementSibling);
+        rows[0].prepend(el("div", null, "card-actions",
+          el("span", `${shown + 1}〜${shown + rows.length}件目`, "hc-quiet"),
+          more ? el("button", "続きへ", "text-button", {type: "button", onclick: next}) : null,
+          el("button", "表示中の最後へ", "text-button", {type: "button", onclick: () => moveTo(tail.previousElementSibling)})));
+      }
+      tail.before(...rows);
+      shown += rows.length;
+    };
     const changed = () => {
       const waiting = tail.contains(document.activeElement);
       list.replaceChildren(readProblem("残薬の記録が変わりました。", null, reload));
@@ -453,14 +472,9 @@ function previsitResiduals(patientId, current, readPart) {
               page.items.length !== Math.min(rest, 50) || page.more !== (rest > 50)) return changed();
           const rows = page.items.map(entry), waiting = document.activeElement === more;
           before = page.items.at(-1).item_key;
-          shown += rows.length;
-          tail.before(...rows);
+          addRows(rows, page.more);
           showCount(total);
-          if (waiting) {
-            rows[0].tabIndex = -1;
-            rows[0].focus({preventScroll: true});
-            rows[0].scrollIntoView({block: "nearest"});
-          }
+          if (waiting) moveTo(rows[0]);
         } catch (error) {
           if (live()) notice.replaceChildren(readProblem("残薬の続きを読み込めませんでした。", error));
         }
