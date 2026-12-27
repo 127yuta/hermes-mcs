@@ -1041,11 +1041,15 @@ def test_edit_from_draft_rechecks_namesake_inside_write_transaction(db, reply):
     assert db.execute("SELECT 1 FROM tenant_message_mentions WHERE staff_id=?", (replacement,)).fetchone()
 
 
-def test_edit_old_direct_message_cannot_transfer_a_bare_name_to_a_namesake(db):
-    actor, old, _, _ = _setup_tenant(db)
-    msg = homecare_messages.create(db, {"channel": "direct", "body": "@合成職員B 連絡"}, actor=actor)
+@pytest.mark.parametrize("citation", [False, True])
+def test_edit_old_direct_message_cannot_transfer_a_bare_name_to_a_namesake(db, citation):
+    actor, old, colleague, _ = _setup_tenant(db)
+    body = "@合成職員B 連絡"
+    if citation:
+        body += f"。合成職員C（職員ID {colleague}）"
+    msg = homecare_messages.create(db, {"channel": "direct", "body": body}, actor=actor)
     with homecare_store.transaction(db):
-        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (old,))
+        db.execute("UPDATE staff SET active=0 WHERE staff_id IN (?,?)", (old, colleague if citation else old))
     new = staff(db, actor, name="合成職員B")["staff_id"]
     mid = msg["message_id"]
     with pytest.raises(homecare_records.InvalidFields) as rejected:
