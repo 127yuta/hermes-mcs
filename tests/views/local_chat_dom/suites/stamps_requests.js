@@ -1037,6 +1037,7 @@ async function exerciseRequestList() {
   assert.match(content(document.activeElement), /表示できる依頼はここまで/);
   await checkRequestSearchTarget();
   await checkNotifyLevelFromList();
+  await checkContextRecheck();
 }
 async function checkRequestSearchTarget() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
@@ -1093,6 +1094,62 @@ async function checkRequestSearchTarget() {
     sandbox.api = api;
   }
 }
+async function checkContextRecheck() {
+  const run = code => vm.runInContext(code, sandbox), state = run("state"), hc = run("hc");
+  const page = document.getElementById("panel-view");
+  const {api, opsPost, reviewAction} = sandbox, saved = {...hc}, generation = state.generation, opened = state.openPatient;
+  const calls = [], receipt = {command_id: "synthetic-command", payload_hash: "synthetic-hash"};
+  const open = () => run("openRequestsPanel(101)");
+  const controls = () => page.querySelectorAll(".context-recheck");
+  const choose = () => controls()[0].querySelector("button").onclick();
+  try {
+    state.generation = "synthetic";
+    state.openPatient = {project_id: 101, heading: "合成"};
+    Object.assign(hc, {officeWide: true, staffAdmin: false, scope: "all"});
+    sandbox.api = async kind => kind === "ops/receipt" ? {receipt: {...receipt, outcome: "applied"}} : {items: []};
+    sandbox.opsPost = async (path, body) => {
+      calls.push(path);
+      assert.equal(body.generation_id, "synthetic");
+      if (path.endsWith(".confirm")) return {receipt};
+      const part = {held: 0, failed: 0, quality_held: 0};
+      return {generation_id: "synthetic", rows: 1, other_patients: 0, unreadable_rows: 0,
+        released: {scan: {...part, held: 1}, progress: part}, payload_hash: receipt.payload_hash,
+        payload: {project_id: 101, command_id: receipt.command_id, cmd: "ops.patient_context_recheck"}};
+    };
+    await open();
+    assert.equal(controls().length, 0);
+    hc.staffAdmin = true;
+    await open();
+    assert.equal(calls.length, 0);
+    sandbox.reviewAction = async ({fields}) => {
+      assert.match(fields[0][1], /MCS ID 101/);
+      assert.match(fields[1][1], /原資料 1件/);
+      return true;
+    };
+    await Promise.all([choose(), choose(), choose()]);
+    assert.deepEqual(calls, ["api/ops/context-recheck.preview", "api/ops/context-recheck.confirm"]);
+    assert.match(content(controls()[0]), /保留を解除しました/);
+    await choose();
+    assert.equal(calls.length, 2);
+    for (const change of [() => {hc.scope = "mine";}, () => {hc.staffAdmin = false;},
+      () => {state.generation = "changed";}, () => {state.openPatient = {project_id: 101, project_ids: [101, 102]};}]) {
+      Object.assign(hc, {scope: "all", staffAdmin: true});
+      state.generation = "synthetic";
+      state.openPatient = {project_id: 101};
+      await open();
+      calls.length = 0;
+      sandbox.reviewAction = async () => {change(); return true;};
+      await choose();
+      assert.deepEqual(calls, ["api/ops/context-recheck.preview"]);
+    }
+  } finally {
+    Object.assign(hc, saved);
+    state.generation = generation;
+    state.openPatient = opened;
+    Object.assign(sandbox, {api, opsPost, reviewAction});
+  }
+}
+
 async function checkNotifyLevelFromList() {
   const run = code => vm.runInContext(code, sandbox), view = document.getElementById("panel-view");
   const {api, opsPost, reviewAction} = sandbox, user = run("hc.user");

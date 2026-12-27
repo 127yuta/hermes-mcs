@@ -15,6 +15,7 @@ import patient_context_projection as context_state
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_state
+import patient_context_room_links
 
 
 def inference_coverage(db, pid, cfg):
@@ -1757,6 +1758,7 @@ def _readiness_for_write(ledger, pid, cfg, proof, *, deadline, complete, allow_d
         with patient_context_refresh_sources._candidate_reader(ledger, deadline) as reader:
             if ((proof.get('repair') == allow_dependency_repair
                     or not allow_dependency_repair and proof['snapshot']['dependencies']['complete'])
+                    and proof['snapshot'].get('room_link_revision') == patient_context_room_links.revision(pid)
                     and proof['environment'] == _readiness_environment(cfg, pid,
                         dictionary=proof['dictionary'], db=reader.db)
                     and proof['witness'].matches(reader.db, deadline - patient_context_refresh_state.COMMIT_MARGIN, patient_context_refresh_state.time.monotonic)):

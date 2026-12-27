@@ -513,14 +513,19 @@ def test_a_plain_symptom_is_not_headed_as_a_side_effect(tmp_path, monkeypatch):
     assert [row["attributes"] for row in panel["states"]] == [["症状 腰痛"]] * 2
 
 
-def test_an_edited_or_deleted_post_leaves_the_panel_and_is_counted(ledger_db, monkeypatch):
+def test_an_edited_or_deleted_post_leaves_the_panel_without_disclosing_its_count(ledger_db, monkeypatch):
     _publish(ledger_db, monkeypatch)
     ev = views.evidence(ledger_db.db, 1, cfg={})
     ledger_db.db.execute("UPDATE messages SET content_hash='edited' WHERE message_id=2")
     ledger_db.db.commit()
     panel = _panel(ledger_db, evidence=ev)
     assert [row["message_id"] for row in panel["states"]] == [1]
-    assert any("編集・削除された投稿の記録 1件" in note for note in panel["notes"])
+    assert any("編集・削除された投稿の記録は除いています" in note for note in panel["notes"])
+    assert not any("編集・削除" in note and "件" in note for note in panel["notes"])
+    assert "未確認" in panel["empty"] and panel["freshness"]["analysis"] == "invalidated"
+    assert not any("点検済み" in note or "患者コンテキストの反映時点" in note for note in panel["notes"])
+    with pytest.raises(ValueError, match="patient_context_read_changed"):
+        _panel(ledger_db, evidence={**ev, "snapshot": {"generation_id": "another"}})
     ledger_db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
     ledger_db.db.commit()
     assert _panel(ledger_db, evidence=ev)["states"] == []

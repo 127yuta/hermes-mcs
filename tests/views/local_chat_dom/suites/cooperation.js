@@ -42,6 +42,36 @@ function linkFixture(run, enabled) {
 }
 
 // Individual preferences and a shared end date must survive the form/confirmation boundary.
+async function checkCandidateRetry() {
+  const run = code => vm.runInContext(code, sandbox), links = linkFixture(run, false);
+  const patient = {name: "合成 花子", patient_id: 8, version: 3, destination: "合成 南宅", assigned: 2};
+  const sameName = {...patient, patient_id: 9, destination: "合成 北宅", assigned: 1};
+  const initial = structuredClone([patient, sameName]);
+  const candidates = ["hc/professional-candidates", {patient: 8}];
+  try {
+    links.respond(route => {
+      if (route === "hc/patient-organizations") return {items: [], professionals: []};
+      if (route !== candidates[0] || links.reads.length === 2) throw new Error("synthetic");
+      return {items: [], projects: [11], patient_version: links.reads.length === 3 ? 2 : 3};
+    });
+    const section = run("organizationSection")(patient, () => true, {kind: "patient_room", project_id: 11});
+    await settle();
+    button(section, "MCSの所属から選ぶ").click(); await settle();
+    const picker = section.querySelector(".professional-picker");
+    assert.match(content(picker), /所属を取得できませんでした/);
+    assert.doesNotMatch(content(picker), /0人|担当なし|候補はありません/);
+    button(picker, "もう一度読み込む").click(); await settle();
+    assert.match(content(picker), /患者情報を更新/);
+    assert.doesNotMatch(content(picker), /候補はありません/);
+    button(section, "候補を閉じる").click();
+    button(section, "MCSの所属から選ぶ").click(); await settle();
+    assert.match(content(picker), /新しい候補はありません/);
+    assert.deepEqual(links.reads, [["hc/patient-organizations", {patient: 8, professionals: 1}],
+      candidates, candidates, candidates]);
+    assert.deepEqual([patient, sameName], initial);
+  } finally {links.restore();}
+}
+
 async function checkMcsProfessionals() {
   const run = code => vm.runInContext(code, sandbox);
   const patient = {name: "合成 患者", patient_id: 7, version: 2};
@@ -1124,6 +1154,7 @@ module.exports = [
   direct(checkGroupLinkScreens),
   direct(checkModuleCheckRules),
   direct(checkMcsProfessionals),
+  direct(checkCandidateRetry),
   direct(checkProfessionalDirectory),
   direct(checkTeamDirectory),
   direct(checkStaleSnapshotBand),

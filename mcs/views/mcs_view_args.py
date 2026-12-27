@@ -140,7 +140,7 @@ def build_parser(description):
             views = (
                 "background", "changes", "replies", "previsit", "timeline", "care_events", "observations",
                 "discrepancies",
-                "handoff", "search", "transition_course", "participants")
+                "handoff", "search", "transition_course", "participants", "status")
             sub.add_argument("--view", required=True, choices=views, metavar="種類",
                              help="原資料検索は search。選べる種類は " + "、".join(views))
             sub.add_argument("--since", type=int, help="changes の開始時刻。UNIX秒で指定し、その時刻を含みます（既定は7日前）")
@@ -148,7 +148,7 @@ def build_parser(description):
             sub.add_argument("--cursor", help="search の続きは前回の next_cursor をJSONで指定します")
             from patient_context_view import ROLE_ORDER
             sub.add_argument("--role", choices=tuple(sorted(ROLE_ORDER)),
-                             help="background の項目順だけを変更します。閲覧範囲は変わりません")
+                             help="status は職種に関連する項目に絞り、background は順番だけを変更します。閲覧権限は変わりません")
         if kind == "response_observations":
             sub.add_argument("--publication", action="store_true", help="取得済みの記録をこの端末に表示します")
             sub.add_argument("--max-age-s", type=float, help="経過時間の上限（秒）")

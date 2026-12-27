@@ -62,6 +62,10 @@ function renderStampAttempt(box, attempt) {
 }
 
 function canManageStampOperators() {
+  return officeAdminOpsAvailable();
+}
+
+function officeAdminOpsAvailable() {
   return opsAvailable() && hc.officeWide === true && hc.staffAdmin === true && !closingSession;
 }
 
@@ -448,6 +452,14 @@ const requestErrors = {
 };
 const requestErrorText = error => requestErrors[error.message] || "送信できませんでした。入力と状態を確かめてください。";
 Object.assign(requestErrors, {
+  nothing_to_release: "現在、再確認できる解析保留はありません。",
+  patient_paused: "解析を一時停止しています。運用設定を確認してください。",
+  input_unverified: "原文や部屋の対応を確認できません。画面を更新してから、もう一度確認してください。",
+  patient_context_disabled: "背景情報の作成は無効です。運用設定を確認してください。",
+  patient_out_of_scope: "この部屋の解析は再確認できません。患者と閲覧範囲を確認してください。",
+  generation_active: "背景情報を作成中です。完了を待ってください。",
+  quality_claim_active: "解析結果を照合中です。完了を待ってください。",
+  preview_changed: "対象が変わりました。画面を更新して、保留を確認してください。",
   bad_notify_level: "通知レベルを選び直してください。",
   bad_review_after_days: "再確認までの日数を1から365の間で入力してください。",
   project_not_found: "患者を確認できませんでした。一覧を開き直してください。",
@@ -584,6 +596,74 @@ function notifyLevelControl(project, current) {
   };
   box.append(toggle, holder);
   return box;
+}
+
+// A recheck targets one room, even when the chart shows two. Reading the chart never requests one.
+function contextRecheckControls(channel, current) {
+  if (!officeAdminOpsAvailable() || !visibleChannel(channel) || state.openPatient?.is_group) return [];
+  const scope = careScopeGuard(), generation = state.generation, ids = channelIds(channel);
+  return ids.map(project => {
+    const label = "背景情報の解析保留を確認" + (ids.length > 1 ? "（MCS ID " + project + "）" : "");
+    const button = el("button", label, "text-button", {type: "button"});
+    const outcome = el("p", null, "request-outcome", {role: "status"});
+    const live = () => button.isConnected && current() && scope() && officeAdminOpsAvailable() &&
+      sameChannel(channel, currentChannel()) && visibleChannel(channel);
+    const fresh = () => generation && generation === state.generation && !pendingSnapshotGeneration;
+    button.onclick = async () => {
+      if (button.disabled || !live()) return;
+      if (!fresh()) {outcome.textContent = "画面を更新してから、確認してください。"; return;}
+      button.disabled = true;
+      outcome.textContent = "保留の対象を確認しています…";
+      let run;
+      try {
+        run = await runOpsCommand("context-recheck", {project_id: project, generation_id: generation}, async preview => {
+          if (!live() || !fresh()) return false;
+          const {payload, released, rows, other_patients, unreadable_rows} = preview;
+          if (payload.cmd !== "ops.patient_context_recheck" || payload.project_id !== project ||
+              preview.generation_id !== generation || other_patients !== 0 || !Number.isSafeInteger(rows) || rows < 1 ||
+              !Number.isSafeInteger(unreadable_rows) || unreadable_rows < 0) throw new Error("bad_preview");
+          const counts = ["scan", "progress"].map(part => ["held", "failed", "quality_held"].map(key => released?.[part]?.[key]));
+          if (!counts.flat().every(n => Number.isSafeInteger(n) && n >= 0) ||
+              counts.flat().reduce((a, b) => a + b, 0) !== rows) throw new Error("bad_preview");
+          const [scan, summary] = counts.map(list => list.reduce((a, b) => a + b, 0));
+          const fields = [["患者", patientIdentity(project)], ["対象", "原資料 " + scan + "件、まとめ " + summary + "件"]];
+          if (unreadable_rows) fields.push(["読み取れず対象外", unreadable_rows + "件"]);
+          const ok = await reviewAction({
+            title: "解析の再確認を依頼しますか", fields, owner: button,
+            description: "この部屋だけ保留を解除します。作成済みの記録は残ります。次の解析は現在の設定と利用上限に従います。",
+            accept: "再確認を依頼",
+          });
+          return ok && live() && fresh();
+        });
+      } catch (error) {
+        if (!live()) return;
+        outcome.textContent = requestErrors[error.message] || "保留を確認できません。画面を更新してください。";
+        button.disabled = false;
+        button.focus({preventScroll: true});
+        return;
+      }
+      if (!live()) return;
+      if (!run) {
+        outcome.textContent = fresh() ? "依頼していません。" : requestErrors.snapshot_changed;
+        button.disabled = false;
+        button.focus({preventScroll: true});
+        return;
+      }
+      outcome.textContent = "受付結果を確認しています…";
+      let result = await run.receipt;
+      if (!live()) return;
+      if (!["applied", "rejected"].includes(result?.outcome)) {
+        outcome.textContent = "結果が分かりません。再送せず、処理結果を確認してください。";
+        result = await checkNotifyLevelReceipt(run, outcome, live);
+      }
+      if (!live() || !result) return;
+      outcome.textContent = result.outcome === "applied" ? "保留を解除しました。解析の完了は「患者の状態」で確認してください。" :
+        (requestErrors[result.error] || "保留を解除できませんでした。画面を更新してください。");
+      outcome.tabIndex = -1;
+      outcome.focus({preventScroll: true});
+    };
+    return el("div", null, "context-recheck", button, outcome);
+  });
 }
 
 function opsAvailable() {
@@ -734,7 +814,7 @@ async function openRequestsPanel(project, status = "open", focusTab = false, tar
   const more = el("button", "さらに表示", "load-more");
   more.setAttribute("aria-label", "依頼をさらに表示");
   let cursor = data.next_cursor;
-  requestPage("依頼一覧", strip, notifyLevelControl(project, current), list, feedback, ...(cursor ? [more] : []));
+  requestPage("依頼一覧", strip, notifyLevelControl(project, current), ...contextRecheckControls(channel, current), list, feedback, ...(cursor ? [more] : []));
   // The list replaces the loading screen. Bind its notification form to the newly displayed page.
   turn = state.mainRequest;
   if (focusTab) strip.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
@@ -1060,7 +1140,8 @@ async function runOpsCommand(kind, body, approve = null, lookup = readOpsReceipt
   let answer;
   try {
     // A notification's dismissal or error report is confirmed against the notification it was built from.
-    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} : {};
+    const bound = kind === "notification-retire" ? {notification_id: body.notification_id} :
+      kind === "context-recheck" ? {generation_id: body.generation_id} : {};
     answer = await opsPost(`api/ops/${kind}.confirm`, {...bound, payload, payload_hash});
   } catch (error) {
     if (!error.unknown) throw error;

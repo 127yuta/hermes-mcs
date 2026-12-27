@@ -875,5 +875,6 @@ def _scan_sig(db, pid, *, source_keys=None, contract=None) -> str:
 def _out_of_scope(snapshot) -> bool:
     """No readable scope, or MCS explicitly refused this patient: not context-refresh work.
     A fetch failure of another kind stays in scope (not counted as nothing to do)."""
-    return not snapshot["scope"] or snapshot["scope"].get("fetch_reason") in (
+    scope = snapshot["scope"]
+    return not scope or scope.get("fetch_state") == "forbidden" or scope.get("fetch_reason") in (
         "forbidden", "permission_denied", "access_revoked")

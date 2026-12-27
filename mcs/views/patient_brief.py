@@ -107,22 +107,52 @@ def _state_source(row, now):
 
 def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
     """患者の状態: each item's records with their own time, person and state."""
+    import patient_context_status
     import patient_context_view
     from patient_state_items import EXPECTED
+    from snapshot_access import snapshot_meta
 
     ev = patient_context_view.evidence(db, project_id, cfg=cfg) if evidence is None else evidence
+    if ev["project_id"] != project_id:
+        raise ValueError("bad_arguments")
+    if evidence is not None and ev.get("snapshot") and ev["snapshot"] != snapshot_meta(db):
+        raise ValueError("patient_context_read_changed")
+    if (ev["coverage"].get("inference") or {}).get("status") == "out_of_scope":
+        return {"key": key, "label": BOARD_SECTIONS[key], "title": BOARD_SECTIONS[key],
+                "head": [], "items": [], "states": [], "more": None, "page": 0, "pages": 1,
+                "freshness": patient_context_status.freshness(db, project_id, ev, now=now),
+                "notes": ["この部屋の閲覧権限をMCSで確認してください。"],
+                "empty": "現在の閲覧範囲では記録を表示できません。"}
     view = patient_context_view.state_items(db, ev)
-    rows, incomplete = view["rows"], notify_views.analysis_incomplete(ev)
+    if view["outdated"]:
+        # The aggregate and its counts came from the old evidence set. Keep only checked rows.
+        ev = {"project_id": project_id, "coverage": {}}
+    fresh = patient_context_status.freshness(db, project_id, ev, now=now)
+    if view["outdated"]:
+        fresh["analysis"] = "invalidated"
+        fresh["publication"] = "unavailable"
+    rows, incomplete = view["rows"], notify_views.analysis_incomplete(ev) or bool(view["outdated"])
     head, notes = [], []
-    if not view["published"]:
+    if rows and not view["published"]:
         head.append("状態のまとめを表示できないため、元の記録を新しい順に表示しています。")
     absent = "、".join(STATE_ITEMS[item] for item in EXPECTED if all(row["item"] != item for row in rows))
     if rows and absent:
         head.append(("記載の有無が未確認の項目: " if incomplete else "記載が見つからない項目: ") + absent)
     if view["replaced"]:
-        notes.append(f"訂正・撤回された記録 {view['replaced']}件は除いています。")
+        notes.append("訂正・撤回された記録は除いています。")
     if view["outdated"]:
-        notes.append(f"編集・削除された投稿の記録 {view['outdated']}件は除いています。")
+        notes.append("編集・削除された投稿の記録は除いています。最新の原文をMCSで確認してください。")
+    elif fresh["next_generation"]["state"] == "paused":
+        notes.append("解析の再開について管理者に確認してください。")
+    elif fresh["analysis"] in ("held", "failed", "dependency_gap", "quality_held", "quality_unknown"):
+        notes.append("解析の状況を管理者に確認してください。急ぐ場合はMCSで原文を確認してください。")
+    elif fresh["analysis"] in ("unacquired", "incomplete", "acquisition_incomplete", "off"):
+        notes.append("取得できた記録だけを表示しています。必要な原文はMCSで確認してください。")
+    elif fresh["publication"] == "unpublished":
+        notes.append("最新のまとめは未公開です。急ぐ場合はMCSで原文を確認してください。")
+    elif fresh["new_input"] or fresh["analysis"] in ("scan_pending", "audit_pending", "summary_pending",
+                                                     "attachment_extraction_pending", "cloud_extraction_pending"):
+        notes.append("反映を待つか、急ぐ場合はMCSで原文を確認してください。")
     size = notify_views.CONTEXT_PAGE_SIZE
     pages = max(1, -(-len(rows) // size))
     page = min(page, pages - 1)
@@ -141,7 +171,8 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
               "group": " · ".join(part for part in (row["group"], row["state_label"]) if part)} for row in states]
     return {"key": key, "label": label, "title": f"{notify_views.patient_label(db, project_id)} — {label}",
             "head": head, "items": items, "states": states, "more": None,
-            "notes": notes + notify_views.context_status_lines(db, project_id, ev, now=now, next_run=True),
+            "freshness": fresh,
+            "notes": notes + notify_views.context_status_lines(db, project_id, ev, now=now, next_run=True, freshness=fresh),
             "empty": ("解析が完了していないため、該当する記録の有無は未確認です" if incomplete
                       else "この範囲で該当する記録は見つかりません"), "page": page, "pages": pages}
 

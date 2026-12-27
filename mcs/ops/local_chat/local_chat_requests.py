@@ -333,6 +333,97 @@ def _projects(payload):
     return [entry["project_id"] for entry in payload["entries"]] if "entries" in payload else [payload.get("project_id")]
 
 
+_RECHECK_REASON = "患者の背景情報の解析保留を確認し、再点検を依頼"
+_RECHECK_CMD = "ops.patient_context_recheck"
+
+
+def _recheck_denied(handler):
+    # An office administrator in the authenticated workspace. Never the general request confirm.
+    denied = _gate(handler, write=True)
+    if denied:
+        return denied
+    if (handler.server.allowed is not None or getattr(handler.server, "read_only", False)
+            or not handler.user.get("admin") or handler.server.live_ledger is None):
+        return 403
+    return None
+
+
+def _recheck_plan(view, project, generation):
+    import time
+
+    import mcs_queries
+    from mcs_util import load_config_checked
+    import patient_context_recheck
+
+    if not isinstance(generation, str) or not generation or generation != view.meta.get("generation_id"):
+        return "snapshot_changed", None
+    if not patient_channels.eligible(mcs_queries.patient_context_scope(view.db, project) or {}):
+        return "patient_out_of_scope", None
+    try:
+        cfg = load_config_checked(wait=False)
+    except (OSError, ValueError):
+        return "config_unreadable", None
+    plan = patient_context_recheck.preview(view.db, project, cfg=cfg, now=time.time())
+    return plan["refusal"], plan
+
+
+def context_recheck_preview(handler, body):
+    """Offer the administrator a count-only preview for one patient room without releasing anything."""
+    denied = _recheck_denied(handler)
+    if denied:
+        handler._send(denied)
+        return
+    if not isinstance(body, dict) or set(body) != {"project_id", "generation_id"} or not positive(body["project_id"]):
+        handler._error(400, "bad_request")
+        return
+    project = body["project_id"]
+    try:
+        with handler._view() as view:
+            error, plan = _recheck_plan(view, project, body["generation_id"])
+    except (OSError, sqlite3.Error, ValueError):
+        handler._error(503, "snapshot_unavailable")
+        return
+    if not handler._audit("view", "context_recheck_preview", project_id=project, outcome="refused" if error else "ok"):
+        handler._error(503, "access_log_unavailable")
+        return
+    if error:
+        handler._error(409, error)
+        return
+    payload = request_build.command_base(staff_actor(handler), {}, project, _RECHECK_CMD)
+    payload.update(reason=_RECHECK_REASON, preview_hash=plan["preview_hash"])
+    handler._json(200, {"operation": "patient_context_recheck", "phase": "preview",
+                        "generation_id": body["generation_id"], "rows": plan["rows"], "released": plan["released"],
+                        "other_patients": plan["other_patients"], "unreadable_rows": plan["unreadable_rows"],
+                        "payload": payload, "payload_hash": payload_hash(payload)})
+
+
+def context_recheck_confirm(handler, body):
+    """Recheck role, patient, publication generation and approved targets before the receipt writer."""
+    denied = _recheck_denied(handler)
+    if denied:
+        handler._send(denied)
+        return
+    if not isinstance(body, dict) or set(body) != {"payload", "payload_hash", "generation_id"}:
+        handler._error(400, "bad_confirmation")
+        return
+    command = {k: body[k] for k in ("payload", "payload_hash")}
+    error = confirmation_error(handler, command, (_RECHECK_CMD,))
+    if error or command["payload"].get("reason") != _RECHECK_REASON:
+        handler._error(400, error or "bad_reason")
+        return
+
+    def changed(payload, view):
+        try:
+            refusal, plan = _recheck_plan(view, payload["project_id"], body["generation_id"])
+        except ValueError:
+            return "snapshot_unavailable"
+        if refusal:
+            return refusal
+        return "preview_changed" if payload["preview_hash"] != plan["preview_hash"] else None
+
+    enqueue_confirmed(handler, command["payload"], changed, "patient_context_recheck")
+
+
 def notify_level_preview(handler, body):
     """Build and audit a preview for changing one authorized patient's notification level."""
     _preview_level(handler, body, "patient_notify_level_set", "notify_level_preview",

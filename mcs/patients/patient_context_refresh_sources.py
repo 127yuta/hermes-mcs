@@ -18,6 +18,7 @@ import mcs_queries as context_queries
 import patient_context_projection as context_state
 import patient_context_quality_receipts
 import patient_context_refresh_state
+import patient_context_room_links
 from patient_context_refresh_state import _source_sig
 from patient_read_scope import read_snapshot
 
@@ -110,8 +111,8 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
             attachment_coverage = context_queries.attachment_ocr_coverage(db, pid, cfg, message_ids=mids)
         signed_scope = {key: scope.get(key) for key in ("project_id", "project_type", "karte_id", "is_archived")} if scope else None
         if signed_scope is not None:
-            signed_scope["permission_refusal"] = scope.get("fetch_reason") if scope.get("fetch_reason") in (
-                "forbidden", "permission_denied", "access_revoked") else None
+            refused = patient_context_refresh_state._out_of_scope({"scope": scope})
+            signed_scope["permission_refusal"] = (scope.get("fetch_reason") or "forbidden") if refused else None
         # The accepted cloud provider is signed as before; the local model and
         # each artifact's actual backend are matched by provenance instead.
         signature_parts = [signed_scope, contract, route["provider"], signed, dependencies["signature"],
@@ -124,13 +125,15 @@ def _snapshot(db, pid, cfg, *, cutoff=None, hydrate=True, route=None, source_key
         if attachment_coverage["mode"] != "off":
             input_parts.append(attachment_coverage["signature"])
         scan_input_sig = patient_context_refresh_state._digest(input_parts)
-        result = {"scope": scope, "sources": sources, "_signed": signed,
+        revision = patient_context_room_links.revision(pid)
+        overview = [summary_contract] if revision is None else [summary_contract, revision]
+        result = {"scope": scope, "sources": sources, "_signed": signed, "room_link_revision": revision,
                 "contract": contract, "summary_contract": summary_contract,
                 "route": route, "dependencies": dependencies,
                 "acquisition": acquisition, "attachment_coverage": attachment_coverage,
                 "scan_source_sig": scan_source_sig, "scan_input_sig": scan_input_sig,
-                "source_sig": patient_context_refresh_state._digest([scan_source_sig, summary_contract]),
-                "input_sig": patient_context_refresh_state._digest([scan_input_sig, summary_contract])}
+                "source_sig": patient_context_refresh_state._digest([scan_source_sig, *overview]),
+                "input_sig": patient_context_refresh_state._digest([scan_input_sig, *overview])}
         if cutoff is not None:
             result['publication_cutoff'] = cutoff
         if recorded is not None:

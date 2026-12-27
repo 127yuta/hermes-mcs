@@ -523,6 +523,53 @@ def recorded_times(db, pid):
     return times
 
 
+def pause_state(db, project_id) -> bool | None:
+    """Whether the patient is paused; an unreadable control state gives no estimate.
+
+    ``mcs_queries.paused`` reads its row by column name: a connection without ``sqlite3.Row`` rows
+    raises TypeError, and a Row without the column IndexError. The care board's snapshot reader
+    (``LedgerReader``) sets Row; any other reader fails closed here instead of losing the status."""
+    import mcs_queries
+    try:
+        return mcs_queries.paused(db, project_id)
+    except (sqlite3.Error, TypeError, IndexError):
+        return None
+
+
+def freshness(db, pid, ev, *, now):
+    """One room's text-free status. A quota boundary is not an appointment or an observation."""
+    import patient_context_quota
+
+    if ev.get("project_id", pid) != pid:
+        raise ValueError("patient_context_scope_changed")
+    inference = ev["coverage"].get("inference") or {}
+    status = inference.get("status")
+    if not isinstance(status, str) or status not in COVERAGE_STATES:
+        status = "unknown"
+    if status == "out_of_scope":
+        return {"analysis": status, "publication": "unavailable",
+                "next_generation": {"state": "stopped", "at": None}, "records_known": False,
+                "new_input": None, "ingested": None, "generated": None, "published": None}
+    if status == "off":
+        upcoming = {"state": "stopped", "at": None}
+    elif (paused := pause_state(db, pid)) is not False:
+        upcoming = {"state": "paused" if paused else "unknown", "at": None}
+    else:
+        upcoming = patient_context_quota.next_generation(db, pid, now=now)
+    try:
+        times = recorded_times(db, pid)
+    except (sqlite3.Error, ValueError):
+        times = None
+    after = None if times is None else times["analysis_ingested"] is not None and (
+        times["generated"] is None or times["analysis_ingested"] > times["generated"])
+    summary = inference.get("summary")
+    publication = "unknown"
+    if isinstance(summary, dict) and summary.get("current") is True and type(summary.get("published")) is bool:
+        publication = "published" if summary["published"] else "unpublished"
+    return {"analysis": status, "publication": publication, "next_generation": upcoming, "records_known": times is not None,
+            "new_input": after, **{key: (times or {}).get(key) for key in ("ingested", "generated", "published")}}
+
+
 # The scan bookmarks of the two worker role families (patient_context_refresh_selection._scan_key).
 _SCAN_BOOKMARKS = ("patient_scan", "patient_scan_local")
 

@@ -494,6 +494,21 @@ class View:
             return pcv.participants(self.db, pid)
         ev = pcv.evidence(self.db, pid, cfg=cfg)
         now = self.meta["generated_at"]
+        if view == "status":
+            import patient_context_status
+            if role and role not in pcv.ROLE_ORDER:
+                raise ValueError("bad_role")
+            allowed = pcv.ROLE_ORDER[role] if role else pcv.SECTION_LABELS
+            # Only current, permitted categories. Do not include free text or unfiltered totals.
+            fresh = patient_context_status.freshness(self.db, pid, ev, now=now)
+            categories = {}
+            for item in (() if fresh["analysis"] == "out_of_scope" else ev["items"]):
+                key = item["category"]
+                if key in allowed:
+                    categories[key] = categories.get(key, 0) + 1
+            return {"view": view, "project_id": pid, "role": role or None,
+                    "sections": [{"category": key, "count": categories[key]} for key in allowed if key in categories],
+                    "freshness": fresh}
         care = pcv.care_events(self.db, pid, cfg=cfg) if view in (
             "background", "timeline", "previsit") else None
         if view == "timeline":

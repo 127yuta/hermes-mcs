@@ -128,8 +128,9 @@ function professionalContacts(patient, mcs, current, reload) {
       panel.replaceChildren(readProblem("MCSの所属を取得できませんでした。", null, choose));
       return;
     }
-    if (result.items.length && (result.patient_version !== patient.version ||
-        result.projects.some(id => !channelIds(mcs).includes(id)))) {
+    // Empty choices from an older patient revision are not a current "no new contacts".
+    if ((result.projects.length || result.items.length) && (result.patient_version !== patient.version ||
+        !result.projects.length || result.projects.some(id => !channelIds(mcs).includes(id)))) {
       panel.replaceChildren(readProblem("患者情報かMCSの部屋が変わりました。患者情報を更新してください。",
         null, () => showHcPatient(patient.patient_id, "edit", "organizations")));
       return;

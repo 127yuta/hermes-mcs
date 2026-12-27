@@ -18,6 +18,7 @@ import time
 from clinical_scope import axis_version_for_extraction, source_axes, source_polarity
 import generation_store
 import mcs_queries
+import patient_context_room_links
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
 from mcs_util import locate_quote_span, sql_trim_whitespace, valid_hash
@@ -31,8 +32,8 @@ from patient_observation_view import (_assertion_key, discrepancies as discrepan
                                       observations as observations)
 from local_chat_vocabulary import ACQUISITION_STATES, FOLLOWUP_KINDS
 
-# One source for every role surface (CLI --role, chat 表示順 buttons): labels and order only,
-# never authorization. "" is the default order.
+# One role vocabulary for background ordering and status filtering; never authorization.
+# "" is the default order.
 ROLE_LABELS = {"": "標準", "nurse": "看護", "physician": "医師", "pharmacy": "薬局", "care": "ケアマネ・介護",
                "helper": "訪問介護", "facility": "施設・通所", "rehab": "リハビリ", "nutrition": "栄養",
                "dental": "歯科", "msw": "相談員・連携"}
@@ -192,13 +193,27 @@ def evidence(db, project_id, *, cfg=None) -> dict:
         with read_snapshot(db, "patient_context_evidence_read", "patient_context_read_changed"):
             return _evidence(db, project_id, cfg=cfg)
 
-    return generation_store.reuse_projection(
-        db, "patient_context_evidence", project_id, cfg, _load,
-        ttl_s=EVIDENCE_REUSE_S, limit=_EVIDENCE_KEPT, now=lambda: time.monotonic())
+    # Staff decisions live outside the published MCS generation. Do not
+    # reuse a patient's earlier interpretation after a same-room relink.
+    with patient_context_room_links.reading():
+        key = _projection_room(project_id)
+        result = generation_store.reuse_projection(
+            db, "patient_context_evidence", key, cfg, _load,
+            ttl_s=EVIDENCE_REUSE_S, limit=_EVIDENCE_KEPT, now=lambda: time.monotonic())
+        if _projection_room(project_id) != key:
+            raise ValueError("patient_context_read_changed")
+        if key != project_id:
+            result["_room_link_revision"] = key[1]
+        return result
+
+
+def _projection_room(project_id):
+    revision = patient_context_room_links.revision(project_id)
+    return (project_id, revision) if revision else project_id
 
 
 def _evidence_key(db, project_id, cfg):
-    return generation_store.projection_key(db, "patient_context_evidence", project_id, cfg)
+    return generation_store.projection_key(db, "patient_context_evidence", _projection_room(project_id), cfg)
 
 
 def _revision_state(fact):
@@ -378,6 +393,8 @@ def state_items(db, ev) -> dict:
     import patient_state_items
 
     project_id = ev["project_id"]
+    if ev.get("_room_link_revision") != patient_context_room_links.revision(project_id):
+        raise ValueError("patient_context_read_changed")
     posts = {row[0]: row[1:] for row in db.execute(
         "SELECT message_id,content_hash,body_state,body_text,profession FROM messages WHERE project_id=?", (project_id,))}
     professions = {mid: row[3] or None for mid, row in posts.items()}

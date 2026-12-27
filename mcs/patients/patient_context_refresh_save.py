@@ -12,6 +12,7 @@ import patient_context_artifacts as context_artifacts
 import patient_context_quota as context_quota
 import mcs_queries as context_queries
 import patient_context_refresh_state
+import patient_context_room_links
 import patient_context_quality_receipts
 import patient_context_refresh_sources
 import patient_context_refresh_readiness
@@ -194,6 +195,16 @@ def _save_unit(u, fd):
                 stopped = step(u)
                 if stopped is not None:
                     return stopped
+            # The writer's ledger lock cannot protect the independent home-care DB.
+            # Re-read just the chart's decision heads before making this result visible.
+            try:
+                revision = patient_context_room_links.revision(u.pid)
+            except ValueError:
+                ledger.db.rollback()
+                return {"status": "deferred", "done": 0, "reason": "patient_context_readiness_unverified"}
+            if revision != u.snapshot.get("room_link_revision"):
+                ledger.db.rollback()
+                return {"status": "source_changed", "done": 0}
             ledger.db.commit()
             u.generation_claim = None
         except BaseException:
