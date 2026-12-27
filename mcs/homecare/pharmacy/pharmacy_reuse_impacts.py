@@ -171,8 +171,9 @@ def _group(entries, premises, rx):
                 and item.get("status") != "removed"):
             if adopted(use, item["value"]):
                 source.update(offset=use["offset"], length=spans.width(use))
-            elif not reason:
-                reason = "手編集した欄と採用時の範囲を再確認してください"
+            else:
+                source["rewritten"] = spans.rewritten(use, item["value"])
+                reason = reason or "手編集した欄と採用時の範囲を再確認してください"
         source["reason"] = reason
         row["sources"].append(source)
         if reason and reason not in row["reasons"]:

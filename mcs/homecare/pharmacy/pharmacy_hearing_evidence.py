@@ -85,7 +85,7 @@ class HearingEvidence(EvidenceReader):
     def __init__(self, observations=None):
         self.observations = observations
 
-    def review_adoptions(self, db, held, refs, before, after, removed):
+    def _adoptions(self, db, held, refs):
         ids = [key for items in refs.values() for code, key in items if code == self.code]
         rows = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND target_id=? "
                           "AND purpose IN ('doctor','care_manager') AND status='saved' "
@@ -93,7 +93,14 @@ class HearingEvidence(EvidenceReader):
                           (held["patient_id"], held["document_id"], json.dumps(ids))).fetchall()
         if len(rows) != len(ids):
             raise Conflict("version_conflict")
-        return spans.review(spans.current(db, rows, document=True), before, after, removed)
+        return spans.current(db, rows, document=True)
+
+    def review_adoptions(self, db, held, refs, before, after, removed, submitted):
+        return spans.review(self._adoptions(db, held, refs), before, after, removed, submitted=submitted)
+
+    def unresolved_adoptions(self, db, held, refs, values):
+        return [[self.code, u["use_id"]] for u in self._adoptions(db, held, refs)
+                if not adopted(u, values.get(u["field"]) or "")]
 
     def observe(self, db, row_id, *, allowed=None):
         if self.observations is not None:

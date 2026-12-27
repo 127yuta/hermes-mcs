@@ -13,7 +13,7 @@ def digest(text):
 
 def adopted(row, text):
     start = row["offset"]
-    return digest(text[start:start + row["length"]]) == row["inserted_digest"]
+    return ("rewrite" not in row.keys() and digest(text[start:start + row["length"]]) == row["inserted_digest"])
 
 
 def width(use):
@@ -32,10 +32,21 @@ def current(db, rows, *, document=False):
             "WHERE entity_id IN (SELECT value FROM json_each(?)) AND kind IN (SELECT value FROM json_each(?)) "
             "AND json_type(after_json,'$.hearing_spans')='array' ORDER BY event_id",
             (json.dumps(ids), json.dumps(kinds))):
-        for ident, offset, length, signature, removed in json.loads(spans):
+        for ident, offset, length, signature, removed, *rewrite in json.loads(spans):
             if ident in uses and uses[ident]["target_id"] == key:
                 uses[ident].update(offset=offset, length=length, inserted_digest=signature, removed=removed)
+                if rewrite:
+                    uses[ident]["rewrite"] = rewrite[0]
     return list(uses.values())
+
+
+def rewritten(use, text):
+    """Release a rewritten pin only after review, and only if no verbatim copy remains anywhere."""
+    signature = use.get("rewrite")
+    if not signature or use.get("removed"):
+        return False
+    size = width(use)
+    return all(digest(text[i:i + size]) != signature for i in range(len(text) - size + 1))
 
 
 def cut(text, start, stop):
@@ -126,6 +137,9 @@ def _spans(before, after, rows, selected):
         else:
             location = _edited(before, after, use)
         if location is None:
+            start = use["offset"]
+            spans.append([ident, start, use["length"], use["inserted_digest"], False,
+                          digest(before[start:start + width(use)])])
             continue
         pos, size = location
         retired = ident in removed or bool(use.get("removed"))
@@ -133,7 +147,7 @@ def _spans(before, after, rows, selected):
     return spans, removed
 
 
-def review(rows, before, after, selected):
+def review(rows, before, after, selected, *, submitted=()):
     if (not isinstance(selected, (tuple, list)) or any(type(i) is not int or i <= 0 for i in selected)
             or len(set(selected)) != len(selected)):
         raise InvalidFields(["removed_hearing_uses"])
@@ -147,6 +161,11 @@ def review(rows, before, after, selected):
             changed, retired = _spans(old, new, uses, selected)
             spans.extend(changed)
             removed.update(retired)
+        elif field in submitted:
+            for use in uses:
+                if use["use_id"] in selected and rewritten(use, new):
+                    spans.append([use["use_id"], 0, 0, digest(""), True])
+                    removed.add(use["use_id"])
     if not set(selected) <= removed:
         raise Conflict("version_conflict")
     result = {"hearing_spans": spans} if spans else {}

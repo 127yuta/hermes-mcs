@@ -413,6 +413,12 @@ def pin_manual_tx(db, registry, document_id, item, source, row_id, *, actor, all
     db.execute("UPDATE documents SET binding_json=? WHERE document_id=?", (binding, document_id))
 
 
+def _manual_reader(drafter, refs):
+    codes = {code for items in refs.values() for code, _ in items}
+    return next((source for source in drafter.sources
+                 if source.code in codes and hasattr(source, "review_adoptions")), None)
+
+
 def save_draft_tx(db, registry, document_id, values, *, expected_version, actor, allowed=None, removed_hearing_uses=()):
     """人の入力の保存。渡された項目だけを置きかえ、rule の項目は受け付けない。
 
@@ -445,19 +451,13 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     after |= clean_values(registry, held, values)
     binding, reviewed = _mark_saved(held["binding_json"], values)
     refs = manual_references(binding)
-    review, source_code = {}, None
-    if refs:
-        for source in registry.document_drafters[held["kind"]].sources:
-            if hasattr(source, "review_adoptions") and any(code == source.code for entries in refs.values()
-                                                           for code, _ in entries):
-                source_code = source.code
-                review = source.review_adoptions(db, held, refs, before, after, removed_hearing_uses)
-                break
+    reader = _manual_reader(registry.document_drafters[held["kind"]], refs) if refs else None
+    review = reader.review_adoptions(db, held, refs, before, after, removed_hearing_uses, values) if reader else {}
     removed = review.get("removed_hearing_uses", ())
     if removed_hearing_uses and not removed:
         raise Conflict("version_conflict")
     if removed or any(not after.get(key) for key in refs):
-        kept = {k: [ref for ref in entries if ref[0] != source_code or ref[1] not in removed]
+        kept = {k: [ref for ref in entries if ref[1] not in removed or ref[0] != reader.code]
                 for k, entries in refs.items() if after.get(k)}
         binding = _bind_manual(binding, {k: v for k, v in kept.items() if v}, load_binding(binding)[0].pins)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
@@ -533,6 +533,12 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
     problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today,
                                                          observations=observations, changed=changed)
                 if actor is not None or code != "unknown_actor"]
+    if drafting and values is not None and (refs := manual_references(row["binding_json"])):
+        reader = _manual_reader(drafter, refs)
+        if reader and (unresolved := reader.unresolved_adoptions(db, row, refs, values)):
+            if "evidence_corrected" not in problems:
+                problems.append("evidence_corrected")
+            changed.extend(ref for ref in unresolved if ref not in changed)
     if values is not None and any(choice_digest(values.get(item)) != chosen for item, chosen in choices.items()):
         problems.append("selection_changed")
     if drafting and style is not None and not adaptation_rules.still_applies(
