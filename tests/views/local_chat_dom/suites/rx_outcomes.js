@@ -190,6 +190,53 @@ async function specificUse() {
   } finally {host.remove(); h.restore();}
 }
 
+async function repeatedPrnUses() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const line = {...proposal.lines[0], line_kind: "prn"};
+    const first = {...line, patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
+      observed_at: "2026-12-10T23:55", source_kind: "direct", kind: "use", result: "used",
+      evaluator: "合成薬剤師", informant: "本人", evidence: "合成の根拠"};
+    const second = {...first, version: 2, outcome_id: 22, observed_at: "2026-12-11T00:25"};
+    const general = {...second, kind: "assessment", version: 3, outcome_id: 23, result: "better", observed_at: "2026-12-11T00:40"};
+    const linked = {...general, version: 4, outcome_id: 24, result: "same", use_id: 22};
+    const quote = {...second, version: 5, outcome_id: 25, source_kind: "quote", use_id: 21};
+    const row = {...proposal, version: 5, lines: [line], history: [first, second, general, linked, quote]};
+    h.answers[route] = {...sample, items: [row]};
+    const panel = sandbox.proposalOutcomeList(1, () => true);
+    host.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    const title = panel.querySelector(".rx-headline");
+    assert.equal(title.children.length, 4, "the last desktop column belongs to the disclosure arrow");
+    assert.match(content(title), /未評価の使用記録 1件・再評価済み 1件・使用回未特定の再評価あり/);
+    assert.doesNotMatch(content(title), /改善|不変/);
+    assert.match(content(panel), /使用記録 21　未評価[\s\S]*使用記録 22　不変[\s\S]*使用回未特定　改善/);
+    const rows = [...panel.querySelectorAll(".work-history")];
+    assert.equal(rows.filter(item => button(item, "この使用回を再評価")).length, 1);
+    const entry = rows.find(item => content(item.querySelector("summary")).includes("23:55"));
+    button(entry, "この使用回を再評価").click(); await settle();
+    const form = entry.querySelector("form");
+    const field = key => form.querySelector('[name="' + key + '"]');
+    assert.equal(field("use_id").disabled, true);
+    assert.equal(field("use_id").value, "21");
+    assert.equal(field("target").value, "6:1");
+    assert.equal(field("result").value, "");
+    const values = {result: "uncertain", item: "合成の観察", informant: "本人", source_kind: "direct",
+      evidence: "合成の聴取", observed_at: "2026-12-11T01:10"};
+    for (const [key, value] of Object.entries(values)) field(key).value = value;
+    h.writes["pharmacy/outcome.record"] = body => ({ok: true, data: {record: {
+      ...body.values, patient_id: 1, actor: 1, inquiry_id: 3, version: 6, inquiry_version: 4, outcome_id: 26}}});
+    await form.onsubmit({preventDefault() {}}); await settle();
+    assert.equal(h.posts.length, 1);
+    const [, body] = h.posts[0];
+    assert.equal(body.expected_version, 5);
+    assert.equal(body.values.use_id, 21);
+    assert.equal(body.values.result, "uncertain");
+  } finally {host.remove(); h.restore();}
+}
+
 async function outcomeProblem() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
@@ -212,5 +259,6 @@ module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompl
   whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
   whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
   whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),
+  whenPharmacy(collected("1581 only linked assessments complete a PRN use", repeatedPrnUses)),
   whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),
   whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite))];
