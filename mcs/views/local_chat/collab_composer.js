@@ -526,9 +526,12 @@ function buildComposer(kind, {onCreated, preset = null}) {
   const resend = el("button", "同じ内容で再送", "button", {type: "button", hidden: true});
   const badge = chip("下書きあり", "info");
   const discard = el("button", quick ? "キャンセル" : "下書きを破棄", quick ? "button" : "text-button", {type: "button"});
+  let edits = 0;
   const patient = preset?.patientId ? null : composerPatient(draft.patientId, (id, dropped = false) => {
     if (dropped) initial.patientId = null;
-    editor.assign?.(id); changed();
+    editor.assign?.(id);
+    if (dropped) remember();
+    else changed();
   }, {suggested: Boolean(initial.patientId), onVerified: bindComposer});
   const editor = (task ? taskEditor : messageEditor)(draft, patient, changed);
   let dueRead = null, reviewingDue = false;
@@ -589,6 +592,10 @@ function buildComposer(kind, {onCreated, preset = null}) {
     resend.hidden = !(keyed && !draft.pending);
   }
   function changed() {
+    ++edits;
+    remember();
+  }
+  function remember() {
     if (!active()) return;
     Object.assign(draft, raw());
     if (!quick) draft.open = owner.open;
@@ -597,20 +604,23 @@ function buildComposer(kind, {onCreated, preset = null}) {
   }
   async function discardChanges() {
     if (!active() || draft.pending) return;
+    const at = edits, original = raw(), level = hc.meta?.write_level, {mode, csrf} = hc;
+    const automaticDate = task && draft.dueState !== "manual" && original.dueDate === initial.dueDate;
+    const suggested = patient?.suggested && original.patientId === initial.patientId;
+    // A confirmation covers one editing session, even when a user changes a field back to its original value.
+    const check = collabDraftAudience().checkTarget(() => {
+      if (!active() || draft.pending || edits !== at || hc.meta?.write_level !== level ||
+          hc.mode !== mode || hc.csrf !== csrf) return false;
+      if (automaticDate && ["default", "unavailable"].includes(draft.dueState)) original.dueDate = initial.dueDate;
+      if (suggested && !initial.patientId) original.patientId = null;
+      return same(original, raw());
+    }, "破棄");
     if (dirty() && !await reviewAction({
       title: "入力中の下書きを破棄しますか？", fields: [], accept: "破棄する",
     })) return;
-    if (!active() || draft.pending) return;
-    const original = raw();
+    if (check(true)) return;
     const clearing = clearEditorDraft(form);
-    if (clearing) {
-      const manual = draft.dueState === "manual";
-      if (!await clearing || !active() || draft.pending) return;
-      // Only the automatic due-date response may change the comparison baseline.
-      if (task && !manual && draft.dueState === "manual") return;
-      if (task && !manual && ["default", "unavailable"].includes(draft.dueState)) original.dueDate = initial.dueDate;
-      if (!same(original, raw())) return;
-    }
+    if (clearing && check(await clearing)) return;
     if (quick) {owner.close(); return;}
     // A discarded draft may belong to a previous directory. Start the next input with a fresh read.
     boundTarget = null;
