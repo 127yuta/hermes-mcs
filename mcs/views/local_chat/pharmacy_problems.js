@@ -275,6 +275,9 @@ function pharmacyProblems(patientId, current) {
       if (tracking && data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
         () => detail(id, {kind: "carryover"}), "text-button"));
       if (tracking) body.append(planReference(problem));
+      if (tracking && canEdit()) body.append(problemCandidates(patientId, problem,
+        () => detail(id, {...filters, version: problem.version + 1}, 0, "根拠を関連付けました。"),
+        guard(), PROBLEM_KINDS, problemOriginal));
       body.append(wishGoals(patientId, {problem: problem.problem_id, version: problem.version}, planInfo, proposalOutcomes));
       body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
       if (!data.items.length) body.append(problemNote("この条件に該当する根拠の記録はありません。"));
