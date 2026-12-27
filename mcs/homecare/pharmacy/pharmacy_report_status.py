@@ -31,12 +31,12 @@ def _state(row):
             return "legacy_provided", ""
         return "legacy_unrecorded", "旧様式の報告書があります。提供の記録が見つかりません"
     if row["provided_on"]:
-        return "provided", ""
+        return "provided", "" if row["output_version"] == row["confirmed_version"] else "出力の記録が見つかりません"
     if row["output_version"] == row["confirmed_version"]:
-        return "output", ""
+        return "output", "提供の記録が見つかりません"
     if row["output_version"] and row["output_version"] < row["confirmed_version"]:
-        return "previous_output", "訂正後の版の出力の記録が見つかりません"
-    return "unrecorded", "出力の記録が見つかりません"
+        return "previous_output", "訂正後の版の出力の記録と提供の記録が見つかりません"
+    return "unrecorded", "出力の記録と提供の記録が見つかりません"
 
 
 def read(db, params, ctx):
@@ -58,7 +58,8 @@ def read(db, params, ctx):
         condition = "(v.status='done' OR a.report_id IS NOT NULL)"
     copies = table_exists(db, "pharmacy_chart_copies")
     mark = """(SELECT c.created_at FROM pharmacy_chart_copies c
-               WHERE c.record_id=r.record_id AND c.patient_id=r.patient_id AND c.reverses IS NULL
+               WHERE c.record_id=r.record_id AND c.patient_id=r.patient_id AND c.record_version=r.version
+               AND c.reverses IS NULL
                AND NOT EXISTS (SELECT 1 FROM pharmacy_chart_copies x WHERE x.reverses=c.copy_id)
                ORDER BY c.copy_id DESC LIMIT 1)""" if copies else "NULL"
     rows = db.execute(f"""

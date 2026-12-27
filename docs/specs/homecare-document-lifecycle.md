@@ -10,6 +10,10 @@
 
 ここに書く操作と読取りを呼ぶ経路は「API の経路」に挙げる。画面は共通エディター（C02、`mcs/views/local_chat/document_editor.js`）と文書の紙面（`document_paper.js`）が、読取りの応答だけで描く。患者の画面の入口（`patient_documents.js`）は、患者の概要の「作成した文書」と、薬局の確定した訪問記録の「この訪問の文書」で、その患者（訪問）の文書を並べ、選んだ1件をエディターで開く。新しく作る入口は、種別が有効で、職種が画面に開く処理（`documentKinds[種別].open`）を登録したときだけ出る。職種はこの処理を、その種別を使う設定のときだけ登録する。一覧は、訪問か期間（最初の日と最後の日）を渡して開くこともでき、その訪問・期間の文書だけを並べる。渡した対象が種別の `document_subjects` に無ければ（訪問は `encounter`、期間は `period`）、その種別の作る入口を出さない。画面は渡された期間をそのまま開く処理へ渡し、期間の正否は `validate_request` が決める。薬局の訪問の報告書では、登録すると旧い「報告を作る」が出なくなり、新旧の入口が並ばない。文書を開く経路と種別の宣言は職種のモジュールが足す。最初の種別は薬局の訪問の報告書（`pharmacy.visit_report`、`pharmacy-visit-report.md`）で、`pharmacy/visit-report.prepare` が開く。設定 `pharmacy.report.document_form`（既定は無効）を有効にするまで、文書は新しくできない。
 
+文書の一覧から1件を開くときは、患者・文書の番号、種別、様式の版、訪問、期間、宛先を一覧と照合する。報告状況から開くときは、先に訪問、宛先の事業所・担当者・関係が一覧と合うことも確かめる。表示範囲を切り替えようとして取り消した場合も、切り替え前の応答で文書を開かない。対象の宣言がない旧版では、患者や訪問からの作成は従来どおりで、期間を指定した作成は認めない。
+
+下書きは自動保存しない。「元の記録」で付けた「見比べ済み」の印は画面上の目印で、台帳への保存や文書の確定には使わない。その欄を編集すると印が外れる。文書を開き直したときも印は引き継がない。根拠に変更がある欄や根拠を確認できない欄には印を付けられない。候補は人が選んで保存するまで文書に反映しない。
+
 ## 保存するもの
 
 | 保存先 | 持つもの | 分類 |
@@ -144,16 +148,20 @@
 
 - 出力できるのは確定版だけである。下書きの紙面への出力はこの契約に含めない。
 - 描画はしない。画面は返した値の `form`（種別と様式の版の表示名と並び）で紙面を組む（`document_paper.js`）。
-- 前の版も出力できる。返す値の `current` で、最新の確定版かどうかが分かる。
+- 1通ずつの出力では前の版も指定できる。一括出力は訂正中の文書と旧版を受け付けない。返す値の `current` で、最新の確定版かどうかが分かる。
 - 出力の記録は `report` が `document`、`format` が `print` で、範囲に文書ID・確定版の番号・患者・種別・digest を持つ。項目の値は持たない。
-- 元の記録の訂正などで `problems` があれば、出力前に確認を求める。確定版の値は変えない。
+- 元の記録に訂正があれば出力前に確認を求める。確定版の値は変えない。別の患者の根拠、閲覧範囲外の記録、無効な提供先は確認しても出力できない。
 - `document-review` は指摘、対象外の日付の数、お知らせ、点検表の版と確認用の digest を返す。指摘がなければ成功の文言を出さず、そのまま出力できる。
   画面は確定版を開いたときと印刷直前に、その版の点検結果を読む。読めないときは印刷を進めず、読み直しを案内する。
   印刷の確認画面で種類ごとの確認と点検表の回答をまとめて受け取る。回答は次の印刷に引き継がない。指摘と回答は紙面には載せない。
-- 指摘があれば `document.output` に `expected_check`（確認用の digest）と `checked` を渡す。
+- 画面からは指摘がないときも `document.output` と一括出力の各文書に `expected_check`（確認用の digest）を渡す。指摘があれば個別の出力で `checked` も渡す。
   kinds は確認した種類の配列、rows は必須事項の行の符号と回答の組。出力と同じ取引内で再計算し、
   内容が変われば version_conflict、確認が足りなければ check_required で拒む。
-  範囲の check には点検の版、種類別件数、確認した種類、点検表の版、行ごとの回答の符号だけを残す。
+  出力記録の `check` には照合規則の版、種類別件数、確認した種類、点検表の版、適用した行の符号と版、行ごとの回答の符号を残す。
+- ブラウザで要求キーを作れる場合、印刷の確認ごとに日時付きの `request_key` を付ける。同じキーの同じ要求が再び届いても新たに記録しない。
+  受領記録には文面を写さず、出力番号を残す。記録済みの要求には `output_already_recorded` を返し、同じ紙面は返さない。
+  受領記録の保存期間は24時間。期限切れのキーは再利用できない。通信が途切れたら画面を更新し、必要に応じて改めて印刷を確認する。
+  印刷画面を開いても印刷やPDF保存の成否は分からない。提供と薬歴への転記は別々に人が記録する。
 
 ## 提供の記録
 
@@ -201,9 +209,9 @@
 
 `items` は報告書1通につき1行で、新旧どちらの報告書もない訪問にも1行を割り当てる。新様式は宛先の事業所番号と担当者番号を返す。出力した版のうち最も新しい版を `output_version` に、現在の確定版の有効な提供日を `provided_on` に示す。出力の記録だけでは印刷の成否は分からない。旧様式は提供の記録だけを調べ、宛先の名前が一致しても新様式とは別に扱う。
 
-報告書が見つからない場合、下書きや訂正中の場合、または現在の確定版に出力と提供のどちらの記録も見つからない場合は、`message` に確認する内容を示す。`missing_visit_count` は、こうした行がある訪問を1回ずつ数える。起動の範囲外の患者は、行にも件数にも含めない。
+報告書が見つからない場合、下書きや訂正中の場合、または新様式の現在の確定版に出力と提供の少なくとも一方の記録が見つからない場合は、`message` に確認する内容を示す。`missing_visit_count` は、こうした行がある訪問を1回ずつ数える。起動の範囲外の患者は、行にも件数にも含めない。
 
-担当などの範囲を選んだときは、起動の範囲と選択した範囲の両方に含まれる患者だけを返す。訪問記録ごとに、薬歴へ写した印の有無を `chart_copied` に、打ち消されていない最新の印の日付を `chart_copied_on` に示す。印の表がない台帳では両方とも `null` を返す。
+担当などの範囲を選んだときは、起動の範囲と選択した範囲の両方に含まれる患者だけを返す。訪問記録ごとに、現在の版を薬歴へ写した印の有無を `chart_copied` に、打ち消されていない最新の印の日付を `chart_copied_on` に示す。印の表がない台帳では両方とも `null` を返す。
 
 ## API の経路
 
@@ -229,8 +237,8 @@
 | `document.confirm` | `clinical_confirm` | `id`・`expected_version`・`expected_digest` | `record`（`get` の値） |
 | `document.correct` | `clinical_confirm` | `id`・`expected_version`・`reason` | `record`（`get` の値） |
 | `document.correct-cancel` | `clinical_confirm` | `id`・`expected_version` | `record`（`get` の値） |
-| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked` | `record`（`version` の値に `output_id` を足したもの） |
-| `document.output-bundle` | `nonclinical_write` | `documents`（各要素に `id`・`confirmed_version`・`expected_version`・`expected_digest` が必須。`expected_check` は任意。1〜30件で、同じ文書を2回含めない） | `records`（`document.output` の `record` の並び。要求の順） |
+| `document.output` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`expected_digest`、指摘があれば `expected_check`・`checked`。任意で `request_key` | `record`（`version` の値に `output_id` を足したもの） |
+| `document.output-bundle` | `nonclinical_write` | `documents`（各要素に `id`・`confirmed_version`・`expected_version`・`expected_digest` が必須。`expected_check` は任意。1〜30件で、同じ文書を2回含めない）。要求全体に任意で `request_key` | `records`（`document.output` の `record` の並び。要求の順） |
 | `document.provided` | `nonclinical_write` | `id`・`confirmed_version`・`expected_version`・`values` | `record`（提供の記録1件） |
 | `document.provision-reverse` | `nonclinical_write` | `id`（文書でなく、打ち消す提供の記録の番号） | `record`（打ち消しの行） |
 

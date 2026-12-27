@@ -23,7 +23,7 @@ function pharmacyReportOutputs(month) {
     const copy = row.chart_copied == null ? "薬歴への写しを確認できません" :
       row.chart_copied ? "薬歴へ写した日 " + row.chart_copied_on : "薬歴への写しの印なし";
     const recipient = row.recipient || ({physician: "医師", caremanager: "ケアマネジャー"}[row.recipient_kind] || "宛先未定");
-    const state = row.message || (row.provided_on ? "提供の記録 " + row.provided_on : "出力の記録あり");
+    const state = reportOutputState(row);
     const item = el("div", null, "month-visit",
       el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
       el("div", (row.report_id ? "旧様式　" : "") + recipient),
@@ -122,12 +122,21 @@ function pharmacyReportOutputs(month) {
   return root;
 }
 
+function reportOutputState(row) {
+  const printed = row.document_id && row.confirmed_version > 0 && row.confirmed_version === row.output_version;
+  return [printed && "出力の記録あり", row.provided_on && "提供の記録 " + row.provided_on,
+    row.message].filter(Boolean).join(" ・ ");
+}
+
 function reportDocumentLink(row, label) {
   const {patient_id, document_id, report_id} = row;
   const title = document_id ? "文書 " + document_id : "従来の報告 " + report_id;
   const item = {source: "reports", patient_id, document_id, report_id};
+  const workTarget = document_id ? {patient: patient_id, visit: row.visit_id,
+    documentKind: "pharmacy.visit_report", organization: row.organization_id, contact: row.contact_id,
+    relation: row.recipient_kind} : null;
   return el("button", label || title + " を開く", "text-button", {type: "button", onclick: () =>
-    openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id)})});
+    openRegisterSearchHit(item, "reports", {caption: title, openDocument: Boolean(document_id), ...(workTarget ? {workTarget} : {})})});
 }
 
 function reportPrintGroup(rows, canPrint, reload, setSaving) {
@@ -162,8 +171,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
       print.hidden = false;
       update();
     };
-    const detail = el("span", identity(row), "", el("small", row.message || (row.provided_on ?
-      "提供の記録 " + row.provided_on : "出力の記録あり"), "hc-quiet"));
+    const detail = el("span", identity(row), "", el("small", reportOutputState(row), "hc-quiet"));
     group.append(el("div", null, "report-select", el("label", null, "hc-check", check, detail), reportDocumentLink(row)));
     return check;
   });
@@ -229,7 +237,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
       const progress = el("p", "出力を記録しています…");
       message.append(progress);
       try {
-        const answer = await hcPost("document.output-bundle", {documents},
+        const answer = await hcPost("document.output-bundle", documentOutputRequest("document.output-bundle", {documents}),
           {quiet: true, verify: data => matches(batch, data)});
         if (!active()) return;
         if (!matches(batch, answer)) throw Object.assign(new Error(), {code: "outcome_unknown"});
@@ -237,7 +245,8 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
         for (const row of batch) {
           const check = checks[rows.indexOf(row)];
           check.checked = false;
-          check.parentElement.querySelector("small").textContent = "出力の記録あり";
+          check.parentElement.querySelector("small").textContent = reportOutputState({
+            ...row, output_version: row.confirmed_version, message: row.provided_on ? "" : "提供の記録が見つかりません"});
         }
         ready.clear();
         update();
@@ -262,9 +271,10 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
         } else {
           ready.clear();
           send.remove();
-          unknown = error.code === "outcome_unknown";
+          unknown = error.code === "outcome_unknown" || documentOutputStale(error);
           if (unknown) for (const check of checks) check.disabled = true;
-          progress.textContent = (row ? identity(row) + "　" : "") + (error.code === "outcome_unknown" ?
+          progress.textContent = (row ? identity(row) + "　" : "") + (documentOutputStale(error) ?
+            "この出力は記録済みです。一覧を更新してください。" : unknown ?
             "出力の記録を確認できません。再操作の前に一覧を更新してください。" : documentProblem(error));
           message.focus();
         }

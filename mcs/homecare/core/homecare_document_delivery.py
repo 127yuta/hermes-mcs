@@ -29,13 +29,15 @@ BUNDLE_FIELDS = ("id", "confirmed_version", "expected_version", "expected_digest
 # ---- 出力 ----
 
 def output_tx(db, registry, document_id, confirmed_version, *, expected_version, expected_digest, actor, allowed=None,
-              today=None, expected_check=None, checked=None):
+              today=None, expected_check=None, checked=None, bundle=False):
     """確定版1件を紙面へ出す記録を書き、その確定版に output_id を足して返す。前の版も出力できる。"""
     row, _schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     records.require_same_version(row, expected_version)
     found = documents.confirmed_row(db, row, confirmed_version)
     if found is None:
         raise ValueError("not_found")
+    if bundle and (row["status"] != "confirmed" or confirmed_version != row["confirmed_version"]):
+        raise Conflict("version_conflict")
     if found["digest"] != expected_digest:
         raise Conflict("version_conflict")
     schema = registry.document_contract.schema(row["kind"], found["schema_version"])
@@ -45,7 +47,7 @@ def output_tx(db, registry, document_id, confirmed_version, *, expected_version,
     observations = []
     document = documents.version(db, registry, document_id, confirmed_version, allowed=allowed, today=today,
                                  observations=observations)
-    result = review.inspect(db, registry, document, allowed=allowed, observations=observations)
+    result = review.inspect(db, registry, document, allowed=allowed, observations=observations, today=today)
     scope = {"document_id": document_id, "confirmed_version": confirmed_version, "patient_id": row["patient_id"],
              "kind": row["kind"], "digest": found["digest"], "check": review.receipt(result, expected_check, checked)}
     if len(json.dumps(scope, ensure_ascii=False, separators=(",", ":"))) > 1000:
@@ -75,9 +77,11 @@ def output_bundle_tx(db, registry, entries, *, actor, allowed=None, today=None):
     result = []
     for index, entry in enumerate(entries, 1):
         try:
-            result.append(output_tx(db, registry, entry["id"], entry["confirmed_version"],
-                                    expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
-                                    expected_check=entry.get("expected_check"), actor=actor, allowed=allowed, today=today))
+            document = output_tx(db, registry, entry["id"], entry["confirmed_version"],
+                                 expected_version=entry["expected_version"], expected_digest=entry["expected_digest"],
+                                 expected_check=entry.get("expected_check"), actor=actor, allowed=allowed,
+                                 today=today, bundle=True)
+            result.append(document)
         except ValueError as error:
             # The route checks visibility of the whole bundle before entering this transaction.
             error.batch_index = index

@@ -10,7 +10,7 @@ import homecare_store
 import homecare_visits
 import pharmacy_records_reports as reports
 import pharmacy_visit_report
-from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, drafted, world as world
+from test_pharmacy_visit_report import RECORD, REGISTRY, TODAY, VISIT_DAY, drafted, world as world
 
 
 def read(w, start=VISIT_DAY, end=VISIT_DAY, allowed=None):
@@ -63,6 +63,7 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
         held = delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
                                    expected_version=doc["version"], actor=world.clerk)
     assert item()["state"] == "provided" and item()["output_version"] is None
+    assert item()["message"] == "出力の記録が見つかりません"
     with homecare_store.transaction(world.db):
         delivery.reverse_provision_tx(world.db, REGISTRY, held["provision_id"], actor=world.clerk)
     assert item()["state"] == "unrecorded"
@@ -74,9 +75,14 @@ def test_output_and_provision_are_separate_and_follow_the_version(world, monkeyp
     assert item()["state"] == "draft"
     doc = world.confirm(correction)
     assert item()["state"] == "previous_output"
-    assert item()["message"] == "訂正後の版の出力の記録が見つかりません"
+    assert item()["message"] == "訂正後の版の出力の記録と提供の記録が見つかりません"
     output(2)
-    assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 0
+    assert item()["output_version"] == 2 and read(world)["missing_visit_count"] == 1
+    assert item()["message"] == "提供の記録が見つかりません"
+    with homecare_store.transaction(world.db):
+        delivery.provide_tx(world.db, REGISTRY, did, 2, {"method": "hand", "provided_on": TODAY},
+                            expected_version=doc["version"], actor=world.clerk)
+    assert not item()["message"] and read(world)["missing_visit_count"] == 0
 
 
 def test_visit_set_includes_legacy_before_completion_without_changing_daily_output(world):
@@ -156,6 +162,10 @@ def test_copy_status_applies_to_the_record_and_respects_the_selected_scope(world
     day = datetime.fromtimestamp(mark["created_at"], homecare_visits.SITE_TIME).date().isoformat()
     items = read(world)["items"]
     assert len(items) == 2 and all(row["chart_copied"] and row["chart_copied_on"] == day for row in items)
+    with homecare_store.transaction(world.db):
+        reports.correct_tx(world.db, rid, {**RECORD, "points": "合成の訂正"}, reason="合成の理由",
+                           expected_version=record["version"], actor=world.pharmacist)
+    assert all(not row["chart_copied"] and row["chart_copied_on"] is None for row in read(world)["items"])
     result = homecare_api.read(world.db, "pharmacy/report-status",
                                {"from": VISIT_DAY, "to": VISIT_DAY, "scope": "mine", "actor": world.clerk},
                                registry=REGISTRY)

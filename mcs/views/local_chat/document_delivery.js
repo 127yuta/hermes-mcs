@@ -6,6 +6,13 @@ const DOCUMENT_PRINT_NOTE = "出力の記録を残してから印刷画面を開
   "PDF にするときは、印刷画面の送信先で「PDF に保存」を選びます（Chrome の場合）。";
 const DOCUMENT_CHANGED = "表示の後に文書が変わりました。表示を更新してから、もう一度操作してください。";
 
+// Only a new human decision gets a new key. The server retains the receipt, never the printable answer.
+function documentOutputRequest(op, body) {
+  const key = hc.meta?.request_key_ops?.includes(op) && newRequestKey();
+  return key ? {...body, request_key: Date.now() + "-" + key} : body;
+}
+const documentOutputStale = error => error.code === "output_already_recorded";
+
 // A confirmed version answer (document-version, an output) for the document `shown` names, whole enough to print.
 function documentVersionOf(shown, record) {
   return record?.document_id === shown.document_id && record.patient_id === shown.patient_id &&
@@ -15,7 +22,8 @@ function documentVersionOf(shown, record) {
 // The same confirmed version, as an output answer returns it with its record number.
 const documentPrinted = (version, printed) => documentVersionOf(version, printed) &&
   printed.confirmed_version === version.confirmed_version && printed.digest === version.digest &&
-  Number.isSafeInteger(printed.output_id);
+  printed.version === version.version && printed.current === true &&
+  Number.isSafeInteger(printed.output_id) && printed.output_id > 0;
 function documentFacts(record, number = record.confirmed_version) {
   const recipient = record.header?.recipient;
   return [["患者", record.header?.patient?.name || `患者ID ${record.patient_id}`], ["文書", documentPaperTitle(record)],
@@ -42,10 +50,11 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
   print.onclick = () => action.submit(async () => {
     const version = await readVersion();
     if (!version) return {notice: DOCUMENT_CHANGED, stale: true};
-    return prepare(version, {op: "document.output", body: outputBody(version),
+    return prepare(version, {op: "document.output", body: documentOutputRequest("document.output", outputBody(version)),
       review: {title: "この内容を印刷しますか", fields: documentFacts(version), controls: [documentPaper(version)],
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
-      progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
+      progress: "出力を記録しています…", failure: documentProblem, isStale: documentOutputStale,
+      staleNotice: "出力の記録と確定版を確認するため、画面を更新してください。",
       verify: ({record: printed}) => documentPrinted(version, printed),
       onResult: ({record: printed}) => {
         const sheet = showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));
@@ -65,15 +74,18 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
     const candidates = await Promise.all(rows.map(row => read("hc/document-version", {id: row.document_id})
       .then(answer => answer?.record)));
     if (candidates.some((version, index) => !documentVersionOf(rows[index], version) || version.current !== true ||
+        version.status !== "confirmed" || version.confirmed_version !== rows[index].confirmed_version ||
         version.version !== rows[index].version)) return {notice: DOCUMENT_CHANGED, stale: true};
-    return documentReview.bundle(candidates, read, print, versions => {
+    return documentReview.bundle(candidates, read, print, (versions, checks) => {
       const patient = versions[0].header?.patient?.name || `患者ID ${versions[0].patient_id}`;
-      return {op: "document.output-bundle", body: {documents: versions.map(outputBody)},
+      const documents = versions.map((v, index) => ({...outputBody(v), expected_check: checks[index]}));
+      return {op: "document.output-bundle", body: documentOutputRequest("document.output-bundle", {documents}),
         review: {title: `${versions.length}件をまとめて印刷しますか`, fields: [["患者", patient], ...versions.map(version => [
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
             `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
         description: DOCUMENT_PRINT_NOTE + "文書ごとに新しいページから印刷します。", accept: "記録して印刷画面へ"},
-        progress: "出力を記録しています…", failure: documentProblem, staleNotice: DOCUMENT_CHANGED,
+        progress: "出力を記録しています…", failure: documentProblem, isStale: documentOutputStale,
+        staleNotice: "出力の記録と確定版を確認するため、画面を更新してください。",
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {

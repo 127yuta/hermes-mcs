@@ -107,6 +107,7 @@ async function checkDocumentReviewRetryAndConflict() {
     h.read = () => check(amount);
     h.refuse = "check_required";
     h.submit(); await pending;
+    assert.equal(h.posts[0][1].expected_check, "a".repeat(64));
     assert.match(content(h.host), /出力していません[\s\S]*10mg/);
     const again = trigger.onclick(); await tick();
     h.dialog.querySelector("input").checked = true;
@@ -132,6 +133,27 @@ async function checkBundleNamesExcludedDocuments() {
     h.submit(); await pending;
     assert.deepEqual(h.posts[0][1].documents.map(v => v.id), [12]);
     assert.equal(h.printed[0].length, 1);
+    assert.equal(h.posts[0][1].documents[0].expected_check, "a".repeat(64));
+  });
+}
+
+async function checkOutputReceiptAndRetry() {
+  await withChecks(async h => {
+    const hc = vm.runInContext("hc", sandbox);
+    hc.meta.request_key_ops = ["document.output"];
+    const old = sandbox.newRequestKey;
+    try {
+      sandbox.newRequestKey = () => "synthetic-request";
+      const trigger = await h.start();
+      h.refuse = "output_already_recorded";
+      const pending = trigger.onclick(); await tick();
+      h.submit(); await pending;
+      assert.match(h.posts[0][1].request_key, /^\d{13}-synthetic-request$/);
+      assert.equal(h.printed.length, 0);
+      assert.ok(button(h.host, "画面を更新する"));
+      await trigger.onclick();
+      assert.equal(h.posts.length, 1);
+    } finally {sandbox.newRequestKey = old;}
   });
 }
 
@@ -180,4 +202,4 @@ async function checkScheduleBeforeIssue() {
 }
 
 module.exports = [checkDocumentReviewAnswers, checkDocumentReviewRetryAndConflict,
-  checkBundleNamesExcludedDocuments, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));
+  checkBundleNamesExcludedDocuments, checkOutputReceiptAndRetry, checkDraftPosition, checkScheduleBeforeIssue].map(test => collected("719 " + test.name, test));

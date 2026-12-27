@@ -140,7 +140,7 @@ def test_an_output_is_recorded_without_text_and_returns_the_confirmed_version(wo
     assert json.loads(event["scope_json"]) == {
         "document_id": note["document_id"], "confirmed_version": 1, "patient_id": visit["patient_id"],
         "kind": "nursing.note", "digest": note["digest"],
-        "check": {"v": 1, "n": {}, "ok": [], "table": 0, "rows": {}}}
+        "check": {"v": 2, "n": {}, "ok": [], "table": 0, "rows": {}}}
     assert result == documents.version(db, REGISTRY, note["document_id"]) | {"output_id": event["output_id"]}
     assert (result["values"], result["header"], result["current"], result["problems"]) == (
         note["values"], note["header"], True, [])
@@ -400,7 +400,7 @@ def test_module_review_requires_the_exact_answers_and_records_only_codes(world, 
             (precheck.Text("memo", "所見", document["values"]["memo"], ("party",)),),
             precheck.Material(other_patients=("合成の所見",)),
             (precheck.Issue("required", "", 0, 0, "合成の事項", "合成の根拠", "K2", (("meeting", "合成の選択"),)),),
-            table=42)
+            table=42, checklist_rows=(("K2", 1),))
 
     monkeypatch.setitem(REGISTRY.document_reviews, "nursing.note", provider)
     shown = review.read(db, REGISTRY, note["document_id"], 1, allowed={11})
@@ -415,8 +415,9 @@ def test_module_review_requires_the_exact_answers_and_records_only_codes(world, 
     submit({"kinds": ["party"], "rows": {"K2": "meeting"}})
     scope, = db.execute("SELECT scope_json FROM output_events").fetchone()
     assert len(scope) <= 1000 and "合成" not in scope
-    assert json.loads(scope)["check"] == {"v": 1, "table": 42, "n": {"party": 1, "required": 1},
-                                          "ok": ["party"], "rows": {"K2": "meeting"}}
+    assert json.loads(scope)["check"] == {"v": 2, "table": 42, "n": {"party": 1, "required": 1},
+                                          "ok": ["party"], "rows": {"K2": "meeting"},
+                                          "checklist_rows": [["K2", 1]]}
 
 
 @pytest.mark.parametrize("read", [documents.get, documents.version])
@@ -439,3 +440,42 @@ def test_review_observes_each_bound_row_once(world, read, monkeypatch):
     assert record["problems"] == ["visit_changed", "evidence_corrected"]
     assert observations[-1][:2] == calls[0]
     assert record["digest"] == note["digest"]
+
+
+def test_recipient_changes_invalidate_confirmation_even_without_generated_evidence(world):
+    db, actor, _, _, letter = world
+    document_id = letter["document_id"]
+    before = review.read(db, REGISTRY, document_id, 1)
+    assert not before["issues"]
+    db.execute("UPDATE patient_organizations SET version=version+1")
+    refuse(db, lambda: output(db, actor, letter, expected_check=before["digest"]), Conflict, "version_conflict")
+    db.execute("UPDATE organizations SET name='合成 変更後',version=version+1")
+    shown = review.read(db, REGISTRY, document_id, 1)
+    assert [(item["item"], item["kind"]) for item in shown["issues"]] == [("header.recipient.organization", "party")]
+    refuse(db, lambda: output(db, actor, letter), ContractError, "check_required")
+    db.execute("UPDATE patient_organizations SET ended_on='2026-02-02'")
+    refuse(db, lambda: output(db, actor, letter, expected_check=shown["digest"], checked={"kinds": ["party"]},
+                              today="2026-02-03"), ContextError, "unlinked_recipient")
+    assert provide(db, actor, letter)["confirmed_version"] == 1
+
+
+def test_cross_patient_evidence_cannot_be_accepted_as_a_text_difference(world):
+    db, _, _, note, _ = world
+    with pytest.raises(ContextError) as error:
+        review.inspect(db, REGISTRY, {**note, "problems": ["evidence_other_patient"]}, allowed=None)
+    assert error.value.code == "evidence_other_patient"
+
+
+def test_bundle_cannot_print_a_previous_or_correcting_version(world):
+    db, actor, _, note, _ = world
+    key = note["document_id"]
+
+    def bundle(current):
+        return run(db, delivery.output_bundle_tx, [{"id": key, "confirmed_version": 1,
+                    "expected_digest": note["digest"], "expected_version": current["version"]}], actor=actor)
+
+    draft = run(db, lifecycle.start_correction_tx, key, "合成の訂正", expected_version=note["version"], actor=actor)
+    refuse(db, lambda: bundle(draft), Conflict, "version_conflict")
+    second = confirm(db, actor, save(db, actor, draft, "合成の追記"))
+    refuse(db, lambda: bundle(second), Conflict, "version_conflict")
+    assert not output(db, actor, second, 1, expected_digest=note["digest"])["current"]

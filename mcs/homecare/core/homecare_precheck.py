@@ -109,13 +109,15 @@ def _quantity(value):
     return None
 
 
-def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
+def _amounts(value, offset, drugs, emit, notices, *, totals=False, totals_only=False):
     for start, end, number in figure_spans(value):
         match = _UNIT.match(value, end)
+        prefix = _fold(value[max(0, start - 12):start])
         if not match:
+            if not totals_only and (_DOSE_SUM.search(prefix) or prefix.endswith(("1回", "1回量", "1日", "1日量"))):
+                notices.add("単位を読み取れない用量は照合していません。")
             continue
         unit = _unit(_fold(match[1]))
-        prefix = _fold(value[max(0, start - 12):start])
         if (_REMAINDER.search(prefix) or prefix.endswith("/") or
                 _RATIO.match(value, match.end())):
             continue
@@ -152,7 +154,16 @@ def _amounts(value, offset, drugs, emit, *, totals=False, totals_only=False):
         expected = [v for drug in drugs for v in getattr(drug, field)]
         # 1回量を錠数から重量へ換算するには、ここで扱わない薬学的な判断が要る。
         if field in ("per_dose", "daily_dose", "total"):
-            expected = [v for v in expected if (q := _quantity(v)) and q[1] in (unit, "")]
+            known = [(v, _quantity(v)) for v in expected]
+            expected = [v for v, q in known if q and q[1] == unit]
+            if not expected:
+                different = [v for v, q in known if q and _UNIT.fullmatch(q[1])]
+                if different:
+                    emit("amount", offset + start, offset + (daily or match).end(),
+                         "、".join(different) + "（単位が異なるため換算していません）")
+                elif known:
+                    notices.add("記録の単位を読み取れない用量は照合していません。")
+                continue
         if expected and not any(_quantity(v) in ((number, unit), (number, "")) for v in expected):
             emit("amount", offset + start, offset + (daily or match).end(), "、".join(expected))
 
@@ -172,7 +183,7 @@ def _drug_names(drugs):
     return names, pattern
 
 
-def _medicines(raw, material, drug_index, emit, previous):
+def _medicines(raw, material, drug_index, emit, previous, notices):
     folded, starts, ends = fold_map(raw, casefold=True)
     names, pattern = drug_index
     spans = [m.span() for m in pattern.finditer(folded)] if pattern else []
@@ -187,7 +198,7 @@ def _medicines(raw, material, drug_index, emit, previous):
         if not mentions or mentions[-1][1] <= start:
             mentions.append((start, end))
     if not mentions and previous:
-        _amounts(raw.translate(_WIDTH).lower(), 0, previous, emit, totals=True, totals_only=True)
+        _amounts(raw.translate(_WIDTH).lower(), 0, previous, emit, notices, totals=True, totals_only=True)
     carry = ()
     change = _CHANGE.search(folded)
     for index, (start, end) in enumerate(mentions):
@@ -200,7 +211,7 @@ def _medicines(raw, material, drug_index, emit, previous):
         right = starts[mentions[index + 1][0]] if index + 1 < len(mentions) else len(raw)
         if len(mentions) == 1 and "残薬" not in folded[:start] and "残り" not in folded[:start]:
             carry = drugs
-        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit, totals=bool(carry))
+        _amounts(raw[left:right].translate(_WIDTH).lower(), left, drugs, emit, notices, totals=bool(carry))
     return carry
 
 
@@ -270,6 +281,7 @@ def compare(texts, material):
     issues = []
     unread = 0
     limited = False
+    skipped = set()
     index = _drug_names(material.drugs)
     for text in texts:
         if len(text.value) > MAX_SOURCE_CHARS:
@@ -294,7 +306,7 @@ def compare(texts, material):
                 gap = text.value[last:sentence.start()]
                 if gap not in ("\n", "\r", "\r\n"):
                     previous = ()
-                previous = _medicines(sentence[0], material, index, report, previous)
+                previous = _medicines(sentence[0], material, index, report, previous, skipped)
                 last = sentence.end()
     notices = ("医薬品マスターが使えないため、文中の薬の名前は一部だけ照合しています。",) if limited else ()
-    return Result(tuple(issues), unread, notices)
+    return Result(tuple(issues), unread, notices + tuple(sorted(skipped)))

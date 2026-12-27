@@ -329,9 +329,13 @@ def screen(checks, names, value, texts):
     if not names:
         return None
     try:
-        # 長さは正規表現を呼ぶ前に見る。
-        if sum(map(len, texts)) > MAX_SOURCE_CHARS:
+        # 未登録は保留にせず拒否する。長さは職種の検査や正規表現を呼ぶ前に見る。
+        selected = [checks[name] for name in names]
+        if not all(callable(check) for check in selected):
+            return Finding("check_error")
+        parts = _strings(value)
+        if sum(map(len, texts)) > MAX_SOURCE_CHARS or (parts and sum(map(len, parts)) > MAX_SOURCE_CHARS):
             return Finding("source_too_large", held=True)
-        return _worst([_run(checks[name], value, texts) for name in names])
+        return _worst([_run(check, value, texts) for check in selected])
     except Exception:
         return Finding("check_error")

@@ -367,6 +367,23 @@ def test_an_overlong_source_is_held_before_any_check_runs():
     assert checks.screen({}, (), "合成", (half, half + "x")) is None
 
 
+@pytest.mark.parametrize("size", [3999, 4000, 4001])
+def test_each_candidate_and_its_sources_have_independent_limits(size):
+    value = "合" * (size - 1) + "1"
+    expected = Finding("source_too_large", held=True) if size > 4000 else None
+    assert figures(value, "1") == figures("1", value) == expected
+    assert figures([value[:-1], "1"], "1") == expected
+    assert excerpt(value, value) == expected
+
+
+def test_overlong_candidate_skips_registered_checks_but_cannot_hide_an_unknown_check():
+    value = "合" * 4001
+    assert checks.screen({"nursing.any": never}, ("nursing.any",), value, ("合",)) == Finding(
+        "source_too_large", held=True)
+    for registry in ({}, {"nursing.any": None}):
+        assert checks.screen(registry, ("nursing.any",), value, (value,)) == Finding("check_error")
+
+
 @pytest.mark.parametrize("check", [
     never, lambda value, texts: True, lambda value, texts: "合成",
     lambda value, texts: Finding(1), lambda value, texts: Finding("合成", held="yes"),

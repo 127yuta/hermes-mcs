@@ -3,6 +3,7 @@
 A record form keeps the key of a create whose answer never arrived and resends the same body. The key,
 the op and a digest of the request are recorded in the same transaction as the create, so either both
 commit or neither does; a repeat returns the first answer instead of running the create again.
+Document outputs retain only their event IDs. A repeat cannot return an old paper or print twice.
 A refusal from the create itself is marked ``request_key_unused``: nothing is stored under that key, so the
 form may drop it. Rows older than a day are deleted before a key is looked up and by ``prune``.
 """
@@ -15,13 +16,14 @@ import time
 
 import homecare_links as links
 import homecare_records as records
-from homecare_store import transaction
+from homecare_store import Conflict, transaction
 
 RETENTION_S = 24 * 3600
 _CLOCK_SKEW_S = 5 * 60
 # Creates whose handler only writes this database through homecare_store.transaction, which joins the
 # caller's transaction. Each op is opted in after that check; file and network work must stay outside.
-OPS = frozenset({
+DOCUMENT_OUTPUTS = frozenset({"document.output", "document.output-bundle"})
+OPS = DOCUMENT_OUTPUTS | frozenset({
     "allergy.create", "communication.confirm", "communication.record", "condition.create", "duty.create", "external-visit.create", "facility.create",
     "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
     "notice.ack", "organization.create", "organization-contact.create", "patient.create", "received-document.record",
@@ -62,9 +64,12 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
     of a create that ran without any scope restriction cannot prove that, so it is refused instead of
     leaking the stored answer.
 
+    For a document output we store only the event IDs. A repeated request is rejected instead of
+    sending the paper again, even if it still has the same digest.
+
     A module's op (``<module>/<op>``) is accepted when its route declares ``dated_request_key``, which ``registry``
     knows; its handler calls this itself, with its own authorization checks."""
-    dated = registry is not None and op in registry.dated_ops
+    dated = op in DOCUMENT_OUTPUTS or (registry is not None and op in registry.dated_ops)
     key = body.get("request_key")
     if ((op not in OPS and not dated) or not isinstance(key, str)
             or not 16 <= len(key) <= 120 or not key.isascii()):
@@ -106,6 +111,9 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
                 for rows in (record["visits"], record["skipped"], record["absent"], answer["warnings"]):
                     if any(row["patient_id"] not in patients for row in rows if "patient_id" in row):
                         raise ValueError("project_not_allowed")
+            if op in DOCUMENT_OUTPUTS:
+                # Do not release potentially superseded or out-of-scope papers on a replay.
+                raise Conflict("output_already_recorded")
             return answer
         if dated:
             # Once a receipt is pruned, even a browser clock ahead by the maximum skew must
@@ -119,8 +127,12 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
             # The whole transaction rolls back, so the key stays unused and the browser may start over.
             refused.request_key_unused = True
             raise
+        receipt = answer
+        if op in DOCUMENT_OUTPUTS:
+            papers = [answer["record"]] if op == "document.output" else answer["records"]
+            receipt = {"output_ids": [paper["output_id"] for paper in papers]}
         db.execute("INSERT INTO write_requests(request_key,op,digest,answer_json,at) VALUES(?,?,?,?,?)",
-                   (key, op, digest, _write_answer(answer, allowed), now))
+                   (key, op, digest, _write_answer(receipt, allowed), now))
     return answer
 
 

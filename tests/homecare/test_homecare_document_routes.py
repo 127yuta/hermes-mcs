@@ -2,6 +2,8 @@
 
 範囲外の文書と存在しない文書の応答がそろうことは test_scope_guard_remaining.py、段階の一覧は test_write_levels.py が持つ。
 """
+import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -622,3 +624,27 @@ def test_conflict_during_suggestion_fails_and_releases_the_session(deferred, mon
     polled = w.poll(token)
     assert polled["state"] == "failed" and polled["reason"] == "version_conflict" and "value" not in polled
     assert "visit_day" not in documents.get(w.db, REGISTRY, w.note["document_id"])["values"]
+
+
+@pytest.mark.parametrize("op", ["document.output", "document.output-bundle"])
+def test_same_print_request_records_only_the_first_attempt_and_never_stores_a_paper(world, op):
+    db, actor, pid = world
+    plan = confirmed_plan(db, actor, pid)
+    entry = bundled(plan)
+    body = {"documents": [entry]} if op == "document.output-bundle" else entry
+    stamp = int(time.time() * 1000)
+    key = f"{stamp}-synthetic-print-1"
+
+    def send(token):
+        return write(db, actor, op, request_key=token, **body)
+
+    send(key)
+    receipt, = db.execute("SELECT answer_json FROM write_requests WHERE request_key=?", (key,)).fetchone()
+    assert json.loads(receipt) == [{"output_ids": [1]}, None]
+    assert refused(Conflict, lambda: send(key)) == {"error": "output_already_recorded"}
+    assert outputs(db) == 1
+    with pytest.raises(records.InvalidFields):
+        send(f"{stamp - 86400000}-synthetic-print-2")
+    assert outputs(db) == 1
+    send(f"{stamp}-synthetic-print-3")
+    assert outputs(db) == 2

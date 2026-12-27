@@ -107,6 +107,7 @@ async function reportOutputs() {
     await send(2).onclick();
     assert.deepEqual(sent, [1, 2]);
     assert.equal(prints, 3);
+    assert.match(content(group()), /出力の記録あり ・ 提供の記録が見つかりません/);
     assert.deepEqual(previews.map(item => item.papers.length), [1, 1, 2]);
     assert.equal(previews[2].trigger, "一覧を更新する");
     assert.match(previews[2].title, /合成 宛先/);

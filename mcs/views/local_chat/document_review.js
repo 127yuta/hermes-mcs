@@ -57,7 +57,8 @@ const documentReview = (() => {
       const group = el("section", null, "document-check", el("strong", label));
       for (const issue of issues) {
         if (kind === "required") {
-          group.append(el("p", issue.found));
+          const field = version.form?.find(entry => entry.item === issue.item);
+          group.append(el("p", (field?.label ? field.label + "　" : "") + issue.found));
           if (answers) {
             const select = el("select", null, "", {required: true}, el("option", "回答を選ぶ", "", {value: ""}),
               issue.choices.map(([value, text]) => el("option", text, "", {value})));
@@ -68,8 +69,9 @@ const documentReview = (() => {
         else {
           const field = version.form?.find(entry => entry.item === issue.item);
           const comparison = kind === "party" ? issue.against : "台帳　" + issue.against;
-          group.append(el("p", null, "", el("span", (field?.label || label) + "の文面　"),
-            ...excerpt(version, issue), el("span", "　" + comparison, "hc-quiet")));
+          group.append(el("p", null, "output-filters",
+            el("span", (field?.label || label) + "の文面　", "", ...excerpt(version, issue)),
+            el("span", comparison, "hc-quiet")));
         }
       }
       if (answers && kind !== "required") {
@@ -118,22 +120,27 @@ const documentReview = (() => {
         await refresh();  // a newer confirmed version may be what was refused
         return changed;
       };
-      if (!result.issues.length) return request;
-      const answers = [];
-      const controls = details(version, result, answers);
-      const body = request.body;
-      request.body = checked => ({...body, expected_check: result.digest, checked});
-      request.review = {...request.review, title: "出力の前に確かめてください", accept: "確かめて印刷へ",
-        controls: [...controls, ...request.review.controls],
-        collect(problems) {
-          const missing = answers.filter(({input, row}) => row ? !input.value : !input.checked);
-          if (problems.show(missing.map(({input, row}) => ({input, text: row ? "回答を選んでください。" : "確かめた項目に印を付けてください。"})))) return null;
-          return {kinds: answers.filter(a => a.kind).map(a => a.kind),
-            rows: Object.fromEntries(answers.filter(a => a.row).map(a => [a.row, a.input.value]))};
-        }};
-      return request;
+      return withChecks(version, result, request);
     };
     return {prepare, refresh};
+  }
+
+  // Bind the displayed check even when it found no differences. A later change still invalidates the preview.
+  function withChecks(version, result, request) {
+    const answers = [];
+    const controls = details(version, result, answers);
+    const body = {...request.body, expected_check: result.digest};
+    const review = {...request.review, controls: [...controls, ...request.review.controls]};
+    if (!result.issues.length) return {...request, body, review};
+    request.body = checked => ({...body, checked});
+    request.review = {...review, title: "出力の前に確かめてください", accept: "確かめて印刷へ",
+      collect(problems) {
+        const missing = answers.filter(({input, row}) => row ? !input.value : !input.checked);
+        if (problems.show(missing.map(({input, row}) => ({input, text: row ? "回答を選んでください。" : "確かめた項目に印を付けてください。"})))) return null;
+        return {kinds: answers.filter(a => a.kind).map(a => a.kind),
+          rows: Object.fromEntries(answers.filter(a => a.row).map(a => [a.row, a.input.value]))};
+      }};
+    return request;
   }
 
   // These rows have no editable text. Match by visit, not by position or any other visit on the same day.
@@ -170,9 +177,12 @@ const documentReview = (() => {
     const describe = v => [documentPaperTitle(v), documentRecipientText(v.header?.recipient), `文書 ${v.document_id}`].filter(Boolean).join(" ・ ");
     async function partition() {
       const results = await Promise.all(versions.map(v => readCheck(v, read)));
-      const keep = [], separate = [];
-      versions.forEach((v, i) => (results[i].issues.length ? separate : keep).push(v));
-      return {keep, separate};
+      const keep = [], separate = [], checks = [];
+      versions.forEach((v, i) => {
+        if (results[i].issues.length) separate.push(v);
+        else {keep.push(v); checks.push(results[i].digest);}
+      });
+      return {keep, separate, checks};
     }
     const retry = failed + "もう一度まとめて印刷のボタンを押してください。";
     const explain = rows => "次の文書は1件ずつ開いて確かめてください。" + rows.map(describe).join("、");
@@ -180,7 +190,7 @@ const documentReview = (() => {
     try {selection = await partition();} catch {return {notice: retry};}
     const {keep, separate} = selection;
     if (!keep.length) return {notice: explain(separate)};
-    const request = prepare(keep);
+    const request = prepare(keep, selection.checks);
     request.cancelFocus = print;
     if (separate.length) {
       request.review.title = `個別に確かめる${separate.length}件を外して印刷しますか`;
@@ -195,5 +205,5 @@ const documentReview = (() => {
     };
     return request;
   }
-  return {single, bundle, readCheck, details, draft, schedule};
+  return {single, bundle, readCheck, details, draft, schedule, withChecks};
 })();
