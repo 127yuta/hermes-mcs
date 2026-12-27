@@ -5,7 +5,8 @@
   "upgrade": "追加操作は不要です。新しい様式と短縮案は引き続き初期設定で無効です。短縮文をもう一度使う場合は、薬剤師が原文を確認し、選び直して保存してください。点検表に同梱した5行は有効になりません。",
   "details": [
     "患者・訪問・宛先を照合し、操作者や表示範囲が変わった後に届いた材料を使いません。確定版の書面は変更しません。",
+    "既存の書面を残す場合も、元の記録に変更があれば宛先ごとにお知らせします。作成途中の変更では、再開前にすべての宛先を確かめるよう案内します。",
     "転載だけを根拠にした承認は点検に使いません。承認した行に応じて薬剤師の確認と記録の不足を区別し、適用した行と版を出力時に記録します。"
   ],
-  "refs": ["mcs/homecare/pharmacy/pharmacy_visit_report_set.py", "mcs/homecare/pharmacy/pharmacy_checklist_rules.py", "mcs/homecare/pharmacy/pharmacy_report_shorten.py", "mcs/views/local_chat/pharmacy_documents.js"]
+  "refs": ["#1415", "#1416", "#1417", "#664", "mcs/homecare/pharmacy/pharmacy_visit_report_set.py", "mcs/homecare/pharmacy/pharmacy_checklist_rules.py", "mcs/homecare/pharmacy/pharmacy_report_shorten.py", "mcs/views/local_chat/pharmacy_documents.js"]
 }

@@ -91,16 +91,18 @@ async function checkReportMaterialsIdentity() {
     }
     let retry;
     sandbox.api = async () => ({from: "2026-06-10", to: "2026-06-10", items: []});
-    const results = [{relation: "physician", organization_id: 1, document_id: 10, state: "kept"},
+    const results = [{relation: "physician", organization_id: 1, document_id: 10, state: "kept", status: "confirmed", problems: ["evidence_corrected"]},
       {relation: "caremanager", organization_id: 2, document_id: 11, state: "failed", code: "version_conflict", attempted: false}];
     const shown = sandbox.visitReportResults(3, results, [], () => {}, {visit_id: 40, visit_date: "2026-06-10"},
       (notice, failed) => {retry = {notice, failed};});
     host.replaceChildren(shown.node);
     await settle();
     assert.match(content(host), /本文は未着手/);
+    assert.match(content(host), /元の記録が変わりました/);
     assert.doesNotMatch(content(host), /作っている途中/);
     await button(host, "最新の材料で続きを作る").onclick();
     assert.match(retry.notice, /ケアマネジャー/);
+    assert.match(retry.notice, /すべての宛先/);
     assert.equal(retry.failed.length, 1);
     assert.equal(retry.failed[0], results[1]);
   } finally {

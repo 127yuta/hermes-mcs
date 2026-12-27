@@ -136,6 +136,13 @@ const visitReportResultProblem = code => VISIT_REPORT_RESULT_PROBLEMS[code] || D
 const visitReportProblem = code => VISIT_REPORT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
   "作れませんでした。画面を更新してください。";
 
+function visitReportKeptProblem(document) {
+  if (!document.problems?.length) return [];
+  const reason = document.problems.includes("evidence_corrected") ? "元の記録が変わりました。" :
+    "元の記録や宛先を照合できませんでした。";
+  return [el("p", reason + "書面を開き、現在の内容と見比べてください。", "hc-caution")];
+}
+
 function visitReportPrescriptions(chosen) {
   const lead = chosen.state === "since_previous" ? `前の訪問（${chosen.previous_visit_on}）の後に出た処方を載せます。` :
     chosen.state === "latest" ? (chosen.previous_visit_on ? "前の訪問の後に出た処方が無いため、" : "前の訪問の記録が無いため、") +
@@ -165,6 +172,7 @@ function visitReportRecipient(entry, index) {
       "選ぶと、前の担当あての下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" : held.status === "draft" ?
       "この下書きを使います。人が書いた欄（「一番伝えたいこと」を含む）は変えません。" : "この文書には触れません。"), "hc-quiet"));
     if (held.key_message) item.append(el("p", `先頭の文　${held.key_message}`, "visit-report-key-held"));
+    if (held.status !== "draft") item.append(...visitReportKeptProblem(held));
     if (!held.retarget && held.status === "draft" && held.problems?.length) {
       item.append(el("p", "作った後に元の記録（処方・保険の登録など）が変わりました。「下書きを作る」で今の内容に作り直します。", "hc-caution"));
     }
@@ -210,6 +218,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
     }
     if (result.state === "kept") {
       row.append(el("p", "既にある文書なので、「一番伝えたいこと」を含めて中身は変えていません。", "hc-quiet"));
+      row.append(...visitReportKeptProblem(result));
       const held = recipient?.document?.key_message;
       if (held) row.append(el("p", `先頭の文　${held}`, "visit-report-key-held"));
     }
@@ -238,7 +247,10 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
   if (failed.length) {
     const again = el("button", "最新の材料で続きを作る", "button", {type: "button"});
     const targets = failed.map(result => VISIT_REPORT_RELATIONS[result.relation]).join("・");
-    const review = () => retry(`作成を続ける宛先は${targets}です。最新の材料と宛先を確認してください。`, failed);
+    const changed = results.some(row => row.code === "version_conflict" || row.problems?.length);
+    const notice = changed ? `作成を続ける宛先は${targets}です。元の記録や書面に変更がないか、すべての宛先で確認してください。` :
+      `作成を続ける宛先は${targets}です。最新の材料と宛先を確認してください。`;
+    const review = () => retry(notice, failed);
     again.onclick = () => leaveEditors(section, review, {closing: true}).catch(fail);
     section.append(again);
   }

@@ -524,6 +524,13 @@ def test_switch_only_controls_new_drafts(world, monkeypatch):
     provided = write(world, "pharmacy/report.provided", {"id": report_id, "expected_version": confirmed["version"],
                                                          "values": {"provided_on": TODAY, "provided_method": "fax"}})
     assert provided["provided_on"] == TODAY
+    summary, = homecare_api.read(world.db, "pharmacy/reports", {"patient_id": str(world.pid), "summary": "1"},
+                                 registry=REGISTRY)["reports"]
+    assert (summary["report_id"], summary["status"], summary["provided_on"], summary["provided_method"]) == (
+        report_id, "confirmed", TODAY, "fax")
+    prior = homecare_api.read(world.db, "pharmacy/report-document", {"id": str(report_id), "patient_id": str(world.pid),
+                              "version": str(summary["version"])}, registry=REGISTRY)["document"]
+    assert prior["visit"]["visit_id"] == record["visit_id"] and prior["html"]
     assert write(world, prepare_op, request)["old_reports"][0]["report_id"] == report_id
     request["seen_old_reports"] = [report_id]
     made = write(world, prepare_op, request)
