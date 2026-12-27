@@ -1,0 +1,10 @@
+{
+  "id": "1616-q17-combined-register",
+  "category": "feat",
+  "summary": "処方の新規受付（preview/create）で調剤資料の関連付けを同じ取引・確認ダイジェストに束ねて一括確定できるようにした。期間確定で処方の版が上がる場合も確定後の版へ関連付け、権限不足や途中失敗時は処方と調剤作業を含めて全体を巻き戻す。",
+  "issues": [1616],
+  "files": [
+    "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_api.py"
+  ]
+}

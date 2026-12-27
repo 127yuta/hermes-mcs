@@ -307,3 +307,166 @@ def reconcile(db, body, op, ctx):
                                staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)
         _recheck(db, body, answer["record"])
         return answer
+
+
+def validate_combined(body, *, saving):
+    """Validate optional ``dispensing_link`` bundled with ``prescription.preview`` / ``prescription.create``."""
+    link = body.get("dispensing_link")
+    if link is None:
+        return None
+    if not isinstance(link, dict):
+        raise InvalidFields(["dispensing_link"])
+    short = "read_id" in link
+    if short and ("read_source_id" in link or "expected_version" in link):
+        raise InvalidFields(["dispensing_link"])
+    required = {"read_id"} if short else {"read_source_id", "expected_version"}
+    optional = {"patient_confirmed"} if short else set()
+    (required if saving else optional).add("pairs")
+    if missing := required - link.keys():
+        raise InvalidFields([f"dispensing_link.{key}" for key in sorted(missing)])
+    if link.keys() - required - optional:
+        raise InvalidFields(["dispensing_link"])
+    if short:
+        if "patient_confirmed" in link and link["patient_confirmed"] is not True:
+            raise InvalidFields(["dispensing_link.patient_confirmed"])
+        if session.token(link["read_id"]) is None:
+            raise ContractError("scan_expired")
+    else:
+        for key in ("read_source_id", "expected_version"):
+            if not positive(link[key]):
+                raise InvalidFields([f"dispensing_link.{key}"])
+    if "pairs" in link:
+        pairs = link["pairs"]
+        if (not isinstance(pairs, list) or not 1 <= len(pairs) <= prescriptions.MAX_LINES ** 2
+                or any(not isinstance(row, dict) or None in row.values() for row in pairs)):
+            raise InvalidFields(["dispensing_link.pairs"])
+    if not positive(body.get("expected_patient_version")):
+        raise InvalidFields(["expected_patient_version"])
+    if saving and (not isinstance(body.get("expected_digest"), str)
+                   or not re.fullmatch("[0-9a-f]{64}", body["expected_digest"])):
+        raise InvalidFields(["expected_digest"])
+    return link
+
+
+def _combined_access(db, body, patient_id, ctx):
+    if (not positive(ctx.actor) or (ctx.staff_id is not None and (not positive(ctx.staff_id) or ctx.staff_id != ctx.actor))
+            or "actor" in body and (not positive(body["actor"]) or body["actor"] != ctx.actor)):
+        raise ValueError("actor_required")
+    require_level("nonclinical_write")
+    pharmacy_staff.require_pharmacist(db, ctx.actor, ctx.registry)
+    links.require_patient_scope(db, patient_id, ctx.allowed)
+    require_same_version(get(db, "patient", patient_id), body["expected_patient_version"])
+    return {"actor": ctx.actor, "allowed": ctx.allowed, "expected_patient_version": body["expected_patient_version"]}
+
+
+def review_combined(db, body, draft, read, ctx, *, saving=False):
+    """Compare one dispensing source against a new prescription draft and bind both into one digest."""
+    link = validate_combined(body, saving=saving)
+    if link is None:
+        return None
+    patient = draft["patient_id"]
+    access = _combined_access(db, body, patient, ctx)
+    short = "read_id" in link
+    same_read = short and read is not None and link["read_id"] == read["id"]
+    evidence = {"actor": ctx.actor, "allowed": _scope(ctx), "patient": patient,
+                "patient_version": access["expected_patient_version"],
+                "confirm_periods": bool(body.get("confirm_periods", False)), "same_read": same_read}
+    if short:
+        confirmed = link.get("patient_confirmed", False)
+        held, rows = documents.verified_section(db, ctx.registry, patient, link["read_id"], **access,
+                                                patient_confirmed=confirmed)
+        if not same_read:
+            active, _ = origins.registered(db, [held.read_key], patient_id=patient)
+            if active:
+                if active[held.read_key]["patient_id"] != patient:
+                    raise ContractError("scan_expired")
+                raise Conflict("read_registered")
+        evidence.update(read_id=link["read_id"], patient_confirmed=confirmed,
+                        read_key=held.read_key, generation=asdict(held.generation))
+        document = {**{k: getattr(held, k) for k in documents._HEADER}, "read_source_kind": held.source_kind,
+                    "read_source_version": held.source_version, "read_source_id": None, "version": None,
+                    "state": "preview", "lines": rows}
+    else:
+        source_id, version = link["read_source_id"], link["expected_version"]
+        _, generation = session.gate(db, ctx.registry, actor=ctx.actor, patient_id=patient, allowed=ctx.allowed)
+        evidence.update(read_source_id=source_id, expected_version=version, generation=asdict(generation))
+        document = _history(db, patient, source_id, ctx.actor, ctx.allowed)
+        require_same_version(document, version)
+        if document["state"] not in ("pending", "stale"):
+            raise Conflict("version_conflict")
+
+    entered = [comparison._entered(pos, row) for pos, row in enumerate(draft["lines"], 1)]
+    originals = [comparison._original(row) for row in document["lines"]]
+    prescribed = {row["position"]: comparison._prescribed(db, row) for row in entered}
+    dispensed = {row["position"]: comparison._dispensed(db, row) for row in originals}
+    reviewed = []
+    if "pairs" in link:
+        documents.checked_edges(link["pairs"], set(dispensed), {pos: None for pos in prescribed})
+        reviewed = _compact(link["pairs"])
+        proposals = []
+        unmatched = [row for row in reviewed if row.get("unmatched_reason")]
+    else:
+        proposals, unmatched = comparison._proposals(prescribed, dispensed)
+    matched = [(row["prescription_position"], row["source_position"]) for row in reviewed or proposals
+               if row.get("prescription_position") is not None and row.get("source_position") is not None]
+    comparisons = [{"prescription_position": i, "source_position": j,
+                    "fields": comparison._differences(prescribed[i], dispensed[j])} for i, j in matched]
+    source = {k: document[k] for k in (*documents._HEADER, "read_source_id", "read_source_kind",
+                                       "read_source_version", "state", "version")}
+    evidence["candidates"] = _candidates(db, patient, source, None)
+    facts = [{pos: {k: v for k, v in row.items() if k != "measure"} for pos, row in side.items()}
+             for side in (prescribed, dispensed)]
+    evidence["line_facts"] = payload_hash(facts)
+    shown = {"source": {**source, "lines": originals}, "proposals": proposals, "pairs": reviewed,
+             "unmatched": _compact(unmatched), "comparisons": comparisons}
+    digest = None if "pairs" not in link else payload_hash([draft["digest"], shown, evidence])
+    if saving and digest != body.get("expected_digest"):
+        raise InvalidFields(["expected_digest"])
+    return {"dispensing_link": shown, "digest": digest}
+
+
+def link_combined_tx(db, body, record, read, ctx):
+    """Attach one dispensing source to the newly created (and possibly period-confirmed) prescription edition."""
+    link = body.get("dispensing_link")
+    if link is None:
+        return None
+    patient = record["patient_id"]
+    access = _combined_access(db, body, patient, ctx)
+    if "read_id" in link:
+        same_read = read is not None and link["read_id"] == read["id"]
+        shared_id = None
+        if same_read:
+            row = db.execute("SELECT read_source_id FROM pharmacy_read_prescriptions WHERE prescription_id=?",
+                             (record["prescription_id"],)).fetchone()
+            if row is None:
+                raise Conflict("version_conflict")
+            shared_id = row["read_source_id"]
+        held = documents.create_tx(db, ctx.registry, patient, link["read_id"], **access,
+                                   read_source_id=shared_id,
+                                   patient_confirmed=link.get("patient_confirmed", False))
+        ctx.confirmed_reads.add(link["read_id"])
+        source_id, source_version = held["read_source_id"], held["version"]
+    else:
+        source_id, source_version = link["read_source_id"], link["expected_version"]
+    return lifecycle.change_tx(db, ctx.registry, patient, **access, read_source_id=source_id,
+                               expected_version=source_version, action="link",
+                               prescription_id=record["prescription_id"],
+                               prescription_version=record["version"], pairs=link["pairs"])
+
+
+def recheck_combined(db, body, answer, ctx):
+    """Recheck pharmacist authority and live dispensing link on replay of a combined registration."""
+    if body.get("dispensing_link") is None:
+        return
+    pharmacy_staff.require_pharmacist(db, ctx.actor, ctx.registry)
+    source = answer.get("dispensing_source")
+    if not isinstance(source, dict):
+        raise Conflict("version_conflict")
+    patient = answer["record"]["patient_id"]
+    check_body = {"patient_id": patient}
+    if "read_source_id" in body["dispensing_link"]:
+        check_body["read_source_id"] = body["dispensing_link"]["read_source_id"]
+    _recheck(db, check_body, source)
+    if (source.get("prescription_id") != answer["record"]["prescription_id"]
+            or source.get("prescription_version") != answer["record"]["version"]):
+        raise Conflict("version_conflict")
