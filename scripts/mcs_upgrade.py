@@ -24,6 +24,7 @@ import ast
 from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -182,10 +183,10 @@ def _git_environment():
     return env
 
 
-def _git(repo: str, *args: str, binary: bool = False, check: bool = True):
+def _git(repo: str, *args: str, binary: bool = False, check: bool = True, request: bytes | None = None):
     try:
         r = subprocess.run(["/usr/bin/git", "-C", repo, *args], capture_output=True,
-                           text=not binary, timeout=120,
+                           text=not binary, timeout=120, input=request,
                            env=_git_environment(), **_lifetime_fds())
     except subprocess.TimeoutExpired:
         raise SystemExit(f"git {args[0]} が時間内に完了しませんでした。接続状況を確認してください") from None
@@ -276,10 +277,35 @@ def latest_tag(repo: str, published=None) -> str:
     raise SystemExit(RELEASE_UNCONFIRMED)
 
 
+# This launcher runs outside the checkout. A test pins this copy to update_preflight.
+def _git_blobs(entries, read_batch):
+    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
+    for start in range(0, len(entries), 32):
+        batch = entries[start:start + 32]
+        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
+            raise ValueError("invalid Git object ID")
+        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+        stream = io.BytesIO(raw)
+        for mode, oid, path in batch:
+            header = stream.readline(128)
+            prefix = oid.encode("ascii") + b" blob "
+            length = header[len(prefix):-1]
+            if (not header.startswith(prefix) or not header.endswith(b"\n")
+                    or not length.isdigit() or int(length) > len(raw)):
+                raise ValueError("unexpected Git blob header")
+            contents = stream.read(int(length))
+            if stream.read(1) != b"\n":
+                raise ValueError("incomplete Git blob")
+            yield mode, path, contents
+        if stream.read(1):
+            raise ValueError("unexpected data after Git blobs")
+
+
 def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) -> None:
     """Exact updater/runtime blobs, including its independent recovery helper and the
     standalone service contract the updater stops and restarts that runtime through."""
     ref = tag if local_candidate or COMMIT_SHA_RE.fullmatch(tag) else "refs/tags/" + tag
+    entries = []
     for rec in _git(repo, "ls-tree", "-rz", ref, "--", "mcs",
                     "mcs_standalone", "deployment/recovery", *CANDIDATE_RUNTIME_ASSETS).split("\0"):
         if not rec:
@@ -294,12 +320,21 @@ def extract(repo: str, tag: str, dest: str, *, local_candidate: bool = False) ->
         if not (path.startswith(("mcs/", "mcs_standalone/", "deployment/recovery/"))
                 or path in CANDIDATE_RUNTIME_ASSETS):
             raise SystemExit(f"更新先 {tag} に対象外のファイルがあります: {path!r}")
-        out = os.path.join(dest, path)
-        os.makedirs(os.path.dirname(out), exist_ok=True)
-        with open(out, "wb") as f:
-            f.write(_git(repo, "cat-file", "blob", sha, binary=True))
-        if mode == "100755":
-            os.chmod(out, 0o755)
+        entries.append((mode, sha, path))
+
+    def read_batch(request):
+        return _git(repo, "cat-file", "--batch", binary=True, request=request)
+
+    try:
+        for mode, path, contents in _git_blobs(entries, read_batch):
+            out = os.path.join(dest, path)
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            with open(out, "wb") as f:
+                f.write(contents)
+            if mode == "100755":
+                os.chmod(out, 0o755)
+    except ValueError:
+        raise SystemExit("更新するファイルを正しく取得できませんでした。取得した版を確認してください") from None
 
 
 def _verified_release_commit(repo: str, tag: str) -> str:
@@ -543,6 +578,28 @@ def _offer_api_keys(env, repo):
           "~/.local/bin/mcs setup api-keys を実行してください。起動コマンドがない場合は担当者に導入状態の確認を依頼してください。")
 
 
+def _blocked_update_guidance(blockers, *, target_standalone):
+    """Point to the first prerequisite, including when the selected updater is too old."""
+    if "update_in_progress_or_interrupted" in blockers:
+        return "更新が進行中、または中断しています。少し待ってから mcs recover で確認してください。"
+    if "restore_consent_pending" in blockers:
+        return ("データを戻す前の人による確認が必要です。承認待ちの間は通知が出ないため、"
+                "data/restore_report.json の report_id・backup_sha256・backup_schema を担当者と確認してください。")
+    if "legacy_source_manual" in blockers:
+        return ("現在の版には更新機能がありません。docs/guides/UPGRADE_AGENT.md の §8 で"
+                "対象の版と手動更新の手順を確認してください。")
+    if "provider_update_bridge_required" in blockers:
+        return ("提供元の設定を引き継げることを確認できません。設定をそのまま残し、"
+                "docs/guides/UPGRADE_AGENT.md の §3 で現在の版と橋渡し版の要否を確認してください。")
+    if "standalone_external_apply" in blockers:
+        if target_standalone:
+            return ("--target-standalone を指定しても、この版への更新は開始できません。"
+                    "同じ操作を繰り返さず、docs/guides/UPGRADE_AGENT.md の §3 で現在の版と移行先を確認してください。")
+        return ("MCS単独で使っています。docs/guides/UPGRADE_AGENT.md の §2 に従い、移行先から取り出した "
+                "mcs_upgrade.py で --target-standalone を plan の前に付けて計画を確認してください。")
+    return "担当者に mcs doctor と mcs update plan での確認を依頼してください。"
+
+
 def interactive_update(cmd, env, repo, *, installed=False):
     """Explain the target updater's plan before an explicit local update."""
     print("手順 2/3: この Mac を更新できるか確認しています。")
@@ -558,14 +615,8 @@ def interactive_update(cmd, env, repo, *, installed=False):
         return 0
     if route not in ("apply", "reinstall") or report.get("blockers"):
         print("この状態では更新を開始できません。現在の設定とデータは変更していません。")
-        if "update_in_progress_or_interrupted" in report.get("blockers", []):
-            print("更新が進行中、または中断しています。少し待ってから mcs recover で確認してください。")
-        elif "standalone_external_apply" in report.get("blockers", []):
-            print("MCS 単独実行の構成は、この自動更新では適用できません。担当者に docs/guides/STANDALONE.md と docs/guides/UPGRADE_AGENT.md の手動更新手順を依頼してください。")
-        elif "restore_consent_pending" in report.get("blockers", []):
-            print("データを戻す前の人による確認が必要です。承認待ちの間は通知が出ないため、data/restore_report.json の report_id・backup_sha256・backup_schema を担当者と確認してください。")
-        else:
-            print("担当者に mcs doctor と mcs update plan での確認を依頼してください。")
+        print(_blocked_update_guidance(report.get("blockers") or (),
+                                       target_standalone=not installed and env.get("MCS_UPDATE_TARGET_STANDALONE") == "1"))
         return 1
     print("確認できました。更新中は収集や通知が一時的に止まる場合があります。")
     if route == "reinstall":
@@ -671,7 +722,7 @@ def _main(argv=None) -> int:
     ap.add_argument("--repo", default=".", help="MCSの保存先フォルダ（省略時: 現在のフォルダ）")
     ap.add_argument('--installed-standalone', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--target-standalone', action='store_true',
-                    help='移行先の更新プログラムで独立動作を更新する（提供元設定の保存形式移行でのみ使用）')
+                    help='MCS単独で移行先の更新プログラムを使う。plan・apply・guide の前に指定する')
     ap.add_argument("--no-fetch", action="store_true",
                     help="版情報の事前取得を省く（plan・applyの版の照合は通信する）")
     sub = ap.add_subparsers(dest="cmd", required=True)

@@ -333,7 +333,7 @@ def test_incomplete_restore_never_finishes_without_restoring_target(
         rec, tmp_path, monkeypatch, shape):
     state = _applying("b" * 40, sha="a" * 40, stage="rollback")
     applying = state["applying"]
-    applying.update(rollback=True, backup_path=str(tmp_path / "synthetic-backup.db"),
+    applying.update(tag="rollback:v1.1.0", rollback=True, backup_path=str(tmp_path / "synthetic-backup.db"),
                     restore_incomplete=True, command_id="synthetic-held")
     if shape == "missing_backup":
         applying.pop("backup_path")
@@ -393,7 +393,7 @@ def test_runtime_migration_is_left_to_the_target_updater(rec, tmp_path, monkeypa
                                                     if migration else migration),
                               "reinstall": True, "reinstall_done": reinstall_done})
     if held:
-        state["applying"].update({"rollback": True, "backup_path": str(db) + ".bak"})
+        state["applying"].update({"tag": "rollback:v1.1.0", "rollback": True, "backup_path": str(db) + ".bak"})
         state["restore_consent"] = {"report_id": "r1", "backup_path": str(db) + ".bak", "at": 1}
     with open(rec.mcs_recovery_core.STATE_PATH, "w") as f:
         json.dump(state, f)

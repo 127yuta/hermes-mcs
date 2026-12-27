@@ -106,17 +106,28 @@ def _imports(tree):
 
 
 @pytest.fixture(scope="module")
-def source_trees():
-    return {p: _parse(p) for p in _files()}
+def wiring_scan():
+    v3_marked = {}
+    imports = {}
+    owner_offenders = []
+    recovery_offenders = []
+    for path in _files():
+        tree = _parse(path)
+        if tree is None:
+            continue
+        if 'v3' in _docstring_first_line(tree):
+            v3_marked[path.stem] = path
+        deps, owner_part, recovery_part = _scan_wiring_file(tree)
+        imports[path] = deps
+        owner_offenders.extend((path,) * len(owner_part))
+        recovery_offenders.extend((path,) * len(recovery_part))
+        del tree  # Release this tree before parsing the next file.
+    return (v3_marked, imports), (owner_offenders, recovery_offenders)
 
 
 @pytest.fixture(scope="module")
-def census(source_trees):
-    trees = source_trees
-    v3_marked = {p.stem: p for p, t in trees.items()
-                 if t is not None and 'v3' in _docstring_first_line(t)}
-    imports = {p: _imports(t) for p, t in trees.items() if t is not None}
-    return v3_marked, imports
+def census(wiring_scan):
+    return wiring_scan[0]
 
 
 def test_census_names_every_v3_file_exactly_once(census):
@@ -167,43 +178,53 @@ def test_entry_reference_changes_are_named(census):
             f"(added {sorted(actual - expected)}, removed {sorted(expected - actual)})")
 
 
-def test_tick_invocation_stays_at_single_driver_boundary(source_trees):
-    """owner.tick is live only through release_auto_driver; recover_tick stays waiting."""
-    driver = ROOT / 'mcs/ops/update/release_auto_driver.py'
+def _scan_wiring_file(tree):
+    deps = set()
+    owner_names = set()
+    recovery_names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            deps.update(alias.name.split('.')[-1] for alias in node.names)
+            for alias in node.names:
+                if alias.name == 'release_auto_owner':
+                    owner_names.add((alias.asname or 'release_auto_owner') + '.tick')
+                if alias.name == 'release_auto_recovery':
+                    recovery_names.add((alias.asname or 'release_auto_recovery') + '.recover_tick')
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                deps.add(node.module.split('.')[-1])
+            deps.update(alias.name for alias in node.names)
+            if node.module == 'release_auto_owner':
+                owner_names |= {a.asname or a.name for a in node.names
+                                if a.name == 'tick'}
+            if node.module == 'release_auto_recovery':
+                recovery_names |= {a.asname or a.name for a in node.names
+                                   if a.name == 'recover_tick'}
     owner_offenders = []
     recovery_offenders = []
-    for path, tree in source_trees.items():
-        if tree is None:
+    if not owner_names and not recovery_names:
+        return deps, owner_offenders, recovery_offenders
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
             continue
-        owner_names = set()
-        recovery_names = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                if node.module == 'release_auto_owner':
-                    owner_names |= {a.asname or a.name for a in node.names
-                                    if a.name == 'tick'}
-                if node.module == 'release_auto_recovery':
-                    recovery_names |= {a.asname or a.name for a in node.names
-                                       if a.name == 'recover_tick'}
-            elif isinstance(node, ast.Import):
-                for a in node.names:
-                    if a.name == 'release_auto_owner':
-                        owner_names.add((a.asname or 'release_auto_owner') + '.tick')
-                    if a.name == 'release_auto_recovery':
-                        recovery_names.add((a.asname or 'release_auto_recovery') + '.recover_tick')
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            called = None
-            if isinstance(func, ast.Name):
-                called = func.id
-            elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                called = f'{func.value.id}.{func.attr}'
-            if called in owner_names and path != driver:
-                owner_offenders.append(path)
-            if called in recovery_names:
-                recovery_offenders.append(path)
+        func = node.func
+        called = None
+        if isinstance(func, ast.Name):
+            called = func.id
+        elif isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            called = f'{func.value.id}.{func.attr}'
+        if called in owner_names:
+            owner_offenders.append(node.lineno)
+        if called in recovery_names:
+            recovery_offenders.append(node.lineno)
+    return deps, owner_offenders, recovery_offenders
+
+
+def test_tick_invocation_stays_at_single_driver_boundary(wiring_scan):
+    """owner.tick is live only through release_auto_driver; recover_tick stays waiting."""
+    driver = ROOT / 'mcs/ops/update/release_auto_driver.py'
+    owner_offenders = [path for path in wiring_scan[1][0] if path != driver]
+    recovery_offenders = wiring_scan[1][1]
     assert not owner_offenders, \
         f"owner.tick invoked outside driver: {[str(p) for p in owner_offenders]}"
     assert not recovery_offenders, \

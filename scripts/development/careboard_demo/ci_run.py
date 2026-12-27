@@ -61,10 +61,10 @@ def _checks(level, site, reports, variant):
     checks = [("acceptance", (*python, HERE / "acceptance.py", site, "--output", reports / f"{variant}-acceptance.json")),
               ("smoke", smoke)]
     if level in ("generator", "pages"):
-        checks.append(("http_wrangler", (*http, "--server", "wrangler")))
+        checks.append(("http_cf", (*http, "--server", "cf")))
     if level == "generator":
         prefix = ("--server", "node", "--base-path", "/hermes-mcs/")
-        checks += [("smoke_wrangler", (*smoke, "--server", "wrangler")),
+        checks += [("smoke_cf", (*smoke, "--server", "cf")),
                    ("http_node", (*http, *prefix)), ("smoke_node", (*smoke, *prefix)),
                    ("smoke_webkit", (*smoke, "--browser", "webkit")),
                    # The intercepted smoke is never a transfer measurement. Use fresh HTTP sessions separately.

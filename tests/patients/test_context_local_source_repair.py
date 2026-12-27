@@ -358,6 +358,17 @@ def test_with_the_cloud_on_only_a_definitive_stop_moves_a_repair(
         assert dict(own['selection']) == dict(selection) and own['max_tokens'] == selection['max_tokens']
 
 
+def test_a_damaged_stop_record_keeps_a_repair_from_going_local_at_an_expired_price(
+        runtime, cloud, source_repair, monkeypatch):
+    """The repair asks about its own provider only, and still reads the ledger to tell the two apart."""
+    led, _, _ = runtime
+    _stop_cloud(monkeypatch, 'price_expired')
+    unit = _mode_on_unit(led)
+    assert unit.local_repair() == 'local'
+    led.artifact_add('cloud_circuit', 'not json')
+    assert unit.local_repair() is None
+
+
 @pytest.mark.parametrize('alternate,expected', [(True, None), (False, 'local')])
 def test_a_stopped_provider_moves_a_repair_only_when_no_other_provider_repairs(
         runtime, cloud, source_repair, monkeypatch, alternate, expected):

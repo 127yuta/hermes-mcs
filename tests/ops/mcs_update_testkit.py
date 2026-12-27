@@ -18,6 +18,7 @@ import owned_process
 import update_discovery
 import runtime_inspection
 from dataclasses import replace
+import hashlib
 import json
 import os
 import sqlite3
@@ -32,6 +33,54 @@ from ops_testkit import _git, _make_repo, _mk_schema
 
 _HANG_EXCS = [subprocess.TimeoutExpired(["launchctl"], 30),
               FileNotFoundError("launchctl")]
+
+
+def _blob_id(content):
+    return hashlib.sha1(f"blob {len(content)}\0".encode() + content,
+                        usedforsecurity=False).hexdigest()
+
+
+def _batch_response(blobs, request):
+    """Encode synthetic cat-file --batch records, including binary and duplicate blobs."""
+    assert request.endswith(b"\n")
+    result = bytearray()
+    for oid in request.decode("ascii").splitlines():
+        blob = blobs[oid]
+        result.extend(f"{oid} blob {len(blob)}\n".encode())
+        result.extend(blob)
+        result.extend(b"\n")
+    return bytes(result)
+
+
+class PollClock:
+    """Advance only when the polling loop sleeps. Bound stalled loops independently."""
+
+    def __init__(self):
+        self.elapsed_ns = 0
+        self.sleeps: list[float] = []
+        self.error: str | None = None
+        self._reads = 0
+
+    def _fail(self, message):
+        self.error = message
+        pytest.fail(message)  # The updater handles ordinary exceptions as stop failures.
+
+    def monotonic(self):
+        self._reads += 1
+        if self._reads > 160:
+            self._fail("poll clock read limit exceeded")
+        return 137.0 + self.elapsed_ns / 1_000_000_000
+
+    def sleep(self, seconds):
+        if len(self.sleeps) >= 96:
+            self._fail("poll sleep limit exceeded")
+        if type(seconds) not in (int, float) or not 0 < seconds <= 15:
+            self._fail(f"invalid poll sleep: {seconds!r}")
+        ns = round(seconds * 1_000_000_000)
+        if not ns:
+            self._fail("poll sleep below clock resolution")
+        self.sleeps.append(seconds)
+        self.elapsed_ns += ns
 
 
 def _standalone_heartbeat(updater, **updates):

@@ -389,11 +389,14 @@ def test_abort_terminal_save_failure_does_not_restart_quiesced_agents_twice(upda
     assert restarts == [1]
 
 
+@pytest.mark.parametrize(("error_type", "message"), [
+    (OSError, "disk gone"),
+    (TypeError, "synthetic tree type error"),
+])
 def test_rollback_restarts_agents_on_unexpected_error(
-        updater, tmp_path, monkeypatch):
-    """_rollback_tree raising ANY exception (not just UpdateError) must
-    still reach restart_agents — quiesced drainers can never be left
-    down by an unhandled raise (H4)."""
+        updater, tmp_path, monkeypatch, error_type, message):
+    """An unexpected tree failure outside a recovery hold must still
+    restart the quiesced drainers (H4)."""
     repo, _ = _make_repo(tmp_path)           # fixture REPO == this
     monkeypatch.setattr(mcs_update, "_acquire_run_lock_wait",
                         lambda **kw: os.open(mcs_update.RUN_LOCK,
@@ -409,9 +412,13 @@ def test_rollback_restarts_agents_on_unexpected_error(
     monkeypatch.setattr(update_apply, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_recovery, 'restart_agents', mcs_update.restart_agents)
     monkeypatch.setattr(update_runtime_migration, 'restart_agents', mcs_update.restart_agents)
-    monkeypatch.setattr(
-        mcs_update, "_rollback_tree",
-        lambda e: (_ for _ in ()).throw(OSError("disk gone")))
+    tree_calls = []
+
+    def fail_tree(*args, **kwargs):
+        tree_calls.append((args, kwargs))
+        raise error_type(message)
+
+    monkeypatch.setattr(mcs_update, "_rollback_tree", fail_tree)
     monkeypatch.setattr(update_apply, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(mcs_update, "_enqueue_notice",
@@ -433,8 +440,16 @@ def test_rollback_restarts_agents_on_unexpected_error(
     rc = updater.rollback("cid-rb")
     assert rc == 1
     assert restarted == [1]                  # drainers brought back up
+    assert len(tree_calls) == 1
+    args, kwargs = tree_calls[0]
+    assert len(args) == 2
+    assert args[0] == state["applied"][-1]
+    assert callable(args[1])
+    assert not kwargs
     after = updater.journal_store.load_state(updater.STATE_PATH)
     assert after["executed"]["cid-rb"]["result"] == "rollback_failed"
+    assert after["executed"]["cid-rb"]["detail"] == f"rollback_failed: {message}"
+    assert after["applied"] == state["applied"]
 
 
 @pytest.mark.parametrize("separator", ["#", "?", "%23"])
@@ -926,8 +941,13 @@ def test_rollback_partial_quiesce_reports_unverified_restart(
                         ("ai.mcs.a", "ai.mcs.b"))
     monkeypatch.setattr(service_contract, 'WATCHER_LABELS', ())
     patch_updater(monkeypatch, "_stray_drainer_pids", lambda: [])
-    monkeypatch.setattr(mcs_update, "_rollback_tree",
-                        lambda e: pytest.fail("must not reset"))
+    tree_calls = []
+
+    def forbid_tree(*args, **kwargs):
+        tree_calls.append((args, kwargs))
+        pytest.fail("must not reset")
+
+    monkeypatch.setattr(mcs_update, "_rollback_tree", forbid_tree)
     monkeypatch.setattr(update_apply, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', mcs_update._rollback_tree)
     monkeypatch.setattr(mcs_update, "_enqueue_notice",
@@ -944,6 +964,7 @@ def test_rollback_partial_quiesce_reports_unverified_restart(
                          "at": time.time()}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
     assert updater.rollback("cid-rb") == 1
+    assert tree_calls == []
     assert not any(verb == "bootstrap" for verb, _ in fake.calls)
     assert "ai.mcs.a" not in fake.loaded
     detail = updater.journal_store.load_state(updater.STATE_PATH)["executed"]["cid-rb"]["detail"]

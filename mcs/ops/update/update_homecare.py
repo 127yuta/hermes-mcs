@@ -236,14 +236,26 @@ def _carry_access_ends(path, aside) -> bool:
             return homecare_audio_retention.after_rollback(db, newer, staged=True)
 
 
+def _versions_clear(applying: dict) -> bool:
+    """Two distinct versions and a known direction identify the older ledger. A rollback tag requires a matching flag."""
+    previous, target = applying.get("prev_sha"), applying.get("sha")
+    return (isinstance(previous, str) and isinstance(target, str)
+            and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
+            and len(previous) == len(target) and previous != target and journal_store.direction_clear(applying))
+
+
 def _older_program(applying) -> str | None:
     """The version the older ledger belongs to in this journal: a rollback moves to it, an update leaves it."""
+    if not _versions_clear(applying):
+        return None
     return applying.get("sha" if applying.get("rollback") else "prev_sha")
 
 
 def newer_program_runs(applying) -> bool:
     """Whether the version with the newer ledger in this journal is checked out: a rollback leaves it, an
-    update moves to it. False when the checkout cannot be read."""
+    update moves to it. False when the checkout or the direction is uncertain."""
+    if not journal_store.direction_clear(applying):
+        return False
     try:
         return _head_sha() == applying.get("prev_sha" if applying.get("rollback") else "sha")
     except UpdateError:
@@ -257,27 +269,48 @@ def _is_ledger(path) -> bool:
         return os.path.realpath(path) == os.path.realpath(_ledger())
 
 
+def _return_journal() -> tuple[bool, dict]:
+    """Read the error flag and the operation in progress from the same journal snapshot."""
+    state = journal_store.load_state(STATE_PATH)
+    return bool(state.get("_corrupt")), state.get("applying") or {}
+
+
 def journal_unreadable() -> bool:
-    """Whether nothing can be read from the update journal, so no recovery runs by itself."""
-    return bool(journal_store.load_state(STATE_PATH).get("_corrupt"))
+    """Whether the journal is marked corrupt, including when the read itself failed."""
+    return _return_journal()[0]
 
 
 def return_unfinished(ledger=None) -> bool:
-    """Whether the older ledger is in place without the older program that belongs to it.
+    """Hold a start that could migrate the older ledger before recovery can put the records back.
 
-    A care board started now would migrate that copy and take entries into it, so it stays down
-    until recovery has put the records back. An unreadable or unknown checkout counts as unfinished, and so does
-    an unreadable journal once a replaced ledger is kept: only the journal tells whether that return finished.
-    ``ledger`` is the file about to be opened: one kept elsewhere, such as a restored copy, is never held."""
+    A corrupt journal can still name a set-aside on either read, but cannot prove its direction
+    or version. Without a recorded set-aside, hold on corruption only if a kept copy remains or
+    its absence cannot be confirmed. For a clean return, only the matching older program may
+    open the ledger. A separate restored copy is never held."""
     if ledger is not None and not _is_ledger(ledger):
         return False
-    if journal_unreadable():
-        return local_backup.homecare_set_aside_kept()
-    applying = journal_store.load_state(STATE_PATH).get("applying") or {}
-    if not applying.get("homecare_set_aside"):
-        return False
+    saw_aside = False
+    unreadable, applying = _return_journal()
+    # The set-aside reference itself may have been lost along with the direction.
+    if applying and not journal_store.direction_clear(applying):
+        return True
+    if not unreadable:
+        # A second rollback may have started. Use its version, but wait if the marker vanished.
+        saw_aside = bool(applying.get("homecare_set_aside"))
+        del applying
+        unreadable, applying = _return_journal()
+        if applying and not journal_store.direction_clear(applying):
+            return True
+    has_aside = bool(applying.get("homecare_set_aside"))
+    if unreadable:
+        del applying
+        return saw_aside or has_aside or local_backup.homecare_set_aside_kept()
+    if not has_aside:
+        return saw_aside
     try:
-        return _head_sha() != _older_program(applying)
+        head = _head_sha()
+        older = _older_program(applying)
+        return older is None or head != older
     except UpdateError:
         return True
 

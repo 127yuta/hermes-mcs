@@ -97,12 +97,10 @@ def board_and_visits(view, allowed, *, homecare_db, now, patient_ids, include_de
     if patients and marks_computed:
         ids = [row["project_id"] for row in patients]
         rows = view.db.execute(
-            "SELECT project_id,day,kind,count,source_refs FROM patient_day_marks WHERE day>=? AND day<=?"
+            "SELECT project_id,day,kind,count,source_refs FROM patient_day_marks WHERE kind!='post' AND day>=? AND day<=?"
             " AND project_id IN (" + ",".join("?" for _ in ids) + ")",
             [days[0], days[-1], *ids]).fetchall()
         for row in rows:
-            if row["kind"] == "post":
-                continue  # stored for longer clinical review; this board never turns into a post counter
             try:
                 refs = json.loads(row["source_refs"] or "[]")
             except (TypeError, ValueError, RecursionError):

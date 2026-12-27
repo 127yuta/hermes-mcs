@@ -520,7 +520,9 @@ def _stage_ledger_copy(db_path: str, stamp: str, deadline: float | None):
 
 
 def _after_daily_publish(prefix: str, valid, deadline: float | None):
-    files = _daily_backups(_daily_class(prefix), prefix)
+    files, complete = _rotation_copies(prefix)
+    if not complete:
+        return "published"     # an unseen copy may be one of the newest: remove nothing
     # Recheck retained copies only when rotation is due and their markers are stale.
     if len(files) > BACKUP_KEEP:
         for retained in files[-BACKUP_KEEP:]:
@@ -755,8 +757,9 @@ def _unlink_rotation_source(path: str) -> None:
 def compress_rotated_backups(prefix: str, deadline: float | None = None) -> int:
     """Compress every retained rotation copy except the newest generation,
     newest-eligible first, while the deadline fits; returns how many finished."""
-    kind = _daily_class(prefix)
-    files = _daily_backups(kind, prefix)
+    files, complete = _rotation_copies(prefix)
+    if not complete:
+        return 0               # the newest copy seen may not be the newest there is
     compressed = 0
     for path in reversed(files[:-1]):
         if path.endswith(COMPRESS_SUFFIX):
@@ -963,20 +966,76 @@ def _copy_files(entries, deadline, counts):
         counts[outcome] += 1
 
 
-def daily_homecare_files_backup(*, deadline: float | None = None):
-    """Copy the content files the kept home-care copies name, newest first, after the ledger copy; prune what
-    no copy names.
-
-    Withdrawn content is pruned once no kept copy predates its withdrawal.
-
-    Order is the point: the ledger copy is taken first, then the files, so a row in the copy never names
-    content the copy side lacks.  Counts only — no names, titles or hashes leave this function.
-    """
-    backups = _daily_backups("homecare_daily", "homecare")
-    if not backups:
+def _path_text(value) -> str | None:
+    """``value`` as a text path, or None: os.scandir(None) would list the working directory."""
+    try:
+        text = os.fspath(value)
+    except TypeError:
         return None
-    return _backup_homecare_files(_homecare_copies("rollback") + _homecare_preupdate_backups() + backups,
-                                  deadline, prune=True)
+    return text if isinstance(text, str) else None
+
+
+def _backup_directory_missing(folder: str) -> bool:
+    """A broken link or unreadable parent is not proof the directory is missing."""
+    try:
+        os.lstat(folder)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def _scan_homecare_copies(kind: str) -> tuple[list[str], bool]:
+    """This installation's home-care copies of one kind, and whether the whole directory was read.
+
+    The directory is opened by its literal name: a glob would read ``[``, ``?`` and ``*`` in the
+    installation's path as wildcards, reach another installation and hide a failed read.
+    A failed scan keeps the paths already delivered."""
+    folder = _path_text(BACKUP_DIR)
+    if folder is None:
+        return [], False
+    paths = []
+    complete = True
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if backup_class(entry.name) == f"homecare_{kind}":
+                    paths.append(entry.path)
+    except OSError:
+        complete = False
+    return _one_path_per_day(paths, "homecare") if kind == "daily" else sorted(paths), complete
+
+
+def _homecare_file_sources() -> tuple[list[str], bool]:
+    """Copies for the daily attachment pass and whether this pass may prune."""
+    # Each class sees its own listing. A later one can still supply files after an earlier error.
+    daily, daily_ok = _scan_homecare_copies("daily")
+    if not daily:
+        return [], daily_ok
+    rollback, rollback_ok = _scan_homecare_copies("rollback")
+    preupdate, preupdate_ok = _scan_homecare_copies("preupdate")
+    return rollback + preupdate + daily, daily_ok and rollback_ok and preupdate_ok
+
+
+def _file_backup_counts() -> dict[str, int]:
+    return {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
+            "unreadable_copies": 0, "prune_skipped": 0}
+
+
+def daily_homecare_files_backup(*, deadline: float | None = None):
+    """Copy available content after the ledger, newest first. Return counts only.
+
+    A copy lost from a partial listing may be the only one still naming a withdrawn file.
+    Keep copying from the paths we saw, but do not prune the store on that pass.
+    """
+    backups, complete = _homecare_file_sources()
+    if not backups and complete:
+        return None
+    counts = (_backup_homecare_files(backups, deadline, prune=complete) if backups else _file_backup_counts())
+    if not complete:
+        counts["prune_skipped"] = 1
+    return counts
 
 
 def _backup_homecare_files(backups, deadline, *, prune):
@@ -985,8 +1044,7 @@ def _backup_homecare_files(backups, deadline, *, prune):
     if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
         raise OSError("invalid backup store")
     os.chmod(FILES_BACKUP_DIR, 0o700)
-    counts = {"copied": 0, "present": 0, "missing_source": 0, "failed": 0, "skipped_deadline": 0, "pruned": 0,
-              "unreadable_copies": 0, "prune_skipped": 0}
+    counts = _file_backup_counts()
     keep, stored = set(), []
     try:
         # Missing files come before rechecks, the newest snapshot's first. An older snapshot can name a file
@@ -1034,19 +1092,18 @@ def daily_homecare_backup(*, deadline: float | None = None):
     """The same verified daily copy of the home-care records database,
     only when that file exists; returns daily_backup's skip reasons.
 
-    A failed or incomplete content-file pass never undoes the published copy; it is reported as
-    ``skipped_files_failed`` / ``skipped_files_unreadable`` when the copy itself was published.
+    Attachment failures never undo the published copy. Report them only on publication,
+    with unreadable copies first. Missing sources alone do not set a skip reason.
     """
     if not os.path.isfile(HOMECARE_DB):
         return None
     outcome = _daily_copy(HOMECARE_DB, "homecare", _valid_homecare, deadline)
-    # the ledger copy first, the content files after: a copied row never names content the copy side lacks
     files_problem = None
     try:
         files = daily_homecare_files_backup(deadline=deadline)
         if files and files["unreadable_copies"]:
             files_problem = "skipped_files_unreadable"
-        elif files and (files["failed"] or files["skipped_deadline"]):
+        elif files and (files["failed"] or files["skipped_deadline"] or files["prune_skipped"]):
             files_problem = "skipped_files_failed"
     except Exception:
         files_problem = "skipped_files_failed"
@@ -1109,15 +1166,25 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
     return _after_daily_publish(prefix, valid, deadline)
 
 
-def _daily_backups(kind: str = "daily", prefix: str = "ledger") -> list[str]:
+def _daily_backups() -> list[str]:
+    """The ledger's daily copies, one path per rotation day."""
+    return _one_path_per_day(glob.glob(os.path.join(BACKUP_DIR, "ledger-*.db*")), "ledger")
+
+
+def _rotation_copies(prefix: str) -> tuple[list[str], bool]:
+    """The daily copies rotation and compression work on, and whether none can be missing from the list."""
+    return _scan_homecare_copies("daily") if prefix == "homecare" else (_daily_backups(), True)
+
+
+def _one_path_per_day(paths: list[str], prefix: str) -> list[str]:
     """One path per rotation day, oldest first — the uncompressed copy when both
     forms exist (a compression attempt interrupted before removing its source),
     else the compressed one. Only owned daily files contribute."""
     by_day = {}
     day_re = re.compile(rf"{re.escape(prefix)}-(\d{{8}})\.db")
-    for path in sorted(glob.glob(os.path.join(BACKUP_DIR, f"{prefix}-*.db*"))):
+    for path in sorted(paths):
         name = os.path.basename(path)
-        if backup_class(name) != kind:
+        if backup_class(name) != _daily_class(prefix):
             continue
         match = day_re.fullmatch(name[:-len(COMPRESS_SUFFIX)] if name.endswith(COMPRESS_SUFFIX)
                                  else name)
@@ -1179,8 +1246,12 @@ def _has_files_sidecar(path: str) -> bool:
 
 def homecare_copy_status():
     """Read only the owned daily ledger copy and manifest names. A list is no proof that every file was copied."""
-    copies = [path for path in _daily_backups("homecare_daily", "homecare")
-              if not os.path.islink(path) and os.path.isfile(path)]
+    daily, complete = _scan_homecare_copies("daily")
+    folder = _path_text(BACKUP_DIR)
+    if not complete and (folder is None or not _backup_directory_missing(folder)):
+        # Neither "no copy" nor the newest of a partial list would be true.
+        return {"last_backup": None, "days_with_content": None, "copy_state": "unknown"}
+    copies = [path for path in daily if not os.path.islink(path) and os.path.isfile(path)]
     if not copies:
         return {"last_backup": None, "days_with_content": 0, "copy_state": "missing"}
     last = copies[-1]
@@ -1335,19 +1406,19 @@ def _homecare_copy_with_files(db_path, prefix, deadline):
 
 
 def _homecare_copies(kind) -> list[str]:
-    return sorted(path for path in glob.glob(os.path.join(BACKUP_DIR, f"homecare-{kind}-*.db"))
-                  if backup_class(os.path.basename(path)) == f"homecare_{kind}")
-
-
-def _homecare_preupdate_backups() -> list[str]:
-    return _homecare_copies("preupdate")
+    return _scan_homecare_copies(kind)[0]
 
 
 def discard_homecare_preupdate(path: str | None) -> None:
-    """Remove the copy a failed apply attempt made, so it never takes the
-    place of a copy that predates a successful update."""
-    if path and os.path.abspath(path) in map(os.path.abspath, _homecare_preupdate_backups()):
-        _remove_homecare_copy(path)
+    """Remove the copy a failed apply attempt made, so it never takes the place of a copy that predates
+    a successful update. Only a generated name directly in this installation's directory, spelled exactly
+    as the absolute path the copy was returned with; any other spelling could lead elsewhere and stays."""
+    folder, copy = _path_text(BACKUP_DIR), _path_text(path)
+    if folder is None or copy is None:
+        return
+    name = os.path.basename(copy)
+    if backup_class(name) == "homecare_preupdate" and copy == os.path.join(os.path.abspath(folder), name):
+        _remove_homecare_copy(copy)
 
 
 def _remove_homecare_copy(path):
@@ -1358,7 +1429,7 @@ def _remove_homecare_copy(path):
 
 def rotate_homecare_preupdate() -> None:
     """After a successful apply, keep the newest BACKUP_KEEP home-care copies and the one the last
-    update's rollback needs. An unreadable update journal removes nothing."""
+    update's rollback needs. An unreadable update journal or an incomplete listing removes nothing."""
     try:
         with open(os.path.join(HOME, "data", "update_state.json"), encoding="utf-8") as stream:
             state = json.load(stream)
@@ -1369,7 +1440,10 @@ def rotate_homecare_preupdate() -> None:
         needed = set()
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return
-    for old in _homecare_preupdate_backups()[:-BACKUP_KEEP]:
+    copies, complete = _scan_homecare_copies("preupdate")
+    if not complete:
+        return
+    for old in copies[:-BACKUP_KEEP]:
         if os.path.abspath(old) not in needed:
             _remove_homecare_copy(old)
 
@@ -1421,8 +1495,19 @@ def set_aside_homecare(db_path: str) -> str:
 
 
 def homecare_set_aside_kept() -> bool:
-    """Whether a home-care ledger that a rollback replaced, or was about to, is kept."""
-    return bool(_homecare_copies("rollback"))
+    """True if a rollback copy remains or its absence cannot be confirmed at startup."""
+    folder = _path_text(BACKUP_DIR)
+    if folder is None:
+        return True
+    try:
+        try:
+            scan = os.scandir(folder)
+        except FileNotFoundError:
+            return not _backup_directory_missing(folder)
+        with scan as entries:
+            return any(backup_class(entry.name) == "homecare_rollback" for entry in entries)
+    except OSError:
+        return True
 
 
 def missing_homecare_files(db_path: str) -> int:

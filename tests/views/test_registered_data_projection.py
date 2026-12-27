@@ -421,3 +421,213 @@ def test_registered_data_refuses_a_bounded_unfetched_listing(context_db, monkeyp
     _clinical(context_db, monkeypatch)
     with pytest.raises(ValueError, match="^registered_unfetched_items_limit$"):
         registered_data(context_db.db, "detail", 1, 8, unfetched_items=True)
+
+
+@pytest.mark.parametrize("unfetched_items", [False, True])
+def test_registered_data_releases_finished_patient_indexes_without_rereads(context_db, monkeypatch, unfetched_items):
+    from weakref import ref
+
+    import registered_data as projection
+    from project_metadata_view import MetadataIndex
+
+    _clinical(context_db, monkeypatch)
+    with context_db.db:
+        context_db.db.execute("UPDATE patients SET project_type='medical',karte_id=20 WHERE project_id=2")
+    _metadata(context_db, "observation_items", [DEFINITION])  # one unattempted item for patient 1
+    init = MetadataIndex.__init__
+    built = {}
+    visits = []
+
+    def track_build(index, db, project_id):
+        init(index, db, project_id)
+        assert project_id not in built
+        built[project_id] = ref(index)
+
+    class TrackingIndexes(projection._Indexes):
+        def __getitem__(self, pid):
+            index = super().__getitem__(pid)
+            assert built[pid]() is index
+            if not visits or visits[-1][0] != pid:
+                visits.append((pid, 1 in self))
+            return index
+
+    monkeypatch.setattr(MetadataIndex, "__init__", track_build)
+    monkeypatch.setattr(projection, "_Indexes", TrackingIndexes)
+    result = registered_data(context_db.db, "detail", None, None, unfetched_items=unfetched_items)
+    assert [r["project_id"] for r in result["records"]] == ([1, 1, 1, 2, 2] if unfetched_items else [1, 1, 2, 2])
+    assert list(built) == [1, 2]
+    assert [pid for pid, _ in visits] == ([1, 2, 1, 2] if unfetched_items else [1, 2])
+    assert visits[-1] == (2, False)  # patient 1 was released before patient 2's final pass
+
+
+def _fingerprint(items):
+    return clinical_definition_fingerprint(10, {row["lab_test_item"]["id"]: row for row in items})
+
+
+def _signed_value(store, pin, item_id, fingerprint, *, pid=1, failed=False, definition=None):
+    aid = _metadata(store, "observation_values", [] if failed else [VALUE], pid=pid, item_id=item_id,
+                    definition=definition, pin=pin, complete=not failed, reason="network_error" if failed else None)
+    payload = _payload(store, aid)
+    payload["definition_fingerprint"] = fingerprint
+    with store.db:
+        store.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(payload), aid))
+
+
+def _track_calculations(monkeypatch, raise_on=None):
+    import project_metadata_view
+
+    calls = []
+
+    def calculate(entity_id, items):
+        calls.append(tuple(items))  # old and refreshed definitions have opposite insertion orders
+        if len(calls) == raise_on:
+            raise RecursionError("synthetic definition calculation failure")
+        return clinical_definition_fingerprint(entity_id, items)
+
+    monkeypatch.setattr(project_metadata_view, "clinical_definition_fingerprint", calculate)
+    return calls
+
+
+def test_registered_definition_reuse_is_per_patient_and_call(context_db, monkeypatch):
+    _clinical(context_db, monkeypatch)
+    with context_db.db:
+        context_db.db.execute("UPDATE patients SET project_type='medical' WHERE project_id=2")  # same karte 10
+    items = [_lab(i, f"合成項目{i}") for i in (1, 2, 3)]
+    saved = _fingerprint(items)
+    for pid in (1, 2):
+        pin = _metadata(context_db, "observation_items", items, pid=pid)
+        for i in (1, 2, 3):
+            _signed_value(context_db, pin, i, saved, pid=pid, definition=items[i - 1])
+        _metadata(context_db, "observation_items", items[::-1], pid=pid, at=101)
+
+    calls = _track_calculations(monkeypatch)
+    for scope in ("detail", "aggregate"):
+        result = registered_data(context_db.db, scope, None, None)
+        rows = [r for r in result["records"] if r["dataset"] == "observation_values"]
+        assert [(r["project_id"], r["state"], r["rows_total"]) for r in rows] == [
+            (pid, "complete", 1) for pid in (1, 1, 1, 2, 2, 2)]
+        assert calls == [(1, 2, 3), (1, 2, 3)]
+        calls.clear()
+
+
+def test_registered_definition_reuse_checks_the_karte_between_items(context_db, monkeypatch):
+    import project_metadata_view
+
+    _clinical(context_db, monkeypatch)
+    items = {i: _lab(i, f"合成項目{i}") for i in range(1, 5)}
+    saved10 = clinical_definition_fingerprint(10, items)
+    saved20 = clinical_definition_fingerprint(20, items)
+    # The list selects all four targets on karte 10 before reading any individual value.
+    pin10 = _metadata(context_db, "observation_items", list(items.values()))
+    for i, definition in items.items():
+        _signed_value(context_db, pin10, i, saved10, definition=definition)
+
+    # Same definitions on karte 20. Only item 2 carries the other karte's fingerprint.
+    other = {**_payload(context_db, pin10), "entity_id": 20}
+    pin20 = context_db.artifact_add(ARTIFACT_KIND, json.dumps(other), project_id=1)
+    for i, saved in ((2, saved10), (3, saved20)):
+        aid = _metadata(context_db, "observation_values", [{"scalar": 200 + i}], item_id=i,
+                        definition=items[i], pin=pin20)
+        payload = _payload(context_db, aid)
+        payload.update(entity_id=20, definition_fingerprint=saved)
+        with context_db.db:
+            context_db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(payload), aid))
+
+    def switch_karte(db, project_id, dataset, **kwargs):
+        if dataset == "observation_values" and kwargs["item_id"] in (2, 4):
+            karte = 20 if kwargs["item_id"] == 2 else 10
+            with db:
+                db.execute("UPDATE patients SET karte_id=? WHERE project_id=?", (karte, project_id))
+        return get_project_metadata(db, project_id, dataset, **kwargs)
+
+    monkeypatch.setattr(project_metadata_view, "get_project_metadata", switch_karte)
+    result = registered_data(context_db.db, "detail", 1, None)
+    rows = [r for r in result["records"] if r["dataset"] == "observation_values"]
+    assert [(r["item_id"], r["definition_source_artifact_id"], r["state"], r["reason"],
+             r["definition_binding"], [v["scalar"] for v in r["rows"]]) for r in rows] == [
+        (1, pin10, "complete", None, "current", [23]),
+        (2, pin20, "stale", "definition_mapping_changed", "mapping_changed", []),
+        (3, pin20, "complete", None, "current", [203]),
+        (4, pin10, "complete", None, "current", [23])]
+    assert not rows[1]["current_known"] and not rows[1]["historical"] and rows[1]["definition"] is None
+
+
+@pytest.mark.parametrize("raise_on", [None, 2, 3], ids=["verified", "old-error", "current-error"])
+def test_first_failure_neither_uses_nor_replaces_a_success_calculation(context_db, monkeypatch, raise_on):
+    _clinical(context_db, monkeypatch)
+    items = [_lab(i, f"合成項目{i}") for i in range(1, 6)]
+    changed = [_lab(1, "合成の別項目"), *items[1:]]
+    pin = _metadata(context_db, "observation_items", items)
+    other = _metadata(context_db, "observation_items", changed)
+    _metadata(context_db, "observation_items", items[::-1], at=101)
+    saved = _fingerprint(items)
+    for i in (1, 2, 3, 5):
+        _signed_value(context_db, pin, i, saved, failed=i == 2, definition=None if i == 2 else items[i - 1])
+    _metadata(context_db, "observation_values", [], item_id=3, complete=False, reason="network_error", at=102)
+    _signed_value(context_db, other, 4, _fingerprint(changed), failed=True)
+
+    calls = _track_calculations(monkeypatch, raise_on)
+    result = registered_data(context_db.db, "detail", 1, None, unfetched_items=True)
+    rows = [r for r in result["records"] if r["dataset"] == "observation_values"]
+    assert [r["state"] for r in rows] == ["complete", "failed", "failed", "failed", "complete"]
+    assert (rows[1]["reason"], rows[1]["rows"]) == ("network_error", [])
+    assert rows[1]["definition"] == (normalize_rows("observation_items", [items[1]])[0] if raise_on is None else None)
+    assert rows[2]["historical"] and not rows[2]["current_known"] and rows[2]["rows"][0]["scalar"] == 23
+    assert rows[3]["definition"] is None and rows[3]["reason"] == "network_error"
+    old = (1, 2, 3, 4, 5)
+    assert calls == [old, old] + ([] if raise_on == 2 else [old[::-1]]) + [old, old[::-1]]
+
+
+def test_registered_rereads_one_pin_and_compares_each_stored_fingerprint(context_db, monkeypatch):
+    from project_metadata_view import MetadataIndex
+
+    _clinical(context_db, monkeypatch)
+    items = [_lab(i, f"合成項目{i}") for i in range(1, 8)]
+    changed = [*items[:-1], {**items[-1], "upper_reference_limit_scalar": 1}]
+    pin = _metadata(context_db, "observation_items", items)
+    _metadata(context_db, "observation_items", items[::-1], at=101)
+    saved = _fingerprint(items)
+    for i, fingerprint in enumerate(("wrong", saved, saved, _fingerprint(changed), False, saved, saved), 1):
+        _signed_value(context_db, pin, i, fingerprint, definition=items[0] if i == 6 else items[i - 1])
+
+    select = MetadataIndex.select
+    source = _payload(context_db, pin)
+
+    def change_between_reads(index, dataset, entity_id, item_id):
+        if dataset == "observation_values" and item_id in (3, 5):
+            replacement = {**source, "rows": changed} if item_id == 3 else source
+            with context_db.db:
+                context_db.db.execute("UPDATE artifacts SET content=? WHERE artifact_id=?", (json.dumps(replacement), pin))
+        return select(index, dataset, entity_id, item_id)
+
+    monkeypatch.setattr(MetadataIndex, "select", change_between_reads)
+    calls = _track_calculations(monkeypatch)
+    result = registered_data(context_db.db, "detail", 1, None)
+    rows = [r for r in result["records"] if r["dataset"] == "observation_values"]
+    assert [r["state"] for r in rows] == ["stale", "complete", "stale", "stale", "stale", "unknown", "complete"]
+    assert [r["rows_total"] for r in rows] == [0, 1, 0, 0, 0, 0, 1]
+    assert rows[5]["reason"] == "artifact_invalid"
+    old = tuple(range(1, 8))
+    # Calculate A and B even on a stored mismatch. Only B needs a separate current calculation.
+    assert calls == [old, old, old[::-1], old]
+
+
+def test_public_and_derived_indexes_keep_both_definition_calculations(context_db, monkeypatch):
+    from project_metadata_view import MetadataIndex, _RegisteredMetadataIndex
+
+    class DerivedIndex(_RegisteredMetadataIndex):
+        pass
+
+    _clinical(context_db, monkeypatch)
+    pin = _metadata(context_db, "observation_items", [DEFINITION])
+    _signed_value(context_db, pin, 55, _fingerprint([DEFINITION]))
+    calls = _track_calculations(monkeypatch)
+    for index_type in (MetadataIndex, DerivedIndex):
+        index = index_type(context_db.db, 1)
+        attributes = set(vars(index))
+        for _ in range(2):
+            result = get_project_metadata(context_db.db, 1, "observation_values", item_id=55, now=110, index=index)
+            assert result["state"] == "complete"
+        assert set(vars(index)) == attributes
+        assert calls == [(55,)] * 4
+        calls.clear()

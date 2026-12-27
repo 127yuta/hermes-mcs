@@ -1,5 +1,5 @@
-import {escape as e, figure, pageLink} from "./article.mjs";
-import {chapters, extras, guides, pages, parts, screens, shortcuts} from "./book.mjs";
+import {escape as e, figure, pageLink, picture} from "./article.mjs";
+import {chapters, extras, guides, pages, parts, screens, setupTitle, shortcuts} from "./book.mjs";
 
 const number = n => String(n).padStart(2, "0");
 const glyphs = {
@@ -15,6 +15,7 @@ const glyphs = {
   list: "M10 5h10M10 12h10M10 19h10M3 5l1 1 2-2M3 12l1 1 2-2M3 19l1 1 2-2",
   external: "M14 4h6v6m0-6L10 14m1-9H4v15h15v-7",
   menu: "M4 6h16M4 12h16M4 18h16",
+  archive: "M3 4h18v4H3zM5 8v12h14V8m-9 4h4",
   change: "M4 10a8 8 0 1 1 2 8M4 4v6h6m2-3v5l3 2",
 };
 
@@ -23,8 +24,8 @@ export function icon(name) {
     stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${glyphs[name]}"/></svg>`;
 }
 
-const search = (style = "") => `<button class="search-trigger ${style}" aria-label="マニュアルを検索" data-search hidden>
-  ${icon("search")}<span>マニュアルを検索</span><kbd>Ctrl K</kbd>
+const search = (style = "", label = "マニュアルを検索") => `<button class="search-trigger ${style}" aria-label="${label}" data-search hidden>
+  ${icon("search")}<span>${label}</span><kbd>Ctrl K</kbd>
 </button>`;
 
 function nav(current) {
@@ -33,13 +34,13 @@ function nav(current) {
   return `<nav aria-label="すべての章">
     <a class="nav-home" href="${pageLink()}">${icon("book")} マニュアルの目次</a>
     ${parts.map(([name]) => `<h2>${name}</h2>${chapters.filter(c => c.part === name).map(item).join("")}`).join("")}
-    <h2>参考</h2>${item({id: "setup", label: "導入プロンプトを作る"})}${extras.map(item).join("")}
+    <h2>参考</h2>${item({id: "setup", label: setupTitle})}${extras.map(item).join("")}
   </nav>`;
 }
 
-function dialogs() {
+function dialogs(scope) {
   return `<dialog id="finder" aria-labelledby="search-title">
-    <div class="panel-head"><h2 id="search-title">マニュアルを検索</h2>
+    <div class="panel-head"><h2 id="search-title">${scope ? scope + " のページ内を検索" : "マニュアルを検索"}</h2>
       <button class="icon-button" data-close aria-label="検索を閉じる">${icon("close")}</button></div>
     <div class="field">${icon("search")}
       <input type="search" id="query" aria-label="検索語" autocomplete="off" autocapitalize="none"
@@ -54,11 +55,12 @@ function dialogs() {
   </dialog>`;
 }
 
-export function frame({id, title, lead, tag, indexKey}, contents) {
-  const root = id ? "../" : "./";
+export function frame({id, title, lead, tag, indexKey, past}, contents) {
+  const root = past ? "../../" : id ? "../" : "./";
   const link = dest => pageLink(dest, root);
-  const tab = (dest, text) => `<a href="${link(dest)}"${id === dest ? ' aria-current="page"' : ""}>${text}</a>`;
-  const edition = tag ? e(tag) : "開発版";
+  const tab = (dest, text) => `<a href="${link(dest)}"${id === dest ? ' aria-current="page"' : id.startsWith(dest + "/") ? ' aria-current="location"' : ""}>${text}</a>`;
+  const edition = past ? "過去版 " + past : tag ? e(tag) : "開発版";
+  const links = `${tab("", past ? "現在の目次" : "目次")}${tab("setup", "インストール")}${tab("screens", "画面例")}${tab("archive", "過去のマニュアル")}${tab("updates", "変更点")}`;
   return `<!doctype html>
 <html lang="ja">
 <head>
@@ -69,18 +71,22 @@ export function frame({id, title, lead, tag, indexKey}, contents) {
   <title>${e(title)} | まちそい 利用者マニュアル</title>
   <link rel="icon" href="${root}mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="${root}styles.css">
-  <script defer src="${root}index-data.js"></script>
+  ${past ? "" : `<script defer src="${root}index-data.js"></script>`}
   <script defer src="${root}main.js"></script>${id === "setup" ? '\n  <script defer src="../prompt.js"></script>' : ""}
 </head>
-<body data-root="${root}" data-index="${indexKey}" id="top" class="${id ? "reading" : "home"}">
+<body data-root="${root}" data-index="${indexKey}"${past ? ` data-scope="${past}"` : ""} id="top" class="${id ? "reading" : "home"}">
 <a class="skip" href="#content">本文へ移動</a>
 <header class="mast">
   <div class="wrap">
-    <a class="brand" href="${link()}"><img src="${root}mark.svg" width="38" height="38" alt="">
+    <a class="brand" href="${link()}" aria-label="まちそい 利用者マニュアルの目次"><img src="${root}mark.svg" width="38" height="38" alt="">
       <b>まちそい</b><span>利用者マニュアル</span></a>
-    <nav aria-label="主なページ">${tab("", "目次")}${tab("setup", "導入依頼")}${tab("screens", "画面例")}${tab("updates", "変更点")}</nav>
+    <nav aria-label="主なページ">${links}</nav>
     <span class="edition">${edition}</span>
-    ${search("compact")}
+    ${search("compact", past ? "この版を検索" : undefined)}
+    <details class="navigation-menu">
+      <summary aria-label="メニュー">${icon("menu")}</summary>
+      <nav aria-label="主なページ">${links}</nav>
+    </details>
   </div>
 </header>
 ${contents}
@@ -91,16 +97,25 @@ ${contents}
     <a href="#top">ページの上へ ↑</a>
   </div>
 </footer>
-${dialogs()}
+${dialogs(past)}
 </body></html>
 `;
+}
+
+// Keep the requested label intact and break at a natural Japanese phrase on narrow screens.
+export const promptHeading = setupTitle.replace("のプロンプト", "の<wbr>プロンプト");
+
+function installerLink(root) {
+  return `<a class="generate" href="${pageLink("setup", root)}" aria-describedby="prompt-use">
+    ${icon("list")}<span>${promptHeading}</span>${icon("arrow")}
+  </a>
+  <p class="prompt-use" id="prompt-use">Claude CodeやCodexに貼り付けて、まちそいのインストールを依頼できます。</p>`;
 }
 
 export function home(edition, dimensions) {
   const title = "まちそいの使い方";
   const lead = "最初の設定から、日々の連絡、訪問後の記録まで。画面を見ながら、順に試せます。";
   const link = id => pageLink(id, "./");
-  const [width, height] = dimensions.today;
   return frame({id: "", title, lead, ...edition}, `<main id="content" tabindex="-1">
   <div class="cover"><div class="wrap cover-inner">
     <div class="intro">
@@ -110,14 +125,11 @@ export function home(edition, dimensions) {
       <nav class="quick" aria-label="よく使う手順">
         ${Object.entries(shortcuts).map(([id, name]) => `<a href="${link(id)}">${name}</a>`).join("")}
       </nav>
-      <a class="generate" href="${link("setup")}">${icon("list")} AIへの導入プロンプトを作る ${icon("arrow")}</a>
+      ${installerLink("./")}
     </div>
     <figure class="showcase">
-      <a class="enlarge" href="./images/today.png" aria-label="「今日」の画面例を拡大">
-        <img src="./images/today.png" alt="まちそいの「今日」に訪問予定、依頼と担当が並ぶ"
-          fetchpriority="high" width="${width}" height="${height}"><span aria-hidden="true">＋ 拡大</span>
-      </a>
-      <figcaption>「今日」の画面例 · v${screens.today[2]} <a href="${link("screens")}">すべての画面例 ${icon("arrow")}</a></figcaption>
+      ${picture("today", "まちそいの「今日」に訪問予定、依頼と担当が並ぶ", dimensions, true)}
+      <figcaption>今日の予定と依頼 <a href="${link("screens")}">画面例と図解 ${icon("arrow")}</a></figcaption>
     </figure>
   </div></div>
   <div class="wrap directory">
@@ -135,24 +147,38 @@ export function home(edition, dimensions) {
     </section>`).join("")}
     </div>
     <nav class="extras" aria-label="参考">
-      ${extras.map(({id, label}, i) => `<a href="${link(id)}">${icon(["screen", "change", "book"][i])}
+      ${extras.map(({id, label}, i) => `<a href="${link(id)}">${icon(["screen", "archive", "change", "book"][i])}
         ${label} ${icon("arrow")}</a>`).join("")}
     </nav>
   </div>
 </main>`);
 }
 
-export function gallery(dimensions) {
-  const sections = chapters.filter(({id}) => Object.values(screens).some(item => item[1] === id))
-    .map(({id, label}) => {
-      const group = Object.entries(screens).filter(([, item]) => item[1] === id);
-      const figures = group.map(([name, [caption]]) => figure(name, caption, dimensions)).join("");
-      const text = group.map(([, [caption]]) => caption).join(" ");
-      return {id, title: label, text, html: `<p><a href="${pageLink(id)}">操作手順を読む ${icon("arrow")}</a></p>
-        <div class="gallery">${figures}</div>`};
-    });
+export function gallery(dimensions, articles) {
+  const listed = new Set();
+  let count = 0;
+  const sections = articles.map(({id, label, sections}) => {
+    const figures = [], diagrams = [], text = [];
+    for (const part of sections) {
+      const step = `${pageLink(id)}#${part.id}`;
+      for (const title of part.diagrams) {
+        count++;
+        text.push(title);
+        diagrams.push(`<a href="${step}"><span>図解</span>${e(title)}${icon("arrow")}</a>`);
+      }
+      for (const {name, alt} of part.examples) {
+        if (screens[name][1] !== id || listed.has(name)) continue;
+        listed.add(name);
+        text.push(screens[name][0], alt);
+        figures.push(figure(name, alt, dimensions, step));
+      }
+    }
+    return {id, title: label, text: text.join(" "), html: `<div class="diagram-links">${diagrams.join("")}</div>
+      <div class="gallery">${figures.join("")}</div>`};
+  });
+  if (listed.size !== Object.keys(screens).length) throw new Error("Missing screenshot in its chapter");
   return {title: "画面から探す", sections,
-    lead: "画像を選ぶと細部を拡大できます。撮影した版によって、画面名やボタンの位置が変わることがあります。"};
+    lead: `画面例${listed.size}枚と図解${count}点を章ごとにまとめました。画像を選ぶと拡大し、画像の下の「手順へ」や図解の見出しを選ぶと、その操作の説明に移ります。`};
 }
 
 export function references(articles) {
@@ -184,40 +210,70 @@ function pager(id) {
   </nav>`;
 }
 
-export function article(page, edition, demo) {
+function editionPager({previous, next}) {
+  const turn = (value, label, arrow) => value
+    ? `<a href="${value.url}"><small>${label}</small><span>${value.tag} ${icon(arrow)}</span></a>`
+    : "<span></span>";
+  return `<nav class="pager" aria-label="前後の版">
+    ${turn(previous, "前の版", "back")}${turn(next, "次の版", "arrow")}
+  </nav>`;
+}
+
+function editionNav(page) {
+  const folder = page.id.split("/")[0];
+  return `<nav aria-label="版を選ぶ">
+    <a class="nav-home" href="../../archive/index.html">${icon("book")} 過去のマニュアル</a>
+    <a href="../../index.html">現在のマニュアル</a>
+    <h2>${page.part}</h2>
+    ${page.versions.map(tag => `<a href="${pageLink(folder + "/" + tag, "../../")}"${tag === page.past ? ' aria-current="page"' : ""}>${tag}</a>`).join("")}
+  </nav>`;
+}
+
+function changeBadge(comparison) {
+  return comparison ? `<a class="edition-change" href="${comparison.link}">${icon("change")} ${e(comparison.tag)} での変更点を見る</a>` : "";
+}
+
+function articleSection(s, version, comparison) {
+  const heading = s.depth ? Math.min(6, s.depth + 1) : 2;
+  return `<section aria-labelledby="${s.id}">
+    <h${heading} id="${s.id}" tabindex="-1">${version}${e(s.title)}</h${heading}>
+    ${changeBadge(comparison)}${s.html}
+  </section>`;
+}
+
+export function article(page, edition, demo, comparisons) {
   const {id, title, part, lead, sections} = page;
   // A bookmark or search result can cross a release while this page loads.
   const version = page.release ? `<small>${e(page.release)}</small> ` : "";
   const position = chapters.findIndex(chapter => chapter.id === id);
-  const contents = `<ol>${sections.map(({id, title}) =>
+  const destination = pageLink(id, page.past ? "../../" : "../");
+  const contents = `<ol>${sections.filter(s => !s.depth || s.depth <= 2).map(({id, title}) =>
     `<li><a href="#${id}">${e(title)}</a></li>`).join("")}</ol>`;
-  const intro = id === "practice" ? `<div class="trial">
+  const intro = page.intro || (id === "practice" ? `<div class="trial">
     <a href="${demo}" rel="noreferrer">体験版を開く ${icon("external")}</a>
     <p>架空の情報だけを入力してください。${edition.tag ? "" : "公開前は画面例で練習できます。"}</p>
-  </div>` : "";
+  </div>` : "");
   return frame({...page, ...edition}, `<div class="wrap grid">
-  <aside class="shelf">${nav(id)}</aside>
+  <aside class="shelf">${page.past ? editionNav(page) : nav(id)}</aside>
   <main id="content" tabindex="-1">
-    <div class="breadcrumb"><a href="../index.html">目次</a>${icon("next")}${part || "参考"}
-      ${part ? `<span>${number(position + 1)} / ${chapters.length}</span>` : ""}
+    <div class="breadcrumb">${page.past ? `<a href="../../archive/index.html">全バージョン</a>${icon("next")}${page.past}`
+      : `<a href="../index.html">目次</a>${icon("next")}${part || "参考"}`}
+      ${position >= 0 ? `<span>${number(position + 1)} / ${chapters.length}</span>` : ""}
       <button data-print hidden>${icon("print")}印刷</button>
     </div>
     <article>
       <h1>${e(title)}</h1>
       <p class="lead">${e(lead)}</p>
-      ${intro}
+      ${changeBadge(comparisons.get(destination))}${intro}
       ${["install", "prepare", "maintenance"].includes(id)
-        ? `<a class="generate" href="${pageLink("setup")}">${icon("list")} AIへの導入プロンプトを作る ${icon("arrow")}</a>` : ""}
+        ? installerLink("../") : ""}
       <p class="reselect" hidden>リンク先の手順が変わりました。このページの目次から選び直してください。</p>
       <details class="local-menu"><summary>${icon("menu")} このページの内容</summary>${contents}</details>
       <div class="prose">
-        ${sections.map(section => `<section aria-labelledby="${section.id}">
-          <h2 id="${section.id}" tabindex="-1">${version}${e(section.title)}</h2>
-          ${section.html}
-        </section>`).join("\n")}
+        ${sections.map(s => articleSection(s, version, comparisons.get(destination + "#" + s.id))).join("\n")}
       </div>
     </article>
-    ${pager(id)}
+    ${page.past ? editionPager(page) : pager(id)}
   </main>
   <nav class="outline" aria-label="このページの内容"><h2>このページの内容</h2>${contents}</nav>
 </div>`);

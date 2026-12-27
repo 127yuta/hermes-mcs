@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import tempfile
 import unittest
@@ -369,6 +370,34 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertIn("/blob/v1.2.0/docs/releases/v1.2.0/changelog-1.2.0.md", body)
         self.assertIn("### 更新時の注意\n\n- 追加操作は不要です。", body)
         self.assertIn("説明です。", body)  # short fixes keep their summaries
+
+    def test_long_supplement_folds_only_optional_lists_and_keeps_notices_visible(self):
+        def example(version, supplement=True):
+            entries = [dict(category=category, title=f"{category}{i}", summary=f"説明{i}",
+                            upgrade=f"更新前に確認{i}", details=["根拠" * 3000], refs=["#1"])
+                       for category in ("added", "changed", "fixed", "breaking") for i in range(8)]
+            entries.append(dict(entries[0], category="security", title="権限の変更", summary="登録が必要です。"))
+            link = f"[変更記録]({notes._supplement_file_link(version)})" if supplement else "概要"
+            raw = notes.render(entries, "見出し", link)
+            raw = raw.replace("  登録が必要です。", "  登録が必要です。\n  二行目も残します。")
+            return f"## [{version}] — 2026-12-26\n\n" + raw
+
+        body = notes.release_body(example("1.5.2"), "1.5.2")
+        self.assertEqual((body.count("<details>"), body.count("</details>")), (3, 3))
+        self.assertLessEqual(len(body), notes.BODY_LIMIT)
+        for label in ("新機能", "改善", "不具合修正"):
+            self.assertIn(f"<summary>ほかの{label}を読む（6件）</summary>\n\n", body)
+        visible = re.sub(r"<details>.*?</details>", "", body, flags=re.S)
+        self.assertIn("セキュリティ：権限の変更**\n  登録が必要です。\n  二行目も残します。", visible)
+        for i in range(8):
+            self.assertIn(f"更新前に確認{i}", visible)
+            self.assertIn(f"- **breaking{i}**", visible)
+            for category in ("added", "changed", "fixed"):
+                entry = f"- **{category}{i}**\n  説明{i}"
+                self.assertEqual(body.count(entry), 1)
+                self.assertEqual(entry in visible, i < 2)
+        self.assertNotIn("<details>", notes.release_body(example("1.5.1"), "1.5.1"))
+        self.assertNotIn("<details>", notes.release_body(example("1.5.2", False), "1.5.2"))
 
     def test_release_body_collapses_fix_headings_but_not_security(self):
         items = [dict(category="security", title="重大な修正", summary="認証を確認してください。",

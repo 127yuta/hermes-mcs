@@ -857,13 +857,20 @@ def read(db, pid, *, source_keys=None):
         mark('dependency_schema_unavailable')
         identities.append('missing_revision_schema')
     if {'project_id', 'karte_id'}.issubset(columns['patients']):
-        rows = db.execute("SELECT a.artifact_id FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
-            "WHERE a.kind='karte_summary' AND a.project_id=? AND CASE WHEN json_valid(a.meta) "
+        # Find each linked karte's head once. Even an empty or malformed body supersedes older comments.
+        rows = db.execute(
+            "WITH h AS MATERIALIZED ("
+            "SELECT q.project_id,q.karte_id,MAX(+n.artifact_id) AS latest "
+            "FROM artifacts n JOIN patients q ON q.project_id=n.project_id "
+            "WHERE n.kind='karte_summary' AND n.project_id=?1 "
+            "AND CASE WHEN json_valid(n.meta) THEN json_extract(n.meta,'$.karte_id')=q.karte_id END "
+            "GROUP BY q.project_id,q.karte_id) "
+            "SELECT a.artifact_id FROM artifacts a JOIN patients p ON p.project_id=a.project_id "
+            "JOIN h ON h.project_id=p.project_id AND h.karte_id=p.karte_id "
+            "WHERE a.kind='karte_summary' AND a.project_id=?1 AND CASE WHEN json_valid(a.meta) "
             "AND json_valid(a.content) THEN json_extract(a.meta,'$.karte_id')=p.karte_id "
             "AND length(json_extract(a.content,'$.comment'))>0 END "
-            "AND +a.artifact_id<(SELECT MAX(+n.artifact_id) FROM artifacts n WHERE n.kind='karte_summary' "
-            "AND n.project_id=a.project_id AND CASE WHEN json_valid(n.meta) THEN "
-            "json_extract(n.meta,'$.karte_id')=p.karte_id END) ORDER BY +a.artifact_id", (pid,))
+            "AND +a.artifact_id<h.latest ORDER BY +a.artifact_id", (pid,))
         for row in rows:
             if selected is not None and 'karte:' + str(row[0]) not in selected:
                 continue

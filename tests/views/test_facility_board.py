@@ -6,6 +6,7 @@ import ledger
 import mcs_view
 import facility_board
 import followup_items
+from views_testkit import board_mark_reads
 
 JST_DAY = 1793631600  # 2026-11-03 00:00 JST
 NOW = JST_DAY + 7200
@@ -34,9 +35,10 @@ def _mcs(tmp_path, *, rooms, items, incomplete=(), drop_items=False, drop_marks=
                        VALUES(?,?,'urgent',?,?,3,?,?,?)""",
                     (f"{serial:032x}", f"urgent:{serial}", pid, serial, JST_DAY + 60, JST_DAY + 60, JST_DAY + 60))
         for pid, mid in marks:
-            store.db.execute(
+            store.db.executemany(
                 "INSERT INTO patient_day_marks(project_id,day,kind,count,source_refs,updated_at) "
-                "VALUES(?,?,'urgent',1,?,?)", (pid, TODAY, f'[{{"message_id":{mid}}}]', NOW))
+                "VALUES(?,?,?,1,?,?)", [(pid, TODAY, kind, f'[{{"message_id":{mid}}}]', NOW)
+                                       for kind in ("urgent", "post")])
         if drop_items:
             store.db.execute("DROP TABLE followup_items")
         if drop_marks:
@@ -430,8 +432,12 @@ def test_separate_personal_rooms_keep_jump_sources_and_share_one_visit(tmp_path)
                 _link(db, admin, patient, pid)
             db.execute("INSERT INTO visits(patient_id,kind,visit_date,status,note,created_at,updated_at) "
                        "VALUES(?, 'core.visit', ?, 'planned', '', 1, 1)", (patient, TODAY))
+        stored = view.db.execute("SELECT project_id FROM patient_day_marks WHERE kind='post'")
+        assert {mark[0] for mark in stored} == set(rooms)
         for allowed in (set(rooms), {75, 89}, {75}):
-            [row] = facility_board.facility_board(view, db, facility, allowed, now=NOW)["items"]
+            with board_mark_reads(view.db) as fetched:
+                [row] = facility_board.facility_board(view, db, facility, allowed, now=NOW)["items"]
+            assert sorted(fetched) == [(pid, "urgent") for pid in sorted(allowed)]
             [summary] = facility_board.facility_summaries(view, db, allowed, now=NOW)["items"]
             assert set(summary["project_ids"]) == allowed and summary["waiting"] == row["waiting"]
             assert summary["incomplete"] == int(len(allowed) < len(rooms)) and summary["uncounted"] == 0

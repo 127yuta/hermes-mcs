@@ -1,11 +1,15 @@
 """Care-board approvals start inside their window or never, and an older version never starts them (#1309)."""
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
+import errno
+import fcntl
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time
+from unittest.mock import patch
 import uuid
 
 import pytest
@@ -27,7 +31,8 @@ import update_preflight
 import update_reservation as reservation
 from developers_testkit import every_approver_registered  # noqa: F401  (autouse)
 from ledger import Ledger
-from mcs_update_testkit import _apply_env
+from ledger_table_ddl import REQUEST_SCHEMA
+from mcs_update_testkit import PollClock, _apply_env
 from mcs_update_testkit import updater as updater
 from ops_testkit import _git, patch_updater
 
@@ -240,6 +245,106 @@ def test_the_status_follows_the_journal(intake):
     assert status(req["not_before"], executed={cid: {"result": "applied"}}) == "applied"
     intake(_cancel(cid))
     assert status(req["not_before"]) == "cancelled"
+
+
+def test_recent_approvals_skip_old_history_but_keep_commit_order(tmp_path):
+    now = _at(12)
+    cutoff = now - reservation.LOOKBACK_S
+    path = tmp_path / "synthetic.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(REQUEST_SCHEMA)
+        insert = ("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+                  " VALUES(?,'synthetic',?,'applied',?)")
+        db.executemany(insert, ((str(i), "{}", cutoff - i) for i in range(1, 5001)))
+        # Even with no approval to find, reading recent notices must not scan the whole history.
+        db.set_progress_handler(lambda: 1, 2000)
+        try:
+            assert reservation.latest(db, {}, now=now) is None
+        finally:
+            db.set_progress_handler(None, 0)
+        req = _schedule(now=now - 30)
+        earlier = _schedule(now=now - 10)
+        old = _schedule(now=cutoff - 1)
+        for cmd, at in [(earlier, now - 10), (req, now - 30), (_cancel(req["command_id"]), cutoff), (old, cutoff - 1)]:
+            db.execute(insert, (cmd["command_id"], json.dumps({**cmd, "scheduled": True}), at))
+        db.commit()
+        latest = reservation.latest(db, {}, now=now)
+        assert (latest["command_id"], latest["status"]) == (req["command_id"], "cancelled")
+        longer = reservation.latest(db, {}, now=now, lookback=reservation.LOOKBACK_S + 1)
+        assert (longer["command_id"], longer["status"]) == (old["command_id"], "expired")
+    assert reservation.cancelled(path, req["command_id"], now=now)
+    assert not reservation.cancelled(path, req["command_id"], now=now + 1)
+
+
+def test_new_approval_does_not_collect_the_entire_recent_window(tmp_path):
+    now = _at(12)
+    path = tmp_path / "receipts.db"
+    insert = ("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+              " VALUES(?,'synthetic',?,'applied',?)")
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(REQUEST_SCHEMA)
+        db.executemany(insert, ((str(i), "{}", now) for i in range(5000)))
+        req = _schedule(now=now)
+        db.execute(insert, (req["command_id"], json.dumps({**req, "scheduled": True}), now))
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+        db.set_progress_handler(lambda: 1, 2000)
+        try:
+            assert reservation.latest(db, {}, now=now)["command_id"] == req["command_id"]
+        finally:
+            db.set_progress_handler(None, 0)
+        assert db.in_transaction
+
+
+@pytest.mark.parametrize("gap", [0, 15, 16, 17, 500])
+def test_cancellation_and_approval_share_one_snapshot_across_the_recent_rows(tmp_path, gap):
+    now = _at(12)
+    path = tmp_path / "receipts.db"
+    req = _schedule(now=now)
+    stop = _cancel(req["command_id"])
+    insert = ("INSERT INTO command_receipts(command_id,payload_hash,receipt_json,outcome,processed_at)"
+              " VALUES(?,'synthetic',?,'applied',?)")
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.executescript(REQUEST_SCHEMA)
+        writer.execute(insert, (req["command_id"], json.dumps({**req, "scheduled": True}), now))
+        writer.executemany(insert, ((str(i), "{}", now) for i in range(gap)))
+        writer.commit()
+        with reservation._receipt_snapshot(path, timeout=2) as reader:
+            assert reservation.latest(reader, {}, now=now)["status"] == "starting"
+            writer.execute(insert, (stop["command_id"], json.dumps({**stop, "scheduled": True}), now - 30))
+            writer.commit()
+            assert reservation.latest(reader, {}, now=now)["status"] == "starting"
+        assert reservation.read(path, {}, now=now)["status"] == "cancelled"
+        with reservation._receipt_snapshot(path, timeout=2) as reader:
+            ids = [cid for cid, _, _ in reservation._recent(reader, now)]
+            assert ids == [stop["command_id"], req["command_id"]]
+
+
+def test_cancellation_check_propagates_an_unreadable_recent_receipt(tmp_path):
+    path = tmp_path / "receipts.db"
+    now = _at(12)
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(REQUEST_SCHEMA)
+        db.execute("INSERT INTO command_receipts VALUES('bad','synthetic',NULL,NULL,'applied',CAST(x'FF' AS TEXT),?)",
+                   (now,))
+        db.executemany("INSERT INTO command_receipts VALUES(?,'synthetic',NULL,NULL,'applied','{}',?)",
+                       ((str(i), now) for i in range(50)))
+        db.commit()
+    with pytest.raises(sqlite3.Error):
+        reservation.cancelled(path, str(uuid.uuid4()), now=now)
+
+
+def test_undated_cancellation_still_counts_without_a_time_index(tmp_path):
+    path = tmp_path / "legacy.db"
+    target = str(uuid.uuid4())
+    stop = _cancel(target)
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE command_receipts(command_id TEXT,receipt_json TEXT,outcome TEXT,processed_at REAL)")
+        db.execute("INSERT INTO command_receipts VALUES(?,?,'applied',NULL)",
+                   (stop["command_id"], json.dumps({**stop, "scheduled": True})))
+        db.commit()
+    assert reservation.cancelled(path, target, now=_at(12))
 
 
 @pytest.fixture
@@ -736,15 +841,63 @@ def test_an_undo_that_meets_a_model_operation_stops_nothing_and_ends_there(insta
 def test_a_terminal_update_or_undo_during_a_comparison_records_nothing(installed, updater, model_dir, capsys):
     repo, picked, notices, _journal = installed
     before = Path(updater.STATE_PATH).read_bytes()
+    poll_ns = round(llm_operation.POLL_S * 1_000_000_000)
+    assert llm_operation.UPDATE_WAIT_S == 5 and poll_ns > 0
+    polls = len(range(0, 5_000_000_000, poll_ns))
+
+    def check_refusal(owner: int, command, *args):
+        clock = PollClock()
+        blocked_at, contenders = [], set()
+
+        def flock(fd, flags):
+            if flags != (fcntl.LOCK_EX | fcntl.LOCK_NB) or len(blocked_at) >= 192:
+                pytest.fail("expected bounded, non-blocking exclusive attempts")
+            if fd == owner or not os.path.sameopenfile(fd, owner):
+                pytest.fail("expected another descriptor for the held operation")
+            try:
+                fcntl.flock(fd, flags)
+            except BlockingIOError:
+                blocked_at.append(clock.elapsed_ns)
+                contenders.add(fd)
+                raise
+            pytest.fail("acquired the operation during a comparison")
+
+        with (
+            patch.object(llm_operation, "time", clock),
+            patch.object(llm_operation, "fcntl", LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB, flock=flock),
+            patch.object(llm_operation, "hold", wraps=llm_operation.hold) as hold,
+        ):
+            assert command(*args) == 2
+
+        # A leaked contender never owned the lock, so reacquisition alone would miss it.
+        for fd in contenders:
+            try:
+                assert not os.path.samestat(os.fstat(fd), operation)
+            except OSError as exc:
+                assert exc.errno == errno.EBADF
+        os.close(updater.acquire_update_lock())
+        hold.assert_called_once_with(wait_s=5)
+        assert clock.error is None
+        assert len(clock.sleeps) == polls
+        assert all(delay == llm_operation.POLL_S for delay in clock.sleeps)
+        assert clock.elapsed_ns == polls * poll_ns
+        assert blocked_at == [step * poll_ns for step in range(polls + 1)]
+        assert capsys.readouterr().out.count("llm_operation_busy") == 1
+        assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
+        assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+
     held = llm_operation.hold()
+    assert held is not None
     try:
-        assert updater.apply("v1.1.0", picked["target_sha"], None) == 2
-        assert mcs_update.rollback() == 2
+        operation = (model_dir / "operation").stat()
+        assert os.path.samestat(os.fstat(held), operation)
+        check_refusal(held, updater.apply, "v1.1.0", picked["target_sha"], None)
+        check_refusal(held, mcs_update.rollback)
     finally:
         os.close(held)
-    assert capsys.readouterr().out.count("llm_operation_busy") == 2
-    assert Path(updater.STATE_PATH).read_bytes() == before and notices == []
-    assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
+    with llm_operation.operation() as fd:
+        assert fd is not None
+        assert os.path.samestat(os.fstat(fd), operation)
 
 
 def test_an_update_waits_out_the_look_an_approval_takes(installed, model_dir):

@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      # PRでは必須のmacOSテスト2台と競合しにくいよう、導入2モードは1台ずつ検証する。
+      # PRでは必須のmacOSテストと競合しにくいよう、導入2モードは1台ずつ検証する。
       max-parallel: ${{ github.event_name == 'pull_request' && 1 || 2 }}
       matrix:
         mode: [standalone, hermes]

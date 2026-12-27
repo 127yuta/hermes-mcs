@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "meaning_contract": "constants_changed",
+  "title": "クラウドの6モデルの料金を再確認",
+  "summary": "Claude Haiku 5.5、Sonnet 5.5・5.6、GPT-6 Luna、GPT-6.1 Sol、GPT-6.2 Sol の料金を公式資料で確認し、次の確認期限を2027年1月25日に更新しました。単価と予算の上限は変わりません。予約済みの処理は予約時の料金表で精算します。",
+  "upgrade": "更新後に常駐プロセスと抽出ワーカーを再起動してください。料金表の版は意味解析の承認対象に含まれます。fact_source=canonical で承認済みの環境では、承認を更新するまで意味解析が止まります。1.5.1から更新する場合は抽出の世代13に伴う承認の更新と一緒に行えます。",
+  "details": [
+    "2026年12月26日（日本時間）から新しい料金表を使います。Anthropicの標準料金とOpenAIの通常料金について、入出力、長文、キャッシュの各単価を照合しました。長文料金に切り替わる境界はHaikuが入力10万トークン超、OpenAIが27万2千トークン超です。OpenAIのキャッシュは30分の設定です。",
+    "旧版の2026年12月16日、17日、22日の料金表を残しました。モデルの選択、解析の解釈、予算の確保方法、期限切れ時の送信停止は変わりません。"
+  ],
+  "refs": [
+    "mcs/llm/providers/anthropic_client.py",
+    "mcs/llm/providers/openai_client.py",
+    "docs/guides/CLOUD_LLM.md",
+    "tests/llm/test_price_recheck_notice.py",
+    "tests/release/test_cloud_price_runway.py"
+  ]
+}

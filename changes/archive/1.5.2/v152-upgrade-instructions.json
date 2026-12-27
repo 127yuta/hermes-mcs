@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "単独構成での更新計画と、設定を引き継げないときの確認先を案内",
+  "summary": "MCS単独で使っている人が、移行先の更新ツールで計画を確認する方法をヘルプと手順書に明記しました。提供元の設定を引き継げるか確認できない場合も、対話画面から該当する手順をたどれます。",
+  "upgrade": "v1.5.1からv1.5.2へは、Macで移行先の更新ツールを取り出します。MCS単独なら `plan` と `apply` の前に `--target-standalone` を付けます。Hermes連携では付けません。",
+  "details": [
+    "更新を止める条件や承認の手順は変わりません。計画に `standalone_external_apply` または `provider_update_bridge_required` が出たときの案内を、更新手順書とそろえました。"
+  ],
+  "refs": ["scripts/mcs_upgrade.py", "docs/guides/UPGRADE_AGENT.md", "tests/ops/test_mcs_upgrade.py"]
+}

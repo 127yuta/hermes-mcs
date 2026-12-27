@@ -167,6 +167,16 @@ def test_jev_with_an_empty_queue_is_drained_even_in_an_idle_window(home):
     assert verdict(run(home)["jev"]) == ("stalled", "circuit_open")
 
 
+def test_jev_payment_reason_is_specific_and_limited_to_the_open_wait(home):
+    job(home)
+    add(home, "semantic_circuit", ago=2,
+        content={"consecutive_failures": 6, "open_until": NOW + 1, "failure_class": "http_402"})
+    assert verdict(run(home)["jev"]) == ("stalled", "payment_required")
+    add(home, "semantic_circuit", ago=1,
+        content={"consecutive_failures": 6, "open_until": NOW, "failure_class": "http_402"})
+    assert verdict(run(home)["jev"]) == ("stalled", "no_completions")
+
+
 def test_a_jev_pass_that_only_defers_is_neither_drained_nor_progressing(home):
     # left counts only jobs due at the pass's end: deferring every job records 0
     add(home, "semantic_drain_run", ago=30, content={"left": 5, "done": 0, "deferred": 0})

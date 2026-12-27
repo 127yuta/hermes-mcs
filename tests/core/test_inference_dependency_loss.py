@@ -1425,3 +1425,49 @@ def test_read_lists_superseded_karte_versions_in_artifact_order(store, with_anal
     assert not [plan for plan in plans.values() if _reads_every_artifact(plan)]
     assert proof['blocked_sources'] == [] and proof['gaps'] == versions - 1
     assert proof['signature'] == loss._digest([['uncaptured_karte', identity] for identity in ids[:-1]])
+
+
+def _assert_karte_audits(proof, expected_ids):
+    count = len(expected_ids)
+    assert proof == {
+        'losses': [], 'complete': not count, 'gaps': count,
+        'coverage': {'terminal': 0, 'repairable': count,
+                     'reasons': {'retained_karte_requires_audit': count} if count else {}},
+        'signature': payload_hash([['uncaptured_karte', aid] for aid in expected_ids]),
+        'blocked_sources': [], 'unscoped_gap': False,
+    }
+
+
+def test_read_karte_audits_follow_artifact_order_within_the_linked_history(store):
+    """Later IDs on other histories cannot supersede this head, even for a partial read."""
+    _patient(store, pid=2)
+    mids = range(964, 900, -1)
+    store.save_messages([_message(mid, body='完全合成の投稿です。') for mid in mids], project_id=1)
+    with store.db:
+        store.db.execute('UPDATE patients SET karte_id=101 WHERE project_id IN (1,2)')
+        ids = [store.artifact_add_tx('karte_summary', json.dumps({'comment': f'合成の版{mid}'}),
+                                     project_id=1, message_id=mid, meta={'karte_id': 101}) for mid in mids]
+        other_karte = store.artifact_add_tx('karte_summary', '{"comment":"別のカルテ"}',
+                                            project_id=1, meta={'karte_id': 102})
+        other_patient = store.artifact_add_tx('karte_summary', '{"comment":"別の患者"}',
+                                              project_id=2, meta={'karte_id': 101})
+
+    _assert_karte_audits(loss.read(store.db, 1), ids[:-1])
+    # The unselected head still supersedes the last selected version.
+    keys = [f'karte:{aid}' for aid in (other_patient, ids[-2], other_karte, ids[1], ids[1])]
+    _assert_karte_audits(loss.read(store.db, 1, source_keys=keys), [ids[1], ids[-2]])
+    _assert_karte_audits(loss.read(store.db, 1, source_keys=[]), [])
+    _assert_karte_audits(loss.read(store.db, 2), [])
+
+
+@pytest.mark.parametrize('latest', ['{"empty":true,"comment":null}', '{'])
+def test_read_empty_or_malformed_karte_head_supersedes_only_earlier_comments(store, latest):
+    with store.db:
+        store.db.execute('UPDATE patients SET karte_id=101 WHERE project_id=1')
+        for content in ('{"comment":""}', '{'):
+            store.artifact_add_tx('karte_summary', content, project_id=1, meta={'karte_id': 101})
+        previous = store.artifact_add_tx('karte_summary', '{"comment":"合成の旧版"}',
+                                         project_id=1, meta={'karte_id': 101})
+        store.artifact_add_tx('karte_summary', latest, project_id=1, meta={'karte_id': 101})
+
+    _assert_karte_audits(loss.read(store.db, 1), [previous])

@@ -863,16 +863,9 @@ def _read_staff(db, params, ctx):
     actor = _opt_int(params, "actor")
     manage = actor is None or records.actor_is_admin(db, actor)
     items = records.staff_list(db)
-    if not items:
-        return {"items": items}
-    identities = homecare_identities.history_by_staff(db)
-    duties = homecare_duties.active_by_staff(db)
     for row in items:
-        staff_id = row["staff_id"]
-        if not manage and staff_id != actor:
+        if not manage and row["staff_id"] != actor:
             row.pop("tailscale_login", None)
-        row["identities"] = identities.get(staff_id, [])
-        row["duties"] = duties.get(staff_id, [])
     return {"items": items}
 
 

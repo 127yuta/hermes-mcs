@@ -196,6 +196,23 @@ class ArtifactTest(unittest.TestCase):
                 self.parts.files["seed"] = gzip.compress(inspector.synthetic_seed.seed_bytes(snapshot), mtime=0)
                 self.assertEqual(self.rebuilt_errors(), ["invalid:seed"])
 
+    def test_wasm_must_be_one_complete_module_in_either_transport(self):
+        runtime = self.parts.folders["runtime"]
+        self.assertEqual(self.errors(), [])  # Previous sites deliver the original module.
+        packed = gzip.compress(runtime[layout.WASM])
+        runtime[layout.PACKED_WASM] = packed
+        with self.assertRaisesRegex(layout.LayoutError, "folder:runtime"):
+            layout.render(self.parts)
+        del runtime[layout.WASM]
+        self.assertEqual(self.rebuilt_errors(), [])
+        for bad in (packed[:-1], packed + b"\0", packed + gzip.compress(b""), gzip.compress(b"wrong module")):
+            with self.subTest(size=len(bad)):
+                runtime[layout.PACKED_WASM] = bad
+                self.assertEqual(self.rebuilt_errors(), ["invalid:wasm"])
+        del runtime[layout.PACKED_WASM]
+        with self.assertRaisesRegex(layout.LayoutError, "folder:runtime"):
+            layout.render(self.parts)
+
     def test_archives_are_one_complete_gzip_member(self):
         seed, road = self.parts.files["seed"], self.parts.files["map"]
         for damage in (lambda data: data[:-1], lambda data: data + b"\0", lambda data: data + gzip.compress(b""),

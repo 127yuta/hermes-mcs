@@ -572,7 +572,12 @@ def _commands_copy_wanted(db_path: str, *, dirty: bool, now: float, deadline) ->
     prev = json_state.read_dict(_snapshot_sig_path())
     dest = os.path.join(SNAPSHOT_DIR, "ledger-snapshot.db")
     return (_publish_skip(prev, sig, dest, dirty=dirty, now=now) is None
-            and _commands_retry_wait(prev, sig, db_path, now) is None
+            and _commands_ready(prev, sig, db_path, dest, dirty=dirty, now=now))
+
+
+def _commands_ready(prev, sig, db_path, dest, *, dirty, now):
+    """The independent publisher can take a due change on the next commands pass."""
+    return (_commands_retry_wait(prev, sig, db_path, now) is None
             and _commands_urgent(prev, sig, dest, dirty=dirty, now=now))
 
 
@@ -699,8 +704,9 @@ def refresh_snapshot(db_path: str, *, force: bool = False, dirty: bool = False,
     deadline is less than SNAPSHOT_MIN_WINDOW_GATE_S past the run's
     snapshot_work_deadline, and has none when it reaches finish with less
     than that left); any other change is
-    'deferred'. ``force`` and every
-    other caller publish as before."""
+    'deferred'. A gated tick with a fresh copy can also leave a due background
+    change to that publisher when the ledger's full verify window would not fit.
+    Urgent changes and forced publications never use this deferral."""
     snapshots._reset_status()
     total_started = time.perf_counter()
     if deadline is not None and monotonic() >= deadline:
@@ -804,6 +810,19 @@ def _refresh_snapshot_locked(db_path: str, *, force: bool, dirty: bool, now, dea
         gate = verification_context is not None
         min_window = (snapshots.SNAPSHOT_MIN_WINDOW_GATE_S if gate and not urgent_commands
                       else snapshots.SNAPSHOT_MIN_WINDOW_S)
+        # A large ledger may need the entire size-based verify budget. Avoid
+        # a full copy followed by a truncated check and a second copy. Keep the
+        # original path if the background publisher cannot take over, the
+        # marker is unusable, or readers no longer have a fresh copy.
+        if (gate and not commands_retry and not force and sig is not None
+                and _published_copy_fresh(prev, dest, now)
+                and _same_signature_shape(prev.get("sig"), sig)
+                and _rows_appended_only(prev.get("sig"), sig)
+                and _commands_ready(prev, sig, db_path, dest, dirty=dirty, now=now)):
+            # Retain the work allowance for copying as well as the separate
+            # reacquire and publication reserve the verifier must not spend.
+            min_window = max(min_window, snapshots.snapshot_verify_timeout_s(db_path)
+                             + snapshots.SNAPSHOT_GATE_RESERVE_S + snapshots.SNAPSHOT_WORK_TAIL_S)
         if deadline - monotonic() < min_window:
             # Too little window left for copy + verify + tail: defer before
             # the copy so the attempt cannot burn the verify budget.

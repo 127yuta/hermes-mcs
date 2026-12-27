@@ -127,17 +127,27 @@ def _request_rows(db, mids):
 
 
 def _card_confirmation(db, scope, start, end):
-    # Both are bounded at the period end. notification_triage keeps one row per
-    # card, so its time is the last change: it proves confirmation, not its time.
+    # Keep the card scan inline and materialize only relevant acknowledgements.
+    # Take MIN per card: distinct stored ID spellings can match the same card.
+    # Only card creation has a lower bound. Triage records the last change, so
+    # it proves confirmation but cannot supply the first confirmation time.
     try:
         rows = db.execute(
-            """SELECT c.card_id,c.kind,c.project_id,c.root_message_id,c.created_at,
-                      (SELECT MIN(a.created_at) FROM notification_acknowledgements a
-                       WHERE a.card_id=c.card_id AND a.withdrawn_at IS NULL AND a.created_at < ?) ack_at,
+            """WITH target AS NOT MATERIALIZED (
+                   SELECT n.card_id,n.kind,n.project_id,n.root_message_id,n.created_at
+                   FROM notification_cards n
+                   WHERE n.created_at >= ?3 AND n.created_at < ?4
+               ), live AS MATERIALIZED (
+                   SELECT a.card_id,a.created_at FROM notification_acknowledgements a
+                   WHERE a.withdrawn_at IS NULL AND a.created_at < ?1
+                     AND a.card_id IN (SELECT x.card_id FROM target x)
+               )
+               SELECT c.card_id,c.kind,c.project_id,c.root_message_id,c.created_at,
+                      (SELECT MIN(h.created_at) FROM live h WHERE h.card_id=c.card_id) ack_at,
                       EXISTS(SELECT 1 FROM notification_triage t
                        WHERE t.card_id=c.card_id AND t.state IN ('assigned','deferred')
-                       AND t.updated_at < ?) triaged
-               FROM notification_cards c WHERE c.created_at >= ? AND c.created_at < ?""",
+                       AND t.updated_at < ?2) triaged
+               FROM target c""",
             (end, end, start, end)).fetchall()
     except sqlite3.Error:
         return {"cards": 0, "by_kind": {}, "confirmed": stats_contract.ratio(0, 0, "cards"), "events": {}}

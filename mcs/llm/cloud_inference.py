@@ -1010,11 +1010,15 @@ class CloudInferenceUnit:
             self.commit_guard()
             try:
                 judged["cloud_llm"] = self._current_settings()
-                return cloud_policy.request_send_block_reason(self.ledger,
+                reason = cloud_policy.request_send_block_reason(self.ledger,
                     {"cloud_llm": judged["cloud_llm"]}, self._body(*request),
                     route=self.route, project_id=self.project_id, message_id=self.message_id,
                     unit_key=self.unit_key, owner=self.owner, selection=self.selection,
                     input_binding=self._input_binding(), answer_current=self._answer_current)
+                if reason == "pricing_unverified":
+                    # Naming this stop reads the ledger, which only its owner thread may do.
+                    judged["code"] = self._blocked_code(reason, settings=judged["cloud_llm"])
+                return reason
             except (ValueError, TypeError, KeyError, sqlite3.Error, cloud_client.CloudError) as error:
                 _history_read_error("request_send_block_reason", error, observation=observation)
                 # Only the guard's own classification names the stop; any other
@@ -1029,7 +1033,8 @@ class CloudInferenceUnit:
 
         blocked = self.dispatch(send_block_reason, result=True)
         if blocked:
-            self._refuse("pre_send", self._blocked_code(blocked, settings=judged.get("cloud_llm")), stop=blocked)
+            code = judged.get("code") or self._blocked_code(blocked, settings=judged.get("cloud_llm"))
+            self._refuse("pre_send", code, stop=blocked)
             # Only a history-checked fresh request may use caller local fallback.
             self.commit_guard()
             _send_blocked(blocked)

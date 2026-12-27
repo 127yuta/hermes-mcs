@@ -28,6 +28,7 @@ import local_backup
 import notify_spool
 import notify_transport
 import mcs_setup
+from mcs_update_testkit import _batch_response, _blob_id
 from ops_testkit import patch_updater
 from ops_testkit import _seed_consent, in_process_post_merge
 from test_mcs_upgrade import _launcher
@@ -48,11 +49,6 @@ MANUAL = [p for p in PATHS if p["entry"] == "manual"]
 
 def _id(path):
     return f"{path['source']}-{path.get('target', 'current')}-{path['runtime']}"
-
-
-def _blob_id(content):
-    return hashlib.sha1(f"blob {len(content)}\0".encode() + content,
-                        usedforsecurity=False).hexdigest()
 
 
 class _Objects:
@@ -117,6 +113,8 @@ class _Objects:
         elif command == "merge-base":
             assert args == ["merge-base", "--is-ancestor", "HEAD", self.target]
         elif command == "cat-file":
+            if args[1:] == ["--batch"]:
+                return subprocess.CompletedProcess(args, 0, _batch_response(self.blobs, kw["input"]), b"")
             if args[1] == "blob":
                 return subprocess.CompletedProcess(args, 0, self.blobs[args[2]], b"")
             ref, name = args[2].split(":", 1)
@@ -205,7 +203,7 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
         if os.path.basename(argv[0]) == "git":
             if "check-ignore" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "")
-            return objects.run(argv[3:])
+            return objects.run(argv[3:], input=kw.get("input"))
         return real_run(argv, *args, **kw)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -243,14 +241,14 @@ def test_manifest_preserves_exact_historical_26_and_supported_sources():
                  for t in (11, 12) for mode in ("hermes", "standalone")}
     expected |= {("v1.0.11", "v1.0.12", mode) for mode in ("hermes", "standalone")}
     assert historical == expected and len(historical) == 26
-    assert MANIFEST["target"]["version"] == "v1.5.2"
-    assert RELEASES[-1]["release"] == "v1.5.1"
+    assert MANIFEST["target"]["version"] == "v1.5.3"
+    assert RELEASES[-1]["release"] == "v1.5.2"
     assert RELEASES[-1]["schema_version"] == 13
-    assert RELEASES[-1]["fixture"] == "shape-26.sql"
+    assert RELEASES[-1]["fixture"] == "shape-27.sql"
     expected_sources = {f"v1.0.{n}" for n in range(30)} | {
         "v1.1.0", "v1.1.1", "v1.1.2", "v1.2.0", "v1.2.1", "v1.3.0", "v1.3.1",
         "v1.3.2", "v1.3.3", "v1.3.4", "v1.3.5", "v1.3.6", "v1.4.0", "v1.4.1", "v1.4.2",
-        "v1.4.3", "v1.5.0", "v1.5.1"}
+        "v1.4.3", "v1.5.0", "v1.5.1", "v1.5.2"}
     assert {origin["release"] for origin in RELEASES} == expected_sources
     assert set(FEATURES) == set(ORIGINS) == {origin["release"] for origin in RELEASES}
     assert len(FEATURES) == len(MANIFEST["source_features"]) == len(RELEASES)
@@ -584,8 +582,8 @@ def test_bootstrap_executes_only_target_and_cleans_private_tree(
         tmp_path, monkeypatch, updater, path, command, capfd):
     objects, source, config, _, _ = _world(tmp_path, monkeypatch, updater, path)
     launcher = _launcher()
-    def git(repo, *args, binary=False, check=True):
-        result = objects.run(list(args))
+    def git(repo, *args, binary=False, check=True, request=None):
+        result = objects.run(list(args), input=request)
         if result.returncode != 0:
             assert not check
             return None

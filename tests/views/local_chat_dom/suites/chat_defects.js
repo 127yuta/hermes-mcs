@@ -157,6 +157,13 @@ async function checkChatA1PostLimitWithReplies() {
     assert.equal(a1Run('chatColumnState.get("feed").repliesCursor'), "r1", "replies cut by the limit leave the replies cursor where it was");
     assert.ok(posts.querySelector(".chat-replies-more").hidden, "at the limit earlier replies are not offered");
     assert.match(content(posts.querySelector(".chat-post-limit")), /読込みは500件までです[\s\S]*返信/, "the limit note covers replies");
+    const again = posts.querySelector(".chat-post-limit-reset");
+    again.focus();
+    again.onclick();
+    assert.ok(document.activeElement === a1Col("feed").querySelector(".chat-col-title-button"),
+      "restarting the post window moves focus before the reset control disappears");
+    await a1Flush();
+    assert.ok(!posts.querySelector(".chat-post-limit-reset"), "the new window is below the limit");
   } finally {await a1Close(saved);}
 }
 

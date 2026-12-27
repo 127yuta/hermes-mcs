@@ -17,23 +17,22 @@ class OriginalQuery:
 
     def execute(self, sql, *args):
         if sql.startswith('WITH heads AS MATERIALIZED'):
-            grouped = (
-                'WITH heads AS MATERIALIZED (SELECT card_id,MAX(render_rev) render_rev '
-                'FROM notification_renders WHERE card_id IS NOT NULL GROUP BY card_id), '
-                'latest AS MATERIALIZED (SELECT r.delivery_id,r.state,r.parts_state FROM heads h '
-                'CROSS JOIN notification_renders r ON r.card_id=h.card_id AND r.render_rev=h.render_rev '
-                "WHERE r.card_id IS NOT NULL AND r.op IN ('create','update')")
-            original = (
+            retired, = args
+            live = f" AND r.transport NOT IN ({','.join('?' * len(retired))})" if retired else ""
+            sql = (
                 'WITH latest AS (SELECT r.delivery_id,r.state,r.parts_state FROM notification_renders r '
                 "WHERE r.card_id IS NOT NULL AND r.op IN ('create','update') "
                 'AND r.render_rev=(SELECT MAX(newer.render_rev) FROM notification_renders newer '
-                'WHERE newer.card_id=r.card_id)')
-            assert grouped in sql
-            sql = sql.replace(grouped, original, 1)
-        sql = sql.replace('WITH latest AS MATERIALIZED (', 'WITH latest AS (')
-        sql = sql.replace(
-            'FROM latest l CROSS JOIN notification_render_parts p ON p.delivery_id=l.delivery_id',
-            'FROM notification_render_parts p JOIN latest l ON l.delivery_id=p.delivery_id')
+                'WHERE newer.card_id=r.card_id)' + live + '), '
+                "parts AS (SELECT p.delivery_id,COUNT(*) n,SUM(p.state!='delivered') unfinished,"
+                "SUM(p.state='unknown') unknown FROM notification_render_parts p JOIN latest l "
+                "ON l.delivery_id=p.delivery_id GROUP BY p.delivery_id) "
+                "SELECT COUNT(*) total,COALESCE(SUM(l.state='delivered'),0) primary_delivered,"
+                "COALESCE(SUM(l.state='delivered' AND l.parts_state='complete' AND p.n>0 "
+                "AND p.unfinished=0),0) all_parts_delivered,"
+                "COALESCE(SUM(l.state='unknown' OR COALESCE(p.unknown,0)>0),0) unknown,"
+                "COALESCE(SUM(l.state='delivered' AND p.n IS NULL),0) parts_unobserved "
+                "FROM latest l LEFT JOIN parts p ON p.delivery_id=l.delivery_id")
         return self.db.execute(sql, *args)
 
 
@@ -61,6 +60,19 @@ def _history(db):
     _, unassigned = _complete(db, delivered)
     db.execute('UPDATE notification_renders SET card_id=NULL WHERE delivery_id=?', (unassigned,))
     db.commit()
+
+
+def test_completion_mixed_outcomes_are_counted_once_per_latest_delivery(stored):
+    _complete(stored, [('card', 'delivered', None), ('body_part', 'unknown', None),
+                       ('attachment_part', 'held', None)])
+    _complete(stored, [('card', 'delivered', None), ('body_part', 'not_sent', None)])
+    _complete(stored, [])
+    stored.commit()
+    measured = notify_delivery_health._delivery_completion(stored, None, NOW, latency=False)
+    assert measured == notify_delivery_health._delivery_completion(OriginalQuery(stored), None, NOW, latency=False)
+    assert measured['total'] == measured['primary_only_delivered'] == 3
+    assert measured['unknown'] == measured['parts_unobserved'] == 1
+    assert measured['all_parts_delivered'] == 0
 
 
 @pytest.mark.parametrize('cfg,retired', [(None, False), (SLACK, True)])

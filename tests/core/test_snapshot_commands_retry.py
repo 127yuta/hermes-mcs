@@ -41,6 +41,55 @@ def _first_publish(path, now):
     open(os.path.join(maintenance.SNAPSHOT_DIR, "ledger-snapshot.db"), "wb").close()
 
 
+def test_large_background_copy_waits_for_room_to_verify_without_resetting_freshness(env, monkeypatch):
+    db, path, copies, _ = env
+    now = time.time()
+    _first_publish(path, now)
+    marker = _state()
+    db.save_messages([_message(2)])
+    at = now + maintenance.SNAPSHOT_MIN_INTERVAL_S + 1
+    monkeypatch.setattr(snapshots, 'snapshot_verify_timeout_s', lambda _path: 330)
+    deadline = time.monotonic() + 470
+    assert maintenance.refresh_snapshot(path, dirty=True, now=at, deadline=deadline,
+                                        verification_context=object()) == "deferred"
+    assert snapshots.last_timing()["defer_reason"] == "window_insufficient"
+    assert len(copies) == 1 and _state() == marker
+    assert maintenance.commands_publish_due(path, dirty=True, now=at)
+    assert maintenance.refresh_snapshot(path, dirty=True, now=at, deadline=time.monotonic() + 1500,
+                                        verification_context=object(), commands_retry=True) == "published"
+    assert len(copies) == 2 and _state()["published_at"] == at
+    assert not maintenance.commands_publish_due(path, dirty=False, now=at + 1)
+
+
+@pytest.mark.parametrize('case', ['urgent', 'force', 'expired', 'missing', 'cooldown', 'room', 'small'])
+def test_sized_window_keeps_the_tick_path_when_needed(env, monkeypatch, case):
+    db, path, copies, outcome = env
+    now = time.time()
+    _first_publish(path, now)
+    db.save_messages([_message(2)])
+    at = now + maintenance.SNAPSHOT_MIN_INTERVAL_S + 1
+    if case == 'urgent':
+        with db.db:
+            db.db.execute("INSERT INTO command_receipts VALUES('c1','h',1,NULL,'applied','{}',?)", (at,))
+    elif case == 'expired':
+        at = now + maintenance.SNAPSHOT_MAX_AGE_S
+    elif case == 'missing':
+        os.unlink(os.path.join(maintenance.SNAPSHOT_DIR, 'ledger-snapshot.db'))
+    elif case == 'cooldown':
+        outcome['ok'] = False
+        assert maintenance.refresh_snapshot(path, dirty=True, now=at, commands_retry=True) is None
+        outcome['ok'] = True
+        at += 1
+        assert not maintenance.commands_publish_due(path, dirty=True, now=at)
+    if case != 'small':
+        monkeypatch.setattr(snapshots, 'snapshot_verify_timeout_s', lambda _path: 330)
+    attempts = len(copies)
+    deadline = time.monotonic() + (600 if case == 'room' else 470)
+    assert maintenance.refresh_snapshot(path, dirty=True, now=at, deadline=deadline,
+                                        verification_context=object(), force=case == 'force') == "published"
+    assert len(copies) == attempts + 1
+
+
 def _fail_then(env, now, *, change=None):
     db, path, copies, outcome = env
     _first_publish(path, now)

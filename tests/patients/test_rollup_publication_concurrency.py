@@ -63,32 +63,64 @@ def test_rotated_rebuild_still_rechecks_source_before_publication(tmp_path, monk
         assert not ledger.db.in_transaction
 
 
-class _ArtifactSelectionReader:
+class _SelectionReader:
     def __init__(self, db, *, legacy=False):
-        self.db, self.legacy, self.rows = db, legacy, []
+        self.db, self.legacy = db, legacy
+        self.rows, self.plans = {}, {}
 
     def __getattr__(self, name):
         return getattr(self.db, name)
 
     def execute(self, query, params=()):
-        if 'WITH kinds(kind)' in query:
-            selected, _, scope = query.partition(' FROM artifacts WHERE ')
-            assert scope
+        for table, prior in (
+            ('artifacts', "project_id=? OR message_id IN (SELECT message_id FROM messages WHERE project_id=?)"
+                          " OR kind IN ('semantic_policy','med_ref_progress')"),
+            ('fetch_jobs', "kind IS NOT 'extract_claim' AND (project_id=? OR message_id IN "
+                           "(SELECT message_id FROM messages WHERE project_id=?))"),
+        ):
+            prefix = f' FROM {table} WHERE '
+            if prefix + '_rowid_ IN (' not in query:
+                continue
+            selected, _, scope = query.partition(prefix)
             if self.legacy:
-                scope = ("project_id=? OR message_id IN (SELECT message_id FROM messages WHERE project_id=?)"
-                         " OR kind IN ('semantic_policy','med_ref_progress') ORDER BY _rowid_")
-            self.rows = [row[0] for row in self.db.execute('SELECT _rowid_ FROM artifacts WHERE ' + scope, params)]
-            query = selected + ' FROM artifacts WHERE ' + scope
+                scope = prior + ' ORDER BY _rowid_'
+            self.rows[table] = [row[0] for row in self.db.execute('SELECT _rowid_' + prefix + scope, params)]
+            query = selected + prefix + scope
+            self.plans[table] = [row[3] for row in self.db.execute('EXPLAIN QUERY PLAN ' + query, params)]
+            break
         return self.db.execute(query, params)
 
 
 def _assert_publication_selection_matches_legacy(db, project_id):
-    candidate = _ArtifactSelectionReader(db)
-    legacy = _ArtifactSelectionReader(db, legacy=True)
+    candidate = _SelectionReader(db)
+    legacy = _SelectionReader(db, legacy=True)
     signature = rollup_source_signature._publication_source_signature(candidate, project_id)
     assert signature == rollup_source_signature._publication_source_signature(legacy, project_id)
     assert candidate.rows == legacy.rows
-    return signature, candidate.rows
+    return signature, candidate.rows['artifacts']
+
+
+def test_publication_keeps_project_or_message_jobs_and_ignores_only_leases(tmp_path):
+    with closing(_seed(tmp_path)) as ledger:
+        db = ledger.db
+        with db:
+            db.execute("INSERT INTO messages(message_id,project_id) VALUES(2,2)")
+            keys = [db.execute("INSERT INTO fetch_jobs(kind,project_id,message_id) VALUES(?,?,?)", job).lastrowid
+                    for job in (('history', 1, 0), ('synthetic', 2, 1), (None, 1, 1),
+                                ('other', None, 1), ('extract_claim', 1, 1), ('history', 2, 2))]
+        current = _SelectionReader(db)
+        signature = rollup_source_signature._publication_source_signature(current, 1)
+        assert current.rows['fetch_jobs'] == keys[:4]
+        assert signature == _assert_publication_selection_matches_legacy(db, 1)[0]
+        names = ('idx_rollup_jobs_project', 'idx_rollup_jobs_message', 'idx_artifacts_message')
+        plan = ' '.join(current.plans['fetch_jobs'] + current.plans['artifacts'])
+        assert all(name in plan for name in names), plan
+        for name in names:
+            db.execute(f'DROP INDEX {name}')
+        assert _assert_publication_selection_matches_legacy(db, 1)[0] == signature
+        with db:
+            db.execute("UPDATE fetch_jobs SET payload='{}' WHERE job_id=?", (keys[1],))
+        assert _assert_publication_selection_matches_legacy(db, 1)[0] != signature
 
 
 @pytest.mark.parametrize('factory', [str, bytes])
@@ -165,7 +197,7 @@ def test_artifact_union_rechecks_changed_inputs_after_data_version(tmp_path, mon
 
         def compare(db, project_id, **kwargs):
             result = signature(db, project_id, **kwargs)
-            legacy = _ArtifactSelectionReader(db, legacy=True)
+            legacy = _SelectionReader(db, legacy=True)
             assert result == signature(legacy, project_id, **kwargs)
             versions.append(db.execute('PRAGMA data_version').fetchone()[0])
             return result

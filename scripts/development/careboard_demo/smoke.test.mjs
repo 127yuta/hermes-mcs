@@ -39,7 +39,7 @@ test("a public address that refuses or disappears is undecided, and one without 
 
 test("arguments that contradict each other start nothing", async () => {
   for (const args of [[], ["a", "b"], ["a", "--browser", "other"], ["a", "--server", "other"], ["a", "--unknown"],
-    ["--url", "https://demo.invalid/", "--server", "node"], ["a", "--server", "wrangler", "--base-path", "/hermes-mcs/"],
+    ["--url", "https://demo.invalid/", "--server", "node"], ["a", "--server", "cf", "--base-path", "/hermes-mcs/"],
     ["a", "--trials", "2"], ["a", "--measure", "file", "--browser", "webkit"]]) {
     assert.equal((await run(...args)).code, 2, args.join(" "));
   }

@@ -3,8 +3,11 @@
 台帳側の責務に絞る。MCS 側の変化・未回答との突合・片側失敗の隔離・共有部屋・閲覧権限失効の
 既存検証は tests/views/test_patient_channels.py・tests/views/local_chat_dom/suites/patient_board.js（checkParallelSheetBrief
 ほか）にあり、issue #931 の分類記録で対応付ける。"""
+import sqlite3
+
 import pytest
 
+import homecare_api
 import homecare_catalog
 import homecare_records
 import homecare_store
@@ -59,6 +62,29 @@ def test_a_newer_draft_does_not_shadow_the_older_confirmed_record(world):
     assert carry["state"] == "ok"
     assert carry["evidence"][0]["record_id"] == confirmed["record_id"]
     assert [item["text"] for item in carry["items"]] == ["確定済みの合成の留意点"]
+
+
+def test_unreadable_older_draft_still_fails_the_sheet_and_only_omits_affected_pages(world):
+    db, actor, pid = world
+    _confirmed_record(db, actor, pid, "2026-01-20", {"patient_specific": "合成の留意点"})
+    visit = visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                         "visit_date": "2026-01-10", "status": "done"}, actor=actor)
+    with homecare_store.transaction(db):
+        draft = records_reports.create_tx(db, {"patient_id": pid, "visit_id": visit["visit_id"]}, actor=actor)
+    params = {"patient": str(pid)}
+
+    def register():
+        return homecare_api.read(db, "patient", {**params, "register": "1"}, registry=REGISTRY)["register"]
+
+    before = set(register())
+    # 持ち越し欄には使わない列でも、読めない TEXT を見逃さない。
+    db.execute("UPDATE pharmacy_visit_records SET contact_team=CAST(X'FF' AS TEXT) WHERE record_id=?",
+               (draft["record_id"],))
+    with pytest.raises(sqlite3.OperationalError):
+        homecare_api.read(db, "pharmacy/previsit-sheet", params, registry=REGISTRY)
+    after = set(register())
+    assert before - after == {"pharmacy/previsit-sheet", "pharmacy/visit-records"}
+    assert {"visits", "pharmacy/care-plans"} <= after
 
 
 def test_confirmation_requires_content_so_a_bare_confirmed_record_cannot_exist(world):

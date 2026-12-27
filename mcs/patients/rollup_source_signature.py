@@ -285,10 +285,13 @@ def _message_source_signature_snapshot(db, project_id, now, *, deadline=None, sh
             _body_source_fingerprint(db, row[4], row[12], size=row[16], inline=row[17], deadline=deadline),
             *row[5:16],
         ))
-    empty_proofs = rollup_source_pages._empty_body_proofs(db, project_id, html_available=shared["html_available"],
-                                                           deadline=deadline)
-    empty_sources = [(r[0], empty_proofs.get(r[0], False))
-                     for r in rows if r[11] == "full" and r[13] == 1]
+    # The first pass already identified every empty, fully fetched body.
+    empty_ids = [r[0] for r in rows if r[11] == "full" and r[13] == 1]
+    empty_sources = []
+    if empty_ids:
+        proofs = rollup_source_pages._empty_body_proofs(
+            db, project_id, html_available=shared["html_available"], message_ids=empty_ids, deadline=deadline)
+        empty_sources = [(mid, proofs.get(mid, False)) for mid in empty_ids]
     payload = (tuple(patient) if patient else None, rollup_source_pages._acquisition_state(db, project_id), [tuple(a) for a in context],
                _extraction_source_signature(db, project_id, deadline=deadline, shared=shared),
                registered_data(db, "aggregate", project_id, None),
@@ -311,24 +314,22 @@ def _publication_source_signature(db, project_id, *, deadline=None):
               ('messages', 'project_id=?', (project_id,)),
               ('message_revisions', members, (project_id,)),
               ('attachments', members, (project_id,)),
-              # Worker leases do not feed rollup readers; capture/semantic and
-              # unknown job kinds remain witnessed, including the table schema.
-              ('fetch_jobs', "kind IS NOT 'extract_claim' AND (project_id=? OR " + members + ')',
-               (project_id, project_id)),
+              # Select the two scopes independently. Legacy rows may name the patient
+              # only via a message. UNION keeps each row exactly once, including NULL
+              # and unknown kinds, while the outer query preserves the digest order.
+              ('fetch_jobs', """_rowid_ IN (
+                  SELECT _rowid_ FROM fetch_jobs WHERE project_id=? AND kind IS NOT 'extract_claim'
+                  UNION
+                  SELECT _rowid_ FROM fetch_jobs WHERE kind IS NOT 'extract_claim'
+                    AND message_id IN (SELECT message_id FROM messages WHERE project_id=?)
+              )""", (project_id, project_id)),
               ('requests', 'project_id=?', (project_id,)),
-              # Keep kind values in SQLite; CROSS JOIN orders message lookup before artifacts.
               ('artifacts', """_rowid_ IN (
-                  WITH kinds(kind) AS (SELECT DISTINCT kind FROM artifacts), chosen(rid) AS (
-                      SELECT a._rowid_ FROM kinds AS k JOIN artifacts AS a ON a.kind IS k.kind
-                       WHERE a.project_id=?
-                      UNION
-                      SELECT a._rowid_ FROM kinds AS k
-                      CROSS JOIN messages AS m
-                      CROSS JOIN artifacts AS a ON a.kind IS k.kind AND a.message_id=m.message_id
-                       WHERE m.project_id=?
-                      UNION
-                      SELECT _rowid_ FROM artifacts WHERE kind IN ('semantic_policy','med_ref_progress')
-                  ) SELECT rid FROM chosen
+                  SELECT _rowid_ FROM artifacts WHERE project_id=?
+                  UNION
+                  SELECT _rowid_ FROM artifacts WHERE message_id IN (SELECT message_id FROM messages WHERE project_id=?)
+                  UNION
+                  SELECT _rowid_ FROM artifacts WHERE kind IN ('semantic_policy','med_ref_progress')
               )""", (project_id, project_id)),
               ('snapshot_meta', '1=1', ()))
     if (schema_text(db.execute('PRAGMA encoding').fetchone()[0]) != 'UTF-8'

@@ -2,6 +2,7 @@
 from __future__ import annotations
 import fnmatch
 import http.client
+import io
 import json
 import os
 import re
@@ -491,9 +492,49 @@ def _check_ignore_matches(checkout: str, paths: list[str], *, deadline=None) -> 
     return None
 
 
+def _git_blobs(entries, read_batch):
+    """Read the exact ls-tree objects in order, keeping just one small batch in memory."""
+    for start in range(0, len(entries), 32):
+        batch = entries[start:start + 32]
+        if any(not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for _, oid, _ in batch):
+            raise ValueError("invalid Git object ID")
+        raw = read_batch("".join(oid + "\n" for _, oid, _ in batch).encode("ascii"))
+        stream = io.BytesIO(raw)
+        for mode, oid, path in batch:
+            header = stream.readline(128)
+            prefix = oid.encode("ascii") + b" blob "
+            length = header[len(prefix):-1]
+            if (not header.startswith(prefix) or not header.endswith(b"\n")
+                    or not length.isdigit() or int(length) > len(raw)):
+                raise ValueError("unexpected Git blob header")
+            contents = stream.read(int(length))
+            if stream.read(1) != b"\n":
+                raise ValueError("incomplete Git blob")
+            yield mode, path, contents
+        if stream.read(1):
+            raise ValueError("unexpected data after Git blobs")
+
+
+def _target_blobs(entries, *, deadline=None):
+    def read_batch(request):
+        result = _run_with_lifetime(
+            ["/usr/bin/git", "-C", REPO, "cat-file", "--batch"],
+            input=request, capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
+            env=_release_git_environment(),
+            **({} if deadline is None else {"deadline": deadline}))
+        if result.returncode != 0:
+            raise UpdateError("cat-file failed")
+        return result.stdout
+
+    try:
+        yield from _git_blobs(entries, read_batch)
+    except ValueError as exc:
+        raise UpdateError("invalid cat-file response") from exc
+
+
 def _target_ignore_matches(entries: list, paths: list[str], *, deadline=None) -> set[str] | None:
     """Evaluate the target tree's tracked .gitignore files without checking out the candidate."""
-    ignore_entries = [(bsha, path) for mode, otype, bsha, path in entries
+    ignore_entries = [(mode, bsha, path) for mode, otype, bsha, path in entries
                       if otype == "blob" and mode in ("100644", "100755")
                       and path.rsplit("/", 1)[-1] == ".gitignore" and _safe_relpath(path)]
     if not ignore_entries:
@@ -507,22 +548,15 @@ def _target_ignore_matches(entries: list, paths: list[str], *, deadline=None) ->
             **({} if deadline is None else {"deadline": deadline}))
         if init.returncode != 0:
             return None
-        for bsha, path in ignore_entries:
+        for _, path, contents in _target_blobs(ignore_entries, deadline=deadline):
             if deadline is not None:
                 _bounded_timeout(None, deadline)
-            blob = _run_with_lifetime(
-                ["/usr/bin/git", "-C", REPO, "cat-file", "blob", bsha],
-                capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
-                env=_release_git_environment(),
-                **({} if deadline is None else {"deadline": deadline}))
-            if blob.returncode != 0:
-                return None
             dst = os.path.join(tmp, *path.split("/"))
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as f:
-                f.write(blob.stdout)
+                f.write(contents)
         return _check_ignore_matches(tmp, paths, **({} if deadline is None else {"deadline": deadline}))
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, UpdateError):
         return None
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -725,6 +759,7 @@ def precheck_tag(tag: str) -> list[str]:
     # candidate preflight: exact blobs, not git archive (S3)
     tmp = tempfile.mkdtemp(prefix="mcs_preflight_")
     try:
+        selected = []
         for mode, otype, bsha, path in entries:
             if not (path.startswith("mcs/") or path in CANDIDATE_RUNTIME_ASSETS):
                 continue
@@ -732,16 +767,12 @@ def precheck_tag(tag: str) -> list[str]:
                 raise UpdateError(f"bad_entry_type: {mode} {path}")
             if not _safe_relpath(path):
                 raise UpdateError("unsafe_path: " + path)
+            selected.append((mode, bsha, path))
+        for mode, path, contents in _target_blobs(selected):
             dst = os.path.join(tmp, path)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
-            blob = _run_with_lifetime(
-                ["/usr/bin/git", "-C", REPO, "cat-file", "blob", bsha],
-                capture_output=True, timeout=update_discovery.LOCAL_TIMEOUT_S,
-                env=_release_git_environment())
-            if blob.returncode != 0:
-                raise UpdateError("cat-file failed: " + path)
             with open(dst, "wb") as f:
-                f.write(blob.stdout)
+                f.write(contents)
             if mode == "100755":
                 os.chmod(dst, 0o755)
         probe = _run_with_lifetime(

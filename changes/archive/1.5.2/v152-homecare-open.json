@@ -1,0 +1,10 @@
+{
+  "category": "changed",
+  "title": "在宅台帳を開くときのファイル読み込みを削減",
+  "summary": "患者一覧や訪問予定を開くとき、台帳の更新に使うファイルを重複して読み込む処理を減らしました。初回の起動や更新時にも、照合した内容をそのまま使って台帳を準備します。",
+  "upgrade": "追加操作は不要です。台帳の保存形式や更新条件は変わりません。適用済みのファイルの内容が変わっていれば、これまでどおり処理を止めます。",
+  "details": [
+    "台帳に接続するたびに、職種共通と有効な職種の移行ファイルを読み、内容を照合します。更新日時やファイルの大きさだけで一致を判断しません。"
+  ],
+  "refs": ["mcs/homecare/core/homecare_store.py", "tests/homecare/test_homecare_store.py", "tests/homecare/test_homecare_schema_contract.py"]
+}

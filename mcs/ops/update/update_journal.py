@@ -107,6 +107,14 @@ def valid_state(state):
                for row in state.get("stages", []))
 
 
+def direction_clear(applying):
+    """An operation tag, when present, must agree with the direction. A missing flag means update."""
+    tag, rollback = applying.get("tag"), applying.get("rollback", False)
+    if type(rollback) is not bool:
+        return False
+    return "tag" not in applying or (isinstance(tag, str) and tag.startswith("rollback:") == rollback)
+
+
 def read_control_json(path):
     """Read a regular local control file without following links or waiting on FIFOs."""
     return read_json_nofollow(path, 16 * 1024 * 1024)

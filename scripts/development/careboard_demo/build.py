@@ -291,6 +291,7 @@ def pack(root, cache, timing=None, *, small=False, maps=None):
         region = map_assets(root, roads, timing, small=small, maps=maps, inputs=cache)
     with tarfile.open(fileobj=fetch(ENGINE)) as archive:
         runtime = {name: archive.extractfile("package/" + name).read() for name in site_layout.FOLDERS["runtime"]}
+    runtime[site_layout.PACKED_WASM] = _gzip(runtime.pop(site_layout.WASM))
     with measure(timing, "dependencies"):
         notices = [(HERE / "NOTICE.txt").read_bytes()]
         notices.extend(_verified((HERE / "licenses" / pin[0]).read_bytes(), pin) for pin in LICENSES)

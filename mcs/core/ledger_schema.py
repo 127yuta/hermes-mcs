@@ -223,6 +223,12 @@ def _initialize(db, *, schema_version: int) -> bool:
             WHERE kind='extract_llm';
           CREATE INDEX IF NOT EXISTS idx_artifacts_project
             ON artifacts(project_id);
+          CREATE INDEX IF NOT EXISTS idx_artifacts_message
+            ON artifacts(message_id) WHERE message_id IS NOT NULL;
+          CREATE INDEX IF NOT EXISTS idx_rollup_jobs_project
+            ON fetch_jobs(project_id) WHERE kind IS NOT 'extract_claim';
+          CREATE INDEX IF NOT EXISTS idx_rollup_jobs_message
+            ON fetch_jobs(message_id) WHERE kind IS NOT 'extract_claim';
           {SUMMARY_STUB_INDEX_SQL}
           CREATE INDEX IF NOT EXISTS idx_fetch_jobs_pending_due
             ON fetch_jobs(kind, next_try) WHERE state='pending';

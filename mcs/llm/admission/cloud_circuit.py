@@ -12,8 +12,8 @@ from llm_retry import CLOUD_MAX_ATTEMPTS
 _CIRCUIT_ARTIFACT_KIND = "semantic_circuit"
 _CIRCUIT_FAILURE_LIMIT = CLOUD_MAX_ATTEMPTS
 _CIRCUIT_COOLDOWN_SECONDS = 300.0
-# The cloud circuit and a provider's suspected account stop wait longer each time they reopen
-# without a success between: 5 minutes, then 15, then an hour.
+# The cloud circuit, a provider's suspected account stop and persistent
+# Jev payment failures use the same bounded delays.
 CLOUD_COOLDOWNS = (300.0, 900.0, 3600.0)
 _CIRCUIT_RETRYABLE_KINDS = frozenset({"rate_limited", "transport", "timeout"})
 _CIRCUIT_FAILURE_CLASSES = _CIRCUIT_RETRYABLE_KINDS | {
@@ -153,7 +153,8 @@ def _write_circuit_state(ledger, state: dict, now: float, *, kind=_CIRCUIT_ARTIF
         "failure_class": state.get("failure_class"),
         "updated_at": now,
     }
-    if kind == "cloud_circuit":
+    if (kind == "cloud_circuit"
+            or (kind == _CIRCUIT_ARTIFACT_KIND and payload["failure_class"] == "http_402")):
         payload["trips"] = int(state.get("trips", 0))
     write = ledger.artifact_add_tx if kind == "cloud_circuit" else ledger.artifact_add
     write(
@@ -176,8 +177,8 @@ def record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KIN
     """Persist one result; cloud read/write owns one immediate transaction.
 
     Cloud rejects a borrowed active transaction without committing caller work.
-    Terminal cloud failures survive successful results until explicit reset;
-    the existing Jev cooldown and transaction behavior remain unchanged.
+    Terminal cloud failures survive successful results until explicit reset.
+    Jev always retries after a bounded wait, including for payment errors.
     """
     if kind != "cloud_circuit":
         return _record_circuit_result(ledger, error, now, kind=kind, reset=reset)
@@ -210,12 +211,16 @@ def _provider_stop_state(ledger, provider):
         return "pricing_unverified", 1e30, 0
     if type(open_until) is not float or type(trips) is not int or trips < 0:
         return "pricing_unverified", 1e30, 0
-    if failure_class is None and open_until == 0.0:
+    # Only a suspected stop carries evidence; on any other row it is damage, not a stop or a release.
+    evidence, has_evidence = state.get("evidence"), "evidence" in state
+    if failure_class is None and open_until == 0.0 and not has_evidence:
         return None, 0.0, 0
-    if failure_class in PROVIDER_STOP_CLASSES and open_until == 1e30:
+    if not isinstance(failure_class, str):
+        return "pricing_unverified", 1e30, 0
+    if failure_class in PROVIDER_STOP_CLASSES and open_until == 1e30 and not has_evidence:
         return failure_class, open_until, trips
     if (failure_class == SUSPECT_CLASS and math.isfinite(open_until) and 0 < open_until < 1e30
-            and state.get("evidence") in SUSPECT_EVIDENCE and trips >= 1):
+            and isinstance(evidence, str) and evidence in SUSPECT_EVIDENCE and trips >= 1):
         return failure_class, open_until, trips
     return "pricing_unverified", 1e30, 0
 
@@ -391,14 +396,21 @@ def _record_circuit_result(ledger, error, now=None, *, kind=_CIRCUIT_ARTIFACT_KI
         return False
     if failure_class is None or _circuit_is_open(state, current):
         return _circuit_is_open(state, current)
-    failures = state["consecutive_failures"]
-    if state["open_until"] > 0 and current >= state["open_until"]:
-        failures = 0
-    failures = min(_CIRCUIT_FAILURE_LIMIT, failures + 1)
+    # After the initial limit, one more 402 at the end of a Jev wait is
+    # enough evidence. A legacy 402 opening without a trip count was 5 min.
+    # A different counted error starts the normal post-cooldown sequence.
+    payment = kind == _CIRCUIT_ARTIFACT_KIND and failure_class == "http_402"
+    expired = state["open_until"] > 0
     trips = state.get("trips", 0)
+    if expired and payment and state["failure_class"] == "http_402":
+        failures = _CIRCUIT_FAILURE_LIMIT
+        trips = max(1, trips)
+    else:
+        failures = 1 if expired else min(_CIRCUIT_FAILURE_LIMIT, state["consecutive_failures"] + 1)
     if failures >= _CIRCUIT_FAILURE_LIMIT:
         trips += 1
-        open_until = current + (cloud_cooldown(trips) if kind == "cloud_circuit" else _CIRCUIT_COOLDOWN_SECONDS)
+        delay = cloud_cooldown(trips) if payment or kind == "cloud_circuit" else _CIRCUIT_COOLDOWN_SECONDS
+        open_until = current + delay
     else:
         open_until = 0.0
     updated = {"consecutive_failures": failures, "open_until": open_until,
