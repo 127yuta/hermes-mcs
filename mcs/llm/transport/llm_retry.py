@@ -1,5 +1,6 @@
 """Share bounded retry classification and the common cloud retry ceiling."""
 import math
+import time
 
 
 # One shared cloud retry ceiling across provider chat, semantic analysis,
@@ -8,12 +9,54 @@ CLOUD_MAX_RETRIES = 5
 CLOUD_MAX_ATTEMPTS = CLOUD_MAX_RETRIES + 1
 
 
+def _retry_header(headers):
+    return next((v for k, v in headers.items() if str(k).lower() == "retry-after"), None)
+
+
 def retry_after(headers):
+    """Only delta seconds can authorize a retry under the provider's policy."""
     try:
-        value = next((v for k, v in headers.items() if str(k).lower() == "retry-after"), None)
+        value = _retry_header(headers)
         seconds = float(value)
         return seconds if math.isfinite(seconds) and seconds >= 0 else None
     except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def retry_date_delay(headers):
+    """Read all three HTTP date forms without accepting partial mail dates."""
+    from datetime import datetime, timezone
+    from email.utils import format_datetime, parsedate_to_datetime
+
+    value = _retry_header(headers)
+    if not isinstance(value, str):
+        return None
+    value = value.strip(" \t")
+    if not 24 <= len(value) <= 33 or not value.isascii():
+        return None
+    try:
+        now = time.time()
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is None:
+            # The asctime form is implicitly GMT and space-pads the day.
+            when = when.replace(tzinfo=timezone.utc)
+            date = format_datetime(when, usegmt=True)
+            expected = f"{date[:3]} {date[8:11]} {when.day:2} {date[17:25]} {date[12:16]}"
+        elif "-" in value:
+            # RFC 850's two-digit year may be at most 50 years ahead.
+            current = datetime.fromtimestamp(now, timezone.utc)
+            year = current.year + 50
+            year -= (year - when.year) % 100
+            if year == current.year + 50 and when.timetuple()[1:6] > current.timetuple()[1:6]:
+                year -= 100
+            when = when.replace(year=year)
+            date = format_datetime(when, usegmt=True)
+            day = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")[when.weekday()]
+            expected = f"{day}, {date[5:7]}-{date[8:11]}-{date[14:16]} {date[17:]}"
+        else:
+            expected = format_datetime(when, usegmt=True)
+        return max(0.0, when.timestamp() - now) if value == expected else None
+    except (TypeError, ValueError, OverflowError, OSError):
         return None
 
 

@@ -9,7 +9,7 @@ import time
 
 import bounded_http
 import failure_scope
-from llm_retry import CLOUD_MAX_ATTEMPTS, retry_after
+from llm_retry import CLOUD_MAX_ATTEMPTS, retry_after, retry_date_delay
 from mcs_util import payload_hash, strict_json
 
 MAX_TOKENS = 128000
@@ -233,7 +233,7 @@ class CloudClient:
         return answer
 
     def _send_attempt(self, posted, timeout, *, deadline, limit, meta, first):
-        """One reserved attempt -> (answer, failure, Retry-After in seconds).
+        """One reserved attempt -> (answer, failure, retry timing).
 
         Never retry or settle here. The caller must record even the failures
         that leave it uncertain whether a provider billed this attempt.
@@ -253,7 +253,11 @@ class CloudClient:
             if status != 200:
                 kind, retryable, provider_metadata = self.response_error(status, raw, headers)
                 meta.update(provider_metadata)
-                return None, CloudError(kind, f"http_{status}", retryable, status), retry_after(headers)
+                error = CloudError(kind, f"http_{status}", retryable, status)
+                if not retryable:
+                    return None, error, None
+                seconds = retry_after(headers)
+                return None, error, (seconds, retry_date_delay(headers) if seconds is None else None)
             return self._validated_answer(raw, meta, limit), None, None
         except bounded_http.NotSentTimeout:
             meta["http_class"] = "not_sent"
@@ -270,8 +274,10 @@ class CloudClient:
 
     def _wait_for_retry(self, attempt, deadline, wait, last):
         left = max(0.0, deadline - time.monotonic())
-        # Retry-After alone when given (as Jev), else bounded exponential backoff
-        delay = wait if wait is not None else 2**attempt + random.uniform(0, 0.5)
+        # A date may extend backoff, never authorize or accelerate a retry.
+        delay, floor = wait or (None, None)
+        if delay is None:
+            delay = max(2**attempt + random.uniform(0, 0.5), floor or 0.0)
         if delay >= left:
             raise last   # no retry fits before the deadline: do not hold the slot asleep
         if delay:

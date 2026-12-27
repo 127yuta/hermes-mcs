@@ -56,7 +56,7 @@ import _mcs_path  # noqa: F401
 import bounded_http
 from bounded_http import MAX_RESPONSE_BYTES
 import provider_settings
-from llm_retry import CLOUD_MAX_ATTEMPTS
+from llm_retry import CLOUD_MAX_ATTEMPTS, retry_date_delay
 
 # The worker execution mechanism (bounded_http_request, the loopback
 # check, the response cap) lives in core/bounded_http.py — this module
@@ -756,6 +756,7 @@ class JevClient:
                 self.last_error = error
                 raise error
             timeout = min(timeout, remaining)
+            date_delay = None
             request = self.request
             post_fn = self._post_fn
             if post_fn is None:
@@ -797,7 +798,9 @@ class JevClient:
                     last = JevError(kind, f"http_{status}", retryable=retryable, status=status)
                     if retryable:
                         wait = self._retry_after(headers)
-                        if wait is not None:
+                        if wait is None:
+                            date_delay = retry_date_delay(headers)
+                        else:
                             wait = min(wait, max(0.0, deadline - time.monotonic()))
                             if wait > 0:
                                 if transport is None:
@@ -832,6 +835,11 @@ class JevClient:
             if attempt + 1 < self.max_attempts and last is not None:
                 backoff = min(2.0 ** attempt + random.uniform(0, 0.5),
                               max(0.0, deadline - time.monotonic()))
+                # Keep the original cap failure on the next iteration.
+                if date_delay and (self.request_cap is None or self.requests_made < self.request_cap):
+                    if date_delay >= deadline - time.monotonic():
+                        break
+                    backoff = max(backoff, date_delay)
                 if backoff > 0:
                     if transport is None:
                         time.sleep(backoff)
