@@ -296,3 +296,34 @@ def test_preparation_keeps_the_guidance_before_delivery_and_excludes_the_target(
     cancelled = _visit(db, actor, pid, "2026-01-18", "cancelled")
     with pytest.raises(ValueError, match="not_found"):
         read(visit=str(cancelled["visit_id"]))
+
+
+def test_afternoon_check_only_marks_the_selected_item_even_if_the_confirmed_record_says_the_same(world):
+    db, actor, pid = world
+    common = dict(patient_id=pid, staff_id=actor, kind="pharmacy.home_visit", visit_date="2026-01-20")
+    morning = visits.create(db, REGISTRY, dict(common, start_time="09:00", status="done", actual_start_time="09:00",
+                                             actual_end_time="10:00"), actor=actor)["visit_id"]
+    later = visits.create(db, REGISTRY, dict(common, start_time="14:00"), actor=actor)["visit_id"]
+    text = "合成の食事量を確認"
+    with homecare_store.transaction(db):
+        row = records_reports.create_tx(db, dict(patient_id=pid, visit_id=morning, patient_specific=text), actor=actor)
+        records_reports.confirm_tx(db, REGISTRY, row["record_id"], expected_version=row["version"], actor=actor)
+
+    def write(op, **body):
+        return homecare_api.write(db, "visit_carryover." + op, dict(body, actor=actor), registry=REGISTRY, allowed=None)
+
+    first, second = [write("add", visit=morning, body=text)["carryover"]["carryover_id"] for _ in range(2)]
+    changes = db.total_changes
+    record = previsit.sheet(db, pid)["carryover"]
+    assert record["evidence"][0]["record_id"] == row["record_id"]
+    assert [item["text"] for item in record["items"]] == [text]
+    assert [item["state"] for item in carryovers.for_patient(db, pid)] == ["open", "open"]
+    assert db.total_changes == changes
+    write("mark", carryover=first, visit=later, action="checked", expected_version=1, expected_source_version=1)
+    remaining, done = carryovers.for_patient(db, pid)
+    assert (remaining["carryover_id"], remaining["state"], remaining["marks"]) == (second, "open", [])
+    assert (done["carryover_id"], done["state"], len(done["marks"])) == (first, "checked", 1)
+    assert done["marks"][0]["visit_id"] == later
+    assert previsit.sheet(db, pid)["carryover"] == record
+    with pytest.raises(homecare_store.Conflict):
+        write("mark", carryover=first, visit=later, action="checked", expected_version=1)
