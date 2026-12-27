@@ -573,7 +573,7 @@ def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state)
 
 def test_day_work_read_does_not_start_or_complete_reassigned_visits(desk):
     initial = start(desk)
-    row = initial["visit"]
+    row = visits.visit(desk.db, initial["visit"]["visit_id"])
     second = start(desk)["visit"]
     actor = desk.staff("合成 代行", ["pharmacy.pharmacist"])
     visits.update(desk.db, REGISTRY, row["visit_id"], {"staff_id": actor}, expected_version=row["version"],
