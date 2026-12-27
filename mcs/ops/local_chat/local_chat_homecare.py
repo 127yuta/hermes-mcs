@@ -1359,7 +1359,7 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
-    "pharmacy/problem": frozenset({"patient", "id", "version", "order", "kind", "from", "to", "offset", "history", "actor"}),
+    "pharmacy/problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),
     "pharmacy/problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
     "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
