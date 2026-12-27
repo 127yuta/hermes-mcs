@@ -84,7 +84,7 @@ def _notes(db, patient_ids):
                       f"WHERE n.patient_id IN ({marks}) ORDER BY note_id", params).fetchall()
 
 
-def _write(db, op, body, *, actor, registry, staff_id, allowed):
+def _write(db, op, body, *, actor, registry, staff_id, allowed, care_events):
     def create_note(clean):
         with transaction(db):
             visit = homecare_visits.visit(db, clean["visit"])

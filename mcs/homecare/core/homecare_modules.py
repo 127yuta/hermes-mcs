@@ -237,8 +237,8 @@ class Module:
     """One occupation module (or the core); every code it declares starts with ``<name>.``.
 
     ``api`` is the module's own routes under api/hc/<name>/: an object with
-    ``read(db, route, params, *, registry, mcs_patients, allowed)``,
-    ``write(db, op, body, *, actor, registry, staff_id, allowed)`` and, when it has a part of the visit sheet,
+    ``read(db, route, params, *, registry, mcs_patients, allowed, actor_context, care_events)``,
+    ``write(db, op, body, *, actor, registry, staff_id, allowed, care_events)`` and, when it has a part of the visit sheet,
     ``sheet(db, patient_id)``.
     A module that declares ``importers`` also gives ``run_importer(code, ledger_db, homecare_db, registry, *, limit)``.
     ``REPORTS`` on it (a code of ``outputs`` -> homecare_report_contract.Report) are the lists the module adds to the
