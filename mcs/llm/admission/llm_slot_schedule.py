@@ -163,7 +163,10 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                 free = {}
                 try:
                     free = _available(directory)
-                    unavailable = {*(held_slots() if held_slots is not None else ()),
+                    # The broker takes a write lock. Only physical capacity is
+                    # stable across that wait, not cooldowns or the time of day.
+                    can_fit = len(free) > (1 if reserve_realtime else 0)
+                    unavailable = {*(held_slots() if can_fit and held_slots is not None else ()),
                                    *_cooling(directory)}
                     rt_active = not _try(active)
                     rt_waiting = False
