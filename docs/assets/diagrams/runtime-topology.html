@@ -32,7 +32,7 @@
     <div class="diagram-container">
       <svg viewBox="0 0 1056 632" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="runtime-topology-title runtime-topology-desc">
         <title id="runtime-topology-title">稼働中のシステム構成</title>
-        <desc id="runtime-topology-desc">MCSの記録をこのMacのChrome経由で10分ごとに収集してledger.dbへ保存し、常駐の抽出workerとローカルLLMで整理して、Slack・Discord・LINE WORKSへ通知する構成。外部の意味チェックAPIは任意で既定OFF。</desc>
+        <desc id="runtime-topology-desc">このMacのChromeでMCSの未読を10分ごとに確認し、記録をledger.dbに保存します。ローカルLLMで整理し、設定した通知先へ送ります。抽出は終日2枠、夜間はさらに1枠。定期処理は標準8件、オフサイトバックアップを有効にすると9件です。意味チェックの既定の判定先はTypeSafe Jevで、送信には条件があります。抽出監査は既定で無効です。</desc>
         <defs>
           <marker id="rt-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#66716f"/></marker>
           <marker id="rt-arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#1264a3"/></marker>
@@ -81,7 +81,7 @@
           <rect x="596" y="340" width="32" height="16" fill="#f1efeb"/>
           <text x="612" y="352">推論</text>
           <rect x="794" y="340" width="32" height="16" fill="#f6f4ef"/>
-          <text x="810" y="352" fill="#1264a3">任意</text>
+          <text x="810" y="352" fill="#1264a3">判定</text>
           <rect x="788" y="104" width="44" height="16" fill="#f6f4ef"/>
           <text x="810" y="116" fill="#1264a3">カード</text>
           <rect x="794" y="160" width="32" height="16" fill="#f6f4ef"/>
@@ -138,15 +138,15 @@
           <rect x="636" y="328" width="144" height="72" rx="6" fill="#ffffff" stroke="#202124" stroke-width="1"/>
           <text x="648" y="352" fill="#202124" font-size="14" font-weight="600">抽出 drainer</text>
           <rect x="740" y="336" width="32" height="16" rx="2" fill="#ffffff" stroke="rgba(32,33,36,0.40)" stroke-width="0.8"/>
-          <text x="756" y="348" fill="#202124" font-size="11" font-family="Menlo,'SF Mono',monospace" text-anchor="middle">×2</text>
+          <text x="756" y="348" fill="#202124" font-size="11" text-anchor="middle">常駐</text>
           <text x="648" y="372" fill="#66716f" font-size="12">抽出・semantic/QC</text>
-          <text x="648" y="388" fill="#66716f" font-size="12">常駐・24時間</text>
+          <text x="648" y="388" fill="#66716f" font-size="12">終日2枠＋夜間1枠</text>
 
           <!-- scheduler (cross-cutting bar) -->
           <rect x="252" y="440" width="528" height="88" rx="6" fill="#edf0ee" stroke="#66716f" stroke-width="1"/>
-          <text x="268" y="466" fill="#202124" font-size="14" font-weight="600">定期実行・常駐の管理</text>
-          <text x="268" y="490" fill="#66716f" font-size="12">Hermesモード: hermes cron 6件 ＋ launchd（KeepAlive・WatchPaths）</text>
-          <text x="268" y="510" fill="#66716f" font-size="12">独立モード: launchd の ai.mcs.standalone が同じジョブ・worker・接続を所有</text>
+          <text x="268" y="466" fill="#202124" font-size="14" font-weight="600">定期処理は標準8件、オフサイトバックアップが有効なら9件</text>
+          <text x="268" y="490" fill="#66716f" font-size="12">Hermesモード　定期処理は hermes cron、常駐は launchd（KeepAlive・WatchPaths）</text>
+          <text x="268" y="510" fill="#66716f" font-size="12">独立モード　launchd の ai.mcs.standalone が同じ定期処理・worker・接続を管理</text>
 
           <!-- chat -->
           <rect x="840" y="104" width="176" height="72" rx="6" fill="#ffffff" stroke="#202124" stroke-width="1"/>
@@ -157,8 +157,8 @@
           <!-- external semantic API (optional) -->
           <rect x="840" y="328" width="176" height="72" rx="6" fill="#f6f4ef" stroke="#1264a3" stroke-width="1" stroke-dasharray="4,3"/>
           <text x="852" y="352" fill="#202124" font-size="14" font-weight="600">TypeSafe Jev API</text>
-          <text x="852" y="372" fill="#66716f" font-size="12">意味チェック・抽出監査</text>
-          <text x="852" y="388" fill="#66716f" font-size="12">任意・既定OFF</text>
+          <text x="852" y="372" fill="#66716f" font-size="12">意味チェックの既定の判定先</text>
+          <text x="852" y="388" fill="#66716f" font-size="12">抽出監査は既定で無効</text>
         </g>
 
         <!-- legend strip -->
@@ -169,7 +169,7 @@
           <line x1="192" y1="604" x2="224" y2="604" stroke="#1264a3" stroke-width="1.2"/>
           <text x="232" y="608">外部との通信</text>
           <line x1="336" y1="604" x2="368" y2="604" stroke="#1264a3" stroke-width="1" stroke-dasharray="5,4"/>
-          <text x="376" y="608">外部送信（任意・既定OFF）</text>
+          <text x="376" y="608">条件を満たす場合に送信</text>
           <line x1="560" y1="604" x2="592" y2="604" stroke="#66716f" stroke-width="1" stroke-dasharray="5,4"/>
           <text x="600" y="608">カード操作の戻り</text>
           <rect x="728" y="596" width="24" height="16" rx="3" fill="rgba(8,127,91,0.08)" stroke="#087f5b" stroke-width="1.2"/>

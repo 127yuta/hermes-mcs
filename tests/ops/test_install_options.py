@@ -501,6 +501,7 @@ def test_fresh_bootstrap_rejects_transient_data_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', concurrent_trace)
     try:
+        root_before = set(root.iterdir())
         config_before = config.read_bytes()
         fresh = data / install_options._FRESH_MARKER
         fresh_before = fresh.read_bytes()
@@ -518,6 +519,7 @@ def test_fresh_bootstrap_rejects_transient_data_entry(tmp_path, monkeypatch):
         assert set(path.name for path in data.iterdir()) == {'update.lock', install_options._FRESH_MARKER}
         assert not (root / external_transfer.FILE_NAME).exists()
         assert not (root / external_transfer.WITNESS_NAME).exists()
+        assert set(root.iterdir()) == root_before
     finally:
         os.close(fd)
 

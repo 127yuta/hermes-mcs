@@ -89,6 +89,14 @@ def test_actual_local_ocr_result_becomes_full_context_input_without_individual_c
 
     monkeypatch.setattr(local_llm, 'admitted_probe_format', lambda *args, **kwargs: 'plain')
     monkeypatch.setattr(local_llm, 'admitted_chat', local_chat)
+    if not pending_journal:
+        with monkeypatch.context() as low:
+            low.setattr(cloud_backlog_pool, 'memory_headroom', lambda: -1)
+            held = attachment_inference.run_pending(ledger, cfg, stage='local', deadline=clock.mono + 300)
+        assert held['done'] == 0 and held['deferred'] == 1, held
+        assert held['defer_reasons'] == {'memory_low': 1}
+        assert not local_calls and not posts and not receipts(ledger)
+        assert attachment_extraction.current(ledger.db, 1, key, cfg=cfg) is None
     result = attachment_inference.run_pending(ledger, cfg, stage='local', deadline=clock.mono + 300)
     assert result['done'] == 1 and result['deferred'] == 0, result
     assert bool(result.get('paid_recovery_pending')) is pending_journal
@@ -208,6 +216,7 @@ def test_ready_ocr_page_publishes_scoped_context_while_parent_chat_pending(
     result = step(runtime, cfg=cfg)
     assert result['status'] in ('progressed', 'deferred', 'complete'), result
     assert len(calls) == published_calls
+    assert not receipts(ledger)
     assert readiness.context_view_input(ledger.db, 1, cfg=cfg) is not None
     assert tuple(ledger.db.execute(
         'SELECT body_text,content_hash FROM messages WHERE message_id=1').fetchone()) == parent_before
