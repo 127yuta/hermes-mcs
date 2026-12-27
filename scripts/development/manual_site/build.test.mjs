@@ -793,11 +793,15 @@ test("repository addresses stay out of public summaries, code, image labels and 
   }
   const origin = "https://github.com/127yuta/hermes-mcs";
   const note = `入手先 (${origin}) と「${origin}.git」を確認。`;
-  writeFileSync(log, releaseWithBooks.replace("example.invalid/hidden", "github.com/example/page")
-    .replace("技術メモは対象外", address).replace("確認が済むまで待つ", note));
+  const publicNote = releaseWithBooks.replace("確認が済むまで待つ", note);
+  writeFileSync(log, publicNote);
+  const baseline = render({source});
+  writeFileSync(log, publicNote.replace("example.invalid/hidden", "github.com/example/page")
+    .replace("技術メモは対象外", address));
   const clean = render({source});
   for (const page of ["updates/index.html", "index-data.js"]) {
-    assert.ok(!clean.get(page).includes(address));
+    assert.equal(clean.get(page), baseline.get(page), page);
+    assert.doesNotMatch(clean.get(page), /only-for-editors/);
     assert.ok(clean.get(page).includes(note));
   }
   const article = join(source, "docs/guides/manual/help.md");
