@@ -595,6 +595,33 @@ def residencies_on(db, patient_ids, on_date):
     return {row["patient_id"]: _labeled_residency(row) for row in rows}
 
 
+def shared_window(db, facility_id):
+    """Show only anonymous shifts explicitly using this facility's registered main line."""
+    office = db.execute(
+        "SELECT o.organization_id,o.phone FROM organizations o JOIN facilities f USING(facility_id) "
+        "WHERE o.facility_id=? AND o.active=1 AND f.active=1", (facility_id,)).fetchone()
+    if not office or not records.reachable_phone(office["phone"]):
+        return None
+    phone = office["phone"]
+    digits = re.sub(r"\D", "", search_fold(phone))
+    shifts = {}
+    for name, role, hours, number in db.execute(
+            "SELECT name,role,time_band,phone FROM facility_contacts WHERE facility_id=? AND active=1 "
+            "UNION ALL SELECT name,role,hours,phone FROM organization_contacts WHERE organization_id=?",
+            (facility_id, office["organization_id"])):
+        if not all(isinstance(field, str) for field in (name, role, hours, number)):
+            return None
+        if name:
+            # A shared number that also appears as someone's direct line is ambiguous.
+            if re.sub(r"\D", "", search_fold(number)) == digits:
+                return None
+            continue
+        if number != phone or not role.strip() or not hours.strip():
+            continue
+        shifts[role, hours] = {"role": role, "hours": hours}
+    return {"phone": phone, "shifts": list(shifts.values())} if shifts else None
+
+
 def residencies_by_date(db, patient_id, days):
     """One patient's visit days mapped to the stay on each day, or None for gaps and invalid dates."""
     by_day: dict[str | None, dict | None] = dict.fromkeys(days)

@@ -16,6 +16,11 @@ function contactPairs(patient) {
   const placeRows = residency?.label
     ? [["今の入居先", residency.label], ["本人の住所", place]]
     : [["住所", [place, patient.residence].filter(Boolean).join("\n")]];
+  const window = residency?.shared_window;
+  if (window) {
+    const shifts = window.shifts.map(({role, hours}) => [role, hours].join("　"));
+    placeRows.push(["施設の窓口", [`代表電話　${window.phone}`, ...shifts].join("\n")]);
+  }
   return [...placeRows, ["優先連絡先", reach],
     ["本人電話", preferred !== "patient" && patient.phone ? telLink(patient.phone) : null],
     ["キーパーソン", preferred !== "keyperson" ? keyperson : null],

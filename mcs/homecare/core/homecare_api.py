@@ -325,13 +325,13 @@ def _read_external_visits(db, params, ctx):
     return {"items": rows, "kinds": external.kinds(ctx.registry), "labels": external.labels(ctx.registry), "rules": external.RULES, "sources": external.SOURCES}
 
 
-def _facility_in_scope(db, facility_id, allowed):
+def _facility_in_scope(db, facility_id, allowed, *, today=None):
     """Match the patient's schedule, including the last day of a stay and excluding future arrivals."""
     if allowed is None:
         return True
     if not positive(facility_id):
         return False
-    residents = homecare_facilities.residents(db, facility_id=facility_id, today=visits.site_today())
+    residents = homecare_facilities.residents(db, facility_id=facility_id, today=today or visits.site_today())
     return bool(residents) and residents <= links.in_scope_patient_ids(db, allowed)
 
 
@@ -3106,6 +3106,11 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
     if part != "details":
         if part != "chat":
             patient["current_residency"] = homecare_facilities.residencies_on(db, [patient_id], today).get(patient_id)
+            stay = patient["current_residency"]
+            if stay and _facility_in_scope(db, stay["facility_id"], allowed, today=today):
+                window = homecare_facilities.shared_window(db, stay["facility_id"])
+                if window:
+                    stay["shared_window"] = window
             patient["keypersons"] = homecare_keypersons.for_patient(db, patient_id)
             patient["first_visit_on"] = visits.first_done_date(db, patient_id)
             patient["tags"] = homecare_tags.for_patients(db, [patient_id], "visit_sheet").get(patient_id, [])

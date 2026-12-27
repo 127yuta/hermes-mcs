@@ -52,6 +52,13 @@ async function checkKeypersonContacts() {
     {keyperson_id: 1, active: 1, contact_order: 1, name: "合成 一夫", relation: "夫", phone: "111", roles: []}]});`);
   const row = single.find(([label]) => label === "キーパーソン");
   assert.ok(row && !row[1].querySelector?.("details"), "one person needs no details");
+  const resident = run(`contactPairs({preferred_contact: "other", contact_phone: "000-3333-4444",
+    contact_note: "先に家族", current_residency: {label: "合成施設", shared_window: {phone: "000-1111-2222",
+    shifts: [{role: "日勤", hours: "9時から17時"}]}}})`);
+  assert.equal(resident.find(([label]) => label === "施設の窓口")[1], "代表電話　000-1111-2222\n日勤　9時から17時");
+  assert.match(text(resident.find(([label]) => label === "優先連絡先")[1]), /000-3333-4444/);
+  assert.equal(resident.find(([label]) => label === "連絡しやすい時間")[1], "先に家族");
+  assert.equal(single.some(([label]) => label === "施設の窓口"), false);
   const preview = run("contactChange"), patient = {name: "合成 花子", preferred_contact: "keyperson", patient_id: 2};
   const people = [{keyperson_id: 10, version: 3, name: "合成 一夫", phone: "000"}, {keyperson_id: 11, version: 4, name: "合成 次郎", phone: ""}];
   assert.match(preview(patient, people, 0, 0).notice, /電話番号/);

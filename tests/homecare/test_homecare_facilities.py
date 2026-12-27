@@ -494,6 +494,68 @@ def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
     assert homecare_api.error_body(raised.value)["batch_index"] == 2
 
 
+def test_sheet_shares_only_anonymous_current_facility_windows_on_the_registered_main_line(db):
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    facility, _ = _place(db, actor)
+    stay = _start(db, actor, patient, facility, TODAY)
+    facilities.end_residency(db, stay["residency_id"], "2026-06-16", expected_version=1, actor=actor)
+    main = "000-1111-2222"
+
+    def sheet(day=TODAY, **kw):
+        return homecare_api.sheet(db, patient, registry=REGISTRY, today=day, **kw)["patient"]
+
+    def add(op, **values):
+        return _write(db, op, {"values": values, "actor": actor})["record"]
+
+    add("facility-contact.create", facility_id=facility, role="日勤", time_band="朝", phone=main, note="非表示")
+    add("facility-contact.create", facility_id=facility, role="停止", time_band="朝", phone=main, active=False)
+    add("facility-contact.create", facility_id=facility, role="直通", time_band="昼", phone="000-3333-4444")
+    add("organization.create", name="合成施設", kind="other", phone=main)
+    assert "shared_window" not in sheet()["current_residency"]  # same name alone is not a link
+    org = add("organization.create", name="合成窓口", kind="other", phone=main, facility_id=facility)
+    oid = org["organization_id"]
+    for person in ({"role": "夜勤", "hours": "夜", "phone": main}, {"role": "日勤", "hours": "朝", "phone": main},
+                   {"role": "不明", "phone": main}, {"role": "番号なし", "hours": "夜"},
+                   {"role": "個人", "hours": "夜", "name": "合成 個人", "phone": "000-5555-6666"}):
+        add("organization-contact.create", organization_id=oid, **person)
+    before = db.total_changes
+    expected = {"phone": main, "shifts": [{"role": "日勤", "hours": "朝"}, {"role": "夜勤", "hours": "夜"}]}
+    assert sheet(part="overview")["current_residency"]["shared_window"] == expected
+    assert sheet("2026-06-16")["current_residency"]["shared_window"] == expected
+    assert sheet("2026-06-14")["current_residency"] is None
+    assert sheet("2026-06-17")["current_residency"] is None
+    assert "current_residency" not in sheet(part="chat")
+    assert "current_residency" not in sheet(allowed=set())
+    assert db.total_changes == before
+    transfer, _ = _place(db, actor)
+    _start(db, actor, patient, transfer, "2026-06-17")
+    assert "shared_window" not in sheet("2026-06-17")["current_residency"]
+    links.link(db, patient, 11, actor=actor, reason="合成")
+    assert sheet(allowed={11})["current_residency"]["shared_window"] == expected
+    other = _patient(db, actor, "合成 範囲外")
+    _start(db, actor, other, facility, TODAY)
+    assert "shared_window" not in sheet(allowed={11})["current_residency"]
+    with db:
+        db.execute("UPDATE organization_contacts SET hours='' WHERE organization_id=? AND role='夜勤'", (oid,))
+    assert sheet()["current_residency"]["shared_window"]["shifts"] == [{"role": "日勤", "hours": "朝"}]
+    with db:
+        db.execute("UPDATE organizations SET phone='000-7777-8888' WHERE organization_id=?", (oid,))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE organizations SET active=0,phone=? WHERE organization_id=?", (main, oid))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE organizations SET active=1 WHERE organization_id=?", (oid,))
+        db.execute("UPDATE facilities SET active=0 WHERE facility_id=?", (facility,))
+    assert "shared_window" not in sheet()["current_residency"]
+    with db:
+        db.execute("UPDATE facilities SET active=1 WHERE facility_id=?", (facility,))
+    add("facility-contact.create", facility_id=facility, name="合成 個人", role="個人", time_band="夜",
+        phone="０００１１１１２２２２")
+    assert "shared_window" not in sheet()["current_residency"]
+
+
 def test_current_residency_is_exposed_for_the_visit_day_and_patient_sheet(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 入居")
