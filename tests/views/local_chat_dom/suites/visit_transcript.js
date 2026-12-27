@@ -409,6 +409,34 @@ async function checkOpenBringsOneStatementIntoView() {
   }
 }
 
+async function checkRecordingSwitchAfterFailure() {
+  const saved = keep(), reads = [];
+  try {
+    // Switching recordings during the optional marks read must leave the failed first page retryable.
+    fakeBoard(reads, {recordings: [recording(), recording({audio_id: 6})]});
+    const both = sandbox.api;
+    let attempts = 0, finishMarks;
+    sandbox.api = async (path, query, options) => {
+      if (path === "hc/transcript-segments" && query.audio === 5 && ++attempts === 1) throw new Error("offline");
+      return both(path, query, options);
+    };
+    sandbox.__marks = query => query.audio === 5 ? new Promise(resolve => {finishMarks = resolve;}) : {};
+    run("visitTranscriptMarks = __marks");
+    const alternate = await shown(saved);
+    const first = {audio_id: 5, version: 2, segment: 1};
+    const waiting = alternate.open(first);
+    await settle();
+    assert.equal(await alternate.open({...first, audio_id: 6}), true);
+    finishMarks({});
+    assert.equal(await waiting, false);
+    assert.equal(await alternate.open(first), true);
+    assert.equal(attempts, 3);
+    alternate.box.remove();
+  } finally {
+    restore(saved, reads);
+  }
+}
+
 async function checkOnlyTheLatestPointerDraws() {
   const saved = keep(), reads = [];
   try {
@@ -574,6 +602,7 @@ module.exports = [
   collected("V6-3 checkOneStatementIsHeardAndStops", checkOneStatementIsHeardAndStops),
   collected("V6-4 checkSoundThatMayNotBeHeard", checkSoundThatMayNotBeHeard),
   collected("V6-5 checkOpenBringsOneStatementIntoView", checkOpenBringsOneStatementIntoView),
+  collected("retry after switching recordings", checkRecordingSwitchAfterFailure),
   collected("S9-13 checkOnlyTheLatestPointerDraws", checkOnlyTheLatestPointerDraws),
   collected("V6-7 checkFoldingStopsOnlyItsStatement", checkFoldingStopsOnlyItsStatement),
 ];

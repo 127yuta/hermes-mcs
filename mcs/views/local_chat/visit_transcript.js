@@ -208,13 +208,13 @@ function visitTranscript(visit, patient) {
     } catch (error) {return failed(error);}
     if (!current()) return false;
     if (!Array.isArray(page?.items)) return failed();
-    if (item.pageProblem && message.textContent === item.pageProblem) say("");
-    item.pageProblem = null;
     if (item.marks === null) item.marks = await transcriptMarks(item.row);
     if (!current()) return false;
     item.items.push(...page.items);
     item.next = page.next;
     for (const segment of page.items) item.ol.append(drawSegment(item, segment));
+    if (item.pageProblem && message.textContent === item.pageProblem) say("");
+    item.pageProblem = null;
     item.more?.remove();
     item.more = item.next == null ? null : el("button", "続きの発言を読む", "text-button transcript-more", {type: "button",
       onclick: async event => {event.currentTarget.disabled = true; await more(item);}});
