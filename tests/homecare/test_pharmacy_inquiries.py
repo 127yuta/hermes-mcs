@@ -148,6 +148,15 @@ def test_only_the_exact_audited_decision_has_a_time(world):
     rx.update(db, rid, {"prescriber": "合成の訂正"}, expected_version=1, actor=actor)
     item = read()
     assert (item["resolved_at"], item["target_version"], item["current_version"]) == (at, 2, 2)
+    detail, = pharmacy_api.read(db, "inquiries", {"patient": patient, "id": final["inquiry_id"]})["items"]
+    assert (detail["resolved_at"], detail["target_version"]) == (at, 2)
+    # Both the dated timeline and a linked inquiry outside its window keep the existing mark shape.
+    for day, ids in ((SENT[:10], ()), ("2026-12-11", (final["inquiry_id"],))):
+        marks, through = pharmacy_inquiries.communicated(db, patient, day, day, ids)
+        mark, = marks
+        assert through is None and mark["inquiry_id"] == final["inquiry_id"]
+        assert mark["current_version"] == 2 and mark["reflected_version"] == 1
+        assert {"resolved_at", "target_version", "unanswered_count"}.isdisjoint(mark)
     # Older data without the version, or with no audit event for this version, must not borrow updated_at.
     db.execute("UPDATE pharmacy_inquiries SET reflected_version=NULL WHERE inquiry_id=?", (final["inquiry_id"],))
     assert read()["resolved_at"] is None
