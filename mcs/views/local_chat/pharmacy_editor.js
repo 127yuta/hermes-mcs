@@ -1109,13 +1109,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
         return;
       }
+      if (!rxPatientMatches(selected, patient) || !rxPatientMatches(opened, patient)) {
+        message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
+        return;
+      }
       if (edits !== generation || !scope.current() || busy ||
           before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
-        return;
-      }
-      if (!rxPatientMatches(selected, patient) || !rxPatientMatches(opened, patient)) {
-        message.textContent = "患者の情報が変わったため写していません。台帳の表示を更新してください。";
         return;
       }
       // The patient snapshot used for this copy supersedes even a pending initial safety read.
