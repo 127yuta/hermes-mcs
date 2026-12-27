@@ -200,8 +200,11 @@ async function fallbackRefresh() {
 }
 
 async function scopedStateOriginal() {
-  for (const failure of ["initial", "detail", "version_conflict", "view_key"]) await withVisit(async ({hc, patient, visit, data}) => {
-    const nested = failure !== "initial", changed = failure === "version_conflict" || failure === "view_key";
+  const changes = ["version_conflict", "view_key", "first_version", "cursor_scope_or_generation_changed", "cancel", "resume_cursor"];
+  const failures = ["initial", "detail", "close_initial", "close_detail", "resume", ...changes];
+  for (const failure of failures) await withVisit(async ({hc, patient, visit, data}) => {
+    const nested = ["detail", "version_conflict", "view_key", "close_detail"].includes(failure);
+    const changed = changes.includes(failure);
     hc.scope = "mine";
     hc.scopeResolved = {patients: [5], projects: [11]};
     const rows = ["朝の支援", "夕方の支援", "夜の支援"].map((title, i) =>
@@ -210,13 +213,18 @@ async function scopedStateOriginal() {
       source: {project_id: 11, revision: 1}};
     const answer = {patient_id: 5, view_key: "first", available: true, status: "ok", items: [observation], rooms: {}};
     const calls = [];
-    let denied = false, later;
+    let denied = false, later, rejectRead;
     sandbox.api = async (route, params) => {
-      if (route === "hc/pharmacy/onsite-checks") return {...data, items: rows, missing: []};
+      if (route === "hc/pharmacy/onsite-checks") {
+        if (denied && failure === "resume_cursor") throw Object.assign(new Error(), {code: "cursor_scope_or_generation_changed"});
+        if (denied && failure === "resume") throw Object.assign(new Error(), {code: "project_not_allowed"});
+        return {...data, items: denied && failure === "cancel" ? rows.slice(0, 2) : rows, missing: []};
+      }
       assert.equal(route, "hc/pharmacy/state-review");
       calls.push({...params});
-      if (denied && failure === "view_key") return {...answer, key: params.detail, view_key: "second", original: {body_text: "別の版"}};
-      if (denied && failure === "version_conflict") throw Object.assign(new Error(), {code: failure});
+      if (denied && failure.startsWith("close_")) return new Promise((_ok, reject) => {rejectRead = reject;});
+      if (denied && ["view_key", "first_version"].includes(failure)) return {...answer, key: params.detail, view_key: "second", original: {body_text: "別の版"}};
+      if (denied && ["version_conflict", "cursor_scope_or_generation_changed"].includes(failure)) throw Object.assign(new Error(), {code: failure});
       if (denied && params.scope === "mine") throw Object.assign(new Error(), nested ?
         {status: 403, code: "project_not_allowed"} : {code: "bad_scope"});
       if (params.detail) return {...answer, key: params.detail, original: {body_text: "合成の原文"}};
@@ -225,7 +233,9 @@ async function scopedStateOriginal() {
     };
     const fallback = sandbox.el("div", "以前の申し送り");
     const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {fallback});
-    const mount = sandbox.el("div", null, "", panel, fallback);
+    const mount = sandbox.el("div", null, "visit-run", panel, fallback);
+    let expired = false;
+    mount.expireVisit = () => {expired = true;};
     document.body.append(mount);
     try {
       await settle();
@@ -243,8 +253,20 @@ async function scopedStateOriginal() {
       const pending = read(refs[1]);
       if (nested) await read(refs[2]);
       denied = true;
-      if (nested) await button(refs[2], "原文を開く").onclick();
-      else await read(refs[2]);
+      if (failure === "cancel" || failure.startsWith("resume")) {
+        sandbox.trackEditor(note, true, "現地確認");
+        try {await panel.resumeChecks();}
+        finally {sandbox.trackEditor(note, false);}
+      } else {
+        const opening = nested ? button(refs[2], "原文を開く").onclick() : read(refs[2]);
+        if (failure.startsWith("close_")) {
+          await settle();
+          refs[2].open = false;
+          await refs[2].ontoggle();
+          rejectRead(Object.assign(new Error(), {code: "bad_scope"}));
+        }
+        await opening;
+      }
       assert.ok(calls.every(p => p.scope === "mine" && p.actor === 3 && p.patient === 5));
       if (changed) {
         assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|別の版/);
@@ -259,6 +281,7 @@ async function scopedStateOriginal() {
         assert.match(content(panel), /合成の支援抜粋/);
         return;
       }
+      assert.ok(expired, failure);
       assert.match(content(panel), /画面を更新してください/);
       assert.doesNotMatch(content(mount), /合成の原文|支援抜粋|朝の支援|以前の申し送り|3件/);
       later(answer);

@@ -747,12 +747,15 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
   hc.previsitPlace = null;
   const box = el("details", null, "hc-details previsit-check", el("summary", label));
   const mcsReads = panelReads();
-  let cycle = 0;
+  let cycle = 0, referenceOwner;
   const load = async () => {
     const back = resume?.valid() ? resume : null;
     resume = null;
-    const turn = ++cycle, range = careScopeGuard();
+    const turn = ++cycle, range = careScopeGuard(), selected = hc.patient;
+    const ownsVisit = () => referenceOwner === turn && box.isConnected && current() && range() && selected === hc.patient;
+    referenceOwner = turn;
     const expire = () => {
+      referenceOwner = null;
       ++cycle;
       mcsReads.cancel();
       box.replaceChildren(box.querySelector("summary"), el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
@@ -760,8 +763,9 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       return false;
     };
     const active = () => turn === cycle && current() && box.open && box.isConnected && (range() || expire());
+    const onDenied = () => {if (ownsVisit()) expire();};
     const onError = error => {
-      if (active() && (patientScopeDenied(error) || [401, 403].includes(error?.status))) expire();
+      if (patientScopeDenied(error) || [401, 403].includes(error?.status)) onDenied();
       return null;
     };
     const readAt = Date.now() / 1000;
@@ -845,7 +849,10 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
       if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief) {
         const comparison = hc.modules.pharmacy.stateBrief(id, data.state_comparison, live);
-        comparison.onReferenceInvalid = rejected;
+        // Closing the check cancels rendering. A denial still belongs to this visit until a new read replaces it.
+        comparison.onReferenceInvalid = (_error, denied) => {
+          if (denied && (!box.open || live())) onDenied();
+        };
         notices.append(comparison);
       }
       if (shown && live() && link && (data?.digest?.length || data?.digest_state))
@@ -874,7 +881,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
       hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
-    if (onsite) onsite.onReferenceInvalid = onError;
+    if (onsite) onsite.onReferenceInvalid = onDenied;
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
     box.append(el("div", null, "previsit-parts", head, notices, onsite || null, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),

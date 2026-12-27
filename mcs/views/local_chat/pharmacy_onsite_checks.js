@@ -227,12 +227,21 @@ function onsiteDetail(row, context) {
   if (row.source === "state") {
     const source = pharmacyReadPanel(params.patient, "支援状況の原文を確認",
       async (_reload, current, _summary, original) => {
-        const data = await original("hc/pharmacy/state-review", {scope: params.scope, actor: params.actor});
+        const snapshot = context.stateSnapshot(source);
+        source.onReferenceInvalid = snapshot.invalidate;
+        let data;
+        try {
+          data = await original("hc/pharmacy/state-review", {scope: params.scope, actor: params.actor});
+        } catch (error) {
+          // Closing a reference cancels its display, not a denial of the visit that opened it.
+          if (stateReferenceInvalid(error)) snapshot.invalidate(error);
+          throw error;
+        }
+        if (!snapshot.accept(data)) throw new Error(WRITE_GUARD_MOVED);
         const brief = pharmacyStateBrief(params.patient, data, current);
-        brief.onReferenceInvalid = context.invalidateState;
+        brief.onReferenceInvalid = snapshot.invalidate;
         return brief;
       }, {current: valid, className: "review-evidence onsite-state-source"});
-    source.onReferenceInvalid = context.invalidateState;
     more.append(source);
   }
   if (row.source === "observation" && row.origin && row.current_visit_day && row.current_visit_day !== row.origin_day) {
@@ -344,12 +353,15 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     }
     dedupe();
   };
+  let stateView = {};
   const clear = () => {
+    stateView = {};
     turn++; last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
   };
   // Only an incomplete read within the same access scope may reveal the original rows again.
   const retireIfLost = (error, reason) => {
     const active = valid();
+    if (active && error?.code === "cursor_scope_or_generation_changed") invalidateState();
     if (!active || pharmacyReferenceDenied(error) || ["version_conflict", "not_found"].includes(error?.code)) {
       retired = true;
       clear();
@@ -362,24 +374,41 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       }
       if (active) panel.append(el("p", reason || "担当や訪問の内容を確認できません。画面を更新してください。",
         "state-note", {role: "status"}));
+      if (pharmacyReferenceDenied(error)) {
+        if (panel.onReferenceInvalid) panel.onReferenceInvalid(error);
+        else if (active) panel.closest(".visit-run")?.expireVisit?.();
+      }
       return true;
     }
     return false;
   };
-  const invalidateState = error => {
-    if (!valid()) return;
-    if (pharmacyReferenceDenied(error)) {
-      retireIfLost(error);
-      if (panel.onReferenceInvalid) panel.onReferenceInvalid(error);
-      else panel.closest(".visit-run")?.expireVisit?.();
-      return;
-    }
+  const invalidateState = () => {
+    stateView = {};
     // These sources describe one patient snapshot. Stop even pending reads, leaving the editors intact.
     for (const source of panel.querySelectorAll(".onsite-state-source")) {
-      if (!source.open) continue;
+      if (!source.onReferenceInvalid) continue;
       source.refreshActorRead();
       source.querySelector("summary").textContent = "支援状況が変わりました。原文を開き直す";
     }
+  };
+  const stateSnapshot = source => {
+    const view = stateView;
+    const owns = () => view === stateView && source.onReferenceInvalid === invalidate && panel.contains(source);
+    const invalidate = error => {
+      if (!owns()) return;
+      if (pharmacyReferenceDenied(error)) retireIfLost(error);
+      else if (valid()) invalidateState();
+    };
+    const accept = data => {
+      if (!owns() || !valid()) return false;
+      if (data?.patient_id !== id || !data.view_key || view.key && view.key !== data.view_key) {
+        invalidateState();
+        return false;
+      }
+      view.key = data.view_key;
+      return true;
+    };
+    return {accept, invalidate};
   };
   panel.refreshActor = panel.refreshActorRead = () => {if (!retireIfLost()) clear();};
   const read = async () => {
@@ -398,6 +427,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     last = "";
     for (const info of panel.querySelectorAll(":scope > .previsit-parts")) info.remove();
   };
+  const revisionOf = data => JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
   const latest = async row => {
     const request = ++turn;
     let data;
@@ -407,6 +437,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       return "最新の記録を取得できません。入力は保存していません。";
     }
     if (request !== turn || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
+    if (revisionOf(data) !== last) invalidateState();
     reconcile(data);
     const next = data.items.find(item => item.key === row.key);
     if (next?.revision === row.revision && !data.missing.includes("methods")) return "";
@@ -426,15 +457,17 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     try {
       const data = await read();
       if (request !== turn || !valid()) return;
-      const revision = JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
+      const revision = revisionOf(data);
       if (last === revision && !focus) return reconcile(data);
       if (preserveEditors(panel, () => load(true), "確認すること")) {
+        if (last !== revision) invalidateState();
         reconcile(data);
         holdProfile();
         const updates = new Map(data.items.map(row => [row.key, row]));
         for (const [key, line] of displayed) line.updateAnswer(updates.get(key));
         return;
       }
+      stateView = {};
       displayed.clear();
       const intro = profile?.(data.handoff, data.visit, valid, async () => {
         await load();
@@ -458,7 +491,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
         const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost, readOriginal, onSaved,
-          items: data.items, invalidateState, writable: !data.missing.includes("methods")});
+          items: data.items, stateSnapshot, writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");
         groups.get(group).push(line);
