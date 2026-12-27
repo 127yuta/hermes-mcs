@@ -670,6 +670,11 @@ function noticeReview(row, patient, undo) {
 
 const NO_NEXT_VISIT = "core.no_next_visit";
 
+// A new operator can rebuild Today while another card is still recording the same notice.
+// Keep only the notice key and a completion signal. A stale row must be read again, even after completion.
+const noticeWrites = new Map();
+let noticeWriteTurn = 0;
+
 function noticeRow(card, row, undo) {
   const patient = ledgerIdentity(row.patient || row.patient_name, row.patient_id);
   const line = el("li", null, "notice-row");
@@ -706,8 +711,19 @@ function noticeRow(card, row, undo) {
   actions.append(act);
   line.append(info, actions, outcome);
   if (!undo) noticeContact(line, info, actions, row, patient);
+  const needsRefresh = () => {
+    const pending = noticeWrites.get(row.notice_id) || card.noticeOverlap?.get(row.notice_id);
+    if (!pending) return false;
+    act.disabled = true;
+    const reload = el("button", "お知らせを更新する", "text-button", {type: "button", disabled: true});
+    reload.onclick = () => !reload.disabled && loadNotices(card, {showAcked: undo, from: line});
+    outcome.append(reload);
+    pending.then(() => {reload.disabled = false;});
+    return true;
+  };
+  if (needsRefresh()) return line;
   act.onclick = async () => {
-    if (act.disabled || card.saving) return;
+    if (act.disabled || card.saving || needsRefresh()) return;
     if (!hc.actor) {
       outcome.textContent = "確認を記録する操作者を選んでください。";
       focusOperator();
@@ -715,11 +731,14 @@ function noticeRow(card, row, undo) {
     }
     const sameReader = careScopeGuard();
     const choice = await (card.review = noticeReview(row, patient, undo));
-    if (!choice || !line.isConnected || !sameReader() || card.saving) return;
+    if (!choice || !line.isConnected || !sameReader() || card.saving || needsRefresh()) return;
     // A read started before this decision must not reopen the same action.
     card.noticeReads?.cancel();
     card.removeAttribute("aria-busy");
     card.saving = true;
+    let finish;
+    noticeWrites.set(row.notice_id, new Promise(done => {finish = done;}));
+    noticeWriteTurn++;
     syncContactRefresh(card);
     act.recordOwner = sameReader;
     act.disabled = true;
@@ -756,6 +775,9 @@ function noticeRow(card, row, undo) {
       }
       return;
     } finally {
+      noticeWrites.delete(row.notice_id);
+      noticeWriteTurn++;
+      finish();
       card.saving = false;
       syncContactRefresh(card);
       if (!act.disabled || !line.isConnected) delete act.recordOwner;
@@ -895,10 +917,10 @@ async function leaveOutListed(card, data, {showAcked, message, listed, current})
   await card.visitContacts?.loaded;
   await card.review;
   if (!current() || !card.isConnected || card.saving || card.querySelector("form") || !data.items.some(listed)) return;
-  await loadNotices(card, {showAcked, message, from: card, read: async () => data});
+  await loadNotices(card, {showAcked, message, from: card, read: async () => data, overlap: card.noticeOverlap});
 }
 
-async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
+async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal, overlap = new Map(noticeWrites)} = {}) {
   if (card.saving) return;
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
@@ -950,6 +972,7 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     const partial = Boolean(Array.isArray(data.unavailable) && data.unavailable.length);
     if (preserve(partial)) return;
     if (!sameReader()) message = "";
+    card.noticeOverlap = overlap;
     card.highCount?.(high.length, partial);
     const tools = noticeToolbar(card, partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
     const result = message && el("p", message, "notice-result", {role: "status", tabIndex: -1});
@@ -1344,7 +1367,7 @@ function todayHeaderReads() {
   const pending = new Map(), current = boardReadScope();
   const read = (kind, params, {signal}) => {
     if (!current()) return api(kind, params, {signal});
-    const key = JSON.stringify([kind, params]);
+    const key = JSON.stringify([kind, params, kind === "hc/notices" ? noticeWriteTurn : 0]);
     if (!pending.has(key)) {
       pending.set(key, sharedBoardRead(async signal => {
         try {return await api(kind, params, {signal});}

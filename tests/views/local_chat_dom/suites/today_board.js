@@ -649,11 +649,16 @@ async function checkNoticeDraft() {
         let posted = 0;
         sandbox.noticeReview = async () => ({notice_id: "test:2", until: "", note: "合成"});
         const action = second.querySelector(".notice-action"), receipt = second.querySelector(".notice-outcome");
+        let same, other, waiting;
         sandbox.hcPost = async () => {
           posted++;
           if (failed) {
             h.home.actor = 2;
             receipt.refreshActor();
+            const next = document.createElement("section");
+            same = sandbox.noticeRow(next, row(2), false);
+            other = sandbox.noticeRow(next, row(1), false);
+            waiting = same.querySelector(".notice-outcome").querySelector("button")?.disabled;
           }
           throw Object.assign(new Error(), {code: "outcome_unknown"});
         };
@@ -668,6 +673,12 @@ async function checkNoticeDraft() {
           assert.equal(page.querySelector(".hc-today").holdForRecord(), false);
           assert.equal(action.dataset.keepSnapshot, undefined, "a previous operator's result cannot block refresh");
           assert.ok(receipt.hidden);
+          if (failed) {
+            assert.ok(waiting && same.querySelector(".notice-action").disabled);
+            assert.equal(button(same, "お知らせを更新する").disabled, false);
+            assert.ok(!other.querySelector(".notice-action").disabled);
+            assert.equal(same.querySelector(".notice-action").dataset.keepSnapshot, undefined);
+          }
           h.home.actor = 1;
           receipt.refreshActor();
           assert.equal(action.dataset.keepSnapshot, "notice");
