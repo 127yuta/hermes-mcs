@@ -920,6 +920,8 @@ class SemanticRevival(unittest.TestCase):
         clear = partial(semantic_notice.delivery_hold_clear, self.db, 1, first, [1])
         self.assertTrue(clear())
         self.assertTrue(clear(degraded=True))
+        self.assertFalse(clear(registering=True))
+        self.assertTrue(semantic_notice.delivery_hold_clear(self.db, 1, rescue, [1], registering=True))
         with self.db:
             for state in ("accepted", "in_flight"):
                 self.db.execute("UPDATE notify_outbox SET state=? WHERE event_id=?", (state, rescue))

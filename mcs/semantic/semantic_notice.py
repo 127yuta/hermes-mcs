@@ -334,7 +334,7 @@ def _active_rescue(db, project_id, event_id, payload, targets, codec, degraded):
     return True
 
 
-def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False):
+def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False, registering=False):
     """A batch must remain intact. A single held target blocks the whole notice."""
     from semantic_intake_hold import _codec
     try:
@@ -349,7 +349,9 @@ def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False):
         if identity is None:
             return False
         if _origin_progress(db, row, False, codec) is None:
-            if (identity != event_id or not row["held_arrival"]
+            # New notices must bind to the rescue itself. Only an already
+            # registered notice can retain the held original as its source.
+            if (registering or identity != event_id or not row["held_arrival"]
                     or not _active_rescue(db, project_id, event_id, payload, targets, codec, degraded)):
                 return False
         blocked = _unavailable_pairs(db, project_id, set(targets), codec, held_only=True)
@@ -503,7 +505,7 @@ def emit_degraded(ledger, scfg: dict) -> int:
                 current_ids = set(current_ids) - initial_history_ids(ledger.db, pid, current_ids)
                 member_ids = {m["message_id"] for m in current_bundle["members"]}
                 if (set(arrivals) != current_ids.intersection(member_ids)
-                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals, degraded=True)
+                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals, registering=True)
                         or _degraded_summaries_ready(ledger.db, pid, current_bundle, arrivals, scfg)):
                     continue
                 from inference_version import CURRENT_VERSION, VERSION_KEY
