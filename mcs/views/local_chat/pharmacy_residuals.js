@@ -33,13 +33,14 @@ async function residualForm(patient, reload, row = {}, counter = null) {
     return {...(row.item_key ? residualBase(row) : {}), values: {...values, patient_id: patient,
       visit_id: row.visit_id || Number(values.visit_id) || null, quantity: values.quantity === "" ? null : Number(values.quantity),
       drug_code: code || "", code_system: system || "", drug_name: counter ? row.drug_name : values.drug_name}};
-  }, context, counter ? {inline: {
+  }, context, {draft: () => [patient, row.item_key ?? "create", row.version ?? 0, row.visit_id ?? null,
+    counter?.visit.version ?? null, counter?.visit.visit_date ?? null, row.item_key ? null : counter?.source ?? null], inline: counter ? {
     verify: (record, values) => record.item_key > 0 && record.patient_id === patient &&
       record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
       record.unit === values.unit.trim() && record.drug_name === row.drug_name &&
       record.code_system === values.code_system && record.drug_code === values.drug_code,
     saved: record => {row = record; return counter.refresh();},
-  }} : {});
+  } : null});
   const quantity = form.querySelector('[name="quantity"]');
   quantity.step = "any";
   if (counter) {
@@ -266,7 +267,8 @@ function residualEntry(row, reload) {
         ["disposition", "処分区分（必須）", "select", {"": "選択してください", ...RESIDUAL_DESTINATIONS}],
         ["disposition_to", "処分・返納・保管先（必須）"]
       ], {taken_at: rxReceivedNow(), taken_by: hc.actor}, reload,
-      values => ({...base, values: {...values, taken_quantity: Number(values.taken_quantity)}}), context);
+      values => ({...base, values: {...values, taken_quantity: Number(values.taken_quantity)}}), context,
+      {draft: [patient, row.item_key, row.version], clock: "taken_at"});
       form.querySelector('[name="taken_quantity"]').step = "any";
       return form;
     }));
@@ -275,7 +277,7 @@ function residualEntry(row, reload) {
       visit_id: row.visit_cancelled ? null : row.visit_id, visit_date: row.visit_date})));
   }
   node.append(rxPaperAction("残薬記録を取り消す", () => rxPaperForm("取消を記録", "residual.remove",
-    [["reason", "取消理由（必須）"]], {}, reload, values => ({...base, ...values}), context)));
+    [["reason", "取消理由（必須）"]], {}, reload, values => ({...base, ...values}), context, {draft: [patient, row.item_key, row.version]})));
   return node;
 }
 
@@ -362,7 +364,9 @@ async function residualUseForm(row, reload) {
     const [prescription, line_no] = values.prescription.split(":").map(Number);
     return {...residualBase(row), prescription, line_no, prescription_version: records.get(prescription).version,
       [values.measure === "days" ? "days" : "used_quantity"]: Number(values.amount)};
-  }, [rxPatient(row.patient_id), ["薬剤", row.drug_name], ["残り", row.remaining + row.unit]], {preview: async body => {
+  }, [rxPatient(row.patient_id), ["薬剤", row.drug_name], ["残り", row.remaining + row.unit]], {
+    draft: [row.patient_id, row.item_key, row.version, [...records.values()].map(rx => [rx.prescription_id, rx.version])],
+    preview: async body => {
     const {plan} = await hcPost("pharmacy/residual.preview", body, {quiet: true});
     return [["差し引く数量", plan.used_quantity + row.unit], ["残薬分の服用期間案", residualPeriod(plan)],
       ["処方の扱い", "処方は変更しません。服用期間は処方の画面で確認してください。"]];
@@ -388,7 +392,8 @@ function residualUseEntry(row, use, reload) {
   }));
   area.append(restrictToActor(rxPaperAction("活用を取り消す", () => rxPaperForm("活用を取り消す", "residual.cancel-use",
     [["reason", "取消理由（必須）"]], {}, reload, values => ({...residualBase(row), prescription: use.prescription_id, ...values}),
-    [rxPatient(row.patient_id), ["薬剤", row.drug_name], ["活用", label]])), () => hc.resident && rxProfession()));
+    [rxPatient(row.patient_id), ["薬剤", row.drug_name], ["活用", label]],
+    {draft: [row.patient_id, row.item_key, row.version, use.prescription_id]})), () => hc.resident && rxProfession()));
   return area;
 }
 
@@ -495,9 +500,10 @@ function visitResiduals(visit, current, inDraft = false) {
         if (!page.items.length) throw new Error();
       }
       const counter = {visit, refresh: status.refresh};
-      const forms = await Promise.all(residualDrugRows(visit, rx, items).map(row => row.taken_at ? residualDescription(row) :
+      const forms = await Promise.all(residualDrugRows(visit, rx, items).map((row, index) => row.taken_at ? residualDescription(row) :
         inDraft ? residualCount(patient, visit, row, current, status.refresh) :
-          residualForm(patient, () => leaveEditors(counts, part.refresh), row, counter)));
+          residualForm(patient, () => leaveEditors(counts, part.refresh), row, {...counter,
+            source: row.item_key ? null : [rx.prescription_id, rx.version, index]})));
       return {rx, forms};
     }, ({rx, forms}) => el("div", null, "",
       el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),

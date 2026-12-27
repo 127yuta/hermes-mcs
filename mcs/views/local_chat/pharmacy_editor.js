@@ -645,6 +645,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     main.insertBefore(read.top, grid.legend);
   }
   const reset = guardForm(form, "処方");
+  if (!record?.prescription_id) received.dataset.draftClock = "true";
+  const bindPrescription = () => bindEditorDraft(form, ["prescription", patientId, opened?.version ?? null,
+    ...(current ? ["edit", current.prescription_id, current.version] : ["create", copiedFrom?.id ?? null,
+      copiedFrom?.version ?? null, options.receipt?.receipt_id ?? null, options.receipt?.version ?? null,
+      options.origin?.kind ?? "manual", options.read?.read_id ?? null])]);
+  bindPrescription();
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
@@ -1031,6 +1037,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       draft = true;
       changed();
       defaults.apply();
+      bindPrescription();
       issued.focus();
     } catch {
       if (form.isConnected && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
@@ -1260,6 +1267,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, confirmed => {
     current = confirmed;
+    bindPrescription();
     return onSaved(current, {remaining});
   }, form, lock, openLatest);
   if (current) after.append(confirmation([]));
@@ -1479,6 +1487,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     defaults?.remove();
     grid.saved(current);
     saved();
+    delete received.dataset.draftClock;
+    bindPrescription();
     doButton.hidden = true;
     // A replaced draft did not use its source. A successful save can become the next read's latest prescription.
     if (selectedSource) rememberSource(selectedSource);

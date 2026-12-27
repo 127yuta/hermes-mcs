@@ -148,6 +148,8 @@ function usagePresetsPanel(current, readPart = api) {
     const mark = () => trackEditor(form, JSON.stringify(own.read()) !== baseline, "用法の訂正");
     form.tabIndex = -1;
     for (const type of ["input", "change"]) form.addEventListener(type, mark);
+    const bindPreset = () => bindEditorDraft(form, ["usagePreset", "edit", base.preset_id, base.version]);
+    bindPreset();
     form.onsubmit = async event => {
       event?.preventDefault?.();
       if (submit.disabled) return null;
@@ -158,6 +160,10 @@ function usagePresetsPanel(current, readPart = api) {
       const result = await write("pharmacy/usage-preset.update", {id: row.preset_id, expected_version: base.version, ...body}, record => {
         if (record.preset_id === row.preset_id) base = record;
         baseline = JSON.stringify(body);
+        if (!typedOn()) {
+          clearEditorDraft(form);
+          bindPreset();
+        }
         if (form.isConnected) mark();
         return `「${body.text}」を保存しました。`;
       }, {note, form, keep: typedOn});
@@ -174,7 +180,10 @@ function usagePresetsPanel(current, readPart = api) {
       if (latest.version < base.version) latest = base;
       // A move changes the version but no editable field. A changed value needs a deliberate review.
       const same = RX_PRESET_EDITED.every(key => JSON.stringify(latest[key]) === JSON.stringify(base[key]));
-      if (same) base = latest;
+      if (same && base.version !== latest.version) {
+        base = latest;
+        bindPreset();
+      }
       submit.disabled = !same || !latest.active;
       comparison.hidden = !submit.disabled;
       if (!submit.disabled) {comparison.replaceChildren(); return;}
@@ -185,6 +194,7 @@ function usagePresetsPanel(current, readPart = api) {
       if (latest.active) comparison.append(el("button", "最新の内容を確認した", "button", {type: "button", onclick: () => {
         base = latest;
         tr.compareWith(latest);
+        bindPreset();
         note.textContent = "「保存する」を押すと、下書きで最新の内容を上書きします。";
       }}));
     };
@@ -279,6 +289,7 @@ function usagePresetsPanel(current, readPart = api) {
   adder.append(el("h3", "検索語を追加"), fields.node, addNote, el("div", null, "rx-preset-form-actions",
     el("button", "閉じる", "button", {type: "button", onclick: () => toggleAdder(false)}), save));
   const resetAdd = guardForm(adder, "用法の追加");
+  bindEditorDraft(adder, ["usagePreset", "create"]);
   adder.revealField = () => {if (adder.hidden) toggleAdder(true);};
   adder.onsubmit = async event => {
     event?.preventDefault?.();

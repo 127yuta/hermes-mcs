@@ -55,7 +55,9 @@ function supplyDaysEntry(visit, source, reload) {
         held.covers === next.covers && (held.confirmed_by || !confirm)) return "この内容は保存済みです。";
     return {expected_version: saved?.version || 0, expected_basis_version: source.version, confirm,
       values: {patient_id: patient, visit_id: visit.visit_id, basis_prescription_id: source.prescription_id, ...next}};
-  }, [rxPatient(patient), ["訪問", visitWhen(visit)], ["処方", supplySource(source)]], {preview: async ({confirm, values}) => [
+  }, [rxPatient(patient), ["訪問", visitWhen(visit)], ["処方", supplySource(source)]], {
+    draft: [patient, visit.visit_id, visit.version, visit.visit_date, source.prescription_id, source.version, saved?.version ?? 0],
+    preview: async ({confirm, values}) => [
     ...(values.remaining_days == null ? [] : [["見込みへの利用", confirm ? "薬剤師が確認した日数として保存" : "薬剤師の確認待ちとして保存"]]),
     ...(source.longest_days && values.remaining_days > source.longest_days ? [["確認", `処方の${source.longest_days}日分より多い残りです`]] : []),
   ]});
@@ -69,6 +71,7 @@ function supplyDaysEntry(visit, source, reload) {
     }
   };
   input("state").addEventListener("change", show);
+  input("state").dataset.draftChange = "true";
   show();
   const node = el("div", null, "supply-corrected", el("strong", supplySource(source)));
   if (held) node.append(el("span", `記録済み　${supplyCount(held)}　${held.confirmed_by ? "薬剤師が確認済み" : "薬剤師の確認待ち"}`));
@@ -202,11 +205,13 @@ function supplyForm(patientId, sources, reload, day, guard) {
   };
   inputs.kind.addEventListener("change", show);
   inputs.basis.addEventListener("change", show);
+  inputs.kind.dataset.draftChange = inputs.basis.dataset.draftChange = "true";
   show();
   controls.append(fields, now, el("button", "内容を確認", "button button-primary", {type: "submit"}));
   form.append(rxPatientHeading(patientId), issues.summary, box);
   form.focusEntry = () => inputs[several ? "basis" : "kind"].focus();
   const reset = guardForm(form, "見込み日を直す");
+  bindEditorDraft(form, ["supplyCorrection", patientId, day, sources.map(source => [source.prescription_id, source.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     message.textContent = "";

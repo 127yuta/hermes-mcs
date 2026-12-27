@@ -58,6 +58,7 @@ function reportDraft(patientId, data, records, reload, target = null) {
     if (count) context.append(el("p", `同じ記録から${data.kinds[kind.input.value]}宛の報告が${count}件作成されています。`, "hc-caution"));
   };
   visit.input.onchange = kind.input.onchange = showContext;
+  visit.input.dataset.draftChange = kind.input.dataset.draftChange = "true";
   if (target?.visit) {
     const matches = records.filter(row => row.patient_id === patientId && row.visit_id === target.visit);
     if (matches.length === 1 && matches[0].visit_status !== "cancelled" && pharmacyMatchesVisit(target, matches[0])) {
@@ -75,6 +76,8 @@ function reportDraft(patientId, data, records, reload, target = null) {
   action.controls.append(visit.node, context, el("div", null, "note-group", kind.node, name.node), next);
   form.append(action.box);
   const reset = guardForm(form, "報告の下書き");
+  bindEditorDraft(form, ["reportDraft", patientId, target?.visit ?? null,
+    records.map(row => [row.visit_id, row.visit_version, row.visit_date, row.record_id, row.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     const record = chosen();
@@ -146,6 +149,8 @@ function provisionForm(report, data, doc, reload) {
     el("button", "提供の記録を確認", "button button-primary", {type: "submit"}));
   form.append(action.box);
   const reset = guardForm(form, "報告の提供記録");
+  bindEditorDraft(form, ["reportProvision", report.patient_id, report.report_id, report.version,
+    report.record_id, doc.visit?.visit_id ?? null, doc.visit?.version ?? null]);
   form.onsubmit = event => {
     event.preventDefault();
     const problems = [];

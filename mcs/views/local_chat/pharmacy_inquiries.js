@@ -18,7 +18,9 @@ async function inquiryDraft(patient, reload, row = {}) {
     ["channel", "伝達方法", "select", INQUIRY_CHANNEL]
   ], row.target_voided_at ? {...row, prescription_id: ""} : row, reload, values => ({...(row.inquiry_id ? {id: row.inquiry_id, expected_version: row.version} : {}),
     values: {...values, residual_item_key: row.residual_item_key ?? null, patient_id: patient, visit_id: Number(values.visit_id) || null,
-      prescription_id: Number(values.prescription_id) || null}}), [rxPatient(patient)]);
+      prescription_id: Number(values.prescription_id) || null}}), [rxPatient(patient)], {
+      draft: [patient, row.inquiry_id ?? "create", row.version ?? 0, row.visit_id ?? null, row.residual_item_key ?? null,
+        row.prescription_id ?? null, row.target_version ?? null]});
   paperDrugSearch(form.querySelector('[name="target_drug"]'));
   return form;
 }
@@ -58,6 +60,7 @@ function inquirySend(row, label, reload, context) {
       return {id: row.inquiry_id, expected_version: row.version, sent_at,
         ...(chosen ? {contact: {recipient_kind: chosen.kind, recipient_id: chosen.id}} : {})};
     }, data ? context : [...context, ["連絡の記録", "相手を読み込めなかったため、残しません。"]], {
+      draft: [row.patient_id, row.inquiry_id, row.version], clock: "sent_at",
       failure: error => error.fields?.includes("sent_at") ? "実施日時を確かめてください。連絡の記録に残すときは、先の日時を使えません。" : error.message});
   });
 }
@@ -148,7 +151,8 @@ function inquiryEntry(row, reload) {
   const clinical = control => restrictToActor(control, () => hc.resident && rxProfession());
   const action = (label, op, spec, defaults = {}, options) => {
     const control = rxPaperAction(label, () =>
-      rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context, options));
+      rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context,
+        {...options, draft: [row.patient_id, base.id, base.expected_version, "manual"], clock: op === "answer" && !row.answered_at ? "answered_at" : null}));
     node.append(op === "withdraw" && row.status === "sent" ? clinical(control) : control);
   };
   if (row.status === "draft") {
@@ -213,7 +217,7 @@ function visitProposals(visit, current, changed) {
       ["category", "区分（必須）", "select", {"": "選択してください", ...INQUIRY_CATEGORY}],
       ["target_drug", "対象薬剤"], ["content", "内容（必須）", "textarea"], ["rationale", "検討内容と薬学的根拠", "textarea"]
     ], {kind: "proposal"}, changed, values => ({values: {...values, patient_id: patient, visit_id: visit.visit_id}}),
-    [rxPatient(patient), ["訪問", visitWhen(visit)]], {inline: {...inline,
+    [rxPatient(patient), ["訪問", visitWhen(visit)]], {draft: [patient, "create", visit.visit_id, visit.version, visit.visit_date], inline: {...inline,
       verify: (row, values) => row.inquiry_id > 0 && row.visit_id === visit.visit_id && row.status === "draft" &&
         row.kind === values.kind && row.content === values.content.trim()}}), true);
 }

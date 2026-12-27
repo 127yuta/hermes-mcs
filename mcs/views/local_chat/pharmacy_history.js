@@ -213,9 +213,11 @@ function rxVoidForm(rx, reload, onVoided = null) {
     note.setCustomValidity("");
   };
   note.oninput = () => note.setCustomValidity("");
+  kind.dataset.draftChange = "true";
   actions.controls.append(reviewField("取り消す理由（必須）", kind), noteField, go);
   form.append(actions.box);
   const reset = guardForm(form, "処方を取り消す理由");
+  bindEditorDraft(form, ["prescriptionVoid", rx.patient_id, rx.prescription_id, rx.version]);
   form.onsubmit = event => {
     event.preventDefault();
     if (!kind.value) {kind.focus(); return;}

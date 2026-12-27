@@ -187,6 +187,7 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
   const claim = select("claim"), paid = claim?.querySelector('option[value="submitted"]');
   if (paid && data.claim !== "submitted") paid.disabled = hold || visit.status !== "done";
   collection.onchange = () => payment.show(collection.value !== "none", separate);
+  collection.dataset.draftChange = "true";
   collection.onchange();
   actions.controls.append(problems.summary);
   if (hold) actions.controls.append(el("p", careHoldReason(data.billing) +
@@ -201,6 +202,7 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
     el("button", "変更を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, "訪問時の用件・集金");
+  bindEditorDraft(form, ["visitTasks", visit.patient_id, visit.visit_id, visit.visit_date, read.version, data.billing?.revision ?? null]);
   form.onsubmit = event => {
     event.preventDefault();
     const values = {...formValues(grid, spec), ...payment.values()};

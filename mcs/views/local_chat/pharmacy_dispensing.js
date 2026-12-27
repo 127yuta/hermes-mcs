@@ -300,6 +300,8 @@ function showDispensingBoard(options = {}) {
     action.controls.append(field("種別", kind), field("優先度", priority), field("配達予定日", delivery), field("関連訪問", visit));
     if (imported) action.controls.append(field("取込・読み取り後の作業", done));
     const changes = guardForm(action.controls, "調剤の指図");
+    done.dataset.noDraft = "true";
+    bindEditorDraft(action.controls, ["dispensingOrder", patient, rx.prescription_id, rx.version, "create"]);
     offerVisit(action.controls, episodes, visit, changes, valid);
     function controlsForExisting() {
       if (!action.controls.querySelector(".existing-order")) {
@@ -619,6 +621,7 @@ function showDispensingBoard(options = {}) {
         const draft = guardForm(editor, "関連訪問と配達予定", changed => {
           if (!changed && action.message.contains(resumeSchedule)) action.message.replaceChildren();
         });
+        bindEditorDraft(editor, ["dispensingSchedule", row.patient_id, row.prescription_id, id, row.version, row.current_digest]);
         if (!row.visit_id) offerVisit(editor, episodes, visit, draft, writable);
         const saveSchedule = button("予定を保存", () => {
           if (pendingSchedules.has(id)) return;

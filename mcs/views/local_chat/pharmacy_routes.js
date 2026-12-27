@@ -548,6 +548,7 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
       "直線距離を時速30km、別の地点への移動は最短5分で概算します。実際の道路や渋滞は反映しません。" :
       "道路の種類から移動時間を見積もります。渋滞や一時的な通行止めは反映しません。";};
     updateTravel(); mode.onchange = updateTravel;
+    mode.dataset.draftChange = "true";
     make = el("button", "ルートを提案", "button button-primary", {type: "submit"});
     let urgent = 0, list, params;
     const invalidate = () => {if (!saving) clearResult();};
@@ -569,6 +570,10 @@ function pharmacyRouteSuggestions(box, {date, staff, roads, current, restarted, 
       // Added activities are displayed as rows, not form fields.
       if (!dirty && activities.rows.childElementCount) trackEditor(controls, true, "訪問先の用件");
     });
+    // Patient choices and the associated timing belong to a live, permission-checked list.
+    if (picker) picker.box.dataset.noDraft = "true";
+    activities.box.dataset.noDraft = "true";
+    bindEditorDraft(controls, ["routeProposal", savedDay, savedStaff, substitute?.primary ?? null, substitute?.row?.patient_id ?? null]);
     const commitments = el("div");
     inputs.append(commitments, scheduleConference(data.date, data.staff_id, reload, {inRoute: true}), controls);
     function refresh(next, criteria) {

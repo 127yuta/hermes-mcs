@@ -37,7 +37,7 @@ function rxPaperAction(label, build) {
 }
 
 function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
-  {preview = null, inline = null, failure = null, guard = null, onReviewChanged = null} = {}) {
+  {preview = null, inline = null, failure = null, guard = null, onReviewChanged = null, draft = null, clock = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -51,6 +51,15 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
   const reset = guardForm(form, label, inline ? dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
   } : null);
+  if (draft) {
+    // Only the caller knows the identity and version. Constructing a request here would run submit logic.
+    for (const key of ["file_id", ...(op === "discharge.save" ? ["state"] : [])]) {
+      const input = grid.querySelector('[name="' + key + '"]');
+      if (input) input.dataset.noDraft = "true";
+    }
+    if (clock) grid.querySelector('[name="' + clock + '"]').dataset.draftClock = "true";
+    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)]);
+  }
   form.onsubmit = event => {
     event.preventDefault();
     const values = formValues(grid, spec);
@@ -76,7 +85,9 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
         reset();
         actions.message.textContent = "保存しました。";
         if (inline.once) actions.controls.disabled = true;
-        return inline.saved(record);
+        const result = inline.saved(record);
+        if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()]);
+        return result;
       } : null,
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&
         (!inline || inline.verify(record, body.values || body)) &&
@@ -214,9 +225,9 @@ function receiptEntry(row, reload, office) {
   const context = [["患者", row.name], ["受取", label]];
   node.append(rxPaperAction("残薬の指示を訂正", () => rxPaperForm("指示を訂正", "receipt.instruction",
     [RECEIPT_INSTRUCTION, ["reason", "訂正理由（必須）"]], row, reload,
-    values => ({...base, ...values}), [...context, ["訂正前", instruction]])));
+    values => ({...base, ...values}), [...context, ["訂正前", instruction]], {draft: [row.patient_id, base.id, base.expected_version]})));
   const reason = (text, op) => rxPaperAction(text, () => rxPaperForm(text, op,
-    [["reason", "理由（必須）"]], {}, reload, values => ({...base, ...values}), context));
+    [["reason", "理由（必須）"]], {}, reload, values => ({...base, ...values}), context, {draft: [row.patient_id, base.id, base.expected_version]}));
   if (row.prescription_id) node.append(reason("処方との紐付けを解除", "receipt.unlink"));
   else {
     if (office) {
@@ -235,7 +246,7 @@ function receiptEntry(row, reload, office) {
     }
     node.append(rxPaperAction("既存の処方に結ぶ", async () => rxPaperForm("処方に結ぶ", "receipt.link",
       [["prescription", "登録済みの処方（必須）", "select", await rxPaperChoices(row.patient_id)]],
-      {}, reload, values => ({...base, prescription: Number(values.prescription)}), context)));
+      {}, reload, values => ({...base, prescription: Number(values.prescription)}), context, {draft: [row.patient_id, base.id, base.expected_version]})));
   }
   node.append(reason("受取を取り消す", "receipt.cancel"));
   return node;
@@ -254,7 +265,7 @@ function pharmacyReceipts(patient, current) {
     ], {received_at: rxReceivedNow(), received_by: hc.actor}, reload, values => {
       if (values.channel.startsWith("visit_") !== Boolean(values.visit_id)) return "訪問で受け取った場合だけ、訪問を選択してください。";
       return {values: {...values, patient_id: patient, file_id: Number(values.file_id) || null, visit_id: Number(values.visit_id) || null, issued_on: values.issued_on || null}};
-    }, [rxPatient(patient)])));
+    }, [rxPatient(patient)], {draft: [patient, "create"], clock: "received_at"})));
 }
 
 // Refresh the list independently so another unfinished entry stays in place.
@@ -308,7 +319,8 @@ function visitEntryAssignment(visit, current, changed) {
     rxPaperForm("入力担当への引継ぎ", "work_item.assign", [["staff_id", item.title + "の担当（必須）", "staff"]],
       {staff_id: item.assignee_staff_id}, reload,
       values => ({id: item.work_item_id, expected_version: item.version, staff_id: values.staff_id}),
-      [rxPatient(patient), ["訪問", visitWhen(visit)]], {inline: {current, once: true,
+      [rxPatient(patient), ["訪問", visitWhen(visit)]], {
+        draft: [patient, visit.visit_id, visit.version, visit.visit_date, item.work_item_id, item.version], inline: {current, once: true,
         verify: (record, body) => record.patient_id === patient && record.episode_id === item.episode_id &&
           record.assignee_staff_id === body.staff_id &&
           record.visit_id === visit.visit_id && record.kind === "entry",
@@ -341,10 +353,12 @@ function visitReceipts(visit, current, changed) {
         changed, values => ({values: {...values, patient_id: patient, visit_id: visit.visit_id,
           received_by: hc.actor, file_id: Number(values.file_id) || null}}),
         [rxPatient(patient), ["訪問", visitWhen(visit)], ["受領者", staffLabel(hc.actor)]],
-        {inline: {...inline, verify: (row, values) => row.receipt_id > 0 && row.visit_id === visit.visit_id &&
+        {draft: [patient, "create", visit.visit_id, visit.version, visit.visit_date, run.episode?.version ?? null], clock: "received_at",
+          inline: {...inline, verify: (row, values) => row.receipt_id > 0 && row.visit_id === visit.visit_id &&
           row.channel === values.channel && row.received_by === values.received_by && row.received_at === values.received_at}});
       const select = form.querySelector('[name="channel"]');
-      const buttons = ["visit_physician", "visit_family"].map(key => {
+      const channels = ["visit_physician", "visit_family"];
+      const buttons = channels.map(key => {
         const button = el("button", spec[0][3][key], "button", {type: "button", "aria-pressed": "false"});
         button.style.minHeight = "44px";
         button.onclick = () => {
@@ -355,6 +369,10 @@ function visitReceipts(visit, current, changed) {
         return button;
       });
       select.parentNode.hidden = true;
+      select.addEventListener("input", () => {
+        for (const [index, node] of buttons.entries())
+          node.setAttribute("aria-pressed", String(select.value === channels[index]));
+      });
       const group = el("div", null, "", {role: "group", "aria-label": spec[0][1]}, buttons);
       group.style.display = "grid";
       group.style.gap = "8px";

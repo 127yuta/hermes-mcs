@@ -135,7 +135,10 @@ function dischargeEditor(patient, current, reload, header = null, entry = null) 
           !(values.received_on && values.document && values.document_version)) return "退院資料の名前・版・受領日を一緒に入力してください。";
       }
       return {root: entry?.root_id || null, expected_version: entry?.version || 0, values: {...values, patient_id: patient}};
-    }, [rxPatient(patient), ...(header ? [["退院の記録", dischargeName(header)]] : [])], {inline: {
+    }, [rxPatient(patient), ...(header ? [["退院の記録", dischargeName(header)]] : [])], {
+      draft: [patient, header?.root_id ?? null, header?.version ?? null, entry?.root_id ?? "create", entry?.version ?? 0,
+        header ? null : [...choices.references.values()].map(source => [source.source_id, source.row_key, source.source_version])],
+      inline: {
       current: valid, once: true, saved: reload, verify: row => row.patient_id === patient && (!entry || row.root_id === entry.root_id),
     }});
     if (header) {

@@ -335,6 +335,9 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   reset = guardForm(form, title, choiceData ? dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : record ? "下書き保存済み" : "";
   } : null);
+  const bindRecord = () => bindEditorDraft(form, ["visitRecord", patientId, visit.visit_id, visitVersion, visit.visit_date, visit.created_at,
+    record?.record_id ?? null, record?.version ?? 0, record?.status ?? "create"]);
+  bindRecord();
   none.onchange = () => {if (!none.checked) issues.unmark(fields.get("leftover"));};
   form.onsubmit = event => {
     event.preventDefault();
@@ -403,6 +406,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       onResult: async ({record: row}) => {
         acknowledge(times.box);
         times.row = row; visitVersion = row.version;
+        bindRecord();
         visit = {...visit, ...visitActualValues(row)};
         context.textContent = recordVisitLabel(visit);
         let result = {record};

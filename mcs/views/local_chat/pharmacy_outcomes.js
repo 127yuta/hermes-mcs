@@ -202,7 +202,11 @@ function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
       target_version: row.target_version, reflection_version: row.reflection_version, supersedes: old?.outcome_id ?? null,
       carryover_id: Number(carryover_id) || null, values: {...values, kind, precision: values.precision || "minute",
         use_id: Number(use_id) || null, prescription_id: line?.prescription_id ?? null, position: line?.position ?? null}};
-  }, [rxPatient(row.patient_id), ["提案", outcomeCaption(row)], ["内容", row.content]], {inline: {
+  }, [rxPatient(row.patient_id), ["提案", outcomeCaption(row)], ["内容", row.content]], {
+    clock: !old && kind !== "use" ? "observed_at" : null,
+    draft: [row.patient_id, row.inquiry_id, row.version, row.inquiry_version, kind, old?.outcome_id ?? "create",
+      fixedUse?.outcome_id ?? null, row.target_version ?? null, row.reflection_version ?? null],
+    inline: {
     current, once: true, saved: reload, verify: (record, values) => record.patient_id === row.patient_id &&
       record.inquiry_version === row.inquiry_version && record.actor === hc.actor && record.kind === kind &&
       record.prescription_id === values.prescription_id && record.position === values.position && record.result === values.result &&
@@ -216,6 +220,7 @@ function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
     const show = () => {picked.textContent = select.value ? choices[select.value] : "";};
     select.parentNode.after(picked);
     select.addEventListener("change", show);
+    select.dataset.draftChange = "true";
     show();
   }
   if (kind === "use") {
@@ -231,6 +236,7 @@ function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
       }
     };
     form.addEventListener("change", update);
+    for (const key of ["precision", "result", "source_kind"]) input(key).dataset.draftChange = "true";
     update();
   }
   return form;

@@ -327,6 +327,8 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
+  if (canDraft && materials.record) bindEditorDraft(form, ["visitReport", patientId, visit.visit_id, visit.version, visit.visit_date,
+    materials.record.record_id, materials.record.version, recipients.map(({entry}) => documentRecipientKey(entry))]);
   if (kept) {
     key.value = kept.message;
     for (const {entry, box} of recipients) box.checked = kept.selected.has(documentRecipientKey(entry));
@@ -958,7 +960,9 @@ function visitReportProvisions({patientId, refresh, changed, valid, message, ava
         el("label", null, "hc-field hc-check", {htmlFor: id}, pick, el("span", `確定 第${row.confirmed_version}版の提供を記録する`)),
         info,
         el("div", null, "output-filters", reviewField("方法（必須）", method), reviewField("渡した日（必須）", date)));
-      return {row, pick, method, date, set, legend, notice: info, reset: guardForm(set, "提供の記録")};
+      const reset = guardForm(set, "提供の記録");
+      bindEditorDraft(set, ["visitReportProvision", patientId, row.document_id, row.version, row.confirmed_version, row.digest, row.provided_on ?? null]);
+      return {row, pick, method, date, set, legend, notice: info, reset};
     });
     if (entries.length === next.length && next.every((entry, index) => entry === entries[index])) return;
     for (const entry of entries) if (!next.includes(entry)) entry.reset();

@@ -234,6 +234,8 @@ async function pharmacyVisitRun(row, current, stop) {
     }
     form.append(el("button", "同行の内容を保存", "button", {type: "submit"}));
     const reset = guardForm(form, "同行の内容", dirty => {message.textContent = dirty ? "保存できていません。" : "";});
+    bindEditorDraft(form, ["visitAccompany", row.patient_id, row.visit_id, row.version, row.visit_date, run.episode?.version ?? null,
+      a.state, a.external_id ?? null, a.organization_id ?? null]);
     form.onsubmit = event => {
       event.preventDefault();
       const next = {...a};

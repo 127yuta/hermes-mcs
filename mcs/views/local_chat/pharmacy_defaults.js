@@ -141,6 +141,7 @@ function rxDefaultForm(patientId, latest, source, reload, guard) {
       rxLabeled("コード", code), rxLabeled("薬名", name), rxLabeled("扱い", kind), rxLabeled("包外の理由", exclusion),
       rxLabeled("理由", why), rxLabeled("補足（その他のとき必須）", extra));
     code.required = name.required = true;
+    kind.dataset.draftChange = "true";
     kind.onchange = () => {
       const outside = kind.value === "exclude";
       exclusion.parentNode.hidden = why.required = !outside;
@@ -161,6 +162,7 @@ function rxDefaultForm(patientId, latest, source, reload, guard) {
   actions.controls.append(box);
   form.append(actions.box);
   const reset = guardForm(form, "いつもの調剤方法");
+  bindEditorDraft(form, ["prepDefault", patientId, latest?.revision ?? 0, source?.prescription_id ?? null, source?.version ?? null]);
   if (source) {
     for (const group of source.prep_groups || []) {
       if (group.kind === "one_pack") addPack(group);

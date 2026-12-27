@@ -265,6 +265,8 @@ function carePlanForm(patientId, plan, limits, reload) {
   actions.controls.append(conflicts, el("button", plan ? "変更内容を確認" : "下書きを確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, title);
+  const bindPlan = () => bindEditorDraft(form, ["carePlan", patientId, plan?.plan_id ?? null, plan?.version ?? 0, plan?.status ?? "create"]);
+  bindPlan();
   const latestPlan = async current => {
     const failed = "最新の計画を確認できませんでした。入力は残っています。もう一度、変更内容を確認してください。";
     try {
@@ -279,6 +281,7 @@ function carePlanForm(patientId, plan, limits, reload) {
       // Capture the server values for the leave guard before restoring local edits.
       for (const [key, input] of inputs) input.value = latest[key] || "";
       reset();
+      bindPlan();
       for (const [key, input] of inputs) input.value = values[key];
       unresolved = planConflicts(conflicts, inputs, original, latest);
       reset.compare();

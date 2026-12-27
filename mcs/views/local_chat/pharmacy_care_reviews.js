@@ -91,6 +91,7 @@ function careReviewForm(patient, data, reload, proof) {
     };
     input("coverage_id").closest(".hc-field").append(summary);
     input("coverage_id").addEventListener("change", details);
+    input("coverage_id").dataset.draftChange = "true";
     details();
     for (const [name] of spec) if (name !== "confirmed") {
       input(name).oninput = input(name).onchange = () => {checked.checked = false;};
@@ -100,6 +101,9 @@ function careReviewForm(patient, data, reload, proof) {
     el("button", "内容を確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, title);
+  if (proof) for (const [key] of CARE_PROOFS) input(key).dataset.noDraft = "true";
+  bindEditorDraft(form, ["careReview", patient.patient_id, proof ? "proof" : "application", data.billing?.revision ?? null,
+    periods.map(row => [row.coverage_id, row.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     const values = formValues(fields, spec), invalid = [];

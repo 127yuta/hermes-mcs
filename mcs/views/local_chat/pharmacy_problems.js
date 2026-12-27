@@ -111,6 +111,9 @@ function pharmacyProblems(patientId, current) {
       problemButton("戻る", () => move(reload), "text-button")));
     for (const input of form.querySelectorAll('[aria-required="true"]')) input.required = true;
     const resetDraft = guardForm(form, label);
+    if (spec.length && action !== "link") {
+      bindEditorDraft(form, ["pharmacyProblem", patientId, action, problem?.problem_id ?? "create", problem?.version ?? 0]);
+    }
     form.onsubmit = event => {
       event.preventDefault();
       const values = formValues(form, spec);
@@ -158,6 +161,7 @@ function pharmacyProblems(patientId, current) {
     adjust();
     start.value = problem?.started_on || "";
     precision.onchange = adjust;
+    precision.dataset.draftChange = "true";
     show(heading(problem ? "課題を訂正" : "課題を登録"), form);
     title.focus();
   }

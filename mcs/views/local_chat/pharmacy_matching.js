@@ -215,7 +215,7 @@ function inquiryReplyPicker(row, reload, context, spec, showSaved) {
           {answered_at: item.answered_at, answer_source: item.answer_source}, reload, values => {
             if (!current()) return WRITE_GUARD_MOVED;
             return {...base, ...values, reply_evidence: {patient_id: patient, key: item.key}};
-          }, context, {guard: current, onReviewChanged});
+          }, context, {guard: current, onReviewChanged, draft: [patient, row.inquiry_id, row.version, "reply", item.key]});
         for (const name of ["answered_at", "answer_source"]) form.querySelector('[name="' + name + '"]').readOnly = true;
         return form;
       }));
