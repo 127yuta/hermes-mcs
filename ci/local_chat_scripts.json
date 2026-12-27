@@ -6300,9 +6300,11 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "el",
      "fail",
      "kv",
+     "panelReads",
      "postTime",
      "readProblem",
      "reviewField"
@@ -6336,6 +6338,7 @@
      "VISIT_STATUS",
      "adder",
      "careRangeGuard",
+     "careScopeGuard",
      "hc",
      "hcPost",
      "kindLabel",

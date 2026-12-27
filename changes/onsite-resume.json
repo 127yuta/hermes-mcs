@@ -4,6 +4,7 @@
   "summary": "「訪問の順に開く」で予定を確認中に通信が途切れたときは、同じ画面の「もう一度確かめる」から続けられます。施設の巡回は選んだときに読み込みます。",
   "upgrade": "追加の設定は不要です。画面を閉じたり、担当や閲覧範囲、患者と部屋の紐付けが変わったりしたときは、訪問を選び直してください。",
   "details": [
+    "台帳で薬局の訪問記録の「下書きを編集」を開き、「選択肢を表示」を押すと、訪問と下書きを照合して現地と同じ選択肢を表示します。入力中の内容があれば、先に下書きを保存してください。「前回と同じ」を使えるのは服用、保管、支援の3項目です。前回の自由記述は写しません。",
     "患者シートで「直近の投稿」を開くと、原則として表示する3件だけを取得します。投稿時刻が不明な場合など、並び順を確かめる必要があるときは、従来どおり最大50件を照合します。通常のタイムラインの表示は変わりません。",
     "「訪問前の1枚」で「元の訪問記録を見る」を選ぶと、対象の記録だけを取得します。訂正などで内容が変わっていたら、最新の記録を確認してください。",
     "報告書の短縮案は、推論を始める直前にも取り消されていないか確かめます。すでに始まった推論は最後まで動くことがありますが、取り消した後は結果を使いません。",
@@ -16,5 +17,5 @@
     "薬局の「現地」では、患者の全履歴の代わりに対象の訪問記録と処方の違いを読みます。準備画面や患者の履歴で見られる内容は変わりません。録音の一覧は同じ訪問の下書きでも使います。",
     "訪問記録の入力欄を離れている間は、会話やメモから作成中の下書きの結果を入力欄に反映しません。欄に戻ると同じ依頼を確認します。ほかの端末でも使える推論は画面を離れても続きます。中止するには「やめる」を押してください。録音の同意、推論の上限、保存と確定の条件は変わりません。"
   ],
-  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js", "mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py", "mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_receipts.py", "mcs/homecare/pharmacy/pharmacy_visit_run.py", "mcs/views/local_chat/document_editor.js", "mcs/views/local_chat/app.js", "mcs/homecare/core/homecare_inference_runs.py", "mcs/views/local_chat_view.py", "mcs/views/local_chat/pharmacy_previsit.js"]
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js", "mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py", "mcs/views/local_chat/pharmacy_editor.js", "mcs/homecare/pharmacy/pharmacy_receipts.py", "mcs/homecare/pharmacy/pharmacy_visit_run.py", "mcs/views/local_chat/document_editor.js", "mcs/views/local_chat/app.js", "mcs/homecare/core/homecare_inference_runs.py", "mcs/views/local_chat_view.py", "mcs/views/local_chat/pharmacy_previsit.js", "mcs/views/local_chat/pharmacy_records.js"]
 }
