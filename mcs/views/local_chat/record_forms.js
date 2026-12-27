@@ -356,6 +356,11 @@ function requiredField(input, required) {
   input.setAttribute("aria-required", String(Boolean(required)));
 }
 
+function carePeriodNeedsReview(patient) {
+  return !patient.care_started_on && Boolean(patient.first_visit_on && patient.care_ended_on &&
+    patient.first_visit_on > patient.care_ended_on);
+}
+
 function setFormRequirements(form, kind, keypersons, current = () => null) {
   const input = key => form.querySelector(`[name="${key}"]`);
   if (kind === "patient") {
@@ -372,8 +377,19 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
       birth.addEventListener("input", refreshAge);
       refreshAge();
     }
-    const first = current()?.first_visit_on;
-    if (first) input("care_started_on")?.parentNode.firstChild.append(el("span", `（空欄なら初回の訪問日 ${longDay(first)}）`, "field-age"));
+    const first = current()?.first_visit_on, start = input("care_started_on"), end = input("care_ended_on");
+    if (first && start) {
+      const hint = el("span", "", "field-age", {role: "status"});
+      start.parentNode.firstChild.append(hint);
+      const explain = () => {
+        const period = {first_visit_on: first, care_started_on: start.value, care_ended_on: end?.value};
+        hint.textContent = carePeriodNeedsReview(period) ? `（要確認　初回の訪問日 ${longDay(first)} は終了日より後です）` :
+          `（空欄なら初回の訪問日 ${longDay(first)}）`;
+      };
+      start.addEventListener("input", explain);
+      end?.addEventListener("input", explain);
+      explain();
+    }
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));

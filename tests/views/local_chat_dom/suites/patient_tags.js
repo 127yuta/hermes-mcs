@@ -67,6 +67,14 @@ async function checkSheetCard() {
     const own = sandbox.patientTagCard({...patient, tags: [], care_started_on: "2026-01-05", care_ended_on: "2026-06-30"}, () => true);
     assert.match(content(own), /タグ未登録[\s\S]*2026年1月5日[\s\S]*2026年6月30日/);
     assert.doesNotMatch(content(own), /初回の訪問日|該当なし/);
+    const ended = {...patient, care_ended_on: "2026-11-30"};
+    const conflict = sandbox.patientTagCard(ended, () => true);
+    assert.match(content(conflict), /開始日\s*要確認[\s\S]*初回の訪問日\s*2026年12月3日[\s\S]*終了日\s*2026年11月30日/);
+    assert.doesNotMatch(content(conflict), /開始日\s*2026/);
+    for (const valid of [{...ended, first_visit_on: null}, {...ended, first_visit_on: ended.care_ended_on},
+      {...ended, care_started_on: "2026-11-01"}, {...ended, care_ended_on: null}]) {
+      assert.doesNotMatch(content(sandbox.patientTagCard(valid, () => true)), /要確認/);
+    }
 
     button(box, "タグを変更").onclick(); await settle();
     assert.deepEqual(h.asked, [["hc/patient-tags", {patient: 7}]]);

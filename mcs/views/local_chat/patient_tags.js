@@ -76,6 +76,10 @@ function patientTagEditor(patientId, saved, current) {
 
 // The first visit stands in for a start date nobody entered. It is labelled so and never written to the register.
 function carePeriod(patient) {
+  if (carePeriodNeedsReview(patient)) {
+    return [["開始日", "要確認（初回の訪問日が終了日より後です）"],
+      ["初回の訪問日", longDay(patient.first_visit_on)], ["終了日", longDay(patient.care_ended_on)]];
+  }
   const start = patient.care_started_on ? longDay(patient.care_started_on) :
     patient.first_visit_on ? `${longDay(patient.first_visit_on)}（初回の訪問日）` : null;
   return [["開始日", start], ["終了日", patient.care_ended_on && longDay(patient.care_ended_on)]].filter(([, value]) => value);

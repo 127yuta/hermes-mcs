@@ -605,6 +605,14 @@ async function checkRecordProblems() {
       {value, id, maxLength: -1, type: key === "birth_date" ? "date" : "text", tagName: "INPUT"}, "項目");
     assert.match(issue("birth_date", "2999-01-01"), /1900年1月1日から今日まで/);
     // Without a start date, the end is compared with the first visit.
+    const periodForm = run('recordForm("patient", PATIENT_FORM, {patient_id: 7, version: 1, first_visit_on: "2026-11-08", care_ended_on: "2026-11-05"}, () => {}, {groups: PATIENT_GROUPS})');
+    const start = periodForm.querySelector('[name="care_started_on"]');
+    const end = periodForm.querySelector('[name="care_ended_on"]');
+    const label = start.parentNode.firstChild;
+    assert.match(content(label), /要確認.*初回の訪問日.*11月8日/);
+    end.value = "2026-11-08"; end.listeners.input({target: end});
+    assert.doesNotMatch(content(label), /要確認/);
+    assert.match(content(label), /空欄なら初回の訪問日/);
     const early = () => run("recordIssueText")({code: "invalid_fields", fields: ["care_ended_on"]}, "care_ended_on", field("care_ended_on"), "終了日");
     field("care_ended_on").value = "2026-01-05"; field("care_started_on").value = "";
     assert.equal(early(), "終了日は初回の訪問日以降の日付を選んでください。");
