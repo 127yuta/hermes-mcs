@@ -342,6 +342,25 @@ async function checkSoundThatMayNotBeHeard() {
 async function checkOpenBringsOneStatementIntoView() {
   const saved = keep(), reads = [], field = document.createElement("textarea");
   try {
+    // A second device can finish transcription after the first empty read.
+    fakeBoard(reads, {recordings: []});
+    const shared = await shown(saved);
+    assert.equal(shared.box.hidden, true);
+    const ref = {audio_id: 5, version: 2, segment: 1};
+    fakeBoard(reads);
+    assert.equal(await shared.open(ref), true);
+    assert.equal(document.activeElement.dataset.n, "1");
+    assert.equal(reads.filter(row => row.path === "hc/transcript").length, 2);
+    fakeBoard(reads, {recordings: []});
+    assert.equal(await shared.open({...ref, version: 3}), false);
+    assert.equal(shared.box.hidden, false);
+    assert.match(content(shared.box), /会話の文字が新しくなりました/);
+    assert.equal(reads.filter(row => row.path === "hc/transcript").length, 3);
+    sandbox.api = async () => {throw new Error("synthetic offline");};
+    assert.equal(await shared.open(ref), false);
+    assert.equal(shared.box.hidden, false);
+    assert.match(content(shared.box), /読み込めませんでした/);
+    shared.box.remove();
     const many = Array.from({length: 150}, (_, n) => ({n, start_sample: n * 16000, end_sample: n * 16000 + 8000, text: `合成薬${n}を朝に`}));
     fakeBoard(reads, {segments: many});
     const handle = await shown(saved);

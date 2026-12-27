@@ -371,27 +371,39 @@ function visitTranscript(visit, patient) {
   // marked. False when it is not there any more. Only the latest ref draws and moves the focus: one that was still
   // being read when a newer came is dropped.
   let opening = 0;
-  async function open(ref) {
+  async function open(ref, active = () => true) {
     const turn = ++opening;
     const back = document.activeElement;
-    const drawn = await (loaded || reload());
-    // Not read (no sign-in, or the read failed): what the list says stays as it is.
-    if (turn !== opening || !drawn) return false;
-    const item = drawn?.find(entry => entry.row.audio_id === ref.audio_id);
-    if (!item || item.row.state !== "ready" || item.row.version !== ref.version) {
-      say(TRANSCRIPT_CHANGED);
+    const current = () => turn === opening && box.isConnected && active();
+    const find = rows => rows?.find(({row}) => row.audio_id === ref.audio_id &&
+      row.state === "ready" && row.version === ref.version);
+    const problem = text => {
+      box.hidden = false;
+      say(text);
+      message.scrollIntoView({block: "center"});
+      message.focus({preventScroll: true});
       return false;
+    };
+    let drawn = await (loaded || reload());
+    if (!current()) return false;
+    let item = find(drawn);
+    // A recording can be added or finished on another device. Check once on
+    // demand, keeping the same list and the sign-in message on denied reads.
+    if (!item && message.textContent !== TRANSCRIPT_SIGN_IN) {
+      say("");
+      drawn = await reload();
+      if (!current()) return false;
+      item = find(drawn);
     }
+    if (!item) return problem(drawn ? TRANSCRIPT_CHANGED :
+      message.textContent || "会話の文字を読み込めませんでした。もう一度、元の発言を開いてください。");
     while (!item.items.some(segment => segment.n === ref.segment) && item.next != null && item.next < ref.segment) {
       // A newer pointer came: this one reads no further page.
-      if (turn !== opening || !await more(item, turn) || turn !== opening) return false;
+      if (!current() || !await more(item, turn) || !current()) return false;
     }
-    if (turn !== opening) return false;
+    if (!current() || !item.current()) return false;
     const segment = item.items.find(entry => entry.n === ref.segment);
-    if (!segment) {
-      say(TRANSCRIPT_CHANGED);
-      return false;
-    }
+    if (!segment) return problem(TRANSCRIPT_CHANGED);
     const placed = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.end > ref.start;
     const li = drawSegment(item, segment, placed ? {start: ref.start, end: ref.end}
       : {start: 0, end: Array.from(segment.text).length});

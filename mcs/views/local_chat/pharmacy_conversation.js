@@ -80,9 +80,10 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const link = (ref, input, label = "元の発言") => {
     const button = el("button", label, "text-button", {type: "button"});
     button.onclick = () => {
-      if (!box.isConnected || hc.actor !== actor) return;
+      const active = () => current() && shown() && button.isConnected;
+      if (!active()) return;
       (input || button).focus();
-      return transcript.open(ref);
+      return transcript.open(ref, active);
     };
     return button;
   };
