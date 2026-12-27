@@ -31,6 +31,7 @@ function patientTagEditor(patientId, saved, current) {
     const set = el("fieldset", null, "hc-field hc-checks", el("legend", `タグ（${data.limit}個まで）`));
     for (const tag of data.choices) {
       const box = el("input", null, "", {type: "checkbox", name: "tag", value: String(tag.tag_id)});
+      box.setAttribute("data-draft-choice", "");
       box.checked = data.tag_ids.includes(tag.tag_id);
       const notes = [tag.visibility === "visit_sheet_only" && "訪問票だけ", !tag.active && "無効"].filter(Boolean);
       set.append(el("label", null, "", box, el("span", tag.name + (notes.length ? `（${notes.join("・")}）` : ""))));
@@ -38,6 +39,7 @@ function patientTagEditor(patientId, saved, current) {
     const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
     const save = el("button", "保存", "button button-primary", {type: "submit"});
     const node = el("form", null, "hc-form", set, save, message), reset = guardForm(node, "タグ");
+    bindEditorDraft(node, ["patientTags", patientId, data.revision]);
     const tell = text => {delete message.dataset.tone; message.textContent = text; message.focus();};
     node.onsubmit = async event => {
       event.preventDefault();

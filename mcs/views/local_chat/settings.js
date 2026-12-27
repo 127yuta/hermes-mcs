@@ -298,6 +298,8 @@ async function showOfficeSettings(savedKey = null) {
         control.oninput = () => {unset.checked = false;};
         input.append(el("label", null, "hc-field hc-check", unset, el("span", "未設定に戻す")));
       }
+      if (!editable || meta.security_sensitive) input.setAttribute("data-no-draft", "");
+      else for (const field of input.querySelectorAll('input[type="checkbox"]')) field.setAttribute("data-draft-choice", "");
       controls.set(key, {control, meta, editable, unset});
       const badges = el("span", null, "chips");
       if (meta.invalid) {
@@ -337,6 +339,8 @@ async function showOfficeSettings(savedKey = null) {
     saveBtn.disabled = !dirty;
     resetBtn.disabled = !dirty;
   });
+  if (isAdmin) bindEditorDraft(form, ["officeSettings", [...controls]
+    .filter(([, item]) => item.editable && !item.meta.security_sensitive).map(([key, item]) => [key, item.meta.version])]);
 
   resetBtn.onclick = () => {
     const first = changedField.get(form);

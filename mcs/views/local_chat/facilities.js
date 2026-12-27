@@ -706,6 +706,8 @@ function unitForm(facility, unit, reload) {
   save.controls.append(el("div", null, "hc-form", nameField, orderField), el("button", label, "button button-primary", {type: "submit"}));
   form.append(save.box);
   const clearDraft = guardForm(form, "ユニット");
+  bindEditorDraft(form, ["facilityUnit", facility.facility_id, facility.version,
+    unit ? "edit" : "new", unit?.unit_id, unit?.version, unit?.active]);
   form.onsubmit = event => {
     event.preventDefault();
     const values = {name: name.value.trim(), sort_order: order.value ? Number(order.value) : null};
@@ -775,6 +777,8 @@ function facilityCandidateCard(group) {
   const count = el("p", "", "hc-quiet", {role: "status"});
   const picks = group.patients.map(patient => {
     const check = el("input", null, "", {type: "checkbox", checked: false});
+    check.setAttribute("data-draft-choice", "");
+    check.setAttribute("data-draft-change", "");
     const who = patientRef(patient)[1];
     const label = el("label", null, "candidate-pick", check, el("span", who));
     const info = el("div", null, "resident-info", label, el("p", patient.residence || "建物・部屋の記入なし", "hc-quiet"));
@@ -796,6 +800,7 @@ function facilityCandidateCard(group) {
     el("div", null, "hc-form", place, wing, start), list, count, submit);
   form.append(save.box);
   const clearDraft = guardForm(form, "施設と入居者の登録");
+  bindEditorDraft(form, ["facilityImport", "new", group.patients.map(row => [row.patient_id, row.version])]);
   counted();
   form.onsubmit = event => {
     event.preventDefault(); counted();

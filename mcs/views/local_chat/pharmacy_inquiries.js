@@ -186,7 +186,7 @@ function inquiryEntry(row, reload) {
   }
   if (contactsEnabled() && canWriteNonclinical() && ["draft", "sent"].includes(row.status)) {
     node.append(rxPaperAction("伝える文面を作る", () =>
-      contactTextPanel(row.patient_id, "pharmacy.proposal", {drug: row.target_drug, proposal: row.content})));
+      contactTextPanel(row.patient_id, "pharmacy.proposal", {drug: row.target_drug, proposal: row.content}, row.inquiry_id, row.version, row.visit_id)));
   }
   if (["draft", "sent"].includes(row.status)) action("記録を取り消す", "withdraw", [["reason", "取消理由（必須）"]]);
   if (row.kind === "proposal" && row.sent_at) node.append(proposalOutcomes(row));

@@ -42,6 +42,8 @@ function residencyForm(facility, patients, stay, reload) {
   save.controls.append(grid, el("button", action, "button button-primary", {type: "submit"}));
   form.append(save.box);
   const clearDraft = guardForm(form, stay ? "入居の変更" : "入居の登録");
+  bindEditorDraft(form, ["residency", facility.facility_id, facility.version, stay ? "edit" : "new",
+    stay?.residency_id, stay?.version, stay?.patient_id, stay ? null : patients.map(row => [row.patient_id, row.version])]);
   form.onsubmit = event => {
     event.preventDefault();
     const person = stay || patients.find(row => row.patient_id === Number(select.value));
@@ -73,6 +75,8 @@ function departureForm(facility, stay, reload) {
     end, el("button", "退去の内容を確認", "button", {type: "submit"}));
   form.append(save.box);
   const clearDraft = guardForm(form, "退去の記録");
+  bindEditorDraft(form, ["residencyEnd", facility.facility_id, facility.version,
+    stay.residency_id, stay.version, stay.patient_id]);
   form.onsubmit = event => {
     event.preventDefault();
     if (!last.value || last.value < stay.started_on) {

@@ -106,6 +106,7 @@ function staffForm(person, refresh, first = false) {
   input("name").maxLength = 60; input("kana").maxLength = 60;
   input("name").required = true;
   const login = input("tailscale_login");
+  for (const field of [login, input("admin"), input("active")]) field?.setAttribute("data-no-draft", "");
   login.maxLength = 254; login.minLength = 3; login.autocapitalize = "none"; login.spellcheck = false;
   if (self) {
     input("admin").disabled = input("active").disabled = true;
@@ -587,6 +588,7 @@ function staffAssignmentForm(person, type, reload) {
   const name = identity ? "外部ID" : "当番";
   const form = el("form", null, "staff-assignment-form");
   const clearDraft = guardForm(form, name);
+  if (!identity) bindEditorDraft(form, ["staffDuty", person.staff_id, person.version, "new"]);
   const problems = formProblems(form);
   const save = recordActions(`${name}の登録`, () => leaveEditors(form, reload));
   const valuesFor = identity ? identityFields(save.controls) : dutyFields(save.controls);
@@ -718,12 +720,14 @@ function staffAvailability(person, manage, reload) {
     const activeDays = new Set(String(stored.weekdays || "").split(",").filter(Boolean));
     const form = el("form", null, "hc-form staff-availability-form");
     const clearDraft = guardForm(form, "稼働予定");
+    if (canEdit) bindEditorDraft(form, ["staffAvailability", person.staff_id, person.version, stored.version ?? 0]);
     const problems = formProblems(form);
     const save = recordActions("稼働予定の保存", () => leaveEditors(form, reload));
 
     const daysBox = el("fieldset", null, "hc-group", el("legend", "稼働曜日（1日以上選択）"));
     const dayChecks = AVAILABILITY_WEEKDAYS.map(([code, label]) => {
       const box = el("input", null, "", {type: "checkbox", value: code, checked: activeDays.has(code), disabled: !canEdit});
+      box.setAttribute("data-draft-choice", "");
       daysBox.append(el("label", null, "hc-check", box, el("span", label)));
       return {code, label, box};
     });

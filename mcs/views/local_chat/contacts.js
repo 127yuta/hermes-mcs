@@ -65,20 +65,26 @@ function contactText(patientId, recipient, code, defaults = {}) {
 }
 
 // A text started from another record, such as a proposal: only the recipients it may go to are offered.
-async function contactTextPanel(patientId, code, defaults) {
+async function contactTextPanel(patientId, code, defaults, inquiryId, version, visitId) {
   const {recipients} = await readContacts(patientId);
   const offered = recipients.filter(row => hc.meta.contact_purposes[code]?.groups.includes(row.group));
   if (!offered.length) return el("p", "伝える相手の登録がありません。患者の「関係機関」に担当者を登録してください。", "hc-quiet");
   const choice = field(["recipient", "相手", "select", contactChoices(offered)], contactKey(offered[0]), "contact-text");
   const host = el("div"), select = choice.querySelector("select");
   const draw = () => {
-    const box = contactText(patientId, offered.find(row => contactKey(row) === select.value), code, defaults);
+    const recipient = offered.find(row => contactKey(row) === select.value);
+    const box = contactText(patientId, recipient, code, defaults);
+    bindEditorDraft(box.querySelector(".work-fields"), ["contactText", patientId, code, inquiryId, version, visitId,
+      recipient.kind, recipient.id]);
     box.open = true;
     host.replaceChildren(box);
   };
   select.onchange = draw;
+  const recipientField = el("div", null, "", choice);
+  select.setAttribute("data-draft-change", "");
+  bindEditorDraft(recipientField, ["contactRecipient", patientId, code, inquiryId, version, visitId]);
   draw();
-  return el("div", null, "contact-text-panel", choice, host);
+  return el("div", null, "contact-text-panel", recipientField, host);
 }
 
 // One contact. ``thread`` continues a matter: its purpose stays, and the last recipient, assignee and deadline are kept.
@@ -114,9 +120,16 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
     [el("p", "訪問の日時を伝えた連絡は、その訪問の「連絡を記録」から記録します。", "hc-quiet")]), grid, phone, text,
     el("button", label, "button button-primary", {type: "submit"}));
   form.append(actions.box);
+  const contactIdentity = [id, patient.version, last ? "continue" : "new",
+    thread?.thread_id, last?.contact_id, notice?.notice_id, notice?.visit_id];
+  input("contacted_at").setAttribute("data-draft-clock", "");
   const reset = guardForm(form, label);
+  bindEditorDraft(form, ["patientContact", ...contactIdentity]);
+  for (const key of ["recipient", "purpose", "direction", "result"]) input(key)?.setAttribute("data-draft-change", "");
   const showRecipient = () => {
     const person = recipient(), box = person && contactText(id, person, purpose());
+    if (box) bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
+      purpose(), person.kind, person.id]);
     phone.replaceChildren(...(person ? [withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : [])] : []));
     text.replaceChildren(...(box ? [box] : []));
     reset.compare();
@@ -280,7 +293,12 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
     results, decide, move, ...(earlier.length ? [contactHistory(earlier)] : []));
   form.append(actions.box);
   others.querySelector('[name="memo"]').maxLength = 200;
+  input("contacted_at").setAttribute("data-draft-clock", "");
   const reset = guardForm(form, label);
+  bindEditorDraft(form, ["visitContact", patientId, visit ? "visit" : "round", visit?.visit_id, visit?.version,
+    round?.round_id, round?.version, round?.visits_digest, last?.contact_id, Boolean(fixed),
+    planned.map(row => [row.patient_id, row.visit_id, row.version])]);
+  input("recipient").setAttribute("data-draft-change", "");
   input("recipient").addEventListener("change", showPhone);
   showPhone(); reset();
   form.onsubmit = event => event.preventDefault();

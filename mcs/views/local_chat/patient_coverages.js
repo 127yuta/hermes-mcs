@@ -65,6 +65,7 @@ function periodForm(patientId, reload, data, type, {row = null, endOnly = false,
       inputs.care_level.disabled = !care;
       inputs.care_level.parentNode.hidden = !care;
     };
+    inputs.kind.setAttribute("data-draft-change", "");
     inputs.kind.onchange = update; update();
   }
   const check = el("button", "内容を確認", "button button-primary", {type: "submit"});
@@ -77,6 +78,9 @@ function periodForm(patientId, reload, data, type, {row = null, endOnly = false,
     "新しい証に切り替えるときは、前の期間に終了日を入れ、「＋ 保険の期間を登録する」で新しい期間を追加してください。", "hc-quiet"));
   form.append(issues.summary, box);
   const reset = guardForm(form, title);
+  bindEditorDraft(form, ["patientPeriod", patientId, person?.version, type === COVERAGE_PERIOD ? "core" : "pharmacy",
+    insurance ? "coverage" : "exception",
+    endOnly ? "end" : row ? "edit" : "new", row?.coverage_id ?? row?.exception_id, row?.version]);
   form.onsubmit = event => {
     event.preventDefault();
     const problems = [], values = formValues(form, spec);

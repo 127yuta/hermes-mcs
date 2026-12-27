@@ -452,10 +452,13 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
     org.value = kept ? id : "";
     if (!kept) choose();
   }
+  for (const field of [relation, org, contact]) field.setAttribute("data-draft-change", "");
   org.onchange = choose; contact.onchange = contactHint;
   search.oninput = () => filter(org.value);
   filter("");
   const reset = guardForm(form, "関係機関の紐付け");
+  bindEditorDraft(form, ["organizationLink", patient.patient_id, patient.version, "new",
+    (links() || []).map(row => [row.link_id, row.version]), directory.items.map(row => [row.organization_id, row.version])]);
   function create(target) {
     const back = el("button", "紐付けに戻る", "text-button", {type: "button"});
     const close = () => {
@@ -517,6 +520,7 @@ function organizationLinkForm(patient, directory, {links, close: complete, reloa
 function organizationEditForm(directory, org, saved) {
   const form = el("form", null, "hc-form organization-edit-form");
   const clearDraft = guardForm(form, "関係機関の編集");
+  bindEditorDraft(form, ["organizationEdit", org.organization_id, org.version]);
   const problems = formProblems(form);
   const actions = recordActions("関係機関の変更", () => leaveEditors(form, saved));
   const spec = [
@@ -579,6 +583,7 @@ function organizationEditForm(directory, org, saved) {
 function organizationContactEditForm(org, contact, saved) {
   const form = el("form", null, "hc-form organization-contact-edit");
   const clearDraft = guardForm(form, "担当者の編集");
+  bindEditorDraft(form, ["organizationContactEdit", org.organization_id, org.version, contact.contact_id, contact.version]);
   const actions = recordActions("担当者の変更", () => leaveEditors(form, saved));
   const spec = [
     ["name", "担当者名"], ["role", "職種・窓口"], ["phone", "電話", "tel"],

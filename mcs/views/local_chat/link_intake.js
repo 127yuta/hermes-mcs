@@ -31,6 +31,7 @@ function levelFields(first) {
   level.value = first;
   const daysField = reviewField("再確認までの日数（1〜365）", days);
   const sync = () => {daysField.hidden = !level.value || level.value === "all";};
+  level.setAttribute("data-draft-change", "");
   level.addEventListener("change", sync); sync();
   const problem = () => {
     const value = Number(days.value);
@@ -157,11 +158,14 @@ function acceptRoomForm(room, patients, current) {
       .map(row => el("option", staffOptionLabel(row), "", {value: String(row.staff_id)})));
     staff.value = "";
   };
+  for (const field of [target, patient, role]) field.setAttribute("data-draft-change", "");
   target.addEventListener("change", sync); role.addEventListener("change", syncStaff); sync(); syncStaff();
   form.append(problems.summary, choice, who, comparison, ...fresh, roleBox, staffBox, ...(levels ? levels.nodes : []),
     reviewField("理由（通知レベルを変えるときは必須）", reason),
     el("p", levels ? notifyImmediateNotice : "通知レベルは、職員としてログインすると変更できます。", "hc-note"), submit, results, outcome);
   const resetDraft = guardForm(form, "部屋の受け入れ");
+  bindEditorDraft(form, ["roomIntake", roomIds(room), room.revision, room.intake_revision, room.notify_levels,
+    patients.map(row => [row.patient_id, row.expected_patient_version, row.expected_history])]);
   const live = () => current() && form.isConnected && hc.scope === "all";
   const lock = locked => lockIntake(form, submit, locked);
   // A create whose answer was lost is sent again only as the same request, which the server stores once.
@@ -395,11 +399,17 @@ function quietCard(quiet, current) {
     sync();
     if (on && taken < total) count.textContent = `先頭の${taken}室を選びました（全${total}室）。`;
   };
-  for (const {box} of checks) box.addEventListener("change", sync);
+  for (const {box} of checks) {
+    box.setAttribute("data-draft-choice", "");
+    box.setAttribute("data-draft-change", "");
+    box.addEventListener("change", sync);
+  }
   sync();
   form.append(all, el("div", null, "file-list", list), count, el("div", null, "notify-level-form", problems.summary, ...levels.nodes,
     reviewField("理由（必須・記録に残ります）", reason), el("p", notifyImmediateNotice, "hc-note"), submit, outcome));
   const resetDraft = guardForm(form, "通知レベルの変更");
+  bindEditorDraft(form, ["roomNotifications", quiet.days, quiet.rooms.map(room =>
+    [roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.notify_levels])]);
   const live = () => current() && form.isConnected && hc.scope === "all";
   const lock = locked => lockIntake(form, submit, locked);
   form.onsubmit = async event => {

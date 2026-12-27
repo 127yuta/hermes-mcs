@@ -107,6 +107,7 @@ function mcsLink(box, data, reload) {
   const problems = formProblems(manual);
   manual.append(problems.summary, fieldBox, submit);
   const clear = guardForm(manual, "MCS の部屋ID");
+  bindEditorDraft(manual, ["patientRoom", patient.patient_id, patient.version, data.history[0]?.link_id || 0]);
   const propose = project => actions.submit(async () => {
     let room;
     try {
@@ -198,9 +199,11 @@ function careTeam(box, {patient, team}, reload) {
       "必要な資格を持つ在籍中の職員がいません。";
     note.hidden = !note.textContent;
   };
+  role.setAttribute("data-draft-change", "");
   role.addEventListener("change", sync); sync(); person.required = true;
   form.append(roleBox, personBox, send, note); actions.controls.append(form);
   const clear = guardForm(form, "ケアチーム");
+  bindEditorDraft(form, ["careTeam", patient.patient_id, patient.version, team.map(row => row.assignment_id)]);
   form.onsubmit = event => {
     event.preventDefault();
     if (!person.value || send.disabled) return;
