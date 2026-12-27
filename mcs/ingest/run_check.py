@@ -1282,6 +1282,13 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     """Stage ORDER of one tick after its run row exists: fetch, periodic-summary
     issue, jobs, a cheap same-slot summary check, derive, delivery, summaries,
     semantic, metadata, housekeeping, finish, post-finish backup validation and the health write."""
+    # A temporary settings read failure is not an operator decision to discard the comparison.
+    if cfg and cfg.get("care_team_metadata") is not True:
+        import member_observations
+        import notify_cards
+        with ledger.db:
+            if member_observations.disable_team(ledger.db):
+                notify_cards.mark_snapshot_dirty(ledger.db)
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)
@@ -1345,9 +1352,11 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     clinical = cfg.get("clinical_metadata") is True
     members = cfg.get("care_team_metadata") is True
     if args.jobs_only and (clinical or members) and not _code_changed(result) and not result.get("account_mismatch"):
+        import mcs_account
         import project_metadata
         result.update(project_metadata.sync_scheduled_metadata(
             ledger, adapter, clinical=clinical, members=members, deadline=deadline,
+            account_id=mcs_account.resolve_account(cfg)[0] if checked_session else None,
             checked_session=checked_session, current=lambda: not _code_changed(result)))
     _require_closed_transaction(ledger, result)
     # optional, but a slow MCS can spend every tick's budget on unread

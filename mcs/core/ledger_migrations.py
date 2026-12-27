@@ -378,6 +378,8 @@ def _migrate_body(db, cols, old_version: int):
                 "ADD COLUMN withdrawn_at REAL")
     _install_stats_triggers(db)
     _install_message_acquisition(db)
+    from member_observations import install_tx
+    install_tx(db)
 
     return rebuilt_cards
 

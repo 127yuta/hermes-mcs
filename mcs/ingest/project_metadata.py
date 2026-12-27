@@ -7,7 +7,7 @@ M2MZSSUK (observation services at 23700..25300, value formatter at 180200),
 4WFEVJDT / IGJY24TN (group consultation lists). These are client contracts,
 not proof of server-side read/session preservation.
 
-No publication, extraction, patient-group association or new schema. The only
+No publication, extraction or patient-group association. The only
 scheduled caller is run_check's jobs-only run. Clinical and directory reads
 have separate opt-ins, storage and a shared transport budget.
 sync_metadata requires enabled=True and resolves project/karte from the ledger.
@@ -31,6 +31,7 @@ if __name__ == "__main__":
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import _mcs_path  # noqa: F401
 
+import member_observations
 import patient_channels
 from mcs_contract import MCSError, SchemaError, valid_id as _valid_id
 from project_metadata_contract import (collection_rows, ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND, CLINICAL_DATASETS, DATASETS, FETCH_ERROR_KINDS, JSON, MAX_ROWS, MAX_VALUE_ROWS, MetadataFetch, SCOPED_DATASETS, attempt_state, clinical_definition_fingerprint, metadata_target, normalize_rows)
@@ -452,7 +453,7 @@ def _directory_attempts(db, project=None):
     return attempts
 
 
-def _directory_walk(ledger, client, pid, binding, guard):
+def _directory_walk(ledger, client, pid, binding, guard, account_id=None, remaining=None):
     """Commit a failed-by-default attempt before the first GET, then append the checked outcome."""
     db = ledger.db
 
@@ -461,9 +462,18 @@ def _directory_walk(ledger, client, pid, binding, guard):
         if _directory_rooms(db, pid).get(pid) != binding:
             raise _ClinicalHold("scope_changed")
 
+    reported_counts = set()
+
     def get(path, params, *, extend_session):
         check_room()
-        return client._get(path, params, extend_session=False, retries=0, cached_only=True)
+        raw = client._get(path, params, extend_session=False, retries=0, cached_only=True)
+        for source, key in ((raw, "count"), (raw.get("paginate"), "total_entries")):
+            if isinstance(source, dict) and key in source:
+                value = source[key]
+                if type(value) is not int or value < 0:
+                    raise SchemaError("directory: invalid count")
+                reported_counts.add(value)
+        return raw
 
     def append():
         return ledger.artifact_add_tx(CARE_TEAM_DIRECTORY_KIND, json.dumps(
@@ -472,8 +482,10 @@ def _directory_walk(ledger, client, pid, binding, guard):
     with db:
         db.execute("BEGIN IMMEDIATE")
         check_room()
-        _, previous = _directory_attempts(db, pid).get(pid, (None, -math.inf))
+        prior_id, previous = _directory_attempts(db, pid).get(pid, (None, -math.inf))
         now = time.time()
+        if remaining is not None:
+            remaining.discard(pid)
         if now - previous < CLINICAL_REFRESH_S:
             return None
         payload = {"contract": "project-metadata/1", "dataset": "care_team", "scope": "project",
@@ -481,8 +493,12 @@ def _directory_walk(ledger, client, pid, binding, guard):
                    "karte_id": binding[0], "project_type": binding[1], "names_retained": False,
                    "complete": False, "reason": "fetch_error", "rows": [], "pages": 0,
                    "timestamp": None, "http_status": None, "definition": None}
-        claim = append()
+        claim = member_observations.start_tx(db, payload, account_id, prior_id, append)
     result = fetch_metadata(get, "care_team", pid, max_pages=5, per_page=50)
+    if result["complete"] and reported_counts and reported_counts != {len(result["rows"])}:
+        result.update(complete=False, reason="schema_error", rows=[])
+    payload["attempt_finished_at"] = time.time()
+    payload["explicit_zero"] = result["complete"] and reported_counts == {0}
     # A transport refusal stops both readers, even if the room or deadline
     # changes before we can append the outcome. The initial claim then stands.
     stop = None
@@ -497,14 +513,14 @@ def _directory_walk(ledger, client, pid, binding, guard):
             if _directory_attempts(db, pid).get(pid, (None,))[0] != claim:
                 raise _ClinicalHold("superseded")
             payload.update(result)
-            append()
+            member_observations.finish_tx(db, payload, claim, append())
     except _ClinicalHold:
         if stop is None:
             raise
     return result["complete"], stop
 
 
-def _sync_directory(ledger, adapter, checked_session, current, until, cap):
+def _sync_directory(ledger, adapter, checked_session, current, until, cap, account_id=None):
     """Walk overdue rooms oldest first, reserving enough GETs for every page of a room."""
     from mcs_adapter import RATE_LIMIT_STOP
 
@@ -528,22 +544,28 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap):
         if time.monotonic() >= until:
             raise _ClinicalHold("deadline")
 
+    started = time.time()
+    tick = time.monotonic()
+    rooms = {}
+    remaining = set()
     try:
         guard()
         due = []
         attempts = _directory_attempts(ledger.db)
-        for pid, binding in _directory_rooms(ledger.db).items():
-            if time.monotonic() >= until:
-                raise _ClinicalHold("deadline")
+        rooms = _directory_rooms(ledger.db)
+        for pid, binding in rooms.items():
             _, previous = attempts.get(pid, (None, -math.inf))
-            if time.time() - previous >= CLINICAL_REFRESH_S:
+            if started - previous >= CLINICAL_REFRESH_S:
                 due.append((previous, pid, binding))
+                remaining.add(pid)
+        if time.monotonic() >= until:
+            raise _ClinicalHold("deadline")
         for _, pid, binding in sorted(due):
             if cap - stats["requests"] < 5:
                 raise _ClinicalHold("budget")
             if client._rate_limited >= RATE_LIMIT_STOP:
                 raise _ClinicalHold("rate_limited")
-            outcome = _directory_walk(ledger, client, pid, binding, guard)
+            outcome = _directory_walk(ledger, client, pid, binding, guard, account_id, remaining)
             if outcome is None:
                 continue
             complete, stop = outcome
@@ -554,10 +576,13 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap):
         stats["held"] = str(hold)
     finally:
         adapter._rate_limited = max(adapter._rate_limited, client._rate_limited)
+    if stats["held"] in (None, "budget", "deadline", "rate_limited", "session_expired"):
+        member_observations.record_round(ledger.db, account_id, started, rooms, remaining, stats["held"],
+                                         time.monotonic() - tick)
     return stats
 
 
-def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, checked_session, current):
+def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, checked_session, current, account_id=None):
     """Share one transport envelope, reserving a full five-page clinical walk when both are on."""
     result = {}
     start = time.monotonic()
@@ -566,7 +591,7 @@ def sync_scheduled_metadata(ledger, adapter, *, clinical, members, deadline, che
     if members is True:
         directory = _sync_directory(ledger, adapter, checked_session, current,
                                     (start + until) / 2 if clinical is True else until,
-                                    remaining - 5 if clinical is True else remaining)
+                                    remaining - 5 if clinical is True else remaining, account_id)
         result["care_team_metadata"] = directory
         remaining -= directory["requests"]
     if clinical is True and current():
