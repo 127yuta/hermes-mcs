@@ -95,6 +95,13 @@ async function filters() {
     assert.deepEqual(calls.map(([, params]) => params.source), ["prescriptions"]);
     assert.match(content(output), /一致する記録はありません/);
     assert.doesNotMatch(content(output), /取得できません|中止した/);
+    state.answer = () => {throw Object.assign(new Error(), {code: "bad_search_filter", status: 400});};
+    await submit();
+    assert.match(content(output), /開始日、終了日、種類を選び直して検索/);
+    assert.doesNotMatch(content(output), /もう一度取得|一致する記録はありません/);
+    assert.equal(from.value, "2026-12-01");
+    assert.equal(kind.value, "prescriptions");
+    assert.equal(calls.length, 2);
   });
 }
 async function ledgerFailure() {

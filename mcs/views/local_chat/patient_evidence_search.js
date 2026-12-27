@@ -121,6 +121,7 @@ function patientEvidenceSection(patient, current, close) {
         return null;
       }
       if (error.code === "cursor_scope_or_generation_changed") {stale(); return null;}
+      if (error.code === "bad_search_filter") return {state: "invalid", items: []};
       return {state: "missing", items: []};
     }
     if (!run.current()) {box.checkScope(); return null;}
@@ -156,6 +157,10 @@ function patientEvidenceSection(patient, current, close) {
       if (moved) focusSearchTarget(title);
       const move = (text, next) => el("button", text, "text-button", {type: "button",
         onclick: () => load(source, section, next, true)});
+      if (result.state === "invalid") {
+        section.append(message("検索条件を確認できませんでした。開始日、終了日、種類を選び直して検索してください。", "state-note"));
+        return;
+      }
       if (result.state === "missing") {
         section.append(message(source === "chat" ? "本人の部屋の投稿を取得できませんでした。" : "取得できませんでした。", "state-note"),
           move("もう一度取得", cursors));

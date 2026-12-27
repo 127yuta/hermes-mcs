@@ -13,6 +13,8 @@ _RAISED = {"ValueError", "Conflict"}
 # Codes ``homecare_api.error_body`` turns into ``bad_request`` on purpose. A code the person at the screen can act
 # on belongs in ``homecare_api.ERRORS`` or in its module's ``Module.errors`` instead.
 WITHHELD = frozenset({
+    # Patient evidence is served by search-all (MCS_ERRORS), never by a ledger route.
+    "bad_search_filter",
     # a malformed request
     "bad_arguments", "bad_notification_id", "bad_project", "bad_query", "bad_reason",
     # sign-in, devices and passkeys: their own routes and commands answer, not error_body

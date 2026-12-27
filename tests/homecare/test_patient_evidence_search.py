@@ -24,6 +24,12 @@ class EvidenceSearch(unittest.TestCase):
         self.server = seed(root)
         self.db = self.enterContext(closing(kit.connect(self.server.homecare)))
 
+    def test_invalid_filters_reach_the_search_route_as_a_fixed_code(self):
+        self.assertIn("bad_search_filter", mcs_local_chat.MCS_ERRORS)
+        for source, options in (("records", {"from": "2026-02-29"}), ("unknown", {})):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "^bad_search_filter$"):
+                read(self.server, source, **options)
+
     def test_all_pages_exact_same_time_and_detail_read(self):
         for source, expected in (("records", [(i, 0) for i in (3, 2, 1)]),
                                  ("prescriptions", [(1, 2), (1, 1)]),
