@@ -841,7 +841,7 @@ async function checkChatVisitFlow() {
   const visit = (id, patient, name, time, staff, extra = {}) => ({visit_id: id, patient_id: patient, patient_name: name, start_time: time,
     staff_id: staff, staff_name: `合成 職員${staff}`, status: "planned", kind: null, visit_date: date, ...extra});
   let visits = [visit(11, 1, "合成 一郎", "09:00", 7), visit(12, 2, "合成 次郎", "10:00", 8), visit(13, 3, "合成 三郎", "11:00", 7),
-    visit(14, 1, "合成 一郎", "15:00", 7), visit(15, 2, "合成 次郎", "16:00", 8, {status: "cancelled"})];
+    visit(14, 1, "合成 一郎", "15:00", 7, {created_at: 124, version: 3}), visit(15, 2, "合成 次郎", "16:00", 8, {status: "cancelled"})];
   const people = [{patient_id: 1, project_id: 201, mcs_state: "in_scope"}, {patient_id: 2, project_id: 202, mcs_state: "in_scope"},
     {patient_id: 3, project_id: null, mcs_state: "on_hold"}, {patient_id: 4, project_id: null, mcs_state: "missing"}];
   const asked = [];
@@ -984,10 +984,15 @@ async function checkChatVisitFlow() {
     assert.equal(document.activeElement, bar()[0].querySelector(".chat-flow-memo"), "focus returns to the lead that left");
     // 訪問の予定へ goes back to the day the flow was built from.
     const screens = [];
-    sandbox.setScreen = (mode, options) => {screens.push([mode, options?.date]);};
+    let target;
+    sandbox.setScreen = (mode, options) => {screens.push([mode, options?.date]); target = options.chatVisitTarget;};
     bar()[0].querySelector(".chat-flow-schedule").onclick();
     sandbox.setScreen = saved.setScreen;
     assert.deepEqual(screens, [["visits", date]], "the schedule lead opens the flow's day");
+    assert.equal(target.source, "chat");
+    assert.equal(target.current(), true);
+    assert.equal(sandbox.matchDayVisit(visits, date, target.next).visit_id, 14);
+    assert.equal(sandbox.matchDayVisit(visits.map(v => ({...v, version: 4})), date, target.next), null);
     run("chatFlow.back = null");
     const one = bar()[0].querySelector(".chat-flow-next");
     const beforeCount = asked.filter(k => k === "hc/schedule").length;

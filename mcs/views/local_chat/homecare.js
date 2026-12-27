@@ -1424,7 +1424,7 @@ hcScreens.register("patients", {label: "患者", order: 40, show: options => sho
 hcScreens.register("facilities", {label: "施設", order: 60, navGroup: "care", show: ({facility} = {}) => showFacilities(facility), available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("visits", {label: "訪問", order: 50,
   show: options => showDay(options.date || hc.day || siteToday(), {searchTarget: options.searchTarget,
-    visitTarget: options.checkTarget || options.todayTarget, checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
+    visitTarget: options.checkTarget || options.todayTarget || options.chatVisitTarget, checkReturn: options.checkReturn, chartTarget: options.chartTarget}),
   available: () => hc.enabled, listKind: "hc"});
 hcScreens.register("office", {label: "事業所", order: 80, navGroup: "office", show: showOffice, available: () => hc.enabled});
 

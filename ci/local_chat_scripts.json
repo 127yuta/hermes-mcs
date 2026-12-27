@@ -8181,7 +8181,8 @@
     ],
     "schedule.js": [
      "ROUND_ISSUES",
-     "absentLabel"
+     "absentLabel",
+     "dayVisitRef"
     ],
     "resident_session.js": [
      "checkResidentSession",

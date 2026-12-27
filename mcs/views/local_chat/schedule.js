@@ -1566,6 +1566,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
+    visitTarget?.source === "chat" ? "チャットで選んだ訪問" :
     visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");
   // Meetings do not depend on the visits below: a day whose visits cannot be shown still lists them.
@@ -1603,7 +1604,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
-    const visit = next && (source === "saved" || source === "checks" || date === siteToday()) && matchDayVisit(data.items, date, next);
+    const visit = next && (["saved", "checks", "chat"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
     if (who !== "all") who = visit && !allStaff ? (visit.staff_id ?? "none") : "all";
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);

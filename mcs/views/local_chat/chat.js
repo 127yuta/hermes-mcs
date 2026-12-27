@@ -4298,7 +4298,8 @@ async function chatFlowGo(at, {from = null} = {}) {
     const [schedule, people, rounds] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true}),
       facility ? api("hc/rounds", {date: flow.date}) : null]);
     const visit = (schedule?.visits || []).find(row => row.visit_id === step.visitId);
-    current = visit && chatFlowStep(visit, people);
+    const planned = visit?.status === "planned" && Number.isSafeInteger(visit.version) && Number.isFinite(visit.created_at);
+    current = visit && chatFlowStep(visit, people, {scheduleRef: planned ? dayVisitRef(visit) : null});
     if (facility && step.roundId != null && visit?.round_id === step.roundId) {
       member = chatFlowRoundSteps(rounds, people).find(row => row.roundId === step.roundId && row.visitId === step.visitId);
     }
@@ -4440,7 +4441,13 @@ function syncChatFlowBars({focus = false} = {}) {
     moves.append(next);
   } else moves.append(el("span", "選んだ患者はこれで最後です。", "chat-flow-last"));
   const schedule = el("button", "訪問の予定へ", "text-button chat-flow-schedule", {type: "button"});
-  schedule.onclick = () => {chatFlow.back = ".chat-flow-schedule"; setScreen("visits", {date: chatFlow.date});};
+  schedule.onclick = () => {
+    if (!chatFlow?.current() || chatFlow.steps[chatFlow.at] !== step || !schedule.isConnected) return;
+    chatFlow.back = ".chat-flow-schedule";
+    const {date, current} = chatFlow;
+    const chatVisitTarget = step.scheduleRef && {date, current, next: step.scheduleRef, source: "chat"};
+    setScreen("visits", {date, chatVisitTarget});
+  };
   const stop = el("button", "訪問の流れを終える", "text-button chat-flow-end", {type: "button"});
   stop.onclick = () => endChatFlow();
   moves.append(schedule, stop);
