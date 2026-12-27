@@ -54,6 +54,31 @@ async function outcomeRead() {
   } finally {host.remove(); h.restore();}
 }
 
+async function previsitPlan() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10"};
+    h.answers["hc/visit-carryovers"] = {items: [item]};
+    const use = {patient_id: 1, inquiry_id: 3, kind: "use", result: "unknown", outcome_id: 8, carryover_id: 7,
+      observed_at: "2026-12-10", precision: "day", review_on: "2026-12-11", ...proposal.lines[0]};
+    h.answers[route] = {...sample, items: [{...proposal, history: [use]}]};
+    const view = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22"}, () => true, e => {throw e;});
+    host.append(view.box);
+    await view.ready;
+    assert.equal(h.reads.length, 1);
+    const panels = view.box.querySelectorAll("details");
+    assert.equal(panels.length, 1);
+    panels[0].open = true;
+    await panels[0].ontoggle();
+    assert.equal(h.reads[1][1].carryovers, "7");
+    assert.match(content(view.box), /確認予定日　2026-12-11/);
+    assert.match(content(view.box), /未評価/);
+    assert.doesNotMatch(content(view.box), /不変/);
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); h.restore();}
+}
+
 async function outcomeWrite() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
@@ -67,7 +92,7 @@ async function outcomeWrite() {
     await settle();
     const form = panel.querySelector("form");
     const values = {target: "6:2", result: "uncertain", item: "合成の痛み", informant: "本人", source_kind: "direct",
-      evidence: "合成の聴取", observed_at: "2026-12-11T09:50", carryover_id: "7"};
+      evidence: "合成の聴取", observed_at: "2026-12-11T09:50", review_on: "2026-12-16", carryover_id: "7"};
     for (const [key, value] of Object.entries(values)) form.querySelector('[name="' + key + '"]').value = value;
     h.writes["pharmacy/outcome.record"] = body => ({ok: true, data: {record: {
       ...body.values, patient_id: 1, actor: 1, inquiry_id: 3, version: 1, inquiry_version: 4, outcome_id: 22}}});
@@ -80,6 +105,7 @@ async function outcomeWrite() {
     assert.equal(body.inquiry_version, 4);
     assert.equal(body.expected_version, 0);
     assert.equal(body.carryover_id, 7);
+    assert.equal(body.values.review_on, "2026-12-16");
     assert.equal(body.values.position, 2);
     assert.equal(body.values.result, "uncertain");
     assert.equal(body.values.use_id, null);
@@ -166,7 +192,8 @@ async function outcomeProblem() {
   } finally {host.remove(); h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
+module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompleted review", previsitPlan)),
+  whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
   whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
   whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),
   whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),

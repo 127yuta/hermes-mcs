@@ -47,7 +47,7 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
     const list = el("div"), box = el("div", null, "care-reviews");
     if (!original) {
       const filterField = field(["filter", "再評価の絞り込み", "select",
-        {pending: "未評価", answered: "回答あり・反映未確認", worse: "悪化の記録あり",
+        {pending: "未評価", answered: "回答あり・反映未確認", worse: "悪化の記録あり", undated: "確認予定日なし",
           ...(!plans ? {unplanned: "未確認の申し送りなし", withdrawn: "取消済み"} : {}), all: "すべて"}], filter, "outcomes");
       const select = filterField.querySelector("select");
       select.onchange = () => {
@@ -104,7 +104,8 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
       [...new Set(events.filter(e => e.kind === kind).map(outcomeResult))].join("・") ||
         ["反映範囲未確認", "実施の記録なし", "未評価"][i]);
     content.append(el("p", null, "hc-note visit-marks", el("strong", outcomeLineName(events[0])),
-      states.map(text => el("span", text))));
+      states.map(text => el("span", text)),
+      [...new Set(events.map(e => e.review_on).filter(Boolean))].sort().map(day => el("span", "確認予定日　" + day))));
   }
   if (row.reflected_prescription_id && row.reflected_version !== row.reflection_version) {
     content.append(el("p", "反映当時の処方と現在の版が一致しません。対象薬を再確認してください。", "state-note"));
@@ -143,9 +144,10 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
       el("p", [event.item, event.value, event.unit, event.scale].filter(Boolean).join(" "), "hc-note"),
       el("p", `情報提供者　${event.informant}（${OUTCOME_SOURCE[event.source_kind]}）`, "hc-note"),
       el("p", "根拠　" + event.evidence, "hc-note"));
+    if (event.review_on) detail.append(el("p", "確認予定日　" + event.review_on));
     if (event.use_id) detail.append(el("p", "対象の使用記録　" + event.use_id + (linked ? "" : "（再確認が必要です）")));
     if (event.carryover_id) detail.append(el("p", "申し送り" + event.carryover_id + "　" +
-      (plan ? plan.visit_date + " " + plan.body : "未確認の一覧から外れています。"), "hc-note"));
+      (plan ? plan.visit_date + "の訪問から　" + plan.body : "未確認の一覧から外れています。"), "hc-note"));
     if (event.supersedes) detail.append(el("p", `記録${event.supersedes}の訂正理由　${event.reason}`, "hc-note"));
     if (event.replaced_by) detail.append(el("p", "訂正後の記録　" + event.replaced_by));
     else if (writable() && (!fixedUse || event.kind === "assessment")) detail.append(action(event.kind, event));
@@ -179,8 +181,9 @@ function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
   const uses = row.history.filter(e => outcomeLive(e) && e.result === "used" && e.source_kind === "direct" && e !== old);
   if (kind !== "scope" && uses.length) spec.push(["use_id", "関連する使用回", "select", {"": "関連付けない",
     ...Object.fromEntries(uses.map(e => [e.outcome_id, `記録${e.outcome_id}　${outcomeLineName(e)}　${e.observed_at || "日付不明"}`]))}]);
+  spec.push(["review_on", "確認予定日（訪問日とは別に記録）", "date"]);
   if (plans.length) spec.push(["carryover_id", "次回の申し送り", "select", {"": "関連付けない",
-    ...Object.fromEntries(plans.map(p => [p.carryover_id, `${p.visit_date}　${p.body}`]))}]);
+    ...Object.fromEntries(plans.map(p => [p.carryover_id, `${p.visit_date}の訪問から　${p.body}`]))}]);
   if (old) spec.push(["reason", "訂正理由（必須）"]);
   const defaults = old ? {...old, target: old.stale ? "" : outcomeLineKey(old), reason: "",
     use_id: uses.some(e => e.outcome_id === old.use_id) ? old.use_id : "",
@@ -202,7 +205,8 @@ function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {
   }, [rxPatient(row.patient_id), ["提案", outcomeCaption(row)], ["内容", row.content]], {inline: {
     current, once: true, saved: reload, verify: (record, values) => record.patient_id === row.patient_id &&
       record.inquiry_version === row.inquiry_version && record.actor === hc.actor && record.kind === kind &&
-      record.prescription_id === values.prescription_id && record.position === values.position && record.result === values.result
+      record.prescription_id === values.prescription_id && record.position === values.position && record.result === values.result &&
+      record.use_id === values.use_id && record.review_on === values.review_on
   }});
   if (fixedUse) for (const input of form.querySelectorAll("select")) {
     if (["target", "use_id"].includes(input.name)) input.disabled = true;

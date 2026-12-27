@@ -71,7 +71,16 @@ def test_partial_reflection_and_answers_do_not_create_use_or_assessments(db, cas
         append(db, case, version, dict(USE, kind="scope", result=result, position=version + 1),
                inquiry_version=4, reflection_version=1)
     assert not pharmacy_outcomes.live_history(db, pid, DAY, DAY)
-    append(db, case, 2, REVIEW, inquiry_version=4, reflection_version=1)
+    basis = dict(inquiry_version=4, reflection_version=1)
+    use = append(db, case, 2, USE, **basis)
+    with pytest.raises(ValueError, match="version_conflict"):
+        append(db, case, 2, USE, **basis)
+    append(db, case, 3, dict(REVIEW, use_id=use["outcome_id"]), **basis)
+    append(db, case, 4, dict(REVIEW, use_id=use["outcome_id"], observed_at="2026-12-11T12:00",
+                            result="uncertain", value=""), **basis)
+    history = read(db, pid)["items"][0]["history"]
+    assert [(e["position"], e["result"]) for e in history] == [
+        (1, "included"), (2, "excluded"), (1, "used"), (1, "worse"), (1, "uncertain")]
     assert read(db, pid, filter="pending")["count"] == 1  # 2行目は未評価
 
 
@@ -102,7 +111,10 @@ def test_separate_reports_review_correction_and_cancel(db, case):
     with pytest.raises(ValueError, match="version_conflict"):
         append(db, case, 5, USE)
     rx.void(db, rid, "duplicate", "", expected_version=2, actor=actor)
-    assert read(db, pid, filter="withdrawn")["count"] == 1
+    cancelled = read(db, pid, filter="withdrawn")
+    assert cancelled["count"] == 1
+    assert [e["outcome_id"] for e in cancelled["items"][0]["history"]] == [e["outcome_id"] for e in shown["history"]]
+    assert not pharmacy_outcomes.live_history(db, pid, DAY, "2026-12-11")
     assert read(db, pid, filter="pending")["count"] == 0
     with pytest.raises(ValueError, match="bad_transition"):
         append(db, case, 5, USE, target_version=3)
@@ -120,9 +132,12 @@ def test_only_explicit_same_line_use_is_linked_and_remains_in_its_own_period(db,
     append(db, case, 3, dict(REVIEW, value="0"))
     history = pharmacy_outcomes.live_history
     assert [e["source_kind"] for e in history(db, pid, DAY, DAY)] == ["direct", "quote"]
-    assert [e["use_valid"] for e in history(db, pid, "2026-12-11", "2026-12-11")] == [1, 0]
+    next_day = history(db, pid, "2026-12-11", "2026-12-11")
+    assert [(e["use_valid"], e["use_observed_at"], e["use_precision"], e["use_version"]) for e in next_day] == [
+        (1, USE["observed_at"], "minute", 1), (0, None, None, None)]
     append(db, case, 4, dict(USE, reason="合成の訂正", result="unknown"), supersedes=use)
-    assert not any(e["use_valid"] for e in history(db, pid, DAY, "2026-12-11"))
+    assert all(not e["use_valid"] and e["use_observed_at"] is None and e["use_precision"] is None
+               and e["use_version"] is None for e in history(db, pid, DAY, "2026-12-11"))
     assert [e["stale"] for e in read(db, pid)["items"][0]["history"]] == [False, True, True, False, False]
     assert read(db, pid, filter="worse")["count"] == 1  # The independent assessment remains current.
 
@@ -146,6 +161,27 @@ def test_carryover_is_an_existing_reference_and_never_closed_by_assessment(db, c
     assert read(db, pid, planned="1")["count"] == 0
     with pytest.raises(ValueError, match="invalid_fields"):
         append(db, case, 2, USE, carryover_id=carry, inquiry_version=4)
+
+
+def test_review_date_is_independent_of_postponement_and_completion(db, case):
+    actor, pid, _, _ = case
+    fields = {"patient_id": pid, "kind": "pharmacy.home_visit", "staff_id": actor}
+    origin = kit.visits.create(db, kit.REGISTRY, dict(fields, visit_date=DAY, status="done"), actor=actor)
+    carry = homecare_carryovers.add(db, origin["visit_id"], {"body": "合成の確認"}, actor=actor)["carryover_id"]
+    upcoming = kit.visits.create(db, kit.REGISTRY, dict(fields, visit_date="2026-12-11"), actor=actor)
+    append(db, case, 0, dict(USE, result="unknown", review_on="2026-12-11"), carryover_id=carry)
+    assert not read(db, pid, filter="undated")["items"]
+    kit.visits.update(db, kit.REGISTRY, upcoming["visit_id"], {"visit_date": "2026-12-22"},
+                      expected_version=upcoming["version"], actor=actor)
+    for _ in range(2):
+        row, = read(db, pid, planned="1", carryovers=str(carry), filter="pending")["items"]
+        event, = row["history"]
+        assert (event["result"], event["review_on"], event["observed_at"]) == ("unknown", "2026-12-11", USE["observed_at"])
+    assert not db.execute("SELECT 1 FROM visit_carryover_marks WHERE carryover_id=?", (carry,)).fetchone()
+    append(db, case, 1, dict(REVIEW, review_on="2026-12-29"))
+    rows = read(db, pid, planned="1")["items"][0]["history"]
+    assert [r["review_on"] for r in rows] == ["2026-12-11", "2026-12-29"]
+    assert rows[-1]["observed_at"] == REVIEW["observed_at"] and not rows[-1]["carryover_id"]
 
 
 def test_problem_links_require_the_same_proposal_version(db, case):
@@ -194,30 +230,50 @@ def test_wrong_patient_permission_row_or_version_writes_nothing(db, case):
         append(db, (clerk, pid, rid, ident), 0, USE)
     with pytest.raises(ValueError, match="version_conflict"):
         append(db, case, 0, USE, inquiry_version=2)
-    for invalid in (dict(USE, position=3), dict(USE, informant=""), dict(REVIEW, value=""),
+    foreign_rx = rx.create(db, {"patient_id": other, "issued_on": DAY, "lines": [line(days=7)]}, actor=actor)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        post(db, actor, "outcome.record", id=ident, patient=pid, inquiry_version=3, target_version=1,
+             reflection_version=None, expected_version=0, values=dict(USE, prescription_id=foreign_rx["prescription_id"]))
+    for invalid in (dict(USE, review_on="2026-02-29"), dict(USE, position=3), dict(USE, informant=""), dict(REVIEW, value=""),
                     dict(USE, observed_at="2026-02-29", precision="day")):
         with pytest.raises(ValueError, match="invalid_fields"):
             append(db, case, 0, invalid)
     assert read(db, pid)["items"][0]["history"] == []
 
 
-def test_migration_failure_rolls_back_then_reopens_twice(tmp_path):
+@pytest.mark.parametrize("step", ["intervention_outcomes", "intervention_review_date"])
+def test_migration_failure_rolls_back_then_reopens_twice(tmp_path, step):
     core, pharmacy = kit.REGISTRY.modules
     path = tmp_path / "homecare.db"
-    before = kit.through(pharmacy, "intervention_outcomes", tmp_path / "before", before=True)
+    before = kit.through(pharmacy, step, tmp_path / "before", before=True)
     with closing(homecare_store.connect(path, [core, before])) as db:
         actor = kit.first_staff(db)["staff_id"]
         pid = kit.patient(db, actor)["patient_id"]
         ident = proposal(db, actor, pid, None)
-    broken = kit.through(pharmacy, "intervention_outcomes", tmp_path / "broken")
+        if step == "intervention_review_date":
+            db.execute("""INSERT INTO pharmacy_intervention_outcomes
+                (patient_id,inquiry_id,inquiry_version,drug_name,version,kind,result,observed_at,precision,
+                 informant,evidence,item,value,unit,scale,reason,actor,created_at)
+                VALUES (?,?,3,'合成薬A',1,'use','unknown','','unknown','本人','合成','','','','','',?,1)""",
+                       (pid, ident, actor))
+            db.commit()
+    broken = kit.through(pharmacy, step, tmp_path / "broken")
     with max(broken.migrations.iterdir()).open("a", encoding="utf-8") as stream:
         stream.write("SELECT * FROM missing_synthetic_table;\n")
     with pytest.raises(sqlite3.OperationalError, match="missing_synthetic_table"):
         homecare_store.connect(path, [core, broken])
     with closing(homecare_store.connect_readonly(path)) as db:
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='pharmacy_intervention_outcomes'").fetchone()
+        if step == "intervention_review_date":
+            assert "review_on" not in db.execute("SELECT * FROM pharmacy_intervention_outcomes").fetchone().keys()
+        else:
+            assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='pharmacy_intervention_outcomes'").fetchone()
     for _ in range(2):
         with closing(homecare_store.connect(path, kit.REGISTRY.modules)) as db:
             row = pharmacy_api.read(db, "outcomes", {"patient": pid})["items"][0]
-            assert row["inquiry_id"] == ident and row["history"] == []
+            assert row["inquiry_id"] == ident
+            if step == "intervention_review_date":
+                existing, = row["history"]
+                assert existing["review_on"] == "" and existing["result"] == "unknown"
+            else:
+                assert row["history"] == []
             assert not db.execute("PRAGMA foreign_key_check").fetchall()

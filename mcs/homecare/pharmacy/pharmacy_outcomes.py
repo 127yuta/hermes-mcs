@@ -48,6 +48,7 @@ def live_history(db, patient, start, end):
     return [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}), {_LIVE}
         SELECT x.*,l.line_kind,l.route,u.outcome_id IS NOT NULL AS use_valid,
+               u.observed_at AS use_observed_at,u.precision AS use_precision,u.version AS use_version,
                coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
         FROM live x LEFT JOIN live u ON u.outcome_id=x.use_id
         LEFT JOIN pharmacy_prescription_lines l ON l.prescription_id=x.prescription_id AND l.position=x.position
@@ -115,6 +116,8 @@ def read(db, params, ctx):
         "withdrawn": "p.cancelled",
         "answered": "NOT p.cancelled AND p.status='sent' AND p.answered_at IS NOT NULL",
         "unplanned": "NOT p.cancelled AND p.status!='rejected'",
+        "undated": """NOT p.cancelled AND p.status!='rejected' AND NOT EXISTS (
+            SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='')""",
         "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
@@ -170,7 +173,7 @@ def _clean(values, correcting):
     assessment = values.get("kind") == "assessment"
     fields = {"informant": 100, "evidence": 1000, "item": 100, "value": 200, "unit": 40, "scale": 100, "reason": 200}
     bad = unknown_fields(values, (*fields, "kind", "result", "observed_at", "precision", "prescription_id", "position",
-                                   "source_kind", "use_id"))
+                                   "source_kind", "use_id", "review_on"))
     kind, result = values.get("kind"), values.get("result")
     if not isinstance(kind, str) or result not in RESULTS.get(kind, ()):
         raise InvalidFields(["kind", "result"])
@@ -178,6 +181,9 @@ def _clean(values, correcting):
     if not ((precision == "minute" and local_minute(when)) or
             (kind == "use" and ((precision == "day" and calendar_date(when)) or (precision == "unknown" and when == "")))):
         bad.append("observed_at")
+    review_on = values.get("review_on", "")
+    if review_on != "" and not calendar_date(review_on):
+        bad.append("review_on")
     source = values.get("source_kind", "unknown")
     if source not in ("direct", "reported", "quote", "unknown"):
         bad.append("source_kind")
@@ -195,7 +201,7 @@ def _clean(values, correcting):
         bad.append("reason")
     if bad:
         raise InvalidFields(bad)
-    return dict(clean, source_kind=source, kind=kind, result=result, observed_at=when, precision=precision)
+    return dict(clean, review_on=review_on, source_kind=source, kind=kind, result=result, observed_at=when, precision=precision)
 
 
 def write(db, body, op, ctx):
