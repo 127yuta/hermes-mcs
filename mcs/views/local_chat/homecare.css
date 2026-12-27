@@ -832,11 +832,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 @container sheet-overview (min-width: 577px) and (max-width: 865px) {
   .sheet-overview > .card:last-child { grid-column: 1 / -1; }
 }
-.sheet-related, .sheet-tools {
+.sheet-related, .sheet-tools, .sheet-updates {
   display: grid; align-items: start; min-width: 0; gap: var(--space-8); grid-template-columns: minmax(0, 1fr);
 }
-.sheet-related { grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
-.sheet-related > .card-wide { grid-column: auto; }
+.sheet-related, .sheet-updates { grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
+.sheet-related > .card-wide, .sheet-updates > .card-wide { grid-column: auto; }
 .sheet-related .card:has(.sheet-history:empty) { padding-block: 5px; }
 .sheet-related .card:has(.sheet-history:empty) .card-head { margin: 0; }
 .sheet-related .sheet-history:empty { display: none; }
