@@ -24,7 +24,7 @@ def _choices(db, patients):
     marks, args = in_values(patients)
     today = site_today()
     rows = db.execute(f"""
-        SELECT l.patient_id,l.link_id,l.version AS lv,l.organization_id,o.name AS organization,
+        SELECT l.patient_id,l.link_id,l.relation,l.version AS lv,l.organization_id,o.name AS organization,
                o.version AS ov,o.phone AS main,c.contact_id,c.name,c.role,c.phone,c.version AS cv
         FROM patient_organizations l JOIN organizations o USING(organization_id)
         LEFT JOIN organization_contacts c ON c.contact_id=l.contact_id AND c.organization_id=l.organization_id
@@ -38,7 +38,8 @@ def _choices(db, patients):
                 continue
             contact = row["contact_id"] if direct else None
             key = (row["link_id"], contact)
-            item = {"link_id": row["link_id"], "contact_id": contact, "organization": row["organization"],
+            item = {"link_id": row["link_id"], "contact_id": contact, "relation": row["relation"],
+                    "organization": row["organization"],
                     "name": row["name"] if direct else "", "phone": row["phone"] if direct else row["main"]}
             # A number change invalidates the call check without turning it into a change of person.
             person = payload_hash([key, row["organization_id"], item["organization"], item["name"],
@@ -95,7 +96,7 @@ def _episode(item):
 
 
 def _risk(item):
-    return item["kind"] in {"missing", "facility"} or (
+    return item["kind"] in {"missing", "returned", "facility"} or (
         item["kind"] == "post" and bool({"name", "organization"}.intersection(item.get("fields", ()))))
 
 

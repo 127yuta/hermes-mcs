@@ -389,3 +389,31 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         self.assertTrue(world.check()["phone_warnings"])
         world.write(world.check()["items"][0], "verify_phone")
         self.assertEqual(world.check()["phone_warnings"], [])
+
+    def test_return_after_absence_needs_fresh_person_and_number_confirmation(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person(), person(52))
+        link, contact = world.bind_phone()
+        warning = [{"link_id": link, "contact_id": contact}]
+        self.assertEqual(world.check()["items"][0]["phone"]["relation"], "other")
+        for org in ("乙", "乙"):
+            world.collect(person(52))
+            self.assertEqual(world.check("missing")["phone_warnings"], warning)
+            world.collect(person(org=org), person(52))
+            result = world.check("returned")
+            self.assertEqual(result["phone_warnings"], warning)
+            self.assertTrue(all(not item["phone"]["person_verified"] for item in result["items"]))
+            change, = [r for r in result["items"] if r["kind"] == "returned"]
+            self.assertNotIn("verify_phone", change["actions"])
+            world.write(change, "keep")
+            self.assertEqual(world.check()["phone_warnings"], warning)
+            world.write(world.check()["items"][0], "bind", link_id=link, contact_id=contact)
+            self.assertEqual(world.check()["phone_warnings"], warning)
+            world.write(world.check()["items"][0], "verify_phone")
+            self.assertEqual(world.check()["phone_warnings"], [])
+            world.collect(person(org=org), person(52))
+            self.assertEqual(world.check()["phone_warnings"], [])
