@@ -984,6 +984,11 @@ def _read_sheet_brief(db, params, ctx):
     if project not in projects or ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     compare = params.get("compare")
+    digest = params.get("digest")
+    scope = params.get("scope", "all")
+    if "digest" in params and (digest not in ("fixed", "only") or not compare or "page" in params
+                               or digest == "only" and scope != "all"):
+        raise ValueError("bad_request")
     target = None
     if "visit" in params:
         if not compare or "patient" not in params:
@@ -1012,7 +1017,10 @@ def _read_sheet_brief(db, params, ctx):
         if page is None and compare:
             for module in ctx.registry.modules:
                 if (supplement := getattr(module.api, "brief_supplement", None)) is not None:
-                    supplement(db, ctx, patient_id, channel, data, scope=params.get("scope", "all"))
+                    supplement(db, ctx, patient_id, channel, data, scope=scope, digest=digest)
+        if digest == "only":
+            data = {key: data[key] for key in ("snapshot", "project_ids", "digest", "digest_state", "digest_at")
+                    if key in data}
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
 

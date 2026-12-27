@@ -1312,7 +1312,7 @@ _READ_FIELDS = {
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
-    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit"}),
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit", "digest"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-directory": frozenset({"scope", "actor"}),

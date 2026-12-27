@@ -7,5 +7,5 @@
     "自動整理が有効で閲覧条件を満たすときは、保存済みの整理結果を一覧とは別に読み取ります。画面を開いても推論は始まりません。",
     "整理結果が届くまでに患者や訪問、職員、閲覧範囲、公開された資料が変わった場合は、古い結果を表示しません。接続に失敗したときも一覧は残ります。"
   ],
-  "refs": ["mcs/homecare/pharmacy/pharmacy_brief_digest.py", "mcs/views/local_chat/pharmacy_brief_digest.js", "mcs/views/local_chat/patient_sheet.js"]
+  "refs": ["mcs/homecare/core/homecare_api.py", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/ops/local_chat/local_chat_homecare.py", "mcs/homecare/pharmacy/pharmacy_brief_digest.py", "mcs/views/local_chat/pharmacy_brief_digest.js", "mcs/views/local_chat/patient_sheet.js"]
 }

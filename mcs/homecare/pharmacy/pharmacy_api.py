@@ -100,11 +100,12 @@ INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft,
                                                           pharmacy_hearing_organize)}
 
 
-def brief_supplement(db, ctx, patient, channel, data, *, scope="all"):
+def brief_supplement(db, ctx, patient, channel, data, *, scope="all", digest=None):
     """Only the authorized snapshot may contribute data to the current patient's brief."""
     if scope == "all":
-        pharmacy_brief_digest.supplement(db, ctx, patient, channel, data)
-    pharmacy_state_review.supplement(db, ctx, patient, channel, data)
+        pharmacy_brief_digest.supplement(db, ctx, patient, channel, data, defer=digest == "fixed")
+    if digest != "only":
+        pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
 def prepare_brief_digest(db, registry, cfg, root, deadline):
@@ -318,8 +319,10 @@ def _read_previsit_sheet(db, params, ctx):
     part = params.get("part")
     if part not in (None, "primary", "prescription_diff"):
         raise ValueError("bad_request")
-    return {"sheet": previsit.sheet(db, _id(params.get("patient")), diff_only=part == "prescription_diff",
-                                    primary=part == "primary")}
+    patient = _id(params.get("patient"))
+    target = previsit.comparison_visit(db, patient, params, ctx.allowed)
+    return {"sheet": previsit.sheet(db, patient, diff_only=part == "prescription_diff",
+                                    primary=part == "primary", target=target)}
 
 
 def _read_expected_next(db, params, ctx):
@@ -2085,10 +2088,11 @@ def register_sections(db, ctx, patient_id, *, focus=None):
     """First pages shown together in the pharmacy part of the patient information tab."""
     patient = {"patient": str(patient_id)}
     by_id = {"patient_id": str(patient_id)}
-    requests = {key: patient for key in ("previsit-sheet", "coverages", "count-exceptions",
+    requests = {key: patient for key in ("coverages", "count-exceptions",
                                          "cooperation/enrollment", "cooperation/cases", "cooperation/events",
                                          "cooperation/profile", "cooperation/contacts", "cooperation/incidents")}
-    requests.update({"requirements": {**patient, "month": visits.site_today()[:7]},
+    requests.update({"previsit-sheet": {**patient, "part": "primary"},
+                     "requirements": {**patient, "month": visits.site_today()[:7]},
                      "care-plan-materials": {**patient, "summary": "1"},
                      "prescriptions": {**patient, "offset": "0", "previous": "1"}, "sources": {},
                      "reports": {**by_id, "summary": "1"}, "visit-records": by_id, "care-plans": by_id})
