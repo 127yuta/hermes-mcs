@@ -58,11 +58,12 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       if (input) input.dataset.noDraft = "true";
     }
     if (clock) grid.querySelector('[name="' + clock + '"]').dataset.draftClock = "true";
-    // A locked assessment can still discard its own draft after its task disappears.
-    // The submit guard below continues to require the verified task.
-    const draftCurrent = reload?.ownsDraft && inline?.current ?
-      () => inline.current() || actions.controls.disabled && reload.ownsDraft() : inline?.current;
-    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], draftCurrent);
+    // An outstanding worklist GET suspends registration, not ownership of an in-flight draft.
+    // A retired task may discard its own draft, but cannot save new values or restore it.
+    const owner = reload?.readBackRoot?.writeOwner;
+    const permitted = owner && reload.ownsDraft ? () => reload.ownsDraft() && owner.permitsDraft() &&
+      form.isConnected && reload.readBackRoot.contains(form) : inline?.current;
+    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], permitted, owner?.editable);
   }
   form.onsubmit = event => {
     event.preventDefault();

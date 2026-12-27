@@ -450,9 +450,9 @@ async function delayedAssessment(schedule, scenario, multiple = false) {
     const slot = sandbox.el("div");
     let releaseSave, releaseList, form, other, draftCurrent, state = "initial";
     const bind = sandbox.bindEditorDraft;
-    sandbox.bindEditorDraft = (editor, identity, permitted) => {
+    sandbox.bindEditorDraft = (editor, identity, permitted, editable) => {
       if (identity[1] === "outcome.record" && !draftCurrent) draftCurrent = permitted;
-      return bind(editor, identity, permitted);
+      return bind(editor, identity, permitted, editable);
     };
     const row = {...rows[3], for_visit: schedule ? 1 : undefined};
     try {
@@ -586,12 +586,12 @@ for (const scenario of ["removed", "revised", "failure"]) {
     () => delayedAssessment(false, scenario, true))));
 }
 
-async function refreshBesideDraft() {
+async function refreshBesideDraft(delayed = false) {
   const {listeners} = require("../runtime");
   await workday(async ({host, signal, rows, reply}) => {
     const day = vm.runInContext("siteToday()", sandbox);
     const saved = sandbox.MutationObserver;
-    let observer, id = 1, time = "14:00", waiting = true, reads = 0;
+    let observer, release, id = 1, time = "14:00", waiting = true, reads = 0;
     sandbox.MutationObserver = class {
       constructor(callback) {observer = callback;}
       observe() {}
@@ -605,7 +605,9 @@ async function refreshBesideDraft() {
       reads++;
       const items = [{...rows[3], patient_id: 2, patient: "合成乙"}];
       if (waiting) items.unshift({...rows[1], version: id, due: day, time});
-      return {...reply(items), date: day};
+      const result = {...reply(items), date: day};
+      if (delayed && reads === 2) return new Promise(resolve => {release = () => resolve(result);});
+      return result;
     };
     const input = sandbox.el("textarea");
     try {
@@ -626,15 +628,20 @@ async function refreshBesideDraft() {
       document.hidden = false;
       const resume = visible();
       observer();
-      await resume;
+      if (delayed) await settle();
+      else {
+        await resume;
+        assert.match(content(visit), /15:00/);
+        assert.match(content(panel.box), /作業2件/);
+        assert.doesNotMatch(content(host), /14:00/);
+      }
       assert.equal(reads, 2);
-      assert.match(content(visit), /15:00/);
-      assert.match(content(panel.box), /作業2件/);
-      assert.doesNotMatch(content(host), /14:00/);
+      assert.match(content(contacts), /15:00/);
       waiting = false;
       await contacts.reread();
       observer();
       await settle();
+      if (delayed) {release(); await resume;}
       assert.equal(reads, 3);
       assert.match(content(panel.box), /作業1件/);
       assert.equal(visit.querySelector("button"), null);
@@ -649,3 +656,97 @@ async function refreshBesideDraft() {
   });
 }
 module.exports.push(whenPharmacy(collected("1588 入力を保ったまま訪問行の期限と回答後の件数を更新", refreshBesideDraft)));
+
+module.exports.push(whenPharmacy(collected("1588 復帰時の古い一覧が回答後に届いても期限を戻さない",
+  () => refreshBesideDraft(true))));
+
+async function draftDuringWorkRead(mode) {
+  await workday(async ({home, host, signal, rows, reply}) => {
+    const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true}), saved = sandbox.crypto;
+    let release, finish, form, saves = 0;
+    try {
+      home.patient = null;
+      sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
+      const row = rows[3], route = "hc/pharmacy/change-worklist";
+      h.answers[route] = reply([row]);
+      h.answers["hc/pharmacy/outcomes"] = {count: 1, plans: [], items: [{
+        patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", version: 0,
+        sent_at: DAY + "T08:00", target_drug: "合成薬", history: [], lines: []}]};
+      h.writes["editor-draft"] = body => {
+        const value = mode === "restore" && body.op === "read" ? '[[0,"合成の旧入力"]]' : body.value ?? null;
+        const result = {ok: true, data: {value, version: "a".repeat(64)}};
+        if (mode === "restore" && h.posts.length === 2) return new Promise(resolve => {finish = () => resolve(result);});
+        if (body.op === "save" && ++saves === 1) return new Promise(resolve => {finish = () => resolve(result);});
+        return result;
+      };
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.append(panel.box);
+      await panel.load(DAY);
+      const group = panel.box.querySelector(".change-action");
+      button(group, "評価を開く").click();
+      await group.details.ontoggle();
+      button(group, "再評価を記録").click();
+      await settle();
+      form = group.querySelector("form");
+      // The synthetic DOM only implements attribute equality, and gives all controls options.
+      const matches = form.matches.bind(form);
+      form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+      for (const input of form.querySelectorAll("textarea")) {
+        Object.defineProperty(input, "options", {value: undefined});
+        input.hasAttribute = name => input.getAttribute(name) !== null;
+      }
+      const field = form.querySelector('[name="evidence"]');
+      const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
+      emit("focusin");
+      if (mode === "restore") {
+        await settle();
+        const button = form.querySelector(".editor-draft-actions").querySelector("button");
+        const restoring = button.onclick();
+        await settle();
+        home.assignmentRevision = "changed";
+        finish();
+        await restoring;
+        assert.equal(field.value, "");
+        assert.match(content(form), /復元を止めました/);
+        return;
+      }
+      field.value = "合成の聴取";
+      emit("input"); emit("focusout");
+      await settle();
+      assert.equal(saves, 1);
+      h.answers[route] = () => new Promise((resolve, reject) => {
+        release = () => mode === "failed" ? reject(new Error("合成の通信失敗")) :
+          resolve(reply([mode === "revised" ? {...row, version: 2} : row]));
+      });
+      const refresh = panel.load(DAY);
+      assert.ok(!group.verified);
+      const moved = {actor: 2, patient: 9, csrf: "changed", assignmentRevision: "reassigned", page: sandbox.el("main"), staff: []};
+      if (mode in moved) home[mode] = moved[mode];
+      if (mode === "detached") form.remove();
+      finish();
+      await settle();
+      release(); await refresh;
+      if (mode in moved || mode === "detached") assert.doesNotMatch(content(form), /一時保存済み/);
+      else assert.match(content(form), /一時保存済み/);
+      field.value += " 追記";
+      emit("input"); emit("focusout");
+      await settle();
+      assert.equal(saves, mode === "verified" ? 2 : 1);
+      if (mode in moved || mode === "detached") return;
+      assert.ok(sandbox.hasEditors(group));
+      let left = false;
+      await sandbox.leaveEditors(group, () => {left = true;}, {reloading: true});
+      assert.ok(left && !sandbox.hasEditors(group));
+      const ops = h.posts.map(([, body]) => body.op);
+      assert.deepEqual(ops, mode === "verified" ? ["read", "save", "save", "drop"] : ["read", "save", "drop"]);
+      assert.equal(new Set(h.posts.map(([, body]) => body.key)).size, 1);
+    } finally {
+      if (form) sandbox.trackEditor(form, false);
+      sandbox.crypto = saved;
+      h.restore();
+    }
+  });
+}
+for (const mode of ["verified", "revised", "failed", "actor", "patient", "staff", "assignmentRevision", "csrf", "page", "detached", "restore"]) {
+  module.exports.push(whenPharmacy(collected("1588 作業照合中の再評価の一時保存 " + mode, () => draftDuringWorkRead(mode))));
+}

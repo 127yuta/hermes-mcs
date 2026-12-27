@@ -289,7 +289,7 @@ async function retireEditorDraft(form) {
   delete form.dataset.draftBound;
   return true;
 }
-function bindEditorDraft(form, identity, permitted = () => true) {
+function bindEditorDraft(form, identity, permitted = () => true, editable = () => true) {
   if (hc.editorDrafts === false || !globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
@@ -322,7 +322,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
   };
   function begin() {
-    if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
+    if (active || !form.isConnected || !permitted() || !editable() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
     const {actor, patient, mode, scope, assignmentRevision, csrf} = hc;
     const level = hc.meta?.write_level;
     if (!["nonclinical_write", "clinical_draft", "clinical_confirm"].includes(level)) return;
@@ -347,6 +347,8 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     const request = async body => {
       const id = await key;
       if (!sameOwner()) throw new Error();
+      // An obsolete version may still need an explicit read and drop of its own draft.
+      if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
@@ -361,7 +363,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      const applicable = () => sameOwner() && structure() && draftRestoreValues(form, fields, entries);
+      const applicable = () => sameOwner() && editable() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "", "text-button", {type: "button"});
       const message = el("span");
@@ -422,6 +424,10 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       display(states[code] || "");
     }});
     active = {stream, sameOwner, clean: () => structure() && !changes().length, composing: () => refreshChoice?.(), edit() {
+      if (!editable()) {
+        display("元の記録を確認できないため、追記は一時保存していません。");
+        return false;
+      }
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");

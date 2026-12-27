@@ -44,6 +44,8 @@ function changeWorkAction(row, current, remember, reload, deny) {
   group.identity = name;
   group.forVisit = row.for_visit;
   group.verified = true;
+  // A pending read suspends submission without retiring a previously verified draft.
+  group.suspend = () => {if (group.verified) group.verified = null;};
   const live = () => group.verified && group.isConnected && current() && scopeAllowsPatient(patient) && canReadChangeWork();
   group.append(el("div", null, "change-task", changeWorkSummary(row, row.for_visit != null), button));
   button.onclick = () => {
@@ -79,7 +81,8 @@ function changeWorkAction(row, current, remember, reload, deny) {
         group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live, reload);
         const page = hc.page, screen = hc.mode;
         const mounted = () => hc.page === page && hc.mode === screen && page.contains(group) && group.contains(group.details);
-        group.details.writeOwner = {current: mounted, reload};
+        group.details.writeOwner = {current: mounted, reload,
+          permitsDraft: canReadChangeWork, editable: () => group.verified !== false};
         group.details.onReferenceInvalid = error => {
           if (mounted() && pharmacyReferenceDenied(error)) deny();
         };
@@ -294,7 +297,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       for (const action of box.querySelectorAll(".change-action")) {
         // Once the user has discarded a retired editor it must stay gone, even if the GET fails.
         if (!action.verified && !hasEditors(action)) action.closest(".today-board-row").remove();
-        action.verified = false;
+        action.suspend();
       }
     } else clear();
     date = day;
@@ -310,10 +313,13 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     }
     const read = reads.begin(() => range() && selected === hc.patient && box.isConnected && !document.hidden);
     current = read.current;
+    // Suppress only the notification caused by our own refresh of the contact list.
+    // A later answer supersedes this GET even while the worklist is still in flight.
     checkingReplies = replies;
+    const finished = replies?.finally(() => {if (checkingReplies === replies) checkingReplies = null;});
     try {
       const [result] = await Promise.all([
-        readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal), replies]);
+        readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal), finished]);
       if (!read.current()) return;
       if (place.offset && !result.items.length) {
         place.offset = 0;
@@ -334,8 +340,6 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       }
       box.hidden = false;
       box.replaceChildren(readProblem("変更後の作業を取得できませんでした。", error, () => load(date)));
-    } finally {
-      if (checkingReplies === replies) checkingReplies = null;
     }
   }
   function visible() {
@@ -347,7 +351,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
         }
         clear();
       }
-      else for (const action of box.querySelectorAll(".change-action")) action.verified = false;
+      else for (const action of box.querySelectorAll(".change-action")) action.suspend();
     } else if (box.isConnected && date && !screenSignal?.aborted) {
       // Do not link a revised deadline to a button bound to an earlier entry of the same thread.
       return load(siteToday(), false, contacts?.reread({verify: true}));
@@ -359,7 +363,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     if (screenSignal?.aborted) return;
     if (page && current() && !hasEditors(box)) render();
     if (typeof MutationObserver === "undefined") return;
-    observer = new MutationObserver(() => {if (page && current() && !checkingReplies) void load(date);});
+    observer = new MutationObserver(() => {if (current() && !checkingReplies) void load(date);});
     observer.observe(contacts, {childList: true});
   });
   screenSignal?.addEventListener?.("abort", () => {
@@ -422,7 +426,7 @@ function scheduleWorkDay(day, batch) {
     if (!valid()) return;
     for (const {slot} of mounted()) {
       const action = slot.querySelector(".change-action");
-      if (action) action.verified = false;
+      if (action) action.suspend();
     }
     const {current, signal} = reads.begin(valid);
     const visits = [...new Set(mounted().map(item => item.visit.visit_id))].join(",");
