@@ -1162,7 +1162,8 @@ async function checkTeamDirectory() {
   const item = {patient_id: 7, project_id: 11, patient_name: name, professional_id: 3,
     next_visit: "2026-12-19", registered: {organization: org, profession: "看護師"}, source: "roster",
     kind: "missing", pending: true, observed_at: now / 1000, gap: true};
-  const metrics = {rooms: 4, patients: 2, complete_24h: 2, complete_48h: 3, pending: 1, unknown: 1, stale: 0,
+  const oldest = {patient_id: 8, patient_name: "合成 ひかり", project_id: 11, last_complete_at: null};
+  const metrics = {oldest, sweep_seconds: 3782, rooms: 4, patients: 2, complete_24h: 2, complete_48h: 3, pending: 1, unknown: 1, stale: 0,
     failed: 1, held: 0, compared: 1, baseline: 1, waiting: 2, carryover: null, carryover_known: 1, carryover_unknown: 2};
   const data = {items: [item, {...item, patient_id: 8, historical: true, pending: false}], organizations: [org], metrics,
     valid_until: now / 1000 + 60, valid_for_seconds: 60, limit: 100, offset: 0, more: false, total: 2};
@@ -1179,7 +1180,7 @@ async function checkTeamDirectory() {
     await toggle.onclick();
     assert.deepEqual(fixture.reads[1], ["hc/team", {scope: "mine", actor: 1, organization: "", limit: 100, offset: 0}]);
     assert.match(content(team()), /合成 あお（患者ID 7）.*未確認.*次回訪問 2026年12月19日.*今回は.*確認できず.*患者ID 8.*過去の記録/s);
-    assert.doesNotMatch(content(team()), /取得率|確認済み/);
+    assert.doesNotMatch(content(team()), /取得率|確認済み|全室一巡|合成 ひかり/);
     assert.equal(run('teamDirectoryStatus({professional_id:3,pending:false,deferred:true})'), "未確認");
     assert.equal(run('teamDirectoryStatus({professional_id:3,review:{action:"hold"}})'), "チームで保留");
     assert.equal(run('teamDirectoryStatus({professional_id:3,review:{action:"keep"}})'), "確認済み");
@@ -1199,6 +1200,14 @@ async function checkTeamDirectory() {
     fixture.respond(() => data);
     await button(team(), "もう一度読み込む").onclick();
     assert.match(content(team()), /24時間未満の取得率.*50\.0%.*48時間未満の取得率.*75\.0%.*判定できず 2室/s);
+    assert.match(content(team()), /取得失敗率.*25\.0%（1 \/ 4室）.*未取得の部屋.*合成 ひかり（患者ID 8）.*MCS ID 11.*前回の全室一巡.*63分2秒/s);
+    const coverage = run("teamCoverage");
+    const latest = coverage({...metrics, sweep_seconds: null, oldest: {...oldest, last_complete_at: now / 1000}});
+    assert.match(content(latest), /最終取得が最も古い部屋.*最終取得 12\/18.*時間を確認できません/s);
+    for (const room of [null, {...oldest, patient_id: 9}, {...oldest, project_id: 12}]) {
+      assert.doesNotMatch(content(coverage({...metrics, oldest: room})), /合成 ひかり|MCS ID/);
+    }
+    assert.doesNotMatch(content(coverage({...metrics, oldest: null, rooms: 0})), /NaN|Infinity|0%/);
     run("Date").now = () => now + 61000;
     button(team(), "関係機関を開く").onclick();
     assert.equal(moves.length, 1);
@@ -1206,9 +1215,22 @@ async function checkTeamDirectory() {
     assert.doesNotMatch(content(team()), /合成 あお|取得率/);
     await toggle.onclick();
     run("Date").now = () => now;
-    fixture.respond(() => ({...data, items: Array(100).fill(item), total: 101, more: true}));
+    const first = {...data, items: Array(100).fill(item), total: 101, more: true, page_revision: "one"};
+    const second = {...data, items: [item], offset: 100, total: 101, page_revision: "two"};
+    fixture.respond(() => first);
     await toggle.onclick();
-    fixture.respond(() => ({...data, items: [item], offset: 100, total: 101}));
+    const filter = team().querySelector("select");
+    filter.value = org;
+    await filter.onchange();
+    fixture.respond(() => second);
+    await button(team(), "次のページ").onclick();
+    assert.match(content(team()), /一覧が変わりました。先頭から/);
+    assert.doesNotMatch(content(team()), /合成 あお|合成 ひかり/);
+    fixture.respond(() => ({...first, page_revision: second.page_revision}));
+    await button(team(), "もう一度読み込む").onclick();
+    assert.equal(fixture.reads.at(-1)[1].offset, 0);
+    assert.equal(fixture.reads.at(-1)[1].organization, org);
+    fixture.respond(() => second);
     await button(team(), "次のページ").onclick();
     assert.equal(fixture.reads.at(-1)[1].offset, 100);
     assert.match(content(team()), /101〜101 \/ 101件/);

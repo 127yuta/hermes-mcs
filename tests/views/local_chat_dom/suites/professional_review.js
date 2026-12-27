@@ -88,6 +88,11 @@ async function checkProfessionalReview() {
     payload = {...answer([]), rooms: []};
     await view.show(new Map(), lines); unchecked();
     payload = answer([]);
+    for (const flag of ["restricted", "on_hold"]) {
+      const partial = run("professionalReview")(patient, {project_id: 12, [flag]: true}, () => true, () => {});
+      await partial.show(new Map(), lines); unchecked();
+      partial.clear();
+    }
     await view.show(new Map(), lines);
     assert(lines.every(line => line.warning.hidden));
     timers.at(-1)(); unchecked(); assert.match(content(root), /有効期限/);
@@ -112,7 +117,15 @@ async function checkProfessionalReview() {
     const pages = [{...answer([post]), more: true, total: 2},
       {...answer([{...post, kind: "added", source: "roster", registered: null, professional_id: null, actions: []}]), offset: 1, total: 2}];
     sandbox.api = async (path, params) => pages[params.offset];
-    await view.show(entries); assert.match(content(root), /名簿で新たに確認/);
+    for (const [first, second] of [[undefined, undefined], ["a", undefined], ["a", "b"], ["", ""]]) {
+      pages[0].page_revision = first; pages[1].page_revision = second;
+      await view.show(entries, lines);
+      assert.match(content(root), /もう一度読み込んでください/); unchecked();
+      assert.doesNotMatch(content(root), /合成 みどり|名簿で新たに確認/);
+    }
+    pages[0].page_revision = pages[1].page_revision = "consistent";
+    button(root, "もう一度読み込む").click(); await settle();
+    assert.match(content(root), /名簿で新たに確認/);
     sandbox.api = async () => payload;
     let release;
     payload = new Promise(resolve => {release = resolve;});
@@ -120,6 +133,16 @@ async function checkProfessionalReview() {
     payload = answer([]); await view.show(entries); release(answer([post])); await late;
     assert(root.hidden); assert.equal(entry.children.length, 0);
     view.clear();
+    const candidate = run("professionalEntry")(patient, {...after, sender_id: "123", observed_at: now,
+      revision: "choice", replace_previous: true}, () => {});
+    home.page.append(candidate);
+    sends.length = 0;
+    sandbox.hcPost = async (route, body) => {sends.push([route, structuredClone(body)]); return {record: {patient_id: 7, professional_id: 21}};};
+    choose = () => false; button(candidate, "登録し直す").click(); await settle();
+    assert.equal(dialog.accept, "前の登録と追加出典を終了して登録し直す");
+    assert.equal(sends.length, 0);
+    choose = () => true; button(candidate, "登録し直す").click(); await settle();
+    assert.equal(sends.length, 1); assert.equal(sends[0][1].replace_previous, true);
   } finally {
     Object.assign(home, prev); Object.assign(sandbox, saved); timers.splice(offset);
   }

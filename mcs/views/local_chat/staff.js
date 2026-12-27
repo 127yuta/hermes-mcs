@@ -1141,18 +1141,31 @@ function renderMemberRoles(panel, data, matches) {
   panel.replaceChildren(card("参加メンバーの事業所・職種", [status, count, list, more]));
 }
 
+function teamOldestRoom(room) {
+  if (!Number.isSafeInteger(room?.patient_id) || room.patient_id <= 0 || !scopeAllowsPatient(room.patient_id) ||
+      !Number.isSafeInteger(room.project_id) || room.project_id <= 0 || !scopeAllowsProject(room.project_id)) return null;
+  const identity = ledgerIdentity(room.patient_name, room.patient_id) + " ・ MCS ID " + room.project_id;
+  if (room.last_complete_at === null) return ["未取得の部屋から1件", identity];
+  if (!Number.isFinite(room.last_complete_at)) return null;
+  return ["最終取得が最も古い部屋", identity + " ・ 最終取得 " + postTime(room.last_complete_at)];
+}
+
 function teamCoverage(metrics) {
   const rate = value => metrics.rooms ? `${(value * 100 / metrics.rooms).toFixed(1)}%（${value} / ${metrics.rooms}室）` : "対象なし";
   const seconds = n => !Number.isFinite(n) ? "記録なし" : n > 0 && n < 1 ? "1秒未満" : batchDuration(n * 1000, false);
   const carry = metrics.carryover == null ?
     `確認分 ${metrics.carryover_known}室 ・ 判定できず ${metrics.carryover_unknown}室` : `${metrics.carryover}室`;
   const box = el("details", null, "hc-details", el("summary", "名簿の取得状況（閲覧範囲全体）"),
-    el("p", "取得率は名簿の全ページを取得できた部屋の割合です。比較を保留した部屋も含みます。", "hc-quiet"),
+    el("p", "取得率は名簿の全ページを取得できた部屋の割合です。比較を保留した部屋も含みます。失敗率は対象室のうち、直近の取得に失敗した部屋の割合です。", "hc-quiet"),
     kv([["紐付け済み", `${metrics.patients}人 ・ ${metrics.rooms}室`],
       ["24時間未満の取得率", rate(metrics.complete_24h)], ["48時間未満の取得率", rate(metrics.complete_48h)],
-      ["取得待ち", `${metrics.waiting}室（24時間以上・未取得）`], ["直近の巡回から繰越", carry],
+      ["直近の取得失敗率", rate(metrics.failed)],
+      ["取得待ち", `${metrics.waiting}室（24時間以上・未取得）`],
+      teamOldestRoom(metrics.oldest) || ["取得を待つ部屋", metrics.rooms ? "特定できません" : "対象なし"],
+      ["前回の全室一巡", metrics.sweep_seconds == null ? "時間を確認できません" : seconds(metrics.sweep_seconds)],
+      ["直近の巡回から繰越", carry],
       ["最新試行の時間差", seconds(metrics.attempt_span_seconds)],
-      ["最新の取得状況", `未取得 ${metrics.unknown}室 ・ 取得失敗 ${metrics.failed}室 ・ 期限切れ ${metrics.stale}室`],
+      ["未取得・期限切れ", `未取得 ${metrics.unknown}室 ・ 期限切れ ${metrics.stale}室`],
       ["比較の状況", `比較済み ${metrics.compared}室 ・ 初回 ${metrics.baseline}室 ・ 保留 ${metrics.held}室`]]));
   bindDisclosureEscape(box);
   return box;
@@ -1216,7 +1229,7 @@ function teamDirectory(current, active) {
     turn++;
     panel.replaceChildren();
   };
-  async function load(organization, offset) {
+  async function load(organization, offset, previousRevision = null) {
     if (!active() || panel.hidden) return;
     const stamp = ++turn, start = Date.now(), limit = 100;
     const here = () => active() && stamp === turn && !panel.hidden;
@@ -1227,9 +1240,9 @@ function teamDirectory(current, active) {
     if (hc.actor != null) params.actor = hc.actor;
     const data = await api("hc/team", params, {signal: current.signal}).catch(() => null);
     if (!here()) return;
-    const problem = label => {
+    const problem = (label, retry = () => load(organization, offset, previousRevision)) => {
       const focus = panel.contains(document.activeElement) || (restore && document.activeElement === document.body);
-      panel.replaceChildren(readProblem(label, null, () => here() && load(organization, offset)));
+      panel.replaceChildren(readProblem(label, null, () => here() && retry()));
       if (focus) panel.querySelector("button")?.focus();
     };
     if (!Array.isArray(data?.items) || !Array.isArray(data.organizations) || data.offset !== offset ||
@@ -1238,6 +1251,13 @@ function teamDirectory(current, active) {
         !data.items.every(row => Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && scopeAllowsPatient(row.patient_id) &&
           Number.isSafeInteger(row.project_id) && row.project_id > 0 && scopeAllowsProject(row.project_id))) {
       return problem("連携先を取得できませんでした。");
+    }
+    const revision = data.page_revision;
+    if ((offset || data.more) && (typeof revision !== "string" || !revision)) {
+      return problem("一覧の更新状況を確認できません。先頭から読み直してください。", () => load(organization, 0));
+    }
+    if (offset && revision !== previousRevision) {
+      return problem("連携先の一覧が変わりました。先頭から読み直してください。", () => load(organization, 0));
     }
     const until = Math.min(data.valid_until * 1000, start + data.valid_for_seconds * 1000);
     const expire = () => problem("連携先の表示期限が切れました。");
@@ -1260,7 +1280,7 @@ function teamDirectory(current, active) {
     const count = data.items.length ? `${offset + 1}〜${offset + data.items.length} / ${data.total}件${pending}` :
       offset ? "このページには記録がありません。" : "この範囲に表示できる連携先の記録はありません。";
     const tools = el("div", null, "staff-tools", select);
-    const page = (label, to) => el("button", label, "text-button", {type: "button", onclick: () => valid() && load(organization, to)});
+    const page = (label, to) => el("button", label, "text-button", {type: "button", onclick: () => valid() && load(organization, to, revision)});
     if (offset) tools.append(page("前のページ", offset - limit));
     if (data.more) tools.append(page("次のページ", offset + limit));
     const list = el("ul", null, "professional-list", {"aria-label": "患者別の連携先"});

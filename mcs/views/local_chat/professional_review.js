@@ -189,8 +189,10 @@ function renderProfessionalReview(box, entries, data, ctx) {
 }
 
 // An ended registration may no longer be in items. Only a fresh comparison covering every room can clear the notice.
-function professionalPhoneWarnings(phones, projects, page = null) {
-  const checked = page && projects.length && projects.every(id => page.rooms.some(room => room.project_id === id));
+function professionalPhoneWarnings(phones, mcs, page = null) {
+  const projects = channelIds(mcs);
+  const checked = page && !mcs.restricted && !mcs.on_hold && projects.length &&
+    projects.every(id => page.rooms.some(room => room.project_id === id));
   for (const {linkId, contactId, warning, link} of phones || []) {
     const risk = page?.phone_warnings.some(row => row.link_id === linkId && row.contact_id === contactId);
     warning.hidden = Boolean(checked && !risk);
@@ -211,7 +213,7 @@ function professionalReview(patient, mcs, current, reload) {
   function clear() {
     turn++;
     clearTimeout(timer);
-    professionalPhoneWarnings(phones, projects);
+    professionalPhoneWarnings(phones);
     for (const detail of attached) detail.remove();
     attached = [];
     box.hidden = true;
@@ -230,12 +232,18 @@ function professionalReview(patient, mcs, current, reload) {
     const guard = patientWriteGuard(patientId), id = turn;
     const live = () => id === turn && current() && guard();
     const items = [];
-    let expires = Infinity, page, total;
+    let expires = Infinity, page, total, revision;
     do {
       const started = Date.now();
       const params = scopeParams({patient: patientId, actor: hc.actor, offset: items.length});
       page = await api("hc/team", params, {signal: current.signal}).catch(() => null);
       if (!live()) return;
+      if (page && (page.more || items.length)) {
+        revision ??= page.page_revision;
+        if (typeof revision !== "string" || !revision.trim() || revision !== page.page_revision) {
+          return problem("取得中に連携先の一覧が変わった可能性があります。もう一度読み込んでください。");
+        }
+      }
       total ??= page?.total;
       if (!Array.isArray(page?.items) || !Array.isArray(page.rooms) || !Array.isArray(page.phone_warnings) ||
           !Number.isFinite(page.valid_for_seconds) ||
@@ -257,7 +265,7 @@ function professionalReview(patient, mcs, current, reload) {
     const expired = () => problem("連携先の比較の有効期限が切れました。");
     const active = () => live() && Date.now() < expires;
     if (!active()) return expired();
-    professionalPhoneWarnings(phones, projects, page);
+    professionalPhoneWarnings(phones, mcs, page);
     attached = renderProfessionalReview(box, entries, {...page, items}, {patient, mcs, active, reload, phones});
     box.hidden = !box.children.length;
     if (!box.hidden || attached.length || phones.length) {

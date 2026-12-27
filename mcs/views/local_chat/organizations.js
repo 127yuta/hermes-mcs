@@ -75,17 +75,20 @@ function professionalEntry(patient, row, reload) {
   const info = el("div", null, "professional-person",
     el("div", null, "professional-name", title, chip(role)), detail,
     el("span", [identity, seen].filter(Boolean).join(" ・ "), "hc-quiet"));
-  const label = candidate ? "紐付ける" : "紐付けを解除";
+  const replace = candidate && row.replace_previous === true;
+  const label = replace ? "登録し直す" : candidate ? "紐付ける" : "紐付けを解除";
   const actions = recordActions(row.name + "の紐付け", reload);
   const button = el("button", label, candidate ? "button" : "text-button",
     {type: "button", "aria-label": row.name + "（" + row.organization + "、" + identity + "）" + (candidate ? "を" : "の") + label});
   const fields = [patientRef(patient), ["氏名", row.name], ["職種", role], ["所属", row.organization],
     ["MCS送信者ID", row.sender_id]];
   button.onclick = () => actions.submit(candidate ? {
-    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision},
+    op: "patient-professional.link", body: {patient: patient.patient_id, revision: row.revision, ...(replace ? {replace_previous: true} : {})},
     verify: ({record}) => record?.patient_id === patient.patient_id && Number.isSafeInteger(record.professional_id) && record.professional_id > 0,
     review: {title: "連携する他職種を確認", fields: [...fields, ["所属の記録", postTime(row.observed_at)]],
-      description: "投稿時の所属です。現在もこの患者に関わる方か確認してください。", accept: "この患者に紐付ける"},
+      description: replace ? "前の登録と追加出典を終了します。投稿時の所属を見て、現在もこの患者に関わる方か確認してください。" :
+        "投稿時の所属です。現在もこの患者に関わる方か確認してください。",
+      accept: replace ? "前の登録と追加出典を終了して登録し直す" : "この患者に紐付ける"},
     staleNotice: "患者情報、所属、または紐付けが変わりました。候補を読み直してください。",
     saved: row.name + "をこの患者に紐付けました。",
   } : {
@@ -179,7 +182,8 @@ function professionalContacts(patient, mcs, current, reload) {
 function organizationSection(patient, current, mcs, readPart = api) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
   const professionals = professionalContacts(patient, mcs, current, reload);
-  const review = hc.enabled && mcs?.kind === "patient_room" && mcs.project_id
+  const patientRoom = hc.enabled && mcs?.kind === "patient_room";
+  const review = patientRoom && mcs.project_id
     ? professionalReview(patient, mcs, current, professionals.refresh) : null;
   let turn = 0, links = null;
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
@@ -198,7 +202,7 @@ function organizationSection(patient, current, mcs, readPart = api) {
     }
     add.button.disabled = false;
     const entries = professionals.show(data.professionals || []);
-    const phones = review ? [] : null;
+    const phones = patientRoom && (review || mcs.on_hold || mcs.restricted) ? [] : null;
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);
@@ -212,7 +216,8 @@ function organizationSection(patient, current, mcs, readPart = api) {
       }
     }
     body.replaceChildren(...sections);
-    review?.show(entries, phones);
+    if (review) review.show(entries, phones);
+    else if (phones) professionalPhoneWarnings(phones);
     if (!fromProfessional && read > 1 && add.area.hidden) add.button.focus();
     else add.area.querySelector('[name="relation"]')?.dispatchEvent(new Event("change"));
     return links;
