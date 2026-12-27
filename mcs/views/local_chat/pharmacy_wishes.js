@@ -204,7 +204,7 @@ function pharmacyWishes(patient, current) {
       const query = old ? {id: old.wish_id, revision: data.revision} : {};
       const answer = await load(withdrawal ? query : {...query, select: "1"});
       const current = old && (withdrawal ? answer.items[0] : answer.current);
-      if (!open() || !valid() || answer.revision !== data.revision || old && (!entry.isConnected ||
+      if (!valid() || answer.revision !== data.revision || old && (!entry.isConnected ||
           current?.patient_id !== patient || current.wish_id !== old.wish_id || current.version !== old.version ||
           current.fact_id !== old.fact_id || current.fact_version !== old.fact_version)) {
         throw new Error("画面を更新して、希望を選び直してください。");
@@ -216,11 +216,12 @@ function pharmacyWishes(patient, current) {
           const next = render({...current, author: old.author}), follow = entry.contains(document.activeElement);
           entry.before(next);
           entry.remove();
-          next.open = true;
+          next.open = entry.open;
           if (follow) next.querySelector("summary").focus();
         }
         throw new Error("原記録が変わりました。希望を選び直してください。");
       }
+      if (!open()) throw new Error("画面を更新して、希望を選び直してください。");
       return wishEditor(patient, data.revision, current, reload, valid, withdrawal, answer.items);
     });
     box.append(action("希望を記録"));
