@@ -87,3 +87,106 @@ async function invalidCandidate() {
   }
 }
 module.exports.push(whenPharmacy(collected("1580 2頁目の原文拒否・版変更で抜粋と旧判断を無効化する", invalidCandidate)));
+
+async function candidatePage(run) {
+  const h = rxWorkspaceHarness({pharmacist: true}), refreshed = [];
+  const view = sandbox.problemCandidates(1, {problem_id: 6, version: 3, title: "食事"},
+    confirmed => refreshed.push(confirmed), () => true, {post: "投稿"}, sandbox.problemOriginal);
+  document.body.append(view);
+  const next = {...item, key: "3".repeat(64), excerpt: "更新後の候補"};
+  const byText = label => view.querySelectorAll("button").find(b => b.textContent === label);
+  h.answers[route] = query => query.offset === 0 ? {...sample, more: true} : sample;
+  try {
+    view.open = true;
+    await view.ontoggle();
+    await byText("次の候補").onclick();
+    await settle();
+    const forms = view.querySelectorAll("form");
+    const pick = (index, value) => h.type(forms[index], value, forms[index].querySelector("select"));
+    await run({h, view, forms, pick, byText, refreshed, latest: {...sample, items: [next]}});
+  } finally {view.remove(); h.restore();}
+}
+
+async function lateRejection() {
+  for (const mode of ["denied", "changed", "actor", "patient", "sibling"]) {
+    await candidatePage(async ({h, view, forms, pick, latest}) => {
+      let reject;
+      h.answers[route] = query => query.key ? new Promise((_, no) => {reject = no;}) : latest;
+      const sourcePanel = view.querySelector(".review-evidence");
+      sourcePanel.open = true;
+      const pending = sourcePanel.ontoggle();
+      sourcePanel.open = false;
+      await sourcePanel.ontoggle();
+      if (mode === "actor") h.model.actor = 2;
+      if (mode === "patient") h.model.patient = 2;
+      if (mode === "sibling" || mode === "denied") pick(1, "separate");
+      const conflict = ["changed", "sibling"].includes(mode);
+      reject(Object.assign(new Error(), {status: conflict ? 409 : 403}));
+      await pending;
+      await settle();
+      assert.deepEqual(h.posts, []);
+      if (["actor", "patient"].includes(mode)) {
+        assert.equal(view.querySelector("form"), forms[0]);
+        assert.doesNotMatch(content(view), /閲覧権限/);
+        return;
+      }
+      assert.doesNotMatch(content(view), /朝食は3割/);
+      assert.equal(view.querySelectorAll("form").includes(forms[0]), false);
+      if (mode === "sibling") {
+        assert.ok(view.querySelectorAll("form").includes(forms[1]));
+        assert.equal(forms[1].querySelector("select").value, "separate");
+        assert.match(content(view), /再表示を保留/);
+      } else if (mode === "denied") {
+        assert.equal(view.querySelector("form"), null);
+        assert.match(content(view), /閲覧権限/);
+      } else {
+        assert.match(content(view), /更新後の候補/);
+        assert.equal(h.reads.at(-1)[1].offset, 25);
+      }
+    });
+  }
+}
+
+async function decisionReadback() {
+  for (const mode of ["deny", "conflict", "unknown", "adopted", "unverified", "receiptLost"]) {
+    await candidatePage(async ({h, view, forms, pick, byText, refreshed, latest}) => {
+      const adoption = ["adopted", "receiptLost"].includes(mode);
+      pick(0, adoption ? "adopt" : "hold");
+      h.answers[route] = mode === "receiptLost" ? {...latest, problem_version: 4} : latest;
+      h.writes["pharmacy/problem.decide"] = () => {
+        if (mode === "deny") return {ok: false, status: 403, data: {error: "not_qualified"}};
+        if (mode === "conflict") return {ok: false, status: 409, data: {error: "version_conflict"}};
+        if (mode === "unknown" || mode === "receiptLost") return {unknown: true};
+        return {ok: true, data: {record: {patient_id: 1, actor: 1, problem_id: 6,
+          problem_version: 3, candidate_key: item.key, version: 1, decision: "adopt"}}};
+      };
+      await forms[0].onsubmit({preventDefault() {}});
+      await settle();
+      if (mode === "deny") {
+        assert.equal(view.querySelector("form"), null);
+        assert.doesNotMatch(content(view), /朝食は3割|昼食は8割/);
+        assert.match(content(view), /閲覧権限/);
+      } else if (mode === "adopted") assert.deepEqual(refreshed, [true]);
+      else {
+        const update = byText("画面を更新する");
+        h.review(() => false);
+        await update.onclick();
+        assert.equal(h.reads.length, 2);
+        assert.equal(forms[0].querySelector("select").value, adoption ? "adopt" : "hold");
+        h.review(() => true);
+        await update.onclick();
+        await settle();
+        assert.equal(h.reads.length, 3);
+        assert.equal(h.reads.at(-1)[1].offset, 25);
+        if (mode === "receiptLost") assert.deepEqual(refreshed, [false]);
+        else {
+          assert.deepEqual(refreshed, []);
+          assert.match(content(view), /更新後の候補/);
+        }
+      }
+      assert.equal(h.posts.length, 1);
+    });
+  }
+}
+module.exports.push(whenPharmacy(collected("1580 原文を閉じた後の拒否と変更は元の患者・職員の候補にだけ反映する", lateRejection)),
+  whenPharmacy(collected("1580 判断の拒否で表示を閉じ、競合と応答不明は再送せず読み直す", decisionReadback)));

@@ -276,7 +276,15 @@ function pharmacyProblems(patientId, current) {
         () => detail(id, {kind: "carryover"}), "text-button"));
       if (tracking) body.append(planReference(problem));
       if (tracking && canEdit()) body.append(problemCandidates(patientId, problem,
-        () => detail(id, {...filters, version: problem.version + 1}, 0, "根拠を関連付けました。"),
+        adopted => {
+          const reread = () => {
+            if (adopted) return detail(id, {...filters, version: problem.version + 1}, 0, "根拠を関連付けました。");
+            const latest = {...filters};
+            delete latest.version;
+            return detail(id, latest, 0, "課題が更新されました。最新の根拠と判断を確認してください。");
+          };
+          if (!preserveEditors(body, reread, "課題", false, "課題が更新されました。入力を確認してから表示を更新してください。")) return reread();
+        },
         guard(), PROBLEM_KINDS, problemOriginal));
       body.append(wishGoals(patientId, {problem: problem.problem_id, version: problem.version}, planInfo, proposalOutcomes));
       body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
