@@ -145,7 +145,7 @@ function visitRunPane(target) {
   if (target?.closest(".visit-run-side")) return "events";
   if (target?.closest(".visit-run-main")) return target.closest(".visit-run-rx") ? "rx" : "notes";
 }
-function visitRunViews(section, body, proceed) {
+function visitRunViews(section, resetPosition, proceed) {
   const views = [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]];
   const group = el("div", null, "visit-run-views", {role: "group", "aria-label": "訪問中の表示"});
   const select = key => {
@@ -156,7 +156,7 @@ function visitRunViews(section, body, proceed) {
     type: "button", "aria-controls": section.id, onclick: () => key !== section.dataset.visitPane && proceed(() => {
       if (!group.isConnected) return;
       select(key);
-      body.scrollTop = 0;
+      resetPosition();
     }),
   }));
   // Shrinking the desktop layout keeps the panel containing the field in focus.
@@ -337,6 +337,14 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       body.append(section);
       return {section, heading, label, slot};
     });
+    // Large text can move the scroll area from the fields to the whole visit.
+    const resetPosition = () => {
+      body.scrollTop = 0;
+      if (root.scrollTop) {
+        root.scrollTop = 0;
+        root.scrollIntoView({block: "nearest"});
+      }
+    };
     const navigation = visitRunSteps(steps, stages, body, foot);
     const go = (slot, pane) => show(stages.findIndex(stage => stage.slot === slot), pane);
     let completion = null;
@@ -457,7 +465,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (canMove()) return move();
       });
       if (slot === "onsite" && root.classList.contains("visit-run-pharmacy"))
-        foot.append(visitRunViews(section, body, proceed));
+        foot.append(visitRunViews(section, resetPosition, proceed));
       const advance = recordDeparture => proceed(() => {
         if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
         show(index+1);
@@ -468,7 +476,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       const forward = () => advance(true);
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
         type: "button", onclick: forward}));
-      body.scrollTop = 0;
+      resetPosition();
       navigation.show(index, backStep, skip || forward, !!skip).focus({preventScroll: true});
     };
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
