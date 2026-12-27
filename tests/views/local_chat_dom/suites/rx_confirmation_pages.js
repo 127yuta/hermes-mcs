@@ -12,7 +12,7 @@ function visible(node) {
 async function checkPrescriptionReviewPages() {
   const {el, reviewAction, rxTable, ResizeObserver} = sandbox, focused = document.activeElement;
   const {showModal, close} = Element.prototype, observers = new Set();
-  let dialog, capacity = 5, collected = 0;
+  let dialog, capacity = 5, collected = 0, measurements = 0;
   const resize = size => {
     capacity = size;
     for (const run of observers) run();
@@ -30,8 +30,11 @@ async function checkPrescriptionReviewPages() {
       const details = dialog.querySelector(".review-details");
       Object.defineProperties(details, {
         clientHeight: {get: () => capacity},
-        scrollHeight: {get: () => details.querySelectorAll("dt, li, label, .review-pages").filter(visible).length +
-          details.querySelector("tbody").children.filter(visible).length},
+        scrollHeight: {get() {
+          measurements++;
+          return details.querySelectorAll("dt, li, label, .review-pages").filter(visible).length +
+            details.querySelector("tbody").children.filter(visible).length;
+        }},
       });
     };
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
@@ -62,6 +65,10 @@ async function checkPrescriptionReviewPages() {
     bar.onkeydown({key: "ArrowRight", target: first, preventDefault() {}});
     assert.equal(document.activeElement, tabs()[1]);
     assert.equal(selected(), first);
+    const beforeResize = measurements;
+    resize(capacity);
+    assert.equal(selected(), first, "the initial resize notification must not rebuild the tab bar");
+    assert.ok(measurements <= beforeResize + 1, "an unchanged screen only checks the active viewport");
     document.activeElement.click();
     assert.equal(selected(), tabs()[1]);
     back.click();

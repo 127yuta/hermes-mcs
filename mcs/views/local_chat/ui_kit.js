@@ -375,7 +375,7 @@ function prescriptionReviewItems(content) {
           };
         }
       }
-      items.push({row, title, number: table || differences ? index + 1 : null, lead});
+      items.push({row, title, number: table || differences ? index + 1 : null, lead, table});
     }
     blocks.push({node, heading, start, end: items.length});
     heading = null;
@@ -389,8 +389,8 @@ function prescriptionReviewItems(content) {
     }
     for (const block of blocks) {
       const hidden = block.start >= end || block.end <= first;
-      block.node.hidden = hidden;
-      if (block.heading) block.heading.hidden = hidden;
+      if (block.node.hidden !== hidden) block.node.hidden = hidden;
+      if (block.heading && block.heading.hidden !== hidden) block.heading.hidden = hidden;
       if (hidden) continue;
       for (let i = block.start; i < block.end; i++) {
         const away = i < first || i >= end;
@@ -450,8 +450,12 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     if (row.querySelector("input, textarea, select")) row.revealField = () => select(pages.findIndex(p => p.end > i));
   }
   const fits = () => details.scrollHeight <= details.clientHeight;
+  const geometry = () => [details, header, summary].flatMap(node => [node.clientWidth, node.clientHeight]).join("/");
+  let measured;
   function fit() {
     if (!dialog.open || !details.clientHeight) return;
+    // The observer also fires for the size we just measured when opening the dialog.
+    if (measured === geometry()) return;
     const active = document.activeElement, onTab = strip?.contains(active);
     const field = items.findIndex(item => item.row.contains(active));
     const anchor = field >= 0 ? field : pages[current]?.first || 0;
@@ -463,16 +467,28 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     content.removeAttribute("tabindex");
     content.removeAttribute("aria-labelledby");
     if (fits() || items.length < 2) {
+      measured = geometry();
       if (onTab || active === back || active === next) details.focus({preventScroll: true});
       return;
     }
     dialog.classList.add("review-paged");
     nav.hidden = false;
     nav.replaceChildren(back, next, position);
+    // On a short screen just one drug may fill a page. Measure the visible
+    // table once instead of repeatedly laying out the rest of a long prescription.
+    const room = details.clientHeight - header.offsetHeight - nav.offsetHeight;
+    const heights = items.map(item => item.table ? item.row.offsetHeight : 0);
     // Measure the real rows with the current font, wrapping and viewport. Keep a single
     // over-height item scrollable rather than clipping a long warning or direction.
     for (let first = 0; first < items.length;) {
       let end = first + 1, limit = items.length;
+      if (heights[first]) {
+        let used = heights[first];
+        for (let i = end; i < limit && heights[i]; i++) {
+          used += heights[i];
+          if (used > room) {limit = i; break;}
+        }
+      }
       while (end < limit) {
         const middle = Math.ceil((end + limit) / 2);
         display(first, middle);
@@ -506,6 +522,7 @@ function fitPrescriptionReview(dialog, details, header, content, summary, seq) {
     content.setAttribute("role", "tabpanel");
     content.tabIndex = 0;
     select(current);
+    measured = geometry();
     if (onTab) strip.children[current].focus({preventScroll: true});
     else if (field >= 0) active.focus({preventScroll: true});
   }
