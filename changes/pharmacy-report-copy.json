@@ -2,7 +2,7 @@
   "category": "added",
   "title": "薬歴へ写した訪問報告書を宛先と確定版ごとに記録",
   "summary": "薬歴へ写した本人が、訪問報告書の患者、宛先、確定版と内容を確認して転記の記録を残せます。訪問記録の要点を写した印、印刷、提供の記録はそれぞれ独立しています。",
-  "upgrade": "更新後に画面を読み込み直してください。既存の印から過去の報告書の転記記録を作ることはありません。",
+  "upgrade": "新しい版を使うには、画面を更新してください。既存の印から過去の報告書の転記記録を作ることはありません。",
   "details": ["報告書ごとの転記の記録と打ち消しは、職員本人がログインして行います。訂正前の記録は元の版に残ります。", "電子薬歴への書き込み、外部送信、印刷、提供の記録は行いません。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_report_copy.py", "mcs/views/local_chat/pharmacy_documents.js", "mcs/homecare/pharmacy/migrations/0070_report_copies.sql"]
 }

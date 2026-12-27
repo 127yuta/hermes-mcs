@@ -71,6 +71,7 @@ import homecare_visits as visits
 import pharmacy_care_plans as care_plans
 import pharmacy_care_reviews as care_reviews
 import pharmacy_chart_copy as chart_copy
+import pharmacy_report_copy
 import pharmacy_expected
 import pharmacy_facility_sheet
 import pharmacy_holiday_prep
@@ -1002,6 +1003,7 @@ READS = {
     "visit-record-revisions": homecare_registry.read(_read_visit_record_revisions, subject="patient"),
     "visit-report-materials": homecare_registry.read(_read_visit_report_materials, subject="patient"),
     "chart-copy": homecare_registry.read(_read_chart_copy, subject="patient"),
+    "report-copy": homecare_registry.read(pharmacy_report_copy.read, subject="patient"),
     "reports": homecare_registry.read(_read_reports, subject="patient"),
     "report-document": homecare_registry.read(_read_report_document, subject="patient"),
     "care-plan-document": homecare_registry.read(_read_care_plan_document, subject="patient"),
@@ -1175,6 +1177,9 @@ _WRITE_ROW_REFS = {
     "chart-copy.text": (("id", "pharmacy_visit_records", "record_id", False),),
     "chart-copy.mark": (("id", "pharmacy_visit_records", "record_id", False),),
     "chart-copy.reverse": (("id", "pharmacy_chart_copies", "copy_id", False),),
+    "report-copy.mark": (("id", "documents", "document_id", False),),
+    "report-copy.reverse": (("id", "documents", "document_id", False),
+                            ("copy_id", "pharmacy_report_copies", "copy_id", False)),
     "coverage.update": (("id", "patient_coverages", "coverage_id", False),),
     "care-review.record": (("coverage_id", "patient_coverages", "coverage_id", True),
                            ("certificate_id", "patient_files", "file_id", True),
@@ -2004,6 +2009,8 @@ WRITES = {
     "chart-copy.text": homecare_registry.write(_write_chart_copy_text, level="nonclinical_write", effect="output"),
     "chart-copy.mark": homecare_registry.write(_write_chart_copy_mark, level="nonclinical_write"),
     "chart-copy.reverse": homecare_registry.write(_write_chart_copy_reverse, level="nonclinical_write"),
+    "report-copy.mark": homecare_registry.write(pharmacy_report_copy.mark, level="nonclinical_write"),
+    "report-copy.reverse": homecare_registry.write(pharmacy_report_copy.reverse, level="nonclinical_write"),
     "prescription.confirm-periods": homecare_registry.write(_write_prescription_confirm_periods, level="clinical_confirm"),
     "residual.preview": homecare_registry.write(_write_residual_use, level="clinical_confirm"),
     "residual.use": homecare_registry.write(_write_residual_use, level="clinical_confirm"),

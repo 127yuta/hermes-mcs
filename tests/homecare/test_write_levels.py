@@ -142,7 +142,8 @@ def test_every_write_declares_the_level_in_the_permission_table():
     assert table["pharmacy/dispensing.schedule"] == "nonclinical_write"
     assert table["visit_carryover.add"] == table["visit_carryover.mark"] == table["visit.update"]
     for op in ("contact.topics", "pharmacy/home-observation.save", "pharmacy/life-rule.save",
-               "pharmacy/life-event.save", "pharmacy/life-exception.save"):
+               "pharmacy/life-event.save", "pharmacy/life-exception.save",
+               "pharmacy/report-copy.mark", "pharmacy/report-copy.reverse"):
         assert table[op] == "nonclinical_write"
     assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
     assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM

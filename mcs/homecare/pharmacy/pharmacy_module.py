@@ -139,6 +139,8 @@ MODULE = Module(
         "pharmacy.care-review.record": "介護保険の申請状況・証の確認",
         "pharmacy.visit-tasks.save": "訪問時の用件・集金状況の変更",
         "pharmacy.chart-copy.mark": "薬歴へ写した印の記録", "pharmacy.chart-copy.reverse": "薬歴へ写した印の打ち消し",
+        "pharmacy.report-copy.mark": "報告書を薬歴へ写した印の記録",
+        "pharmacy.report-copy.reverse": "報告書を薬歴へ写した印の打ち消し",
     },
     audit_nouns={
         "pharmacy": "薬局の記録",

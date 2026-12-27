@@ -2325,6 +2325,7 @@
      "staffLabel",
      "visitActualGroup",
      "visitActualProblems",
+     "visitActualRead",
      "visitActualText",
      "visitActualValues"
     ],
@@ -2390,7 +2391,13 @@
     ],
     "patient_sheet.js": [
      "carryoverOrder",
-     "latestPost"
+     "carryoverOrderHeading",
+     "carryoverReason",
+     "carryoverReview",
+     "carryoverSource",
+     "latestPost",
+     "markCarryover",
+     "readCarryovers"
     ],
     "collab_composer.js": [
      "visitQuickTaskButton"
@@ -2480,7 +2487,6 @@
      "VISIT_STATUS",
      "careScopeGuard",
      "hc",
-     "hcPost",
      "kindLabel",
      "ledgerPatient",
      "ledgerPatients",
@@ -2497,7 +2503,11 @@
      "visitTagLine"
     ],
     "patient_sheet.js": [
+     "carryoverOrderHeading",
+     "carryoverReason",
+     "carryoverReview",
      "carryoverSource",
+     "markCarryover",
      "memberReviewLink",
      "openCarryovers",
      "previsitCheck",
@@ -5073,6 +5083,9 @@
     "LATEST_POSTS",
     "SHEET_STALE_MS",
     "carryoverOrder",
+    "carryoverOrderHeading",
+    "carryoverReason",
+    "carryoverReview",
     "carryoverSource",
     "completeSheet",
     "contactPairs",
@@ -5081,6 +5094,7 @@
     "historyCard",
     "latestPost",
     "latestPosts",
+    "markCarryover",
     "mcsCard",
     "mcsRoomNotices",
     "memberReviewLink",
@@ -5091,6 +5105,7 @@
     "previsitCarryovers",
     "previsitCheck",
     "previsitWaiting",
+    "readCarryovers",
     "readSheetBrief",
     "recordRetentionCard",
     "replaceSheet",
@@ -5202,6 +5217,7 @@
      "endedPatientVisits",
      "hc",
      "hcMain",
+     "hcPost",
      "hcTurn",
      "historyPages",
      "invalidateNavBadges",
@@ -5220,6 +5236,7 @@
      "scopeAllowsPatient",
      "scopeAllowsProject",
      "setScreen",
+     "shiftDay",
      "showHcPatient",
      "telLink",
      "visitChip",
@@ -9077,6 +9094,7 @@
     "planRef",
     "refreshVisitReportHistory",
     "visitReportContext",
+    "visitReportCopies",
     "visitReportExcludedInput",
     "visitReportForm",
     "visitReportKeptProblem",
@@ -9105,6 +9123,7 @@
      "el",
      "fail",
      "kv",
+     "postTime",
      "readProblem",
      "reviewAction",
      "reviewField",
@@ -9129,6 +9148,9 @@
      "leaveEditors",
      "recordControlId",
      "trackEditor"
+    ],
+    "staff.js": [
+     "staffRef"
     ],
     "homecare.js": [
      "HC_ERRORS",
@@ -9160,6 +9182,7 @@
     ],
     "document_paper.js": [
      "carePaper",
+     "documentPaper",
      "documentPaperTitle",
      "documentRecipientKey",
      "documentRecipientText"
