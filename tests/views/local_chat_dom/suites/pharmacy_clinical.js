@@ -397,6 +397,100 @@ async function editingTimeline() {
   });
 }
 
+async function checkSymptomsUxAndFocus() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const from = "2026-12-14", to = "2026-12-27", patient_id = 1;
+    const base = {patient_id, source: "outcome", version: 1, recorded_at: 1798359000, drug_key: "k1",
+      drug_name: "合成頓用薬", route: "経口", day: from, observed_at: from + "T10:00", precision: "minute",
+      kind: "use", result: "used", source_kind: "direct", outcome_id: 11, inquiry_id: 19, inquiry_version: 2,
+      prescription_id: 6, position: 1, reference: "ref-1", text: "合成の確認"};
+    const review = {...base, kind: "assessment", version: 2, outcome_id: 12, result: "better", use_id: 11,
+      use_valid: true, observed_at: from + "T11:00", item: "痛み", scale: "NRS", value: "1"};
+    const entry = {patient_id, inquiry_id: 19, inquiry_version: 2, prescription_id: 6, status: "sent",
+      sent_at: from + "T08:00", content: "合成提案", target_version: 1, version: 2,
+      lines: [{...base, line_kind: "prn"}], history: [base, review]};
+    const data = {patient_id, from, to, items: [base], uses_available: true, coverage: {state: "ok"},
+      timeline: {from, to, today: to, prescriptions: [], absences: [], rows: [{key: "k1", name: "合成頓用薬", lanes: 1, items: [], gaps: []}]}};
+    const route = "hc/pharmacy/symptoms";
+    h.answers[route] = p => ({...data, from: p.from || from, to: p.to || to});
+    h.answers["hc/pharmacy/outcomes"] = () => ({items: [entry], count: 1, plans: []});
+    const panel = run("pharmacySymptoms")(patient_id, () => true);
+    host.append(panel);
+    panel.open = true; await panel.ontoggle();
+
+    // Filter clear button starts hidden, appears on selection, resets and focuses drug select.
+    const [drug, date] = findAll(panel, n => n.tagName === "select");
+    const clearBtn = find(panel, n => n.tagName === "button" && n.textContent === "絞り込みを解除");
+    assert.ok(clearBtn, "missing clear filter button");
+    assert.equal(clearBtn.hidden, true);
+    drug.value = "k1"; drug.onchange();
+    assert.equal(clearBtn.hidden, false);
+    clearBtn.onclick();
+    assert.equal(drug.value, "");
+    assert.equal(date.value, "");
+    assert.equal(clearBtn.hidden, true);
+    assert.equal(document.activeElement, drug);
+    assert.equal(h.reads.length, 1);
+
+    // Date range validation error clears on input.
+    const [startInput, endInput] = findAll(panel, n => n.type === "date");
+    const form = find(panel, n => n.tagName === "form");
+    startInput.value = "2026-12-27"; endInput.value = "2026-12-14";
+    form.onsubmit({preventDefault() {}});
+    assert.match(content(panel), /731日以内/);
+    endInput.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.doesNotMatch(content(panel), /731日以内/);
+
+    // Period submit restores focus to submit button.
+    startInput.value = from; endInput.value = to;
+    const submitBtn = find(panel, n => n.tagName === "button" && n.textContent === "この期間を表示");
+    submitBtn.focus();
+    form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(document.activeElement?.textContent, "この期間を表示");
+
+    // Do not steal focus when moved outside during async period reload.
+    let release;
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    h.answers[route] = p => new Promise(done => {release = () => done({...data, from: p.from || from, to: p.to || to});});
+    find(panel, n => n.tagName === "button" && n.textContent === "この期間を表示").focus();
+    find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+    outside.focus();
+    release();
+    await settle();
+    assert.equal(document.activeElement, outside);
+    outside.remove();
+
+    // Unsaved editor in outcome form blocks filter and period changes with a return button.
+    h.answers[route] = p => ({...data, from: p.from || from, to: p.to || to});
+    const reeval = find(panel, n => n.tagName === "summary" && n.textContent === "この使用回の再評価").parentNode;
+    reeval.open = true; await reeval.ontoggle();
+    find(reeval, n => n.tagName === "button" && n.textContent === "記録12を訂正").onclick();
+    await settle();
+    const reason = reeval.querySelector('[name="reason"]');
+    reason.value = "未保存の訂正";
+    reason.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    const readsBefore = h.reads.length;
+    const [dSel] = findAll(panel, n => n.tagName === "select");
+    dSel.value = "k1"; dSel.onchange();
+    assert.equal(dSel.value, "");
+    assert.match(content(panel), /未保存の入力があります/);
+    const returnBtn = find(panel, n => n.tagName === "button" && n.textContent === "未保存の入力に戻る");
+    assert.ok(returnBtn, "missing return-to-editor button");
+    returnBtn.onclick();
+    assert.equal(document.activeElement, reason);
+    find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+    assert.equal(h.reads.length, readsBefore);
+    for (const node of sandbox.editingControls(panel)) sandbox.trackEditor(node, false);
+
+    // Actor switch clears resume state.
+    panel.refreshActorRead();
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [
   ...["read", "save", "basis"].map(where =>
     whenPharmacy(collected("930 親と原文から権限外の使用回を外す " + where, () => deniedTimeline(where)))),
@@ -410,6 +504,7 @@ module.exports = [
   whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),
+  whenPharmacy(collected("930 symptoms guard unsaved edits, clear filters and restore focus", checkSymptomsUxAndFocus)),
   whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
 ];

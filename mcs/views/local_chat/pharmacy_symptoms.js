@@ -35,8 +35,9 @@ function symptomSummary(data, rows, day) {
   const total = !data.uses_available ? "実使用の記録は未取得" :
     actual.length ? "確認した頓用の実使用 " + actual.length + "回" : "頓用の実使用は未確認";
   const heading = (day ? day + "　" : "期間全体　") + total;
-  return el("div", null, "previsit-lines", {role: "status"}, el("strong", heading),
-    datesOnly ? el("p", "時刻まで確認 " + timed + "回 ・ 日付のみ " + datesOnly + "回") : null,
+  return el("div", null, "symptom-summary", {role: "status"},
+    el("div", null, "symptom-summary-head", el("strong", heading),
+      datesOnly ? el("span", "時刻まで確認 " + timed + "回 ・ 日付のみ " + datesOnly + "回", "hc-quiet") : null),
     !day && counts.length ? el("p", counts.join(" ／ ")) : null,
     excluded.length ? el("p", "回数に含めない記録　" + excluded.join("、"), "hc-quiet") : null);
 }
@@ -70,10 +71,10 @@ function symptomEvents(data, rows, read) {
       row.recorded_at && "記録 " + fmt(row.recorded_at), row.observed_from && row.observed_from + "から",
       row.certainty === "inferred" && "推定", row.state_label, row.source_label];
     detail.append(el("p", origin.filter(Boolean).join(" ・ "), "hc-quiet"),
-      pharmacyEvidence("元の記録", () => read.original(row), read.reload));
-    if (uses.has(row.outcome_id) && canConfirmClinical() && rxProfession()) {
-      detail.append(proposalOutcomes({patient_id: data.patient_id, inquiry_id: row.inquiry_id, version: row.inquiry_version}, row, read.valid, read.saved));
-    }
+      el("div", null, "symptom-row-actions",
+        pharmacyEvidence("元の記録", () => read.original(row), read.reload),
+        uses.has(row.outcome_id) && canConfirmClinical() && rxProfession() ?
+          proposalOutcomes({patient_id: data.patient_id, inquiry_id: row.inquiry_id, version: row.inquiry_version}, row, read.valid, read.saved) : null));
     const reason = row.review_needed && row.excluded === "quote" ? "引用元の使用回を未特定" : SYMPTOM_REASON[row.excluded];
     const nonuse = row.kind === "use" && row.excluded === "unused" && row.source_kind === "direct" &&
       row.line_kind === "prn" && row.observed_at && row.drug_name && !row.review_needed;
@@ -156,8 +157,10 @@ function symptomPlot(data, rows, key) {
 }
 
 function pharmacySymptoms(patient, current) {
-  let period = {}, drug = "", day = "", same = careScopeGuard();
-  return pharmacyReadPanel(patient, "症状と頓用", async (reload, valid, summary, readOriginal) => {
+  let period = {}, drug = "", day = "", same = careScopeGuard(), resume = null;
+  const panel = pharmacyReadPanel(patient, "症状と頓用", async (reload, valid, summary, readOriginal) => {
+    const targetResume = resume;
+    resume = null;
     if (!same()) {period = {}; drug = day = ""; same = careScopeGuard();}
     const saved = outcomeTimelineSave(patient, summary, valid, reload);
     const query = {patient, ...period}, data = await api("hc/pharmacy/symptoms", query);
@@ -185,21 +188,39 @@ function pharmacySymptoms(patient, current) {
     const date = el("select", null, "", new Option("期間全体", ""), ...dates.map(d => new Option(d, d)));
     pick.value = drug; date.value = day;
     const field = (title, input) => el("label", null, "hc-field", el("span", title), input);
-    const form = el("form", null, "period-fields", {autocomplete: "off"}, field("開始日", from), field("終了日", to),
-      el("button", "この期間を表示", "button", {type: "submit"}));
-    const error = el("p", "", "hc-quiet", {role: "alert"});
+    const error = el("p", "", "state-note", {role: "status"});
+    const clearError = () => {error.textContent = ""; error.replaceChildren();};
+    const showBlocked = () => {
+      const back = el("button", "未保存の入力に戻る", "text-button", {type: "button",
+        onclick: () => {if (valid()) focusChangedEditor(editingControls(box));}});
+      error.textContent = "";
+      error.replaceChildren("未保存の入力があります。保存するか、入力を取り消してから条件を変更してください。", " ", back);
+    };
+    const submitPeriod = el("button", "この期間を表示", "button", {type: "submit"});
+    submitPeriod.dataset.symptomControl = "period";
+    const form = el("form", null, "symptom-period", {autocomplete: "off"}, field("開始日", from), field("終了日", to), submitPeriod);
+    from.addEventListener("input", clearError);
+    to.addEventListener("input", clearError);
     form.onsubmit = event => {
       event.preventDefault();
-      if (!valid() || hasEditors(box)) return;
+      if (!valid()) return;
+      if (hasEditors(box)) {showBlocked(); return;}
       if (!from.value || !to.value || to.value < from.value || dtDays(from.value, to.value) > 731) {
         error.textContent = "開始日から終了日までを731日以内で指定してください。"; from.focus(); return;
       }
+      clearError();
+      if (panel.contains(document.activeElement)) summary.focus({preventScroll: true});
       period = {from: from.value, to: to.value};
-      summary.focus(); reload();
+      resume = "period";
+      reload();
     };
+    const clearFilter = el("button", "絞り込みを解除", "text-button", {type: "button", hidden: true});
     const draw = () => {
-      if (!valid() || hasEditors(box)) {pick.value = drug; date.value = day; return;}
+      if (!valid()) return;
+      if (hasEditors(box)) {pick.value = drug; date.value = day; showBlocked(); return;}
+      clearError();
       drug = pick.value; day = date.value;
+      clearFilter.hidden = !drug && !day;
       const rows = data.items.filter(r => !drug || r.drug_key === drug || (!r.drug_key && r.kind === "observation"));
       const plot = symptomPlot(data, rows, drug);
       const selected = rows.filter(r => !day || r.day === day);
@@ -213,15 +234,38 @@ function pharmacySymptoms(patient, current) {
       if (drug && data.items.some(r => r.excluded === "stale" && (!day || r.day === day))) {
         result.append(el("p", "今の処方に対応しない記録があります。「すべての薬」で確認してください。", "state-note"));
       }
-      if (review.length) result.append(el("details", null, "hc-details", el("summary", "要確認 " + review.length + "件・回数外"),
+      if (review.length) result.append(el("details", null, "hc-details symptom-review", el("summary", "要確認 " + review.length + "件・回数外"),
         symptomEvents(data, review, source)));
       result.append(...(plot.open ? [plot, events] : [events, plot]));
     };
+    clearFilter.onclick = () => {
+      if (!valid()) return;
+      if (hasEditors(box)) {showBlocked(); return;}
+      pick.value = ""; date.value = "";
+      draw();
+      pick.focus?.();
+    };
     pick.onchange = date.onchange = draw;
-    box.append(el("header", null, "", rxPatientHeading(patient), symptomCoverage(data)), form, error,
-      el("div", null, "period-fields", field("対象薬", pick), field("集計と明細の日付", date)),
+    box.append(el("header", null, "symptom-head", rxPatientHeading(patient), symptomCoverage(data)),
+      el("div", null, "symptom-controls", form,
+        el("div", null, "symptom-filters", field("対象薬", pick), field("集計と明細の日付", date), clearFilter)),
+      error,
       el("p", "事象日時順（日本時間）。事象日不明は記録日か訪問日に併記します。年表は期間全体を示します。", "hc-quiet"), result);
     draw();
+    box.afterMount = () => {
+      if (!valid() || !box.isConnected || !targetResume) return;
+      const follow = panel.contains(document.activeElement) || document.activeElement === document.body;
+      if (!follow) return;
+      if (targetResume === "period") {
+        (box.querySelector('[data-symptom-control="period"]') || summary).focus?.({preventScroll: true});
+      }
+    };
     return box;
   }, {current, className: "hc-details"});
+  const resetActor = panel.refreshActorRead;
+  panel.refreshActorRead = panel.refreshActor = () => {
+    resume = null;
+    resetActor();
+  };
+  return panel;
 }
