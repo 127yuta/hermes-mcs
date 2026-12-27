@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "通所休業や家族不在を指定した日の分担に反映",
+  "summary": "その日だけの変更は予定と確定を分けて確認できます。休業が決まると担当を未確認と表示します。日をまたぐ変更は翌日も同じ記録を表示し、翌週の分担や訪問予定は変えません。",
+  "upgrade": "薬局台帳の更新後に使えます。変更を取り消すと通常の分担に戻ります。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_life.py", "mcs/views/local_chat/pharmacy_life.js"]
+}

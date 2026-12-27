@@ -12,6 +12,7 @@ from homecare_store import Conflict, audit, transaction
 import homecare_visits
 import homecare_write_requests
 import pharmacy_hearings
+from pharmacy_receipts import local_minute
 
 _RULES = "pharmacy_life_rules"
 _FIELDS = ("weekdays", "starts_on", "ends_on", "scene", "time_band", "at_time", "place", "role", "supporter_kind",
@@ -60,17 +61,104 @@ def _rules(db, patient, facts, calendar):
     return rows
 
 
+def _exceptions(db, patient, facts):
+    rows = [dict(row) for row in db.execute("""SELECT e.*,r.role,r.scene,r.place,n.exception_id IS NULL AS current,
+        newer.rule_id IS NOT NULL AS stale,s.name AS actor_name FROM pharmacy_life_exceptions e
+        JOIN pharmacy_life_rules r USING(rule_id,patient_id) JOIN staff s ON s.staff_id=e.actor_staff_id
+        LEFT JOIN pharmacy_life_rules newer ON newer.supersedes=r.rule_id
+        LEFT JOIN pharmacy_life_exceptions n ON n.supersedes=e.exception_id
+        WHERE e.patient_id=? ORDER BY e.exception_id DESC""", (patient,))]
+    for row in rows:
+        row["fact"] = facts.get((row["fact_id"], row["fact_version"]))
+        row["stale"] = bool(row["stale"] or row["fact_id"] and not row["fact"])
+    return rows
+
+
+def exceptions(db, patient):
+    """適用日と実時刻を保持する。患者の閲覧範囲は呼出元で確認する。"""
+    patient = records.record_id(patient)
+    return _exceptions(db, patient, _sources(db, patient))
+
+
+def _on_day(row, day):
+    # Midnight is the end of the previous day, not an extra day off.
+    return row["day"] == day or row["ends_at"][:10] == day and row["ends_at"][11:] > "00:00"
+
+
+def _apply(items, changes, day):
+    active = [c for c in changes if c["current"] and c["status"] != "cancelled" and _on_day(c, day)]
+    for row in items:
+        # An overnight exception remains visible on the following date, but it cannot replace that day's duty.
+        own = [c for c in active if c["rule_id"] == row["rule_id"] and c["day"] == day]
+        row["exceptions"] = own
+        row["conflict"] = any(sum(c["status"] == state for c in own) > 1 for state in ("planned", "confirmed"))
+        row["changed"] = any(c["status"] == "confirmed" and not c["stale"] for c in own)
+        if row["changed"] or any(c["stale"] for c in own):
+            row["unconfirmed"] = True
+            row["supporter"] = ""
+            row["supporter_id"] = None
+            row["supporter_kind"] = "unknown"
+    return active
+
+
+def _exception(db, patient, body, ctx, op):
+    values, previous, expected = body["values"], body.get("supersedes"), body.get("expected_version")
+    fields = ("rule_id", "rule_version", "day", "starts_at", "ends_at", "kind", "status", "reason", "fact_id", "fact_version")
+    bad = records.unknown_fields(values, ("patient_id", *fields))
+    data = {key: values.get(key) for key in fields}
+    data["reason"] = records.text_field(values, bad, "reason", 200, required=True)
+    day, start, end = data["day"], values.get("starts_at", ""), values.get("ends_at", "")
+    if not records.calendar_date(day):
+        raise records.InvalidFields(["day"])
+    if not (start == end == "" or local_minute(start) and local_minute(end) and start[:10] == day and start < end
+            and (date.fromisoformat(end[:10]) - date.fromisoformat(day)).days <= 1):
+        bad.append("starts_at")
+    data.update(starts_at=start, ends_at=end)
+    if data["status"] not in ("confirmed", "planned", "cancelled") or (data["status"] == "cancelled" and previous is None):
+        bad.append("status")
+    if data["kind"] not in ("closed", "away", "absent", "discharge", "move", "change", "other"):
+        bad.append("kind")
+    if bad:
+        raise records.InvalidFields(bad)
+    rule = records.record_id(data["rule_id"])
+    view = schedule(db, patient, day, choices=True)
+    existing = [c for c in view["changes"] if c["current"] and c["day"] == day
+                and c["rule_id"] == rule and c["status"] != "cancelled"]
+    if previous is not None:
+        old = next((c for c in existing if c["exception_id"] == records.record_id(previous)), None)
+        if not old:
+            raise Conflict("version_conflict")
+        records.require_same_version(old, expected)
+    else:
+        records.require_same_version({"version": 0}, expected)
+    source = next((r for r in view["items"] if r["rule_id"] == rule), None)
+    if data["status"] == "cancelled":
+        # Even after the base rule changed, cancellation is possible from refreshed history.
+        source = next((r for r in view["rules"] if r["rule_id"] == rule), None)
+        data.update(kind=old["kind"], starts_at=old["starts_at"], ends_at=old["ends_at"])
+    elif not source or source["stale"]:
+        raise Conflict("version_conflict")
+    if not source:
+        raise Conflict("version_conflict")
+    records.require_same_version(source, data["rule_version"])
+    if any(all(c[k] == v for k, v in data.items()) for c in existing):
+        raise Conflict("version_conflict")
+    _fact(db, patient, values)
+    return _append(db, "pharmacy_life_exceptions", "exception_id", patient, data, previous, expected, ctx.actor, op)
+
+
 def schedule(db, patient, day, *, choices=False):
     """Resolve the selected day, without reassigning a former supporter or expanding uncertain times."""
     if not records.calendar_date(day):
         raise records.InvalidFields(["day"])
     facts, calendar = _sources(db, patient), _calendar(db, patient)
     rules = _rules(db, patient, facts, calendar)
-    items = [r for r in rules if r["current"] and _matches(r, day, calendar)]
-    result = dict(patient_id=patient, day=day, items=items)
+    changes = _exceptions(db, patient, facts)
+    items = [dict(r) for r in rules if r["current"] and _matches(r, day, calendar)]
+    result = dict(patient_id=patient, day=day, items=items, exceptions=_apply(items, changes, day))
     if choices:
         result.update(rules=rules, supporters=_supporters(db, patient), facts=list(facts.values()),
-                      revision=rules[0]["rule_id"] if rules else 0,
+                      changes=changes, revision=(rules[0]["rule_id"] if rules else 0) + (changes[0]["exception_id"] if changes else 0),
                       external=[{k: e[k] for k in ("external_id", "version", "kind", "rule", "weekday", "start_date",
                                                    "end_date", "start_time", "end_time")} for e in calendar.values()])
     return result
@@ -137,8 +225,12 @@ def _append(db, table, key, patient, data, previous, version, actor, op):
 
 def _store(db, patient, body, ctx, op):
     version, previous = body.get("expected_version"), body.get("supersedes")
-    last = db.execute("SELECT coalesce(max(rule_id),0) FROM pharmacy_life_rules WHERE patient_id=?", (patient,)).fetchone()[0]
+    last = db.execute("""SELECT (SELECT coalesce(max(rule_id),0) FROM pharmacy_life_rules WHERE patient_id=?)
+        + (SELECT coalesce(max(exception_id),0) FROM pharmacy_life_exceptions WHERE patient_id=?)""",
+                      (patient, patient)).fetchone()[0]
     records.require_same_version({"version": last}, body.get("revision"))
+    if op == "life-exception.save":
+        return _exception(db, patient, body, ctx, op)
     current = db.execute("""SELECT * FROM pharmacy_life_rules r WHERE patient_id=?
         AND NOT EXISTS(SELECT 1 FROM pharmacy_life_rules n WHERE n.supersedes=r.rule_id)""", (patient,)).fetchall()
     if previous is not None:

@@ -84,6 +84,56 @@ function lifeDayControl(day, change, blocked) {
   const step = (label, by) => el("button", label, "button", {type: "button", onclick: () => move(shiftDay(day, by))});
   return el("div", null, "hc-section-body", dayField, el("div", null, "relationship-form", step("前日", -1), step("翌日", 1)), note);
 }
+const LIFE_CHANGES = {closed: "通所休業", away: "外泊", absent: "担当者の不在", discharge: "退院", move: "転居", change: "支援の変更", other: "その他"};
+const LIFE_STATES = {planned: "予定", confirmed: "確定", cancelled: "取消"};
+function lifeChangeLabel(row) {
+  return row.day + " ・ " + LIFE_CHANGES[row.kind] + "（" + LIFE_STATES[row.status] + "）" +
+    (row.stale ? " ・ 元の分担か根拠が変更済み" : "");
+}
+function lifeChangeBasis(row) {
+  return el("details", null, "hc-details", el("summary", lifeChangeLabel(row)), kv([
+    ["場面", LIFE_SCENES[row.scene] + " ・ " + LIFE_ROLES[row.role] + " ・ " + row.place],
+    ["実際の時間", row.starts_at ? row.starts_at.replace("T", " ") + " 〜 " + row.ends_at.replace("T", " ") : "時刻不明"],
+    ["理由", row.reason], ["聞き取り", row.fact?.quote], ["記録者", row.actor_name],
+    ["元の分担", "分担 " + row.rule_id + " ・ 第" + row.rule_version + "版"],
+    ["変更の記録", "変更 " + row.exception_id + " ・ 第" + row.version + "版"]].filter(([, v]) => v)));
+}
+function lifeExceptionEditor(data, valid, refresh, rule, previous = null, cancel = false) {
+  const patient = data.patient_id, day = previous?.day || data.day;
+  const label = cancel ? "この変更を取り消す" : previous ? "変更内容を更新" : "この日だけ変更";
+  return rxPaperAction(label, () => {
+    const spec = cancel ? [] : [["kind", "変更の内容（必須）", "select", {"": "選択", ...LIFE_CHANGES}],
+      ["status", "決定状況", "select", {planned: "予定", confirmed: "確定"}],
+      ["starts_at", "実際の開始（時刻不明なら空欄）", "datetime-local"], ["ends_at", "終了", "datetime-local"], lifeFactField(data)];
+    spec.push(["reason", cancel ? "取消理由（必須）" : "理由・出所（必須）"]);
+    const defaults = cancel ? {} : {...previous, fact: previous?.fact_id ? previous.fact_id + ":" + previous.fact_version : ""};
+    const guard = patientWriteGuard(patient);
+    return rxPaperForm(label, "life-exception.save", spec, defaults, refresh, fields => {
+      const {fact, ...values} = fields;
+      if (!cancel && (values.starts_at || values.ends_at) &&
+        (values.starts_at.slice(0, 10) !== day || values.starts_at >= values.ends_at || values.ends_at.slice(0, 10) > shiftDay(day, 1)))
+        return "開始は対象日、終了は開始後から翌日までの範囲で指定してください。";
+      if (cancel) Object.assign(values, {status: "cancelled", kind: previous.kind});
+      const key = newRequestKey();
+      if (!key) return "受付番号を作れません。画面を更新してからお試しください。";
+      return {values: {...values, patient_id: patient, day, rule_id: rule.rule_id, rule_version: rule.version,
+        ...lifeReference(fact, "fact")}, revision: data.revision, supersedes: previous?.exception_id || null,
+        expected_version: previous?.version || 0, request_key: Date.now() + "-" + key};
+    }, [rxPatient(patient), ["対象日", day], ["通常の分担", lifeTitle(rule)],
+      ...(previous ? [["対象の変更", lifeChangeLabel(previous)]] : [])], {
+      draft: [patient, data.revision, day, rule.rule_id, rule.version, previous?.exception_id || 0, previous?.version || 0, cancel],
+      inline: {once: true, current: () => valid() && guard() && canWriteNonclinical(),
+        verify: record => record.exception_id > 0 && record.patient_id === patient, saved: refresh}});
+  });
+}
+function lifeChangeActions(data, valid, refresh, rule, change, editable) {
+  const area = el("div", null, "hc-section-body", lifeChangeBasis(change));
+  if (editable && rule && change.current && change.status !== "cancelled") {
+    if (!change.stale && rule.current && change.day === data.day) area.append(lifeExceptionEditor(data, valid, refresh, rule, change));
+    area.append(lifeExceptionEditor(data, valid, refresh, rule, change, true));
+  }
+  return area;
+}
 function pharmacyLife(patient, current) {
   let day, saved = false;
   return pharmacyReadPanel(patient, "曜日別の分担", async (reload, valid, summary, original) => {
@@ -97,9 +147,24 @@ function pharmacyLife(patient, current) {
     if (saved) {list.prepend(el("p", "分担を保存しました。", "state-note", {role: "status"})); saved = false;}
     if (!data.items.length) list.append(el("p", "この日の分担は登録されていません。", "hc-quiet"));
     const editable = hc.actor && canWriteNonclinical();
+    const rulesById = new Map(data.rules.map(r => [r.rule_id, r]));
+    const shown = new Set();
     for (const r of data.items) {
       const row = el("div", null, "hc-section-body", el("strong", lifeTitle(r)), lifeBasis(r));
+      const base = rulesById.get(r.rule_id);
+      if (r.changed && base) row.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
+      if (r.conflict) row.append(el("p", "同じ決定状況の変更が複数あります。両方の根拠を確認してください。", "state-note"));
+      for (const change of r.exceptions || []) {
+        row.append(lifeChangeActions(data, valid, refresh, base, change, editable));
+        shown.add(change.exception_id);
+      }
+      if (editable && base && !base.stale) row.append(lifeExceptionEditor(data, valid, refresh, base));
       list.append(row);
+    }
+    for (const change of data.exceptions || []) {
+      if (shown.has(change.exception_id)) continue;
+      list.append(el("p", change.day !== day ? "前日から続く変更" : "元の分担を確認してください。", "state-note"),
+        lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
     }
     if (editable) list.append(lifeEditor(data, valid, refresh));
     const rules = el("details", null, "hc-details", el("summary", "すべての期間と訂正履歴"));
@@ -108,6 +173,9 @@ function pharmacyLife(patient, current) {
         el("strong", lifeTitle(r)), lifeBasis(r));
       if (editable && r.current) section.append(lifeEditor(data, valid, refresh, r), lifeEditor(data, valid, refresh, r, true));
       rules.append(section);
+    }
+    for (const change of data.changes || []) {
+      rules.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable && change.stale));
     }
     if (data.rules.length) list.append(rules);
     list.append(el("button", "生活・訪問に戻る", "text-button", {type: "button", onclick: () => {

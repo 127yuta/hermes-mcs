@@ -95,3 +95,50 @@ def test_hearing_permission_is_rechecked_without_copying_original(db):
     assert rule["stale"] and not rule["fact"] and not rule["source"]
     with pytest.raises(Conflict):
         _save(db, _body(db, actor, {**values, "role": "prepare"}))
+
+
+def test_life_exception_is_scoped_to_role_day_and_revision(db):
+    import homecare_external_visits as external
+    from homecare_store import transaction
+
+    actor, pid, people, rule = _case(db)
+    with transaction(db):
+        plan = external.create_tx(db, kit.REGISTRY, dict(patient_id=pid, kind="daycare", rule="weekly", weekday=0,
+                                  start_date="2026-12-01", start_time="09:00", end_time="16:00"), actor=actor)
+    normal = dict(rule, scene="lunch", role="carry", weekdays=[], external_id=plan["external_id"], external_version=1)
+    saved = _save(db, _body(db, actor, normal))
+    _save(db, _body(db, actor, {**rule, **people[2]}))
+    change = dict(patient_id=pid, rule_id=saved["rule_id"], rule_version=1, day="2026-12-21", kind="closed",
+                  status="planned", reason="合成休業", starts_at="2026-12-21T23:00", ends_at="2026-12-22T01:00")
+
+    def apply(values, previous=None):
+        return _save(db, _body(db, actor, values, previous, key="exception_id"), "life-exception.save")
+
+    with pytest.raises(ValueError):
+        apply(dict(change, day="2026-12-22", starts_at="", ends_at=""))
+    with pytest.raises(ValueError):
+        apply(dict(change, ends_at="2026-12-21T21:00"))
+    planned = apply(change)
+    assert all(not r["unconfirmed"] for r in _read(db, pid)["items"])
+    actual = apply(dict(change, status="confirmed"), planned)
+    morning, lunch = _read(db, pid)["items"]
+    assert not morning["unconfirmed"] and lunch["unconfirmed"] and not lunch["supporter"]
+    assert _read(db, pid, "2026-12-22")["exceptions"][0]["exception_id"] == actual["exception_id"]
+    assert not _read(db, pid, "2026-12-23")["exceptions"]
+    assert not _read(db, pid, "2026-12-28")["items"][-1]["unconfirmed"]
+    conflict = apply(dict(change, status="confirmed", kind="away", reason="合成外泊"))
+    assert _read(db, pid)["items"][-1]["conflict"]
+    cancel = dict(change, status="cancelled", reason="合成の変更を取消")
+    apply(cancel, conflict)
+    apply(cancel, actual)
+    assert not _read(db, pid)["items"][-1]["unconfirmed"]
+    assert external.get(db, plan["external_id"]) == plan
+    assert not db.execute("SELECT * FROM visits").fetchall()
+    last = apply(change)
+    late = _body(db, actor, cancel, last, key="exception_id")
+    _save(db, _body(db, actor, {"patient_id": pid, "ends_on": "2026-12-22"}, saved))
+    with pytest.raises(Conflict):
+        _save(db, late, "life-exception.save")
+    assert _read(db, pid)["exceptions"][0]["stale"]
+    apply(cancel, last)
+    assert not _read(db, pid)["exceptions"]
