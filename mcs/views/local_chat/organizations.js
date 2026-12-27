@@ -182,11 +182,14 @@ function professionalContacts(patient, mcs, current, reload) {
 
 function organizationSection(patient, current, mcs, readPart = api, history = []) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
-  const professionals = professionalContacts(patient, mcs, current, reload);
-  const patientRoom = hc.enabled && mcs?.kind === "patient_room";
-  const review = patientRoom && mcs.project_id
-    ? professionalReview(patient, mcs, current, professionals.refresh) : null;
-  let turn = 0, links = null;
+  let turn = 0, links = null, professionals, review, patientRoom;
+  function bindRoom() {
+    professionals = professionalContacts(patient, mcs, current, reload);
+    patientRoom = hc.enabled && mcs?.kind === "patient_room";
+    review = patientRoom && mcs.project_id
+      ? professionalReview(patient, mcs, current, professionals.refresh) : null;
+  }
+  bindRoom();
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
     {links: () => links, close: add.close, reload, current}));
   async function reload(fromProfessional = false) {
@@ -194,7 +197,7 @@ function organizationSection(patient, current, mcs, readPart = api, history = []
     review?.clear();
     add.button.disabled = true;
     const data = await readPart("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
-    if (read !== turn || !current()) return;
+    if (read !== turn || !current() || !professionals) return;
     links = data?.items || null;
     if (!links) {
       professionals.box.hidden = true;
@@ -225,7 +228,24 @@ function organizationSection(patient, current, mcs, readPart = api, history = []
     return links;
   }
   reload();
-  return card("関係機関", [add.area, ...(review ? [review.box] : []), body, professionals.box], {wide: true, actions: [add.button]});
+  const section = card("関係機関", [add.area, ...(review ? [review.box] : []), body, professionals.box],
+    {wide: true, actions: [add.button]});
+  // Keep the manual editor and index target mounted across room changes.
+  section.updateRoom = fresh => {
+    turn++;
+    review?.clear();
+    review?.box.remove();
+    professionals?.box.remove();
+    review = professionals = null;
+    if (!fresh) return;
+    mcs = fresh.mcs;
+    history = fresh.history;
+    bindRoom();
+    if (review) section.insertBefore(review.box, body);
+    section.append(professionals.box);
+    reload(true);
+  };
+  return section;
 }
 
 // The picker and the directory must not show contacts from another organization.

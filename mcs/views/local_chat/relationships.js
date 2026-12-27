@@ -1,6 +1,6 @@
 "use strict";
 // A change redraws its own section only. Other entries in the register can still have unsaved text.
-function relationshipSection(title, data, current, render, {linked = false} = {}) {
+function relationshipSection(title, data, current, render, {linked = false, updateRoom} = {}) {
   const box = el("div", null, "relationship");
   const patientId = data.patient.patient_id;
   let turn = 0;
@@ -9,6 +9,7 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     if (!current()) return;
     if (hasEditors(box)) return leaveEditors(box, reload);
     const request = ++turn;
+    updateRoom?.(null);
     let fresh;
     try {
       fresh = await api("hc/patient", {patient: patientId});
@@ -27,6 +28,8 @@ function relationshipSection(title, data, current, render, {linked = false} = {}
     }
     if (linked) {
       data.mcs = fresh.mcs;
+      data.history = fresh.history;
+      updateRoom?.(fresh);
       patientHeading(fresh.patient, "edit", data.mcs.project_id);
     }
     draw({...fresh, patient: data.patient});

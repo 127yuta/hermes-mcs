@@ -357,7 +357,7 @@ function registerView(patientId, data, current) {
     compareBasicInfo(record, draft, () => current() && active())})], {wide: true});
   const team = relationshipSection("ケアチーム（この事業所の担当）", data, current, careTeam);
   const organizations = organizationSection(data.patient, current, data.mcs, readPart, data.history);
-  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true});
+  const link = relationshipSection("MCS の患者", data, current, mcsLink, {linked: true, updateRoom: organizations.updateRoom});
   const visits = patientVisitSection(data.patient, current, "訪問", readPart);
   const reloadVisits = visits.reload;
   let reloadAbsences = null;

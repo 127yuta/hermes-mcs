@@ -105,6 +105,12 @@ async function checkMcsProfessionals() {
     await settle(); assert.equal(group.querySelector(".professional-contacts").hidden, true);
     await links.checkBadges(2);
     assert.deepEqual(links.reads, [organizations, candidates, organizations, candidates, organizations, candidates, organizations]);
+    section.updateRoom(null);
+    assert.equal(section.querySelector(".professional-contacts"), null);
+    section.updateRoom({mcs: {project_id: null}, history: [{kind: "patient_room"}]});
+    await settle();
+    assert.equal(section.querySelector(".professional-contacts").hidden, true);
+    assert.deepEqual(links.reads.at(-1), organizations);
     assert.equal(posts.length, 2);
   } finally {links.restore();}
 }
