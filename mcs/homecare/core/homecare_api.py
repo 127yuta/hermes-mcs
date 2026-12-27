@@ -672,7 +672,7 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
         for row in items:
             row["memo"] = memos.get(row["visit_id"])
     progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items],
-                               schedule_items=items if schedule else None)
+                               schedule_items=items if schedule else None, schedule_context=ctx if schedule else None)
     tags = homecare_tags.for_patients(db, ids, "list")
     for row in items:
         pid = row["patient_id"]

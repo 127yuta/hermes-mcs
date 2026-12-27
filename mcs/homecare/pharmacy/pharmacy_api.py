@@ -154,9 +154,9 @@ def visit_progress(db, visit_ids):
     return episodes.visit_progress(db, visit_ids)
 
 
-def schedule_progress(db, items):
+def schedule_progress(db, items, *, ctx=None):
     """Reuse the day board's progress read to attach preparation to its visible appointments."""
-    return visit_tasks.attach_preparation(db, items)
+    return visit_tasks.attach_preparation(db, items, ctx=ctx)
 
 
 def facility_sheet(db, patient_ids, day):
