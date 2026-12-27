@@ -591,6 +591,80 @@ class SemanticRevival(unittest.TestCase):
                 self.assertEqual(payload["origin"]["event_id"], correction)
         self.assertEqual(list(self.db.execute("SELECT * FROM notify_outbox ORDER BY event_id")), outbox)
 
+    def test_legacy_revival_uses_the_recorded_arrival_and_all_capture_sources(self):
+        sources = ("unread", "history", "discovery", "reply_job", "self", "probe")
+        origins = {}
+        for root, source in enumerate(sources, 1):
+            event = self.ledger.outbox_add("new_messages", 1, {"message_ids": [root], "source": source})
+            origins[root] = {"source": source, "event_id": event}
+        reply = self.ledger.outbox_add("new_messages", 1, {"message_ids": [11], "source": "reply_job"})
+        self.ledger.outbox_add("new_messages", 1, {"message_ids": [88], "source": "probe"})
+        with self.db:
+            for root in origins:
+                self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(?,1)", (root,))
+            self.db.execute("INSERT INTO messages(message_id,project_id,parent_id) VALUES(11,1,1)")
+            for root, origin in origins.items():
+                data = self.legacy(root, targets=[1, 11] if root == 1 else [root])
+                if root != 6:  # An older job lacks the source label. Recover it from the live event.
+                    data["origin"] = origin
+                self.fail_job(root, json.dumps(data))
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], len(origins))
+        for root, row in self.rows().items():
+            self.assertEqual(json.loads(row["payload"])["origin"], origins[root])
+        self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [11]), reply)
+        self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1]), origins[1]["event_id"])
+
+    def test_history_stays_in_analysis_but_only_a_live_target_can_prove_an_arrival(self):
+        reply = self.ledger.outbox_add("new_messages", 1, {"message_ids": [2], "source": "unread"})
+        history = self.ledger.outbox_add("new_messages", 1, {"message_ids": [3], "source": "unread"})
+        with self.db:
+            self.db.executemany("INSERT INTO messages(message_id,project_id,parent_id) VALUES(?,1,?)",
+                                [(1, None), (2, 1), (3, None)])
+            self.db.executemany("INSERT INTO message_metadata(message_id,source,content,checked_at) "
+                                "VALUES(?,'capture',?,0)",
+                                [(mid, json.dumps({"_initial_import": {"role": "history"}})) for mid in (1, 3)])
+            for root, targets, event in [(1, [1, 2], reply), (3, [3], history)]:
+                origin = {"source": "unread", "event_id": event}
+                self.fail_job(root, json.dumps(self.legacy(root, targets=targets, origin=origin,
+                                                         intake_notification_targets={})))
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        after = self.rows()
+        self.assertEqual(after[3], before[3])
+        payload = json.loads(after[1]["payload"])
+        self.assertEqual(payload["targets"], [1, 2])
+        self.assertEqual(payload["origin"]["event_id"], reply)
+        self.assertFalse(intake.notification_allowed(self.ledger, payload, 1, 2))
+
+    def test_unreadable_origin_after_suppression_cannot_authorize_a_notice(self):
+        older = self.ledger.outbox_add("new_messages", 1, {"message_ids": [1], "source": "unread"})
+        bad = self.ledger.outbox_add("new_messages", 1, {"message_ids": [8], "source": "unread"})
+        active = self.ledger.outbox_add("new_messages", 1, {"message_ids": [1], "source": "reply_job"})
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET payload=CAST(x'ff' AS TEXT) WHERE event_id=?", (bad,))
+            self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
+            self.fail_job(1, json.dumps(self.legacy(1, origin={"source": "reply_job", "event_id": active})))
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1]), active)
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (active,))
+        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+        with self.db:
+            self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (bad,))
+        self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1]), older)
+        notice = self.ledger.outbox_add("semantic_notice", 1, {"src_event_id": older, "target_message_id": 1})
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET attempts='bad' WHERE event_id=?", (notice,))
+        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+        for error in (sqlite3.OperationalError("synthetic"), sqlite3.OperationalError(
+                "Could not decode to UTF-8 column synthetic")):
+            if "decode" in str(error):
+                error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+            with patch.object(semantic_notice, "_unconsumed_arrival", side_effect=error):
+                with self.assertRaises(sqlite3.OperationalError) as raised:
+                    semantic_notice.origin_event_id(self.db, 1, [1])
+            self.assertIs(raised.exception, error)
+
     def test_legacy_revival_keeps_unverifiable_origins_and_history_failed(self):
         blocked = [{"source_generation": "b" * 64}, {"source_generation": None},
                    {"execution_contract": 1, "execution_generation": "a" * 64},
@@ -664,7 +738,7 @@ class SemanticRevival(unittest.TestCase):
                         self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
         error = sqlite3.OperationalError("Could not decode to UTF-8 column synthetic")
         error.sqlite_errorcode = sqlite3.SQLITE_IOERR
-        with patch.object(semantic_notice, "origin_event_id", side_effect=error):
+        with patch.object(semantic_notice, "unconsumed_arrival", side_effect=error):
             with self.assertRaises(sqlite3.OperationalError) as raised:
                 drain.revive_failed(self.ledger, self.now)
         self.assertIs(raised.exception, error)
@@ -693,7 +767,7 @@ class SemanticRevival(unittest.TestCase):
             self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
             self.fail_job(1, json.dumps(self.legacy(1)))
         before = self.rows()
-        resolve = semantic_notice.origin_event_id
+        resolve = semantic_notice.unconsumed_arrival
         with closing(sqlite3.connect(self.path, timeout=0.1)) as other:
             for connection in (other, self.db):
                 with connection:
@@ -702,12 +776,12 @@ class SemanticRevival(unittest.TestCase):
                 def suppress(*args, **kwargs):
                     self.assertFalse(self.db.in_transaction)
                     result = resolve(*args, **kwargs)
-                    self.assertEqual(result, event)
+                    self.assertEqual(result["event_id"], event)
                     with connection:
                         connection.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event,))
                     return result
 
-                with patch.object(semantic_notice, "origin_event_id", side_effect=suppress) as lookup:
+                with patch.object(semantic_notice, "unconsumed_arrival", side_effect=suppress) as lookup:
                     self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 0)
                     lookup.assert_called_once()
                 self.assertEqual(self.rows(), before)
@@ -723,7 +797,7 @@ class SemanticRevival(unittest.TestCase):
             self.fail_job(6)
         self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [5]})
         with patch.object(drain, "REVIVE_MAX", 2), patch.object(
-                semantic_notice, "origin_event_id", wraps=semantic_notice.origin_event_id) as lookup:
+                semantic_notice, "unconsumed_arrival", wraps=semantic_notice.unconsumed_arrival) as lookup:
             self.assertEqual(drain.revive_failed(self.ledger, self.now),
                              {"revived": 0, "skipped_cap": 1, "scan_pending": True})
             self.assertEqual(lookup.call_count, 2)

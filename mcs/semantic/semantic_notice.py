@@ -7,6 +7,7 @@ degraded fallback retains its existing per-intent writer commit behavior.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 
 from mcs_util import loads_dict, payload_hash, positive, strict_json
@@ -44,6 +45,17 @@ def _arrival_ids(payload) -> list[int]:
     return ids
 
 
+def arrival_source(source):
+    """The notification sources produced by capture, reply fetching and self probes."""
+    return source in ("unread", "discovery", "history", "reply_job", "self", "probe")
+
+
+def unreadable_text(error):
+    """CPython's invalid TEXT conversion has no SQLite error code. I/O errors must propagate."""
+    return (getattr(error, "sqlite_errorcode", None) is None
+            and str(error).startswith("Could not decode to UTF-8 column "))
+
+
 def _revival_record(row):
     """An unknown attempt or ambiguous receipt cannot prove a failed arrival is still live."""
     if (type(row["attempts"]) is not int or row["attempts"] < 0
@@ -62,9 +74,24 @@ def _revival_record(row):
     return payload, progress
 
 
-def origin_event_id(db, project_id: int,
-                      message_ids: list, *, for_revival=False) -> int | None:
-    """The newest new_messages outbox intent covering any of these
+def origin_event_id(db, project_id: int, message_ids: list, *, for_revival=False) -> int | None:
+    """Return the event ID used by the existing target-specific notice and adoption gates."""
+    origin = unconsumed_arrival(db, project_id, message_ids, for_revival=for_revival)
+    return origin["event_id"] if origin is not None else None
+
+
+def unconsumed_arrival(db, project_id, message_ids, *, for_revival=False, recorded_origin=None):
+    """An undecodable origin cannot authorize a notice. Database failures remain visible."""
+    try:
+        return _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origin)
+    except sqlite3.OperationalError as error:
+        if unreadable_text(error):
+            return None
+        raise
+
+
+def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origin):
+    """The recorded arrival, or the newest new_messages outbox intent covering any of these
     message ids — the stored origin event this evaluation descends
     from. Notification eligibility is decided by the recorded origin
     event, never by the semantic pipeline (INV-20, §20.3): a history
@@ -95,7 +122,8 @@ def origin_event_id(db, project_id: int,
         else:
             payload = loads_dict(row["payload"])
             progress = loads_dict(row["progress"] or "{}")
-        if not isinstance(payload, dict) or not isinstance(progress, dict):
+        if (not isinstance(payload, dict) or not isinstance(progress, dict)
+                or type(row["attempts"]) is not int or row["attempts"] < 0):
             return None
         if payload.get("degraded"):
             continue
@@ -105,28 +133,38 @@ def origin_event_id(db, project_id: int,
             if any(type(value) is not int or value <= 0 for value in identity):
                 return None
             attempted.add(identity)
-    fields = bounded if for_revival else "payload"
+    # A later reply may have a different origin. Verify the saved event
+    # itself without replacing it with the newest event for a sibling.
+    fields = bounded if for_revival else "payload,attempts"
+    match, params = "", (project_id,)
+    if recorded_origin is not None:
+        match, params = " AND event_id=?", (project_id, recorded_origin["event_id"])
     for r in db.execute(
             f"SELECT event_id,{fields} FROM notify_outbox "
             "WHERE kind='new_messages' AND project_id=? "
-            "AND state != 'suppressed' "
-            "ORDER BY event_id DESC", (project_id,)):
+            f"AND state != 'suppressed'{match} "
+            "ORDER BY event_id DESC", params):
         if for_revival:
             payload, _ = _revival_record(r)
-            ids = _arrival_ids(payload)
-            if (not ids or len(set(ids)) != len(ids) or not positive(r["event_id"])
-                    or payload.get("source", "unread") not in ("unread", "discovery", "history")
-                    or payload.get("notification_free", False) is not False):
-                return None
         else:
-            ids = arrival_ids(r["payload"])
-        if ids:
-            covered = want.intersection(ids)
-            if any((r["event_id"], mid) not in attempted for mid in covered):
-                return r["event_id"]
-            want.difference_update(covered)
-            if not want:
+            payload = loads_dict(r["payload"])
+        ids = _arrival_ids(payload)
+        if (not ids or len(set(ids)) != len(ids) or not positive(r["event_id"])
+                or type(r["attempts"]) is not int or r["attempts"] < 0):
+            return None
+        covered = want.intersection(ids)
+        if not covered:
+            continue
+        if for_revival:
+            source = payload.get("source")
+            if (not arrival_source(source) or payload.get("notification_free", False) is not False
+                    or (recorded_origin is not None and source != recorded_origin["source"])):
                 return None
+        if any((r["event_id"], mid) not in attempted for mid in covered):
+            return {"event_id": r["event_id"], "source": payload.get("source")}
+        want.difference_update(covered)
+        if not want:
+            return None
     return None
 
 

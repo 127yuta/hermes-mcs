@@ -367,10 +367,14 @@ def _legacy_revival_origin(ledger, row, payload):
         '((message_id=? AND parent_id IS NULL) OR (message_id!=? AND parent_id=?)) '
         'AND message_id IN (SELECT value FROM json_each(?))',
         (project, root, root, root, json.dumps(list(members)))).fetchone()[0]
-    if count != len(members) or semantic_notice.initial_history_ids(ledger.db, project, targets):
+    if count != len(members):
         return None
-    origin = semantic_notice.origin_event_id(ledger.db, project, targets, for_revival=True)
-    if origin is None or ('origin' in payload and payload['origin']['event_id'] != origin):
+    # Keep every target for analysis. Only live members can prove an arrival.
+    history = semantic_notice.initial_history_ids(ledger.db, project, targets)
+    live = [mid for mid in targets if mid not in history]
+    origin = semantic_notice.unconsumed_arrival(ledger.db, project, live, for_revival=True,
+                                               recorded_origin=payload.get('origin'))
+    if origin is None:
         return None
     try:
         source = ledger._semantic_source_generation(project, root)
@@ -388,6 +392,7 @@ def _prepare_legacy_revival(ledger, row, payload):
     """Prove an arrival outside the writer lock. Never reseed or reset its budget."""
     import sqlite3
     from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_notice import unreadable_text
 
     db = ledger.db
     if db.in_transaction:
@@ -397,16 +402,13 @@ def _prepare_legacy_revival(ledger, row, payload):
     try:
         origin = _legacy_revival_origin(ledger, row, payload)
     except sqlite3.OperationalError as error:
-        # Only CPython's invalid SQLite TEXT conversion is an unreadable
-        # input. Do not turn an I/O failure into a skipped arrival.
-        if (getattr(error, 'sqlite_errorcode', None) is None
-                and str(error).startswith('Could not decode to UTF-8 column ')):
+        if unreadable_text(error):
             return None
         raise
     if origin is None:
         return None
     payload.update({VERSION_KEY: CURRENT_VERSION, 'generation': uuid.uuid4().hex,
-                    'origin': payload.get('origin', {'source': 'unread', 'event_id': origin})})
+                    'origin': payload.get('origin', origin)})
     return version, changes
 
 

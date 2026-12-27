@@ -1263,8 +1263,10 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     """Give exhausted 'failed' semantic/QC jobs one more bounded attempt.
 
     Oldest failures first. With ``cfg`` only the kinds the drain runs
-    (``drain_kinds``) are revived; without it, semantic jobs only. The job
-    keeps its generation and accumulated attempts; ``auto_retry`` counts
+    (``drain_kinds``) are revived; without it, semantic jobs only. Retries
+    keep the source generation and accumulated attempts. Only a verified
+    legacy arrival gets a new job generation on migration; explicit execution
+    bindings stay failed on that path. ``auto_retry`` counts
     revivals of the current input so the per-input cap survives restarts,
     and ``retry_command_id`` fences a worker that captured the pre-revival
     payload (same mechanism as the human retry command). A revived job is
@@ -1349,7 +1351,7 @@ def _revival_payload(db, row, codec, execution, now, out):
         if "origin" in pl:
             origin = pl["origin"]
             if (not isinstance(origin, dict) or origin.get("notification_free", False) is not False
-                    or origin.get("source") not in ("unread", "discovery", "history")
+                    or not semantic_notice.arrival_source(origin.get("source"))
                     or not mcs_util.positive(origin.get("event_id"))):
                 return None
     n = pl.get("auto_retry", 0)
