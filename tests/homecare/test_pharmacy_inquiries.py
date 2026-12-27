@@ -342,3 +342,34 @@ def test_sent_prescription_requires_a_unique_matching_edition_and_patient_scope(
     db.execute("UPDATE pharmacy_inquiries SET sent_prescription_version=NULL WHERE inquiry_id=?", (sent["inquiry_id"],))
     legacy = read({11})
     assert legacy["target_version"] is None and legacy["target_current_version"] == 3 and legacy["sent_prescription"] is None
+
+
+def test_wrong_patient_void_blocks_only_that_prescription_in_inquiry_history(world):
+    db, actor, clerk, patient, _ = world
+    source, target = (prescription(db, actor, patient) for _ in range(2))
+    row = write(db, clerk, "save", values=draft(patient, prescription_id=source))
+    sent = write(db, actor, "send", row, sent_at=SENT, prescription_version=1)
+    answered = write(db, clerk, "answer", sent, **ANSWER)
+    final = write(db, actor, "resolve", answered, status="partial", reflected_prescription_id=target,
+                  reflected_scope="合成薬A")
+
+    def detail():
+        params = dict(patient=patient, id=final["inquiry_id"], part="sent-prescription")
+        return pharmacy_api.read(db, "inquiries", params, allowed={11})["items"][0]
+
+    rx.void(db, target, "wrong_patient", "", expected_version=1, actor=actor)
+    partial = detail()
+    assert not partial["target_wrong_patient"] and partial["reflected_wrong_patient"]
+    assert partial["sent_prescription"]["prescription_id"] == source
+    rx.void(db, source, "wrong_patient", "", expected_version=1, actor=actor)
+    blocked = detail()
+    assert blocked["target_wrong_patient"] and blocked["sent_prescription"] is None
+    assert blocked["reflected_version"] == blocked["sent_prescription_version"] == 1
+    assert blocked["answer"] == ANSWER["answer"] and blocked["status"] == "partial"
+    marks, _ = pharmacy_inquiries.communicated(db, patient, SENT[:10], SENT[:10])
+    assert marks[0]["target_wrong_patient"] and marks[0]["reflected_wrong_patient"]
+    rx.restore(db, source, "患者を再確認", expected_version=2, actor=actor)
+    assert detail()["sent_prescription"]["version"] == 1
+    rx.void(db, source, "entry_error", "", expected_version=3, actor=actor)
+    normal = detail()
+    assert normal["target_voided_at"] and not normal["target_wrong_patient"] and normal["sent_prescription"]["version"] == 1

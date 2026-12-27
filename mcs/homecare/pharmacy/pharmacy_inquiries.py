@@ -200,6 +200,7 @@ def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_u
     rows = [dict(row) for row in db.execute(
         f"SELECT {count}{_DECISION_COLUMNS if decision else ''}i.*, s.name AS sender, v.visit_date, "
         "t.version AS target_current_version,t.voided_at AS target_voided_at,"
+        "t.void_kind IS 'wrong_patient' AS target_wrong_patient,r.void_kind IS 'wrong_patient' AS reflected_wrong_patient,"
         "r.voided_at AS reflected_voided_at,r.version AS current_version "
         "FROM pharmacy_inquiries i "
         "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id AND t.patient_id=i.patient_id "
@@ -212,6 +213,9 @@ def _entries(db, where, args, order, limit, offset=0, *, decision=False, count_u
 
 def _sent_prescription(db, item):
     """Only the unique audited prescription edition bound to this patient's communication."""
+    # A valid historical edition can still belong to the wrong person. Do not read its audit payload.
+    if item["target_wrong_patient"]:
+        return None
     version = item["sent_prescription_version"]
     if not item["sent_at"] or not version or not item["target_current_version"] or version > item["target_current_version"]:
         return None
