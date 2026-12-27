@@ -4697,6 +4697,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "applyScope",
+     "careScopeGuard",
      "focusOperator",
      "hc",
      "hcMain",
