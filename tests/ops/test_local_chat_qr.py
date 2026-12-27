@@ -14,6 +14,8 @@ import pytest
 
 import local_chat_qr as qr
 import pharmacy_techo as techo
+import rx_origin_cases as origin
+from test_pharmacy_jahis_rx import raw as paper_raw
 
 _PATH = Path(__file__).resolve().parents[2] / "scripts" / "development" / "check_pharmacy_qr.py"
 _spec = importlib.util.spec_from_file_location("check_pharmacy_qr", _PATH)
@@ -278,7 +280,7 @@ def test_synthetic_round_trip_checks_both_bytes_and_documents(monkeypatch, capsy
         ("techo", 1, 1), ("techo", 3, 2), ("techo", 6, 3), ("rx", 1, 1)]
     assert report[-1]["checks"] == {"exact": True, "parsed": True, "fields": True, "mismatch_stopped": True}
     assert "合成" not in repr(report)
-    monkeypatch.setattr(tool, "_documents", lambda *_: [])
+    monkeypatch.setattr(tool, "_documents", lambda *_: ({"documents": []}, []))
     assert tool.main(["self-test"]) == 1
     assert all(r["checks"] == {"exact": True, "parsed": False} for r in json.loads(capsys.readouterr().out))
 
@@ -306,7 +308,9 @@ def test_the_report_shows_shape_only():
     assert first["drug_code_types"] == {"2": 1} and first["usage_code_types"] == {"1": 1}
     assert first["columns"]["201"] == [10]
     assert report["items"][1]["split"] == (3, 1)
-    assert report["items"][-1] == {"techo": False, "bytes": len(b"https://example.invalid/")}
+    assert report["items"][-1] == {"techo": False, "bytes": len(b"https://example.invalid/"), "matches_expected": False}
+    assert report["other_codes"] == 1 and report["unexpected"] == [6, 7]
+    assert report["matches_expected"] is False
     assert [item.get("matches_expected") for item in report["items"][:6]] == [True] * 5 + [False]
     assert report["expected_not_read"] == [6]
 
@@ -337,3 +341,235 @@ def test_the_strict_reading_names_the_broken_rule_and_record_only():
     assert {"format": "techo", "missing": 1} in report["documents"]
     for secret in ("合成", "690000001"):
         assert secret not in repr(report["documents"])
+
+
+def _expect(payloads):
+    """従来の expected.json と同じ形式。入力を変更する前に別に作る。"""
+    return [{"bytes": len(p), "sha256": hashlib.sha256(p).hexdigest()} for p in payloads]
+
+
+@pytest.mark.parametrize("kind,codes,pitch,counts,groups", [
+    ("techo", 1, None, (1, 1, 1), []),
+    ("techo", 3, 0.25, (2, 5, 5), [[[2, 1], [2, 2]]]),
+    ("techo", 6, 0.25, (3, 6, 6), [[[2, 1], [2, 2]], [[3, 1], [3, 2], [3, 3]]]),
+    ("rx", 1, 0.4, (1, 1, 1), []),
+])
+def test_page_and_read_keep_print_measurements_separate_from_accuracy(
+        child, tmp_path, capsys, kind, codes, pitch, counts, groups):
+    calls, answer = child
+    answer["stdout"] = b"73\n" + PNG  # 生成側のスタブ。画像の画素数と本体セル数は別。
+    page = tmp_path / "page"
+    args = ["page", "--codes", str(codes), "--out", str(page)]
+    if kind == "rx":
+        args.extend(["--format", "rx"])
+    if pitch:
+        args.extend(["--cell-mm", str(pitch)])
+    assert tool.main(args) == 0
+    assert capsys.readouterr().out == f"{codes} 個のコードを書きました\n"
+    payloads = tool.samples(codes) if kind == "techo" else [paper_raw()]
+    assert [kwargs["input"] for _, kwargs in calls] == payloads
+    assert all(argv[-1] == tool._GENERATE and kw["stderr"] == subprocess.DEVNULL for argv, kw in calls)
+    html = (page / "page.html").read_text(encoding="utf-8")
+    expected = page / "expected.json"
+    manifest = json.loads(expected.read_text(encoding="utf-8"))
+    spec = manifest["print"]
+    assert spec["paper"] == "A4" and spec["ruler_mm"] == 100 and spec["quiet_cells"] == 4
+    assert "width:100mm" in html and "width:100%" not in html
+    assert html.count("<figure>") == manifest["codes"] == codes
+    if pitch:
+        assert spec["profile"] == ("stress" if pitch == 0.25 else "custom")
+        assert spec["symbols"] == [{"modules": 73, "cell_mm": pitch, "body_mm": round(73 * pitch, 6),
+                                    "quiet_mm": 4 * pitch, "image_mm": round(81 * pitch, 6)}] * codes
+        assert html.count(f'width:{round(81 * pitch, 6)}mm') == codes
+    else:
+        assert spec["profile"] == "large" and "width:186.0mm" in html
+    # 復号側は別にスタブ化。写真に写った順にかかわらず、幅は用紙に印刷した番号の順。
+    answer["stdout"] = lines(*reversed(payloads), head=words(0x40, 0, 0))
+    image = tmp_path / "stub.png"
+    image.write_bytes(PNG)
+    read = ["read", str(image), "--expect", str(expected)]
+    widths = [18.25 + i for i in range(codes)]
+    assert tool.main(read + ["--scale-percent", "98", "--ruler-mm", "98.5", "--quiet-zone", "cropped",
+                             "--widths-mm", *map(str, widths)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert calls[-1][0][-1] == qr._DETECT
+    assert report["matches_expected"] and all(report["checks"].values())
+    assert report["counts"] == report["expected_counts"] == manifest["counts"] == {
+        "prescriptions": counts[0], "rps": counts[1], "drugs": counts[2]}
+    assert report["split_911"] == groups and report["structured_append"] == ["none"] * codes
+    measured = report["print"]
+    assert measured["ruler_delta_mm"] == -1.5 and measured["measured_scale_percent"] == 98
+    assert measured["quiet_zone"] == "cropped" and measured["symbols"][0]["measured_cell_mm"] == 0.25
+    assert [s["measured_body_mm"] for s in measured["symbols"]] == widths
+    assert set(page.iterdir()) == {expected, page / "page.html"}
+    assert not any(mark in repr((report, manifest)) for mark in
+                   ("合成", "690000001", "90000000000001", "TESTPOLICY", "sha256",
+                    *(entry["sha256"] for entry in _expect(payloads))))
+
+
+@pytest.mark.parametrize("order,missing,extra,duplicates", [
+    ("AB", [2], [], 0), ("ABB", [2], [3], 1), ("AABC", [], [4], 1), ("BAA", [], [], 1),
+])
+def test_cli_counts_all_physical_copies_and_logical_orders(child, tmp_path, capsys, order, missing, extra, duplicates):
+    _, answer = child
+    a, = tool.samples(1)
+    b = paper_raw()
+    payloads = {"A": a, "B": b, "C": b"https://example.invalid/"}
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps(_expect([a, a, b])), encoding="utf-8")
+    image = tmp_path / "stub.png"
+    image.write_bytes(PNG)
+    answer["stdout"] = lines(*(payloads[k] for k in order), head=words(0x40, 0, 0))
+    assert tool.main(["read", str(image), "--expect", str(expected)]) == (0 if order == "BAA" else 1)
+    report = json.loads(capsys.readouterr().out)
+    assert report["matches_expected"] == report["checks"]["raw_bytes"] == (order == "BAA")
+    assert report["expected_not_read"] == missing and report["unexpected"] == extra
+    assert report["codes"] == len(order) and report["expected_codes"] == 3
+    assert report["duplicate_codes"] == duplicates and report["other_codes"] == order.count("C")
+    assert report["counts"] == {"prescriptions": 2, "rps": 2, "drugs": 2}
+    assert report["checks"]["details"] is None  # 旧形式の任意の組合せには明細の正解がない。
+
+
+@pytest.mark.parametrize("unreadable", [0, 1])
+def test_cli_distinguishes_no_detection_from_missing_raw_bytes(child, tmp_path, capsys, unreadable):
+    _, answer = child
+    answer["stdout"] = b"- ?\n" * unreadable
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps(tool._manifest("techo", 1, 0.25, [73])), encoding="utf-8")
+    image = tmp_path / "stub.png"
+    image.write_bytes(PNG)
+    assert tool.main(["read", str(image), "--expect", str(expected)]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["codes"] == report["without_raw_bytes"] == unreadable
+    assert report["no_codes"] is (unreadable == 0)
+    assert report["expected_not_read"] == [1] and not report["matches_expected"]
+    assert report["print"]["symbols"][0]["measured_body_mm"] is None
+    assert report["print"]["measured_scale_percent"] is report["print"]["ruler_delta_mm"] is None
+
+
+def test_reader_timeout_keeps_the_print_measurement_without_claiming_zero_detections(child, tmp_path, capsys):
+    _, answer = child
+    answer["raise"] = subprocess.TimeoutExpired("osascript", 1)
+    expected = tmp_path / "expected.json"
+    expected.write_text(json.dumps(tool._manifest("rx", 1, 0.25, [73])), encoding="utf-8")
+    image = tmp_path / "stub.png"
+    image.write_bytes(PNG)
+    assert tool.main(["read", str(image), "--expect", str(expected), "--ruler-mm", "101"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["error"] == "qr_timeout" and report["codes"] is None and not report["matches_expected"]
+    assert report["print"]["head"] == "JAHIS11" and report["print"]["ruler_delta_mm"] == 1
+    assert str(image) not in repr(report)
+
+
+def test_print_refuses_invalid_dimensions_and_incomplete_measurements(child, tmp_path, capsys):
+    calls, answer = child
+    page = tmp_path / "page"
+    for value in ("0", "-1", "nan", "inf", "1"):  # 81 mm は6個の配置に収まらない。自動縮小しない。
+        answer["stdout"] = b"73\n" + PNG
+        assert tool.main(["page", "--out", str(page), "--cell-mm", value]) == 1
+        assert json.loads(capsys.readouterr().out) == {"error": "invalid_print_layout"}
+    for response in (b"22\n" + PNG, b"73\nbad", PNG):
+        answer["stdout"] = response
+        assert tool.main(["page", "--out", str(page)]) == 1
+        assert json.loads(capsys.readouterr().out) == {"error": "qr_generation_failed"}
+    assert not list(page.iterdir())
+    calls.clear()
+    expect = tmp_path / "expected.json"
+    manifest = tool._manifest("techo", 3, 0.25, [65, 69, 73])
+    expect.write_text(json.dumps(manifest), encoding="utf-8")
+    read = ["read", "stub", "--expect", str(expect)]
+    for options in (["--widths-mm", "18"], ["--ruler-mm", "nan"], ["--scale-percent", "0"]):
+        assert tool.main(read + options) == 1
+        assert json.loads(capsys.readouterr().out) == {"error": "invalid_print_measurement"}
+    manifest["codes"] = 1
+    for invalid in (manifest, [], [{"sha256": "INVALID"}]):
+        expect.write_text(json.dumps(invalid), encoding="utf-8")
+        assert tool.main(read) == 1
+        assert json.loads(capsys.readouterr().out) == {"error": "invalid_expectation"}
+    assert not calls
+
+
+@pytest.mark.parametrize("kind,change", [
+    ("techo", "name"), ("techo", "row"), ("techo", "amount"), ("rx", "unit"), ("rx", "quantity"),
+])
+def test_correct_bytes_do_not_mask_a_parser_mistake(monkeypatch, kind, change):
+    data = tool.samples(1) if kind == "techo" else [paper_raw()]
+    module, name = (techo, "parse") if kind == "techo" else (tool.pharmacy_jahis_rx, "parse_lines")
+    parse = getattr(module, name)
+
+    def altered(document):
+        result = parse(document)
+        rp = result["prescriptions"][0]["rps"][0]
+        if change == "row":
+            rp["drugs"].append(rp["drugs"][0].copy())
+        elif change == "quantity":
+            rp["usage"]["quantity"] += 1
+        else:
+            rp["drugs"][0][change] = {"name": "合成薬Z", "amount": "2.1", "unit": "g"}[change]
+        return result
+
+    monkeypatch.setattr(module, name, altered)
+    report = tool.describe(data, 0, tool._manifest(kind, 1, 0.25, [73]))
+    checks = report["checks"]
+    assert checks["raw_bytes"] and checks["parsed"] and checks["counts"] == (change != "row")
+    assert not checks["details"] and not report["matches_expected"]
+    assert "合成" not in repr(report) and "690000001" not in repr(report)
+
+
+@pytest.mark.parametrize("name", [
+    "paper_joined", "book_split", "book_resplit", "doctors", "encounters", "repeated_paper", "repeated_book",
+])
+def test_shared_originals_keep_every_prescription_rp_and_drug(name):
+    case = origin.cases(paper_raw)[name]
+    payloads, appends = zip(*reversed(case.symbols), strict=True)
+    report = tool.describe(payloads, 0, appends=appends)
+    assert report["codes"] == case.physical_count
+    assert report["counts"] == {"prescriptions": len(case.shape), "rps": sum(map(len, case.shape)),
+                                "drugs": len(case.original)}
+    assert not any(mark in repr(report) for mark in origin.PRIVATE)
+
+
+def test_append_position_total_and_missing_head_are_checked_even_beside_a_complete_book():
+    paper = origin.cases(paper_raw)["paper_joined"]
+    book, = tool.samples(1)
+    original = [*paper.symbols, (book, None)]
+    expected = _expect([p for p, _ in original])
+    for item, position in zip(expected, ([0, 2], [1, 2], "none"), strict=True):
+        item["structured_append"] = position
+
+    def check(symbols):
+        payloads, appends = zip(*symbols, strict=True)
+        return tool.describe(payloads, 0, expected, appends)
+
+    complete = check(reversed(original))
+    assert complete["matches_expected"] and complete["checks"]["structured_append"]
+    assert complete["structured_append"] == ["none", [1, 2], [0, 2]]
+    headless = check(original[1:])
+    assert headless["needs_head"] and headless["expected_not_read"] == [1]
+    assert not headless["matches_expected"] and not headless["checks"]["parsed"]
+    assert {"format": "qr_append", "needs_head": True} in headless["documents"]
+    partial = check([original[0], original[-1]])
+    assert not partial["needs_head"] and {"format": "qr_append", "missing": 1} in partial["documents"]
+    assert not partial["matches_expected"]
+    for position in ([1, 2], [0, 3]):
+        expected[0]["structured_append"] = position
+        wrong = check(original)
+        assert wrong["checks"]["raw_bytes"] and wrong["checks"]["parsed"]
+        assert not wrong["matches_expected"] and not wrong["checks"]["structured_append"]
+
+
+def test_911_is_checked_after_joining_bytes_and_kept_separate_from_physical_count():
+    book, first, second = tool.samples(3)
+    joined = origin.joined(first)
+    data, appends = zip(*[(second, None), *reversed(joined), (book, None)], strict=True)
+    report = tool.describe(data, 0, appends=appends)
+    assert report["codes"] == 4 and report["split_911"] == [[[2, 1], [2, 2]]]
+    assert report["counts"] == {"prescriptions": 2, "rps": 5, "drugs": 5}
+    partial = tool.describe([second, book], 0, _expect([book, first, second]))
+    assert partial["split_911"] == [[[2, 2]]] and not partial["checks"]["split_911"]
+    assert partial["expected_not_read"] == [2] and not partial["matches_expected"]
+    assert {"format": "techo", "missing": 1} in partial["documents"]
+    conflict = first.replace(b",S300101,", b",S300102,")
+    mixed = tool.describe([book, first, conflict, second], 0, _expect([book, first, second]))
+    assert {"format": "techo", "error": "split", "rule": "split_conflict"} in mixed["documents"]
+    assert not mixed["matches_expected"] and "90000000000001" not in repr(mixed)
