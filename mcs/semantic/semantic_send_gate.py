@@ -12,6 +12,12 @@ from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
+# Full release leaves the original message IDs in place, but closes
+# their scheduled delivery permanently (notify_batch.release_immediate).
+RELEASED_BATCH_SQL = ("CASE WHEN kind='new_messages' AND state='accepted' THEN "
+                      "accepted_ref GLOB 'patient_batch_release:*' END")
+
+
 class DeferredSend(Exception):
     """Not deliverable under CURRENT policy (e.g. semantic mode left
     enforce) — the committed intent stays pending for a later flush;
@@ -755,13 +761,14 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
         if not semantic_intake_unstored.rowid_primary_key(db, 'notify_outbox', 'event_id'):
             raise _SourceUnverified()
         row = db.execute(
-            "SELECT state,attempts,typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
+            f"SELECT state,attempts,{RELEASED_BATCH_SQL} AS released_batch,"
+            "typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
             "CASE WHEN typeof(progress) IN ('integer','real') THEN progress END AS progress_scalar "
             "FROM main.notify_outbox WHERE event_id=? AND kind='new_messages' AND project_id=?",
             (event_id, project_id)).fetchone()
         if row is None:
             return None, None
-        if row["state"] == "suppressed":
+        if row["state"] == "suppressed" or row["released_batch"]:
             return {"state": "suppressed"}, None
         def bounded(column, storage, limit):
             if storage not in ('text', 'blob'):
@@ -839,9 +846,9 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     if type(src) is not int or src <= 0:
         raise ValueError('payload_invalid')
     row = db.execute(
-        "SELECT state,attempts,typeof(progress) AS progress_type FROM main.notify_outbox "
+        f"SELECT state,{RELEASED_BATCH_SQL} AS released_batch FROM main.notify_outbox "
         "WHERE event_id=? AND kind='new_messages' AND project_id=?", (src, project_id)).fetchone()
-    if row is None or row['state'] == 'suppressed':
+    if row is None or row['state'] == 'suppressed' or row['released_batch']:
         _stale('src_event_ineligible', in_progress)
     try:
         ids = semantic_intake_hold._arrival_targets(db, project_id, src, strict=True)

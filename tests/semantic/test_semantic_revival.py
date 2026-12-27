@@ -961,10 +961,14 @@ class SemanticRevival(unittest.TestCase):
                 self.assertTrue(clear(src, [1]))
             self.assertEqual(clear(event, [1], degraded=True, registering=True), state == "not_sent")
 
-    def check_swapped_batch_receipt(self, group, *, release_all=False):
+    def check_swapped_batch_receipt(self, group, *, release_all=False, future=False):
         import notify_batch
         settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
         cfg = {"notify": {"batch": {"enabled": True}}}
+        if future:
+            earlier = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+            notice = self.add_bound_notice(earlier)
+            self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
         with patch.object(notify_batch, "residency_group", return_value=group):
             with self.db:
                 self.db.execute("BEGIN IMMEDIATE")
@@ -975,8 +979,16 @@ class SemanticRevival(unittest.TestCase):
                 self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), len(split[0]))
             immediate = semantic_notice.origin_event_id(self.db, 1, [1])
             self.assertGreater(immediate, batch)
-            notice = self.add_bound_notice(immediate)
-            self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+            self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, batch, [1]))
+            self.assertTrue(semantic_notice.delivery_hold_clear(self.db, 1, immediate, [1]))
+            import semantic_send_gate as gate
+            previous = {"src_event_id": batch, "target_message_id": 1}
+            for started, error in ((False, gate.StaleSend), (True, gate.FreezeSend)):
+                with self.assertRaises(error):
+                    gate.marker_source_gate(self.db, 1, previous, in_progress=started)
+            if not future:
+                notice = self.add_bound_notice(immediate)
+                self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
             with self.db:
                 self.db.execute("UPDATE notify_outbox SET payload=json_set(payload,'$.src_event_id',?) "
                                 "WHERE event_id=?", (batch, notice))
@@ -997,6 +1009,12 @@ class SemanticRevival(unittest.TestCase):
 
     def test_accepted_summary_cannot_switch_to_a_fully_released_facility_batch(self):
         self.check_swapped_batch_receipt(("facility", 11), release_all=True)
+
+    def test_accepted_summary_cannot_switch_to_a_later_patient_batch(self):
+        self.check_swapped_batch_receipt(None, release_all=True, future=True)
+
+    def test_accepted_summary_cannot_switch_to_a_later_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11), release_all=True, future=True)
 
     def test_accepted_summary_does_not_block_immediate_release_from_an_open_batch(self):
         import notify_batch

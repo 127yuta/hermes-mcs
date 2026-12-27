@@ -17,7 +17,7 @@ import semantic_render
 import semantic_store
 import semantic_transport
 from semantic_policy import KIND_PLAN, POLICY_VERSION
-from semantic_send_gate import enforce_block_reason, held_receipt_matches, initial_history_ids
+from semantic_send_gate import RELEASED_BATCH_SQL, enforce_block_reason, held_receipt_matches, initial_history_ids
 
 
 def outbox_has_delivery(db, delivery_key: str) -> bool:
@@ -168,15 +168,15 @@ def _origin_fields():
             "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
             "kind='new_messages' AND state='failed' AND next_try IS NULL AS held_arrival,"
             "route='interactive' AS interactive,"
+            f"{RELEASED_BATCH_SQL} AS released_batch,"
             "typeof(progress)='text' AS progress_text,"
             "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
 
 
 def _arrival_row(db, project_id, event_id):
     return db.execute(
-        f"SELECT event_id,{_origin_fields()},"
-        "state='accepted' AND accepted_ref GLOB 'patient_batch_release:*' AS released_batch "
-        "FROM notify_outbox WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
+        f"SELECT event_id,{_origin_fields()} FROM notify_outbox "
+        "WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
 
 
 def _merged_batch(project_id, ids, payload, *, released=False):
@@ -206,26 +206,23 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
     return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(project_id, ids, payload))
 
 
-def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accepted_notice=None):
-    """Compare a one-hop delivery rescue with its origin without rewriting either event."""
-    released = False
+def _arrival_identity(db, project_id, row, targets, payload=None, *, accepted_notice=None):
+    """Only a verified past receipt can refer to coverage moved out of a batch."""
+    if row is None:
+        return None
+    event_id = row["event_id"]
     if payload is None:
-        row = _arrival_row(db, project_id, event_id)
-        payload = _origin_payload(row) if row is not None else None
-        released = row is not None and row["released_batch"]
+        payload = _origin_payload(row)
     ids = _arrival_ids(payload)
     if not ids or len(set(ids)) != len(ids):
         return None
-    # Partial release shrinks coverage. Full release retains the original
-    # payload and records the replacement events in accepted_ref instead.
-    covered = set(targets).issubset(ids)
-    if accepted_notice is not None and (released or not covered):
-        if not held_receipt_matches(db, project_id, accepted_notice):
+    # Partial release shrinks coverage. Full release keeps the payload but
+    # closes the entire batch. Neither can authorize a new send for a moved post.
+    if row["released_batch"] or not set(targets).issubset(ids):
+        if (accepted_notice is None or not _merged_batch(project_id, ids, payload, released=True)
+                or not held_receipt_matches(db, project_id, accepted_notice)):
             return None
-    if not covered:
-        if accepted_notice is not None and _merged_batch(project_id, ids, payload, released=True):
-            return event_id
-        return None
+        return event_id
     rescue = payload.get("rescue_of")
     if "rescue_of" in payload and (not positive(rescue) or rescue >= event_id):
         return None
@@ -234,7 +231,7 @@ def _arrival_identity(db, project_id, event_id, targets, payload=None, *, accept
     if rescue is None:
         return event_id
     parent = _arrival_row(db, project_id, rescue)
-    if parent is None or parent["state"] in (None, "suppressed"):
+    if parent is None or parent["released_batch"] or parent["state"] in (None, "suppressed"):
         return None
     original = _origin_payload(parent)
     if (not original or "rescue_of" in original or _arrival_ids(original) != ids
@@ -276,7 +273,7 @@ def _separate_legacy_hold(db, project_id, notice_id, payload, ids, want):
     except ValueError:
         return False
     if (not original.issuperset(ids) or not original.isdisjoint(want)
-            or _arrival_identity(db, project_id, event, ids) is None):
+            or _arrival_identity(db, project_id, _arrival_row(db, project_id, event), ids) is None):
         return False
     # An old key never authenticated the arrival or the whole target list.
     # Require independent ownership evidence, including the stored root.
@@ -333,8 +330,11 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
                 row["state"] in ("accepted", "in_flight") or row["attempts"] > 0
                 or progress.get("sent") or progress.get("sending") is not None):
             continue
-        accepted = row["state"] == "accepted" and event_id < row["event_id"]
-        identity = _arrival_identity(db, project_id, event_id, ids, accepted_notice=payload if accepted else None)
+        if event_id >= row["event_id"]:
+            return None
+        source = _arrival_row(db, project_id, event_id)
+        identity = _arrival_identity(db, project_id, source, ids,
+                                     accepted_notice=payload if row["state"] == "accepted" else None)
         if identity is None:
             return None
         unavailable.update((identity, mid) for mid in ids if mid in want)
@@ -351,7 +351,7 @@ def _active_rescue(db, project_id, event_id, payload, targets, codec, degraded):
     rescue = _arrival_row(db, project_id, found[0])
     if (rescue is None or rescue["state"] == "suppressed" or rescue["held_arrival"]
             or _origin_progress(db, rescue, False, codec) is None
-            or _arrival_identity(db, project_id, found[0], targets, _origin_payload(rescue)) != event_id):
+            or _arrival_identity(db, project_id, rescue, targets) != event_id):
         return False
     if degraded:
         from semantic_send_gate import DeferredSend, FreezeSend, StaleSend, _degraded_source_gate
@@ -375,7 +375,7 @@ def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False, re
         payload = _origin_payload(row)
         if payload is None:
             return False
-        identity = _arrival_identity(db, project_id, event_id, targets, payload)
+        identity = _arrival_identity(db, project_id, row, targets, payload)
         if identity is None:
             return False
         if _origin_progress(db, row, False, codec) is None:
@@ -439,7 +439,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
             if (not arrival_source(source) or payload.get("notification_free", False) is not False
                     or (recorded_origin is not None and source != recorded_origin["source"])):
                 return None
-        identity = _arrival_identity(db, project_id, r["event_id"], covered, payload)
+        identity = _arrival_identity(db, project_id, r, covered, payload)
         if identity is None:
             return None
         if any((identity, mid) not in unavailable for mid in covered):
