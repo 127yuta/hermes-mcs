@@ -13,8 +13,9 @@ function changeWorkSubject(row) {
     row.direct_use && "使用記録 " + row.id,
     row.direct_use && row.observed_at?.replace("T", " "), row.start && "訪問 " + row.start].filter(Boolean);
 }
-function changeWorkContact(id) {
-  return [...(hc.page?.querySelector(".contact-replies")?.querySelectorAll(".notice-row") || [])].find(line => line.threadId === id);
+function changeWorkContact(row) {
+  return [...(hc.page?.querySelector(".contact-replies")?.querySelectorAll(".notice-row") || [])].find(line =>
+    line.patientId === row.patient_id && line.threadId === row.id && line.contactId === row.version);
 }
 function changeWorkTiming(row) {
   if (!row.due) return "期限の記録なし";
@@ -32,7 +33,7 @@ function changeWorkSummary(row, schedule) {
   task.append(reason, el("div", null, "change-meta", time, el("span", staff)));
   return task;
 }
-function changeWorkAction(row, current, remember, reload) {
+function changeWorkAction(row, current, remember, reload, deny) {
   const patient = row.patient_id, name = ledgerIdentity(row.patient, patient), label = [row.label, ...changeWorkSubject(row)].join("　");
   const command = {order: "処方を開く", document: "文書を開く", assessment: "評価を開く",
     contact: row.round_day ? "予定を開く" : "連絡を開く", handover: "訪問を開く"}[row.kind];
@@ -47,7 +48,7 @@ function changeWorkAction(row, current, remember, reload) {
     if (!live()) return;
     const back = remember(row);
     if (row.kind === "contact") {
-      const existing = changeWorkContact(row.id);
+      const existing = changeWorkContact(row);
       if (existing) {
         existing.resume.focus();
         existing.scrollIntoView?.({block: "center"});
@@ -74,6 +75,9 @@ function changeWorkAction(row, current, remember, reload) {
         const use = row.direct_use ? {patient_id: patient, inquiry_id: row.inquiry_id, outcome_id: row.id, version: row.version,
           prescription_id: row.prescription_id, position: row.position} : null;
         group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live, reload);
+        group.details.onReferenceInvalid = error => {
+          if (error && changeWorkDenied(error) && live()) deny();
+        };
         group.append(group.details);
       }
       group.details.open = true;
@@ -136,6 +140,11 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     linked.clear();
     page = null;
   };
+  function deny() {
+    clear();
+    box.hidden = false;
+    box.append(changeWorkAccessNotice());
+  }
   const remember = row => {
     const key = changeWorkKey(row);
     return {screen: "today", row: "change:" + key, changeWork: true, focus: key, index: page.items.indexOf(row),
@@ -196,9 +205,9 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     linked.clear();
     let referenced = 0;
     for (const row of page.items) {
-      const key = changeWorkKey(row), existing = row.kind === "contact" && changeWorkContact(row.id);
+      const key = changeWorkKey(row), existing = row.kind === "contact" && changeWorkContact(row);
       if (existing) {linked.set(key, existing.resume); referenced++; continue;}
-      const action = changeWorkAction(row, () => current(), remember, () => load(siteToday(), true));
+      const action = changeWorkAction(row, () => current(), remember, () => load(siteToday(), true), deny);
       const identity = ledgerIdentity(row.patient, row.patient_id);
       const li = el("li", null, "today-board-row", {"aria-label": identity},
         previous === row.patient_id ? null : el("h4", identity, "change-patient"), action);
@@ -238,7 +247,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       place.focus = null;
     }
   }
-  async function load(day, focusFilter = false) {
+  async function load(day, focusFilter = false, replies = null) {
     if (screenSignal?.aborted || document.hidden) return;
     const keep = current() && canReadChangeWork() && hasEditors(box);
     const restoreFilter = focusFilter && box.contains(document.activeElement);
@@ -259,7 +268,8 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     const read = reads.begin(() => range() && selected === hc.patient && box.isConnected && !document.hidden);
     current = read.current;
     try {
-      const result = await readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal);
+      const [result] = await Promise.all([
+        readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal), replies]);
       if (!read.current()) return;
       if (keep && hasEditors(box)) {
         verifyChangeEditors(box, result, day, () => load(siteToday()), read.current);
@@ -276,12 +286,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       }
     } catch (error) {
       if (!read.current()) return;
-      if (changeWorkDenied(error)) {
-        clear();
-        box.hidden = false;
-        box.append(changeWorkAccessNotice());
-        return;
-      }
+      if (changeWorkDenied(error)) return deny();
       if (keep && hasEditors(box)) {
         verifyChangeEditors(box, null, day, () => load(siteToday()), read.current);
         return;
@@ -300,7 +305,10 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
         clear();
       }
       else for (const action of box.querySelectorAll(".change-action")) action.verified = false;
-    } else if (box.isConnected && date) void load(siteToday());
+    } else if (box.isConnected && date && !screenSignal?.aborted) {
+      // Do not link a revised deadline to a button bound to an earlier entry of the same thread.
+      return load(siteToday(), false, contacts?.reread());
+    }
   }
   document.addEventListener?.("visibilitychange", visible);
   let observer;
@@ -347,6 +355,17 @@ function scheduleWorkDay(day, batch) {
   const valid = () => hc.mode === "visits" && selected === hc.patient && canReadChangeWork() &&
     !document.hidden && batch[0].same() && mounted().length > 0;
   let observer;
+  function deny() {
+    reads.cancel();
+    const slots = mounted();
+    for (const {slot} of slots) {
+      slot.replaceChildren();
+      slot.hidden = true;
+    }
+    const first = slots[0].slot;
+    first.hidden = false;
+    first.append(changeWorkAccessNotice());
+  }
   function stop() {
     reads.cancel();
     observer?.disconnect();
@@ -386,7 +405,7 @@ function scheduleWorkDay(day, batch) {
         slot.hidden = !row || row.patient_id !== visit.patient_id;
         if (!slot.hidden) {
           const action = changeWorkAction(row, valid,
-            () => ({screen: "visits", date: day, visitId: visit.visit_id, ...back?.(), changeWork: true}), load);
+            () => ({screen: "visits", date: day, visitId: visit.visit_id, ...back?.(), changeWork: true}), load, deny);
           if (shared.has(action.workKey)) {
             action.querySelector(".change-reason").prepend(el("span", "同じ連絡を他の予定にも表示", "hc-quiet"));
           }
@@ -402,16 +421,7 @@ function scheduleWorkDay(day, batch) {
       }
     } catch (error) {
       if (!current()) return;
-      if (changeWorkDenied(error)) {
-        for (const {slot} of mounted()) {
-          slot.replaceChildren();
-          slot.hidden = true;
-        }
-        const first = mounted()[0].slot;
-        first.hidden = false;
-        first.append(changeWorkAccessNotice());
-        return;
-      }
+      if (changeWorkDenied(error)) return deny();
       for (const {slot} of mounted()) {
         if (hasEditors(slot)) verifyChangeEditors(slot, null, day, load, current);
         else slot.replaceChildren();

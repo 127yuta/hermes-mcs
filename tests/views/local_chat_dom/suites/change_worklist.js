@@ -355,3 +355,90 @@ async function refreshAssessment() {
   });
 }
 module.exports.push(whenPharmacy(collected("1588 再評価保存後は詳細と一覧を読み直して終了した作業を外す", refreshAssessment)));
+
+async function contactResume() {
+  const {listeners} = require("../runtime");
+  await workday(async ({host, signal, rows, reply}) => {
+    let contactId = 1, version = 1, time = "14:00", waiting = true, count = 0;
+    const day = vm.runInContext("siteToday()", sandbox);
+    sandbox.api = async route => {
+      if (route === "hc/contact-followups") {
+        count++;
+        return {items: waiting ? [{thread_id: 4, contact_id: contactId, patient_id: 1, patient: "合成 同姓甲",
+          purpose_label: "訪問前の連絡", recipient_name: "合成A院", result_label: "折返し", contacted_at: day + "T09:00",
+          due_date: day, due_time: time}] : []};
+      }
+      assert.equal(route, "hc/pharmacy/change-worklist");
+      return {...reply(waiting ? [{...rows[1], due: day, time, version}] : []), date: day};
+    };
+    const contacts = sandbox.contactFollowups(signal);
+    const panel = sandbox.todayChangeWork(signal, contacts, null, sandbox.todayBoardPlace);
+    const notice = listeners.visibilitychange.at(-1);
+    const visit = sandbox.el("div");
+    host.append(contacts, panel.box, visit);
+    panel.visit(visit, {visit_id: 9, patient_id: 1});
+    await Promise.all([contacts.loaded, panel.load(day)]);
+    assert.match(content(contacts), /14:00/);
+    const resume = async () => {
+      document.hidden = true; notice();
+      document.hidden = false; await notice();
+    };
+    contactId = version = 2;
+    time = "15:00";
+    await resume();
+    assert.equal(count, 2);
+    assert.match(content(contacts), /返事待ち 1件.*15:00/s);
+    assert.match(content(visit), /15:00/);
+    assert.doesNotMatch(content(host), /14:00/);
+    assert.equal(panel.box.querySelector(".change-action"), null);
+    version++;
+    await resume();
+    assert.ok(button(panel.box, "連絡を開く"), "different contact editions cannot share a button");
+    const task = panel.box.querySelector(".change-action"), input = sandbox.el("textarea");
+    task.append(input);
+    input.value = "合成の折返しメモ";
+    input.focus();
+    sandbox.trackEditor(input, true, "折返し");
+    try {
+      waiting = false;
+      await resume();
+      assert.ok(contacts.hidden);
+      assert.equal(task.verified, false);
+      assert.equal(document.activeElement, input);
+      assert.equal(input.value, "合成の折返しメモ");
+      assert.match(content(panel.box), /保存を止めています/);
+    } finally {sandbox.trackEditor(input, false);}
+    await resume();
+    assert.ok(contacts.hidden && panel.box.hidden);
+    assert.doesNotMatch(content(visit), /15:00/);
+    assert.equal(count, 5);
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 復帰時に折返しの期限と返事待ち件数を連動して更新する", contactResume)));
+
+async function deniedAssessment() {
+  await workday(async ({home, host, signal, rows, reply}) => {
+    for (const schedule of [false, true]) {
+      home.mode = schedule ? "visits" : "today";
+      sandbox.api = async route => {
+        if (route === "hc/pharmacy/outcomes") throw Object.assign(new Error(), {code: "project_not_allowed", status: 403});
+        return reply([{...rows[3], for_visit: schedule ? 1 : undefined}]);
+      };
+      const slot = sandbox.el("div");
+      host.replaceChildren(slot);
+      if (schedule) sandbox.scheduleWorkDay(DAY, [{slot, visit: {visit_id: 1, patient_id: 1}, same: () => true}]);
+      else {
+        const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+        slot.append(panel.box);
+        await panel.load(DAY);
+      }
+      await settle();
+      const group = slot.querySelector(".change-action");
+      button(group, "評価を開く").click();
+      await group.details.ontoggle();
+      assert.doesNotMatch(content(slot), /合成|作業1件/);
+      assert.match(content(slot), /閲覧権限/);
+    }
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 再評価の読取拒否で今日と訪問の作業欄から患者情報を外す", deniedAssessment)));
