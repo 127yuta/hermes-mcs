@@ -901,7 +901,8 @@
      "setBoardToolsActive",
      "setModal",
      "survivingListRow",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
