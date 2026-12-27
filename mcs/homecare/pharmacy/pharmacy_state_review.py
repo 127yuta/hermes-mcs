@@ -37,6 +37,10 @@ def _event(row, *, current):
         single = event["scope"].pop("_single_fact", False)
         if current:
             event["single_fact"] = single
+    elif event["kind"] == "resolve":
+        rows = event["scope"].pop("_single_rows", ())
+        if current:
+            event["single_rows"] = rows
     return event
 
 
@@ -305,6 +309,13 @@ def _brief(data):
     return data
 
 
+def _single_rows(data):
+    # Only a complete publication at decision time establishes the original cardinality.
+    if data["status"] != "ok":
+        return set()
+    return {r["key"] for r in comparisons.post_replacements(data["items"]).values()}
+
+
 def _decision(data, body, kind):
     values, decision = body.get("values"), body.get("decision")
     if not isinstance(values, dict) or not isinstance(decision, str):
@@ -312,7 +323,9 @@ def _decision(data, body, kind):
     if kind == "resolve":
         pair = _selected(data["pairs"], body.get("key"))
         records.require_same_version(pair, body.get("expected_version"))
-        return comparisons.resolve(pair, decision, values)
+        item, sources, scope = comparisons.resolve(pair, decision, values)
+        scope["_single_rows"] = sorted(_single_rows(data).intersection(pair["rows"]))
+        return item, sources, scope
     if kind == "review":
         row = _selected(data["reviews"], body.get("key"))
         records.require_same_version(row, body.get("expected_version"))
@@ -328,9 +341,7 @@ def _decision(data, body, kind):
     if "witness" in row:
         raise records.InvalidFields(["key"])
     scope = _confirmation(row, values, decision)
-    # Only the full publication at confirmation time can establish that this was the sole fact.
-    identity = (comparisons.source_identity(row["source"]), row["item"])
-    scope["_single_fact"] = data["status"] == "ok" and identity in comparisons.post_replacements(data["items"])
+    scope["_single_fact"] = row["key"] in _single_rows(data)
     return row["item"], [row["source"]], scope
 
 

@@ -76,8 +76,7 @@ def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
     posts = comparisons.post_replacements(items)
     for event in events:
         sources = event["sources"]
-        found = [by_key.get(key) or (successors.get(s["source_id"]) if s["kind"] == "observation" else None)
-                 for key, s in zip(event["scope"]["rows"], sources, strict=True)]
+        found = comparisons.prior_rows(event, by_key, successors, posts)
         missing = [s for row, s in zip(found, sources, strict=True) if not row]
         if len(missing) != 1:
             continue
@@ -85,9 +84,6 @@ def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
         if source["kind"] == "observation" and latest.get(source["source_id"], 0) is None:
             flag = "counterpart_cancelled"
         elif source["kind"] == "post" and status in ("ok", "empty") and _published_room(source, rooms, links):
-            replacement = posts.get((comparisons.source_identity(source), event["item"]))
-            if replacement and replacement["key"] not in event["scope"]["rows"]:
-                continue
             flag = "counterpart_missing"
         else:
             continue

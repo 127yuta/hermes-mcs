@@ -5,7 +5,7 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 from mcs_util import payload_hash
-from pharmacy_state_comparisons import moment, post_replacements, source_identity
+from pharmacy_state_comparisons import moment, post_replacements, replacement, source_identity
 
 _REASONS = {"closed": "通所休業のため持参先を確認", "change": "支援者の変更に伴う役割の確認",
             "absent": "支援者不在時の分担を確認", "away": "外泊先での支援を確認",
@@ -49,9 +49,9 @@ def prior_scopes(items, confirmations):
             continue
         event = prior.get(source["fact_id"])
         # A correction can change the fact itself. Require an unambiguous replacement on both sides.
-        if not event and key in single and len(prior) == 1:
+        if not event and len(prior) == 1:
             candidate = next(iter(prior.values()))
-            if candidate.get("single_fact"):
+            if replacement(candidate["sources"][0], row["item"], single, was_single=candidate.get("single_fact")) is row:
                 event = candidate
         if event and any(event["sources"][0][field] != source[field] for field in ("source_version", "revision")):
             result[row["key"]] = event["scope"]

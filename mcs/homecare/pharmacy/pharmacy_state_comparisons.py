@@ -171,15 +171,35 @@ def post_replacements(items):
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 
 
+def replacement(source, item, posts, *, was_single):
+    """A changed fact id requires a single observation on both sides of the correction."""
+    row = posts.get((source_identity(source), item))
+    if row and (source["fact_id"] == row["source"]["fact_id"] or was_single):
+        return row
+    return None
+
+
+def prior_rows(event, by_key, successors, posts):
+    """Use the same pair when checking for a correction and for a missing counterpart."""
+    found = []
+    for key, source in zip(event["scope"]["rows"], event["sources"], strict=True):
+        row = by_key.get(key)
+        if not row:
+            if source["kind"] == "observation":
+                row = successors.get(source["source_id"])
+            else:
+                row = replacement(source, event["item"], posts, was_single=key in event.get("single_rows", ()))
+        found.append(row)
+    return found
+
+
 def _with_previous(items, decisions, successors, adjacent):
     by_key = {row["key"]: row for row in items}
     replaced = successors if successors is not None else {
         row["replaces"]: row for row in items if row.get("replaces")}
     posts = post_replacements(items) if decisions else {}
     for event in decisions.values():
-        found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation"
-                                     else posts.get((source_identity(src), event["item"])))
-                 for key, src in zip(event["scope"]["rows"], event["sources"], strict=True)]
+        found = prior_rows(event, by_key, replaced, posts)
         if all(found) and found[0] is not found[1]:
             yield found[0], found[1], True
     for first, second in _pairs(items, adjacent):

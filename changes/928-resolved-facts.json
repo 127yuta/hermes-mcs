@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "投稿の訂正後に別の薬へ再確認の理由が移る問題を修正しました",
+  "summary": "複数の薬を記載した投稿から、相違を整理した薬の記述が削除されても、残った別の薬にその相違を表示しません。",
+  "upgrade": "追加の操作は不要です。",
+  "details": [
+    "元の記述を特定できる場合は、訂正後の資料で再確認できます。特定できない場合は、資料の公開状況と閲覧範囲を照合し、確認できる比較相手に再確認の案内を残します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_comparisons.py", "mcs/homecare/pharmacy/pharmacy_state_review.py"]
+}
