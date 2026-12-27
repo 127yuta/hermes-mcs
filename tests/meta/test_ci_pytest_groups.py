@@ -476,6 +476,7 @@ if os.environ.get("SYNTHETIC_GROUP_CANCEL") or os.environ.get("SYNTHETIC_GROUP_O
     subprocess.Popen([sys.executable, __file__, "--child", str(root / (name + ".child"))])
     while not (root / (name + ".child")).exists():
         if time.monotonic() > deadline:
+            (root / (name + ".child-timeout")).touch()
             raise SystemExit("the synthetic child never started")
         time.sleep(0.01)
     print("synthetic child started", flush=True)
@@ -698,12 +699,15 @@ def test_exited_worker_cannot_hang_the_run_with_an_orphaned_output_pipe(tmp_path
         assert (output / f"shard-{index}.finished").read_text() == str(code)
         report = json.loads((output / f"shard-{index}.report.json").read_text())
         assert report["finished"] and report["exitstatus"] == code
+        assert any(line.startswith(f"shard-{index}: exit={code}; tests=1;")
+                   for line in result.stdout.splitlines()), result.stdout
     pids = [int(path.read_text()) for path in output.glob("*.child")]
     assert len(pids) == 2
     deadline = time.monotonic() + 5
     while any(_running(pid) for pid in pids) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not any(_running(pid) for pid in pids)
+    assert "a worker output stream did not close" not in result.stderr.splitlines()
 
 
 @pytest.mark.parametrize("signum,expected", [(signal.SIGTERM, 143), (signal.SIGINT, 130)])
@@ -727,6 +731,8 @@ def test_interruption_reaps_every_process_group_and_their_children(tmp_path, sig
         while any(_running(pid) for pid in pids) and time.monotonic() < deadline:
             time.sleep(0.02)
         assert not any(_running(pid) for pid in pids)
+        assert not list(output.glob("*.child-timeout")), stdout
+        assert "a worker output stream did not close" not in stdout.splitlines()
     finally:
         if process.poll() is None:
             process.kill()
