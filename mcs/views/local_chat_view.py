@@ -1384,6 +1384,8 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
     panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now) for pid in projects]
     if len(panels) > 1:
         extra["project_ids"] = list(projects)
+    if section == "states":
+        extra["freshness"] = [{"project_id": pid, **panel["freshness"]} for pid, panel in zip(projects, panels, strict=True)]
     data = _combined_panel(projects, panels, section, page)
     return {"snapshot": view.meta, "section": section, "panel": data, **extra}
 
@@ -1417,7 +1419,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
              for item in result.get("items") or [] if item.get("project_id", project) == project]
     return {
         **{key: result.get(key) for key in ("title", "body", "head", "empty", "more", "notes", "page", "pages")},
-        **{key: result[key] for key in (*patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
+        **{key: result[key] for key in ("freshness", *patient_channel_view.ROW_FIELDS, *patient_brief.COUNT_KEYS) if key in result},
         "items": items}
 
 
