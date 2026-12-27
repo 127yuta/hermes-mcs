@@ -5,19 +5,29 @@ const RECEIPT_INSTRUCTION = ["residual_instruction", "残薬を確認した場�
 const RECEIPT_CHANNELS = {fax: "FAX", original: "原本", visit_physician: "訪問で医師から",
   visit_family: "訪問で患者・家族から", office: "事務所で", other: "その他"};
 
+// A pending read belongs to one operator looking at one patient, even in a nested history.
+function rxPaperReadGuard() {
+  const scope = careScopeGuard(), {patient, view} = hc;
+  return () => scope() && patient === hc.patient && view === hc.view;
+}
+
 // Load the choices only when the operator opens the form, including after a new prescription was saved.
 function rxPaperAction(label, build) {
   const add = adder(label, () => {
     const area = el("div");
     const load = async () => {
+      const current = rxPaperReadGuard();
       area.replaceChildren(el("p", "読み込んでいます…", "state-note"));
-      try {
-        const form = await build();
-        area.replaceChildren(form);
-        if (document.activeElement === add.button) form.querySelector("input,select,textarea,button")?.focus();
-      } catch (error) {
-        area.replaceChildren(readProblem("入力欄を開けませんでした。", error, load));
+      let form;
+      try {form = await build();}
+      catch (error) {form = readProblem("入力欄を開けませんでした。", error, load);}
+      if (!current()) {
+        // Retire only the request that lost its scope, never a replacement editor.
+        if (area.parentNode === add.area) add.close();
+        return;
       }
+      area.replaceChildren(form);
+      if (document.activeElement === add.button) form.querySelector("input,select,textarea,button")?.focus();
     };
     load();
     return area;
@@ -26,7 +36,7 @@ function rxPaperAction(label, build) {
   return el("div", null, "", add.button, add.area);
 }
 
-function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {preview = null, inline = null, failure = null} = {}) {
+function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {preview = null, inline = null, failure = null, guard = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -76,7 +86,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
       } catch (error) {
         return {notice: error.message, stale: error.code === "version_conflict"};
       }
-    } : decision, {guard: inline?.current});
+    } : decision, {guard: inline?.current || guard || rxPaperReadGuard()});
   };
   return form;
 }
@@ -110,8 +120,11 @@ function rxPaperField(spec, value) {
 async function rxPagedChoices(patient, path, add, label = "候補をさらに表示", lazy = false) {
   const choices = {"": "選択してください"};
   let offset = 0, revision;
+  const current = rxPaperReadGuard();
   const load = async () => {
+    if (!current()) throw new Error("画面を更新して候補を確認してください。");
     const data = await api(path, offset ? {patient, offset} : {patient});
+    if (!current()) throw new Error("画面を更新して候補を確認してください。");
     if (offset && revision !== data.history_revision) throw new Error("履歴が変わりました。入力欄を開き直してください。");
     if (data.items.some(row => row.patient_id !== patient) || (data.more && !data.items.length)) throw new Error("候補を照合できませんでした。");
     revision = data.history_revision;
@@ -149,7 +162,16 @@ function rxPaperList(title, route, patient, current, render, create = null, para
   root.append(summary);
   root.ontoggle = () => {
     if (!root.open || root.children.length > 1) return;
-    const fetchPage = offset => api("hc/pharmacy/" + route, {patient, offset, ...params});
+    let samePage;
+    const fetchPage = async offset => {
+      if (!offset) samePage = rxPaperReadGuard();
+      const same = samePage;
+      if (!current() || !same()) throw new Error("画面を更新して記録を確認してください。");
+      const page = await api("hc/pharmacy/" + route, {patient, offset, ...params});
+      if (!current() || !same() || patient && page.items.some(row => row.patient_id !== patient))
+        throw new Error("画面を更新して記録を確認してください。");
+      return page;
+    };
     const part = pharmacyPart(title, current, () => fetchPage(0), (data, reload) => {
       const list = el("div");
       if (params.prescription) summary.textContent = title + "（" + data.items.length + (data.more ? "件以上" : "件") + "）";
@@ -164,16 +186,20 @@ function rxPaperList(title, route, patient, current, render, create = null, para
   return root;
 }
 
-function receiptEntry(row, reload, office) {
-  const state = row.cancelled_at != null ? "取消" : row.voided_at != null ? "処方は取消済み" :
+function receiptState(row) {
+  return row.cancelled_at != null ? "取消" : row.voided_at != null ? "処方は取消済み" :
     row.prescription_id ? "入力済" : "未入力";
-  const label = [row.received_at.replace("T", " "), RECEIPT_CHANNELS[row.channel], state].join("・");
+}
+
+function receiptEntry(row, reload, office) {
+  const label = [row.received_at.replace("T", " "), RECEIPT_CHANNELS[row.channel], receiptState(row)].join("・");
   const node = el("div", null, "hc-section-body");
   if (office && !scopeAllowsPatient(row.patient_id)) {
     node.append(...coopScopedOpen("未入力の処方箋", false, pharmacyPatientOpen(row.patient_id, "prescriptions")));
     return node;
   }
-  node.append(el("strong", label), el("p", [row.name, row.receiver && "受領者 " + row.receiver,
+  node.append(el("strong", label), el("p", [row.visit_id && "訪問 " + row.visit_id, "受取 " + row.receipt_id,
+    "第" + row.version + "版"].filter(Boolean).join(" ・ "), "hc-quiet"), el("p", [row.name, row.receiver && "受領者 " + row.receiver,
     row.visit_date && "訪問 " + row.visit_date, row.institution, row.prescriber,
     row.issued_on && "交付日 " + row.issued_on, row.prescription_date && "登録処方 " + row.prescription_date,
     row.note].filter(Boolean).join("・")));
@@ -291,10 +317,11 @@ function visitReceipts(visit, current, changed) {
   const patient = visit.patient_id;
   const section = visitPaperSection(visit, current, changed, "処方箋の受取", "receipts",
     row => [row.received_at.replace("T", " "), RECEIPT_CHANNELS[row.channel], row.institution, row.prescriber,
-      row.cancelled_at ? "取消" : row.prescription_id ? "入力済" : "未入力"].filter(Boolean).join(" ・ "),
+      receiptState(row), "受取 " + row.receipt_id, "第" + row.version + "版"].filter(Boolean).join(" ・ "),
     async inline => {
       const run = await api("hc/pharmacy/visit-run", {patient, visit: visit.visit_id});
-      if (run.visit?.visit_id !== visit.visit_id) throw new Error();
+      if (!current() || run.visit?.visit_id !== visit.visit_id || run.visit.patient_id !== patient ||
+          run.visit.version !== visit.version || run.visit.staff_id !== visit.staff_id) throw new Error();
       const call = run.accompany?.state === "yes" ? run.accompany : null;
       const planned = call?.external_id ? run.planned_calls?.find(row => row.external_id === call.external_id) :
         run.planned_calls?.length === 1 ? run.planned_calls[0] : null;

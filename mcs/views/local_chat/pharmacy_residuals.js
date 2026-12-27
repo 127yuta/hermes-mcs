@@ -1,5 +1,6 @@
 "use strict";
 Object.assign(HC_ERRORS, {
+  residual_conflict: "同じ訪問に「残薬なし」と残薬の明細があります。薬歴と薬ごとの数量を確認してください。",
   residual_duplicate: "この薬はすでに記録されています。残薬の記録と活用先を確認してください。",
   residual_recounted: "新しい残薬の記録があります。最新の数量を確認してください。"
 });
@@ -226,6 +227,8 @@ function residualCount(patient, visit, row, current, counted) {
 function residualDescription(row) {
   return el("div", null, "", el("strong", [row.drug_name, row.quantity == null ? "未計数" : row.quantity + row.unit,
     row.removed && "取消済み"].filter(Boolean).join("・")),
+    row.item_key && row.version ? el("p", [row.visit_id && "訪問 " + row.visit_id, "明細 " + row.item_key,
+      "第" + row.version + "版"].filter(Boolean).join(" ・ "), "hc-quiet") : null,
     el("p", [row.visit_date, RESIDUAL_REASONS[row.reason], row.storage, row.appearance, RESIDUAL_ACTIONS[row.action],
       row.reuse && "活用する", row.note, row.taken_at, row.taken_at && row.taken_quantity + row.unit,
       RESIDUAL_DESTINATIONS[row.disposition], row.disposition_to].filter(Boolean).join("・")));

@@ -178,6 +178,25 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
 
 
+@pytest.mark.parametrize("departed", [False, True])
+def test_late_receipts_after_finish_open_only_one_entry(desk, departed):
+    w = desk
+    run = start(w)
+    if departed:
+        run = write(w, run, "progress", to="departed")["run"]
+    run = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    run = write(w, run, "finish", values={})["run"]
+    vid = run["visit"]["visit_id"]
+    for channel in ("visit_physician", "visit_family"):
+        with store.transaction(w.db):
+            receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": channel,
+                                      "received_at": "2026-11-24T16:00"}, actor=w.clerk)
+    items = episodes.work_items(w.db)
+    assert [item["kind"] for item in items if item["status"] != "cancelled"] == ["entry"]
+    assert read(w, vid)["receipt"] == {"state": "yes", "count": 2, "waiting": 2}
+    assert sum(item["status"] == "cancelled" for item in items) == 1 + departed
+
+
 def test_receipt_without_episode_and_rejected_no(desk):
     w = desk
     vid = start(w)["visit"]["visit_id"]
@@ -418,6 +437,24 @@ def test_day_list_without_the_module_is_unchanged(desk):
     vid = start(desk)["visit"]["visit_id"]
     write(desk, read(desk, vid), "progress", to="departed")
     assert "progress" not in day_rows(desk, homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values()))[vid]
+
+
+def test_departure_after_linked_receipts_needs_entry_only_on_unlink(desk):
+    w = desk
+    vid = start(w)["visit"]["visit_id"]
+    rid = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                      "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        row = receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                       "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+        linked = receipts.link_tx(w.db, row["receipt_id"], rid, expected_version=1, actor=w.clerk)
+    write(w, read(w, vid), "progress", to="departed")
+    assert not episodes.work_items(w.db)
+    with store.transaction(w.db):
+        receipts.change_tx(w.db, "receipt.unlink", {"id": row["receipt_id"], "expected_version": linked["version"],
+                                                    "reason": "合成の訂正"}, actor=w.clerk)
+    entry, = episodes.work_items(w.db)
+    assert (entry["visit_id"], entry["kind"], entry["status"]) == (vid, "entry", "open")
 
 
 def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(desk):

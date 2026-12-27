@@ -32,14 +32,30 @@ def _visit(db, patient, visit):
     return patient_reference(db, patient, "visits", "visit_id", visit)
 
 
+def _declarations(db, patient, visit):
+    return db.execute(
+        "SELECT c.state,coalesce(c.version,0) AS version,r.leftover_none FROM visits v "
+        "LEFT JOIN pharmacy_residual_checks c ON c.visit_id=v.visit_id AND c.patient_id=v.patient_id "
+        "LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "WHERE v.visit_id=? AND v.patient_id=?", (visit, patient)).fetchone()
+
+
+def _present(db, patient, visit):
+    return db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
+                      "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone() is not None
+
+
+def require_empty(db, patient, visit):
+    """Do not sign or save 'none' alongside a positive or uncounted physical item."""
+    if _present(db, patient, visit):
+        raise Conflict("residual_conflict")
+
+
 def check(db, patient, visit):
-    row = db.execute("SELECT * FROM pharmacy_residual_checks WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
-    legacy = db.execute("SELECT leftover_none FROM pharmacy_visit_records WHERE visit_id=? AND patient_id=?",
-                        (visit, patient)).fetchone()
-    none = bool(legacy and legacy[0])
-    present = db.execute("SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND patient_id=? AND removed=0 "
-                         "AND (quantity IS NULL OR quantity>0) LIMIT 1", (visit, patient)).fetchone()
-    state = row["state"] if row else "none" if none else "unchecked"
+    row = _declarations(db, patient, visit)
+    none = bool(row and row["leftover_none"])
+    present = _present(db, patient, visit)
+    state = row["state"] if row and row["state"] else "none" if none else "unchecked"
     return {"visit_id": visit, "patient_id": patient, "version": row["version"] if row else 0,
             "state": "present" if present else state, "declared": state,
             "conflict": bool(present and (none or state == "none") or none and state != "none")}
@@ -83,6 +99,10 @@ def _clean(db, values, before, patient, visit):
         bad.append("reuse")
     if bad:
         raise InvalidFields(bad)
+    if visit and amount != 0:
+        declaration = _declarations(db, patient, visit)
+        if declaration and (declaration["state"] == "none" or declaration["leftover_none"]):
+            raise Conflict("residual_conflict")
     data.update(patient_id=patient, visit_id=visit, quantity=amount, reuse=int(reuse))
     if visit and db.execute(
             "SELECT 1 FROM pharmacy_residual_items WHERE visit_id=? AND removed=0 AND code_system=? AND "

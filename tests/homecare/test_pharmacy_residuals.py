@@ -41,12 +41,22 @@ def test_explicit_none_zero_and_conflict(world):
     assert state()["state"] == "unchecked"
     write(db, actor, "check", values={**ids, "state": "none"}, expected_version=0)
     assert state()["state"] == "none"
+    for count in (None, 7):
+        with pytest.raises(ValueError, match="residual_conflict"):
+            write(db, actor, "save", row, values={"quantity": count})
     with pytest.raises(ValueError, match="version_conflict"):
         write(db, actor, "check", values={**ids, "state": "unchecked"}, expected_version=0)
     write(db, actor, "check", values={**ids, "state": "unchecked"}, expected_version=1)
     with homecare_store.transaction(db):
-        pharmacy_records_reports.create_tx(db, {**ids, "leftover_none": True, "guidance": "合成"}, actor=actor)
+        draft = pharmacy_records_reports.create_tx(db, {**ids, "leftover_none": True, "guidance": "合成"}, actor=actor)
+    with pytest.raises(ValueError, match="residual_conflict"):
+        write(db, actor, "save", row, values={"quantity": 7})
+    with homecare_store.transaction(db):
+        pharmacy_records_reports.update_tx(db, draft["record_id"], {"leftover_none": False}, expected_version=1, actor=actor)
     saved = write(db, actor, "save", row, values={"quantity": 7})
+    # A legacy conflict remains visible even though new writes cannot create it.
+    with homecare_store.transaction(db):
+        db.execute("UPDATE pharmacy_visit_records SET leftover_none=1 WHERE visit_id=?", (visit,))
     assert state()["state"] == "present" and state()["conflict"]
     with pytest.raises(ValueError, match="version_conflict"):
         write(db, actor, "save", row, values={"quantity": 6})
@@ -56,6 +66,36 @@ def test_explicit_none_zero_and_conflict(world):
     assert not pharmacy_api.read(db, "residuals", {"patient": pid})["items"]
     history = pharmacy_api.read(db, "residual.history", {"item_key": row["item_key"]})["items"]
     assert [r["quantity"] for r in history] == [7, 7, 0] and history[0]["removed"]
+
+
+@pytest.mark.parametrize("count", [None, 7])
+def test_none_cannot_override_an_uncounted_or_positive_item(world, count):
+    db, actor, pid, _, visit = world
+    pharmacist = kit.staff(db, actor, name="合成 確認者", codes=("pharmacy.pharmacist",))["staff_id"]
+    values = {"patient_id": pid, "visit_id": visit, "patient_specific": "合成の確認"}
+    saved = write(db, actor, "save", values={"patient_id": pid, "visit_id": visit, "drug_name": "合成薬A",
+                                              "quantity": count, "unit": "錠"})
+    none = values | {"leftover_none": True}
+    with pytest.raises(ValueError, match="residual_conflict"), homecare_store.transaction(db):
+        pharmacy_records_reports.create_tx(db, none, actor=actor)
+    with homecare_store.transaction(db):
+        key = pharmacy_records_reports.create_tx(db, values, actor=actor)["record_id"]
+    with pytest.raises(ValueError, match="residual_conflict"), homecare_store.transaction(db):
+        pharmacy_records_reports.update_tx(db, key, none, expected_version=1, actor=actor)
+    with homecare_store.transaction(db):
+        db.execute("UPDATE pharmacy_visit_records SET leftover_none=1 WHERE record_id=?", (key,))
+    with pytest.raises(ValueError, match="residual_conflict"), homecare_store.transaction(db):
+        pharmacy_records_reports.confirm_tx(db, kit.REGISTRY, key, expected_version=1, actor=pharmacist)
+    with homecare_store.transaction(db):
+        pharmacy_records_reports.update_tx(db, key, values, expected_version=1, actor=actor)
+        pharmacy_records_reports.confirm_tx(db, kit.REGISTRY, key, expected_version=2, actor=pharmacist)
+    with pytest.raises(ValueError, match="residual_conflict"), homecare_store.transaction(db):
+        pharmacy_records_reports.correct_tx(db, key, none, reason="合成の訂正", expected_version=3, actor=pharmacist)
+    assert not pharmacy_records_reports.revisions(db, key)
+    write(db, actor, "remove", saved, reason="合成の訂正")
+    with homecare_store.transaction(db):
+        fixed = pharmacy_records_reports.correct_tx(db, key, none, reason="合成の訂正", expected_version=3, actor=pharmacist)
+    assert fixed["leftover_none"] and fixed["version"] == 4
 
 
 @pytest.mark.parametrize("coded", [True, False])
