@@ -189,3 +189,23 @@ def test_requests_carry_the_post_time_that_splits_them_at_the_last_visit(tmp_pat
     times = {row["message_id"]: row["posted_at_ts"] for row in rows}
     assert times == {mid: datetime.fromisoformat(at).timestamp() for mid, at in posted.items()}
     assert times[1] < since < times[2]
+
+
+def test_verified_guidance_label_stays_with_the_reader_across_pages(snapshot, monkeypatch):
+    import local_chat_homecare
+    import mcs_util
+
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    with local_chat_homecare.sheet_reader(snapshot, {1})([1]) as (_, render):
+        for guided, since, label in ((True, 1768006800, "前回の指導記録"), (False, 1768454400, "前回の訪問")):
+            link = {"project_id": 1, "since": since, "from_guidance": guided}
+            initial = render(link)
+            first = next(card for card in initial["sections"] if card["key"] == "changes")
+            following = render(link, section="changes", page=1)
+            returned = render(link)
+            assert initial["since"] == returned["since"] == since
+            assert initial["snapshot"] == following["snapshot"] == returned["snapshot"]
+            expected = next(line for line in first["head"] if line.startswith(label + ": "))
+            assert expected in following["panel"]["head"]
+            assert expected in next(card for card in returned["sections"] if card["key"] == "changes")["head"]
+            assert "非対象" not in str((initial, following, returned))

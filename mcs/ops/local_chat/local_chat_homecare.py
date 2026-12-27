@@ -453,12 +453,14 @@ def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
                     if part == "meds":
                         return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
                     return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)
+                # Only the ledger's verified comparison can change the visit label on the initial and later pages.
+                since_label = "前回の指導記録" if link.get("from_guidance") else "前回の訪問"
                 if section is None:
-                    return local_chat_view.brief(view, scope, project, since=since)
+                    return local_chat_view.brief(view, scope, project, since=since, since_label=since_label)
                 if section not in (*VISIT_SECTIONS, "signals"):
                     raise ValueError("bad_arguments")
                 return local_chat_view.panel(view, scope, project, section, page=page,
-                                             since=None if section == "signals" else since)
+                                             since=None if section == "signals" else since, since_label=since_label)
 
             yield _related_rooms(view, allowed, projects), render
     return read

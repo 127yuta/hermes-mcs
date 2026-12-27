@@ -31,7 +31,7 @@ def prepare_reader():
 
 
 def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None,
-            evidence=None, talk=None, care=None, state_item=None) -> dict:
+            evidence=None, talk=None, care=None, state_item=None, since_label="前回の訪問") -> dict:
     """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
     ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
     snapshot."""
@@ -44,21 +44,21 @@ def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply
         baseline = first_changes_baseline(now) if since is None else since
         result = notify_views.patient_context_list(
             db, project_id, key, cfg=cfg, since=baseline, now=now, role=role, page=page,
-            first_view=since is None, keep_message_id=True, since_label="前回の訪問", evidence=evidence,
+            first_view=since is None, keep_message_id=True, since_label=since_label, evidence=evidence,
             talk=talk, care=care)
         return _card(project_id, key, result)
     return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page,
-                     reply_statuses=reply_statuses)[0]
+                     reply_statuses=reply_statuses, since_label=since_label)[0]
 
 
-def _sections(db, project_id, keys, *, cfg, now, since, role, page=0, reply_statuses=None):
+def _sections(db, project_id, keys, *, cfg, now, since, since_label, role, page=0, reply_statuses=None):
     from patient_context_view import first_changes_baseline
     for key in keys:
         _check_section(key, role, page)
     baseline = first_changes_baseline(now) if since is None else since
     cards = notify_views.patient_visit_cards(
         db, project_id, keys, cfg=cfg, since=baseline, now=now, role=role, page=page,
-        first_view=since is None, keep_message_id=True, since_label="前回の訪問", reply_statuses=reply_statuses)
+        first_view=since is None, keep_message_id=True, since_label=since_label, reply_statuses=reply_statuses)
     return [_card(project_id, key, card) for key, card in zip(keys, cards, strict=True)]
 
 
@@ -203,11 +203,11 @@ def open_signals(db, project_id, *, limit=50) -> dict:
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 
-def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS) -> dict:
+def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS, since_label="前回の訪問") -> dict:
     """Everything a visit sheet reads from MCS for one patient, from one published snapshot.
 
-    ``since`` is the previous visit time when the caller knows it, so 前回から変わったこと
-    means 'since the last visit'; without it the 7-day first-view baseline applies."""
+    ``since_label`` names the verified visit or guidance time in ``since``. Without a known
+    time the 7-day first-view baseline applies."""
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("bad_project")
     if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float)) or since < 0):
@@ -219,5 +219,5 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
     now = view.meta["generated_at"]
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
             "since": since, "sections": _sections(view.db, project_id, tuple(sections), cfg=cfg, now=now,
-                                                  since=since, role=role),
+                                                  since=since, since_label=since_label, role=role),
             "signals": open_signals(view.db, project_id)}

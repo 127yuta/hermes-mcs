@@ -1361,7 +1361,8 @@ def sections():
     return {"items": [{"key": key, "label": label} for key, label in PANEL_LABELS.items()]}
 
 
-def panel(view, allowed, project, section, *, page=0, role="", message_id=None, since=None, state_item=None):
+def panel(view, allowed, project, section, *, page=0, role="", message_id=None, since=None, state_item=None,
+          since_label="前回の訪問"):
     """One patient view rendered by the same notify_views projection the chat cards use.
 
     ``since`` (a visit sheet's last visit) is for the patient-context sections only."""
@@ -1385,7 +1386,8 @@ def panel(view, allowed, project, section, *, page=0, role="", message_id=None, 
         project = patient_channels.message_project(view.db, projects, project, message_id)
         projects = (project,)
         extra["project_id"] = project
-    panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now, state_item=state_item) for pid in projects]
+    panels = [_panel(view, pid, section, page, role, message_id, since, cfg, now, state_item=state_item,
+                     since_label=since_label) for pid in projects]
     if len(panels) > 1:
         extra["project_ids"] = list(projects)
     data = _combined_panel(projects, panels, section, page)
@@ -1398,7 +1400,8 @@ def _combined_panel(projects, panels, section, page):
     return patient_channel_view.combined_panel(projects, panels, PANEL_LABELS[section], page)
 
 
-def _panel(view, project, section, page, role, message_id, since, cfg, now, *, reply_statuses=None, state_item=None):
+def _panel(view, project, section, page, role, message_id, since, cfg, now, *, reply_statuses=None, state_item=None,
+           since_label="前回の訪問"):
     import patient_brief
 
     if section == "meds":
@@ -1414,7 +1417,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
     elif section in CONTEXT_PANELS:
         # Without a visit to count from, changes compare against the first-view baseline.
         result = patient_brief.section(view.db, project, section, cfg=cfg, now=now, since=since, role=role, page=page,
-                                       reply_statuses=reply_statuses, state_item=state_item)
+                                       reply_statuses=reply_statuses, state_item=state_item, since_label=since_label)
     else:
         raise ValueError("unknown_view")
     items = [{key: item.get(key) for key in patient_brief.ITEM_KEYS}
@@ -1425,7 +1428,7 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
         "items": items}
 
 
-def brief(view, allowed, project, *, since=None):
+def brief(view, allowed, project, *, since=None, since_label="前回の訪問"):
     """The MCS part of a visit sheet: the patient's visit-time views and open signals since the last visit."""
     from mcs_util import load_config
     import patient_brief
@@ -1433,7 +1436,7 @@ def brief(view, allowed, project, *, since=None):
     require_project(project, allowed)
     projects = patient_channels.view_projects(view, allowed, project)
     cfg = load_config()
-    records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since) for pid in projects]
+    records = [patient_brief.visit_brief(view, pid, cfg=cfg, since=since, since_label=since_label) for pid in projects]
     sections = [[*record["sections"], record["signals"]] for record in records]
     if len(projects) == 1:
         return {"snapshot": view.meta, "since": since, "sections": sections[0]}
