@@ -508,6 +508,38 @@ def recovery_ledgers(updater, _restore_inputs):
     return live, kept, record
 
 
+@pytest.mark.parametrize("fault", [OSError, ValueError, None], ids=["read", "malformed", "no-operation"])
+def test_failed_set_aside_selection_does_not_consume_the_return(updater, recovery_ledgers, monkeypatch, fault):
+    import update_recovery
+
+    live, kept, record = recovery_ledgers
+    state = updater.journal_store.default_state()
+    state["applying"] = {"sha": OLD_COMMIT, "prev_sha": NEW_COMMIT, "rollback": True,
+                         "homecare_set_aside": record, "command_id": "undo"}
+    updater.journal_store.save_state(updater.STATE_PATH, state)
+    patch_updater(monkeypatch, "_head_sha", lambda: NEW_COMMIT)
+    before = Path(updater.STATE_PATH).read_bytes()
+    applying = state["applying"].copy()
+    with monkeypatch.context() as failed:
+        # The journal was readable both at entry and when settling the staging file.
+        settle = update_restore._settle_staging
+
+        def settle_then_fail(directory):
+            settle(directory)
+            read = Mock(side_effect=fault, return_value={"v": 1})
+            failed.setattr(updater.journal_store, "read_control_json", read)
+
+        failed.setattr(update_restore, "_settle_staging", settle_then_fail)
+        with pytest.raises(updater.UpdateError, match="rollback_journal_unverifiable"):
+            update_recovery._put_back_records(applying)
+    assert applying == state["applying"] and Path(updater.STATE_PATH).read_bytes() == before
+    assert (_count(live), _count(kept)) == (2, 3)
+    assert update_recovery._put_back_records(applying)
+    assert "homecare_set_aside" not in applying
+    assert "homecare_set_aside" not in updater.journal_store.load_state(updater.STATE_PATH)["applying"]
+    assert _count(live) == 3 and mcs_util.file_sha256(kept) == record["sha256"]
+
+
 @pytest.mark.parametrize("abort, final, entered", [
     (False, None, False), (False, "c" * 40, True),
     (True, None, True), (True, "a" * 40, False), (True, "b" * 40, False)])

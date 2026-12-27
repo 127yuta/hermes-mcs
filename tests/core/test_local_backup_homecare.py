@@ -481,6 +481,35 @@ def test_a_file_list_that_named_withdrawn_rows_is_rebuilt_once(world, monkeypatc
     assert manifest.read_bytes() == current
 
 
+def test_recheck_older_content_once_before_the_original_expires(world, monkeypatch):
+    import homecare_files
+
+    homecare, backups, parent = world
+    live, store = homecare.parent / "homecare_files", backups / "homecare_files"
+    sha, size = _content(live, "x")
+    _file_row(homecare, sha, size)
+    _stamp(monkeypatch, "20261101")
+    kept = local_backup.preupdate_homecare_backup()
+    assert kept is not None
+    assert local_backup.daily_homecare_backup() is None
+    with closing(sqlite3.connect(homecare)) as db, db:
+        db.execute("UPDATE patient_files SET withdrawn_at=2.0, withdrawn_by=added_by")
+    _stamp(monkeypatch, "20261102")
+    assert local_backup.daily_homecare_backup() is None
+    (store / sha).write_bytes(b"!" * size)
+    counts = local_backup.daily_homecare_files_backup()
+    assert counts["copied"] == 1 and counts["present"] == 0
+    assert (store / sha).read_bytes() == (live / sha).read_bytes()
+    assert local_backup.daily_homecare_files_backup()["present"] == 1
+    with closing(homecare_store.connect(homecare, (), migrate=False)) as db:
+        assert homecare_files.prune_withdrawn(db, live, days=30, now=31 * 86400) == 1
+    assert local_backup.daily_homecare_files_backup()["present"] == 0
+    target = parent / "restored"
+    result = mcs_local_backup.restore(os.path.basename(kept), destination=str(target))
+    assert (result["files_restored"], result["files_missing"]) == (1, 0)
+    assert (target / "homecare_files" / sha).read_bytes() == b"synthetic-image"
+
+
 def test_files_backup_copies_referenced_content_and_prunes_orphans(world, monkeypatch, tmp_path):
     homecare, backups, _ = world
     files_live = tmp_path / "data" / "homecare_files"

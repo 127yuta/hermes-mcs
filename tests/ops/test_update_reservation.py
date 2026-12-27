@@ -627,6 +627,100 @@ def test_a_rollback_leaves_a_restore_hold_and_its_approval_untouched(installed, 
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
+@pytest.mark.parametrize("failed", [False, True])
+@pytest.mark.parametrize("fault", ["once", "twice", "denied", "missing", "corrupt", "consent", "freeze", "spent"])
+def test_started_undo_requires_the_same_terminal_journal(installed, updater, monkeypatch, capsys, failed, fault):
+    _repo, _picked, notices, journal = installed
+    path = Path(updater.STATE_PATH)
+    read = update_journal.read_control_json
+    reads, restarts, kept = [], [], []
+
+    def terminal_read(name):
+        if Path(name) == path:
+            reads.append(name)
+            if fault == "denied":
+                raise OSError(errno.EACCES, "synthetic")
+            if len(reads) == 1 or fault == "twice":
+                raise OSError(errno.EIO, "synthetic")
+        return read(name)
+
+    def restart():
+        state = journal()
+        if fault == "missing":
+            path.unlink()
+        elif fault == "corrupt":
+            path.write_text("{")
+        else:
+            if fault == "consent":
+                state["restore_consent"] = {"report_id": "synthetic"}
+            elif fault == "freeze":
+                state["applying"]["restore_incomplete"] = True
+            elif fault == "spent":
+                state["executed"]["reserved"] = {"result": "cancelled"}
+            state["applying"]["homecare_set_aside"] = {"path": "synthetic"}
+            update_journal.save_state(path, state)
+        kept.append(path.read_bytes() if path.exists() else None)
+        monkeypatch.setattr(update_journal, "read_control_json", terminal_read)
+        return ["synthetic"] if failed else []
+
+    monkeypatch.setattr(update_apply, "restart_agents", restart)
+    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_kw: restarts.append(True))
+    monkeypatch.setattr(update_cli, "_settle_unstarted", lambda *_a: pytest.fail("already started"))
+    result = mcs_update.cmd_check()
+    assert len(reads) == (1 if fault == "denied" else 2)
+    if fault == "once":
+        assert result == int(failed)
+        assert len(notices) == 1 and restarts == ([] if failed else [True])
+        state = journal()
+        assert state["executed"]["reserved"]["result"] == ("rollback_failed" if failed else "rolled_back")
+        if failed:
+            assert state["applying"]["homecare_set_aside"] == {"path": "synthetic"}
+        else:
+            assert state["applying"] is None and state["applied"] == []
+    else:
+        assert result == 1 and notices == restarts == []
+        assert "結果を確定していません" in capsys.readouterr().out
+        assert kept == [path.read_bytes() if path.exists() else None]
+
+
+@pytest.mark.parametrize("change", ["same", "stage", "target", "type", "missing", "owner", "interrupted"])
+def test_rollback_terminal_checks_start_and_last_verified_hold(tmp_path, monkeypatch, change):
+    path = tmp_path / "update_state.json"
+    start = _applied()
+    start["applying"] = {"tag": "rollback:v1.2.3", "rollback": True, "at": 10, "command_id": "undo"}
+    start["stages"] = [{"stage": "rollback", "at": 10}]
+    attempt = update_journal.RollbackAttempt()
+    attempt.started = start
+    latest = json.loads(json.dumps(start))
+    latest["restore_consent"] = {"report_id": "synthetic", "detail": [True]}
+    latest["applying"]["restore_incomplete"] = True
+    fresh = json.loads(json.dumps(latest))
+    if change == "stage":
+        fresh["stages"][0]["at"] += 1
+    elif change == "target":
+        fresh["applied"][-1]["sha"] = "d" * 40
+    elif change == "type":
+        fresh["restore_consent"]["detail"] = [1]
+    elif change == "missing":
+        fresh["applying"]["backup_path"] = None
+    elif change == "owner":
+        fresh["standalone_restart"] = {}
+    update_journal.save_state(path, fresh)
+    raw = path.read_bytes()
+    with patch.object(update_journal, "read_control_json", side_effect=[
+            OSError(errno.EIO, "synthetic"), KeyboardInterrupt() if change == "interrupted" else fresh]) as read:
+        if change == "interrupted":
+            with pytest.raises(KeyboardInterrupt):
+                attempt.terminal_state(path, latest)
+        else:
+            assert attempt.terminal_state(path, latest) == (fresh if change == "same" else None)
+        assert read.call_count == 2
+    assert path.read_bytes() == raw
+    with patch.object(update_journal, "read_control_json", side_effect=OSError(errno.EIO, "synthetic")) as read:
+        assert update_journal.load_state(path) == {"_corrupt": True}
+        assert read.call_count == 1
+
+
 def test_an_approved_undo_returns_to_the_version_before(installed, monkeypatch):
     repo, picked, notices, journal = installed
     changed = []

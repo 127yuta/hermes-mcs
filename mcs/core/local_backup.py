@@ -1039,7 +1039,7 @@ def daily_homecare_files_backup(*, deadline: float | None = None):
 
 
 def _backup_homecare_files(backups, deadline, *, prune):
-    """Fill in what the snapshots name, recheck the last one's content and optionally prune against them all."""
+    """Fill missing files first, recheck repairable content once per hash and optionally prune."""
     os.makedirs(FILES_BACKUP_DIR, mode=0o700, exist_ok=True)
     if not stat.S_ISDIR(os.lstat(FILES_BACKUP_DIR).st_mode):
         raise OSError("invalid backup store")
@@ -1057,10 +1057,13 @@ def _backup_homecare_files(backups, deadline, *, prune):
             absent = []
             for sha, size in names.items():
                 _check_backup_deadline(deadline)
+                if sha in keep:
+                    continue
                 if not _stored(sha, size):
-                    if sha not in keep:
-                        absent.append((sha, size))
-                elif backup == backups[-1]:
+                    absent.append((sha, size))
+                # Older copies can be the last to name a withdrawn file. Recheck it while
+                # the original can still repair equal-size damage, even on a same-day retry.
+                elif backup == backups[-1] or os.path.isfile(os.path.join(HOMECARE_FILES_DIR, sha)):
                     stored.append((sha, size))
             keep.update(names)
             _copy_files(absent, deadline, counts)

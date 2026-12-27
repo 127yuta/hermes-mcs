@@ -553,6 +553,42 @@ def test_interrupted_migration_is_quiesced_then_undone_not_rerun(updater, tmp_pa
     assert any("mcs_upgrade.py" in text for text in notices)
 
 
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("rollback_shaped", [False, True])
+def test_runtime_undo_never_finalizes_an_unreadable_journal(
+        updater, tmp_path, monkeypatch, repeated, rollback_shaped):
+    import errno
+    repo, prev, old, runtime, order, notices = _interrupted(
+        updater, tmp_path, monkeypatch, rollback_shaped=rollback_shaped)
+    path = Path(updater.STATE_PATH)
+    read = updater.journal_store.read_control_json
+    reads, kept = [], []
+
+    def fault(name):
+        if Path(name) == path:
+            reads.append(name)
+            if len(reads) == 1 or repeated:
+                raise OSError(errno.EIO, "synthetic")
+        return read(name)
+
+    def restart(bounce=True):
+        order.append("restart")
+        kept.append(path.read_bytes())
+        monkeypatch.setattr(updater.journal_store, "read_control_json", fault)
+        return []
+
+    monkeypatch.setattr(update_recovery, "restart_agents", restart)
+    assert updater.recover_interrupted() == int(repeated)
+    assert len(reads) == 2
+    if repeated:
+        assert kept == [path.read_bytes()] and notices == []
+        monkeypatch.setattr(updater.journal_store, "read_control_json", read)
+        monkeypatch.setattr(update_recovery, "restart_agents", updater.restart_agents)
+        assert updater.recover_interrupted() == 0
+    assert len(notices) == 1
+    _assert_undone(updater, repo, prev, old, runtime, order, notices)
+
+
 def test_undo_resumes_when_interrupted_after_the_reset(updater, tmp_path, monkeypatch):
     # the rollback-shaped journal was written and the tree reset, then a crash
     repo, prev, old, runtime, order, notices = _interrupted(

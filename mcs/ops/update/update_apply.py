@@ -81,6 +81,7 @@ from update_lifecycle_context import (
     _remove_marker,
     _report,
     _restore_hold_active,
+    _rollback_unconfirmed,
     acquire_update_lock,
     journal,
 )
@@ -1155,7 +1156,8 @@ def _refuse_rollback(state, tag, command_id, refusal) -> int:
 
 
 @_legacy_entry
-def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_homecare_loss: bool = False) -> int:
+def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_homecare_loss: bool = False,
+             attempt: journal_store.RollbackAttempt | None = None) -> int:
     """Restore the latest applied entry's prev_sha (⑤).
 
     ``undo`` is a care-board approval of one exact update: anything else as the
@@ -1182,6 +1184,8 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
     quiesced = False
     consent_hold = False
     interrupted = False   # as in apply(): an interrupted rollback journal keeps its marker
+    attempt = attempt or journal_store.RollbackAttempt()
+    problems = []
     journal_open = False  # the rollback journal is written and its terminal save not yet done
     try:
         state = journal_store.load_state(STATE_PATH)            # fresh view under the lock
@@ -1282,6 +1286,7 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             state["applying"] = _rollback_applying(
                 entry, _head_sha(), command_id)
             journal(state, "rollback")
+            attempt.started = state
             journal_open = True
             quiesced = True
             quiesce()
@@ -1358,8 +1363,11 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
                     + ",".join(filter(None,
                                       [str(rb_error) if rb_error else None,
                                        ",".join(problems)])))
-            state = journal_store.load_state(STATE_PATH)
-            journal_store.record_reverted(state, applied, time.time())
+            fresh = attempt.terminal_state(STATE_PATH, state)
+            if fresh is None:
+                return _rollback_unconfirmed(board_down=board_down)
+            state = fresh
+            journal_store.record_reverted(state, state["applied"], time.time())
             state["applying"] = None
             pending_restart(state, prev, entry.get("tag") or "?")
             state.pop("restore_consent", None)
@@ -1392,8 +1400,10 @@ def rollback(command_id: str | None = None, *, undo: dict | None = None, accept_
             # human must see a result, not an infinite retry
             if command_id:
                 if journal_open:            # the rollback journaled where the records are: keep that
-                    fresh = journal_store.load_state(STATE_PATH)
-                    state = state if fresh.get("_corrupt") else fresh
+                    fresh = attempt.terminal_state(STATE_PATH, state)
+                    if fresh is None:
+                        return _rollback_unconfirmed(failed=True, problems=problems)
+                    state = fresh
                 _record_executed(state, command_id, "rollback_failed", str(e))
                 journal_store.save_state(STATE_PATH, state)
             journal_open = False   # escalate-like contract: the applying record stays, the hold is released

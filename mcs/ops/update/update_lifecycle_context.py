@@ -240,8 +240,7 @@ def journal(state: dict, stage: str) -> None:
 
 def _release_legacy_blocked(state):
     """Read the fixed release namespace under update.lock; config cannot erase its fence."""
-    records = [state.get('applying') or {}, *state.get('applied', []), *state.get('stages', [])]
-    if 'release_ref' in state or any('release_ref' in row for row in records):
+    if journal_store.has_release_ref(state):
         return True
     try:
         if _release_legacy_scope is None:
@@ -496,6 +495,17 @@ def _restore_writer_hold_marker() -> dict | None:
 
 def _needs_recovery(state):
     return bool(state.get("applying") or state.get("stages") or "standalone_restart" in state)
+
+
+def _rollback_unconfirmed(*, failed=False, problems=(), board_down="") -> int:
+    """Leave the journal for recovery, without issuing a success or failure notice."""
+    with suppress(OSError, ValueError):
+        print("巻戻しの開始記録や復元の保留状態を確認できないため、結果を確定していません。"
+              + ("巻戻し中にエラーが発生しました。" if failed else "")
+              + ("収集の再開を確認できません。" if problems else "")
+              + ("まちそいを起動できませんでした。" if board_down else "")
+              + "記録を削除せず、再実行の前に管理者に確認してください。")
+    return 1
 
 
 def _hold_after_interrupt(interrupt: BaseException) -> None:

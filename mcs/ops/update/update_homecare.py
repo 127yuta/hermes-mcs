@@ -315,10 +315,16 @@ def return_unfinished(ledger=None) -> bool:
         return True
 
 
-def _journal_set_aside(record) -> None:
+def _set_aside_state() -> dict:
+    """After staging starts, an unreadable journal is never evidence that nothing needs returning."""
     state = journal_store.load_state(STATE_PATH)
     if state.get("_corrupt") or not isinstance(state.get("applying"), dict):
         raise UpdateError("rollback_journal_unverifiable")
+    return state
+
+
+def _journal_set_aside(record) -> None:
+    state = _set_aside_state()
     if record is None:
         state["applying"].pop("homecare_set_aside", None)
     else:
@@ -343,7 +349,7 @@ def put_back(replace) -> str:
     whose newest operation is the copy's gets the kept one even when that has no newer operation either: devices
     and developer sessions leave none. A ledger somebody has used since stays, and the returned sentence says
     where the other one is kept, also when no operation tells the two apart."""
-    record = (journal_store.load_state(STATE_PATH).get("applying") or {}).get("homecare_set_aside")
+    record = _set_aside_state()["applying"].get("homecare_set_aside")
     if not record:
         return ""
     if not isinstance(record, dict) or not all(isinstance(record.get(key), str) for key in ("path", "sha256")) \
