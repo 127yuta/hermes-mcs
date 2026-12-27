@@ -245,6 +245,10 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
   const {choices} = data, planned = round ? round.visits.filter(row => row.status === "planned") : [visit];
   const patientId = planned[0].patient_id, earlier = visit ? visitContactRows(visit, data) : [];
   const last = earlier.find(row => !row.reversed);
+  const shown = visit || roundContactVisit(round);
+  const tail = visit ? last : visitContactRows(shown, data).find(row => !row.reversed);
+  const expectedContacts = Object.fromEntries(planned.map(row => [row.visit_id,
+    row.visit_id === shown.visit_id ? tail?.contact_id ?? 0 : row.contact?.last_id ?? 0]));
   const usual = people.find(row => last && row.kind === last.recipient_kind && row.id === last.recipient_id) ||
     people.find(row => visit?.round_id && row.kind === "facility") || people.find(row => row.urgent) || people[0];
   const spec = [["recipient", "相手（必須）", "select", contactChoices(people)], ["channel", "手段", "select", choices.channels],
@@ -283,8 +287,9 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
     if (!open) Object.assign(values, {next_staff_id: null, due_date: "", due_time: ""});
     Object.assign(values, {recipient_kind: person.kind, recipient_id: person.id});
     const request = {op: "visit-contact.record", review: null, saved: "訪問前の連絡を記録しました。", clearDraft: reset,
-      body: round ? {round: round.round_id, expected_version: round.version, expected_digest: round.visits_digest, values} :
-        {visit: visit.visit_id, expected_version: visit.version, values},
+      body: {expected_contacts: expectedContacts, values, ...(round ?
+        {round: round.round_id, expected_version: round.version, expected_digest: round.visits_digest} :
+        {visit: visit.visit_id, expected_version: visit.version})},
       isStale: error => error.code === "visit_not_planned",
       verify: ({record}) => record?.visits?.length === planned.length && record.visits.every(row => row.contact?.recorded &&
         planned.some(item => item.visit_id === row.visit_id)),
@@ -327,7 +332,8 @@ function visitContactForm({visit = null, round = null}, data, {fixed, onSaved, r
   const reset = guardForm(form, label);
   bindEditorDraft(form, ["visitContact", patientId, visit ? "visit" : "round", visit?.visit_id, visit?.version,
     round?.round_id, round?.version, round?.visits_digest, last?.contact_id, Boolean(fixed),
-    planned.map(row => [row.patient_id, row.visit_id, row.version])]);
+    planned.map(row => round ? [row.patient_id, row.visit_id, row.version, expectedContacts[row.visit_id]] :
+      [row.patient_id, row.visit_id, row.version])]);
   input("recipient").setAttribute("data-draft-change", "");
   input("recipient").addEventListener("change", showPhone);
   showPhone(); reset();
@@ -525,7 +531,7 @@ function contactFollowups(screenSignal, read = api) {
       el("p", `${row.purpose_label}　${row.recipient_name}${row.others ? `　ほか${row.others}人の訪問` : ""}`),
       el("p", `返事の記録がありません（${row.result_label}　${contactWhen(row)}）`),
       el("p", [row.next_staff_id ? `担当　${contactStaff(row)}` : contactStaff(row), row.due_date && `期限　${contactDue(row)}`].filter(Boolean).join("　"), "hc-quiet")));
-    Object.assign(line, {threadId: row.thread_id, resume: open});
+    Object.assign(line, {threadId: row.thread_id, contactId: row.contact_id, patientId: row.patient_id, resume: open});
     if (row.others) {
       const day = el("button", "訪問予定を開く", "button", {type: "button", onclick: () => setScreen("visits", {date: row.visit_date})});
       line.append(el("div", null, "notice-actions", day));

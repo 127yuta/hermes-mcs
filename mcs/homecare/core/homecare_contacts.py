@@ -386,7 +386,8 @@ def visit_contacts(db, visit_ids):
                                   "ask_before_done": bool(ask) and state in PENDING_STATES}
         if rows:
             last = rows[-1]
-            out[visit["visit_id"]].update(result_label=RESULTS.get(last["result"], ""), contacted_at=last["contacted_at"],
+            out[visit["visit_id"]].update(last_id=last["contact_id"], result_label=RESULTS.get(last["result"], ""),
+                                          contacted_at=last["contacted_at"],
                                           recipient_name=last["recipient_name"])
     return out
 
@@ -499,9 +500,21 @@ def record_visits_tx(db, registry, target, values, *, actor, patients=None):
         raise records.InvalidFields(sorted(set(bad)))
     contact = {field: values[field] for field in _VISIT_FIELDS if field in values}
     saved, call_id = [], None
-    for visit in _planned_visits(db, target, patients):
-        previous = _linked(db, [visit["visit_id"]]).get(visit["visit_id"])
-        last = _last(db, previous[-1]["thread_id"]) if previous else None
+    planned = _planned_visits(db, target, patients)
+    linked = _linked(db, [visit["visit_id"] for visit in planned])
+    latest = {ident: _last(db, rows[-1]["thread_id"]) for ident, rows in linked.items()}
+    # An undecided call need not change the visit version. Bind every displayed tail, including no call yet.
+    if "expected_contacts" in target:
+        expected = target["expected_contacts"]
+        if (not isinstance(expected, dict) or set(expected) != {str(v["visit_id"]) for v in planned}
+                or any(type(value) is not int or value < 0 for value in expected.values())):
+            raise records.InvalidFields(["expected_contacts"])
+        for visit in planned:
+            last = latest.get(visit["visit_id"])
+            if expected[str(visit["visit_id"])] != (last["contact_id"] if last else 0):
+                raise Conflict("version_conflict")
+    for visit in planned:
+        last = latest.get(visit["visit_id"])
         after = _decide(db, registry, visit, decision, move, actor=actor,
                         expected_leaves_round=target.get("expected_leaves_round"))
         row = _add(db, registry, visit["patient_id"], contact if last else {**contact, "purpose": _VISIT_PURPOSE}, last,

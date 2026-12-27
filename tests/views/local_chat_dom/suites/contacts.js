@@ -366,6 +366,7 @@ async function checkVisitTwoTaps({host, posts}) {
   const [[op, body]] = COPY(posts);
   assert.deepEqual([op, body.visit, body.expected_version, body.values.result, body.values.decision, body.values.recipient_kind],
     ["visit-contact.record", 31, 2, "reached", "confirmed", "keyperson"]);
+  assert.deepEqual(body.expected_contacts, {"31": 0});
   assert.equal("visit_date" in body.values, false);
   assert.deepEqual([posts.length, asked, saves], [1, 0, 1]);
   assert.equal(document.activeElement, add.button, "the focus is back where it began");
@@ -432,6 +433,7 @@ async function checkVisitRound({host, posts}) {
   await button(form, "この日時で確定").onclick();
   await settle();
   const [, body] = COPY(posts)[0];
+  assert.deepEqual(body.expected_contacts, {"31": 44, "32": 0});
   assert.deepEqual([body.round, body.expected_version, body.expected_digest, body.values.recipient_kind, "visit" in body],
     [8, 5, "合成の要約", "facility", false]);
 }
@@ -648,3 +650,25 @@ async function staleFollowup({host, posts}) {
   }
 }
 module.exports.push(collected("今日で折返しの末尾が変わった場合は続きにも新規にも保存させない", withContacts(staleFollowup)));
+
+async function visitTailChanged({host}) {
+  const read = sandbox.api;
+  const live = {...row, visit_id: VISIT.visit_id, about: {visit_date: VISIT.visit_date, call_size: 1}};
+  sandbox.api = async (...args) => {
+    const data = await read(...args);
+    return data.recipients ? {...data, items: [{...thread, rows: [live]}]} : data;
+  };
+  const {form} = await openVisitForm(host, {visit: VISIT});
+  live.contact_id = 27;
+  let writes = 0;
+  sandbox.hcPost = async (op, body) => {
+    writes++;
+    assert.deepEqual(COPY(body.expected_contacts), {"31": 21});
+    throw Object.assign(Error(), {code: "version_conflict", fields: []});
+  };
+  await button(form, "折り返し待ち").onclick();
+  assert.equal(writes, 1);
+  assert.match(content(form), /変更は保存していません/);
+  assert.ok(button(form, "画面を更新する"));
+}
+module.exports.push(collected("訪問前の折返しはフォームに表示した連絡の続きにだけ保存する", withContacts(visitTailChanged)));
