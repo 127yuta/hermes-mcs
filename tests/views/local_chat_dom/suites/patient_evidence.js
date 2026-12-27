@@ -15,14 +15,14 @@ function answer({source, detail, cursor, q}, revision = "a") {
 async function withSearch(check) {
   const hc = vm.runInContext("hc", sandbox), previous = {...hc};
   const saved = {patientApi: sandbox.patientApi, invalidatePatient: sandbox.invalidatePatient};
-  const calls = [], state = {answer, closed: false, invalidated: false};
+  const calls = [], state = {answer, closed: false, invalidated: false, tab: "overview"};
   Object.assign(hc, {patient: 7, actor: 1, scope: "all", enabled: true, user: null});
   sandbox.patientApi = async (kind, params) => {
     calls.push([kind, params]);
     return state.answer(params);
   };
   sandbox.invalidatePatient = () => {state.invalidated = true;};
-  const view = sandbox.patientEvidenceSection({patient_id: 7, name: "合成 花子"}, () => hc.patient === 7,
+  const view = sandbox.patientEvidenceSection({patient_id: 7, name: "合成 花子"}, () => hc.patient === 7 && state.tab === "overview",
     () => {state.closed = true;});
   const {box, input} = view;
   document.body.append(box);
@@ -97,6 +97,92 @@ async function filters() {
     assert.doesNotMatch(content(output), /取得できません|中止した/);
   });
 }
+async function ledgerFailure() {
+  await withSearch(async ({state, type, submit, output, calls}) => {
+    state.answer = params => {
+      if (params.source !== "chat") throw Object.assign(new Error(), {status: 503});
+      return answer(params);
+    };
+    type("合成の確認");
+    await submit();
+    assert.equal(output.querySelectorAll(".search-hit").length, 1);
+    assert.equal((content(output).match(/取得できませんでした/g) || []).length, 3);
+    assert.doesNotMatch(content(output), /一致する記録はありません/);
+    await output.querySelector(".search-hit").onclick();
+    assert.equal(calls.at(-1)[1].detail, "chatfirst");
+    assert.match(content(output), /0\.5mgは中止していません/);
+  });
+}
+async function pendingChatReturn() {
+  await withSearch(async ({hc, box, state, type, submit, calls, input, output, back}) => {
+    const pending = [];
+    state.answer = params => params.source === "chat" ?
+      new Promise(resolve => pending.push(() => resolve(answer({...params, q: "遅れて届いた投稿"})))) : answer(params);
+    type("合成の確認");
+    const firstRead = submit();
+    await settle();
+    assert.equal(pending.length, 1);
+    assert.match(content(output), /検索しています/);
+    const kind = box.querySelector("select");
+    const first = output.querySelector(".search-hit");
+    output.scrollTop = 73;
+    await first.onclick();
+    assert.equal(calls.at(-1)[1].detail, "recordsfirst");
+    const oldBack = button(output, "検索結果に戻る");
+    assert.equal(back(), true);
+    await settle();
+    assert.equal(pending.length, 2);
+    assert.equal(input.value, "合成の確認");
+    assert.equal(kind.value, "all");
+    assert.equal(state.tab, "overview");
+    assert.equal(output.scrollTop, 73);
+    assert.equal(document.activeElement, output.querySelector(".search-hit"));
+    kind.value = "prescriptions";
+    kind.onchange();
+    type("新しい処方");
+    await submit();
+    await oldBack.onclick();
+    assert.equal(calls.at(-1)[1].source, "prescriptions");
+    assert.equal(output.querySelectorAll(".search-hit").length, 1);
+    const count = calls.length;
+    await output.querySelector(".search-hit").onclick();
+    const previousBack = button(output, "検索結果に戻る");
+    hc.patient = 8;
+    box.checkScope();
+    pending.forEach(resolve => resolve());
+    await firstRead;
+    await settle();
+    hc.patient = 7;
+    await previousBack.onclick();
+    assert.equal(calls.length, count + 1);
+    assert.equal(input.value, "");
+    assert.equal(output.children.length, 0);
+    assert.equal(back(), false);
+    assert.ok(state.closed);
+  });
+}
+async function stalePlace() {
+  for (const leave of [
+    ({hc}) => {hc.scope = "home"; hc.scopeResolved = {patients: [7], projects: [11]};},
+    ({hc}) => {hc.user = {staff_id: 1};},
+    ({state}) => {state.tab = "visits";},
+  ]) {
+    await withSearch(async context => {
+      const {box, calls, input, output, state, submit, type} = context;
+      type("合成の確認");
+      await submit();
+      await output.querySelector(".search-hit").onclick();
+      const oldBack = button(output, "検索結果に戻る"), count = calls.length;
+      leave(context);
+      box.checkScope();
+      await oldBack.onclick();
+      assert.equal(calls.length, count);
+      assert.equal(input.value, "");
+      assert.equal(output.children.length, 0);
+      assert.ok(state.closed);
+    });
+  }
+}
 async function races() {
   await withSearch(async ({hc, state, box, input, type, submit, output}) => {
     const late = [];
@@ -154,5 +240,8 @@ async function races() {
 module.exports = [
   whenPharmacy(collected("patient evidence IME, independent pages, return and revision", navigate)),
   whenPharmacy(collected("patient evidence date limits and empty source", filters)),
+  whenPharmacy(collected("patient evidence available chat during ledger search failure", ledgerFailure)),
+  whenPharmacy(collected("patient evidence return before MCS completes and new filters", pendingChatReturn)),
+  whenPharmacy(collected("patient evidence place belongs to one scope, session and tab", stalePlace)),
   whenPharmacy(collected("patient evidence ignores delayed replies and forgets revoked results", races)),
 ];

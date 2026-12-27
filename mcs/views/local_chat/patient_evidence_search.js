@@ -58,7 +58,7 @@ function patientEvidenceSection(patient, current, close) {
   const output = el("div", null, "search-output", {"aria-label": "検索結果", role: "region"});
   const box = el("section", null, "care-search patient-evidence", header, form, output);
   const reads = sectionRuntime({index: 0}, "index");
-  let submitting = false, revision = "", returnTo = null;
+  let submitting = false, searching = false, revision = "", returnTo = null;
   const message = (text, cls = "hc-quiet") => el("p", text, cls, {role: "status"});
   const active = () => box.isConnected && current() && permitted() && scopeAllowsPatient(id);
   const prompt = () => output.replaceChildren(message(
@@ -70,7 +70,7 @@ function patientEvidenceSection(patient, current, close) {
     form.hidden = false;
     clear.hidden = !input.value;
     submit.disabled = !input.value.trim();
-    output.removeAttribute("aria-busy");
+    searching = false;
     prompt();
   }
   function cancel() {
@@ -97,7 +97,7 @@ function patientEvidenceSection(patient, current, close) {
     }
     const selected = kind.value === "all" ? Object.keys(sources) : [kind.value];
     return show(Object.fromEntries(selected.map(source => [source, []])));
-  }, {enabled: () => submitting && active() && output.getAttribute("aria-busy") !== "true"});
+  }, {enabled: () => submitting && active() && !searching});
   form.onsubmit = event => {
     event.preventDefault();
     if (event.isComposing) return;
@@ -141,9 +141,9 @@ function patientEvidenceSection(patient, current, close) {
     form.hidden = false;
     returnTo = null;
     output.replaceChildren();
-    output.setAttribute("aria-busy", "true");
-    const terms = input.value.trim().split(/\s+/u);
-    let focus;
+    output.scrollTop = 0;
+    searching = true;
+    const terms = input.value.trim().split(/\s+/u), previousFocus = document.activeElement;
     async function load(source, section, cursors, moved) {
       if (!run.current() || section.getAttribute("aria-busy") === "true") return;
       section.setAttribute("aria-busy", "true");
@@ -168,41 +168,42 @@ function patientEvidenceSection(patient, current, close) {
         return;
       }
       const hits = el("ul", null, "search-hits");
+      let focus;
       for (const row of result.items) {
         const button = el("button", null, "search-hit", {type: "button", title: "原文を開く"},
           el("span", null, "hit-content", el("span", label(source, row), "hit-title"),
             searchResultText(row.excerpt, terms, "hit-excerpt")), icon("chevron"));
         button.onclick = () => {
           if (!run.current()) return;
-          const position = {key: row.detail, scroll: output.scrollTop, outer: box.closest("dialog")?.scrollTop};
+          const position = {source, key: row.detail, scroll: output.scrollTop, outer: box.closest("dialog")?.scrollTop};
           return original(source, row.detail, () => show(pages, position));
         };
-        if (place?.key === row.detail) focus = button;
+        if (!moved && place?.source === source && place.key === row.detail) focus = button;
         hits.append(el("li", null, "", button));
       }
       section.append(hits, el("div", null, "search-shortcuts",
         cursors.length ? move("前のページ", cursors.slice(0, -1)) : null,
         result.next_cursor ? move("次のページ", [...cursors, result.next_cursor]) : null));
+      // A delayed source must not gate the return to a checked row or steal focus after the user moves.
+      if (focus && document.activeElement === previousFocus) {
+        output.scrollTop = place.scroll;
+        const dialog = box.closest("dialog");
+        if (dialog) dialog.scrollTop = place.outer;
+        focus.focus({preventScroll: true});
+      }
     }
     await Promise.all(Object.entries(pages).map(([source, cursors]) => {
       const section = el("section", null, "search-group", {"aria-label": sources[source]});
       output.append(section);
       return load(source, section, cursors, false);
     }));
-    if (!run.current()) return;
-    output.removeAttribute("aria-busy");
-    if (place?.key) {
-      output.scrollTop = place.scroll;
-      const dialog = box.closest("dialog");
-      if (dialog) dialog.scrollTop = place.outer;
-      focus?.focus({preventScroll: true});
-    } else output.scrollTop = 0;
+    if (run.current()) searching = false;
   }
   async function original(source, detail, back) {
     const run = reads.begin(active);
     returnTo = () => run.current() && back();
     form.hidden = true;
-    output.removeAttribute("aria-busy");
+    searching = false;
     const button = el("button", "検索結果に戻る", "text-button", {type: "button", onclick: returnTo});
     output.replaceChildren(button, message("原文を確認しています…", "is-loading"));
     output.scrollTop = 0;
