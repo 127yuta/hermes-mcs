@@ -14,6 +14,8 @@ from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
+import pharmacy_instruction_store as instruction_store
+import pharmacy_instructions as instructions
 import pharmacy_read_matches as read_matches
 import pharmacy_read_sources as read_sources
 import pharmacy_registration as registration
@@ -25,7 +27,7 @@ import pharmacy_usage_master
 
 HEADER_FIELDS = ("patient_id", "issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note")
 FIELDS = (*HEADER_FIELDS, "lines", "prep_groups", "mixes")
-_PUBLIC_FIELDS = frozenset((*FIELDS, "rp_numbers", "prescription_id", "version", "created_at", "updated_at",
+_PUBLIC_FIELDS = frozenset((*FIELDS, "instructions", "rp_numbers", "prescription_id", "version", "created_at", "updated_at",
                             "voided_at", "voided_by", "void_kind", "void_note", "superseded_by", "source_id",
                             "period_confirmed_by", "period_confirmed_at", "copied_from", "entry_method", "dispensed_on"))
 _PROVENANCE_FIELDS = frozenset(("read_source_kind", "read_source_version", "issued_on_basis"))
@@ -43,8 +45,8 @@ LINE_FIELDS = ("drug_name", "code_system", "drug_code", "dose", "usage", "days",
 MAX_LINES = 60
 
 
-def _clean(db, values):
-    bad = unknown_fields(values, FIELDS)
+def _clean(db, values, *, before=None, read=None, copied_from=None):
+    bad = unknown_fields(values, (*FIELDS, "instructions"))
     row = {"institution": text_field(values, bad, "institution", 100),
            "department": text_field(values, bad, "department", 60),
            "prescriber": text_field(values, bad, "prescriber", 60), "note": text_field(values, bad, "note", 500)}
@@ -88,8 +90,22 @@ def _clean(db, values):
         groups, mixes = rp.clean_prep(values.get("prep_groups", []), values.get("mixes", []), cleaned, bad)
     if bad:
         raise InvalidFields(bad)
-    return row, cleaned, {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified,
-                          "product_identities": identities}
+    prep = {"prep_groups": groups, "mixes": mixes, "unverified_products": unverified,
+            "product_identities": identities}
+    if "instructions" in values:
+        items = instructions.clean(db, values["instructions"], row["patient_id"], cleaned, groups, mixes,
+                                   before=before, copied_from=copied_from, read=read)
+        if items:
+            prep["instructions"] = items
+    elif before and before.get("instructions"):
+        # _check_carry_over has established that the target rows were not resubmitted.
+        prep["instructions"] = before["instructions"]
+    return row, cleaned, prep
+
+
+def _clean_new(db, values, read):
+    return _clean(db, {k: v for k, v in values.items() if k != "copied_from"},
+                  copied_from=values.get("copied_from"), read=read)
 
 
 def _line_value(line, field, blank):
@@ -191,6 +207,8 @@ def _with_lines(db, rows, *, for_review=False, positions=False):
     ``rp_numbers`` is the rp of each line as read (stored, or grouped for old data); it is never written back.
     ``positions`` adds each line's stored position for readers that match lines to groups or bars by it (the
     timeline); every other reply keeps its shape and digest."""
+    rows = [dict(row) for row in rows]
+    instruction_store.attach(db, "prescription", rows)
     rows = [public_record(row) for row in rows]
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
@@ -272,6 +290,8 @@ def _review_digest(prescription_id, copied_from, row, lines, prep, selection, re
     elif before is not None:
         reviewed.append({key: before.get(key) for key in ("issued_on", "issued_on_basis", "dispensed_on",
                                                           "read_source_kind", "read_source_version")})
+        if before.get("instructions") or prep.get("instructions"):
+            reviewed.append([before["version"], before.get("instructions", [])])
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -380,7 +400,8 @@ def _registration(db, values, row, lines, prep, read, selected, *, expected_sour
                                 expected_previous_key=expected_previous_key)
     copied_from = origin["prescription_id"] if origin else None
     method = "read" if read is not None else "copy" if origin else "manual"
-    if not preview and (conflicts and selected is None or read is not None and expected_digest is UNREVIEWED):
+    if not preview and (conflicts and selected is None
+                        or (read is not None or prep.get("instructions")) and expected_digest is UNREVIEWED):
         raise InvalidFields(["expected_digest"])
     if selected is not None and not conflicts:
         raise InvalidFields(["expected_digest"])
@@ -419,7 +440,7 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     if read is not None and values.get("copied_from") is not None:
         raise InvalidFields(["read"])
     require_actor(db, actor)
-    row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+    row, lines, prep = _clean_new(db, values, read)
     selected = registration.choice(registration_choice)
     copied_from, method, fields, checked = _registration(
         db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
@@ -440,6 +461,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
         db.execute("INSERT INTO pharmacy_read_prescriptions(prescription_id,read_source_id) VALUES(?,?)",
                    (prescription_id, read_source_id))
     _write_lines(db, prescription_id, lines, prep)
+    if prep.get("instructions"):
+        instruction_store.append_tx(db, "prescription", prescription_id, 1, row["patient_id"], actor, prep["instructions"])
     created = prescription(db, prescription_id)
     audit(db, actor, "pharmacy.prescription.create", prescription_id, None, created)
     if selected is not None:
@@ -471,6 +494,8 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
     row, lines, prep = _clean_correction(db, before, values)
+    if "instructions" in values and (before.get("instructions") or prep.get("instructions")) and expected_digest is UNREVIEWED:
+        raise InvalidFields(["expected_digest"])
     if expected_digest is not UNREVIEWED:
         _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
         if expected_digest != _review_digest(prescription_id, None, row, lines, prep, selection, before=before):
@@ -480,6 +505,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
                (*row.values(), source_id, time.time(), prescription_id, expected_version))
     _write_lines(db, prescription_id, lines, prep)
+    if before.get("instructions") or prep.get("instructions"):
+        instruction_store.append_tx(db, "prescription", prescription_id, expected_version + 1,
+                                    row["patient_id"], actor, prep.get("instructions", []))
     # Reading an old as-needed count as times changes no period.
     # Counts, totals, groups, mixes, exclusions and routes never drop it (owner decision).
     if any(line.get("unreadable_direction") for line in before["lines"]) or not _same_periods(before["lines"], lines):
@@ -683,7 +711,7 @@ def _pack_members(groups):
 def _clean_correction(db, before, values):
     """Only a correction with explicit rows can transfer their one-pack marks."""
     _check_carry_over(before, values)
-    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values, before=before)
     read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
     if row["issued_on"] != before["issued_on"]:
         row["issued_on_basis"] = "corrected"
@@ -699,6 +727,9 @@ def _check_carry_over(before, values, *, copying=False):
 
     Without lines, one-pack membership must stay unchanged. Lines with rp numbers require groups
     and mixes too, never filled from before. Lines without: an old screen, refused once the record has the rp form."""
+    if (before.get("instructions") and "instructions" not in values
+            and (copying or any(key in values for key in ("lines", "prep_groups", "mixes")))):
+        raise ValueError("stale_client")
     lines = values.get("lines")
     if not isinstance(lines, list) or not lines or len(lines) > MAX_LINES:
         return  # _clean reports empty rows and the row limit before any previous instructions can be compared.
@@ -757,11 +788,13 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
         digest = _review_digest(prescription_id, None, row, lines, prep, selection, before=before)
         shown = {"source_id": source_id, "selection": selection, "digest": digest, "duplicate": None}
     else:
-        row, lines, prep = _clean(db, {key: value for key, value in values.items() if key != "copied_from"})
+        row, lines, prep = _clean_new(db, values, read)
         _, _, fields, shown = _registration(
             db, values, row, lines, prep, read, selected, expected_source_version=expected_source_version,
             expected_previous_key=expected_previous_key, documents=documents)
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
+    if "instructions" in prep:
+        shown["instructions"] = prep["instructions"]
     return {**row, **shown, "prescription_id": prescription_id, "lines": lines,
             "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
             "rp_numbers": rp.rp_numbers(lines)}

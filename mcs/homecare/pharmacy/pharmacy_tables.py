@@ -45,6 +45,9 @@ TABLES = {
     "pharmacy_dispensing_source_lines": Table(APPEND_ONLY),
     "pharmacy_dispensing_source_versions": Table(APPEND_ONLY),
     "pharmacy_dispensing_source_pairs": Table(APPEND_ONLY),
+    "pharmacy_instruction_versions": Table(APPEND_ONLY),
+    "pharmacy_instructions": Table(APPEND_ONLY),
+    "pharmacy_instruction_targets": Table(APPEND_ONLY),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
     "pharmacy_prescription_prep_groups": Table(CHILD),
@@ -165,6 +168,9 @@ BACKUP_TABLES = {
     "pharmacy_dispensing_source_lines": 77,
     "pharmacy_dispensing_source_versions": 77,
     "pharmacy_dispensing_source_pairs": 77,
+    "pharmacy_instruction_versions": 78,
+    "pharmacy_instructions": 78,
+    "pharmacy_instruction_targets": 78,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

@@ -31,6 +31,8 @@ def content_digest(rx):
     # Bind the actual instructions, excluding receipt, confirmation, void and restore metadata.
     content = [rx[key] for key in ("issued_on", "prescription_kind", "institution", "department",
                                       "prescriber", "lines", "prep_groups", "mixes")]
+    if rx.get("instructions"):
+        content.append(rx["instructions"])
     return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
