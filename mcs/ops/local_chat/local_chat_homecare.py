@@ -385,6 +385,17 @@ def _directory_projects(db, view, allowed, projects):
             if room["project_id"] not in held and (projects is None or room["project_id"] in projects)}
 
 
+def _directory_generation():
+    """A previously published comparison cannot outlive its account or the collection opt-in."""
+    import mcs_account
+    from mcs_util import load_config_checked
+    from member_observations import account_generation
+    cfg = load_config_checked(wait=False)
+    if not cfg or cfg.get("care_team_metadata") is not True:
+        return ""
+    return account_generation(mcs_account.resolve_account(cfg)[0]) or ""
+
+
 def professional_reader(db, snapshot, allowed, *, record_access=None):
     """Open a single publication for the visible rooms, without reading message bodies."""
     @contextmanager
@@ -405,7 +416,11 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
                     raise AccessLogError("access_log_unavailable")
             own_id, colleagues = view._identity()
             own = colleagues.union((own_id,))
-            if directory == "roles":
+            if directory == "team":
+                profile = latest_self_profile(view.db)
+                profile["directory_generation"] = _directory_generation()
+                yield visible, view.db, rooms, own, profile
+            elif directory == "roles":
                 yield visible, directory_rosters(view.db, rooms, now=time.time()), own, latest_self_profile(view.db)
             elif directory == "posts":
                 yield visible, professional_posts(view.db, visible), own
@@ -1012,7 +1027,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("participation", "professional-candidates", "professional-directory", "professional-roles"):
+    if method == "GET" and route in ("participation", "professional-candidates", "professional-directory", "professional-roles", "team"):
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
         return (None, ids) if ids else None
     if method == "GET" and route == "patient-organizations":
@@ -1102,6 +1117,7 @@ _READ_FIELDS = {
     "professional-directory": frozenset({"scope", "actor"}),
     "professional-roles": frozenset({"scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
+    "team": frozenset({"patient", "scope", "actor", "organization", "limit", "offset"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({
         "actor", "unread", "snoozed", "bookmarked", "dismissed",
@@ -1145,6 +1161,22 @@ def _read_params(route, query):
     return {key: one_param(params, key) for key in list(params)}
 
 
+@contextmanager
+def _team_publication(server, db, route):
+    """Do not commit a contact decision across an atomic snapshot replacement."""
+    if route != "patient-professional.review":
+        yield
+        return
+    with homecare_store.transaction(db):
+        signature = _snapshot_signature(server.snapshot, server.allowed)
+        importer = getattr(server, "patient_import", None)
+        if importer is not None and importer.signature != signature:
+            raise homecare_store.Conflict("version_conflict")
+        yield
+        if signature != _snapshot_signature(server.snapshot, server.allowed):
+            raise homecare_store.Conflict("version_conflict")
+
+
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
            session_tag=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
@@ -1181,7 +1213,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      inference_runs=getattr(server, "inference_runs", None),
                                      map_downloads=getattr(server, "map_downloads", None),
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
-                                     professional_posts=professional_reader(db, server.snapshot, server.allowed),
+                                     professional_posts=professional_reader(
+                                         db, server.snapshot, server.allowed,
+                                         record_access=record_access if route in ("sheet", "visits", "schedule") else None),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
@@ -1189,16 +1223,17 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context)
-        result = homecare_api.write(
-            db, route, body, registry=registry, allowed=server.allowed,
-            sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
-            professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
-            mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
-            route_settings=server.route_settings, followup_items=items,
-            inference_runs=getattr(server, "inference_runs", None),
-            map_downloads=getattr(server, "map_downloads", None),
-            actor_context=actor_context,
-            room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
+        with _team_publication(server, db, route):
+            result = homecare_api.write(
+                db, route, body, registry=registry, allowed=server.allowed,
+                sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
+                professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
+                mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
+                route_settings=server.route_settings, followup_items=items,
+                inference_runs=getattr(server, "inference_runs", None),
+                map_downloads=getattr(server, "map_downloads", None),
+                actor_context=actor_context,
+                room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access))
         if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
             server.patient_import.recheck.set()
@@ -1281,7 +1316,7 @@ _MCS_IMPORT_ROUTES = frozenset({
     "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
     "scope", "mcs-context", "participation", "professional-candidates", "professional-directory", "professional-roles",
-    "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
+    "team", "patient-professional.review", "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
     "patient.create", "patient.update", "output",
 })
 
@@ -1398,7 +1433,7 @@ def handle(handler, method, route, query=None, body=None):
                        if session_member is not None else None)
 
         def record_access(project):
-            return _record(handler, "GET", route, (project, [project]), "submit")
+            return _record(handler, "GET", route, (project, [project]), "ok" if method == "GET" else "submit")
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
                         record_access=record_access, session_tag=session_tag)
@@ -1429,6 +1464,8 @@ def handle(handler, method, route, query=None, body=None):
                                     query):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
+            elif method == "GET" and route == "team":
+                handler._json(200, {key: value for key, value in result.items() if key != "projects"})
             elif method == "GET" and route in ("professional-directory", "professional-roles"):
                 data = {"items": result["items"], "identity_uncertain": result["identity_uncertain"]}
                 if route == "professional-roles":

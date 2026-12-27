@@ -1,0 +1,241 @@
+"""Synthetic read and write boundaries for a patient's multiple MCS rooms."""
+from contextlib import closing, contextmanager
+import json
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+if __name__ == "__main__":
+    import os
+    from pathlib import Path
+    import sys
+
+    assert os.environ["MCS_TEST_SANDBOX"] == "1"
+
+    def deny(event, args):
+        if event.startswith(("socket.", "os.system", "subprocess.")):
+            raise AssertionError(event)
+
+    sys.addaudithook(deny)
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root / "mcs"), str(root / "tests/homecare")]
+    import _mcs_path  # noqa: F401
+
+import homecare_professionals as professionals
+from homecare_store import Conflict
+import homecare_team_review as review
+import homecare_team_view as team
+import ledger
+import patient_channels
+import patient_context_view
+import project_metadata as metadata
+import self_identity
+import test_mcs_professionals as fixture
+
+
+class TeamViewTest(unittest.TestCase):
+    def setUp(self):
+        self.case = fixture.ProfessionalTest()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        self.db = self.case.db
+        self.source = self.case.source
+        self.actor = self.case.actor
+        self.pid = self.case.patient
+        self.now = time.time() + 1
+        self.accessed = []
+        self.profile = {}
+        with self.source:
+            self_identity.record_self_profile(self.source, {"sender_id": 99})
+            self.source.execute("INSERT INTO snapshot_meta VALUES(1,'first',?)", (self.now,))
+
+    @contextmanager
+    def observe(self, projects, *, directory=None):
+        rooms = {r["project_id"]: r for r in patient_channels.rooms(self.source, None)
+                 if r["project_id"] in projects}
+        self.accessed.append(set(rooms))
+        if directory == "team":
+            yield sorted(rooms), self.source, rooms, {99}, self.profile
+        else:
+            yield sorted(rooms), ({**row, "project_id": p} for p in rooms for row in
+                                  patient_context_view.participant_posts(self.source, p, source_details=True)), {99}
+
+    def register(self, mid=1, sender=51, **kwargs):
+        self.case.post(mid, sender=sender, **kwargs)
+        options = professionals.candidates(self.db, self.pid, allowed=None, observe=self.observe)
+        choice, = [r for r in options["items"] if r["sender_id"] == str(sender)]
+        return professionals.link(self.db, self.pid, choice["revision"], actor=self.actor,
+                                  allowed=None, observe=self.observe)["professional_id"]
+
+    def read(self, allowed=None, patients=None, **options):
+        return team.read(self.db, patients, allowed=allowed, observe=self.observe, actor=self.actor, **options)
+
+    def write(self, item, action, allowed=None):
+        return review.write(self.db, dict(patient=self.pid, actor=self.actor, action=action,
+                                          revision=item["revision"]), allowed=allowed, observe=self.observe)
+
+    def test_secondary_source_requires_explicit_confirmation_and_shows_only_its_room(self):
+        primary = self.register(name="秘匿元室")
+        self.case.post(2, 22, name="別室表示")
+        self.assertEqual(self.read({22})["items"], [])
+        visible, = professionals.candidates(self.db, self.pid, allowed={22}, observe=self.observe)["items"]
+        self.assertEqual(visible["name"], "別室表示")
+        with self.assertRaises(Conflict):
+            professionals.link(self.db, self.pid, visible["revision"], actor=self.actor,
+                               allowed={22}, observe=self.observe)
+        item, = [i for i in self.read()["items"] if i["kind"] == "source"]
+        self.assertEqual(item["actions"], ["link_source"])
+        with self.assertRaises(Conflict):
+            self.write(item, "link_source", {22})
+        self.write(item, "link_source")
+        restricted = self.read({22})
+        self.assertEqual(self.accessed[-1], {22})
+        only, = restricted["items"]
+        self.assertEqual((only["kind"], only["after"]["name"]), ("linked_source", "別室表示"))
+        self.assertNotIn("秘匿元室", json.dumps(restricted, ensure_ascii=False))
+        self.assertEqual(only["actions"], ["unlink_source"])
+        self.assertFalse(only["pending"])
+        self.assertEqual(professionals.candidates(self.db, self.pid, allowed={22}, observe=self.observe)["items"], [])
+        self.write(only, "unlink_source", {22})
+        again, = [i for i in self.read()["items"] if i["kind"] == "source"]
+        self.write(again, "link_source")
+        professionals.end(self.db, self.pid, primary, actor=self.actor, allowed={11})
+        self.assertEqual(self.read({22})["items"], [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professional_sources "
+                                         "WHERE ended_at IS NULL").fetchone()[0], 0)
+
+    def test_post_episode_recurrence_generation_and_patient_counts(self):
+        self.register(name="登録")
+        self.case.post(2, name="変更", job=None)
+        item, = self.read()["items"]
+        self.assertEqual(item["proposal"]["profession"], "看護師")
+        self.assertEqual(item["fields"], ["name"])
+        self.assertEqual(team.member_review(self.db, {self.pid}, allowed={11}, observe=self.observe)[self.pid]["count"], 1)
+        with self.source:
+            self.source.execute("UPDATE snapshot_meta SET generation_id='second'")
+        with self.assertRaises(Conflict):
+            self.write(item, "keep")
+        second, = self.read()["items"]
+        self.assertNotEqual(item["revision"], second["revision"])
+        self.write(second, "keep")
+        self.case.post(3, name="変更", job=None)
+        continued, = self.read()["items"]
+        self.assertEqual(continued["change_key"], item["change_key"])
+        self.assertFalse(continued["pending"])
+        self.case.post(4, name="登録")
+        self.case.post(5, name="変更", job=None)
+        recurring, = self.read()["items"]
+        self.assertNotEqual(recurring["change_key"], item["change_key"])
+        self.assertTrue(recurring["pending"])
+
+    def test_only_an_effective_change_advances_a_post_even_after_many_repeats(self):
+        self.register(name="原登録")
+        self.case.post(2, name="訂正")
+        first, = self.read()["items"]
+        with self.source:
+            for mid in range(3, 70):
+                self.case.post(mid, name="訂正")
+            self.source.execute("UPDATE messages SET updated_seen=42,body_text='合成本文' WHERE message_id=69")
+            self.source.execute("UPDATE messages SET sender_name='古い投稿' WHERE message_id=1")
+        latest, = self.read()["items"]
+        self.assertEqual(latest["change_key"], first["change_key"])
+        self.assertEqual(latest["message_id"], 69)
+        with self.source:
+            self.source.execute("UPDATE messages SET sender_name='原登録' WHERE message_id=69")
+            self.source.execute("UPDATE messages SET sender_name='訂正' WHERE message_id=69")
+        corrected, = self.read()["items"]
+        self.assertNotEqual(corrected["change_key"], first["change_key"])
+        with self.source:
+            self.source.execute("UPDATE messages SET body_state='deleted' WHERE message_id=69")
+        fallback, = self.read()["items"]
+        self.assertEqual(fallback["message_id"], 68)
+        self.assertEqual(fallback["change_key"], corrected["change_key"])
+        with self.source:
+            self.source.execute("UPDATE messages SET sender_name='修正後' WHERE message_id=68")
+            self.source.execute("DELETE FROM messages WHERE message_id=68")
+        after_delete, = self.read()["items"]
+        self.assertNotEqual(after_delete["change_key"], fallback["change_key"])
+        self.assertEqual(after_delete["message_id"], 67)
+        with self.source:
+            self.source.execute("UPDATE messages SET sender_name='再訂正' WHERE message_id=67")
+            self.source.execute("UPDATE messages SET project_id=22 WHERE message_id=67")
+        moved, = [r for r in self.read()["items"] if r["kind"] == "post"]
+        self.assertNotEqual(moved["change_key"], after_delete["change_key"])
+        self.assertEqual(moved["message_id"], 66)
+        self.case.post(70, project=44)
+        self.case.post(71, project=44, name="グループ")
+        self.assertIsNone(self.source.execute("SELECT 1 FROM team_post_versions WHERE project_id=44").fetchone())
+
+    def test_coverage_separates_partial_round_and_attempt_span(self):
+        rooms = {11: dict(state="failed", last_complete_at=500, attempted_at=1500, attempt_finished_at=1510,
+                          carryover=False, round_at=1490, round_seconds=20),
+                 22: dict(state="stale", last_complete_at=100, attempted_at=100, attempt_finished_at=104,
+                          carryover=True, round_at=1490, round_seconds=20)}
+        metrics = team._metrics(rooms, 86400 + 100)
+        self.assertEqual((metrics["complete_24h"], metrics["complete_48h"]), (1, 2))
+        self.assertEqual(metrics["attempt_span_seconds"], 1410)
+        self.assertNotIn("round_seconds", metrics)
+        self.assertEqual((metrics["waiting"], metrics["carryover"]), (1, 1))
+        rooms[33] = dict(state="unknown")
+        metrics = team._metrics(rooms, 86400 + 100)
+        self.assertEqual((metrics["carryover_known"], metrics["carryover_unknown"]), (1, 1))
+        self.assertIsNone(metrics["carryover"])
+        self.assertIsNone(metrics["attempt_span_seconds"])
+
+    def test_one_batch_for_many_registrations_and_visible_scope(self):
+        for key in range(1, 13):
+            self.register(mid=key, sender=key+100, org=f"合成 {key}")
+        statements = []
+        self.source.set_trace_callback(statements.append)
+        self.addCleanup(self.source.set_trace_callback, None)
+        result = self.read(limit=4, offset=3)
+        self.assertEqual((result["total"], result["more"], len(result["items"])), (12, True, 4))
+        self.assertEqual(len([s for s in statements if "FROM messages p" in s]), 1)
+        self.assertEqual(result["projects"], [11, 22, 33])
+        self.assertEqual(self.read(organization="合成 3")["total"], 1)
+        self.assertEqual(self.read(patients={self.case.other})["items"], [])
+        self.assertEqual(self.accessed[-1], {33})
+        self.assertEqual(self.read(set())["projects"], [])
+
+    def test_directory_changes_only_from_comparable_successes(self):
+        self.register(kind="user", org="旧")
+        store = self.enterContext(closing(ledger.Ledger(str(self.case.path))))
+
+        def collect(at, org):
+            users = [{"id": 51, "type": "user", "station": {"name": org},
+                      "specialist_categories": [{"name": "看護師"}]}]
+            client = SimpleNamespace(_get=lambda *a, **kw: {"users": users, "paginate": {
+                "has_next": False, "total_entries": 1}})
+            with patch.object(metadata, "time", SimpleNamespace(time=lambda: at)):
+                metadata._directory_walk(store, client, 11, (71, "medical"), lambda: None, account_id=99)
+
+        collect(self.now, "旧")
+        baseline = self.read({11}, now=self.now)
+        self.assertEqual(baseline["metrics"]["baseline"], 1)
+        self.assertEqual(baseline["metrics"]["pending"], 0)
+        collect(self.now + 86400, "新")
+        current = self.read({11}, now=self.now + 86401)
+        change = current["items"][0]
+        self.assertEqual((change["kind"], change["after"]["organization"]), ("facility", "新"))
+        self.assertTrue(change["pending"])
+        self.profile["directory_generation"] = ""
+        disabled = self.read({11}, now=self.now + 86401, patients={self.pid})
+        self.assertEqual(disabled["metrics"]["unknown"], 1)
+        self.assertEqual(disabled["metrics"]["pending"], 0)
+        self.assertEqual(disabled["rooms"][0]["state"], "unknown")
+        self.assertEqual(disabled["phone_warnings"], [])
+        self.profile.clear()
+        stale = self.read({11}, now=self.now + 2*86400)
+        self.assertEqual(stale["metrics"]["complete_24h"], 0)
+        self.assertEqual(stale["metrics"]["complete_48h"], 1)
+        self.assertEqual(stale["metrics"]["pending"], 0)
+        self.assertEqual(stale["metrics"]["stale"], 1)
+        historical, = [r for r in stale["items"] if r["kind"] == "facility"]
+        self.assertTrue(historical["historical"])
+        self.assertEqual(historical["actions"], [])
+        self.assertIsNone(stale["metrics"]["carryover"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -138,9 +138,16 @@ def candidates(db, patient_id, *, allowed, observe):
     staff = _staff_ids(db)
     with observe(projects) as (visible, posts, own):
         latest = _latest_senders(posts, staff.union(own))
-    existing = {tuple(row) for row in db.execute(
-        "SELECT sender_id,sender_type,organization FROM patient_professionals "
-        "WHERE patient_id=? AND ended_at IS NULL", (patient_id,))}
+    # A registration from an inaccessible room cannot hide a visible observation.
+    # Recheck uniqueness at insertion without disclosing the other source.
+    shown = set(visible)
+    existing = {(sender, kind, org) for sender, kind, org, project in db.execute(
+        "SELECT sender_id,sender_type,organization,project_id FROM patient_professionals "
+        "WHERE patient_id=? AND ended_at IS NULL", (patient_id,)) if project in shown}
+    existing.update((sender, kind, org) for sender, kind, org, project in db.execute(
+        "SELECT p.sender_id,p.sender_type,s.organization,s.project_id FROM patient_professional_sources s "
+        "JOIN patient_professionals p USING(professional_id) WHERE p.patient_id=? "
+        "AND p.ended_at IS NULL AND s.ended_at IS NULL", (patient_id,)) if project in shown)
     # Pin the patient, room decision and history of contact changes. An old dialog cannot
     # restore a removed contact or confirm a different person after a re-link.
     revision = db.execute("SELECT max(professional_id),count(ended_at) FROM patient_professionals "
@@ -169,7 +176,10 @@ def link(db, patient_id, revision, *, actor, allowed, observe):
         records.require_actor(db, actor)
         options = candidates(db, patient_id, allowed=allowed, observe=observe)
         choice = next((item for item in options["items"] if item["revision"] == revision), None)
-        if choice is None:
+        if choice is None or db.execute(
+                "SELECT 1 FROM patient_professionals WHERE patient_id=? AND sender_id=? "
+                "AND sender_type=? AND organization=? AND ended_at IS NULL",
+                (patient_id, int(choice["sender_id"]), choice["sender_type"], choice["organization"])).fetchone():
             raise Conflict("version_conflict")
         key = db.execute(
             "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
@@ -190,6 +200,9 @@ def end(db, patient_id, professional_id, *, actor, allowed):
                          (patient_id, professional_id)).fetchone()
         if row is None or allowed is not None and row[0] not in allowed:
             raise Conflict("version_conflict")
+        ended = time.time()
         db.execute("UPDATE patient_professionals SET ended_at=?,ended_by=? WHERE professional_id=?",
-                   (time.time(), actor, professional_id))
+                   (ended, actor, professional_id))
+        db.execute("UPDATE patient_professional_sources SET ended_at=?,ended_by=? "
+                   "WHERE professional_id=? AND ended_at IS NULL", (ended, actor, professional_id))
         audit(db, actor, "patient_professional.end", professional_id, {"patient_id": patient_id}, None)

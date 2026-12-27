@@ -1,0 +1,355 @@
+"""Patient-scoped contact observations from one authorised, read-only MCS publication."""
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
+import json
+import time
+
+import homecare_links as links
+import homecare_professionals as professionals
+import homecare_visits as visits
+from mcs_util import payload_hash, positive
+from site_time import JST
+from snapshot_access import snapshot_meta, table_exists
+
+_DAY = 86400
+_FIELDS = ("name", "profession", "organization")
+_STATES = ("unknown", "failed", "stale", "held", "baseline", "compared")
+_CHANGE_FIELDS = {"facility": ["organization"], "professions": ["profession"]}
+
+
+def room_owners(db, patients, allowed, *, rooms=None):
+    """Exclude shared and ambiguous links before requesting any room from the snapshot."""
+    channels = links.personal_channels(links.current_rows(db, rooms=rooms, allowed=allowed), allowed=allowed)
+    counts = Counter(p for rooms in channels.values() for p in rooms)
+    return {project: pid for pid, rooms in channels.items() if patients is None or pid in patients
+            for project in rooms if counts[project] == 1}
+
+
+def _patients(db, ids, now):
+    upcoming = visits.next_planned_dates(db, datetime.fromtimestamp(now, JST).date().isoformat(), sorted(ids))
+    rows = db.execute("""
+        WITH latest AS (SELECT patient_id,max(link_id) AS link_id FROM patient_mcs_actions
+                        WHERE patient_id IN (SELECT value FROM json_each(?)) GROUP BY patient_id)
+        SELECT p.patient_id,p.name,p.version,a.link_id,a.at FROM latest
+        JOIN patients p USING(patient_id) JOIN patient_mcs_actions a USING(patient_id,link_id)
+        WHERE a.action='link' AND a.kind='patient_room'""", (json.dumps(sorted(ids)),))
+    return {pid: dict(patient_id=pid, patient_name=name, patient_version=version, link_id=link,
+                      linked_at=at, next_visit=upcoming.get(pid)) for pid, name, version, link, at in rows}
+
+
+def _registrations(db, owners):
+    rows = db.execute("""
+        SELECT professional_id,patient_id,project_id,sender_id,sender_type,name,profession,organization,linked_at
+        FROM patient_professionals WHERE patient_id IN (SELECT value FROM json_each(?))
+        AND ended_at IS NULL ORDER BY professional_id""", (json.dumps(sorted(set(owners.values()))),))
+    return [dict(row) for row in rows if owners.get(row["project_id"]) == row["patient_id"]]
+
+
+def _linked_sources(db, owners, patients):
+    rows = db.execute("""
+        SELECT p.patient_id,s.* FROM patient_professional_sources s
+        JOIN patient_professionals p USING(professional_id)
+        WHERE s.project_id IN (SELECT value FROM json_each(?)) AND s.ended_at IS NULL
+          AND p.ended_at IS NULL ORDER BY s.source_id""", (json.dumps(sorted(owners)),))
+    return {(r["professional_id"], r["project_id"]): dict(r) for r in rows
+            if owners.get(r["project_id"]) == r["patient_id"]
+            and r["linked_at"] >= patients[r["patient_id"]]["linked_at"]}
+
+
+def _posts(db, registrations, owners):
+    """One indexed head per sender and visible source; read no message bodies."""
+    projects = defaultdict(list)
+    for project, pid in owners.items():
+        projects[pid].append(project)
+    keys = sorted({(p, r["sender_id"], r["sender_type"]) for r in registrations
+                   if positive(r["sender_id"]) and r["sender_type"] for p in projects[r["patient_id"]]})
+    # A publication from an older writer has no change boundaries or sender index.
+    if not keys or not table_exists(db, "team_post_versions"):
+        return {}
+    rows = db.execute("""
+        SELECT m.project_id,m.sender_id,m.sender_type,m.message_id,m.posted_at_ts,
+               m.sender_name AS name,m.organization,m.profession,COALESCE(v.version,0) AS origin
+        FROM json_each(?) s CROSS JOIN messages m ON m.message_id=(
+            SELECT p.message_id FROM messages p
+            WHERE p.project_id=json_extract(s.value,'$[0]') AND p.sender_id=json_extract(s.value,'$[1]')
+              AND p.sender_type=json_extract(s.value,'$[2]') AND p.body_state IS NOT 'deleted'
+              AND typeof(p.posted_at_ts)='integer' AND p.posted_at_ts BETWEEN 1 AND 253402300799
+            ORDER BY p.posted_at_ts DESC,p.message_id DESC LIMIT 1)
+        LEFT JOIN team_post_versions v USING(project_id,sender_id,sender_type)""", (json.dumps(keys),))
+    return {(r["project_id"], r["sender_id"], r["sender_type"]): dict(r) for r in rows}
+
+
+def _person(row):
+    return {k: professionals._text(row[k]) for k in _FIELDS} if row else None
+
+
+def _member(row):
+    if not row:
+        return None
+    jobs = row.get("professions")
+    labels = sorted({professionals._text(job) for job in jobs}) if jobs else []
+    return {"name": "", "organization": professionals._text(row.get("facility")),
+            "profession": "、".join(labels) if all(labels) else ""}
+
+
+def _base(patient, project, registration):
+    return {**patient, "project_id": project, "professional_id": registration["professional_id"] if registration else None,
+            "registered": _person(registration), "message_id": None, "proposal": None,
+            "previous_at": None, "last_seen_at": None, "occurred_at": None, "observed_at": None,
+            "historical": False, "gap": False, "continued": False, "fields": [], "actions": []}
+
+
+def _registration_item(patient, registration, post, eligible):
+    """Do not mix an old affiliation with a different observation to infer an update."""
+    item = _base(patient, registration["project_id"], registration)
+    before = item["registered"]
+    item.update(kind="registered", source="registration", before=before, after=None,
+                observed_at=registration["linked_at"], actions=["keep", "end"] if eligible else [])
+    if not post or not eligible:
+        return item
+    after = _person(post)
+    fields = [key for key in _FIELDS if after[key] and after[key] != before[key]]
+    if not fields:
+        return item
+    item.update(kind="post", source="post", after=after, fields=fields, message_id=post["message_id"],
+                observed_at=post["posted_at_ts"], actions=["keep", "spelling", "hold", "later", "end"])
+    # A joined string has no unambiguous station or profession mapping.
+    if after["name"] and after["organization"] and "," not in after["organization"]:
+        item["proposal"] = {**after, "profession": after["profession"] or before["profession"]}
+        item["actions"].append("update")
+        if "organization" in fields:
+            item["actions"].append("add")
+    return item
+
+
+def _roster_item(patient, project, registration, observation, change):
+    item = _base(patient, project, registration)
+    kind = change["kind"]
+    item.update(kind=kind, source="roster", before=_member(change["before"]), after=_member(change["after"]),
+                fields=_CHANGE_FIELDS.get(kind, []), gap=observation["gap"], continued=change["continued"],
+                occurred_at=change["occurred_at"], last_seen_at=change["last_seen_at"],
+                previous_at=observation["previous_at"], observed_at=observation["attempted_at"])
+    if registration:
+        item["actions"] = ["keep", "hold", "later", "end"]
+    return item
+
+
+def _seal(item, episode, scope, attempt):
+    """Keep decision identity stable while binding submissions to the current observation and room set."""
+    key = payload_hash([item["patient_id"], item["link_id"], item["project_id"], item["professional_id"],
+                        item["kind"], episode])
+    item.update(change_key=key, episode=key)
+    item["revision"] = payload_hash([item, scope, attempt])
+    return item
+
+
+def _external(row, excluded, stations):
+    if not row or row.get("is_self") is True or row["id"] in excluded:
+        return False
+    role = professionals._text(row.get("type")).casefold()
+    facts = _member(row)
+    return (facts["organization"] not in stations and
+            (role in ("medical", "staff") or role == "user" and bool(facts["profession"])))
+
+
+def _other_sources(people, owners, registrations, posts, sources, eligible, scope, rooms, generation):
+    # An explicitly confirmed secondary record may stand alone. Never use hidden primary values
+    # for display, filtering, action selection or the revision of that secondary record.
+    for (professional, project), source in sources.items():
+        pid = owners[project]
+        item = _base(people[pid], project, source)
+        item.update(kind="linked_source", source="post", before=None, after=_person(source),
+                    source_id=source["source_id"], message_id=source["message_id"],
+                    observed_at=source["observed_at"], actions=["unlink_source"])
+        yield _seal(item, source["source_id"], scope[pid], generation)
+    for primary in registrations:
+        professional = primary["professional_id"]
+        if professional not in eligible:
+            continue
+        pid = primary["patient_id"]
+        for project in scope[pid]:
+            if project == primary["project_id"] or (professional, project) in sources:
+                continue
+            sender, kind = primary["sender_id"], primary["sender_type"]
+            other = posts.get((project, sender, kind))
+            after = _person(other)
+            if not after or not after["name"] or after["organization"] != primary["organization"]:
+                continue
+            if (rooms[project].get("reason") in {"identity_changed", "identity_unknown"}
+                    or any(row["id"] == sender and row["type"] != kind for row in rooms[project]["rows"])):
+                continue
+            item = _base(people[pid], project, primary)
+            item.update(kind="source", source="post", before=item["registered"], after=after,
+                        observed_at=other["posted_at_ts"], message_id=other["message_id"], actions=["link_source"])
+            yield _seal(item, other["origin"], scope[pid], generation)
+
+
+def _observations(patients, owners, rooms, registrations, posts, excluded, profile, sources, generation):
+    stations = {professionals._text(v) for v in profile.get("organizations") or ()}
+    stations.update(professionals._text(v.get("name")) for v in profile.get("stations") or () if isinstance(v, dict))
+    stations.discard("")
+    by_room = defaultdict(list)
+    scope = defaultdict(list)
+    eligible_ids = set()
+    for project, pid in owners.items():
+        scope[pid].append(project)
+        excluded.update(r["id"] for r in rooms[project]["rows"] if r["is_self"] is True)
+    for r in registrations:
+        by_room[r["project_id"]].append(r)
+    for project, pid in owners.items():
+        observation = rooms[project]
+        patient = patients[pid]
+        members = {r["id"]: r for r in observation["rows"]}
+        bound = defaultdict(list)
+        versions = scope[pid]
+        attempt = [generation, observation.get("attempt_id")]
+        offices = defaultdict(set)
+        for r in by_room[project]:
+            offices[r["sender_id"], r["sender_type"]].add(r["organization"])
+        for r in by_room[project]:
+            sid, kind = r["sender_id"], r["sender_type"]
+            member = members.get(sid)
+            post = posts.get((project, sid, kind))
+            eligible = (sid not in excluded and kind.casefold() in ("staff", "medical", "user")
+                        and r["organization"] not in stations
+                        and (not member or (member["type"] == kind and _external(member, excluded, stations)))
+                        and r["linked_at"] >= patient["linked_at"]
+                        and observation.get("reason") not in {"identity_changed", "identity_unknown"})
+            if eligible:
+                bound[sid, kind].append(r)
+                eligible_ids.add(r["professional_id"])
+            if post and (post["organization"] in stations or (len(offices[sid, kind]) > 1
+                         and post["organization"] != r["organization"])):
+                post = None
+            item = _registration_item(patient, r, post, eligible)
+            origin = post["origin"] if item["kind"] == "post" else None
+            yield _seal(item, [origin, item["after"]], versions, attempt)
+        historical = observation["state"] != "compared"
+        changes = observation.get("historical_changes", []) if historical else observation["changes"]
+        if (observation["previous_at"] or 0) < patient["linked_at"]:
+            continue
+        for change in changes:
+            if change["occurred_at"] < patient["linked_at"]:
+                continue
+            if any(row and not _external(row, excluded, stations)
+                   for row in (change["before"], change["after"])):
+                continue
+            candidates = bound.get((change["id"], change["type"]), [])
+            if len(candidates) > 1:
+                old = _member(change["before"]) or {}
+                candidates = [r for r in candidates if r["organization"] == old.get("organization")]
+            registration = candidates[0] if len(candidates) == 1 else None
+            item = _roster_item(patient, project, registration, observation, change)
+            if historical:
+                item.update(actions=[], historical=True, observed_at=observation["last_success_at"])
+            yield _seal(item, change["episode"], versions, attempt)
+    yield from _other_sources(patients, owners, registrations, posts, sources, eligible_ids, scope, rooms, generation)
+
+
+def _metrics(rooms, now):
+    counts = Counter(row["state"] for row in rooms.values())
+    result = {key: counts[key] for key in _STATES}
+    result["rooms"] = len(rooms)
+    for hours in (24, 48):
+        result[f"complete_{hours}h"] = sum(1 for row in rooms.values()
+            if row.get("last_complete_at") is not None and 0 <= now - row["last_complete_at"] < hours * 3600)
+    result["waiting"] = result["rooms"] - result["complete_24h"]
+    known = sum(row.get("carryover") is True for row in rooms.values())
+    unknown = sum(row.get("carryover") is None for row in rooms.values())
+    result.update(carryover=None if unknown else known, carryover_known=known, carryover_unknown=unknown)
+    result["attempt_span_seconds"] = None
+    if rooms and all(r.get("attempt_finished_at") is not None and r.get("attempted_at") is not None
+                     for r in rooms.values()):
+        result["attempt_span_seconds"] = (max(r["attempt_finished_at"] for r in rooms.values())
+                                          - min(r["attempted_at"] for r in rooms.values()))
+    return result
+
+
+def _ordering(item):
+    # The profession only affects display order. It confers no authority and identifies no assignee.
+    rank = (0 if item["pending"] else 1 if not item["registered"] else
+            2 if item["kind"] != "registered" else 3)
+    role = item["role"]
+    priority = next((i for i, title in enumerate(("医師", "看護師", "介護支援専門員", "ケアマネジャー"))
+                     if title in role), 4)
+    return (rank, item["next_visit"] or "9999-12-31", priority, item["patient_id"], item["project_id"],
+            item["professional_id"] or 0, item["kind"], item["change_key"])
+
+
+def _result(db, patients, owners, observations, items, actor, organization, now, limit, offset):
+    import homecare_team_review
+
+    homecare_team_review.decorate(db, actor, items)
+    choices = set()
+    selected = []
+    for item in items:
+        offices = {value["organization"] for value in (item["registered"], item["before"], item["after"])
+                   if value and value["organization"]}
+        choices.update(offices)
+        if organization and organization not in offices:
+            continue
+        item["role"] = next((v["profession"] for v in (item["registered"], item["after"], item["before"])
+                             if v and v["profession"]), "")
+        item["pending"] = (item["professional_id"] is not None and not item["historical"]
+                           and item["kind"] not in ("registered", "source", "linked_source")
+                           and not item.get("deferred")
+                           and (item.get("review") or {}).get("action") not in {"keep", "add", "spelling", "hold"})
+        selected.append(item)
+    selected.sort(key=_ordering)
+    page = selected[offset:offset+limit] if limit is not None else selected[offset:]
+    metrics = _metrics(observations, now)
+    metrics.update(patients=len(set(owners.values())), pending=sum(r["pending"] for r in selected))
+    # Expire the presentation before any source or coverage window can cross its boundary.
+    tomorrow = datetime.fromtimestamp(now, JST).date() + timedelta(days=1)
+    expiry = min(now + 300, datetime.combine(tomorrow, datetime.min.time(), JST).timestamp())
+    for row in observations.values():
+        for field, days in (("attempted_at", 1), ("last_complete_at", 1), ("last_complete_at", 2), ("round_at", 1)):
+            stamp = row.get(field)
+            if stamp is not None and stamp + days * _DAY > now:
+                expiry = min(expiry, stamp + days * _DAY)
+    result = {"projects": sorted(owners), "items": page, "metrics": metrics, "organizations": sorted(choices),
+              "total": len(selected), "offset": offset, "limit": limit, "more": offset + len(page) < len(selected),
+              "valid_until": expiry, "valid_for_seconds": max(0, expiry - now)}
+    if patients is not None and len(patients) == 1:
+        fields = ("state", "reason", "attempted_at", "last_complete_at", "last_success_at", "last_failed_at", "gap")
+        result["rooms"] = [dict(project_id=project, **{key: row.get(key) for key in fields})
+                           for project, row in observations.items()]
+        result["phone_warnings"] = homecare_team_review.phone_warnings(db, owners, items)
+    return result
+
+
+def read(db, patients, *, allowed, observe, organization="", now=None, actor=None, limit=100, offset=0):
+    """Compare only linked personal rooms in the requested patient and staff scope."""
+    from member_observations import read_team
+
+    if observe is None:
+        raise ValueError("not_available")
+    if ((limit is not None and (not positive(limit) or limit > 200))
+            or type(offset) is not int or offset < 0 or not isinstance(organization, str)):
+        raise ValueError("bad_request")
+    now = time.time() if now is None else now
+    owners = room_owners(db, patients, allowed)
+    if not owners:
+        return _result(db, patients, {}, {}, [], actor, organization, now, limit, offset)
+    with observe(sorted(owners), directory="team") as (visible, source, rooms, own, profile):
+        visible = set(visible).intersection(rooms, owners)
+        people = _patients(db, {owners[p] for p in visible}, now)
+        owners = {p: owners[p] for p in sorted(visible) if owners[p] in people}
+        observations = read_team(source, {p: rooms[p] for p in owners}, now=now,
+                                 generation=profile.get("directory_generation"))
+        registrations = _registrations(db, owners)
+        sources = _linked_sources(db, owners, people)
+        posts = _posts(source, registrations, owners)
+        generation = snapshot_meta(source)["generation_id"]
+        excluded = professionals._staff_ids(db).union(own)
+        items = list(_observations(people, owners, observations, registrations, posts, excluded, profile,
+                                   sources, generation))
+    return _result(db, patients, owners, observations, items, actor, organization, now, limit, offset)
+
+
+def member_review(db, patients, *, allowed, observe, now=None, actor=None):
+    """Only counts of unresolved changes to registered contacts, never identities or phone numbers."""
+    result = read(db, patients, allowed=allowed, observe=observe, now=now, actor=actor, limit=None)
+    counts = Counter(item["patient_id"] for item in result["items"] if item["pending"])
+    return {pid: {"patient_id": pid, "count": count, "valid_until": result["valid_until"],
+                  "valid_for_seconds": result["valid_for_seconds"]} for pid, count in counts.items()}

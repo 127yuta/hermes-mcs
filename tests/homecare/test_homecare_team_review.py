@@ -1,0 +1,332 @@
+"""Atomic team decisions with a synthetic observation source and the real core-only ledger."""
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import homecare_auth
+import homecare_catalog
+import homecare_links as links
+from homecare_modules import Registry
+import homecare_organizations as organizations
+import homecare_professionals as professionals
+import homecare_records as records
+from homecare_store import Conflict, connect, transaction
+import homecare_team_review as review
+from mcs_util import payload_hash
+
+
+class TeamReviewTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        registry = Registry([], bundled=homecare_catalog.AVAILABLE.values())
+        self.db = self.enterContext(closing(connect(root / "care.db", registry.modules)))
+
+        def create(kind, name, actor=None):
+            values = {"name": name, **({"phone": "000"} if kind == "patient" else {})}
+            return records.create(self.db, kind, values, actor=actor, registry=registry)[kind + "_id"]
+
+        self.actor = create("staff", "合成 甲")
+        self.second = create("staff", "合成 乙", self.actor)
+        self.patient = create("patient", "合成 患者", self.actor)
+        self.other = create("patient", "合成 他患者", self.actor)
+        links.link(self.db, self.patient, 11, actor=self.actor)
+        links.link(self.db, self.other, 22, actor=self.actor)
+        with transaction(self.db):
+            self.original = self.db.execute(
+                "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
+                "organization,linked_by,linked_at) VALUES(?,11,123,'staff','合成 旧名','看護師','合成 旧所属',?,?)",
+                (self.patient, self.actor, time.time())).lastrowid
+            self.org = organizations.create_tx(self.db, {"name": "合成 手入力", "kind": "other", "phone": "000"},
+                                               actor=self.actor)["organization_id"]
+            self.contact = organizations.add_contact_tx(
+                self.db, {"organization_id": self.org, "name": "合成 手入力担当", "phone": "111"}, actor=self.actor
+            )["contact_id"]
+
+            def attach(patient):
+                return organizations.link_tx(self.db, {"patient_id": patient, "organization_id": self.org,
+                    "contact_id": self.contact, "relation": "other", "started_on": "2020-01-01"},
+                    actor=self.actor)["link_id"]
+
+            self.link = attach(self.patient)
+            self.unrelated = attach(self.other)
+        self.visit = self.source_kind = None
+        self.kind = "post"
+        self.episode = "change-1"
+        self.proposal = {"name": "合成 新名", "profession": "薬剤師", "organization": "合成 新所属"}
+        self.enterContext(patch("homecare_team_view.read", self.sample, create=True))
+
+    def sample(self, db, patients, *, actor, allowed, observe, limit):
+        self.assertIsNone(limit)
+        self.assertTrue(db.in_transaction)
+        self.assertEqual(patients, {self.patient})
+        return {"items": self.items(actor)}
+
+    def items(self, actor=None):
+        rows = []
+        for row in self.db.execute("SELECT * FROM patient_professionals WHERE ended_at IS NULL ORDER BY professional_id"):
+            data = dict(row)
+            rows.append({"patient_id": self.patient, "professional_id": row["professional_id"], "project_id": 11,
+                         "kind": self.kind, "patient_version": 1, "link_id": 1, "change_key": self.episode,
+                         "proposal": self.proposal, "revision": payload_hash([data, self.proposal, self.episode]),
+                         "actions": ["keep", "hold", "later", "spelling", "update", "add", "end"]})
+        for row in rows:
+            row["next_visit"] = self.visit
+            if self.source_kind:
+                row.update(kind=self.source_kind, project_id=33, message_id=104, observed_at=100,
+                           after={"name": "合成 別室名", "organization": "合成 別室所属", "profession": ""},
+                           actions=["link_source", "unlink_source", "verify_phone"], source_id=1)
+        review.decorate(self.db, actor or self.actor, rows)
+        return rows
+
+    def save(self, action, *, actor=None, revision=None, allowed=None, **extra):
+        body = {"actor": actor or self.actor, "patient": self.patient, "action": action,
+                "revision": revision or self.items(actor)[0]["revision"], **extra}
+        return review.write(self.db, body, allowed=allowed, observe=object())
+
+    def test_shared_review_private_deferral_and_recurrence(self):
+        other_revision = self.items(self.second)[0]["revision"]
+        self.save("later")
+        self.assertTrue(self.items()[0]["deferred"])
+        self.assertFalse(self.items(self.second)[0]["deferred"])
+        self.assertEqual(self.items(self.second)[0]["history"], [])
+        self.save("hold", actor=self.second, revision=other_revision)
+        self.assertFalse(self.items()[0]["deferred"])
+        self.assertEqual(self.items()[0]["review"]["action"], "hold")
+        stale = self.items(self.second)[0]["revision"]
+        self.save("keep")
+        self.assertEqual(self.items(self.second)[0]["review"]["action"], "keep")
+        with self.assertRaises(Conflict):
+            self.save("spelling", actor=self.second, revision=stale)
+        self.episode = "returned-after-resolution"
+        self.assertIsNone(self.items()[0]["review"])
+        self.save("spelling")
+        self.assertEqual(self.items(self.second)[0]["review"]["action"], "spelling")
+        with self.assertRaises(sqlite3.IntegrityError), transaction(self.db):
+            self.db.execute("DELETE FROM patient_team_reviews")
+
+    def test_person_and_phone_confirmation_are_independent_and_versioned(self):
+        with self.assertRaises(Conflict):
+            self.save("bind", link_id=self.unrelated, contact_id=self.contact)
+        with self.assertRaises(Conflict):
+            self.save("verify_phone")
+        self.save("bind", link_id=self.link, contact_id=self.contact)
+        self.assertTrue(self.items()[0]["phone"]["person_verified"])
+        self.assertFalse(self.items()[0]["phone"]["verified"])
+        self.save("verify_phone", actor=self.second)
+        self.assertTrue(self.items()[0]["phone"]["verified"])
+        old = self.items()[0]["revision"]
+        with transaction(self.db):
+            organizations.update_contact_tx(self.db, self.contact, {"phone": "222"}, expected_version=1, actor=self.actor)
+        self.assertFalse(self.items()[0]["phone"]["verified"])
+        self.assertTrue(self.items()[0]["phone"]["person_verified"])
+        with self.assertRaises(Conflict):
+            self.save("verify_phone", revision=old)
+        self.save("verify_phone")
+        with transaction(self.db):
+            organizations.update_contact_tx(self.db, self.contact, {"name": "合成 改名"}, expected_version=2, actor=self.actor)
+        self.assertFalse(self.items()[0]["phone"]["person_verified"])
+        with self.assertRaises(Conflict):
+            self.save("verify_phone")
+        self.save("bind", link_id=self.link, contact_id=None)
+        self.assertEqual(self.items()[0]["phone"]["phone"], "000")
+        self.save("verify_phone")
+        self.save("unbind")
+        self.assertIsNone(self.items()[0]["phone"])
+
+    def test_replace_rolls_back_with_audit_failure_and_keeps_manual_phone_unconfirmed(self):
+        self.save("bind", link_id=self.link, contact_id=self.contact)
+        self.save("verify_phone")
+        before = self.items()[0]
+        with patch.object(review, "audit", side_effect=[None, sqlite3.OperationalError("synthetic")]):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.save("update")
+        self.assertEqual(self.items()[0], before)
+        result = self.save("update", name="無視", organization="無視")
+        self.assertNotEqual(result["professional_id"], self.original)
+        old, new = self.db.execute("SELECT * FROM patient_professionals ORDER BY professional_id")
+        self.assertEqual(old["ended_by"], self.actor)
+        self.assertEqual(new["name"], "合成 新名")
+        self.assertEqual(new["organization"], "合成 新所属")
+        self.assertFalse(self.items()[0]["phone"]["verified"])
+        self.assertFalse(self.items()[0]["phone"]["person_verified"])
+        self.assertEqual(self.items()[0]["history"][0]["action"], "update")
+        self.assertEqual(self.db.execute("SELECT name FROM organization_contacts").fetchone()[0], "合成 手入力担当")
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_organizations").fetchone()[0], 2)
+        with self.assertRaises(Conflict):
+            self.save("update", revision=before["revision"])
+
+    def test_parallel_affiliation_duplicate_and_end(self):
+        self.save("add")
+        self.assertEqual(len(self.items()), 2)
+        for action in ("add", "update"):
+            with self.assertRaises(Conflict):
+                self.save(action)
+        self.save("end")
+        self.assertEqual(len(self.items()), 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_team_reviews").fetchone()[0], 2)
+
+    def test_scope_rights_and_changed_source_refuse_before_mutation(self):
+        old = self.items()[0]["revision"]
+        with homecare_auth.bounded("read_only"), self.assertRaisesRegex(ValueError, "auth_required"):
+            self.save("update")
+        with self.assertRaisesRegex(ValueError, "actor_required"):
+            self.save("keep", actor=999)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.save("keep", allowed={22})
+        with self.assertRaises(Conflict):
+            self.save("keep", actor=self.second, revision=old)
+        self.proposal["profession"] = "合成 別職種"
+        with self.assertRaises(Conflict):
+            self.save("update", revision=old)
+        links.unlink(self.db, self.patient, 11, actor=self.actor)
+        with self.assertRaises(Conflict):
+            self.save("update")
+        self.assertFalse(self.db.execute("SELECT 1 FROM patient_team_reviews").fetchone())
+
+    def test_other_room_can_only_remove_its_own_explicit_source_without_private_history(self):
+        self.save("keep")
+        self.save("bind", link_id=self.link, contact_id=self.contact)
+        self.source_kind = "source"
+        self.assertEqual(self.items()[0]["actions"], ["link_source"])
+        rooms = [{"kind": "patient_room", "patient_id": self.patient, "project_id": pid} for pid in (11, 33)]
+        with patch.object(links, "current_rows", return_value=rooms):
+            with self.assertRaises(Conflict):
+                self.save("link_source", allowed={33})
+            self.save("link_source", allowed={11, 33})
+            with self.assertRaises(Conflict):
+                self.save("link_source", allowed={11, 33})
+            source = self.db.execute("SELECT * FROM patient_professional_sources").fetchone()
+            self.assertEqual((source["name"], source["message_id"]), ("合成 別室名", 104))
+            self.source_kind = "linked_source"
+            secondary = self.items(self.second)[0]
+            self.assertEqual(secondary["history"], [])
+            self.assertIsNone(secondary["review"])
+            self.assertIsNone(secondary["phone"])
+            self.assertEqual(secondary["contacts"], [])
+            self.assertEqual(secondary["actions"], ["unlink_source"])
+            with self.assertRaises(Conflict):
+                self.save("unlink_source", allowed={11})
+            self.save("unlink_source", actor=self.second, allowed={33})
+            self.assertEqual(self.db.execute("SELECT ended_by FROM patient_professional_sources").fetchone()[0],
+                             self.second)
+            self.source_kind = None
+            self.assertEqual(self.items()[0]["phone"]["phone"], "111")
+            self.assertEqual(self.items()[0]["review"]["action"], "keep")
+
+    def test_expiry_and_latest_state_survive_history_limit(self):
+        with patch.object(review, "site_today", return_value="2030-03-10"):
+            self.save("bind", link_id=self.link, contact_id=None)
+            self.save("verify_phone")
+            self.save("later")
+            self.assertEqual(self.items()[0]["deferred_until"], "2030-03-11")
+            self.save("later")
+            self.assertFalse(self.items()[0]["deferred"])
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.save("hold", until="2030-03-09")
+            self.visit = "2030-03-13"
+            self.save("hold", until="2030-03-15")
+            self.assertEqual(self.items(self.second)[0]["review"]["until"], self.visit)
+            for n in range(15):
+                self.episode = str(n)
+                self.save("keep")
+            self.episode = "change-1"
+            current = self.items()[0]
+            self.assertEqual(len(current["history"]), 12)
+            self.assertTrue(current["phone"]["verified"])
+            self.assertEqual(current["review"]["action"], "hold")
+            self.save("later", until="2030-03-12")
+            self.assertTrue(self.items()[0]["deferred"])
+        with patch.object(review, "site_today", return_value="2030-03-13"):
+            self.assertIsNone(self.items()[0]["review"])
+            self.assertFalse(self.items()[0]["deferred"])
+            self.assertNotIn("later", self.items()[0]["actions"])
+            self.assertNotIn("hold", self.items()[0]["actions"])
+
+
+    def warnings(self):
+        return review.phone_warnings(self.db, {11: self.patient}, self.items())
+
+    def test_old_termination_keeps_only_the_visible_explicit_direct_number_under_review(self):
+        self.save("bind", link_id=self.link, contact_id=self.contact)
+        warning = [{"link_id": self.link, "contact_id": self.contact}]
+        self.assertEqual(self.warnings(), warning)
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [])
+        with transaction(self.db):
+            organizations.update_contact_tx(self.db, self.contact, {"phone": "333"}, expected_version=1, actor=self.actor)
+        self.assertEqual(self.warnings(), warning)
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [])
+        self.save("add")
+        professionals.end(self.db, self.patient, self.original, actor=self.actor, allowed={11})
+        self.assertEqual(self.warnings(), warning)
+        self.assertEqual(review.phone_warnings(self.db, {33: self.patient}, self.items()), [])
+        self.save("bind", link_id=self.link, contact_id=self.contact)
+        self.assertEqual(self.warnings(), warning)
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [])
+        self.save("end")
+        self.assertEqual(self.warnings(), warning)
+
+    def test_unconfirmed_change_and_update_cannot_reuse_old_verification(self):
+        warning = [{"link_id": self.link, "contact_id": None}]
+        self.save("bind", link_id=self.link)
+        self.save("verify_phone")
+        for kind in ("missing", "facility"):
+            self.kind = kind
+            self.assertEqual(self.warnings(), warning)
+            self.assertFalse(self.items()[0]["phone"]["person_verified"])
+            self.save("bind", link_id=self.link)
+            self.save("verify_phone")
+            self.assertEqual(self.warnings(), warning)
+            self.save("keep")
+            self.assertEqual(self.warnings(), [])
+        self.kind = "post"
+        self.save("update")
+        self.assertEqual(self.warnings(), warning)
+        self.save("bind", link_id=self.link)
+        self.assertEqual(self.warnings(), warning)
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [])
+
+
+class TeamSourceIntegrationTest(unittest.TestCase):
+    def test_explicit_secondary_source_cannot_expose_primary_or_reuse_an_old_selection(self):
+        from test_mcs_professionals import ProfessionalTest, chat
+
+        world = ProfessionalTest()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.post(1, 11)
+        world.publish()
+        world.save(world.read()["items"][0])
+        world.post(2, 22, name="合成 別室名")
+        world.post(3, 11, name="合成 主室名")
+        world.publish()
+
+        def read():
+            result = world.read("team", extra=f"&actor={world.actor}")
+            return {i["kind"]: i for i in result["items"]}
+
+        def save(item, action):
+            body = {"patient": world.patient, "actor": world.actor, "revision": item["revision"], "action": action}
+            return chat.answer(world.server, "POST", "patient-professional.review", body=body)
+
+        save(read()["post"], "hold")
+        choice = read()["source"]
+        self.assertTrue(save(choice, "link_source")["done"])
+        world.server.allowed = {22}
+        visible = read()
+        self.assertEqual(set(visible), {"linked_source"})
+        self.assertNotIn("合成 主室名", str(visible))
+        self.assertNotIn("合成 みず", str(visible))
+        self.assertTrue(save(visible["linked_source"], "unlink_source")["done"])
+        self.assertEqual(read(), {})
+        world.server.allowed = None
+        self.assertNotEqual(choice["revision"], read()["source"]["revision"])
+        self.assertTrue(save(read()["post"], "update")["done"])
+        self.assertIn("registered", read())
