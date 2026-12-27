@@ -254,6 +254,10 @@ async function removeVisitQuote() {
 }
 
 async function removeReportQuote() {
+  for (const rewritten of [false, true]) await reportQuoteAction(rewritten);
+}
+
+async function reportQuoteAction(rewritten) {
   const h = rxWorkspaceHarness({pharmacist: true});
   const value = "🍀手書き\n引用\n加筆\n引用";
   const record = {patient_id: 1, document_id: 4, visit_id: 7, kind: "pharmacy.visit_report", version: 3,
@@ -285,6 +289,21 @@ async function removeReportQuote() {
     last.querySelector("button").onclick();
     assert.equal(removals.text(entry.item, input), "🍀手書き\n加筆");
     first.querySelector("button").onclick();
+    if (rewritten) {
+      const link = choice(row, {...source, offset: null, length: null, rewritten: true, use_id: 15});
+      assert.equal(choice(row, {...source, rewritten: true}).querySelector("button"), null);
+      form.append(link);
+      const select = button(link, "本文を残して関連を外す");
+      select.onclick();
+      assert.match(content(link), /分けて保存/);
+      last.querySelector("button").onclick();
+      select.onclick();
+      assert.equal(removals.text(entry.item, input), value);
+      assert.ok(sandbox.hasEditors(form));
+      button(link, "選択を取り消す").onclick();
+      assert.ok(!sandbox.hasEditors(form));
+      select.onclick();
+    }
     for (const [key, changed] of [["patient", 2], ["actor", 2], ["readOnly", true]]) {
       const before = h.model[key];
       h.model[key] = changed;
@@ -295,8 +314,8 @@ async function removeReportQuote() {
     h.writes["document.save"] = () => ({ok: false, data: {error: "version_conflict"}});
     await Promise.all([save.onclick(), save.onclick()]);
     assert.equal(h.posts.length, 1);
-    assert.deepEqual(h.posts[0][1].removed_hearing_uses, [9]);
-    assert.deepEqual(h.posts[0][1].values, {key_message: "🍀手書き\n引用\n加筆"});
+    assert.deepEqual(h.posts[0][1].removed_hearing_uses, rewritten ? [15] : [9]);
+    assert.deepEqual(h.posts[0][1].values, {key_message: rewritten ? value : "🍀手書き\n引用\n加筆"});
     assert.equal(input.value, value);
     assert.equal(save.disabled, true);
     assert.ok(button(form, "文書を読み直す"));

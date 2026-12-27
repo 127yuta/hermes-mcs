@@ -304,7 +304,7 @@ function hearingRemovals(form, record, field, available) {
       const preview = el("div", null, "state-note", {role: "status"});
       input.after(preview);
       input.hidden = true;
-      item = {input, preview, original: row.value, spans: new Map()};
+      item = {input, preview, original: row.value, rewritten: source.rewritten === true, spans: new Map()};
       selected.set(row.field, item);
     }
     if (item.spans.has(source.use_id)) item.spans.delete(source.use_id);
@@ -315,13 +315,15 @@ function hearingRemovals(form, record, field, available) {
       selected.delete(row.field);
     } else {
       const chars = [...item.original];
-      for (const {offset, length} of [...item.spans.values()].sort((a, b) => b.offset - a.offset)) {
+      const cuts = item.rewritten ? [] : [...item.spans.values()].sort((a, b) => b.offset - a.offset);
+      for (const {offset, length} of cuts) {
         chars.splice(offset, length);
         if (chars[offset] === "\n") chars.splice(offset, 1);
         else if (chars[offset - 1] === "\n") chars.splice(offset - 1, 1);
       }
       item.text = chars.join("");
-      item.preview.replaceChildren(el("strong", "引用を外した後の内容（未保存）"), el("p", item.text || "未入力", "hc-memo-old"),
+      const heading = item.rewritten ? "本文を残し、元の引用との関連を外します（未保存）" : "引用を外した後の内容（未保存）";
+      item.preview.replaceChildren(el("strong", heading), el("p", item.text || "未入力", "hc-memo-old"),
         el("p", "この欄への加筆は保存後にできます。"));
     }
     marker.value = ids().join(",");
@@ -336,15 +338,23 @@ function hearingRemovals(form, record, field, available) {
           row.purpose !== "record" || row.target_id !== record.record_id)) return null;
     const {offset, length, use_id: id} = source;
     const input = field(row.field);
-    if (!input || row.version !== version || typeof row.value !== "string" || !Number.isSafeInteger(id) || id < 1 ||
-        !Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length <= 0 || length !== source.end - source.start ||
-        offset + length > [...row.value].length)
+    // Only the server can distinguish a rewritten quote from a matching passage at an uncertain position.
+    const rewritten = source.rewritten === true;
+    const matched = rewritten ? doc && offset == null && length == null :
+      Number.isInteger(offset) && offset >= 0 && Number.isInteger(length) && length > 0 &&
+      length === source.end - source.start && typeof row.value === "string" && offset + length <= [...row.value].length;
+    if (!input || row.version !== version || !matched || typeof row.value !== "string" || !Number.isSafeInteger(id) || id < 1)
       return el("p", "引用の範囲を確認できません。元の記録とこの欄を見比べてください。", "state-note");
-    const quote = [...row.value].slice(offset, offset + length).join("");
+    const quote = rewritten ? "書き換えた本文を確認してください。元の発言との関連だけを外せます。" :
+      [...row.value].slice(offset, offset + length).join("");
     const chosen = () => selected.get(row.field)?.spans.has(id);
     const feedback = el("p", "", "hc-quiet", {role: "status"});
     const button = el("button", "", "button", {type: "button", onclick: () => {
       if (!current() || !valid() || !available() || !button.isConnected) return;
+      if (selected.has(row.field) && selected.get(row.field).rewritten !== rewritten) {
+        feedback.textContent = "引用の削除と、本文を残して関連だけを外す操作は、分けて保存してください。";
+        return;
+      }
       if (!chosen() && input.value !== row.value) {
         feedback.textContent = "この欄の内容が変わりました。先に入力を保存してから、引用を確認してください。";
         return;
@@ -354,7 +364,7 @@ function hearingRemovals(form, record, field, available) {
       feedback.textContent = chosen() ? "未保存です。下の入力欄で変更後の内容を確認してください。" : "選択を取り消しました。";
     }});
     const label = () => {
-      button.textContent = chosen() ? "選択を取り消す" : "この引用を外す";
+      button.textContent = chosen() ? "選択を取り消す" : rewritten ? "本文を残して関連を外す" : "この引用を外す";
       button.setAttribute("aria-label", button.textContent + "（発言 " + source.fact_id + "・" + (source.start + 1) + "文字目から）");
     };
     label();
@@ -367,7 +377,7 @@ function hearingRemovals(form, record, field, available) {
       const uses = ids();
       const current = () => valid() && marker.value === uses.join(",") &&
         [...selected.values()].every(item => item.input.isConnected && item.input.value === item.original);
-      return current() ? {uses, current} : null;
+      return current() ? {uses, current, fields: new Set(selected.keys())} : null;
     }};
 }
 

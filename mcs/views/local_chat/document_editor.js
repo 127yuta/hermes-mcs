@@ -609,7 +609,9 @@ function documentSaving({live, form, editors, removals, save, problems, outputs,
     // Compare stored values, not text: a trailing empty line or spaces around a list item change nothing.
     for (const [item, {entry, input}] of editors) {
       const value = documentInputValue(entry, removals ? removals.text(item, input) : input.value);
-      if (JSON.stringify(value) !== JSON.stringify(documentInputValue(entry, original[item]))) changed[item] = value;
+      // An unchanged field still needs its write permission checked when only the source link is removed.
+      if (removal?.fields?.has(item) || JSON.stringify(value) !== JSON.stringify(documentInputValue(entry, original[item])))
+        changed[item] = value;
     }
     if (!Object.keys(changed).length) {
       // Only the look changed: show the saved text again, so nothing stays unsaved and confirming is open again.
