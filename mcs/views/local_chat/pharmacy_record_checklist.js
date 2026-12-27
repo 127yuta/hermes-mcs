@@ -14,6 +14,37 @@ const RECORD_CHECK_ROWS = [
   ["specific", "患者個別の確認結果・今後の留意点", ["patient_specific", "points"]],
 ];
 
+// A read-back can finish after a change of operator, assignment or visit. A retired editor
+// may neither apply that reply nor retry its first write under the next operator's name.
+function visitAutosaveGuard(root, status, current) {
+  const {actor, view, patient} = hc, valid = careScopeGuard();
+  let expired = false;
+  const check = error => {
+    if (expired || !root.isConnected) return false;
+    if (valid() && view === hc.view && patient === hc.patient && !visitAccessLost(error)) {
+      // A concurrent edit can lock this same screen. Keep its unsent input for the original operator.
+      return !current || current();
+    }
+    expired = true;
+    trackEditor(root, false);
+    changedField.delete(root);
+    delete root.dataset.unsaved;
+    delete root.dataset.autosave;
+    status.replaceChildren();
+    status.classList.add("state-note");
+    const reason = actor === hc.actor ? "表示範囲が変わりました。" :
+      root.getAttribute("aria-busy") === "true" ? "操作者が変わりました。" : "操作者が変わったため保存していません。";
+    status.textContent = reason +
+      "再送を止めました。訪問を開き直して保存結果を確かめてください。";
+    root.replaceChildren(status);
+    root.closest(".visit-run")?.expireVisit?.();
+    return false;
+  };
+  root.classList.add("actor-restricted");
+  root.refreshActor = root.refreshActorRead = check;
+  return check;
+}
+
 // ``extras`` puts a related part into a row ({leftover: node}), outside the fields this record saves.
 function visitRecordChecklist(patientId, visit, record, limits, reload, choiceData = null, extras = {}) {
   const title = "訪問記録の下書き";
@@ -90,7 +121,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // and the request it came from go in the same write, so text taken from a conversation is never stored unmarked.
   const decisions = () => [memoDraft.decision(), conversation.decision()].filter(Boolean);
   const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, pharmacyChoiceSignature(choices), decisions()]);
-  const actor = hc.actor;
+  const active = visitAutosaveGuard(root, status, extras.current);
   // ``doubt`` is a write whose answer was lost and whose result the ledger has not told yet.
   let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null, doubt = null;
   const unsent = () => snapshot() !== saved;
@@ -101,6 +132,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   const open = () => Boolean(sending) || Boolean(doubt) || unsent();
   root.needsSave = () => !stopped && open();
   function mark() {
+    if (!active()) return;
     const dirty = open();
     trackEditor(root, dirty, title);
     if (dirty) {
@@ -131,14 +163,14 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId, visit: visit.visit_id});
       const rows = records.filter(row => row.visit_id === visit.visit_id);
       return rows.length > 1 || rows.some(row => row.patient_id !== patientId) ? undefined : rows[0] || null;
-    } catch {return undefined;}
+    } catch (error) {active(error); return undefined;}
   }
   // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first. Answers true
   // when it holds the write, null when the write never arrived, false when that is unknown or it holds something else.
   async function resolveDoubt() {
     const {values, before, matches, kept, sentChoices, sentInference} = doubt;
     let found = await held();
-    if (!root.isConnected) return false;
+    if (!active()) return false;
     // A record read never includes the audit of candidate decisions. Identical text and choices on the next
     // version may belong to another tablet. Keep the unresolved write marked even if the input was reverted.
     if (sentInference && matches(found)) {
@@ -153,8 +185,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
         const target = {patient: patientId, visit: visit.visit_id, created: visit.created_at};
         sameChoices = pharmacyMatchesVisit(target, result) && result.visit_version === visitVersion &&
           result.record_version === found.version && pharmacyChoiceSignature(result.choices) === pharmacyChoiceSignature(sentChoices);
-      } catch {found = undefined;}
-      if (!root.isConnected) return false;
+      } catch (error) {active(error); found = undefined;}
+      if (!active()) return false;
     }
     if (found === undefined) {
       // Out of reach, the fields stay open. Nothing more is sent until the ledger has been read.
@@ -172,6 +204,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   }
   // Answers whether the ledger now holds what the screen showed when the write began.
   async function write() {
+    if (!active()) return false;
     const sent = snapshot(), chosen = decisions(), before = record;
     const values = {leftover_none: Number(none.checked)};
     for (const [key, input] of fields) values[key] = input.value;
@@ -195,13 +228,13 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     try {
       const data = await hcPost(`pharmacy/visit-record.${before ? "update" : "create"}`, body,
         {quiet: true, verify: ({record: row}) => matches(row)});
-      return kept(data.record);
+      return active() && kept(data.record);
     } catch (error) {
-      if (!root.isConnected) return false;
+      if (!active(error)) return false;
       if (error.code === "outcome_unknown") {
         doubt = {values, before, matches, kept, sentChoices: body.choices, sentInference: chosen.length > 0};
         const told = await resolveDoubt();
-        if (told === null && root.isConnected) refused("保存できていません（応答がありませんでした）。入力は残しています。");
+        if (told === null && active()) refused("保存できていません（応答がありませんでした）。入力は残しています。");
         return told === true;
       } else if (RECORD_WRITE_STALE.includes(error.code)) {
         stop("記録がほかで変わったため保存していません。入力は残しています。画面を更新してください。");
@@ -216,14 +249,11 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (stopped || !root.isConnected || !doubt && !unsent()) {mark(); return;}
+    if (!active()) return;
+    if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = refusal();
     if (problem) {say("保存できていません。" + problem, true); return;}
     if (!hc.actor) {say(HC_ERRORS.actor_required, true); return;}
-    if (hc.actor !== actor) {
-      stop("操作者が変わったため保存していません。入力は残しています。画面を更新してください。");
-      return;
-    }
     // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
     const unchanged = () => {
       say(record ? "下書き保存済み" : "");
@@ -246,7 +276,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
 
   const own = target => target === none || [...fields.values()].includes(target);
   function changed(event) {
-    if (!own(event.target)) return;
+    if (!own(event.target) || !active()) return;
     last = event.target;
     // A tap, a candidate and a ticked change of the prescription fill a field from outside it: show where it went.
     const typed = document.activeElement === event.target;

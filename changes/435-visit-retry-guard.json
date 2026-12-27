@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "訪問記録と残薬を別の職員の名義で再送しないように修正",
+  "summary": "訪問記録や残薬の保存結果を確かめている間に操作者や閲覧範囲が変わると、入力を画面から消して再送を止めます。申し送りの再送にも同じ制限がかかります。訪問終了の応答が届かないときは、台帳の実施状況を読み直します。",
+  "upgrade": "追加操作は不要です。保存結果を確認できないときは訪問予定を開き直してください。",
+  "refs": ["mcs/views/local_chat/pharmacy_record_checklist.js", "mcs/views/local_chat/pharmacy_residuals.js", "mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/patient_visits.js", "mcs/homecare/pharmacy/pharmacy_visit_run.py"]
+}

@@ -69,6 +69,7 @@ function residualCount(patient, visit, row, current, counted) {
     el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
   root.dataset.autosave = "true";
   residualStepper(root, quantity, name);
+  const active = visitAutosaveGuard(root, status, current);
   let saved = row, sending = null, timer = null, composing = false, stopped = false, doubt = null;
   const shown = () => ({quantity: quantity.value === "" ? null : Number(quantity.value), unit: unit.value.trim()});
   // A medicine that was never saved has nothing to keep until it is counted.
@@ -85,6 +86,7 @@ function residualCount(patient, visit, row, current, counted) {
     if (again) status.append(el("button", again, "text-button", {type: "button", onclick: () => save(true)}));
   };
   const mark = () => {
+    if (!active()) return;
     const dirty = open();
     trackEditor(root, dirty, name + "の残薬");
     if (dirty) {
@@ -117,14 +119,14 @@ function residualCount(patient, visit, row, current, counted) {
       const rows = [];
       for (;;) {
         const page = await api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, offset: rows.length});
-        if (page.check?.patient_id !== patient || page.check.visit_id !== visit.visit_id) return undefined;
+        if (!active() || page.check?.patient_id !== patient || page.check.visit_id !== visit.visit_id) return undefined;
         rows.push(...page.items);
         if (!page.more) break;
         if (!page.items.length) return undefined;
       }
       const found = rows.filter(line => line.patient_id === patient && line.visit_id === visit.visit_id && !line.removed && same(line));
       return found.length > 1 ? undefined : found[0] || null;
-    } catch {return undefined;}
+    } catch (error) {active(error); return undefined;}
   };
   const keep = record => {
     saved = record;
@@ -136,7 +138,7 @@ function residualCount(patient, visit, row, current, counted) {
   const resolveDoubt = async () => {
     const {sent, before} = doubt;
     const found = await held();
-    if (!root.isConnected) return false;
+    if (!active()) return false;
     if (found === undefined) {
       say("保存できたか確認できていません。入力は残しています。通信が戻ったら確かめてください。", "保存できたか確かめる");
       return false;
@@ -149,6 +151,7 @@ function residualCount(patient, visit, row, current, counted) {
     return false;
   };
   const write = async () => {
+    if (!active()) return false;
     const sent = shown(), before = saved;
     const values = {patient_id: patient, visit_id: visit.visit_id, quantity: sent.quantity, unit: sent.unit, drug_name: name,
       drug_code: row.drug_code || "", code_system: row.code_system || ""};
@@ -160,13 +163,13 @@ function residualCount(patient, visit, row, current, counted) {
         record.version === (before.item_key ? before.version + 1 : 1) && record.patient_id === patient &&
         record.visit_id === visit.visit_id && record.quantity === sent.quantity && record.unit === sent.unit &&
         record.drug_name === name && record.code_system === values.code_system && record.drug_code === values.drug_code});
-      return keep(data.record);
+      return active() && keep(data.record);
     } catch (error) {
-      if (!root.isConnected) return false;
+      if (!active(error)) return false;
       if (error.code === "outcome_unknown") {
         doubt = {sent, before};
         const told = await resolveDoubt();
-        if (told === null && root.isConnected) say("保存できていません（応答がありませんでした）。入力は残しています。", "もう一度保存");
+        if (told === null && active()) say("保存できていません（応答がありませんでした）。入力は残しています。", "もう一度保存");
         return told === true;
       }
       if (["version_conflict", "not_found", "residual_duplicate", "residual_recounted"].includes(error.code))
@@ -180,8 +183,8 @@ function residualCount(patient, visit, row, current, counted) {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (stopped || !root.isConnected || !doubt && !unsent()) {mark(); return;}
-    if (!current()) {stop("操作者か表示範囲が変わりました。"); mark(); return;}
+    if (!active()) return;
+    if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = doubt ? "" : refusal();
     if (problem) {say(problem); mark(); return;}
     root.setAttribute("aria-busy", "true");
@@ -199,7 +202,7 @@ function residualCount(patient, visit, row, current, counted) {
       sending = null;
       root.removeAttribute("aria-busy");
     }
-    if (!root.isConnected) return;
+    if (!active()) return;
     mark();
     if (!stored || stopped || !unsent() || composing) return;
     if (now) return save(true);
@@ -210,7 +213,7 @@ function residualCount(patient, visit, row, current, counted) {
   root.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
   root.addEventListener("compositionend", () => {composing = false; timer = setTimeout(save, RECORD_SAVE_DELAY);});
   root.addEventListener("input", () => {
-    if (stopped) return;
+    if (stopped || !active()) return;
     clearTimeout(timer);
     mark();
     if (!unsent() && !doubt) {if (!sending) say(saved.item_key ? "保存しました。" : ""); return;}

@@ -104,6 +104,27 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
         write(w, saved, "finish", values={})
 
 
+def test_same_day_reassignment_rejects_stale_progress_and_finish_retry(desk):
+    other = start(desk)
+    current = start(desk)
+    target = current["visit"]["visit_id"]
+    staff = desk.staff("合成 代行", ["pharmacy.pharmacist"])
+    visits.update(desk.db, REGISTRY, target, {"staff_id": staff}, expected_version=current["visit"]["version"],
+                  actor=desk.pharmacist)
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        write(desk, current, "progress", to="departed")
+    fresh = read(desk, target)
+    assert fresh["visit"]["staff_id"] == staff and fresh["episode"] is None
+    ready = write(desk, fresh, "save", receipt="no", accompany={"state": "no", "absence": "schedule"})["run"]
+    done = write(desk, ready, "finish", values={"staff_id": staff})["run"]
+    assert done["visit"]["staff_id"] == staff and done["episode"]["phase"] == "visit_finished"
+    total = desk.db.total_changes
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        write(desk, ready, "finish", values={"staff_id": staff})
+    assert desk.db.total_changes == total
+    assert read(desk, other["visit"]["visit_id"]) == other
+
+
 def test_followup_is_read_once_after_each_change_and_failure_rolls_back(desk):
     run = start(desk)
     vid = run["visit"]["visit_id"]

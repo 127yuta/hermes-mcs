@@ -1617,6 +1617,18 @@ async function checkVisitPurposeHistory() {
       assert.equal(sends[0].request_key, "synthetic-request-0");
       assert.deepEqual(sends[0], sends[1]);
       assert.equal(saved.length, 1);
+      const actor = home.actor;
+      try {
+        sends.length = 0;
+        add.querySelector("input").value = "合成の再送を停止";
+        await add.onsubmit({preventDefault() {}});
+        home.actor = actor === 1 ? 2 : 1;
+        await add.onsubmit({preventDefault() {}});
+        assert.equal(sends.length, 1);
+        assert.equal(saved.length, 1);
+        assert.equal(add.querySelector("input").value, "");
+        assert.match(content(add), /訪問を開き直して/);
+      } finally {home.actor = actor;}
     } finally {Object.assign(sandbox, handlers);}
     assert.ok(button(form, "確かめた"));
     const box = run('el("div")');

@@ -1182,6 +1182,21 @@ async function checkRunResidualsInDraft() {
     ledger = [];
     box = await open();
     assert.ok(button(box, "残薬なし"));
+    const delayed = box.querySelector(".residual-counter");
+    answer = lost;
+    offline = true;
+    type(delayed.querySelector('[name="quantity"]'), "5");
+    await delayed.saveNow();
+    const total = writes.length;
+    let releaseRead;
+    sandbox.api = () => new Promise(resolve => {releaseRead = resolve;});
+    const checking = button(delayed, "保存できたか確かめる").onclick();
+    hc.actor = 2;
+    releaseRead({items: [], check: visit});
+    await checking;
+    assert.equal(writes.length, total, "a change of operator during the second read cannot resend the count");
+    assert.match(content(delayed), /再送を止めました/);
+    assert.equal(delayed.querySelector("input"), null);
   } finally {
     other.remove();
     finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
@@ -1776,6 +1791,30 @@ async function checkPharmacyRun() {
     begun.value = "";
     begun.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
     await tap("閉じる");
+    // A different staff assignment or a second visit on the same day may not take this editor over.
+    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8}]) {
+      run = {...sample, visit: {...sample.visit, ...change}};
+      await open();
+      assert.match(content(host), /訪問の進みを確認できませんでした/);
+      assert.equal(button(host, "訪問を終える"), null);
+      await tap("閉じる");
+    }
+    // The terminal lost its receipt. Show the state held by the ledger and leave the submit control disabled.
+    run = {...sample, missing: [], receipt: {...sample.receipt, state: "no"}};
+    await open();
+    await tap("訪問を終える");
+    const lostForm = button(host, "実施として記録").closest("form");
+    lostForm.querySelector('[name="staff_id"]').value = "1";
+    failure = "outcome_unknown";
+    run = {...run, visit: {...sample.visit, version: 4, status: "done"},
+      episode: {...sample.episode, phase: "visit_finished", version: 5}};
+    const attempts = writes.length;
+    await submit(lostForm);
+    assert.match(content(lostForm), /台帳ではこの訪問は実施済み/);
+    assert.ok(button(lostForm, "画面を読み直す"));
+    await submit(lostForm);
+    assert.equal(writes.length, attempts + 1);
+    await tap("閉じる");
     run = {supported: false, visit: sample.visit};
     await open();
     assert.match(document.activeElement.textContent, /1 .*3.*行く前/);
@@ -1786,6 +1825,8 @@ async function checkPharmacyRun() {
     hc.actor = 2;
     editor.refreshActor();
     assert.match(content(editor), /開き直して/);
+    assert.doesNotMatch(content(editor), /合成 花子|合成 一郎/);
+    assert.equal(editor.querySelector(".visit-run-stage"), null);
     assert.equal(uses.length, count);
   } finally {
     Object.assign(proto, attributeWrites);
