@@ -2789,12 +2789,12 @@ function syncPatientSort(kind) {
   }
 }
 function setScreen(key, options = {}) {
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options));
   const resolved = screenRequest(key, options);
   // Reopening Today from the menu or a collection warning must preserve a pending receipt.
   if (resolved.screen === "today" && hc.mode === "today" && hc.page?.querySelector(".hc-today")?.holdForRecord?.()) {
     return Promise.resolve(false);
   }
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => setScreen(key, options));
   if (pendingSnapshotGeneration) invalidateNavBadges();
   usePendingSnapshot();
   key = resolved.screen; options = resolved.options;
