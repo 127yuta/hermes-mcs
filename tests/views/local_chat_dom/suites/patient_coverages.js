@@ -102,7 +102,7 @@ async function checkRefusalsKeepInput(h) {
     assert.equal(h.posts.length, sent + 1, code);
     assert.equal(host.querySelector("form"), form, code);
     for (const [key, value] of Object.entries(ENTRY)) assert.equal(input(form, key).value, value, `${code}: ${key}`);
-    if (code === "version_conflict") assert.ok(button(form, "画面を読み直す"));
+    if (code === "version_conflict") assert.ok(button(form, "画面を更新する"));
     else assert.ok(content(form).includes(run("HC_ERRORS")[code]), code);
   }
 }

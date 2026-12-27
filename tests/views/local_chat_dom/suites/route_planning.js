@@ -794,7 +794,7 @@ async function checkRouteUnknownApply() {
       const message = panel.querySelector(".record-result");
       assert.ok(message?.hidden, "hide the receipt as well as the map while away");
       await visibility(false);
-      const read = () => find("画面を読み直す");
+      const read = () => find("画面を更新する");
       assert.ok(read(), "the lost write must still have a read-back after switching tabs");
       assert.equal(message.hidden, false);
       assert.match(content(message), /合成 代行.*反映できたか確認できません/);

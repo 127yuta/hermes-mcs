@@ -111,7 +111,7 @@ function buildLlmStatusPanel(current, {
   }
 
   const panel = modelObservationPanel(current, {path: "ops/llm.status", title: "24時間の通信", action: "稼働状況を更新",
-    loading: "通信記録を読み込んでいます…", failed: "稼働状況を取得できませんでした。「稼働状況を更新」で読み直せます。",
+    loading: "通信記録を読み込んでいます…", failed: "稼働状況を取得できませんでした。「稼働状況を更新」を押してください。",
     tone: "llm-status", contents: (data, open) => llmStatusContents(data, open, controls),
     onFailure: () => controls.results()});
   const controls = llmKeyControls(panel);

@@ -411,6 +411,8 @@
      "sectionRuntime",
      "setModal",
      "shortDate",
+     "visibleListAnchor",
+     "watchActionFocus",
      "watchVisibleArea",
      "workspaceFetch"
     ],
@@ -921,7 +923,8 @@
      "setBoardToolsActive",
      "setModal",
      "survivingListRow",
-     "visibleListAnchor"
+     "visibleListAnchor",
+     "watchActionFocus"
     ],
     "app.js": [
      "INITIAL_SNAPSHOT_NOTE",
@@ -1611,8 +1614,10 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "chip",
+     "connection",
      "el",
      "kv",
      "postTime",
@@ -1620,11 +1625,13 @@
      "reviewAction",
      "reviewDate",
      "reviewField",
-     "shortDate"
+     "shortDate",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
-     "channelIds"
+     "channelIds",
+     "hashParams"
     ],
     "record_forms.js": [
      "directoryKey",
@@ -1643,12 +1650,15 @@
     ],
     "homecare.js": [
      "adder",
+     "careScopeGuard",
+     "currentScreenHash",
      "hc",
      "longDay",
      "patientRef",
      "pickList",
      "recordActions",
      "sectionAdder",
+     "setScreen",
      "showHcPatient",
      "showNotice",
      "siteToday",

@@ -225,7 +225,7 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
           description: "訪問の実施状況は変わりません。", accept: "更新する", controls: note ? [note] : []},
         verify: result => result.record?.visit_id === visit.visit_id && result.record.version > read.version &&
           Object.keys(values).every(key => result.record.visit_tasks?.[key] === values[key]),
-        saved, staleNotice: "予定または保険の確認状況が変わりました。読み直してください。",
+        saved, staleNotice: "予定または保険の確認状況が変わりました。表示を更新してください。",
         // Reading the page again closes this visit, so keep the next step on screen until it is chosen.
         onResult: afterSave || note || origin ? ({record}) => {
           reset();
@@ -239,7 +239,7 @@ function visitTaskEditor(visit, read, reload, afterSave = null) {
             message = next.querySelector(".record-result");
           } else actions.controls.disabled = true;
           message.replaceChildren(...[el("p", saved), remaining(row => explainPatientScope(message, row.patient_id) || openVisitTasks(row, origin)), outstandingReturn(visit),
-            !afterSave && el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
+            !afterSave && el("button", "画面を更新する", "text-button", {type: "button", onclick: () => refreshAfterWrite(reload, false)})].filter(Boolean));
           message.focus();
         } : null};
     });
@@ -264,7 +264,7 @@ function visitTaskControl(visit, reload, afterSave = null) {
       const result = await api("hc/pharmacy/visit-tasks", {visit: visit.visit_id});
       if (!current()) return;
       if (result.visit_id !== visit.visit_id || result.patient_id !== visit.patient_id || result.version !== visit.version) {
-        content.replaceChildren(readProblem("予定が更新されました。読み直してから変更してください。", null, reload)); return;
+        content.replaceChildren(readProblem("予定が更新されました。表示を更新してから変更してください。", null, reload)); return;
       }
       content.replaceChildren();
       if (visit.status !== "cancelled" && !hc.readOnly) content.append(visitTaskEditor(visit, result, reload, afterSave));
@@ -352,7 +352,7 @@ function outstandingVisitTasks(date) {
   const task = group.querySelector("select"), method = payment.querySelector("select");
   const status = el("p", "", "hc-quiet"), narrowed = el("p", "", "state-note");
   const people = el("div", null, "work-checks day-staff", {role: "group", "aria-label": "一覧の担当"});
-  const results = el("div"), reload = el("button", "読み直す", "text-button", {type: "button"});
+  const results = el("div"), reload = el("button", "更新する", "text-button", {type: "button"});
   const heading = el("summary", OUTSTANDING_TITLE, "button");
   const box = el("details", null, "outstanding-visits", heading, status, narrowed, people,
     el("div", null, "work-fields", group, payment), results, reload);

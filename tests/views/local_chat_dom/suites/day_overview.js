@@ -86,7 +86,7 @@ async function checkTodayVisitLine() {
     await run("showToday()"); await tick();
     assert.match(content(line()), /今日の訪問予定を読み込めませんでした/, "an unresolved scope is not zero");
     home.scopeResolved = {patients: [], projects: []};
-    await button(line(), "訪問予定を読み直す").onclick(); await tick();
+    await button(line(), "訪問予定を更新する").onclick(); await tick();
     assert.match(content(line()), /今日の訪問予定はありません/);
   } finally {run("Date").now = realNow; Object.assign(sandbox, saved); Object.assign(home, before);}
 }

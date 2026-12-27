@@ -218,7 +218,7 @@ function rxDefaultCopy(patientId, readPart, writable, editor, origin) {
     const held = origin();
     slot.replaceChildren();
     if (!held) return; // The first page is still loading.
-    const retry = () => slot.replaceChildren(readProblem("直近の処方を確認できません。履歴を先頭から読み直してください。",
+    const retry = () => slot.replaceChildren(readProblem("直近の処方を確認できません。先頭から表示を更新してください。",
       null, () => writable() && held === origin() && refreshAfterWrite(held.reload, false)));
     if (held.unavailable) return retry();
     let source = held.source;

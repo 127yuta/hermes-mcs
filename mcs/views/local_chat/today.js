@@ -723,9 +723,10 @@ function noticeRow(card, row, undo) {
       else await hcPost("notice.ack", {values: choice}, {verify});
     } catch (error) {
       act.disabled = error.code === "outcome_unknown";
-      outcome.textContent = error.message || "記録できませんでした。";
+      outcome.textContent = act.disabled ? "保存結果を確認できませんでした。お知らせを更新して記録を確かめてください。" :
+        error.message || "記録できませんでした。";
       if (act.disabled) {
-        const reload = el("button", "お知らせを読み直す", "text-button");
+        const reload = el("button", "お知らせを更新する", "text-button");
         reload.onclick = () => loadNotices(card, {showAcked: undo, from: line});
         outcome.append(reload);
         if (document.activeElement === outcome) reload.focus();
@@ -1030,7 +1031,7 @@ function todayVisitLine(screenSignal, readHeader, show = () => {}) {
     show(null);
     label.textContent = "";
     line.replaceChildren(el("span", message, "state-note"),
-      el("button", "訪問予定を読み直す", "text-button", {type: "button", onclick: () => read()}));
+      el("button", "訪問予定を更新する", "text-button", {type: "button", onclick: () => read()}));
   }
   // The existing minute and foreground ticks move the clock without polling for patient data.
   line.updateVisit = () => {
@@ -1174,8 +1175,8 @@ function todayBoard(screenSignal, reread, origin) {
     try {await visitWork().advance(visit, to);}
     catch (error) {
       stale = BOARD_STALE.includes(error.code);
-      text = error.code === "version_conflict" ? "記録していません。訪問が変わったため、一覧を読み直しました。"
-        : error.code === "outcome_unknown" ? "記録できたか確認できません。読み直した一覧で確かめてください。"
+      text = error.code === "version_conflict" ? "記録していません。訪問が変わったため、一覧を更新しました。"
+        : error.code === "outcome_unknown" ? "記録できたか確認できません。更新後の一覧で確かめてください。"
           : "記録できていません。" + error.message;
     } finally {saving = rows.inert = false;}
     if (!current() || !box.isConnected) return;
@@ -1298,7 +1299,7 @@ function todayHeaderReads() {
 }
 
 async function showToday({focusRound = false, focusFilter = false, focusNotices = false, noticeTarget = null,
-                          focusQueue = false, focusUncounted = false, focusHeading = false} = {}, header = todayHeaderReads()) {
+                          focusQueue = false, focusUncounted = false, focusHeading = false, retryItem = null} = {}, header = todayHeaderReads()) {
   const current = hcTurn(), {signal} = current;
   // A patient opened from the board comes back to the board's own line, not to a notice.
   const boardTarget = noticeTarget?.row ? noticeTarget : null;
@@ -1721,9 +1722,20 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     updateQueue(() => finishList(data, reread));
   }
 
+  // A failed return belongs to the retry on this screen, never to a later visit to Today.
+  let retryButton, resumeItem;
+  function itemReadProblem(label, error) {
+    const problem = readProblem(label, error, () => {
+      if (!current() || !host.isConnected || !problem.isConnected) return;
+      return showToday({retryItem: resumeItem && sameReader() && sameScope() ? resumeItem : null});
+    });
+    retryButton = problem.querySelector("button");
+    return problem;
+  }
+
   function finishList(data, reread) {
     // A failed re-read is said so, and the pages to read stay as they were for the next try.
-    if (reread) list.append(readProblem("続きを読み直せませんでした。", reread, showToday));
+    if (reread) list.append(itemReadProblem("続きを更新できませんでした。", reread));
     else if (sameReader()) place.pages = pages;
     // A snapshot from before the follow-up table existed has not computed them yet: that is not "none found".
     if (data.computed === false) list.append(el("p", "確認項目はまだ集計されていません。次の更新の後に表示されます。", "empty"));
@@ -1793,15 +1805,32 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (returning && total != null) focusReturnedNotice(notices, noticeTarget);
     else focusNoticeTitle(notices, true);
   });
+  const opened = !noticeJump && !focusRound && !focusFilter && !focusQueue && !focusUncounted &&
+    (place.opened || retryItem);
+  const sameScope = opened && careScopeGuard();
+  let finishFocus, canReturn = false;
+  if (opened) {
+    place.opened = null;
+    // Start just after navigation itself focuses the page heading.
+    Promise.resolve().then(() => {
+      const active = document.activeElement;
+      if (current() && focusUntouched() && !active?.matches?.("input, textarea, select")) {
+        finishFocus = watchActionFocus(active, {reading: true, owner: host});
+      }
+    });
+  }
   let loaded = false;
   try {await load(); loaded = true;}
   catch (error) {
     if (!current()) return;
     const pending = error?.initialSnapshotPending || (initialSnapshotPending() && error?.code === "snapshot_unavailable");
     updateQueue(() => list.replaceChildren(pending ? el("p", INITIAL_SNAPSHOT_NOTE, "empty", {role: "status"})
-      : readProblem("確認項目を読み込めませんでした。", error, showToday)));
+      : itemReadProblem("確認項目を読み込めませんでした。", error)));
   }
-  finally {updateQueue(() => loading.remove());}
+  finally {
+    canReturn = finishFocus?.();
+    updateQueue(() => loading.remove());
+  }
   if (!current()) return;
   if (noticeJump) return noticeJump;
   // Opened from a count of rooms with posts not yet collected. A failed read already says so in the list.
@@ -1818,14 +1847,16 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
       tools.open = true;
       filter.focus();
     } else roundStart.focus();
-  } else if (!focusRound && !focusFilter && !focusQueue && place.opened && host.isConnected && sameReader()) {
-    // Back from an opened item: its line takes focus again, once. One that has since left the list hands focus to the
-    // first line. Focus the person moved into this screen, or into a field, while it loaded is left where it is.
-    const opened = place.opened, active = document.activeElement;
-    place.opened = null;
-    if (active && active !== document.body && (host.contains(active) || active.matches?.("input, textarea, select"))) return;
+  } else if (canReturn && sameReader() && sameScope() && !place.opened) {
     const cards = [...list.querySelectorAll(".card")].filter(row => row.dataset.todayItem);
-    const card = cards.find(row => row.dataset.todayItem === opened) || cards[0];
+    const match = cards.find(row => row.dataset.todayItem === opened);
+    if (!match && retryButton) {
+      resumeItem = opened;
+      retryButton.focus();
+      return;
+    }
+    // Only a complete read can tell us the item is gone.
+    const card = match || (cursor ? null : cards[0]);
     const head = card?.querySelector(".work-item-head");
     if (head) {head.focus({preventScroll: true}); head.scrollIntoView?.({block: "center"});}
   }

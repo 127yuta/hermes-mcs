@@ -435,7 +435,7 @@ async function checkDrugTimelineKeepsOpenInquiry() {
     finish();
     await read;
     assert.equal(body.querySelector("textarea"), input, "a read started before typing must keep the answer");
-    assert.ok(button(body, "薬の年表を読み直す"));
+    assert.ok(button(body, "薬の年表の表示を更新する"));
     await toggle.onclick();
     assert.equal(reviewed, 1);
     assert.equal(body.querySelector("textarea"), input, "cancelling the close keeps this inquiry");
@@ -446,11 +446,11 @@ async function checkDrugTimelineKeepsOpenInquiry() {
     await settle();
     assert.ok(!body.inert);
     assert.equal(h.requests.length, 2, "a save outside the timeline defers the read while editing");
-    await button(body, "薬の年表を読み直す").onclick();
+    await button(body, "薬の年表の表示を更新する").onclick();
     assert.equal(body.querySelector("textarea"), input);
     assert.equal(input.value, "入力中の合成回答");
     discard = true;
-    await button(body, "薬の年表を読み直す").onclick();
+    await button(body, "薬の年表の表示を更新する").onclick();
     await settle();
     assert.equal(body.querySelector("textarea"), null);
     assert.equal(h.requests.length, 3);

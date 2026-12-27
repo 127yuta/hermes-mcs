@@ -1,7 +1,7 @@
 "use strict";
 // A pharmacist's own day in place of a calculated one. It is never overwritten: the saved day is taken back first.
 const SUPPLY_DATES = {next: "次回処方の見込み", runout: "薬が切れる見込み"};
-const SUPPLY_STALE = "処方か補正が変わりました。保存していません。画面を読み直してください。";
+const SUPPLY_STALE = "処方か補正が変わりました。保存していません。画面を更新してください。";
 const canCorrectSupply = () => canConfirmClinical() && rxProfession();
 const supplySource = source => [`${longDay(source.issued_on)}の処方`, source.institution || "処方元の記録なし", source.department]
   .filter(Boolean).join("　");

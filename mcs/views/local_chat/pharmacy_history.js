@@ -311,7 +311,7 @@ function rxCopyButtons(rx, reload) {
       const info = await api("hc/pharmacy/prescription-copy", params);
       if (info.version !== rx.version || info.prescription_id !== rx.prescription_id ||
           info.patient.patient_id !== rx.patient_id || !info.digest) {
-        return {stale: true, notice: "処方が変わりました。最新の記録を読み直してから写してください。"};
+        return {stale: true, notice: "処方が変わりました。表示を更新して最新の記録を確認してから写してください。"};
       }
       const fields = [patientRef(info.patient), ...rxIdentity(rx).slice(1, 3)];
       if (rx.voided_at) fields.push(["状態", `取消し済み（${rxVoidKinds()[rx.void_kind]}）`]);
@@ -325,7 +325,7 @@ function rxCopyButtons(rx, reload) {
         review: {title: "患者名を含めて写しますか？", fields,
           description: "端末のクリップボードに写します。貼り付け先を確認してください。出力したことは記録に残ります。",
           controls: format === "full" ? [rxTable(rx.lines, rx, format)] : [], accept: "患者名を含めて写す"},
-        progress: "出力を記録しています…", staleNotice: "確認中に内容が変わりました。出力を止めました。最新の記録を読み直してください。",
+        progress: "出力を記録しています…", staleNotice: "確認中に内容が変わりました。出力を止めました。画面を更新して最新の記録を確認してください。",
         onResult: delivered};
     });
   };
@@ -357,7 +357,7 @@ function rxDraftFrom(rx, reload) {
   go.onclick = async () => {
     if (go.disabled) return;
     const selected = ledgerPatient(rx.patient_id), id = selected?.patient_id;
-    if (!id || !scopeAllowsPatient(id)) {note.textContent = "患者を確認できません。台帳を読み直してください。"; return;}
+    if (!id || !scopeAllowsPatient(id)) {note.textContent = "患者を確認できません。台帳の表示を更新してください。"; return;}
     const actor = hc.actor;
     if (!actor) {note.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     go.disabled = true;
@@ -366,7 +366,7 @@ function rxDraftFrom(rx, reload) {
       const {patient} = await api("hc/patient", {patient: id});
       if (!box.isConnected || actor !== hc.actor) return;
       if (!rxPatientMatches(selected, patient)) {
-        note.textContent = "患者の情報が変わりました。台帳を読み直してください。"; return;
+        note.textContent = "患者の情報が変わりました。台帳の表示を更新してください。"; return;
       }
       const draft = {...rx, prescription_id: null, issued_on: "", period_confirmed_at: null, period_confirmed_by: null,
         lines: rx.lines.map(line => ({...line, started_on: null, ended_on: null}))};
@@ -508,7 +508,7 @@ function rxVisitCandidates(rx, reload) {
       }
       if (data.prescription_id !== rx.prescription_id || data.patient_id !== rx.patient_id ||
           !Number.isInteger(data.version) || data.version !== rx.version) {
-        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録を読み直してください。", null, reload));
+        result.replaceChildren(readProblem("処方と候補を照合できませんでした。処方の記録の表示を更新してください。", null, reload));
         return;
       }
       const start = data.first_dosing_day ? dayLabel(data.first_dosing_day) : "未定";
@@ -533,7 +533,7 @@ function rxVisitCandidates(rx, reload) {
       if (turn !== now || !box.isConnected) return;
       status.textContent = "";
       if (["version_conflict", "prescription_voided", "not_found"].includes(error?.code)) {
-        result.replaceChildren(readProblem("処方が変更または取り消された可能性があります。処方の記録を読み直してください。", null, reload));
+        result.replaceChildren(readProblem("処方が変更または取り消された可能性があります。処方の記録の表示を更新してください。", null, reload));
       } else {
         result.replaceChildren(readProblem("訪問候補を読み込めませんでした。", error, load));
       }
@@ -642,7 +642,7 @@ function rxSourceManagement(readPart = api) {
             fields: [["範囲", "事業所全体"], [undo ? "戻す表記" : "まとめる表記", name(from)],
               [undo ? "今のまとめ先" : "まとめ先", name(into)]],
             reason: {label: undo ? "戻す理由（必須）" : "まとめる理由（必須）", limit: 200}, accept: label},
-          failure: error => error.code === "invalid_fields" ? "処方元の組み合わせを変更できません。画面を読み直して候補を確認してください。" : error.message,
+          failure: error => error.code === "invalid_fields" ? "処方元の組み合わせを変更できません。画面を更新して候補を確認してください。" : error.message,
           saved: undo ? "処方元を分けて戻しました。" : "処方元をまとめました。"});
         actions.controls.append(pair, go);
         return actions.box;

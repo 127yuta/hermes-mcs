@@ -16,9 +16,9 @@ const DT_DERIVATION = {entered_end: "入力された終了日", started_days: "�
 const DT_COMPARE_COLUMNS = 6;
 const DT_NEAR_VISIT_DAYS = 14;
 Object.assign(HC_ERRORS, {
-  drug_already_linked: "この2つの薬はすでに同じ行に結ばれています。年表を読み直してください。",
+  drug_already_linked: "この2つの薬はすでに同じ行に結ばれています。年表を更新してください。",
   already_cancelled: "すでに取り消されています。最新の記録を確認してください。",
-  cause_already_linked: "この記録はすでにこの処方のきっかけとして結ばれています。年表を読み直してください。",
+  cause_already_linked: "この記録はすでにこの処方のきっかけとして結ばれています。年表を更新してください。",
 });
 // What the context row lays over the bars: visits with their purpose, inquiries with their kind and whether the
 // result is confirmed, dispensing changes with their reason. Each is named in words, never by colour alone.
@@ -607,7 +607,7 @@ function dtReadNearInquiries(view, rx, near, joined, listed) {
   const status = el("div", null, "", {"aria-live": "polite"});
   // Only this prescription's candidate list will be replaced. Keep its original read button and cut notice.
   const defer = () => {
-    const reason = view.held() ? "先に薬の年表を読み直してください。" :
+    const reason = view.held() ? "先に薬の年表の表示を更新してください。" :
       hasEditors(listed) ? "未保存の入力があるため、候補の更新を保留しました。入力を保存するか破棄してから、もう一度読み込んでください。" : "";
     if (reason) status.replaceChildren(el("p", reason));
     return !!reason;
@@ -693,7 +693,7 @@ function dtCauseEntry(view, cause) {
       if (view.current()) view.reload();
     } catch (error) {
       if (!view.current()) return;
-      const text = error.code === "already_cancelled" ? "このきっかけはすでに外されています。年表を読み直してください。" : error.message;
+      const text = error.code === "already_cancelled" ? "このきっかけはすでに外されています。年表を更新してください。" : error.message;
       problem.replaceChildren(el("p", text, "state-note", {role: "alert"}));
     }
   });
@@ -719,7 +719,7 @@ function dtCauseJoin(view, rx, target, name) {
       if (view.current()) view.reload();
     } catch (error) {
       if (!view.current()) return;
-      const text = error.code === "version_conflict" ? "確かめた後に、処方か結ぶ記録が変わりました。年表を読み直してから、もう一度確かめてください。" : error.message;
+      const text = error.code === "version_conflict" ? "確かめた後に、処方か結ぶ記録が変わりました。年表を更新してから、もう一度確かめてください。" : error.message;
       problem.replaceChildren(el("p", text, "state-note", {role: "alert"}));
     }
   });
@@ -837,7 +837,7 @@ function dtLinkAction(view, row, item) {
       if (view.current()) view.reload(item.drug_key);
     } catch (error) {
       if (!view.current()) return;
-      const text = error.code === "version_conflict" ? "確かめた後に、結んだ薬の記録が変わりました。年表を読み直してから、もう一度確かめてください。" : error.message;
+      const text = error.code === "version_conflict" ? "確かめた後に、結んだ薬の記録が変わりました。年表を更新してから、もう一度確かめてください。" : error.message;
       problem.replaceChildren(el("p", text, "state-note", {role: "alert"}));
     }
   });
@@ -870,7 +870,7 @@ function dtLinks(view) {
           if (view.current()) view.reload(link.a.key);
         } catch (error) {
           if (!view.current()) return;
-          const text = error.code === "already_cancelled" ? "この結びはすでに外されています。年表を読み直してください。" : error.message;
+          const text = error.code === "already_cancelled" ? "この結びはすでに外されています。年表を更新してください。" : error.message;
           problem.replaceChildren(el("p", text, "state-note", {role: "alert"}));
         }
       });
@@ -991,7 +991,7 @@ function drugTimeline(patientId, current, readPart = api) {
       if (turn !== generation || !current()) return;
       // Keep the last drawn timeline and its period; the failure sits above it with its own retry.
       restorePeriod();
-      failure.replaceChildren(readProblem(changedSource ? changedSource + "が変わった後の年表を読み込めませんでした。表示中の年表は古いため、読み直すまで操作できません。"
+      failure.replaceChildren(readProblem(changedSource ? changedSource + "が変わった後の年表を読み込めませんでした。表示中の年表は古いため、更新するまで操作できません。"
         : "年表を読み込めませんでした。", error, () => load(end, focusTo, focusKey, months)));
     } finally {
       if (turn === generation) {
@@ -1029,7 +1029,7 @@ function drugTimeline(patientId, current, readPart = api) {
       if (!current() || turn !== generation || !allowed()) return;
       const changed = error.code === "version_conflict";
       if (changed) hold("記録");
-      problem.replaceChildren(readProblem(changed ? "表示した後に処方・訪問・不在・照会・調剤方法・結んだ薬・きっかけの記録が変わったため、印刷を止めました。年表を読み直してから印刷してください。"
+      problem.replaceChildren(readProblem(changed ? "表示した後に処方・訪問・不在・照会・調剤方法・結んだ薬・きっかけの記録が変わったため、印刷を止めました。年表を更新してから印刷してください。"
         : "印刷の準備ができませんでした。", changed ? null : error, () => load(state.end, print)));
     } finally {
       print.removeAttribute("aria-busy");
@@ -1060,7 +1060,7 @@ function drugTimeline(patientId, current, readPart = api) {
     if (!opened) return;
     if (shown) hold("処方");
     load(state.end);
-    if (shown && reading) status.textContent = "処方が変わったため、年表を読み直しています…";
+    if (shown && reading) status.textContent = "処方が変わったため、年表を更新しています…";
   };
   return box;
 }

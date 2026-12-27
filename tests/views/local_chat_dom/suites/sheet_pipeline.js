@@ -420,7 +420,8 @@ async function checkCommunications() {
     const latest = {version: 3, digest: "c".repeat(64)};
     let answer = page;
     const clash = await show(() => answer), refused = [];
-    sandbox.reviewAction = async () => true;
+    let discard;
+    sandbox.reviewAction = async request => {discard = request.accept; return true;};
     sandbox.hcPost = async (_op, data) => {
       refused.push(JSON.parse(JSON.stringify(data.expected)));
       document.activeElement = document.body;
@@ -437,11 +438,12 @@ async function checkCommunications() {
     fill(spoken);
     answer = {...page, items: [{...told, current: latest}], choices: {...page.choices, subjects: [{...subject, ...latest}]}};
     await form.onsubmit({preventDefault() {}}); await settle();
-    assert.match(content(clash), /このままでは保存できません。読み直してください/);
-    assert.equal(document.activeElement, button(clash, "伝える内容を読み直す"), "the way on has the focus, not the refusal below the form");
+    assert.match(content(clash), /このままでは保存できません。表示を更新してください/);
+    assert.equal(document.activeElement, button(clash, "伝える内容の表示を更新する"), "the way on has the focus, not the refusal below the form");
     document.activeElement = document.body;
     assert.doesNotMatch(content(clash), /入力を保存するか/, "saving again would be refused again");
-    button(clash, "伝える内容を読み直す").onclick(); await settle();
+    button(clash, "伝える内容の表示を更新する").onclick(); await settle();
+    assert.equal(discard, "入力を破棄して更新");
     assert.notEqual(find(clash, node => node.tagName === "form"), form);
     form = find(clash, node => node.tagName === "form");
     assert.equal(document.activeElement, form.parentNode, "the focus continues at the part that was read again");
@@ -459,12 +461,12 @@ async function checkCommunications() {
       answer = {...page, items: [{...told, current: latest}]};
       await form.onsubmit({preventDefault() {}}); await settle();
       assert.deepEqual(refused[index], version);
-      assert.match(content(asked), /このままでは保存できません。読み直してください/);
-      assert.equal(document.activeElement, button(asked, "確認する内容を読み直す"));
+      assert.match(content(asked), /このままでは保存できません。表示を更新してください/);
+      assert.equal(document.activeElement, button(asked, "確認する内容の表示を更新する"));
       assert.equal(asked.querySelector(".draft-refresh").scrollOptions.block, "nearest");
       assert.doesNotMatch(content(asked), /入力を保存するか/);
       document.activeElement = document.body;
-      button(asked, "確認する内容を読み直す").onclick(); await settle();
+      button(asked, "確認する内容の表示を更新する").onclick(); await settle();
       assert.doesNotMatch(content(asked), /このままでは保存できません/);
       assert.equal(document.activeElement.tagName, "h4");
       assert.equal(document.activeElement.parentNode.dataset.handed, "communication-7", "the focus continues at the same record");
@@ -510,7 +512,7 @@ async function checkCommunications() {
       button(busy, "この確認を打ち消す").onclick(); await settle();
       assert.match(content(busy), /伝達と確認の再表示を保留しています/);
       list = () => page;
-      const again = button(busy, "伝達と確認を読み直す");
+      const again = button(busy, "伝達と確認の表示を更新する");
       document.activeElement = again;
       again.onclick(); await settle();
       assert.equal(find(busy, node => node.tagName === "form"), null, "the list was drawn again");
@@ -791,13 +793,13 @@ async function checkSheetRereadKeepsContent() {
     };
     answer = async () => ({patient: {patient_id: 7}});
     await run("drawPatient")(7, "sheet", () => false);
-    for (const read of [() => stamp.reread(), () => button(stamp, "読み直す").onclick()]) {
+    for (const read of [() => stamp.reread(), () => button(stamp, "更新する").onclick()]) {
       open();
       answer = async () => {throw new Error("合成の通信失敗");};
       await read(); await settle();
       assert.match(content(page), /合成の患者情報/, "a failed read keeps the shown sheet");
       assert.match(content(stamp), /時点の内容[\s\S]*最新の内容を読み込めませんでした。/);
-      assert.equal(button(stamp, "読み直す").getAttribute("aria-disabled"), null);
+      assert.equal(button(stamp, "更新する").getAttribute("aria-disabled"), null);
     }
     assert.deepEqual([drawn.length, invalidated], [0, 0]);
     let finish;

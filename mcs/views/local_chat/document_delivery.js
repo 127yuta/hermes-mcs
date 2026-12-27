@@ -4,7 +4,7 @@
 // Handing a document over is recorded as a fact; nothing here sends it anywhere.
 const DOCUMENT_PRINT_NOTE = "出力の記録を残してから印刷画面を開きます。印刷を取り消しても記録は残ります。" +
   "PDF にするときは、印刷画面の送信先で「PDF に保存」を選びます（Chrome の場合）。";
-const DOCUMENT_CHANGED = "表示の後に文書が変わりました。読み直してから、もう一度操作してください。";
+const DOCUMENT_CHANGED = "表示の後に文書が変わりました。表示を更新してから、もう一度操作してください。";
 
 // A confirmed version answer (document-version, an output) for the document `shown` names, whole enough to print.
 function documentVersionOf(shown, record) {
@@ -202,7 +202,7 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
     if (moved) {notice.hidden = false; notice.textContent = DOCUMENT_VERSION_MOVED;}
     return moved;
   };
-  // After a save, and from 「画面を読み直す」 after a refusal: the confirmed version is read again and the controls come back.
+  // After a save, and after a refusal: the confirmed version is read again and the controls come back.
   // The focus moves to the list, where the record just made now stands; when another version became the target, it
   // stays on the notice that says so, next to the form to check again.
   const action = recordActions("提供の記録", async () => {
@@ -252,7 +252,8 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
           ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
         description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
         failure: documentProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
-        staleNotice: "確認中に文書が変わりました。記録していません。「画面を読み直す」で確定版を読み直してください。入力は残ります。"};
+        staleAction: "確定版の表示を更新する",
+        staleNotice: "今回は記録を追加していません。「確定版の表示を更新する」を押してください。入力は残ります。"};
     }, {guard: patientWriteGuard(record.patient_id)});
   };
   root.append(form);

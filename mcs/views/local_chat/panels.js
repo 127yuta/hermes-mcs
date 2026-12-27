@@ -315,7 +315,7 @@ function sideCard(key, title, project, {signal, current}, previews = null) {
     if (!items.length) body.append(el("p", view.empty || "表示できる記録はありません。", "side-note"));
     if (items.length > sideLimit || view.more || view.pages > 1) body.append(el("p", "続きは「すべて見る」で表示します。", "side-note"));
     if (view.notes?.length) body.append(panelNotes(view.notes));
-  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」で読み直してください。", "state-note"));});
+  }).catch(() => {if (current()) body.replaceChildren(el("p", "取得できませんでした。「すべて見る」か「更新」を押してください。", "state-note"));});
   return [card(title, [body], {actions: [all]}), loaded];
 }
 wideRail?.addEventListener?.("change", () => {if (wideRail.matches && state.project && state.sideProject !== state.project) loadSideStatus();});

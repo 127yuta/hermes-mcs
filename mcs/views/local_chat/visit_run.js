@@ -35,7 +35,7 @@ function visitPreparationPosts(patientId, patient, active) {
   const problem = () => {
     const notice = readProblem("投稿を確認できませんでした。");
     // A retained busy button would block departure as an unsaved edit. Replace it synchronously.
-    const retry = el("button", "投稿だけ読み直す", "text-button", {type: "button", onclick: () => {
+    const retry = el("button", "投稿だけ更新する", "text-button", {type: "button", onclick: () => {
       if (document.activeElement === retry) summary.focus({preventScroll: true});
       return load();
     }});
@@ -124,7 +124,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (!start.isConnected) return;
       start.disabled = !sameVisit();
       start.textContent = start.disabled ? "訪問予定を更新してください" :
-        opened ? "開いている訪問を閉じてから読み直す" : "訪問予定を読み直す";
+        opened ? "開いている訪問を閉じてから更新する" : "訪問予定を更新する";
     };
     const setCompleting = (pending, locked = false) => {
       completing = pending;
@@ -154,7 +154,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       }
       // Input kept elsewhere can hold the reading back. A visit that is done is then read again from here, not started again.
       if (completed) {
-        start.textContent = "訪問予定を読み直す";
+        start.textContent = "訪問予定を更新する";
         start.onclick = () => !start.disabled && readBack(true);
       }
       start.focus();
@@ -198,7 +198,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       settling?.disconnect();
       for (const part of body.querySelectorAll(".visit-run-stage")) part.inert = true;
       foot.replaceChildren(status);
-      status.textContent = text + " 訪問予定を読み直して開き直してください。";
+      status.textContent = text + " 訪問予定を更新して開き直してください。";
     };
     root.classList.add("actor-restricted");
     root.refreshActor = () => {if (!current()) stop("操作者か表示範囲が変わりました。");};
@@ -530,8 +530,8 @@ function visitRunCarryovers(visit, current, preview = false) {
             if (!current() || !label.isConnected) return;
             input.checked = false;
             if (["outcome_unknown", "version_conflict"].includes(error.code)) {
-              status.textContent = "保存結果を確認できません。申し送りを読み直してください。";
-              status.append(el("button", "申し送りを読み直す", "text-button", {type: "button", onclick: load}));
+              status.textContent = "保存結果を確認できません。「申し送りの表示を更新する」を押して確かめてください。";
+              status.append(el("button", "申し送りの表示を更新する", "text-button", {type: "button", onclick: load}));
             } else {
               input.disabled = false;
               status.textContent = "申し送りを保存できていません。" + error.message;

@@ -243,7 +243,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     if (onPatient?.(patient) === false) {
       reads.cancel();
       notice.ready = false;
-      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳を読み直してください。", "state-note"));
+      notice.replaceChildren(el("span", "患者の情報が変わりました。台帳の表示を更新してください。", "state-note"));
       return;
     }
     notice.updateFor(patientId, patient.allergies ?? undefined);
@@ -258,7 +258,7 @@ function prescriptionAllergies(patientId, initial, onPatient) {
     }
     if (!Array.isArray(allergies?.items)) {
       notice.replaceChildren(el("span", "アレルギー・副作用歴を読み込めませんでした。", "state-note"),
-        el("button", "読み直す", "text-button", {type: "button", onclick: load}));
+        el("button", "更新する", "text-button", {type: "button", onclick: load}));
       return;
     }
     notice.ready = true;

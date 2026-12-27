@@ -172,7 +172,7 @@ function suggestionRow(item, reasons, current, reload, decided) {
         description: source ? compare : "採用すると台帳に反映されます。",
         ...(decision && {collect: decision.collect}), accept: "採用して記録に反映"},
       // An edited post stays edited: reading the screen again does not make this candidate adoptable.
-      staleNotice: stay && "候補を作った後に投稿か記録が変わったため、保存していません。画面を読み直しても採用できないときは、患者や施設の画面から記録してください。",
+      staleNotice: stay && "候補を作った後に投稿か記録が変わったため、保存していません。画面を更新しても採用できないときは、患者や施設の画面から記録してください。",
       onResult: data => decided(row, item, data, `採用して記録に反映しました。${stay?.op === "absence.end" ? AFTER_RETURN : ""}`)};
   });
   reject.onclick = () => {

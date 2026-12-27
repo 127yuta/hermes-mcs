@@ -232,7 +232,7 @@ async function checkSupplyCorrection() {
     assert.match(JSON.stringify(h.reviews[0].fields), /いまの計算日.*2026年7月14日.*新しい日付.*2026年7月10日/);
     assert.equal(form.querySelector('[name="reason"]').value, "合成の理由", "a refused correction keeps its input");
     assert.equal(form.querySelector('[name="date"]').value, "2026-07-10");
-    assert.match(content(form), /保存していません[\s\S]*画面を読み直す/);
+    assert.match(content(form), /保存していません[\s\S]*画面を更新する/);
     h.home.staff[0].qualifications = [];
     node.refreshActor();
     assert.ok(node.hidden, "only a pharmacist sees it");
@@ -257,7 +257,7 @@ async function checkSupplyCorrectionTakenBack() {
     await button(node, "補正を取り消す").onclick(); await settle();
     assert.deepEqual(JSON.parse(JSON.stringify(h.posts)), [["pharmacy/supply.clear", {id: 9, expected_version: 2}]]);
     assert.match(JSON.stringify(h.reviews[0].fields), /2026年7月10日.*取り消した後.*2026年7月14日/);
-    assert.match(content(node), /保存していません[\s\S]*画面を読み直す/);
+    assert.match(content(node), /保存していません[\s\S]*画面を更新する/);
   });
 }
 
@@ -292,7 +292,7 @@ async function checkSupplyObserved() {
     assert.equal(op, "pharmacy/supply.adjust");
     assert.deepEqual([body.kind, body.date, body.basis_prescription, body.expected_basis_version, body.observation,
       body.expected_observation_version], ["next", "2026-07-21", 1, 3, 7, 2]);
-    assert.match(content(node), /保存していません[\s\S]*画面を読み直す/);
+    assert.match(content(node), /保存していません[\s\S]*画面を更新する/);
     const correction = {adjustment_id: 9, version: 1, adjusted_on: "2026-07-21", reason: "合成"};
     const done = observed(4, [source(1, {observed: counted(), dates: {next: dated("2026-07-14", correction),
       runout: dated("2026-07-14", correction)}})], () => {});

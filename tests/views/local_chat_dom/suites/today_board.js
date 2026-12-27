@@ -477,7 +477,7 @@ async function checkOpenContactsNamedOnce() {
       assert.match(content(panel()), /訪問前の連絡の再表示を保留しています/);
       assert.match(content(notices()), /台帳のお知らせ 5件/, "a visit moved to a later day is in the notices meanwhile");
     } finally {track(draft, false);}
-    await button(panel(), "訪問前の連絡を読み直す").onclick(); await settle();
+    await button(panel(), "訪問前の連絡の表示を更新する").onclick(); await settle();
     assert.match(content(panel()), /連絡が未確定の訪問 3件/);
     assert.deepEqual([...named()].sort(), moved, "it left the list and stays in the notices");
   });

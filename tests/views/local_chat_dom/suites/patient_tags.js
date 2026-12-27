@@ -111,7 +111,7 @@ async function checkRefusedSave() {
     assert.equal(form.querySelector(".state-note").dataset.tone, undefined);
     assert.equal(button(form, "保存").disabled, true, "an old choice is not sent again");
     document.activeElement = document.body;
-    await button(form, "タグを読み直す").onclick(); await settle();
+    await button(form, "タグを更新する").onclick(); await settle();
     assert.equal(document.activeElement, box.querySelector("input"), "the focus continues at the new choices");
     assert.equal(h.asked.length, 3);
     assert.ok(!button(box, "保存").disabled);

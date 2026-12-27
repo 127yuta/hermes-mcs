@@ -509,7 +509,7 @@ function dayOutputForm(date, selectAll = null) {
       fieldset.focus();
     }
   };
-  const reload = el("button", "訪問一覧を読み直す", "button", {type: "button"});
+  const reload = el("button", "訪問一覧を更新する", "button", {type: "button"});
   reload.onclick = () => changeScheduleDay(date);
   const encodingField = el("label", "CSVの文字コード", null, encoding);
   report.onchange = () => {
@@ -1165,14 +1165,14 @@ async function changeVisit(visit, button, status, reload) {
   } catch (error) {
     if (!onDay()) return;
     locked = error.code === "outcome_unknown" || error.code === "version_conflict";
-    const message = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。最新の予定を読み直してください。" :
+    const message = error.code === "version_conflict" ? "確認中に予定が変わった可能性があります。変更は保存していません。「予定を更新する」を押して確かめてください。" :
       error.fields?.includes("companions") ? COMPANION_BUSY : error.message;
     if (!button.isConnected) {
-      showNotice(message, "warn", {label: "予定を読み直す", current: onDay, run: reload});
+      showNotice(message, "warn", {label: "予定を更新する", current: onDay, run: reload});
       return;
     }
     status.textContent = message;
-    if (locked) status.append(el("button", "予定を読み直す", "text-button", {type: "button", onclick: reload}));
+    if (locked) status.append(el("button", "予定を更新する", "text-button", {type: "button", onclick: reload}));
   } finally {
     clearSlots();
     button.disabled = locked;
@@ -1507,12 +1507,12 @@ function dayTools(date) {
   const draft = (meeting, ids, start, end) => {
     const details = form.querySelector(meeting ? ".day-conference" : ".day-staff-event");
     const entry = meeting ? details : details?.querySelector("form");
-    if (!entry || hc.readOnly) return {error: "入力欄を開けません。訪問予定を読み直してください。"};
+    if (!entry || hc.readOnly) return {error: "入力欄を開けません。訪問予定を更新してください。"};
     if (hasEditors(form) || form.querySelector('[aria-busy="true"]')) {
       return {error: "入力中の予定があります。「時間表・予定追加」から内容を確認してください。"};
     }
     const target = entry.fillSlot(ids, start, end);
-    if (!target) return {error: "職員を確認できませんでした。訪問予定を読み直してください。"};
+    if (!target) return {error: "職員を確認できませんでした。訪問予定を更新してください。"};
     form.closest(".event-add").revealField();
     details.open = true;
     return {target, details};

@@ -334,13 +334,13 @@ async function checkScheduleDraft(root, filter, row) {
     assert.ok(sandbox.hasEditors(root));
     await button(root, "予定を保存").onclick();
     assert.equal(writes, 2);
-    await button(root, "画面を読み直す").onclick();
+    await button(root, "画面を更新する").onclick();
     assert.equal(dialogs.at(-1), "未保存の入力があります");
     assert.equal(date.value, "2026-11-23");
     assert.ok(sandbox.hasEditors(root));
     assert.deepEqual(opened, [8]);
     discard = true;
-    await button(root, "画面を読み直す").onclick();
+    await button(root, "画面を更新する").onclick();
     assert.deepEqual(opened, [8, 8]);
     assert.equal(sandbox.hasEditors(root), false);
     const another = (await openSchedule(root)).querySelector("input");

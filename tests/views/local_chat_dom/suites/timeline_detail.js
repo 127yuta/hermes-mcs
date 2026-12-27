@@ -121,7 +121,7 @@ async function checkReplyDetailSelection() {
       if (kind === "evidence") return new Promise(resolve => {release = resolve;});
       assert.equal(kind, "thread");
       tries++;
-      if (mode === "threadFailed" && tries === 1) throw new Error("合成の返信取得エラー");
+      if (mode === "threadFailed" && tries <= 2) throw new Error("合成の返信取得エラー");
       return {project_id: mode === "wrongRoom" ? 102 : 101, items: [row(43)]};
     };
     const opening = run("openDetail")(posted);
@@ -133,13 +133,104 @@ async function checkReplyDetailSelection() {
     await opening;
     if (mode === "threadFailed") {
       assert.match(content(detail), /合成の元の投稿[\s\S]*返信を取得できませんでした/);
-      await button(detail, "もう一度読み込む").onclick();
-      assert.equal(tries, 2);
+      const firstRetry = button(detail, "もう一度読み込む");
+      // A short panel can scroll by itself when the error is replaced with a single line and back.
+      const feedback = firstRetry.parentNode.parentNode;
+      const replace = feedback.replaceChildren.bind(feedback);
+      feedback.replaceChildren = (...nodes) => {
+        replace(...nodes);
+        byId("detail").scrollTop = feedback.querySelector("button") ? 320 : 200;
+      };
+      const second = firstRetry.onclick();
+      assert.equal(document.activeElement.textContent, "返信");
+      assert.equal(document.activeElement.tabIndex, 0, "the modal's Tab order includes the focused heading");
+      await second;
+      const retry = button(detail, "もう一度読み込む");
+      assert.notEqual(retry, firstRetry);
+      assert.equal(document.activeElement, retry);
+      await retry.onclick();
+      assert.equal(tries, 3);
+      assert.equal(document.activeElement, detail.querySelector(".thread-reply").firstElementChild);
+      assert.equal(document.activeElement.tabIndex, 0);
+      const last = document.activeElement;
+      await firstRetry.onclick();
+      assert.equal(tries, 3, "a replaced retry cannot fetch the same page again");
+      assert.equal(document.activeElement, last);
     } else assert.equal(tries, 1);
     if (mode === "ok" || mode === "threadFailed") assert.equal(content(detail).split("合成の返信43").length, 2);
     else assert.doesNotMatch(content(detail), /合成の返信43/);
     if (mode === "wrongRoom") assert.match(content(detail), /返信の投稿先を確認できません/);
     run("closeDetail()");
+  }
+
+  // An attachment can move the waiting message after retry. A wheel gesture,
+  // even at the edge of the panel, must stop any automatic adjustment.
+  const panel = byId("detail"), oldRect = panel.getBoundingClientRect;
+  const originalTop = panel.scrollTop, originalHeight = panel.scrollHeight;
+  const oldHeight = sandbox.innerHeight;
+  panel.getBoundingClientRect = () => ({top: 0, bottom: 600, height: 600});
+  sandbox.innerHeight = 600;
+  try {
+    for (const mode of ["post", "selected", "scrolled", "empty", "both"]) {
+      const selected = mode !== "post", scrolled = mode === "scrolled";
+      const empty = mode === "empty" || mode === "both";
+      let files, replies, tries = 0, fileReads = 0;
+      sandbox.api = async kind => {
+        if (kind === "evidence") return {message: root};
+        if (kind === "attachments") {
+          if (++fileReads === 1 && mode === "both") throw new Error("合成の添付取得エラー");
+          return new Promise(resolve => {files = resolve;});
+        }
+        assert.equal(kind, "thread");
+        if (++tries === 1) throw new Error("合成の返信取得エラー");
+        return new Promise(resolve => {replies = resolve;});
+      };
+      const opening = run("openDetail")(selected ? row(41) : root);
+      await tick();
+      const info = byId("message-info");
+      const fileRetry = mode === "both" ? button(info, "もう一度読み込む").onclick() : null;
+      const retry = button(detail, "もう一度読み込む");
+      panel.scrollTop = 100; panel.scrollHeight = 700;
+      const retrying = retry.onclick(), waiting = document.activeElement;
+      assert.equal(content(waiting).trim(), selected ? "返信を読み込んでいます…" : "返信");
+      assert.equal(waiting.tabIndex, 0);
+      if (selected) assert.equal(waiting.getAttribute("role"), "status");
+      if (scrolled) {
+        for (const handler of [...listeners.wheel]) handler({type: "wheel", target: panel});
+      }
+      waiting.getBoundingClientRect = () => {
+        const extra = content(info).includes("合成の添付") ? 180 : 0;
+        const top = 400 + extra - panel.scrollTop;
+        return {top, bottom: top + 22};
+      };
+      if (empty) {
+        replies({items: [row(41)]});
+        await retrying;
+        assert.match(content(waiting), /ほかに保存済みの返信はありません/);
+      }
+      panel.scrollHeight += 180;
+      files({items: [{name: "合成の添付", state: "failed", attachment_id: 7}]});
+      await Promise.all([opening, fileRetry]);
+      assert.equal(fileReads, mode === "both" ? 2 : 1);
+      assert.equal(waiting.getBoundingClientRect().top, scrolled ? 480 : 300, "keep the retry in place until the reader scrolls");
+      if (!empty) {
+        replies({items: [row(41), row(42)]});
+        await retrying;
+      }
+      if (empty) assert.equal(document.activeElement, waiting);
+      else if (scrolled) {
+        assert.equal(document.activeElement, waiting);
+        assert.equal(content(waiting).trim(), "返信の読み込みが終わりました。");
+        assert.equal(panel.scrollTop, 100);
+      } else assert.equal(document.activeElement.textContent, selected ? "返信 42" : "返信 41");
+      run("closeDetail()");
+    }
+  } finally {
+    panel.scrollTop = originalTop;
+    panel.scrollHeight = originalHeight;
+    if (oldRect) panel.getBoundingClientRect = oldRect;
+    else delete panel.getBoundingClientRect;
+    sandbox.innerHeight = oldHeight;
   }
 }
 async function checkDatePagination() {

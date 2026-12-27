@@ -422,7 +422,7 @@ async function checkRouteStaffRace() {
   sandbox.fetch = async () => ({ok: false, status: 403, json: async () => ({error: "project_not_allowed"})});
   await editor.querySelector("form").onsubmit({preventDefault() {}});
   assert.equal(route.card.querySelector(".route-order-box"), null);
-  assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を読み直して/);
+  assert.match(content(result), /閲覧範囲が変わりました。訪問一覧を更新して/);
   assert.doesNotMatch(content(result), /合成二の患者|含めていない/);
   assert.equal(form.querySelector("button").disabled, false);
   run('hc.scope = "all"');
@@ -1023,12 +1023,12 @@ async function checkVisitMove() {
     const conflict = wrap();
     await button(conflict, "変更").onclick();
     assert.equal(writes.length, 1);
-    assert.ok(button(conflict, "変更").disabled && button(conflict, "予定を読み直す"));
+    assert.ok(button(conflict, "変更").disabled && button(conflict, "予定を更新する"));
     stale = false; unknown = true;
     const lost = wrap();
     await button(lost, "変更").onclick(); await button(lost, "変更").onclick();
     assert.equal(writes.length, 2, "no automatic retry after an unknown write");
-    assert.ok(button(lost, "予定を読み直す"));
+    assert.ok(button(lost, "予定を更新する"));
     unknown = false;
     const attempts = [], dialog = sandbox.reviewAction;
     let reopened = false;
@@ -1282,12 +1282,12 @@ async function checkVisitCompletionPending() {
         continue;
       }
       if (lost) {
-        assert.ok(button(host, "画面を読み直す"));
+        assert.ok(button(host, "画面を更新する"));
         await submit();
         await button(host, "閉じる").onclick();
         assert.equal(reads, 1);
         // Even if a first refresh leaves the old row on screen, the next click can only read.
-        await button(host, "訪問予定を読み直す").onclick();
+        await button(host, "訪問予定を更新する").onclick();
       }
       assert.equal(reads, lost ? 2 : 1);
       assert.deepEqual(posts, [operation]);
@@ -1348,7 +1348,7 @@ async function checkRowAfterVisitDone() {
     assert.equal(reads, 1, "closing still reads the day");
     // A row still on screen after closing offers to read again, never to start the visit again.
     assert.doesNotMatch(content(wrap), /訪問を始める/);
-    await button(wrap, "訪問予定を読み直す").onclick();
+    await button(wrap, "訪問予定を更新する").onclick();
     assert.equal(reads, 2);
     // The same in the patient's own list of visits.
     let recorded;
@@ -2220,12 +2220,12 @@ async function checkPharmacyVisitActualTimes() {
       assert.deepEqual(writes.map(write => write.op), ["visit.update", "pharmacy/visit-record.create"]);
       assert.match(content(lost), text);
       assert.doesNotMatch(content(lost), /もう一度保存すると/, `${code}: no resend is offered`);
-      assert.ok(button(lost, "画面を読み直す"), `${code}: the re-read is offered`);
+      assert.ok(button(lost, "画面を更新する"), `${code}: the re-read is offered`);
       assert.equal(lost.querySelector(".record-actions").disabled, true, `${code}: the controls stay off`);
       await lost.onsubmit({preventDefault() {}}); await settle();
       assert.equal(writes.length, 2, `${code}: nothing more is sent`);
       assert.ok(sandbox.hasEditors(lost), "the unconfirmed body remains protected");
-      await button(lost, "画面を読み直す").onclick();
+      await button(lost, "画面を更新する").onclick();
       assert.equal(sandbox.hasEditors(lost), false, "explicitly leaving releases the protected form");
     }
     // A record lists its visit without the times: its form reads the visit and edits only what changed.
@@ -2385,12 +2385,12 @@ async function checkPharmacyVisitActualTimes() {
       await stale.onsubmit({preventDefault() {}});
       assert.equal(question, null);
       sandbox.reviewAction = async options => {question = options; return false;};
-      await button(stale, "画面を読み直す").onclick();
+      await button(stale, "画面を更新する").onclick();
       assert.match(question.title, /未保存/);
       assert.equal(actualField(stale, "patient_specific").value, "読み込み前の合成入力");
       assert.equal(reloads, 0);
       sandbox.reviewAction = acceptVisit;
-      await button(stale, "画面を読み直す").onclick();
+      await button(stale, "画面を更新する").onclick();
       assert.equal(reloads, 1);
     }
     // Saving the visit alone moves only the actual-time baseline. A later input is not acknowledged.
@@ -2930,7 +2930,7 @@ async function checkMoveWhileSwitchingStaff(visit) {
       if (move === "lost") {
         assert.equal(reads, 1);
         assert.match(content(hc.page.querySelector(".hc-notice")), /保存結果は不明です/);
-        await button(hc.page, "予定を読み直す").onclick();
+        await button(hc.page, "予定を更新する").onclick();
         assert.equal(reads, 2);
         continue;
       }
@@ -3787,7 +3787,7 @@ async function checkDayScheduleAndOutput() {
   assert.match(content(output.box), /対象が変わったため/);
   run('hc.scope = "all"');
   const csv = output.box.querySelectorAll("button").find(node => node.textContent === "CSVを出力");
-  const reload = output.box.querySelectorAll("button").find(node => node.textContent === "訪問一覧を読み直す");
+  const reload = output.box.querySelectorAll("button").find(node => node.textContent === "訪問一覧を更新する");
   try {
     for (const action of [button, csv]) {
       posted = [];

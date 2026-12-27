@@ -3,7 +3,7 @@
 // compares the versions. A missing confirmation is never shown as not confirmed, and nothing says the message arrived.
 const COMMUNICATION_TONE = {current: "done", previous: "warn", none: "muted", unknown: "muted"};
 // These forms keep the version they were opened with, so after a conflict saving again is refused every time.
-const COMMUNICATION_OUTDATED = "内容が変わったため、このままでは保存できません。読み直してください。";
+const COMMUNICATION_OUTDATED = "内容が変わったため、このままでは保存できません。表示を更新してください。";
 // The way on stands above the form; ``recordForm`` puts the focus there.
 function communicationOutdated(box, read, name) {
   preserveEditors(box, read, name, false, COMMUNICATION_OUTDATED);

@@ -1362,14 +1362,14 @@ async function checkEditorProtectsInputBeforeReadBack() {
         type(box, "observed", "合成の追記");
         const before = h.reads;
         h.review = () => false;
-        await button(box, "画面を読み直す").onclick();
+        await button(box, "画面を更新する").onclick();
         assert.equal(h.reviews.at(-1)?.title, "未保存の入力があります");
         assert.equal(h.reviews.at(-1)?.accept, "入力を破棄して更新");
         assert.equal(h.reads, before);
         assert.equal(named(box, "observed").value, "合成の追記");
         assert.equal(run("hasEditors")(box), true);
         h.review = () => true;
-        await button(box, "画面を読み直す").onclick();
+        await button(box, "画面を更新する").onclick();
         assert.equal(h.reads, before + 1);
         assert.equal(run("pageDrafts").has(elsewhere), true);
         assert.equal(run("hasEditors")(box), false);
@@ -1748,7 +1748,8 @@ async function checkDocumentProvisions() {
     await settle();
     confirmed = h.version({status: "confirmed", confirmed_version: 2, version: 5, digest: "合成の別の照合値",
       header: {patient: {name: "合成 花子"}, recipient}});
-    await button(box, "画面を読み直す").onclick();
+    assert.match(content(form), /「確定版の表示を更新する」を押してください。入力は残ります。/);
+    await button(form, "確定版の表示を更新する").onclick();
     await settle();
     assert.match(content(box), /文書の確定版が変わりました/);
     assert.match(content(form), /確定 第2版（宛先　合成 居宅（合成 担当・ケアマネジャー））を実際に渡した方法と日付を選びます/);
@@ -1946,7 +1947,7 @@ async function checkCorrectionSurvivesPrintReadBack() {
     assert.doesNotMatch(excerpt, /下書き/);
     type(box, "observed", "合成の未保存の訂正");
     await button(box, "印刷内容を確認").onclick();
-    await button(output, "画面を読み直す").onclick();
+    await button(output, "画面を更新する").onclick();
     assert.equal(named(box, "observed").value, "合成の未保存の訂正");
     assert.equal(run("hasEditors")(box), true);
     assert.equal(h.posts.length, 1);
@@ -3047,7 +3048,7 @@ async function checkVisitReportMakerScopeAndPending() {
     const before = h.reads.length;
     h.materials.prep_changes = {since: null, items: [], more: false, unreadable: 1};
     h.materials.recipients[1].selected = true; // A new default must not change the kept selection.
-    const reread = button(pending, "作成状況を読み直す").onclick();
+    const reread = button(pending, "作成状況を更新する").onclick();
     const picker = named(lost, "record_id");
     picker.value = "73";
     await picker.onchange();
@@ -3090,7 +3091,7 @@ async function checkVisitReportMakerKeepsRecipientChoices() {
     assert.deepEqual(h.posts.at(-1)[1].recipients, [{organization_id: 5, contact_id: 8, relation: "physician"}]);
     doctor.contact_id = 10;
     h.materials.visit.visit_id = 41;
-    await button(box, "作成状況を読み直す").onclick();
+    await button(box, "作成状況を更新する").onclick();
     await settle();
     assert.match(content(box), /選んだ訪問記録と合いません[\s\S]*合成の主治医だけに伝える文/);
     assert.equal(reportForm(box), null);
@@ -3115,7 +3116,7 @@ async function checkVisitReportMakerEdges() {
     h.write = () => {throw Object.assign(new Error("競合"), {code: "version_conflict"});};
     await form.onsubmit({preventDefault() {}});
     await settle();
-    assert.match(content(box), /訪問か記録が変わりました。最新の内容を読み直したので/);
+    assert.match(content(box), /訪問か記録が変わりました。最新の内容を表示したので/);
     assert.equal(find(box, node => node.name === "key_message").value, "合成の残す文");
     assert.equal(reportForm(box).dataset.unsaved, "true", "the kept text was never sent, so it counts as unsaved");
     assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length, 2);
@@ -3129,10 +3130,10 @@ async function checkVisitReportMakerEdges() {
     // A recipient's line says what changed without claiming a re-read, and how to go on; going on reads again.
     const failedLine = content(find(box, node => node.className === "visit-report-results"));
     assert.match(failedLine, /主治医　合成 診療所：作れませんでした（下書きを作った後に、書面に載せる内容の選び方が変わりました。）/);
-    assert.match(failedLine, /下書きは残っています。下の「材料を読み直して続きを作る」/);
-    assert.doesNotMatch(failedLine, /読み直したので/);
+    assert.match(failedLine, /下書きは残っています。下の「最新の材料で続きを作る」/);
+    assert.doesNotMatch(failedLine, /表示したので/);
     const readsBefore = h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length;
-    await button(box, "材料を読み直して続きを作る").onclick();
+    await button(box, "最新の材料で続きを作る").onclick();
     await settle();
     assert.equal(h.reads.filter(([path]) => path === "hc/pharmacy/visit-report-materials").length, readsBefore + 1);
     assert.equal(find(box, node => node.className === "visit-report-results"), null);
@@ -3187,7 +3188,7 @@ async function checkVisitReportMakerEdges() {
     picked.remove();
     const none = await maker(h, 41);
     assert.match(content(none), /確定した訪問記録がありません。/);
-    assert.ok(button(none, "記録を読み直す"));
+    assert.ok(button(none, "記録の表示を更新する"));
     none.remove();
     const reads = h.reads.length, posts = h.posts.length;
     h.readFails = true;
@@ -3220,7 +3221,7 @@ async function checkVisitReportMakerRereadsAndAsksBeforeLeaving() {
       await settle();
     };
     await sendWith(() => {throw Object.assign(new Error("結びつき"), {code: "unlinked_recipient"});});
-    assert.match(content(box), /宛先の事業所との関係が変わりました。最新の内容を読み直したので、宛先を選び直してください。/);
+    assert.match(content(box), /宛先の事業所との関係が変わりました。最新の内容を表示したので、宛先を選び直してください。/);
     assert.equal(find(box, node => node.name === "key_message").value, "合成の残す文");
     assert.equal(materialsReads(), 2);
     await sendWith((op, body) => ({record: {record_id: body.record_id, results: [],
@@ -3506,7 +3507,7 @@ async function checkConfirmationRetryUpdatesTheOtherEditor() {
       await settle();
       if (!detached) {
         h.failDocumentRead = true;
-        await button(results, "画面を読み直す").onclick();
+        await button(results, "画面を更新する").onclick();
         await settle();
       }
       assert.ok(button(other, "変更を保存"));
@@ -3906,7 +3907,7 @@ async function checkVisitReportSetReadsBackConfirmation() {
         input.value = "合成の追記";
         input.dispatchEvent({type: "input", bubbles: true});
       }
-      await button(box.querySelector(".visit-report-set"), "画面を読み直す").onclick();
+      await button(box.querySelector(".visit-report-set"), "画面を更新する").onclick();
       await settle();
       assert.deepEqual(h.posts.map(([op, body]) => [op, body.id]), [["document.confirm", 16]]);
       if (outcome === "draft") {
@@ -4124,7 +4125,7 @@ async function checkVisitReportSetConfirmsInOrder() {
     await settle();
     assert.equal(h.posts.length, 3);
     assert.match(content(box), /文書 16：応答が届かず、記録できたかどうか分かりません[\s\S]*文書 15：まだ送っていません/);
-    assert.ok(button(box, "画面を読み直す"));
+    assert.ok(button(box, "画面を更新する"));
     box.remove();
 
     // A draft with a stop reason is not offered, and a clerk is told who confirms.
@@ -4164,7 +4165,7 @@ async function checkVisitReportSetFollowsOneDocument() {
     // A refused print turns its button off. Reading again gives it back even when no document moved.
     await print.onclick();
     await settle();
-    await button(box, "画面を読み直す").onclick();
+    await button(box, "画面を更新する").onclick();
     await settle();
     const again = button(box, "確定した1件をまとめて印刷");
     assert.ok(again && again !== print);
@@ -4294,7 +4295,7 @@ async function checkVisitReportSetUpdatesOpenHistory() {
       named(sheet, "method").value = "hand";
       await sheet.querySelector("form").onsubmit({preventDefault() {}});
       assert.equal(editor.querySelector('[data-provision-id="28"]'), null);
-      await button(box.querySelector(".visit-report-set"), "画面を読み直す").onclick();
+      await button(box.querySelector(".visit-report-set"), "画面を更新する").onclick();
       await settle();
       assert.ok(editor.querySelector('[data-provision-id="28"]'), "read-back also updates the open history");
       assert.equal(h.posts.length, 2);
@@ -4362,13 +4363,13 @@ async function checkVisitReportSetWaitsForReadBack() {
     assert.equal(tools.hidden, true);
     const base = sandbox.api;
     sandbox.api = async (path, params) => path === "hc/pharmacy/report-status" ? null : base(path, params);
-    await button(box, "画面を読み直す").onclick();
+    await button(box, "画面を更新する").onclick();
     assert.equal(tools.hidden, true);
     await submit();
     await confirm();
     assert.equal(h.posts.length, 1);
     sandbox.api = base;
-    await button(box, "画面を読み直す").onclick();
+    await button(box, "画面を更新する").onclick();
     assert.equal(tools.hidden, false);
     assert.equal(named(sheet, "method").value, "hand");
     await confirm();
@@ -4377,7 +4378,7 @@ async function checkVisitReportSetWaitsForReadBack() {
     await confirm();
     assert.deepEqual(h.posts.map(([op]) => op), ["document.provided", "document.confirm"]);
     h.status[0] = setRow({status: "confirmed", version: 3, confirmed_version: 1, digest: "合成1", message: ""});
-    await button(box, "画面を読み直す").onclick();
+    await button(box, "画面を更新する").onclick();
     assert.equal(tools.hidden, false);
     assert.ok(button(tools, "確定した2件をまとめて印刷"));
     assert.equal(button(tools, "1通をまとめて確定"), null);

@@ -183,7 +183,7 @@ async function checkFacilityRounds() {
   const stop = uncertain.querySelectorAll("button").find(node => node.textContent === "巡回を取り消す");
   await stop.onclick(); await stop.onclick();
   assert.equal(sent.length, savedWrites + 1);
-  assert.match(content(uncertain), /結果を確認できませんでした[\s\S]*画面を読み直す/);
+  assert.match(content(uncertain), /結果を確認できませんでした[\s\S]*画面を更新する/);
   sandbox.reviewAction = priorReview;
   // The round form lists the chosen unit's residents on the chosen day and re-reads them when the unit changes.
   sandbox.facility = {facility_id: 2, name: "見本ホーム", active: 1, version: 1, residents: 3, absent: 1, units: [
@@ -1060,7 +1060,7 @@ async function checkOfficeReloads() {
     assert.equal(writes, 1, "the read-back stays outside the disabled settings controls");
     assert.equal(repair.querySelector(".record-actions").disabled, true);
     assert.doesNotMatch(content(bar), /合成失敗/);
-    assert.ok(button(repair.querySelector(".record-result"), "画面を読み直す"));
+    assert.ok(button(repair.querySelector(".record-result"), "画面を更新する"));
     run("trackEditor")(repair, false);
     let stored = 1;
     sandbox.api = async kind => kind === "hc/settings" ?
@@ -1210,8 +1210,13 @@ async function checkFacilityBoard() {
   assert.match(cardText, /確認項目あり 1人（2件）・未集計 1人[\s\S]*次の施設訪問　予定なし/);
   assert.match(cardText, /合成 花子（201）/);
   assert.ok(card.querySelector(".board-panel"), "the board reuses the patient board's one-person-per-row phone layout");
-  // The heading reads out the facility and its waiting count only.
-  assert.equal(card.querySelector("summary").getAttribute("aria-label"), "見本ホーム　確認項目あり 1人（2件）・未集計 1人");
+  // Keep the same identifier as in search, including while the waiting count changes.
+  assert.equal(card.querySelector("summary").getAttribute("aria-label"), "見本ホーム　施設ID 2　確認項目あり 1人（2件）・未集計 1人");
+  const other = run('facilityCard({...facility, facility_id: 3, active: false}, [], null, "pending")');
+  const heading = other.querySelector("summary");
+  assert.equal(heading.getAttribute("aria-label"), "見本ホーム　施設ID 3　利用終了　確認項目 読み込み中");
+  other.showWaiting(null);
+  assert.equal(heading.getAttribute("aria-label"), "見本ホーム　施設ID 3　利用終了　確認項目 未取得");
   // The board's snapshot time, and the next round as plain text when none is planned.
   assert.match(content(card.querySelector(".facility-board-summary")), /次の施設訪問　予定なし/);
   assert.ok(!card.querySelector(".facility-next-round"));
@@ -1609,7 +1614,7 @@ async function checkRoundActualTimes() {
     assert.deepEqual([shown(review.first), shown(review.second)], [["10:02", "10:20", false], ["23:40", "00:25", true]]);
     answer({error: "version_conflict"}, false, 409);
     review.submit(); await review.answered;
-    assert.match(content(card), /画面を読み直す/);
+    assert.match(content(card), /画面を更新する/);
     const redrawn = run("roundCard")({...round, version: 4});
     assert.equal(kept(redrawn), true);
     review = open(redrawn);

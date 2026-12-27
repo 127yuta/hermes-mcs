@@ -1124,7 +1124,32 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
-  const valid = sandbox.api;
+  const valid = sandbox.api, generation = run("state.generation");
+  // Only the local snapshot check rejects an otherwise successful response without an HTTP status.
+  run('state.generation = "synthetic-current"');
+  const mismatch = "cursor_scope_or_generation_changed";
+  for (const [code, status, changed] of [[mismatch, undefined, true], [mismatch, 409, false], ["unavailable", 503, false], ["offline", undefined, false]]) {
+    sandbox.api = async () => {throw Object.assign(new Error(), {code, status});};
+    await run('showHcPatient(1, "timeline")');
+    const failure = byId("panel-view").querySelector(".read-problem");
+    assert.match(content(failure), /MCSの投稿を読み込めませんでした/);
+    assert.equal(!!failure.querySelector("button"), !changed);
+    if (changed) {
+      assert.match(content(failure), /画面上部.*更新.*同じ患者.*MCS投稿/);
+      assert.equal(failure.firstElementChild.getAttribute("role"), "alert");
+    }
+    assert.equal(run("state.generation"), "synthetic-current");
+    assert.equal(run("hc.patient"), 1);
+  }
+  // An earlier reply can still arrive after another screen has adopted the next snapshot.
+  let rejectOld;
+  sandbox.api = () => new Promise((resolve, reject) => {rejectOld = reject;});
+  const prior = run('showHcPatient(1, "timeline")');
+  run('state.generation = "synthetic-replaced"');
+  rejectOld(Object.assign(new Error(), {code: mismatch}));
+  await prior;
+  assert.ok(byId("panel-view").querySelector(".read-problem").querySelector("button"));
+  run("state").generation = generation;
   for (const failure of ["bad_scope", "project_not_allowed", "missing"]) {
     for (const more of [true, false]) {
       sandbox.api = valid;
@@ -1371,9 +1396,9 @@ async function checkSheetReread(base) {
       answer = failWith(failure);
       await automatic(); await settle();
       assert.match(content(panel), /合成の注意/, "a failed re-read leaves the sheet");
-      assert.match(content(stamp()), /時点の内容[\s\S]*読み直せませんでした/);
+      assert.match(content(stamp()), /時点の内容[\s\S]*更新できませんでした/);
     }
-    await button(stamp(), "読み直す").onclick(); await settle();
+    await button(stamp(), "更新する").onclick(); await settle();
     assert.match(content(panel), /合成の注意/, "so does the reader's own re-read");
     assert.equal(probes(), 4);
     connection.lost = true; reads = 0;
@@ -1387,7 +1412,7 @@ async function checkSheetReread(base) {
     assert.match(content(panel), /合成の注意/);
     finish(sheet("新しい注意")); await waiting; await settle();
     assert.match(content(panel), /新しい注意/);
-    assert.doesNotMatch(content(panel), /合成の注意|読み直せませんでした/);
+    assert.doesNotMatch(content(panel), /合成の注意|更新できませんでした/);
     reread.checkConsent(panel, 2);
     assert.equal(probes(), 5);
     // Reading on past the first page of the MCS records holds the automatic re-read, not the reader's own.
@@ -1413,7 +1438,7 @@ async function checkSheetReread(base) {
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
     assert.equal(run("sheetInUse()"), false, "the first page does not hold it");
     reads = 0;
-    answer = sheet("手動で読み直した注意");
+    answer = sheet("手動で更新した注意");
     await button(brief, "次のページ").onclick();
     assert.match(content(brief), /2 \/ 2/);
     await automatic(); await settle();
@@ -1429,11 +1454,11 @@ async function checkSheetReread(base) {
     known = true;
     await run("sheetBrief")(brief, link, () => true, 1, {project: 11, result: Promise.resolve(
       {patient_id: 1, mcs: link, data: {...rendered, sections: [paged]}})});
-    await button(stamp(), "読み直す").onclick(); await settle();
+    await button(stamp(), "更新する").onclick(); await settle();
     assert.equal(reads, 1);
     assert.equal(probes(), 6);
     reread.checkConsent(panel, 3);
-    assert.match(content(panel), /手動で読み直した注意/);
+    assert.match(content(panel), /手動で更新した注意/);
     const target = {patient: 1, actor: 1, scope: "mine"};
     assert.deepEqual(pages, [1, 0, 1].map(page => ({...target, section: "changes", project: 11, page})));
     // So does an open visit history, until the reader's own re-read closes it.
@@ -1451,7 +1476,7 @@ async function checkSheetReread(base) {
     assert.equal(reads, 0, "the history being read stays");
     assert.equal(probes(), 6);
     assert.ok(home.page.querySelector(".visit-changes"));
-    await button(stamp(), "読み直す").onclick(); await settle();
+    await button(stamp(), "更新する").onclick(); await settle();
     assert.equal(reads, 1);
     assert.equal(probes(), 7);
     reread.checkConsent(panel, 4);
@@ -1459,7 +1484,7 @@ async function checkSheetReread(base) {
     answer = failWith({code: "project_not_allowed", status: 403});
     await automatic(); await settle();
     assert.equal(home.patient, null);
-    assert.doesNotMatch(content(panel), /手動で読み直した注意/, "a refusal still takes the sheet away");
+    assert.doesNotMatch(content(panel), /手動で更新した注意/, "a refusal still takes the sheet away");
     assert.equal(reads, 2);
     assert.equal(probes(), 8);
     assert.deepEqual(history, [{patient: 1}]);

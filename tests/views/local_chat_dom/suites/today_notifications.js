@@ -782,6 +782,24 @@ async function checkCareSearch() {
     assert.deepEqual(opened.at(-1), ["office", {section: "staff", staff: undefined, organization: 5}]);
     await go({source: "facilities", facility_id: 10});
     assert.deepEqual(opened.at(-1), ["facilities", {facility: 10}]);
+    // Identical unit and contact names can open different directories. An ID is context, not a match.
+    const renderHit = run("searchHitRow");
+    for (const [source, field, label] of [["facilities", "facility_id", "施設ID"], ["organizations", "organization_id", "事業所ID"]]) {
+      const item = {source, title: "合成　4階受付"};
+      for (const id of [4, 5]) {
+        const row = renderHit({...item, [field]: id}, ["4"], () => {});
+        assert.equal(row.querySelector(".hit-who")?.textContent, `${label} ${id}`);
+        assert.equal(row.querySelector(".hit-title").querySelector("mark").textContent, "4");
+        assert.equal(row.querySelectorAll("mark").length, 1);
+      }
+      const entry = renderHit({source, [field]: 4, title: "合成窓口", excerpt: "受付は4階"}, ["4"], () => {});
+      const line = entry.querySelector(".hit-excerpt");
+      assert.equal(line.querySelector(".hit-who")?.textContent.trim(), `${label} 4`);
+      assert.equal(line.querySelector("mark").textContent, "4");
+      assert.equal(entry.querySelectorAll("mark").length, 1);
+      assert.doesNotMatch(content(renderHit(item, ["4"], () => {})), /施設ID|事業所ID/);
+    }
+    assert.doesNotMatch(content(renderHit({source: "staff", staff_id: 8, facility_id: 4, organization_id: 5}, [], () => {})), /施設ID|事業所ID/);
     const keyOf = run("searchHitKey");
     const day = {source: "events", date: "2026-12-19", event_id: 10, event_created_at: 15};
     await go(day);

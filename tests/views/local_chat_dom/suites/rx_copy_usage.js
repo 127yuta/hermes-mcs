@@ -938,7 +938,7 @@ async function checkReportDraftCount() {
     assert.equal(sent[0][0], "pharmacy/report.draft");
     assert.equal(sent[0][1].expected_report_count, 0);
     assert.match(content(stale.querySelector(".record-result")), /下書きは追加していません/);
-    assert.ok(button(stale, "画面を読み直す"));
+    assert.ok(button(stale, "画面を更新する"));
     await stale.onsubmit({preventDefault() {}});
     assert.equal(sent.length, 1, "the earlier review cannot be sent again after a conflict");
     await submit([...unrelated, {record_id: 7, recipient_kind: "physician"}]);

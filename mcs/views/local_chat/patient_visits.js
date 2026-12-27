@@ -374,7 +374,7 @@ function nextCarryoverForm(visit, saved) {
     const retrying = Boolean(pending);
     if (retrying && (Date.now() < pending.at || Date.now() - pending.at > RESEND_WINDOW_MS)) {
       submit.disabled = true;
-      submit.textContent = "画面を読み直して申し送りを確認してください";
+      submit.textContent = "画面を更新して申し送りを確認してください";
       return;
     }
     if (!pending) {
@@ -397,7 +397,7 @@ function nextCarryoverForm(visit, saved) {
       input.disabled = false;
       submit.disabled = Boolean(pending && !pending.body.request_key);
       input.readOnly = Boolean(pending);
-      submit.textContent = submit.disabled ? "画面を読み直して申し送りを確認してください" :
+      submit.textContent = submit.disabled ? "画面を更新して申し送りを確認してください" :
         pending ? "同じ申し送りを再送" : "申し送りを追加";
       (pending && !submit.disabled ? submit : input).focus();
     }
@@ -496,7 +496,7 @@ function visitHistoryFilter(date, apply) {
 // One line on top names the next planned visit, whatever day the history is narrowed to. A reply without the
 // field (an older server) shows nothing rather than "none".
 function nextVisitLine(data, status) {
-  if (!Object.hasOwn(data, "next_visit")) return el("p", "次の訪問を確認できませんでした。「訪問を読み直す」で読み直してください。", "hc-quiet visit-next");
+  if (!Object.hasOwn(data, "next_visit")) return el("p", "次の訪問を確認できませんでした。「訪問一覧を更新する」を押してください。", "hc-quiet visit-next");
   const next = data.next_visit;
   const when = next ? `${dayLabel(next.visit_date)} ${next.start_time || "時刻未定"}` : "予定なし";
   const line = el("p", null, "visit-next", el("strong", "次の訪問"), `　${when}`);
@@ -671,7 +671,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
   };
   if (!data.items.length) body.append(emptyRow(missing ? "印が欠けている訪問はありません。" :
     date ? "指定した日の訪問の記録はありません。" : "訪問の記録はまだありません。", columns.length));
-  const update = el("button", "訪問を読み直す", "text-button", {type: "button"});
+  const update = el("button", "訪問一覧を更新する", "text-button", {type: "button"});
   update.onclick = () => {if (!update.disabled) {update.disabled = true; refreshAfterWrite(reload, false).finally(() => {update.disabled = false;});}};
   const heading = el("p", date ? longDay(date) : "すべての訪問（新しい順）", "hc-quiet", {tabIndex: -1, role: "status"});
   const tools = el("div", null, "visit-list-tools", heading, update);

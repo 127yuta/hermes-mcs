@@ -3,11 +3,11 @@
 // Uses the core's el, api, hcPost and hc from homecare.js; routes live under api/hc/pharmacy/.
 // Occupation-specific error wording lives here, not in the core screen.
 Object.assign(HC_ERRORS, {
-  report_form_replaced: "報告書は新しい様式に切り替わっています。画面を読み直してください。",
+  report_form_replaced: "報告書は新しい様式に切り替わっています。画面を更新してください。",
   read_registered: "同じコードから登録した処方があります。処方の履歴を確かめてください。",
   read_rows: "読み取った薬と入力した行が合いません。外した行も確かめてください。",
   scan_expired: "読み取りの期限が切れました。最初から撮り直してください。",
-  already_provided: "提供の記録があります。提供日と方法を読み直してください。",
+  already_provided: "提供の記録があります。表示を更新して提供日と方法を確認してください。",
   already_confirmed: "すでに確定済みです。最新の記録を確認してください。",
   not_confirmed: "まだ確定していません。最新の記録を確認してください。",
   already_ended: "この期間はすでに終わっています。",
@@ -17,7 +17,7 @@ Object.assign(HC_ERRORS, {
   prescription_voided: "取り消し済みの処方は直せません。先に取消しを戻してください。",
   copy_not_allowed: "別の患者の処方や、患者の取り違えで取り消した処方からは作れません。",
   stale_client: "画面が古い版です。再読み込みしてからやり直してください。",
-  supply_adjustment_exists: "この見込み日はすでに直されています。画面を読み直してください。",
+  supply_adjustment_exists: "この見込み日はすでに直されています。画面を更新してください。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });

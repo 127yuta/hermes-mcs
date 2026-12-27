@@ -107,11 +107,11 @@ const VISIT_REPORT_BLOCKERS = {
   office_profile_missing: "事業所の名前が設定されていないため、作れません。",
 };
 const VISIT_REPORT_PROBLEMS = {...VISIT_REPORT_BLOCKERS,
-  version_conflict: "訪問か記録が変わりました。最新の内容を読み直したので、確かめてからもう一度押してください。",
+  version_conflict: "訪問か記録が変わりました。最新の内容を表示したので、確かめてからもう一度押してください。",
   not_qualified: "「一番伝えたいこと」を書けるのは薬剤師だけです。欄を空にして作るか、薬剤師が操作してください。",
-  unlinked_recipient: "宛先の事業所との関係が変わりました。最新の内容を読み直したので、宛先を選び直してください。",
-  not_found: "この訪問記録を確かめられません。画面を読み直してください。",
-  report_form_disabled: "新しい様式の報告書は、いま作れない設定になっています。画面を読み直してください。",
+  unlinked_recipient: "宛先の事業所との関係が変わりました。最新の内容を表示したので、宛先を選び直してください。",
+  not_found: "この訪問記録を確かめられません。画面を更新してください。",
+  report_form_disabled: "新しい様式の報告書は、いま作れない設定になっています。画面を更新してください。",
 };
 const VISIT_REPORT_STATES = {created: "作成しました", regenerated: "作り直しました", kept: "既にあります", failed: "作れませんでした"};
 // materials names a document by its status only (no version number), so the stage is worded here.
@@ -130,7 +130,7 @@ const VISIT_REPORT_RESULT_PROBLEMS = {
 const visitReportResultProblem = code => VISIT_REPORT_RESULT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
   "作れませんでした。";
 const visitReportProblem = code => VISIT_REPORT_PROBLEMS[code] || DOCUMENT_PROBLEMS[code] || HC_ERRORS[code] ||
-  "作れませんでした。画面を読み直してください。";
+  "作れませんでした。画面を更新してください。";
 
 function visitReportPrescriptions(chosen) {
   const lead = chosen.state === "since_previous" ? `前の訪問（${chosen.previous_visit_on}）の後に出た処方を載せます。` :
@@ -198,7 +198,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
     const text = result.state === "failed" ? `${outcome}（${visitReportResultProblem(result.code)}）` : outcome;
     const row = el("li", null, "visit-report-result", el("span", `${name}：${text}`, result.state === "failed" ? "hc-caution" : ""));
     if (result.state === "failed" && result.document_id) {
-      row.append(el("p", "下書きは残っています。下の「材料を読み直して続きを作る」で今の内容から作り直すか、書面を開いて" +
+      row.append(el("p", "下書きは残っています。下の「最新の材料で続きを作る」を押すか、書面を開いて" +
         "「記録から下書きを作る」か「下書きを作り直す」を押してください。", "hc-quiet"));
     }
     if (result.state === "kept") {
@@ -227,7 +227,7 @@ function visitReportResults(patientId, results, recipients, done, visit, retry, 
   }
   const section = el("section", null, "visit-report-result-list", {"aria-label": "作成の結果"}, heading, list, set);
   if (results.some(result => result.state === "failed")) {
-    const again = el("button", "材料を読み直して続きを作る", "button", {type: "button"});
+    const again = el("button", "最新の材料で続きを作る", "button", {type: "button"});
     again.onclick = () => leaveEditors(section, retry, {closing: true}).catch(fail);
     section.append(again);
   }
@@ -359,7 +359,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
       }
       reset.compare();
       if (error.code === "outcome_unknown") {
-        const again = el("button", "作成状況を読み直す", "text-button", {type: "button"});
+        const again = el("button", "作成状況を更新する", "text-button", {type: "button"});
         again.onclick = () => {
           if (!current() || !form.isConnected) return;
           return retry("送信後の結果を確認できませんでした。宛先ごとに作成済みの文書を確認してください。");
@@ -418,7 +418,7 @@ function visitReportMaker({patientId, visitId = null, done, onChanged}) {
       if (!current()) return;
       if (!Number.isSafeInteger(chosen?.visit_id) || materials?.record?.record_id !== chosenId ||
           materials.visit?.visit_id !== chosen.visit_id || !Array.isArray(materials.recipients)) {
-        throw new Error("読み込んだ材料が選んだ訪問記録と合いません。読み直してください。");
+        throw new Error("読み込んだ材料が選んだ訪問記録と合いません。表示を更新してください。");
       }
     } catch (error) {
       if (current()) area.replaceChildren(readProblem("報告書の材料を読み込めませんでした。", error, () => readMaterials({notice, kept})),
@@ -445,7 +445,7 @@ function visitReportMaker({patientId, visitId = null, done, onChanged}) {
       return;
     }
     if (!records.length) {
-      const again = el("button", "記録を読み直す", "text-button", {type: "button"});
+      const again = el("button", "記録の表示を更新する", "text-button", {type: "button"});
       again.onclick = readRecords;
       area.replaceChildren(el("p", "確定した訪問記録がありません。「訪問の記録」で薬剤師が確定すると報告書を作れます。", "hc-quiet"), again);
       return;
@@ -663,7 +663,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       } else refreshVisitReportHistory(documentId);
       uncertain = null;
       changed();
-      message.replaceChildren("読み直しました。宛先ごとの結果を確かめてから続けてください。");
+      message.replaceChildren("更新しました。宛先ごとの結果を確かめてから続けてください。");
       message.focus();
     }
   }
@@ -850,8 +850,8 @@ async function visitReportRun(targets, request, {message, here, progress, done, 
         for (const rest of targets.slice(index + 1)) {
           lines.append(el("li", `${visitReportRunName(rest)}：まだ送っていません`, "hc-quiet"));
         }
-        message.firstChild.textContent = "途中で応答が届きませんでした。続ける前に、画面を読み直して結果を確かめてください。";
-        message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
+        message.firstChild.textContent = "途中で応答が届きませんでした。続ける前に、画面を更新して結果を確かめてください。";
+        message.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: () => message.closest(".visit-report-set")?.refresh()}));
         message.focus();
         return null;
       }
@@ -1013,7 +1013,7 @@ function planDocumentAction(patientId, plan, reload) {
   }
   const action = recordActions(`${planRef(plan)}の書面`, reload);
   const print = el("button", label, "text-button", {type: "button"});
-  const stale = "計画か台帳の内容が変わりました。書面は発行していません。読み直して内容を確認してください。";
+  const stale = "計画か台帳の内容が変わりました。書面は発行していません。表示を更新して内容を確認してください。";
   // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
   const closed = () => print.closest("details")?.open === false;
   print.onclick = () => action.submit(async () => {
@@ -1030,7 +1030,7 @@ function planDocumentAction(patientId, plan, reload) {
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {
         if (!matches(issued) || issued.digest !== doc.digest) {
-          action.message.textContent = "発行結果を確認できません。再発行せず、画面を読み直してください。";
+          action.message.textContent = "発行結果を確認できません。再発行せず、画面を更新してください。";
           action.controls.disabled = true;
           return;
         }

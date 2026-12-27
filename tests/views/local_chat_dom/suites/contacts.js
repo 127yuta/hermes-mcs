@@ -397,7 +397,7 @@ async function checkVisitLostAnswer({host, posts}) {
   await button(form, "不在").onclick();
   await settle();
   assert.equal(posts.length, 1);
-  await button(form, "画面を読み直す").onclick();
+  await button(form, "画面を更新する").onclick();
   await settle();
   assert.deepEqual([add.area.querySelector("form"), saves], [null, 1], "the next form starts from the visit read again");
 }

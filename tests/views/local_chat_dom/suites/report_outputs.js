@@ -108,7 +108,7 @@ async function reportOutputs() {
     assert.deepEqual(sent, [1, 2]);
     assert.equal(prints, 3);
     assert.deepEqual(previews.map(item => item.papers.length), [1, 1, 2]);
-    assert.equal(previews[2].trigger, "一覧を読み直す");
+    assert.equal(previews[2].trigger, "一覧を更新する");
     assert.match(previews[2].title, /合成 宛先/);
     assert.match(previews[2].papers[0], /文書 1/);
     assert.match(previews[2].papers[1], /文書 2/);
@@ -156,7 +156,7 @@ async function reportOutputs() {
     await daily.onclick();
     day.value = "2026-12-03";
     await day.onchange();
-    await button(batch.other, "一覧を読み直す").onclick();
+    await button(batch.other, "一覧を更新する").onclick();
     const duplicate = button(batch.other, "1件を印刷する").onclick();
     const locked = monthly.disabled && daily.disabled && day.disabled && batch.other.disabled;
     const leave = document.createElement("dialog");

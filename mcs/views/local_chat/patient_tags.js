@@ -57,7 +57,7 @@ function patientTagEditor(patientId, saved, current) {
         tell(error.message);
         // The choices may be out of date or already stored. Only a fresh read can be saved again.
         if (["version_conflict", "outcome_unknown"].includes(error.code)) {
-          message.append(el("button", "タグを読み直す", "text-button",
+          message.append(el("button", "タグを更新する", "text-button",
             {type: "button", onclick: () => leaveEditors(node, reload, {reloading: true}).catch(fail)}));
         } else {save.disabled = false; set.inert = false;}
         return;

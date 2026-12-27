@@ -434,7 +434,7 @@ function showDispensingBoard(options = {}) {
       if (page.history_revision !== first.history_revision) {
         more.remove();
         notice.textContent = "";
-        feedback.replaceChildren(readProblem("処方歴が変わりました。先頭から読み直してください。", null, () => leave(() => begin(patient))));
+        feedback.replaceChildren(readProblem("処方歴が変わりました。先頭から表示を更新してください。", null, () => leave(() => begin(patient))));
         return feedback.querySelector("button");
       }
       const count = rows.size;

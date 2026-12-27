@@ -320,8 +320,8 @@ async function checkPrepRegisterHistoryUpdates() {
     h.answers[historyRoute] = {items: [], previous: [], more: false};
     await reload["処方"]();
     assert.equal(section.querySelector('[name="pack_label"]').value, "合成の書きかけ");
-    assert.ok(button(section, "直近の処方を読み直す"));
-    await button(section, "直近の処方を読み直す").onclick();
+    assert.ok(button(section, "直近の処方の表示を更新する"));
+    await button(section, "直近の処方の表示を更新する").onclick();
     assert.equal(button(section, copyTitle), null);
     assert.equal(reads(historyRoute).length, 3);
   });
@@ -367,12 +367,12 @@ async function checkPrepRegisterOlderSourceRevision() {
       };
       const section = await open();
       assert.equal(button(section, copyTitle), null);
-      const warning = find(section, node => node.matches(".read-problem") && /先頭から読み直し/.test(content(node)));
+      const warning = find(section, node => node.matches(".read-problem") && /先頭から表示を更新し/.test(content(node)));
       assert.ok(warning, "the visible prescription alone cannot establish whether a newer one arrived");
       await button(warning, "もう一度読み込む").onclick();
       await settle();
       assert.equal(button(section, copyTitle), null);
-      const retry = find(section, node => node.matches(".read-problem") && /先頭から読み直し/.test(content(node)));
+      const retry = find(section, node => node.matches(".read-problem") && /先頭から表示を更新し/.test(content(node)));
       assert.ok(retry, "a failed first-page refresh must keep a local retry");
       await button(retry, "もう一度読み込む").onclick();
       await settle();
@@ -500,7 +500,7 @@ async function checkPrepRegisterChangesActor() {
     finish({items: [latest], more: false, history_revision: state.page.history_revision});
     await settle();
     assert.equal(button(unselected, copyTitle), null, "the old lookup cannot replace the new operator's result");
-    assert.match(content(unselected), /先頭から読み直し/);
+    assert.match(content(unselected), /先頭から表示を更新し/);
     assert.ok(unselected.contains(note));
     await save(unselected, 2, "合成の新規");
     assert.equal(h.posts.at(-1)[1].values.note, "選択前の合成入力");

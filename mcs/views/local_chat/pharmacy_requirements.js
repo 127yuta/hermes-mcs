@@ -10,7 +10,7 @@ function buildingReview(patientId, candidate, reload) {
     recorded ? "hc-quiet" : "hc-caution"));
   controls.append(info, button);
   button.onclick = () => submit(async () => {
-    const changed = {notice: "候補か回答が変わりました。最新の記録を読み直してください。", stale: true};
+    const changed = {notice: "候補か回答が変わりました。画面を更新して最新の記録を確認してください。", stale: true};
     let pair;
     try {
       ({pair} = await api("hc/pharmacy/building-candidates", {patient: patientId, candidate: candidate.patient_id}));

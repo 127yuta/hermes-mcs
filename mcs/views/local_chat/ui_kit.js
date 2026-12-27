@@ -522,21 +522,38 @@ function holdFocus(container) {
 
 // Disabling or replacing a control can return focus to body. Remember any intervening
 // interaction, even if the new target also disappears before the request finishes.
-function watchActionFocus(origin, {reading = false} = {}) {
-  // While reading a page the reader may scroll without moving focus, even when focus is on body.
+function watchActionFocus(origin, {reading = false, owner = null} = {}) {
+  // A reader may scroll or activate a menu without moving focus.
   const events = reading ? ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"]
     : ["focusin", "pointerdown"];
-  let moved = false;
-  const changed = event => {
-    if (event.type === "focusin" && event.target === document.body) return;
-    if (reading || !origin.contains(event.target)) moved = true;
-  };
-  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
-  return () => {
+  if (owner) events.push("click");
+  let moved = false, observer;
+  function finish() {
+    observer?.disconnect();
+    if (owner) globalThis.removeEventListener?.("blur", cancel);
     for (const type of events) document.removeEventListener(type, changed, true);
     return !moved && (!reading || !document.hidden) &&
+      (!owner || owner.isConnected && document.hasFocus?.() !== false) &&
       (document.activeElement === origin || document.activeElement === document.body);
-  };
+  }
+  function cancel() {
+    moved = true;
+    if (owner) finish();
+  }
+  function changed(event) {
+    if (event.type === "focusin" && event.target === document.body) return;
+    if (reading || !origin.contains(event.target)) cancel();
+  }
+  for (const type of events) document.addEventListener(type, changed, {capture: true, passive: true});
+  if (owner) {
+    globalThis.addEventListener?.("blur", cancel);
+    // The new panel may still be detached until the screen is mounted later in this turn.
+    if (typeof MutationObserver === "function") {
+      observer = new MutationObserver(() => {if (!owner.isConnected) cancel();});
+      observer.observe(document.body, {childList: true, subtree: true});
+    }
+  }
+  return finish;
 }
 // Shared UI kit: every screen builds its chips, cards, key-value lists and tab strips from these.
 function chip(text, tone = "") {return el("span", text, tone ? `chip chip-${tone}` : "chip");}
@@ -753,7 +770,7 @@ function holdReadPlace(notice) {
   };
 }
 // A failed read can be repeated in place. Writes have their own result / unknown-state handling.
-function readProblem(label, error, retry) {
+function readProblem(label, error, retry, current = null) {
   const notice = el("div", null, "read-problem"), message = el("div");
   message.setAttribute("role", "alert");
   notice.problemLabel = el("p", label);
@@ -766,12 +783,12 @@ function readProblem(label, error, retry) {
       const resume = holdReadPlace(notice);
       await retry();
       resume();
-    });
+    }, current);
     notice.append(button);
   }
   return notice;
 }
-function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押して読み直してください。"; $("error").hidden = false;}
+function fail(error) {$("error").textContent = error.message || "表示できませんでした。「更新」を押してください。"; $("error").hidden = false;}
 function clearPageError() {
   const banner = $("error");
   banner.hidden = true;
@@ -843,7 +860,7 @@ async function workspaceFetch(route, options = {}) {
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {recovery: null, lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
+const connection = {recovery: null, lost: false, outages: 0, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
 const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
 function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
@@ -910,6 +927,7 @@ function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
+  connection.outages++;
   connection.recovery = {};
   connection.delay = connectionRetryMs;
   waitingBand();
@@ -967,7 +985,8 @@ function afterReconnect(missed) {
   if (!missed || connection.newer) return screenReadSucceeded(connection.recovery);
   // Re-read what failed while the server was away, unless that would move the reader or drop an entry.
   const editing = hasEditors(document.body) || pageDrafts.size;
-  const automatic = !editing && !readingSnapshot();
+  const directory = () => $("staff-workspace-body")?.retryDirectory;
+  const automatic = !editing && !directory() && !readingSnapshot();
   // The chat deck re-reads in place: a full screen re-read would drop the columns' windows.
   if (automatic && hc.mode !== "chats") {
     hideConnectionBand();
@@ -979,6 +998,10 @@ function afterReconnect(missed) {
     const view = hc.view;
     const current = () => view === hc.view && recovery === connection.recovery &&
       !connection.lost && !closingSession && !connection.newer;
+    if (!current() || !again.isConnected) return;
+    // A directory retry owns its pending read and cannot retire other missed reads.
+    const retry = directory();
+    if (retry) return retry(current).catch(fail);
     return leaveEditors(document.body, async () => {
       // Queued deck reads and handled timeline failures resolve without confirming a render.
       if (hc.mode === "chats") return retryChatAfterReconnect(current);

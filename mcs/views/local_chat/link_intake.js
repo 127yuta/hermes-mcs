@@ -72,7 +72,7 @@ async function changeRoomLevels(body, outcome, live, canApprove = live) {
   }
   if (result?.outcome === "applied") return {state: "applied", text: `${body.project_ids.length}室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります。`};
   if (result?.outcome === "rejected") {
-    return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "更新して確かめてください。"}`};
+    return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "表示を更新して確かめてください。"}`};
   }
   return {state: "unknown", text: "通知レベルの結果を確認できませんでした。"};
 }
@@ -178,7 +178,7 @@ function acceptRoomForm(room, patients, current) {
         expected_room: room.revision, expected_history: person.expected_history,
         expected_patient_version: person.expected_patient_version}]}, {quiet: true, verify: data => typeof data.results?.[0]?.ok === "boolean"});
       if (!live()) return;
-      if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "更新して確かめてください。");
+      if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "表示を更新して確かめてください。");
       changed = true;
       say(label, "対応付けました。");
       if (plan.role) {

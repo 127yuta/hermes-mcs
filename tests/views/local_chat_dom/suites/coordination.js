@@ -101,7 +101,7 @@ async function checkPatientOrganizations() {
 // Only the saved item may lose its draft. A retry must not replace an unrelated form.
 async function checkOrganizationDrafts() {
   const run = code => vm.runInContext(code, sandbox);
-  const root = new Element("section");
+  const root = document.getElementById("staff-workspace-body");
   const previous = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
   const directory = {kinds: {office: "事業所"}, facilities: [], items: [1, 2].map(id =>
     ({organization_id: id, name: "合成機関" + id, active: true, kind: "office", version: 1}))};
@@ -156,7 +156,7 @@ async function checkOrganizationDrafts() {
     assert.match(content(saving), /担当者情報を更新しました/);
     assert.doesNotMatch(content(saving), /保存しています/);
     assert.equal(loadContacts, 2);
-    const read = button(contacts, "担当者一覧を読み直す");
+    const read = button(contacts, "担当者一覧の表示を更新する");
     allow = false; await read.onclick();
     assert.equal(draft.value, "別の担当者の入力");
     assert.equal(run("hasEditors")(contacts), true);
@@ -191,7 +191,7 @@ async function checkOrganizationDrafts() {
     register.onclick();
     assert.equal(area.querySelector('[name="name"]').value, "");
     directory.items.push({organization_id: 3, name: "合成機関3", kind: "office", active: true, version: 1});
-    await button(root, "関係機関一覧を読み直す").onclick();
+    await button(root, "関係機関一覧の表示を更新する").onclick();
     assert.equal(loadList, 2);
     assert.notEqual(entries()[0], first);
     assert.equal(run("hasEditors")(root), false);
@@ -205,6 +205,160 @@ async function checkOrganizationDrafts() {
     state.value = "inactive"; state.onchange();
     button(root, "検索条件をリセット").click();
     assert.equal(state.value, "active"); assert.equal(restored.value, "");
+
+    // Opening a search result replaces its button. A retry also replaces its own button.
+    let failures = 2;
+    sandbox.api = async () => {
+      document.body.focus();
+      if (failures-- > 0) throw new Error("合成の読込失敗");
+      return directory;
+    };
+    const linked = () => run("renderOrganizationDirectory")(root, () => true, {}, 2, true);
+    const wheels = () => listeners.wheel?.length || 0;
+    const before = wheels();
+    const hc = run("hc"), {mode, officeSection} = hc, hash = sandbox.location.hash;
+    const connection = run("connection"), priorConnection = {...connection};
+    const band = document.getElementById("connection-band");
+    hc.mode = "office"; hc.officeSection = "staff";
+    sandbox.location.hash = "#" + run("currentScreenHash()").toString();
+    try {
+      new Element("button").focus();
+      await linked();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const again = button(root, "関係機関を更新する");
+        assert.equal(document.activeElement, again, "the failed link hands focus to its retry");
+        const next = again.onclick();
+        assert.equal(root.firstChild.dataset.keepSnapshot, "1", "a reconnect must not discard the pending link");
+        await next;
+      }
+      assert.equal(entries()[1].open, true);
+      assert.equal(document.activeElement, entries()[1].querySelector("summary"));
+      assert.equal(wheels(), before);
+      const moved = linked();
+      assert.equal(wheels(), before + 1);
+      for (const handler of [...listeners.wheel]) handler({type: "wheel", target: document.body});
+      assert.equal(wheels(), before, "a newer interaction ends the watch before the response arrives");
+      await moved;
+      assert.equal(document.activeElement, document.body);
+
+      // Keep the destination on the panel, since the URL only identifies the staff screen.
+      connection.recovery = {};
+      run("afterReconnect")(true);
+      const again = button(band, "もう一度読み込む");
+      assert.ok(again, "reconnecting must not navigate away before the reader chooses");
+      let reads = 0;
+      sandbox.api = async () => {reads++; return directory;};
+      const oldRetry = root.retryDirectory;
+      await oldRetry(() => false);
+      assert.equal(reads, 0, "a later outage invalidates the earlier action");
+      await Promise.all([again.onclick(), again.onclick()]);
+      assert.equal(reads, 1, "the two requests for the same pending list share the read");
+      assert.equal(band.hidden, false, "the directory cannot stand in for other missed reads");
+      assert.equal(entries()[1].open, true);
+      assert.equal(document.activeElement, entries()[1].querySelector("summary"));
+      await oldRetry(() => true);
+      assert.equal(reads, 1, "an earlier panel cannot replace this list");
+      const query = root.querySelector(".staff-tools").querySelector("input");
+      query.value = "機関1"; query.oninput();
+      await again.onclick();
+      assert.equal(root.querySelector(".staff-tools").querySelector("input").value, "機関1");
+      assert.equal(entries()[1].hidden, true);
+      assert.ok(!entries()[1].open, "filtering clears the old destination");
+      await linked();
+      sandbox.api = async () => ({...directory, items: directory.items.slice(0, 1)});
+      await again.onclick();
+      assert.match(content(root), /選んだ関係機関が一覧に見つかりません/);
+      assert.equal(document.activeElement, root.querySelector(".staff-tools").querySelector("input"));
+
+      sandbox.api = async () => {throw new Error("合成の取得失敗");};
+      await linked();
+      sandbox.api = async () => {reads++; return directory;};
+      const reading = button(root, "関係機関を更新する").onclick();
+      await again.onclick();
+      await reading;
+      assert.equal(reads, 4, "the inline retry and connection band share one read");
+      assert.equal(entries()[1].open, true);
+      const stale = again.onclick();
+      connection.recovery = {};
+      await stale;
+      assert.ok(!entries()[1].open, "an earlier answer cannot reopen the item after another outage");
+      assert.notEqual(document.activeElement, entries()[1].querySelector("summary"));
+      assert.equal(wheels(), before);
+
+      // Another failure in the same outage is different from a new outage.
+      const unreachable = async () => {
+        await run("reachServer")(async () => ({status: 502}), true);
+        throw new Error("合成の取得失敗");
+      };
+      sandbox.api = unreachable;
+      await linked();
+      const waiting = connection.recovery;
+      await button(root, "関係機関を更新する").onclick();
+      assert.equal(connection.recovery, waiting);
+      assert.equal(document.activeElement, button(root, "関係機関を更新する"));
+      connection.lost = false;
+      sandbox.api = async () => directory;
+      await button(root, "関係機関を更新する").onclick();
+      assert.equal(entries()[1].open, true);
+
+      sandbox.api = unreachable;
+      await linked();
+      await button(root, "関係機関を更新する").onclick();
+      connection.lost = false;
+      run("connectionFailed(true)");
+      connection.lost = false;
+      sandbox.api = async () => directory;
+      await button(root, "関係機関を更新する").onclick();
+      assert.ok(!entries()[1].open, "a second outage after the failure invalidates the earlier destination");
+
+      // A proxy can fail before its body arrives. Retry once even then, and ignore the old response.
+      const delayed = async (open = linked) => {
+        let release;
+        sandbox.api = async () => {
+          await run("reachServer")(async () => ({status: 502}), true);
+          await new Promise(resolve => {release = resolve;});
+          throw new Error("合成の遅延応答");
+        };
+        const pending = open();
+        await tick();
+        connection.lost = false;
+        sandbox.api = async () => {reads++; return directory;};
+        run("afterReconnect")(true);
+        return async () => {release(); await pending;};
+      };
+      const late = await delayed(), count = reads;
+      await button(band, "もう一度読み込む").onclick();
+      await late();
+      assert.equal(reads, count + 1);
+      assert.equal(entries()[1].open, true);
+      const tab = await delayed(() => run("renderOrganizationDirectory")(root, () => true));
+      await button(band, "もう一度読み込む").onclick();
+      await tab();
+      assert.equal(reads, count + 2);
+      assert.equal(document.activeElement, root.querySelector(".staff-tools").querySelector("input"));
+      const interrupted = await delayed();
+      run("connectionFailed(true)");
+      await interrupted();
+      connection.lost = false;
+      await button(root, "関係機関を更新する").onclick();
+      assert.ok(!entries()[1].open, "the delayed error belongs to the first outage");
+
+      // A save reveals a filtered-out row without opening it as a search result.
+      sandbox.api = async () => {throw new Error("合成の取得失敗");};
+      await run("renderOrganizationDirectory")(root, () => true, {query: "機関2"}, 3);
+      sandbox.api = async () => directory;
+      await button(root, "関係機関を更新する").onclick();
+      assert.equal(entries()[2].hidden, false);
+      assert.ok(!entries()[2].open);
+      assert.match(content(root.querySelector(".directory-results")), /条件外の関係機関1件/);
+    } finally {
+      delete root.retryDirectory;
+      if (connection.timer !== priorConnection.timer) sandbox.clearTimeout(connection.timer);
+      Object.assign(connection, priorConnection);
+      band.replaceChildren(); band.hidden = true;
+      Object.assign(hc, {mode, officeSection});
+      sandbox.location.hash = hash;
+    }
   } finally {
     for (const form of run("editingControls")(root)) run("trackEditor")(form, false);
     Object.assign(sandbox, previous);
@@ -322,8 +476,8 @@ async function checkAbsenceCancelAndUndo() {
   for (const code of ["batch_stale", "invalid_fields"]) {
     sandbox.fetch = async () => reply({error: code, fields: code === "invalid_fields" ? ["expected_digest"] : []}, false, 409);
     await cancel();
-    assert.match(content(body), /最新の記録を読み直してください/, code);
-    assert.ok(button(body, "画面を読み直す"));
+    assert.match(content(body), /画面を更新して最新の記録を確認してください/, code);
+    assert.ok(button(body, "画面を更新する"));
     await reload();
   }
   sandbox.fetch = async () => reply({error: "invalid_fields", fields: ["id"]}, false, 400);

@@ -24,13 +24,18 @@ async function checkDailyWorkUx() {
   let notices = {items: [{notice_id: 1, patient_id: 7, patient_name: "合成 一郎", priority: "high", label: "合成の知らせ"},
     {notice_id: 2, patient_id: 8, patient_name: "合成 二郎", priority: "normal", label: "合成の知らせ"}], acked_items: []};
   const reads = [];
-  let failSecondPage = false, waiting = null;
+  let failFirstPage = false, failSecondPage = false, waiting = null, longQueue = false;
   sandbox.api = async (kind, params = {}) => {
     reads.push([kind, params.cursor || null]);
     if (kind === "ops/closing.carryover") {if (carry instanceof Error) throw carry; return carry;}
     if (kind === "hc/notices") {if (notices instanceof Error) throw notices; return notices;}
     if (kind === "hc/schedule") return {visits: [], events: []};
     if (kind === "followups" && waiting) await waiting;
+    if (kind === "followups" && longQueue) {
+      const at = Number(params.cursor || 1);
+      return {items: [item(String(at))], next_cursor: at < 11 ? String(at + 1) : null, not_counted: []};
+    }
+    if (kind === "followups" && failFirstPage && !params.cursor) throw new Error("合成の初回失敗");
     if (kind === "followups" && failSecondPage && params.cursor === "p2") throw new Error("合成の失敗");
     if (kind === "followups") return params.cursor === "p2" ? {items: [item("b")], next_cursor: "p3", not_counted: []}
       : params.cursor === "p3" ? {items: [item("c")], next_cursor: null, not_counted: []}
@@ -94,13 +99,58 @@ async function checkDailyWorkUx() {
     // A re-read that fails part way says so and offers to read again; the pages to read again are kept.
     failSecondPage = true;
     await run("showToday()"); await tick(); await tick();
-    const reread = byId("panel-view").querySelectorAll(".read-problem").find(node => /続きを読み直せませんでした。/.test(content(node)));
+    const reread = byId("panel-view").querySelectorAll(".read-problem").find(node => /続きを更新できませんでした。/.test(content(node)));
     assert.ok(reread, "a failed re-read is not silent");
     assert.equal(run("todayPlace().pages"), 3);
     failSecondPage = false; reads.length = 0;
     await button(reread, "もう一度読み込む").onclick(); await tick(); await tick();
     assert.deepEqual(reads.filter(([kind]) => kind === "followups").map(([, cursor]) => cursor), [null, "p2", "p3"]);
-    assert.ok(!byId("panel-view").querySelectorAll(".read-problem").some(node => /続きを読み直せませんでした/.test(content(node))));
+    assert.ok(!byId("panel-view").querySelectorAll(".read-problem").some(node => /続きを更新できませんでした/.test(content(node))));
+    // Partial returns must never send the reader to an unrelated first item.
+    const work = () => page.querySelector(".today-items");
+    const again = () => button(work().querySelector(".read-problem"), "もう一度読み込む");
+    work().querySelectorAll(".work-item-head").at(-1).onclick();
+    failSecondPage = true;
+    await run("showToday()");
+    assert.equal(document.activeElement, again());
+    assert.equal(run("todayPlace().opened"), null, "the retry owns the position, not a future visit to Today");
+    await again().onclick();
+    assert.equal(document.activeElement, again());
+    failSecondPage = false;
+    failFirstPage = true;
+    await again().onclick();
+    assert.equal(document.activeElement, again(), "a failed first page preserves the same return");
+    failFirstPage = false;
+    await again().onclick();
+    assert.equal(document.activeElement, work().querySelectorAll(".work-item-head")[3]);
+    work().querySelectorAll(".work-item-head")[1].onclick();
+    failSecondPage = true;
+    await run("showToday()");
+    assert.equal(document.activeElement, work().querySelectorAll(".work-item-head")[1], "an earlier page already has the target");
+    failSecondPage = false;
+    await again().onclick();
+    work().querySelectorAll(".work-item-head")[3].onclick();
+    failSecondPage = true;
+    await run("showToday()");
+    const stale = again();
+    run("hcTurn()");
+    const prior = reads.length;
+    await stale.onclick();
+    assert.equal(reads.length, prior, "a retry left on an old screen cannot start another read");
+    failSecondPage = false;
+    document.body.focus();
+    await run("showToday()");
+    assert.equal(document.activeElement, document.body);
+    longQueue = true;
+    reads.length = 0;
+    Object.assign(run("todayPlace()"), {pages: 11, opened: item("11").item_id});
+    await run("showToday()");
+    assert.equal(reads.filter(([kind]) => kind === "followups").length, 10, "automatic return still stops at ten pages");
+    assert.equal(document.activeElement, document.body, "the first ten pages cannot prove the item is gone");
+    await button(page, "さらに表示").onclick();
+    assert.equal(work().querySelectorAll(".work-item-head").length, 11);
+    longQueue = false;
+    run("todayPlace().pages = 3");
     // One patient's two rooms are one patient by the room pair or the ledger patient; a ledger patient number never
     // matches a room number, and rooms with neither stay one person each.
     run("todayNames.clear(); todayLabels.clear()");
@@ -293,7 +343,7 @@ async function checkDailyWorkUx() {
     run("Date.now = () => __readAt");
     const stamp = run("sheetStamp")(7, () => true);
     assert.match(content(stamp), /09:30 時点の内容/);
-    assert.ok(stamp.querySelectorAll("button").some(node => node.textContent === "読み直す"));
+    assert.ok(stamp.querySelectorAll("button").some(node => node.textContent === "更新する"));
     assert.equal(stamp.stale(), false);
     run("Date.now = () => __readAt + SHEET_STALE_MS");
     assert.equal(stamp.stale(), true);
@@ -363,7 +413,7 @@ async function checkNoticeReason() {
       assert.equal(options.verify({record: {...record, ack_id: 0}}), false);
       assert.equal(options.verify({record: {...record, ...undo ? {ack_id: 18} : {until: ""}}}), false);
       assert.equal(control.disabled, true);
-      assert.equal(document.activeElement, button(line, "お知らせを読み直す"));
+      assert.equal(document.activeElement, button(line, "お知らせを更新する"));
     }
   } finally {Object.assign(sandbox, previous); Object.assign(hc, {actor, readOnly});}
 }
@@ -666,7 +716,7 @@ async function checkElementAttributes() {
       assert.equal(attempts[0][1].expected_record_version, 3);
       assert.match(reviews[0].description, /報告を開いた時点/);
       assert.match(content(entry), /確定していません/);
-      await button(entry, "画面を読み直す").onclick();
+      await button(entry, "画面を更新する").onclick();
       assert.equal(reloads, 0, "re-reading a changed name or footer must not discard another recipient being edited");
       assert.match(content(entry), /合成乙 注記/);
       await button(entry, "報告を確定する").onclick();
@@ -705,7 +755,7 @@ async function checkElementAttributes() {
       await button(currentEntry, "報告を確定する").onclick();
       assert.match(reviews.at(-1).fields.find(([key]) => key === "現在の訪問")[1], /訪問番号 31（第4版）/);
       assert.match(content(currentEntry), /確定していません/);
-      await button(currentEntry, "画面を読み直す").onclick();
+      await button(currentEntry, "画面を更新する").onclick();
       assert.match(content(currentEntry), /現在の訪問.*中止/);
       assert.equal(reloads, priorReloads, "only this report reloads after a change to its visit");
       await button(currentEntry, "報告を確定する").onclick();

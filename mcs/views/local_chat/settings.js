@@ -546,7 +546,7 @@ function stampOperatorSettings(current) {
               hc.stamps = null;
               syncStampControls(document);
             }
-            if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を読み直してください。";
+            if (!await checkResidentSession({fresh: true})) message += "送信権限を再確認できません。画面を更新してください。";
           } finally {busy = false;}
           await load(message);
           if (!valid() || ![from, document.body, null].includes(document.activeElement)) return;

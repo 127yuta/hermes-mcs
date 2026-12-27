@@ -179,13 +179,13 @@ function guardForm(form, label, onChange = null) {
 function preserveEditors(box, reload, name, failed = false, notice = null) {
   if (!hasEditors(box)) return false;
   const keep = el("div", null, "draft-refresh", {role: "status"});
-  keep.problemLabel = el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。編集中の入力を保存するか、読み直してください。`);
+  keep.problemLabel = el("p", notice || `${name}の${failed ? "最新の記録を読み込めませんでした" : "再表示を保留しています"}。入力を保存するか、破棄して表示を更新してください。`);
   keep.append(keep.problemLabel);
-  const read = el("button", `${name}を読み直す`, "button", {type: "button"});
+  const read = el("button", `${name}の表示を更新する`, "button", {type: "button"});
   // Reading again removes this notice, and the button that was pressed with it.
   read.onclick = async () => {
     const resume = holdReadPlace(keep);
-    try {await leaveEditors(box, reload);} catch (error) {fail(error);}
+    try {await leaveEditors(box, reload, {reloading: true});} catch (error) {fail(error);}
     resume();
   };
   keep.append(read);
@@ -464,10 +464,10 @@ function recordIssueText(error, key, input, label) {
   if (key === "kind" && input.id?.startsWith("hc-meeting-") && input.value) {
     return input.dataset.held && input.value !== input.dataset.held ?
       "種類別の項目が記録されているか、項目を読み込めないため、会議の種類は変更できません。" :
-      "この種類は現在選べません。画面を読み直してください。";
+      "この種類は現在選べません。画面を更新してください。";
   }
   if (key === "staff_id") return "担当する職員を選んでください。";
-  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を読み直してください。";
+  if (key === "facility_id" && input.id?.startsWith("hc-organization-")) return "この施設は登録済みか、参照できません。機関の一覧を更新してください。";
   if (key === "staff_ids") return "出席する職員が現在も選べるか確かめてください。";
   // A whole date is refused for its order: against the start or, without one, the first visit. A date field can also hold
   // a year of five or six digits, which the server refuses as a date; that falls through to the wording for dates.
@@ -772,7 +772,7 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
     // The server keeps a create's answer for a day. Past that a resend would be a new create, so stop well before.
     if (resend && Date.now() - resend.since > RESEND_WINDOW_MS) {
       message.dataset.tone = "warn";
-      message.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      message.textContent = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を更新して記録を確かめてください。";
       save.disabled = true;
       return;
     }
@@ -943,7 +943,7 @@ function saveFailed(error, save, message, creating, resendable = false) {
   message.textContent = !unsure ? error.message + (resendable ?
     "前に送った登録はまだ確かめられていません。入力はそのまま残しています。「もう一度送信」で同じ内容を送り直せます。" : "") : resendable ?
     "登録できたか確認できませんでした。入力は残しています。通信が戻ったら「もう一度送信」を押してください。同じ内容を二重に登録することはありません。" :
-    "登録できたか確認できませんでした。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+    "登録できたか確認できませんでした。二重に登録しないよう、画面を更新して記録を確かめてください。";
   save.disabled = unsure && !resendable;
 }
 // Well inside the day the server keeps a create's answer (homecare_write_requests).
@@ -959,6 +959,6 @@ async function afterSave(save, message, refresh) {
     await refresh();
     message.dataset.tone = "done"; message.textContent = "保存しました。";
   } catch {
-    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を読み直せませんでした。更新して記録を確かめてください。";
+    message.dataset.tone = "warn"; message.textContent = "保存しました。画面を更新できませんでした。もう一度更新して記録を確かめてください。";
   } finally {save.disabled = false;}
 }

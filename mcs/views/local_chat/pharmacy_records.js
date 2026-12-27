@@ -180,8 +180,8 @@ function recordVisitTimes(patientId, visit, check, ready, readBack, initialVisit
       // A record header and its visit are read separately. Do not combine two different versions.
       const target = {patient: patientId, visit: visit.visit_id, created: visit.visit_created_at};
       if (!row || !pharmacyMatchesVisit(target, row, row.created_at) || row.version !== visit.visit_version) {
-        box.replaceChildren(el("p", "訪問が変わったか、記録との一致を確認できません。入力は残しています。保存する前に画面を読み直してください。",
-          "state-note", {role: "alert"}), el("button", "画面を読み直す", "text-button",
+        box.replaceChildren(el("p", "訪問が変わったか、記録との一致を確認できません。入力は残しています。保存する前に画面を更新してください。",
+          "state-note", {role: "alert"}), el("button", "画面を更新する", "text-button",
           {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
         return;
       }
@@ -414,11 +414,11 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
           catch (error) {
             if (!form.isConnected) return;
             const lost = error.code === "outcome_unknown", stale = RECORD_WRITE_STALE.includes(error.code);
-            actions.message.textContent = lost ? "実際の時刻は保存しました。記録は保存できたか確認できません。画面を読み直して確かめてください。" :
-              stale ? "実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません。画面を読み直してください。" :
+            actions.message.textContent = lost ? "実際の時刻は保存しました。記録は保存できたか確認できません。画面を更新して確かめてください。" :
+              stale ? "実際の時刻は保存しました。記録は、確認中に内容が変わったため保存していません。画面を更新してください。" :
               `実際の時刻は保存しました。訪問記録は保存できませんでした（${error.message || "理由不明"}）。入力は残しています。もう一度保存すると記録だけを送ります。`;
             // A record that may be stored, or that changed meanwhile, is never resent from here: only read back.
-            if (lost || stale) actions.message.append(el("button", "画面を読み直す", "text-button", {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
+            if (lost || stale) actions.message.append(el("button", "画面を更新する", "text-button", {type: "button", onclick: () => refreshAfterWrite(readBack, false)}));
             else actions.controls.disabled = false;
             actions.message.focus();
             return;
@@ -616,7 +616,7 @@ function pharmacyRunRecord(visit, current, residuals = null, checklist = null, v
       const record = candidates[0];
       if (candidates.length > 1 || (record && !matches(record)) ||
           (editable && (!matches(data) || data.record_version !== (record?.version ?? null))))
-        return el("p", "予定が変わりました。訪問予定を読み直してください。", "state-note", {role: "alert"});
+        return el("p", "予定が変わりました。訪問予定を更新してください。", "state-note", {role: "alert"});
       if (record?.status === "confirmed")
         return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record), residuals?.(false));
       if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),

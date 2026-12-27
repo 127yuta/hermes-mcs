@@ -85,7 +85,7 @@ function usagePresetsPanel(current, readPart = api) {
   };
 
   const failure = (error, body) => error.code === "not_qualified" ? RX_PRESET_EDITORS :
-    error.code === "version_conflict" ? "ほかの人が先に用法の候補を変えました。読み直した一覧を確かめて、もう一度お試しください。" :
+    error.code === "version_conflict" ? "ほかの人が先に用法の候補を変えました。更新した一覧を確かめて、もう一度お試しください。" :
       error.code === "invalid_fields" && error.fields?.includes("number") && body?.number != null ? `番号 ${body.number} はほかの用法で使っています。` :
         error.code === "invalid_fields" ? `内容を確認できませんでした。番号は1〜${RX_PRESET_MAX_NUMBER} の番号、用法は必須です。` : error.message;
   // An import reports its result separately: another file may already be under review.

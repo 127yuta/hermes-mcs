@@ -681,7 +681,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       // Past the server's retention the key is gone, so a resend would store a second copy.
       draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
       draft.expired = true;
-      draft.error = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を読み直して記録を確かめてください。";
+      draft.error = "最初の送信から時間がたったため、送り直していません。二重に登録しないよう、画面を更新して記録を確かめてください。";
       refresh();
       return;
     }

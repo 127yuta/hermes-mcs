@@ -395,7 +395,7 @@ async function checkOpenBringsOneStatementIntoView() {
     for (const ref of [{audio_id: 5, version: 1, segment: 3, start: 0, end: 2}, {audio_id: 9, version: 2, segment: 3, start: 0, end: 2},
       {audio_id: 5, version: 2, segment: 400, start: 0, end: 2}]) {
       assert.equal(await handle.open(ref), false);
-      assert.match(content(handle.box), /会話の文字が新しくなりました。読み直してください。/);
+      assert.match(content(handle.box), /会話の文字が新しくなりました。「会話の文字を更新する」を押してください。/);
     }
     // A pointer without a position marks the whole statement.
     assert.equal(await handle.open({audio_id: 5, version: 2, segment: 3}), true);

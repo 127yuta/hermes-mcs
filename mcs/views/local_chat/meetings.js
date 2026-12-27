@@ -126,7 +126,7 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
         ["日時", longDay(date) + " " + start.value + "〜" + end.value], ["場所", values.place || "未入力"],
         ["移動時間", meetingTravelText(values) || "追加なし"], ["出席する職員", staff.map(staffLabel).join("、")]],
         description: "出席する職員の訪問可能な時間から、この枠を除きます。" +
-          (inRoute ? "登録後は予定を読み直します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
+          (inRoute ? "登録後は予定の表示を更新します。まだ反映していないルート案と用件は保存されません。" : ""), accept: "会議を登録"},
       saved: "会議の予定を登録しました。", clearDraft: draft.captureSubmitted(),
       verify: data => Number.isSafeInteger(data.record?.meeting_id)});
   };
@@ -165,7 +165,7 @@ function meetingOrganizations(org) {
       return true;
     });
     if (!valid || actor !== hc.actor) {
-      status.textContent = actor !== hc.actor ? "操作者が変わりました。事業所を読み直してください。" :
+      status.textContent = actor !== hc.actor ? "操作者が変わりました。事業所の一覧を更新してください。" :
         "事業所を読み込めませんでした。この欄は変更されません。";
       retry.hidden = false;
       return;
@@ -352,7 +352,7 @@ function meetingEntry(patient, meeting, refresh) {
     button.onclick = () => actions.submit(check ? async () => {
       const latest = await api("hc/meetings", {patient: patient.patient_id});
       if (!latest.items.some(item => item.meeting_id === key.id && item.version === key.expected_version)) {
-        return {notice: "会議の内容が変わりました。最新の記録を読み直してください。", stale: true};
+        return {notice: "会議の内容が変わりました。画面を更新して最新の記録を確認してください。", stale: true};
       }
       return decide(button, latest);
     } : decide(button));

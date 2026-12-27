@@ -123,7 +123,7 @@ async function listsStoredItems() {
 async function namesWhyAKindIsRefused() {
   await withMeetings(ITEMS, async open => {
     sandbox.hcPost = async () => {throw Object.assign(new Error("合成の拒否"), {code: "invalid_fields", fields: ["kind"]});};
-    const fixed = /会議の種類は変更できません/, gone = /この種類は現在選べません。画面を読み直してください。/;
+    const fixed = /会議の種類は変更できません/, gone = /この種類は現在選べません。画面を更新してください。/;
     const changed = await open(meeting({kind: "core.care_team_meeting"}));
     changed.pick(KIND);
     await changed.send();

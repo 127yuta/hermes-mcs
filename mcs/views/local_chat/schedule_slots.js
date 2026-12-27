@@ -229,7 +229,7 @@ function dayAvailability(date, selected, draft, signal, openDay) {
         if (day === date) return focusReadingStart(choices);
         return openDay(day, {availability});
       });
-      info.textContent = who + "候補　7日中" + count + "日。別の日を選ぶと予定と空き時間を読み直します。";
+      info.textContent = who + "候補　7日中" + count + "日。別の日を選ぶと予定と空き時間の表示を更新します。";
       choices.append(el("h4", dayLabel(date) + "の候補" + summary));
     } else info.textContent = who + "空き時間" + summary;
     for (const [start, end] of slots) {
@@ -277,7 +277,7 @@ function dayAvailability(date, selected, draft, signal, openDay) {
       open = windows;
       render();
     } catch {
-      if (read.current()) info.textContent = "空き時間を確認できませんでした。再取得するか、訪問予定を読み直してください。";
+      if (read.current()) info.textContent = "空き時間を確認できませんでした。再取得するか、訪問予定を更新してください。";
     } finally {
       if (read.current()) slotButtonsBusy([refresh, more], false);
     }
@@ -436,7 +436,7 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
     const people = new Map(hc.staff.filter(p => p.active).map(p => [p.staff_id, p]));
     if (![...open.get(date.value).keys()].every(id => people.has(id))) {
       clear();
-      status.textContent = "職員情報を確認できない候補があります。予定を読み直してください。";
+      status.textContent = "職員情報を確認できない候補があります。予定を更新してください。";
       return;
     }
     const choices = new Map();
@@ -475,7 +475,7 @@ function visitSlotPicker(visit, box, date, time, staff, feedback, resetContact) 
       const reply = await api("hc/visit-move-slots", {day, days, id: visit.visit_id}, {signal: read.signal});
       if (!read.current()) return;
       if (reply.visit_id !== visit.visit_id || !Number.isInteger(reply.version) || reply.version !== visit.version) {
-        status.textContent = "訪問予定が変わりました。予定を読み直してください。";
+        status.textContent = "訪問予定が変わりました。予定を更新してください。";
         return;
       }
       if (companionIds(visit).length && !Array.isArray(reply.companion_busy)) throw new Error("companions_unknown");

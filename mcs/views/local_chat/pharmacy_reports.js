@@ -90,7 +90,7 @@ function reportDraft(patientId, data, records, reload, target = null) {
     return action.submit({op: "pharmacy/report.draft",
       body: {patient_id: patientId, record_id: record.record_id, expected_record_version: record.version,
         expected_visit_version: record.visit_version, expected_report_count: existing, recipient_kind: who, recipient},
-      staleNotice: "訪問や記録、報告の件数が変わったため、下書きは追加していません。画面を読み直して、同じ宛先の報告がないか確認してください。",
+      staleNotice: "訪問や記録、報告の件数が変わったため、下書きは追加していません。画面を更新して、同じ宛先の報告がないか確認してください。",
       review: {title: "この内容で報告を作りますか？", fields, controls: [pharmacyRecordContents(record)],
         description: "宛先と本文は作成後に変更できません。元の記録を後から訂正しても、報告には反映されません。送信は行いません。",
         accept: "下書きを作成"},
@@ -117,7 +117,7 @@ function newReport(patientId, data, read, reload, target = null) {
       if (!confirmed.length) {
         area.replaceChildren(el("p", "確定した訪問記録がありません。「訪問の記録」で薬剤師が確定すると報告を作れます。", "hc-quiet"),
           reportRecordButton(target || {patient: patientId}),
-          el("button", "記録を読み直す", "text-button", {type: "button", onclick: load}));
+          el("button", "記録の表示を更新する", "text-button", {type: "button", onclick: load}));
         return;
       }
       area.replaceChildren(reportDraft(patientId, data, confirmed, reload, target));
@@ -156,7 +156,7 @@ function provisionForm(report, data, doc, reload) {
     const values = {provided_method: method.input.value, provided_on: date.input.value, provided_note: note.input.value.trim()};
     return action.submit({op: "pharmacy/report.provided",
       body: {id: report.report_id, expected_version: report.version, ...reportVisitCheck(doc), values},
-      staleNotice: "訪問か報告が変わりました。提供の記録は保存していません。画面を読み直して確認してください。",
+      staleNotice: "訪問か報告が変わりました。提供の記録は保存していません。画面を更新して確認してください。",
       review: {title: "提供したことを記録しますか？", fields: [...overview,
         ["提供した方法", data.methods[values.provided_method]], ["提供した日", values.provided_on], ["メモ", values.provided_note]],
         description: "記録後は上書きできません。相手への送信や受け取りの確認は行いません。",
@@ -174,11 +174,11 @@ async function readReportDocument(report) {
       (visit !== undefined && (!Number.isSafeInteger(visit?.visit_id) || visit.visit_id < 1 ||
         !Number.isSafeInteger(visit.version) || visit.version < 1 || !isDayValue(visit.visit_date) || !Object.hasOwn(VISIT_STATUS, visit.status))) ||
       Boolean(doc.watermark) !== (report.status === "draft") || !Number.isInteger(doc.source_version)) {
-    throw new Error("対象の報告を確認できません。画面を読み直してください。");
+    throw new Error("対象の報告を確認できません。画面を更新してください。");
   }
   if (report.visit_id != null && (visit?.visit_id !== report.visit_id ||
       (report.visit_created_at != null && visit.created_at !== report.visit_created_at))) {
-    throw Object.assign(new Error("報告の対象の訪問が変わりました。一覧を読み直してください。"), {code: "version_conflict"});
+    throw Object.assign(new Error("報告の対象の訪問が変わりました。一覧を更新してください。"), {code: "version_conflict"});
   }
   return doc;
 }
@@ -208,7 +208,7 @@ function reportDetails(report, data, doc, reload, reread) {
         review: {title: "この報告を確定しますか？", fields: reportOverview(report, data, doc),
           controls: [text()], description: (doc.source_changed ? warning + " " : "") + currentInfo + "確定しても相手には送信されません。",
           accept: "報告を確定"},
-        staleNotice: "報告は確定していません。画面を読み直し、訪問の日時と状態、患者名、事業所の注記、訪問記録を確認してください。",
+        staleNotice: "報告は確定していません。画面を更新し、訪問の日時と状態、患者名、事業所の注記、訪問記録を確認してください。",
         onResult: pharmacyFollowupSaved(action, reload, report, "報告を確定しました。宛先への送信は行っていません。")}, {guard});
     };
     action.controls.append(restrictToActor(decide, rxProfession));
@@ -227,9 +227,9 @@ function reportDetails(report, data, doc, reload, reread) {
           return;
         }
         if (Object.keys(doc.visit || fresh.visit || {}).some(key => fresh.visit?.[key] !== doc.visit?.[key]))
-          throw new Error("訪問が変わりました。日時と状態を読み直してください。");
+          throw new Error("訪問が変わりました。表示を更新して日時と状態を確認してください。");
         if (fresh.source_version !== doc.source_version || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
-          throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。内容を読み直してください。");
+          throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。表示を更新して内容を確認してください。");
         result.replaceChildren();
         pharmacyDocument(fresh, print);
       } catch (error) {
@@ -420,7 +420,7 @@ function reportChecklistSettings(current) {
       const data = await api("hc/pharmacy/checklist");
       if (!current()) return;
       list.replaceChildren(...data.items.map(entry));
-      open.textContent = "点検表を読み直す";
+      open.textContent = "点検表を更新する";
       status.textContent = message || (canDecide() ? "行を開いて根拠と適用開始日を確認してください。" :
         "閲覧専用です。承認と停止には管理者権限を持つ薬剤師のサインインが必要です。");
     } catch {

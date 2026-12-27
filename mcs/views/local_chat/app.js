@@ -233,7 +233,7 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
       connectionFailed(true);
       throw Object.assign(new Error("通信できませんでした。電波やネットワークの状態を確かめてください。"), {code: "connection_failed"});
     }
-    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」で読み直してください。"), {status: reply.status});
+    throw Object.assign(new Error("サーバーの応答を読み取れませんでした。「更新」を押してください。"), {status: reply.status});
   }
   if (signal?.aborted) throw signal.reason || new DOMException("Read cancelled", "AbortError");
   if (kind === "session" && reply.ok) noteServerBuild(data?.build);
@@ -277,7 +277,7 @@ const errorTexts = {
   snapshot_unavailable: "保存データを読み込めません。少し待ってからもう一度お試しください。",
   access_log_unavailable: "閲覧記録を保存できません。管理者に連絡してください。",
   screen_changed: "画面の接続情報を確認できませんでした。接続を確かめて「更新」を押してください。",
-  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」で読み直してください。",
+  cursor_scope_or_generation_changed: "表示内容が変わりました。「更新」を押してください。",
   bad_search_filter: "検索の条件を読み取れませんでした。「残薬 資料:添付」「訪問 開始:2026-01-01」のように、語句と条件を空白で区切ってください。",
   search_cursor_invalid: "検索の続きの位置が使えなくなりました。もう一度検索してください。",
   search_query_empty: "検索する語句を入れてください。資料: 分類: 開始: 終了: は絞り込みの指定なので、それだけでは検索できません。",
@@ -497,7 +497,7 @@ function pendingSnapshot(latest) {
   if (latest) dismissDirectoryReturn();
   $("snapshot-update").hidden = !latest;
   $("refresh-label").hidden = Boolean(latest);
-  $("refresh").title = latest ? "新しい内容があります。更新して読み直す" : "公開済みの内容を読み直す";
+  $("refresh").title = latest ? "新しい内容があります。表示を更新する" : "公開済みの内容で表示を更新する";
 }
 // Use a single generation for the whole screen. Reuse the normal entry point so
 // identity, access checks, and the rows under a heading cannot age independently.
@@ -612,7 +612,7 @@ function checkPatientRead(project, data) {
   const channel = {project_id: data.project_id ?? project};
   if (Object.hasOwn(data, "project_ids")) channel.project_ids = data.project_ids;
   if (project !== state.project || !sameChannel(currentChannel(), channel) || !visibleChannel(channel)) {
-    throw new Error("選んだ患者の部屋と一致しません。「更新」で一覧から読み直してください。");
+    throw new Error("選んだ患者の部屋と一致しません。「更新」を押し、一覧から開き直してください。");
   }
 }
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
@@ -1036,8 +1036,9 @@ function resetDetail() {
 }
 function closeDetail() {
   const columnTitle = state.detailPatient?.cs?.headEls?.title;
-  resetDetail();
+  // Reset hides the reply jump and removes the search back button.
   const hadFocus = $("detail").contains(document.activeElement);
+  resetDetail();
   $("detail").classList.remove("open");
   syncDetail();
   $("close-detail").hidden = true;
@@ -1146,7 +1147,7 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
     return selectPatient(patient, {fresh: true, firstPage, linked, info});
   } catch (error) {
     if (!current() || state.project) return;
-    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」で読み直してください。", project);
+    patientUnavailable("患者を確認できません", "指定された患者の情報を取得できませんでした。「更新」を押してください。", project);
     fail(error);
   }
 }
@@ -2224,7 +2225,7 @@ function detailReply(row, access, info, selected) {
 // The room and the round read the same paged, newest-first thread.
 // A selected reply is shown exactly once even when it lives on an older page.
 function replySection({source, project, current, render, read = api, selected = null, selectedId = null, ready = null, inline = false,
-                       scrollPanel = () => $("detail")}) {
+                       detail = false, scrollPanel = () => $("detail")}) {
   const thread = section(selectedId && !selected ? "同じ投稿へのほかの返信" : "返信");
   const list = el("div", null, "thread-list");
   const older = el("button", "以前の返信を表示", "load-more"), feedback = el("div", null, "", {role: "status"});
@@ -2233,12 +2234,49 @@ function replySection({source, project, current, render, read = api, selected = 
   thread.append(older, feedback, list);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // While another part of the detail is still arriving, follow a visible target
+  // only until the reader scrolls, selects text or takes another action.
+  let held = null, pendingInfo = 0;
+  function watchReply(target) {
+    held?.finish();
+    held = target && {target, top: scrollPanel().scrollTop,
+      finish: watchActionFocus(target, {reading: true, owner: thread})};
+  }
+  function stillReading() {
+    const previous = held;
+    held = null;
+    return previous?.finish() && document.activeElement === previous.target && !readerMoved(previous.target) &&
+      Math.abs(scrollPanel().scrollTop - previous.top) < 2;
+  }
+  function holdReply() {
+    if (!stillReading()) return;
+    const panel = scrollPanel(), active = document.activeElement;
+    const anchor = visibleListAnchor(panel, [active], node => node);
+    if (!anchor) return;
+    return () => {
+      if (active !== document.activeElement) return;
+      anchor.restore(active, panel);
+      watchReply(active);
+    };
+  }
+  // A selected reply can fill the detail. Keep the waiting message next to the reader.
+  function focusReplyTarget(target, block) {
+    target.tabIndex = 0;
+    target.addEventListener("blur", () => target.removeAttribute("tabindex"), {once: true});
+    target.focus({preventScroll: true});
+    target.scrollIntoView({block, inline: "nearest"});
+  }
   const readReplies = async (cursor = null, opening = null) => {
     if (!current() || older.disabled) return;
     older.disabled = true;
     ready?.(false);
     const trigger = feedback.querySelector("button") || older;
+    const retry = detail && !cursor && trigger !== older && document.activeElement === trigger;
+    const waiting = selected ? feedback : thread.firstElementChild;
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
+    if (retry) focusReplyTarget(waiting, "nearest");
+    watchReply(retry ? waiting : null);
+    let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
       // The review flow still verifies the thread separately before allowing a record.
@@ -2262,11 +2300,12 @@ function replySection({source, project, current, render, read = api, selected = 
         fragment.append(entry);
       }
       const restore = reader?.();
+      if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : waiting);
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
       older.onclick = () => readReplies(page.next_cursor);
-      if (!list.children.length && !selected && !page.next_cursor) {
+      if (!list.children.length && (!selected || retry) && !page.next_cursor) {
         feedback.append(el("p", selectedId ? "ほかに保存済みの返信はありません。" : "保存済みの返信はありません。"));
       }
       if (restore) restore();
@@ -2276,12 +2315,36 @@ function replySection({source, project, current, render, read = api, selected = 
       if (!current()) return;
       const restore = reader?.();
       older.hidden = true;
-      feedback.replaceChildren(readProblem("返信を取得できませんでした。", error, () => readReplies(cursor)));
+      const problem = readProblem("返信を取得できませんでした。", error, () => readReplies(cursor),
+        detail && !cursor ? () => current() && problem.isConnected && feedback.firstElementChild === problem : null);
+      if (retry && stillReading()) arrival = problem.querySelector("button");
+      feedback.replaceChildren(problem);
       if (restore) restore();
       else if (cursor) feedback.querySelector("button").focus();
-    } finally {older.disabled = false;}
+    } finally {
+      older.disabled = false;
+      if (arrival && current() && document.activeElement === waiting && !readerMoved(waiting)) {
+        // With no new replies, keep the existing focus and guard the result against a late attachment.
+        if (arrival !== waiting) {
+          if (arrival === older || feedback.contains(arrival)) arrival.focus();
+          else focusReplyTarget(arrival, "start");
+        }
+        if (pendingInfo) watchReply(arrival);
+      } else if (retry && current() && document.activeElement === feedback && !feedback.firstChild) {
+        // Scrolling or selecting text keeps focus here. Do not leave an empty Tab stop.
+        feedback.append(el("p", "返信の読み込みが終わりました。", "side-note"));
+      }
+    }
   };
-  return {thread, readReplies};
+  // Attachments and context can also be retried separately, in either order.
+  function startInfo() {
+    pendingInfo++;
+    return () => {
+      pendingInfo--;
+      if (!pendingInfo && !older.disabled) watchReply(null);
+    };
+  }
+  return {thread, readReplies, holdReply, startInfo};
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
@@ -2337,8 +2400,10 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     // Only an explicit zero in both counts rules out a missing reply or an incomplete thread.
     const noReplies = !selected && !source.parent_id && source.stored_replies === 0 && source.reply_count === 0;
     const replies = noReplies ? null : replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
-      render: reply => detailReply(reply, access, info, false)});
+      detail: true, render: reply => detailReply(reply, access, info, false)});
     if (replies) {
+      access.holdReply = replies.holdReply;
+      access.startInfo = replies.startInfo;
       content.replaceChildren(original, replies.thread);
       const jump = $("detail-replies");
       jump.hidden = false;
@@ -2422,10 +2487,13 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     // A slow attachment must not pull the reader back after they have moved on.
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => (hit || fromCard || continuing) && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
+    let restoreReply;
+    const finish = access?.startInfo?.();
     try {
       const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
       const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       const move = follow();
       const start = list.children.length;
       feedback.replaceChildren();
@@ -2468,6 +2536,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       }
     } catch (error) {
       if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
       const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
@@ -2476,7 +2545,11 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
         if (retry) retry.focus();
         else focusSearchTarget(feedback);
       }
-    } finally {more.disabled = false;}
+    } finally {
+      more.disabled = false;
+      restoreReply?.();
+      finish?.();
+    }
   };
   // The timeline, thread and evidence normally include the same scoped context.
   const readContext = async () => {
@@ -2486,13 +2559,21 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       return;
     }
     const target = el("div"); info.append(target);
+    const finish = access?.startInfo?.();
+    let restoreReply;
     try {
       const original = await readEvidence(source, row.message_id, read);
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
       else target.append(contextSection(original, {foldEvidence: true}));
     } catch (error) {
-      if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+      if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
+      target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+    } finally {
+      restoreReply?.();
+      finish?.();
     }
   };
   const jump = access?.focusAttachments && !hit && document.activeElement === $("close-detail") && detail.scrollTop < 2;

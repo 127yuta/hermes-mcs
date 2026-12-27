@@ -112,7 +112,7 @@ const documentReview = (() => {
     refresh(record.status === "correcting" ? null : record);
     const prepare = async (version, request) => {
       const result = await refresh(version);
-      if (!result) return {notice: "出力していません。点検を読み直してください。"};
+      if (!result) return {notice: "出力していません。点検結果の表示を更新してください。"};
       request.cancelFocus = print;
       request.onReviewChanged = async () => {
         await refresh();  // a newer confirmed version may be what was refused
@@ -163,7 +163,7 @@ const documentReview = (() => {
     });
     if (!issues.length && fresh.revision === shown.revision) return request;
     panel.replaceChildren(...details({}, {issues, notices: []}));
-    return {notice: "予定表の記録が変わりました。発行していません。画面を読み直してください。", stale: true};
+    return {notice: "予定表の記録が変わりました。発行していません。画面を更新してください。", stale: true};
   }
 
   async function bundle(versions, read, print, prepare) {
@@ -190,7 +190,7 @@ const documentReview = (() => {
     request.onReviewChanged = async () => {
       try {
         const fresh = await partition();
-        return changed + (fresh.separate.length ? explain(fresh.separate) : "文書を読み直してください。");
+        return changed + (fresh.separate.length ? explain(fresh.separate) : "文書の表示を更新してください。");
       } catch {return changed + retry;}
     };
     return request;

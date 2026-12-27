@@ -654,6 +654,9 @@ async function checkChatFilters() {
     const tally = () => bar().querySelector(".chat-filter-tally").textContent;
     const toggle = feedEl().querySelector(".chat-filter-toggle");
     assert.equal(bar().hidden, true, "the bar starts folded");
+    const missing = posts().querySelectorAll(".chat-body-retry");
+    assert.equal(missing.length, 1, "only an unfetched body offers the refresh check");
+    assert.match(content(missing[0]), /「更新」か「更新あり」を押して、本文を取得できたか確かめてください/);
     const quick = feedEl().querySelector(".chat-quick-filters");
     assert.ok(!quick.hidden);
     const drug = quick.querySelector('[data-filter="medication"]');

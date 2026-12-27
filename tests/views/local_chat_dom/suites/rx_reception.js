@@ -1039,7 +1039,7 @@ async function checkPrescriptionPatientReview() {
     assert.equal(first.values.patient_id, 1);
     assert.ok(!("allergies" in first.values));
     h.answers["hc/patient"] = {patient: fresh};
-    await button(create, "患者情報を読み直す").onclick();
+    await button(create, "患者情報の表示を更新する").onclick();
     assert.equal(h.created().length, 1, "reading the patient cannot retry a write");
     assert.match(content(create), /合成の更新後の注意/);
     assert.match(content(create), /合成の原因/);
@@ -1090,7 +1090,7 @@ async function checkPrescriptionPatientReview() {
     for (const patient of [{...fresh, name: "別の氏名"}, {...fresh, patient_id: 9}, {...fresh, version: null}]) {
       h.answers["hc/patient"] = {patient};
       await submit(cancel);
-      assert.match(content(cancel), /台帳を読み直して/);
+      assert.match(content(cancel), /台帳の表示を更新して/);
       assert.equal(h.posts.filter(([path]) => path.endsWith("prescription.void")).length, 0);
     }
     h.answers["hc/patient"] = {patient: fresh};
@@ -1145,7 +1145,7 @@ async function checkPrescriptionPatientReview() {
           await submit(panel);
         }
         assert.match(content(panel), /保存結果を確認できませんでした/);
-        assert.ok(button(panel, "画面を読み直す"));
+        assert.ok(button(panel, "画面を更新する"));
         assert.equal(reloads, 2);
       }
       const body = h.posts.find(([path]) => path.endsWith("prescription." + op))[1];

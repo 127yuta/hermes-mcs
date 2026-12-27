@@ -29,10 +29,10 @@ async function checkReportChecklist() {
     assert.ok(!button(box, "この行を承認"));
     Object.assign(row, {can_approve: true, effective_from: "2026-06-01"});
     hc.staffAdmin = false;
-    await button(box, "点検表を読み直す").onclick();
+    await button(box, "点検表を更新する").onclick();
     assert.ok(!button(box, "この行を承認"));
     hc.staffAdmin = true;
-    await button(box, "点検表を読み直す").onclick();
+    await button(box, "点検表を更新する").onclick();
     const writes = [];
     sandbox.hcPost = async (op, body) => {writes.push([op, body.values]);};
     sandbox.reviewAction = async () => null;
@@ -52,7 +52,7 @@ async function checkReportChecklist() {
       return true;
     };
     Object.assign(row, {state: "approved", decision_id: 1, decision: {effective_until: ""}});
-    await button(box, "点検表を読み直す").onclick();
+    await button(box, "点検表を更新する").onclick();
     await button(box, "この行を停止").onclick();
     assert.equal(writes[1][1].state, "stopped");
     assert.equal(writes[1][1].expected_decision_id, 1);
