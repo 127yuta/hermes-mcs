@@ -7,7 +7,7 @@ import patient_channels
 
 
 def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=None, partial_id=False,
-           sort="name", filters=(), station=""):
+           sort="name", filters=(), station="", chat_links=False):
     """Unified patient rows without joining the two databases.
 
     ``hc`` is a read-only home-care ledger connection. Rows carry no contact or clinical details;
@@ -28,15 +28,15 @@ def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=N
         if pid not in by_patient or by_patient[pid]["project_id"] not in rooms_by_id:
             by_patient[pid] = link
 
-    def channel(project):
-        if project not in rooms_by_id:
+    def channel(sources):
+        if not sources:
             return {"project_id": None, "fetch_state": None}
-        sources = pairs.get(project, (project,))
         states = [rooms_by_id[pid].get("fetch_state") for pid in sources]
         return {"project_id": sources[0], "fetch_state": next((s for s in states if s != "complete"), "complete"),
                 **({"project_ids": list(sources)} if len(sources) > 1 else {})}
-    patients = [dict(row) for row in hc.execute(
-        "SELECT patient_id,name,kana,status FROM patients ORDER BY name,patient_id")]
+    # Chat needs the same decisions over all visible rooms, but no names, ranking or visit dates.
+    patients = hc.execute("SELECT patient_id FROM patients" if chat_links else
+                          "SELECT patient_id,name,kana,status FROM patients ORDER BY name,patient_id")
     rows = []
     used_projects = set()
     for patient in patients:
@@ -45,29 +45,36 @@ def people(view, allowed, hc, *, query="", patient_ids=None, schedule_patients=N
         link = by_patient.get(patient["patient_id"])
         project_id = link["project_id"] if link is not None else None
         room = rooms_by_id.get(project_id) if project_id is not None else None
-        if room is not None:
-            used_projects.update(pairs.get(project_id, (project_id,)))
-        # a link to a room outside the scope says only that one exists, never which room or how
+        # A link outside the scope says only that one exists, never which room or how.
+        sources = pairs.get(project_id, (project_id,)) if room is not None else ()
+        kind = link["kind"] if room is not None else None
+        state = ("in_scope" if room is not None else "on_hold" if patient["patient_id"] in paused
+                 else "out_of_scope" if project_id is not None else "missing")
+        if chat_links:
+            rows.append({"patient_id": patient["patient_id"], "project_id": sources[0] if sources else None,
+                         "link_kind": kind, "mcs_state": state})
+            continue
+        used_projects.update(sources)
         rows.append({"key": f"hc:{patient['patient_id']}", "patient_id": patient["patient_id"],
-                     "linked_project_id": project_id if room is not None else None,
-                     "link_kind": link["kind"] if room is not None else None,
+                     "linked_project_id": project_id if room is not None else None, "link_kind": kind,
                      "name": patient["name"], "kana": patient["kana"], "status": patient["status"],
-                     "ledger": True, "mcs": room is not None,
-                     "mcs_state": "in_scope" if room is not None else "on_hold" if patient["patient_id"] in paused
-                     else "out_of_scope" if project_id is not None else "missing",
-                     **channel(project_id)})
+                     "ledger": True, "mcs": room is not None, "mcs_state": state,
+                     **channel(sources)})
+    if chat_links:
+        return {"snapshot": view.meta, "items": rows}
     for room in rooms:
         # Only the all-patients view can include rooms without a ledger patient.
         project_id = room["project_id"]
         if (patient_ids is not None or project_id in used_projects
                 or project_id in pairs and project_id != pairs[project_id][0]):
             continue
-        name = homecare_links.channel_name(rooms_by_id, pairs.get(project_id, (project_id,)))
+        sources = pairs.get(project_id, (project_id,))
+        name = homecare_links.channel_name(rooms_by_id, sources)
         rows.append({"key": f"mcs:{room['project_id']}", "patient_id": None,
                      "linked_project_id": None, "link_kind": None,
                      "name": name, "kana": "", "status": None,
                      "ledger": False, "mcs": True, "mcs_state": "in_scope",
-                     **channel(project_id)})
+                     **channel(sources)})
     if "unlinked" in filters:
         rows = [row for row in rows if not row["ledger"]]
     # A linked person can have a different name in either room. Never index a link

@@ -371,7 +371,7 @@ _ONLY_FOR = {
     "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
     "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
     "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
-    "id": ("item",), "registered_at": ("registered",)}
+    "id": ("item",), "registered_at": ("registered",), "view": ("people",)}
 # Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
 # checked by local_chat_view.read. Any other absent view is unknown.
 _TAKES = {
@@ -407,6 +407,9 @@ def _row_id(raw):
 def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids=None, launch_scope=_NO_LAUNCH_SCOPE):
     params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     if any(name in params and route not in routes for name, routes in _ONLY_FOR.items()):
+        raise ValueError("bad_arguments")
+    directory_view = hc.one_param(params, "view")
+    if directory_view is not None and (directory_view != "chat_links" or params.keys() - {"scope", "actor"}):
         raise ValueError("bad_arguments")
     cursor = hc.one_param(params, "cursor") or None
     registered_at = hc.one_param(params, "registered_at")
@@ -533,7 +536,8 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                 # "allowed" also carries the current display filter. Only the
                 # launch restriction limits access to the ledger itself.
                 inside = None
-                if db is not None and route != "board" and launch_scope is not _NO_LAUNCH_SCOPE:
+                if (db is not None and route != "board" and directory_view is None
+                        and launch_scope is not _NO_LAUNCH_SCOPE):
                     import homecare_links
                     inside = homecare_links.in_scope_patient_ids(db, launch_scope)
                 if route == "facility-board":
@@ -552,7 +556,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
                     raise ValueError("bad_request")
                 import patient_directory
                 return patient_directory.people(view, allowed, db, query=text, patient_ids=patient_ids,
-                                                schedule_patients=inside,
+                                                schedule_patients=inside, chat_links=directory_view == "chat_links",
                                                 partial_id=partial_id == "1", sort=sort, filters=filters,
                                                 station=station)
         if route == "followups":
