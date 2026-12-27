@@ -3,5 +3,6 @@
   "title": "手元の薬を選ぶときに同名の薬を区別",
   "summary": "薬を選ぶ欄と観察の根拠に、記録された薬品コードと処方上の用量を表示します。1日量と1回量は分けて示します。",
   "upgrade": "追加の操作は不要です。以前の観察には、その時点の記録に含まれない用量を補いません。",
+  "details": ["「手元を確認」で対象の薬を選ぶときは、薬品コードや用量に加えて処方日や処方の行番号も確認できます。記録にない薬品コードや用量は表示しません。"],
   "refs": ["mcs/homecare/pharmacy/pharmacy_home_observations.py", "mcs/views/local_chat/pharmacy_home_observations.js"]
 }
