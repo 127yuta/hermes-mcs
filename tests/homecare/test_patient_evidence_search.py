@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -13,6 +14,7 @@ import local_chat_evidence
 import local_chat_homecare
 import local_chat_search
 import mcs_local_chat
+import pharmacy_evidence
 import pharmacy_prescriptions
 
 
@@ -78,6 +80,42 @@ class EvidenceSearch(unittest.TestCase):
         homecare_links.link(self.db, server.patient, 33, actor=server.actor, kind="facility_group")
         self.assertEqual(read(server, "chat")["state"], "missing")
         self.assertEqual(read(server, "chat")["items"], [])
+
+    def test_empty_and_changed_scope_reject_prior_cursors_before_reading_text(self):
+        server = self.server
+        self.assertIsNone(server.allowed)
+        for source in ("records", "chat", "prescriptions"):
+            with self.subTest(source=source):
+                first = read(server, source, limit=1)
+                self.assertTrue(first["next_cursor"])
+                options = {"cursor": first["next_cursor"], "limit": 1}
+                with patch.object(local_chat_evidence, "_page", side_effect=AssertionError):
+                    with self.assertRaisesRegex(ValueError, "bad_scope"):
+                        read(server, source, patients=set(), **options)
+                    server.allowed = set()
+                    with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                        read(server, source)
+                    with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+                        read(server, source, **options)
+                    # The patient is still visible, but the permitted population changed.
+                    server.allowed = {11}
+                    with self.assertRaisesRegex(ValueError, "cursor_scope_or_generation_changed"):
+                        read(server, source, **options)
+                new, = read(server, source, limit=1)["items"]
+                self.assertEqual(new["id"], first["items"][0]["id"])
+                self.assertNotEqual(new["detail"], first["items"][0]["detail"])
+                server.allowed = None
+
+    def test_publication_and_ledger_content_fail_independently(self):
+        server = self.server
+        with patch.object(pharmacy_evidence, "rows", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.OperationalError):
+                read(server, "records")
+            self.assertEqual([row["id"] for row in read(server, "chat")["items"]], [8, 7])
+        with patch.object(local_chat_evidence, "_posts", side_effect=sqlite3.OperationalError("interrupted")):
+            with self.assertRaises(sqlite3.OperationalError):
+                read(server, "chat")
+            self.assertEqual([row["id"] for row in read(server, "records")["items"]], [3, 2])
 
     def test_revoke_during_read_drops_the_payload(self):
         server = self.server
