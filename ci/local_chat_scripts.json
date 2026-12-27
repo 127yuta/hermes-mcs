@@ -6944,6 +6944,7 @@
     "clinicalReferenceForm",
     "pharmacyWishes",
     "wishAccess",
+    "wishAction",
     "wishEditor",
     "wishEntry",
     "wishLabel",

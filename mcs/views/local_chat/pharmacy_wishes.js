@@ -167,6 +167,29 @@ function wishEntry(item) {
     wishSummary(item, quoted));
 }
 
+// Only one action can use a wish's source at a time. A pending read has no dirty editor yet.
+function wishAction(label, entry, build) {
+  let turn = 0;
+  const action = rxPaperAction(label, () => {
+    const request = ++turn;
+    if (entry && hasEditors(entry)) {
+      return el("p", "この希望に未保存の入力があります。保存するか、入力を取り消してください。", "state-note", {role: "status"});
+    }
+    for (const other of entry?.querySelectorAll(".hc-adder") || []) {
+      if (other !== own) other.close();
+    }
+    return build(() => request === turn && action.isConnected && Boolean(own.firstChild));
+  });
+  const own = action.querySelector(".hc-adder"), button = action.querySelector("button");
+  const toggle = button.onclick;
+  button.onclick = () => {
+    // A pristine editor must check the hearing again next time. A dirty one stays resumable.
+    if (!own.hidden && !hasEditors(own)) own.close();
+    else toggle();
+  };
+  return action;
+}
+
 function pharmacyWishes(patient, current) {
   const panel = pharmacyReadPanel(patient, "希望と聞き取りの履歴を開く", async (reload, valid, summary, original) => {
     if (!wishAccess()) return el("p", "ログインした薬剤師が確認できます。", "hc-quiet");
@@ -177,14 +200,11 @@ function pharmacyWishes(patient, current) {
     };
     const data = await load({});
     const box = el("div", null, "care-reviews wish-history");
-    const action = (label, old, entry, withdrawal = false) => rxPaperAction(label, async () => {
-      if (entry && hasEditors(entry)) {
-        return el("p", "この希望に未保存の入力があります。保存するか、入力を取り消してください。", "state-note", {role: "status"});
-      }
+    const action = (label, old, entry, withdrawal = false) => wishAction(label, entry, async open => {
       const query = old ? {id: old.wish_id, revision: data.revision} : {};
       const answer = await load(withdrawal ? query : {...query, select: "1"});
       const current = old && (withdrawal ? answer.items[0] : answer.current);
-      if (!valid() || answer.revision !== data.revision || old && (!entry.isConnected ||
+      if (!open() || !valid() || answer.revision !== data.revision || old && (!entry.isConnected ||
           current?.patient_id !== patient || current.wish_id !== old.wish_id || current.version !== old.version ||
           current.fact_id !== old.fact_id || current.fact_version !== old.fact_version)) {
         throw new Error("画面を更新して、希望を選び直してください。");

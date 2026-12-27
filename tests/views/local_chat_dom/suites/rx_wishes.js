@@ -124,16 +124,46 @@ async function editWish(mode) {
     const stale = {...own, quote: null, summary: "", stale: true, active: false, available_purposes: null};
     const panel = view.querySelector("details");
     const query = [];
+    let release;
     h.answers[route] = p => {
       query.push(p);
       if (p.id && mode === "denied") throw Object.assign(new Error(), {status: 403});
-      const current = mode === "stale" || mode === "withdraw" ? stale : own;
-      return {patient_id: 1, revision: 8, items: p.select ? [fact] : [p.id ? current : own], current: p.id ? current : null};
+      const current = mode === "stale" || mode === "withdraw" || mode === "overlap" && p.select ||
+        mode === "reopen" && query.length > 2 ? stale : own;
+      const data = {patient_id: 1, revision: 8, items: p.select ? [fact] : [p.id ? current : own], current: p.id ? current : null};
+      if (mode === "overlap" && p.select || mode === "late" && p.id && !p.select) {
+        return new Promise(resolve => {release = () => resolve(data);});
+      }
+      return data;
     };
     panel.open = true;
     await panel.ontoggle();
     const row = panel.querySelector(".rx-record");
     row.open = true;
+    if (mode === "overlap" || mode === "late") {
+      button(row, "希望を撤回").click();
+      await settle();
+      if (mode === "overlap") assert.ok(row.querySelector('[name="reason"]'));
+      button(row, "希望を変更").click();
+      await settle();
+      if (mode === "overlap") {
+        assert.equal(row.querySelectorAll("form").length, 0);
+        release();
+        await settle();
+        assert.doesNotMatch(content(panel), /自分で管理したい|本人の希望の要約/);
+        assert.match(content(panel), /原記録が変わり/);
+      } else {
+        const edited = row.querySelector('[name="summary"]');
+        edited.value = "新しい入力";
+        edited.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+        release();
+        await settle();
+        assert.equal(row.querySelectorAll("form").length, 1);
+        assert.ok(row.querySelector('[name="summary"]') === edited);
+        assert.equal(edited.value, "新しい入力");
+      }
+      return;
+    }
     button(row, mode === "withdraw" ? "希望を撤回" : "希望を変更").click();
     await settle();
     if (mode === "stale" || mode === "withdraw" || mode === "denied") {
@@ -144,6 +174,16 @@ async function editWish(mode) {
       return;
     }
     const form = row.querySelector("form"), field = key => form.querySelector('[name="' + key + '"]');
+    if (mode === "reopen") {
+      const edit = button(row, "希望を変更");
+      edit.click();
+      edit.click();
+      await settle();
+      assert.equal(query.length, 3);
+      assert.doesNotMatch(content(panel), /自分で管理したい|本人の希望の要約/);
+      assert.match(content(panel), /原記録が変わり/);
+      return;
+    }
     assert.equal(field("doctor").checked, true);
     assert.equal(field("doctor").dataset.draftChoice, "true");
     assert.equal(field("doctor").draftAccept(false), true);
@@ -153,6 +193,8 @@ async function editWish(mode) {
     if (mode === "busy") {
       field("summary").value = "入力中の希望";
       field("summary").dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      button(row, "希望を変更").click();
+      button(row, "希望を変更").click();
       button(row, "希望を撤回").click();
       await settle();
       assert.match(content(row), /この希望に未保存の入力があります/);
@@ -184,6 +226,6 @@ async function editWish(mode) {
 module.exports = [whenPharmacy(collected("1594 wish sources invalidate on actor change", checkWishSources)),
   whenPharmacy(collected("1594 本人・家族の直接の希望と伝聞を原文の重複なしで比較", compareWishes)),
   whenPharmacy(collected("1594 selection cannot broaden permissions", wishSelection))];
-for (const mode of ["input", "restored", "own-summary", "stale", "withdraw", "denied", "busy"]) {
+for (const mode of ["input", "restored", "own-summary", "stale", "withdraw", "denied", "busy", "overlap", "late", "reopen"]) {
   module.exports.push(whenPharmacy(collected("1594 編集時に発言と共有範囲を再照合 " + mode, () => editWish(mode))));
 }
