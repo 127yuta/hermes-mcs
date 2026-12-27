@@ -1,0 +1,66 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {sandbox, document, content, button} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {rxWorkspaceHarness} = require("../rx_support");
+
+async function scenario(test) {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const visit = {visit_id: 7, patient_id: 1, visit_date: "2026-12-10", version: 3};
+  const fact = {fact_id: 11, version: 1, quote: "🌱勤務変更、朝に支援", purposes: ["doctor", "care_manager"]};
+  const data = {patient_id: 1, visit, fact_id: 11, version: 1, history: [],
+    targets: ["doctor", "care_manager"].map((purpose, i) => ({purpose, office: i ? "居宅" : "医院", target_id: i + 4,
+      target_version: 3, field: "key_message", label: "一番伝えたいこと", value: i ? "居宅への追記" : "以前の入力",
+      token: String(i).repeat(64), ranges: [[6, 10]]}))};
+  let valid = true, invalidations = 0;
+  const old = sandbox.navBadgesStale;
+  sandbox.navBadgesStale = () => {};
+  h.answers["hc/pharmacy/hearing-reuse"] = () => data;
+  const view = sandbox.hearingReuse({patient: 1, visit, fact, guard: () => valid, invalidate: () => invalidations++,
+    refresh: () => {}, labels: {doctor: "医師", care_manager: "ケアマネ"},
+    button: (text, onclick) => sandbox.el("button", text, "", {type: "button", onclick})});
+  document.body.append(view);
+  try {
+    assert.equal(h.reads.length, 0);
+    view.open = true;
+    await view.ontoggle();
+    const picker = view.querySelector("select");
+    assert.ok(picker, content(view));
+    picker.value = "0";
+    picker.onchange();
+    await test({h, view, picker, data, invalidations: () => invalidations, leave: () => {valid = false;}});
+  } finally {
+    sandbox.trackEditor(view, false);
+    view.remove();
+    sandbox.navBadgesStale = old;
+    h.restore();
+  }
+}
+
+async function compareOnly() {
+  await scenario(async ({h, view, picker}) => {
+    const [source, extra] = view.querySelectorAll("textarea");
+    const preview = view.querySelector(".hearing-selection");
+    assert.match(content(preview), /以前の入力/);
+    assert.doesNotMatch(content(preview), /朝に支援|勤務|居宅への追記/);
+    source.selectionStart = 0; source.selectionEnd = 5;
+    button(view, "選択した範囲を引用").onclick();
+    assert.match(content(view), /確定記録にある範囲/);
+    source.selectionStart = source.value.indexOf("朝"); source.selectionEnd = source.value.length;
+    button(view, "選択した範囲を引用").onclick();
+    extra.value = "再訪時に確認";
+    extra.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.match(content(preview), /以前の入力\n朝に支援\n再訪時に確認/);
+    assert.doesNotMatch(content(preview), /勤務/);
+    assert.ok(picker.disabled && sandbox.hasEditors(view));
+    button(view, "選択を取り消す").onclick();
+    assert.ok(!sandbox.hasEditors(view));
+    picker.value = "1"; picker.onchange();
+    assert.match(content(view), /居宅への追記/);
+    assert.doesNotMatch(content(view), /以前の入力|再訪時に確認/);
+    await view.ontoggle();
+    assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  });
+}
+
+module.exports = [compareOnly].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

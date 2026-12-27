@@ -232,6 +232,9 @@ function hearingWork(data, guard, refresh, invalidate) {
       reason.addEventListener("input", () => dirty());
       const remove = el("details", null, "hc-details", el("summary", "撤回する"), el("label", "撤回理由", "hc-field", reason),
         hearingButton("使い道を撤回", event => submit(event, row, reason)));
+      if (!row.stale && row.purposes.some(p => p !== "organize")) node.append(hearingReuse({
+        patient, visit, fact: row, guard, invalidate, refresh, labels: HEARING_USES, button: hearingButton
+      }));
       node.append(action(row, "使い道を訂正", "supersedes"));
       if (!row.stale) node.append(hearingButton("使う箇所を選び直す", () => change(row, "supersedes")),
         action(row, "追記する", "supplements"));

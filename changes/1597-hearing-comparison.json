@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "原文と引用箇所、加筆後の内容を欄ごとに比較",
+  "summary": "訪問メモと記録の使い道から、使う欄や宛先を選び、引用箇所と職員の加筆を分けて確認できます。宛先は初期選択しません。訪問予定と調剤は見直す画面を開くだけです。",
+  "upgrade": "表示による追加の推論、外部送信、通知、既読化はありません。選択と加筆は端末に保存しません。",
+  "refs": ["mcs/views/local_chat/pharmacy_reuse.js", "mcs/views/local_chat/pharmacy_hearings.js"]
+}
