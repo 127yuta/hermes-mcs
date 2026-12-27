@@ -243,18 +243,31 @@ def test_round_budget_then_rotation(tmp_path):
         rooms = {**_ROOMS, 2: dict(project_id=2, project_type="medical", karte_id=102)}
         client = SimpleNamespace(_token="stub", _rate_limited=0, _read_cache=lambda: "stub")
         elapsed = [0]
+        transport = SimpleNamespace(fail=False, late=False, scan=3)
+        enumerate_rooms = metadata._directory_rooms
+
+        def census(db, project=None):
+            if project is None and transport.scan:
+                elapsed[0] += transport.scan
+                clock.now += transport.scan
+                transport.scan = 0
+            return enumerate_rooms(db, project)
 
         def setup(adapter, stats, until, cap):
             def get(*args, **kwargs):
                 stats["requests"] += 1
-                elapsed[0] += 1
+                elapsed[0] += 31 if transport.late else 1
                 clock.now += 1
+                if transport.fail:
+                    raise MCSError("network_error")
                 return {"users": [_person(1)], "paginate": {"has_next": False}}
             client._get = get
             return client
 
         def poll():
+            elapsed[0] = 0
             with patch.object(metadata, "_scheduled_client", setup), patch.object(
+                    metadata, "_directory_rooms", census), patch.object(
                     metadata, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: elapsed[0])):
                 stats = metadata._sync_directory(store, client, "stub", lambda: True, 30, 5, 99)
             return stats, read_team(store, rooms, now=clock.now)
@@ -262,18 +275,48 @@ def test_round_budget_then_rotation(tmp_path):
         stats, results = poll()
         assert stats["requests"] == 1 and stats["held"] == "budget"
         assert results[1]["carryover"] is False and results[2]["carryover"] is True
-        assert results[1]["round_seconds"] == 1 and results[1]["attempt_finished_at"] == clock.now
+        assert results[1]["round_seconds"] == 4 and results[1]["attempt_finished_at"] == clock.now
         assert results[2]["state"] == "unknown" and not results[2]["attempted_at"]
+        assert all(row["sweep_seconds"] is None for row in results.values())
+        clock.now += 600
         stats, results = poll()
         assert stats["requests"] == 1 and not stats["held"]
         assert all(row["carryover"] is False for row in results.values())
         assert all(row["state"] == "baseline" for row in results.values())
         assert results[2]["attempted_at"] > results[1]["attempted_at"]
+        assert results[2]["attempt_finished_at"] - results[1]["attempted_at"] == 602
+        assert all(row["sweep_seconds"] == 605 for row in results.values())
+        assert read()["sweep_seconds"] is None  # a restricted observer sees only room 1
+        assert read_team(store, rooms, now=clock.now, generation=account_generation(8))[1]["sweep_seconds"] is None
         writes = store.db.total_changes
         stats, idle = poll()
         assert stats["requests"] == 0 and store.db.total_changes == writes
         assert results == idle
         assert read_team(store, _ROOMS, now=clock.now + _DAY)[1]["carryover"] is None
+        clock.now += _DAY
+        stats, partial = poll()
+        assert all(row["sweep_seconds"] == 605 for row in partial.values())
+        transport.fail = True
+        clock.now += 35
+        stats, finished = poll()
+        assert stats["failed"] == 1 and all(row["sweep_seconds"] == 37 for row in finished.values())
+        with store.db:
+            store.db.execute("UPDATE patients SET karte_id=103 WHERE project_id=2")
+        rooms[2]["karte_id"] = 103
+        assert read_team(store, rooms, now=clock.now)[1]["sweep_seconds"] is None
+        clock.now += _DAY
+        transport.fail, transport.late = False, True
+        stats, interrupted = poll()
+        assert stats["held"] == "deadline" and not interrupted[1]["attempt_finished_at"]
+        transport.late = False
+        stats, partial = poll()
+        assert all(row["sweep_seconds"] is None for row in partial.values())
+        clock.now += _DAY
+        _, done = poll()
+        assert all(row["sweep_seconds"] == _DAY + 3 for row in done.values())
+        with store.db:
+            store.db.execute("INSERT INTO patients(project_id,karte_id,project_type,is_archived) VALUES(3,104,'medical',0)")
+        assert all(r["sweep_seconds"] is None for r in read_team(store, rooms, now=clock.now).values())
 
 
 def test_disabling_preserves_acquisition_and_requires_new_baseline(tmp_path):

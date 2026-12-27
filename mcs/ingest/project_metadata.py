@@ -555,6 +555,7 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
     tick = time.monotonic()
     rooms = {}
     remaining = set()
+    walked = set()
     due = []
     try:
         guard()
@@ -575,6 +576,7 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
             outcome = _directory_walk(ledger, client, pid, binding, guard, account_id, remaining)
             if outcome is None:
                 continue
+            walked.add(pid)
             complete, stop = outcome
             stats["complete" if complete else "failed"] += 1
             if stop is not None:
@@ -588,9 +590,11 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
         from notify_card_state import mark_snapshot_dirty
         with ledger.db:
             ledger.db.execute("BEGIN IMMEDIATE")
+            if walked and _directory_rooms(ledger.db) != rooms:
+                return stats
             changed = member_observations.record_round_tx(
                 ledger.db, account_id, started, rooms, remaining, stats["held"], time.monotonic() - tick,
-                attempted=bool(stats["requests"]))
+                walked=walked)
             if changed and not stats["requests"]:
                 # An appended attempt normally changes the publication signature.
                 mark_snapshot_dirty(ledger.db)

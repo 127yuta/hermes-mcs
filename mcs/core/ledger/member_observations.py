@@ -39,12 +39,19 @@ def install_tx(db):
         "member_room": """AFTER UPDATE OF project_id,karte_id,project_type,is_archived,fetch_state,fetch_reason
             ON patients WHEN NEW.karte_id IS NOT OLD.karte_id OR NEW.project_id IS NOT OLD.project_id
             OR NEW.project_type IS NOT OLD.project_type OR NEW.is_archived IS NOT OLD.is_archived
-            OR NEW.fetch_state='forbidden' OR NEW.fetch_reason IN ('forbidden','permission_denied','access_revoked')
+            OR COALESCE(NEW.fetch_state='forbidden',0) IS NOT COALESCE(OLD.fetch_state='forbidden',0)
+            OR COALESCE(NEW.fetch_reason IN ('forbidden','permission_denied','access_revoked'),0)
+               IS NOT COALESCE(OLD.fetch_reason IN ('forbidden','permission_denied','access_revoked'),0)
             BEGIN DELETE FROM member_directory_state WHERE project_id IN (0,OLD.project_id,NEW.project_id); END""",
         "member_remove": """AFTER DELETE ON patients
             BEGIN DELETE FROM member_directory_state WHERE project_id IN (0,OLD.project_id); END""",
         "member_insert": """AFTER INSERT ON patients
-            BEGIN DELETE FROM member_directory_state WHERE project_id=NEW.project_id; END""",
+            BEGIN DELETE FROM member_directory_state WHERE project_id=NEW.project_id
+            OR (project_id=0 AND NEW.project_type IN ('medical','patient') AND NEW.karte_id>0); END""",
+        "member_census": """AFTER UPDATE OF patient_name ON patients
+            WHEN OLD.patient_name IS NOT NEW.patient_name AND NEW.project_type IN ('medical','patient')
+            AND NEW.karte_id>0
+            BEGIN DELETE FROM member_directory_state WHERE project_id=0; END""",
     }
     installed = dict(db.execute("SELECT lower(name),sql FROM main.sqlite_schema WHERE type='trigger'"))
     reset = False
@@ -215,19 +222,46 @@ def finish_tx(db, payload, claim, aid):
     _put(db, pid, aid, data)
 
 
-def record_round_tx(db, account_id, started, rooms, remaining, held, seconds, *, attempted):
+def _advance_sweep(db, prior, generation, started, bindings, walked):
+    """Only a committed outcome can complete a room. Repeated visits never count twice."""
+    same_scope = (prior.get("generation") == generation and prior["started"] <= started
+                  and len(prior["rooms"]) == len(bindings)
+                  and all(prior["rooms"].get(key, [])[:2] == value[:2] for key, value in bindings.items()))
+    sweep = prior.get("sweep", {}) if same_scope else {}
+    if sweep.get("through", 0) > started:
+        sweep = {}  # wall clock moved backwards between rounds
+    pending = set(sweep.get("pending") or bindings)
+    began = sweep["began"] if sweep.get("pending") else started
+    through = sweep.get("through", began) if sweep.get("pending") else began
+    last = sweep.get("last")
+    # The GET budget bounds this lookup even when the directory contains thousands of rooms.
+    for pid, aid, raw, digest, evidence in _read_heads(db, list(walked)):
+        key = str(pid)
+        data = _load(pid, aid, raw, digest)
+        end = data.get("attempt_finished_at")
+        if (key in pending and data.get("scope") == [generation, *bindings[key][:2]]
+                and end is not None and started <= data["attempted_at"] <= end
+                and _evidence(evidence, data["evidence"]) is not None):
+            pending.remove(key)
+            through = max(through, end)
+    if not pending:
+        last = dict(ended=through, seconds=through - began)
+    return dict(began=began, pending=sorted(pending), through=through, last=last)
+
+
+def record_round_tx(db, account_id, started, rooms, remaining, held, seconds, *, walked):
     """Record a changed deferral even without a GET, without rewriting an idle round."""
     generation = account_generation(account_id)
     if not generation or not rooms or _current(db) != generation:
         return False
     bindings = {str(pid): [kind, kid, (held in ("budget", "deadline") or None)
                            if pid in remaining else False] for pid, (kid, kind) in rooms.items()}
-    if not attempted:
-        previous = _state(db, 0, None)
-        if (previous.get("generation") == generation and previous.get("rooms") == bindings
-                and 0 <= started - previous["started"] < _DAY):
-            return False
-    _put(db, 0, None, dict(generation=generation, started=started, rooms=bindings, seconds=seconds))
+    previous = _state(db, 0, None)
+    if (not walked and previous.get("generation") == generation and previous.get("rooms") == bindings
+            and 0 <= started - previous["started"] < _DAY):
+        return False
+    sweep = _advance_sweep(db, previous, generation, started, bindings, walked)
+    _put(db, 0, None, dict(generation=generation, started=started, rooms=bindings, seconds=seconds, sweep=sweep))
     return True
 
 
@@ -263,13 +297,24 @@ def verified_heads(db, rooms, *, generation, now, round_info=None):
         if (marker and latest["generation"] == actual and marker[:2] == scopes[pid][1:]
                 and 0 <= now - latest["started"] < _DAY):
             round_info[pid].update(round_at=latest["started"], carryover=marker[2], round_seconds=latest["seconds"])
+    last = latest.get("sweep", {}).get("last")
+    full_scope = (last and latest["generation"] == actual and last["ended"] <= now
+                  and len(rooms) == len(scopes) == len(latest["rooms"])
+                  and all(latest["rooms"].get(str(pid), [])[:2] == scope[1:] for pid, scope in scopes.items()))
+    finished = 0
     for pid, aid, raw, digest, evidence in _read_heads(db, list(scopes)):
         data = _load(pid, aid, raw, digest)
         record = _evidence(evidence, data["evidence"]) if data.get("scope") == scopes[pid] else None
         if record is None:
             yield pid, None, None
         else:
+            end = data["attempt_finished_at"]
+            if end is not None and data["attempted_at"] <= end <= now:
+                finished += 1
             yield pid, data, record
+    if full_scope and finished == len(scopes):
+        for row in round_info.values():
+            row["sweep_seconds"] = last["seconds"]
 
 
 def read_team(db, rooms, *, now, generation=None):
@@ -277,7 +322,7 @@ def read_team(db, rooms, *, now, generation=None):
     db = getattr(db, "db", db)
     result = {pid: dict(state="unknown", reason=None, attempt_id=None, attempted_at=None, previous_at=None,
                         last_success_at=None, gap=False, changes=[], rows=[], carryover=None, round_at=None,
-                        round_seconds=None, attempt_finished_at=None, last_failed_at=None, last_complete_at=None,
+                        round_seconds=None, sweep_seconds=None, attempt_finished_at=None, last_failed_at=None, last_complete_at=None,
                         basis_id=None, historical_changes=[], suspended_changes=[])
               for pid in rooms}
     with_history = []
