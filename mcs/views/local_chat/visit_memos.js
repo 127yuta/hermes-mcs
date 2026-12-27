@@ -15,7 +15,7 @@ function memoHistory(memo) {
   return details;
 }
 
-function memoEditor(visit, onSaved, changed = () => {}) {
+function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
   const box = el("div", null, "hc-memo");
   if (visit.status === "cancelled") {
     if (visit.memo?.latest) {
@@ -48,6 +48,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     versions();
     return box;
   }
+  const valid = error => !owner || owner.current(error);
   function display() {
     const dirty = area.value.trim() !== savedText;
     trackEditor(area, pending || dirty || checking, label);
@@ -67,17 +68,18 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     visit.memo = memo;
     savedText = memo?.latest?.body || "";
     if (area.value === submitted) area.value = savedText;
+    owner?.saved(memo?.latest);
     checking = false;
     versions();
     display();
     // A successful save or an explicit reconciliation changes the version the next edit is based on.
     Promise.resolve(clearEditorDraft(box)).then(() => {
-      if (box.isConnected && visit.memo === memo) bindMemo();
+      if (box.isConnected && visit.memo === memo && valid()) bindMemo();
     });
   }
   let target = visit;
   const bindMemo = () => bindEditorDraft(box, [visit.memo?.latest ? "visitMemoEdit" : "visitMemoCreate",
-    target.patient_id, target.visit_id, target.version, visit.memo?.latest?.memo_id || 0]);
+    target.patient_id, target.visit_id, target.version, visit.memo?.latest?.memo_id || 0], valid);
   bindMemo();
   function readAgain(submitted, reason) {
     checking = true;
@@ -85,20 +87,26 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     const problem = el("p", reason, "hc-caution");
     status.replaceChildren(problem, read);
     read.onclick = async () => {
+      if (!valid()) return;
       read.disabled = true;
       problem.textContent = "メモを確認しています…";
       let latest;
       try {
         const page = await api("hc/visits", {patient: target.patient_id, visit: target.visit_id});
         latest = page.items.find(item => item.visit_id === target.visit_id && item.patient_id === target.patient_id);
-      } catch {
+      } catch (error) {
+        if (!valid(error)) return;
         read.disabled = false;
         problem.textContent = "メモを取得できません。入力は残っています。もう一度確認してください。";
         return;
       }
-      if (!box.isConnected) return;
+      if (!box.isConnected || !valid()) return;
       if (!latest || latest.status === "cancelled") {
         problem.textContent = latest ? "中止した訪問です。下書きは残していますが、メモは保存できません。" : "この患者の訪問を確認できません。下書きは残しています。";
+        read.remove(); status.focus(); return;
+      }
+      if (owner && latest.version !== target.version) {
+        problem.textContent = "訪問の内容が変わりました。入力を確認してから画面を更新してください。";
         read.remove(); status.focus(); return;
       }
       const stored = latest.memo?.latest;
@@ -115,6 +123,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
       const resume = el("button", "確認して入力を続ける", "button", {type: "button"});
       const reset = el("button", "下書きを破棄して最新のメモに戻す", "button", {type: "button"});
       const continueEditing = discard => {
+        if (!valid()) return;
         target = latest;
         label = `${visitWhen(target)}の訪問メモ`;
         heading.textContent = label;
@@ -134,7 +143,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     };
   }
   save.onclick = async () => {
-    if (pending || checking || save.disabled) return;
+    if (pending || checking || save.disabled || !valid() || owner && !owner.ready()) return;
     const submitted = area.value;
     if (visit.patient_id && !hc.actor) {
       status.replaceChildren(el("p", HC_ERRORS.actor_required, "hc-caution"));
@@ -150,7 +159,7 @@ function memoEditor(visit, onSaved, changed = () => {}) {
       result = await hcPost("visit_memo.add", {visit: visit.visit_id, body: submitted,
         expected_memo_id: previous?.memo_id || 0, expected_visit_version: target.version}, {quiet: true});
     } catch (error) {
-      if (!box.isConnected) return;
+      if (!box.isConnected || !valid(error)) return;
       if (["version_conflict", "outcome_unknown", "visit_cancelled"].includes(error.code)) {
         readAgain(submitted, error.code === "outcome_unknown" ? "保存結果が分かりません。再送する前に最新のメモを確認してください。"
           : "ほかの画面で訪問かメモが変わりました。下書きは保存していません。");
@@ -163,9 +172,11 @@ function memoEditor(visit, onSaved, changed = () => {}) {
       pending = false;
       display();
     }
-    if (!box.isConnected) return;
+    if (!box.isConnected || !valid()) return;
     const old = visit.memo?.versions || [];
-    if (!result?.record?.memo_id || result.record.visit_id !== visit.visit_id || typeof result.record.body !== "string") {
+    if (!result?.record?.memo_id || result.record.visit_id !== visit.visit_id || typeof result.record.body !== "string" ||
+        owner && (result.record.patient_id !== visit.patient_id || result.record.body !== submitted.trim() ||
+          result.record.written_by !== hc.actor || result.record.supersedes !== (previous?.memo_id || null))) {
       readAgain(submitted, "保存した内容を確認できません。もう一度最新のメモを確認してください。");
       display(); return;
     }
