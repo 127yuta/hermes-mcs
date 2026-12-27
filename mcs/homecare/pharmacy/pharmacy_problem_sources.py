@@ -89,8 +89,18 @@ def resolve(db, patient, reader, links, *, full=False):
         if refs:
             rows = _posts(patient, reader, refs, full=full)[0] if kind == "post" else _local(db, patient, kind, refs, 0)
             current.update((_key(row), row) for row in rows)
-    return [row if (row := current.get(_key(link))) and row["source_version"] == link["source_version"] else None
-            for link in links]
+    resolved = []
+    for link in links:
+        row = current.get(_key(link))
+        if row and row["source_version"] == link["source_version"]:
+            resolved.append((row, None))
+        elif row and link["kind"] != "post":
+            # Only a visible, still eligible ledger row may explain a change. Never expose a post binding,
+            # a previous quote, or even a version of a cancelled, missing or out-of-scope record.
+            resolved.append((None, {"linked": link["source_version"], "current": row["source_version"]}))
+        else:
+            resolved.append((None, None))
+    return resolved
 
 
 def checked(db, patient, reader, ref, *, full=False):
@@ -101,7 +111,7 @@ def checked(db, patient, reader, ref, *, full=False):
     records.record_id(ref["source_id"])
     if type(ref.get("row_key")) is not int or not 0 <= ref["row_key"] < 2**63:
         raise records.InvalidFields(["row_key"])
-    source, = resolve(db, patient, reader, [ref], full=full)
+    (source, _change), = resolve(db, patient, reader, [ref], full=full)
     if source is None:
         raise Conflict("version_conflict")
     return _original(db, patient, source) if full else source
@@ -139,11 +149,12 @@ def preview(db, patient, reader, params):
 def outstanding(db, patient, problem_id):
     """Only links still matching the current version count as outstanding handover notes."""
     table, key, alias, valid, version, *_ = _LOCAL["carryover"]
-    return db.execute(
-        f"SELECT count(*) FROM {table} JOIN pharmacy_problem_links ref ON ref.source_id={key} "
+    row = db.execute(
+        f"SELECT COUNT(*) OVER (),c.body FROM {table} JOIN pharmacy_problem_links ref ON ref.source_id={key} "
         f"WHERE {alias}.patient_id=? AND ref.problem_id=? AND ref.kind='carryover' AND ref.removed_at IS NULL "
-        f"AND {valid} AND COALESCE(m.action,'')!='checked' AND ref.source_version=({version})",
-        (patient, problem_id)).fetchone()[0]
+        f"AND {valid} AND COALESCE(m.action,'')!='checked' AND ref.source_version=({version}) "
+        "ORDER BY c.carryover_id LIMIT 1", (patient, problem_id)).fetchone()
+    return {"outstanding": row[0] if row else 0, "next_check": row[1] if row else None}
 
 
 def candidates(db, patient, reader, params):

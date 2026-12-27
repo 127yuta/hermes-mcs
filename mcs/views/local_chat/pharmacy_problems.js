@@ -8,6 +8,16 @@ const problemWhen = value => value ? value.replace("T", " ").slice(0, 16) : "時
 const problemButton = (label, onclick, cls = "button") => el("button", label, cls, {type: "button", onclick});
 const problemNote = text => el("p", text, "hc-quiet");
 
+function problemRevision(item) {
+  if (!item.version_change || item.kind === "post") return "訂正・取消し・閲覧範囲の変更を確認してください。";
+  const previous = item.version_change.linked.split(":"), latest = item.version_change.current.split(":");
+  const labels = item.kind === "record" ? ["訪問記録", "訪問"] : item.kind === "carryover" ? ["訪問"] : [PROBLEM_KINDS[item.kind]];
+  const changes = labels.flatMap((name, index) => previous[index] === latest[index] ? [] :
+    [`${name}は関連付け時に第${previous[index]}版、現在は第${latest[index]}版です。`]);
+  if (item.kind === "carryover" && previous[1] !== latest[1]) changes.push("関連付け後に申し送りの確認履歴が増えました。");
+  return changes.join("");
+}
+
 function problemOriginal(source, patient) {
   const original = source.original;
   if (source.kind === "record") return pharmacyRecordContents(original);
@@ -72,7 +82,7 @@ function pharmacyProblems(patientId, current) {
       offset ? problemButton("前の25件", () => change(Math.max(0, offset - 25))) : null,
       more ? problemButton("次の25件", () => change(offset + 25)) : null);
   }
-  function list() {
+  function list(returnTo = null) {
     const status = closed ? "closed" : "tracking";
     return load(body, () => read("problems", {status, offset: listOffset}), data => {
       const label = closed ? "終了した課題" : "追跡中の課題";
@@ -85,8 +95,10 @@ function pharmacyProblems(patientId, current) {
         pages(listOffset, data.more, offset => {listOffset = offset; list();}),
         el("div", null, "card-actions",
           canEdit() && !closed ? problemButton("課題を登録", () => edit()) : null,
-          problemButton(closed ? "追跡中の課題に戻る" : "終了した課題を表示", () => {closed = !closed; listOffset = 0; list();}, "text-button")));
-    }, list);
+          problemButton(closed ? "追跡中の課題に戻る" : `終了した課題を表示（${data.closed_count}件）`, () => {closed = !closed; listOffset = 0; list();}, "text-button")));
+      const target = choices[data.items.findIndex(item => item.problem_id === returnTo)];
+      if (target) {target.focus({preventScroll: true}); target.scrollIntoView({block: "nearest"});}
+    }, () => list(returnTo));
   }
   function operation(problem, action, label, spec = [], defaults = {}, prepare = () => ({}), context = [], reselect = null) {
     const valid = guard();
@@ -124,7 +136,7 @@ function pharmacyProblems(patientId, current) {
   function edit(problem = null) {
     const people = Object.fromEntries(hc.staff.filter(s => s.active && s.qualifications?.includes("pharmacy.pharmacist"))
       .map(s => [s.staff_id, staffOptionLabel(s)]));
-    const spec = [["title", "課題名（必須）"], ["assessment", "評価・次回の確認事項（必須）", "textarea"],
+    const spec = [["title", "課題名（必須）"], ["assessment", "評価（必須）", "textarea"],
       ["assignee", "担当薬剤師（必須）", "select", people],
       ["precision", "開始日の精度", "select", {day: "日まで", month: "月まで", unknown: "不明"}], ["started_on", "開始日", "date"]];
     const form = operation(problem, problem ? "update" : "create", problem ? "訂正を保存" : "登録する",
@@ -197,7 +209,7 @@ function pharmacyProblems(patientId, current) {
     const retry = () => detail(id, filters, offset);
     return load(body, () => read("problem", {id, ...filters, offset}), data => {
       const problem = data.problem, tracking = problem.status === "tracking";
-      const tools = el("div", null, "card-actions", problemButton("課題の一覧", list, "text-button"),
+      const tools = el("div", null, "card-actions", problemButton("課題の一覧", () => list(id), "text-button"),
         problemButton("評価履歴", () => history(problem), "text-button"));
       if (canEdit()) {
         if (tracking) tools.append(problemButton("根拠を選ぶ", () => selectSource(problem)), problemButton("課題を訂正", () => edit(problem)));
@@ -229,10 +241,11 @@ function pharmacyProblems(patientId, current) {
       setBoardToolsActive(filterTools, selected.length > 0);
       show(heading(problem.title), el("span", notice, "", {role: "status"}),
         kv([["状態", tracking ? "追跡中" : "終了"], ["開始", problem.started_on || "不明"], ["担当", problem.assignee_name],
-          ["最終評価", problem.assessment], ["確認日時", postTime(data.confirmed_at)], ["終了理由", problem.reason]]), tools, filterTools,
-        problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
+          ["最終評価", problem.assessment], ["確認日時", postTime(data.confirmed_at)], ["終了理由", problem.reason],
+          ["次に確認すること", data.next_check || "関連付けた未解決の申し送りはありません。"]]));
       if (data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
         () => detail(id, {kind: "carryover"}), "text-button"));
+      body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
       if (!data.items.length) body.append(problemNote("この条件に該当する根拠の記録はありません。"));
       timeline(problem, data.items, order);
       body.append(pages(offset, data.more, next => detail(id, {...filters, version: problem.version}, next)));
@@ -275,7 +288,7 @@ function pharmacyProblems(patientId, current) {
             [["根拠", [type, relation, item.occurred, item.situation].filter(Boolean).join("　")]], item.stale ? item.kind : null)), "text-button"));
         const date = el("div", null, "", el("strong", type === relation ? type : type + "・" + relation),
           item.stale ? null : [problemNote(`発生　${problemWhen(item.occurred)}`), problemNote(`記録　${problemWhen(item.recorded)}`)]);
-        const cells = item.stale ? [date, "訂正・取消し・閲覧範囲の変更を確認してください。", "", "", actions] :
+        const cells = item.stale ? [date, problemRevision(item), "", "", actions] :
           [date, item.situation || "記録なし", item.action || "記録なし", item.result || "記録なし", actions];
         const row = plainRow(cells);
         for (let i = 1; i <= 3; i++) if (cells[i]) row.children[i].prepend(el("span", headers[i], "problem-heading", {"aria-hidden": "true"}));

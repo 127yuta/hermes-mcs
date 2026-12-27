@@ -41,7 +41,9 @@ def list_problems(db, params, ctx):
             "SELECT problem_id,title,status,version,started_on,updated_at FROM pharmacy_problems "
             "WHERE patient_id=? AND status=? ORDER BY problem_id DESC LIMIT ? OFFSET ?", (patient, status, limit, offset))]
 
-    return records.page(fetch, params, size=evidence.PAGE)
+    closed = db.execute("SELECT COUNT(*) FROM pharmacy_problems WHERE patient_id=? AND status='closed'",
+                        (patient,)).fetchone()[0]
+    return {"closed_count": closed, **records.page(fetch, params, size=evidence.PAGE)}
 
 
 def sources(db, params, ctx):
@@ -77,9 +79,11 @@ def _timeline(db, problem, params, reader):
     page = records.page(fetch, params, size=evidence.PAGE)
     rows = evidence.resolve(db, problem["patient_id"], reader, page["items"])
     items = []
-    for link, source in zip(page["items"], rows):
+    for link, (source, change) in zip(page["items"], rows):
         item = {"link_id": link["link_id"], "version": link["version"], "relation": link["relation"],
                 "kind": link["kind"], "stale": source is None}
+        if change:
+            item["version_change"] = change
         if source:
             item.update(occurred=source["occurred"], recorded=source["recorded"])
             for key in ("situation", "action", "result"):
@@ -104,7 +108,7 @@ def detail(db, params, ctx):
     confirmed = db.execute("SELECT MAX(created_at) FROM pharmacy_problem_revisions WHERE problem_id=?",
                            (problem["problem_id"],)).fetchone()[0]
     return {"problem": problem, "confirmed_at": confirmed,
-            "outstanding": evidence.outstanding(db, problem["patient_id"], problem["problem_id"]), **timeline}
+            **evidence.outstanding(db, problem["patient_id"], problem["problem_id"]), **timeline}
 
 
 def _values(db, values, registry):

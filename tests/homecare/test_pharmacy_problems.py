@@ -82,10 +82,13 @@ def test_problem_permissions_scope_and_history(world):
     with pytest.raises(ValueError, match="invalid_fields"):
         w.write("close", obj, reason="")
     obj = w.write("close", obj, reason="合成の終了理由")
-    assert not w.read("problems")["items"] and w.read("problems", status="closed")["items"]
+    tracking = w.read("problems")
+    assert not tracking["items"] and tracking["closed_count"] == 1 and w.read("problems", status="closed")["items"]
+    assert w.read("problems", pid=w.other)["closed_count"] == 0
     with pytest.raises(ValueError, match="bad_transition"):
         w.write("update", obj, values=w.values)
     obj = w.write("reopen", obj)
+    assert w.read("problems")["closed_count"] == 0
     history = w.read(id=ident, history="1", version=obj["version"])["items"]
     assert [item["action"] for item in history] == ["reopen", "close", "update", "create"]
     assert history[1]["reason"] == "合成の終了理由" and history[-1]["assessment"] == "初回評価"
@@ -123,6 +126,7 @@ def test_post_has_two_links_but_no_copy_and_stale_content_is_hidden(world):
     w.posts[0]["binding"] = "ref3"  # edited then restored, same text and content hash
     for _ in range(2):
         stale, = w.read(id=ident)["items"]
+        assert "version_change" not in stale
         assert stale["stale"] and "situation" not in stale and "recorded" not in stale
         with pytest.raises(homecare_store.Conflict):
             w.read("problem-sources", **query)
@@ -162,13 +166,24 @@ def test_same_day_stable_pages_and_target_correction(world):
     assert pharmacy_prescriptions.prescription(w.db, rx["prescription_id"])["version"] == rx["version"]
     w.db.execute("UPDATE pharmacy_prescriptions SET version=version+1 WHERE prescription_id=?", (rx["prescription_id"],))
     row, = w.read(id=ident, kind="prescription")["items"]
-    assert row["stale"] and "situation" not in row
+    assert row["stale"] and not {"situation", "action", "result", "recorded", "occurred"}.intersection(row)
+    assert row["version_change"] == {"linked": "1", "current": "2"}
+    with pytest.raises(homecare_store.Conflict):
+        w.read("problem-sources", id=ident, link=row["link_id"], version=problem["version"])
+    pharmacy_prescriptions.void(w.db, rx["prescription_id"], "other", "合成取消", expected_version=2, actor=w.actor)
+    withdrawn, = w.read(id=ident, kind="prescription")["items"]
+    assert withdrawn["stale"] and "version_change" not in withdrawn
     visit = _visit(w.db, w.actor, w.patient)
     carry = homecare_carryovers.add(w.db, visit["visit_id"], {"body": "合成の確認項目"}, actor=w.actor)
     source = _ref(w.read("problem-sources", kind="carryover")["items"][0])
     w.write("link", problem, source=source, relation="review")
     assert w.read(id=ident, kind="carryover")["items"][0]["result"] == "未解決"
-    assert w.read(id=ident, kind="visit")["outstanding"] == 1
+    filtered = w.read(id=ident, kind="visit")
+    assert filtered["outstanding"] == 1 and filtered["next_check"] == "合成の確認項目"
+    w.db.execute("UPDATE visits SET version=version+1 WHERE visit_id=?", (visit["visit_id"],))
+    changed = w.read(id=ident, kind="carryover")
+    assert changed["outstanding"] == 0 and changed["next_check"] is None
+    assert changed["items"][0]["version_change"] == {"linked": "1:0", "current": "2:0"}
     assert homecare_carryovers.for_patient(w.db, w.patient)[0]["carryover_id"] == carry["carryover_id"]
 
 
