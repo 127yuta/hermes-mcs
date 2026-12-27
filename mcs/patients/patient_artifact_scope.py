@@ -1,13 +1,10 @@
 """Bound the artifacts patient readers may use, via indexed patient and post lookups."""
 import inference_baseline
 
-# ``message_id IN (SELECT message_id FROM messages WHERE ...)`` has no index that leads with
-# message_id for every row (idx_artifacts_extract_probe is partial), so SQLite answers it, alone
-# or OR-ed with project_id=?, with a scan of the whole artifacts table: 13-18 s per query on a
-# ledger of about 820,000 artifacts, repeated for every size and NUL check of a patient read.
-# Here the posts drive the lookup and every kind is named, so each post is an equality search
-# on idx_artifacts_kind_msg(kind, message_id) with or without sqlite_stat1, the same shape as
-# rollup_source_signature; the kinds CTE only walks the distinct keys of that covering index.
+# Older snapshots lack idx_artifacts_message. A direct message_id lookup on those snapshots
+# could scan all artifacts for every size and NUL check (13-18 s per query for ~820,000 rows).
+# Drive the lookup from posts and distinct kinds so idx_artifacts_kind_msg(kind, message_id)
+# supports an equality search even without sqlite_stat1 or the newer message index.
 # Keep NULL and unrecognized kinds under all limits. The only exclusions are the
 # comparison copies, which neither the event nor measurement reader materializes.
 _BASELINES = ",".join(f"'{kind}'" for kind in inference_baseline.KINDS)

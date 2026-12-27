@@ -148,6 +148,33 @@ def test_auto_ack_closes_only_file_history_with_original_negative_approval(histo
     assert health['acknowledged_unresolved_total'] == 1
 
 
+@pytest.mark.parametrize('approved_prior', ['synthetic-prior', None])
+def test_tracking_rechecks_prior_id_stored_only_in_the_sealed_manifest(history, approved_prior):
+    from mcs_util import payload_hash
+
+    item = history.ack['targets'][0]
+    delivery, part = item['delivery_id'], item['part_id']
+    # Older rows lack the dedicated ID. The approval must still match the
+    # sealed manifest, even when the stored request explicitly supplied null.
+    spec = {'parts': {'manifest': [{'part_id': part, 'prior_remote_id': 'synthetic-prior'}]}}
+    approved = {**history.resolution, 'prior_remote_id': approved_prior}
+    assert notify_recovery.validate_card_part_resolve(approved) is None
+    with history.db:
+        history.db.execute("UPDATE notification_render_parts SET prior_remote_id=NULL "
+                           "WHERE delivery_id=? AND part_id=?", (delivery, part))
+        history.db.execute("UPDATE notification_renders SET spec_json=? WHERE delivery_id=?",
+                           (json.dumps(spec), delivery))
+        history.db.execute("UPDATE command_receipts SET payload_hash=? WHERE command_id=?",
+                           (payload_hash(approved), approved['command_id']))
+    result = tracking.target(history.db, delivery, part, cfg=SLACK, successor_id=item['successor_id'],
+                             resolution_command_id=approved['command_id'])
+    if approved_prior is None:
+        assert result == {'error': 'tracking_ack_part_ineligible'}
+    else:
+        assert result['resolution_command_id'] == approved['command_id']
+        assert 'proof' in result
+
+
 def test_auto_repair_pass_closes_file_history_once_without_operator_input(history, monkeypatch):
     import notify_auto_repair
     db_path = history.db.execute('PRAGMA database_list').fetchone()[2]
