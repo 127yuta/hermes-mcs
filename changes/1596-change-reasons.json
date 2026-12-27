@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "薬の変更理由を当時の処方行と根拠に結ぶ",
+  "summary": "薬剤師は変更前後の処方、版、行を選び、情報源が述べた理由、薬剤師の評価、関連する出来事、理由の記録なしを区別して記録できます。引用は選んだ訪問や照会の該当欄と照合します。元の記録が訂正されたときは、以前の発言を現在の根拠として表示しません。",
+  "upgrade": "台帳更新で理由の記録欄を追加します。以前の関連付けに当時の版を補うことはありません。表示による自動登録、追加の推論、外部送信はありません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_change_reasons.py", "mcs/homecare/pharmacy/pharmacy_change_causes.py"]
+}

@@ -252,3 +252,128 @@ def test_more_inquiries_than_one_read_say_how_far_they_reach_and_a_change_reads_
     for bad in ({"patient": str(a), "day": "2026-13-01"}, {"patient": str(a)}):
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "pharmacy/drug-timeline.inquiries", bad, registry=REGISTRY)
+
+
+def _reason_api(db, pharmacist, patient, rx):
+    options = {"registry": REGISTRY, "actor_context": {**SIGNED, "staff_id": pharmacist}}
+
+    def read(**params):
+        return homecare_api.read(db, "pharmacy/change-reasons", {"patient": patient, "prescription": rx["prescription_id"],
+                                 "version": rx["version"], **params}, **options)
+
+    def write(op="create", **body):
+        return homecare_api.write(db, "pharmacy/change-reason." + op, {"patient": patient, "actor": pharmacist, **body},
+                                  **options)["record"]
+
+    return read, write
+
+
+def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
+    db, pharmacist, _, a, b = world
+    day = "2026-10-03"
+    prior = _rx(db, pharmacist, a, day)
+    foreign = _rx(db, pharmacist, b, day)
+    lines = [line("合成薬A錠5mg", drug_code="690000011", days=7),
+             line("合成薬A錠10mg", drug_code="690000012", days=7)]
+    changed = prescriptions.create(db, {"patient_id": a, "issued_on": day, "lines": lines}, actor=pharmacist)
+    inquiry = _inquiry(db, pharmacist, a)
+    with transaction(db):
+        answered = inquiries.write_tx(db, "inquiry.answer", {
+            "id": inquiry["inquiry_id"], "expected_version": 2, "answer": "合成の眠気のため5mgだけを変更",
+            "answer_source": "合成の電話", "answered_at": "2026-10-02T10:00"}, actor=pharmacist, registry=REGISTRY)
+    cause = _join(db, pharmacist, changed, answered, "inquiry_id")
+    assert cause["prescription_version"] == 1 and cause["target_version"] == 3
+    read, write = _reason_api(db, pharmacist, a, changed)
+    assert read(position=1)["items"] == []
+    assert {c["prescription_id"] for c in read(position=1, choices="1")["choices"]} == {prior["prescription_id"]}
+    body = dict(prescription_id=changed["prescription_id"], prescription_version=1, position=1, expected_head=0,
+                previous_id=prior["prescription_id"], previous_position=1, previous_version=1, change_kind="decrease",
+                reason_kind="explicit", cause_id=cause["cause_id"], target_version=3, source_field="answer",
+                source_quote="合成の眠気のため", speaker="合成医師", stated_on=day, confirmation="confirmed")
+    for error in ({"previous_id": foreign["prescription_id"]}, {"previous_version": 2}, {"target_version": 1},
+                  {"position": 3}, {"source_quote": "合成の推測"}, {"source_field": "content"}, {"speaker": ""},
+                  {"source_quote": ""}, {"stated_on": "2026-02-31"}):
+        with pytest.raises(ValueError):
+            write(**{**body, **error})
+    created = write(**body)
+    for head in (0, 1):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(**{**body, "expected_head": head})
+    before = db.total_changes
+    assert read(position=2)["items"] == []
+    item, = read(position=1, inquiry=answered["inquiry_id"])["items"]
+    assert item["state"] == "current" and item["source_quote"] == body["source_quote"]
+    assert item["pair"]["after"]["line"]["drug_name"] == "合成薬A錠5mg"
+    assert db.total_changes == before
+    prescriptions.update(db, changed["prescription_id"], {"lines": lines[::-1], "mixes": [], "prep_groups": []},
+                         expected_version=1, actor=pharmacist)
+    assert read(version=2, position=1)["items"] == [] and read(version=2, position=2)["items"] == []
+    assert read(version=2)["items"][0]["state"] == "historical"
+    assert read(position=1)["items"][0]["pair"]["after"]["line"]["drug_name"] == "合成薬A錠5mg"
+    with transaction(db):
+        inquiries.write_tx(db, "inquiry.answer", {"id": inquiry["inquiry_id"], "expected_version": 3,
+                           "answer": "訂正済み", "answer_source": "電話", "answered_at": "2026-10-02T10:00",
+                           "reason": "合成の訂正"}, actor=pharmacist, registry=REGISTRY)
+    missing, = read()["items"]
+    assert missing["state"] == "unavailable" and "source_quote" not in missing and "speaker" not in missing
+    write("remove", id=created["reason_id"], expected_version=1, withdrawal="合成の撤回")
+    assert read()["items"][0]["state"] == "withdrawn"
+    with pytest.raises(Conflict):
+        write("remove", id=created["reason_id"], expected_version=1, withdrawal="二重送信")
+
+
+@pytest.mark.parametrize("change,side", [("start", "before"), ("stop", "after")])
+def test_related_visit_and_assessment_never_turn_into_an_explicit_reason(world, change, side):
+    db, actor, _, patient, _ = world
+    record = _rx(db, actor, patient, "2026-10-02")
+    visit = _visit(db, actor, patient)
+    cause = _join(db, actor, record, visit)
+    read, write = _reason_api(db, actor, patient, record)
+    base = dict(prescription_id=record["prescription_id"], prescription_version=1, position=1, change_kind=change,
+                confirmation="pending")
+    write(**base, reason_kind="related", cause_id=cause["cause_id"], target_version=1, expected_head=0)
+    write(**base, reason_kind="assessment", assessment="合成の薬剤師評価", expected_head=1)
+    items = read(position=1)["items"]
+    assert [r["reason_kind"] for r in items] == ["assessment", "related"]
+    assert all(r["pair"][side] is None and not r["source_quote"] for r in items)
+    _remove(db, actor, cause)
+    assert [r["state"] for r in read()["items"]] == ["current", "unavailable"]
+    prescriptions.void(db, record["prescription_id"], "entry_error", "", expected_version=1, actor=actor)
+    with pytest.raises(Conflict):
+        write(**base, reason_kind="unknown", expected_head=2)
+
+
+def test_pre_reason_link_has_no_invented_version_after_upgrade_and_reopen(tmp_path):
+    import dataclasses
+    import shutil
+
+    import homecare_modules
+    import homecare_store
+    import pharmacy_module
+
+    path = tmp_path / "legacy.db"
+    folder = tmp_path / "before-reasons"
+    folder.mkdir()
+    for source in pharmacy_module.MODULE.migrations.glob("*.sql"):
+        if int(source.name[:4]) < 62:
+            shutil.copy(source, folder / source.name)
+    old = dataclasses.replace(pharmacy_module.MODULE, migrations=folder)
+    registry = homecare_modules.Registry([old], bundled=[old])
+    db = homecare_store.connect(path, registry.modules)
+    actor, patient = kit.staff_and_patient(db)
+    record = _rx(db, actor, patient, "2026-10-03")
+    target = _inquiry(db, actor, patient)
+    with transaction(db):
+        db.execute("INSERT INTO pharmacy_change_causes(patient_id,prescription_id,inquiry_id,created_by,created_at,updated_at)"
+                   " VALUES(?,?,?,?,1,1)", (patient, record["prescription_id"], target["inquiry_id"], actor))
+    db.close()
+    for _ in range(2):
+        db = homecare_store.connect(path, REGISTRY.modules)
+        try:
+            source, = causes.live(db, patient)
+            assert source["prescription_version"] is None and source["target_version"] is None
+            read, _write = _reason_api(db, actor, patient, record)
+            assert read()["sources"][0]["state"] == "legacy" and not read()["items"]
+            assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        finally:
+            db.close()

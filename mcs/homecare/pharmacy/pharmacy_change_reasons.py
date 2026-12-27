@@ -1,0 +1,260 @@
+"""薬剤師が選んだ当時の処方行と根拠。日付や薬名の近さを変更理由に使わない。"""
+from __future__ import annotations
+
+import json
+import time
+
+from homecare_records import (InvalidFields, calendar_date, record_id, require_same_version,
+                              text_field, unknown_fields)
+from homecare_store import Conflict, audit, transaction
+from mcs_util import payload_hash
+from pharmacy_change_impact import prescription_for
+import pharmacy_prescriptions as prescriptions
+from pharmacy_staff import require_pharmacist
+
+_CHANGES = ("start", "stop", "increase", "decrease", "direction", "switch", "other")
+_REASONS = ("explicit", "assessment", "related", "unknown")
+_FIELDS = ("patient", "actor", "prescription_id", "prescription_version", "position", "previous_id",
+           "previous_version", "previous_position", "change_kind", "reason_kind", "cause_id", "target_version",
+           "source_field", "source_quote", "speaker", "stated_on", "assessment", "confirmation", "expected_head")
+_SOURCES = """
+    SELECT c.cause_id,c.visit_id,c.inquiry_id,c.prescription_version,c.target_version,c.cancelled_at,
+           v.visit_date,v.status AS visit_status,v.note,v.purpose_note,
+           i.sent_at,i.answered_at,i.status AS inquiry_status,i.content,i.answer,i.rationale,
+           coalesce(v.version,i.version) AS version
+    FROM pharmacy_change_causes c
+    LEFT JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
+    LEFT JOIN pharmacy_inquiries i ON i.inquiry_id=c.inquiry_id AND i.patient_id=c.patient_id
+    WHERE c.patient_id=? AND c.prescription_id=? ORDER BY c.cause_id"""
+
+
+def _sources(db, patient, key):
+    result = {}
+    for row in db.execute(_SOURCES, (patient, key)):
+        if row["cancelled_at"] is not None:
+            continue
+        visit = row["visit_id"] is not None
+        active = row["version"] is not None and (row["visit_status"] != "cancelled" if visit else
+                                                 row["inquiry_status"] != "withdrawn" and bool(row["sent_at"]))
+        fields = ("note", "purpose_note") if visit else ("content", "answer", "rationale")
+        item = {k: row[k] for k in ("cause_id", "visit_id", "inquiry_id", "prescription_version", "target_version",
+                                    "version", "visit_date", "sent_at", "answered_at")}
+        item["fields"] = {key: row[key] for key in fields if row[key]} if active else {}
+        item["state"] = ("unavailable" if not active else "legacy" if row["target_version"] is None else
+                         "changed" if row["version"] != row["target_version"] else "current")
+        result[row["cause_id"]] = item
+    return result
+
+
+def _line(rx, position):
+    for line in rx["lines"]:
+        if line["position"] == position:
+            return {"prescription_id": rx["prescription_id"], "version": rx["version"], "issued_on": rx["issued_on"],
+                    "institution": rx["institution"], "position": position, "line": line}
+    raise InvalidFields(["position"])
+
+
+def _pair(db, patient, body):
+    key, change = record_id(body.get("prescription_id")), body.get("change_kind")
+    if change not in _CHANGES:
+        raise InvalidFields(["change_kind"])
+    previous = body.get("previous_id")
+    if change in ("start", "stop"):
+        if any(body.get(k) is not None for k in ("previous_id", "previous_version", "previous_position")):
+            raise InvalidFields(["previous_id"])
+    else:
+        previous = record_id(previous)
+        if previous == key:
+            raise InvalidFields(["previous_id"])
+    ids = {key, previous} if previous else {key}
+    seen = {r[0] for r in db.execute(
+        "SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND voided_at IS NULL "
+        "AND prescription_id IN (?,?)", (patient, key, previous))}
+    if seen != ids:
+        raise Conflict("version_conflict")
+    courses = prescriptions.courses_by_id(db, ids, positions=True)
+    rx = courses[key]
+    require_same_version(rx, body.get("prescription_version"))
+    selected = _line(rx, record_id(body.get("position")))
+    if change == "stop":
+        return {"before": selected, "after": None}
+    before = None
+    if previous:
+        prior = courses[previous]
+        require_same_version(prior, body.get("previous_version"))
+        if prior["issued_on"] > rx["issued_on"]:
+            raise InvalidFields(["previous_id"])
+        before = _line(prior, record_id(body.get("previous_position")))
+    return {"before": before, "after": selected}
+
+
+def _evidence(db, patient, key, body):
+    kind, confirmation = body.get("reason_kind"), body.get("confirmation")
+    if kind not in _REASONS or confirmation not in ("confirmed", "pending"):
+        raise InvalidFields(["reason_kind", "confirmation"])
+    bad = []
+    explicit = kind == "explicit"
+    quote = text_field(body, bad, "source_quote", 1000, required=explicit)
+    speaker = text_field(body, bad, "speaker", 100, required=explicit)
+    field = text_field(body, bad, "source_field", 40, required=explicit)
+    assessment = text_field(body, bad, "assessment", 1000, required=kind == "assessment")
+    stated = body.get("stated_on")
+    if explicit and not calendar_date(stated):
+        bad.append("stated_on")
+    if not explicit and (speaker or stated or field or quote) or kind != "assessment" and assessment:
+        bad.append("reason_kind")
+    cause, version = body.get("cause_id"), body.get("target_version")
+    if kind in ("explicit", "related") and cause is None or kind == "unknown" and cause is not None:
+        bad.append("cause_id")
+    if cause is not None:
+        cause = record_id(cause)
+        source = _sources(db, patient, key).get(cause)
+        if not source or source["state"] == "unavailable":
+            raise Conflict("version_conflict")
+        require_same_version(source, version)
+        if explicit and quote not in source["fields"].get(field, ""):
+            bad.append("source_quote")
+    elif version is not None:
+        bad.append("target_version")
+    if bad:
+        raise InvalidFields(bad)
+    return {"cause_id": cause, "target_version": version, "source_field": field, "source_quote": quote,
+            "speaker": speaker, "stated_on": stated or None, "assessment": assessment,
+            "reason_kind": kind, "confirmation": confirmation}
+
+
+def _head(db, patient, key):
+    return db.execute("SELECT coalesce(sum(version),0) FROM pharmacy_change_reasons "
+                      "WHERE patient_id=? AND prescription_id=?", (patient, key)).fetchone()[0]
+
+
+def _get(db, patient, ident):
+    row = db.execute("SELECT * FROM pharmacy_change_reasons WHERE patient_id=? AND reason_id=?", (patient, ident)).fetchone()
+    if not row:
+        raise ValueError("not_found")
+    return dict(row)
+
+
+def _create(db, patient, body, actor):
+    if unknown_fields(body, _FIELDS):
+        raise InvalidFields(["values"])
+    pair = _pair(db, patient, body)
+    selected = pair["after"] or pair["before"]
+    prior = pair["before"] if pair["after"] else None
+    key = selected["prescription_id"]
+    head = body.get("expected_head")
+    if type(head) is not int or head != _head(db, patient, key):
+        raise Conflict("version_conflict")
+    values = {"patient_id": patient, "prescription_id": key, "prescription_version": selected["version"],
+              "position": selected["position"], "previous_id": prior and prior["prescription_id"],
+              "previous_version": prior and prior["version"], "previous_position": prior and prior["position"],
+              "change_kind": body["change_kind"], **_evidence(db, patient, key, body)}
+    fingerprint = payload_hash(values)
+    if db.execute("SELECT 1 FROM pharmacy_change_reasons WHERE patient_id=? AND fingerprint=? AND cancelled_at IS NULL",
+                  (patient, fingerprint)).fetchone():
+        raise Conflict("version_conflict")
+    now = time.time()
+    values.update(snapshot_json=json.dumps(pair, ensure_ascii=False, separators=(",", ":")), fingerprint=fingerprint,
+                  created_by=actor, created_at=now, updated_at=now)
+    return db.execute(f"INSERT INTO pharmacy_change_reasons({','.join(values)}) "
+                      f"VALUES({','.join('?' for _ in values)})", tuple(values.values())).lastrowid
+
+
+def _remove(db, patient, body, actor):
+    bad = unknown_fields(body, ("actor", "patient", "id", "expected_version", "withdrawal"))
+    note = text_field(body, bad, "withdrawal", 200, required=True)
+    if bad:
+        raise InvalidFields(bad)
+    row = _get(db, patient, record_id(body.get("id")))
+    require_same_version(row, body.get("expected_version"))
+    if row["cancelled_at"] is not None:
+        raise Conflict("already_cancelled")
+    now = time.time()
+    db.execute("UPDATE pharmacy_change_reasons SET version=version+1,cancelled_at=?,cancelled_by=?,"
+               "withdrawal=?,updated_at=? WHERE reason_id=?", (now, actor, note, now, row["reason_id"]))
+    return row
+
+
+def write(db, body, op, ctx):
+    with transaction(db):
+        require_pharmacist(db, ctx.actor, ctx.registry)
+        if ctx.actor != ctx.staff_id:
+            raise ValueError("auth_required")
+        patient = record_id(body.get("patient"))
+        if op == "change-reason.create":
+            before, key = None, _create(db, patient, body, ctx.actor)
+        else:
+            before = _remove(db, patient, body, ctx.actor)
+            key = before["reason_id"]
+        after = _get(db, patient, key)
+        audit(db, ctx.actor, "pharmacy." + op, key, before, after)
+        return {"record": {k: after[k] for k in ("reason_id", "version", "patient_id", "prescription_id",
+                                                  "prescription_version", "position", "cancelled_at")}}
+
+
+def _history(db, rx, sources, version, position, inquiry):
+    # A previous version never lends its line numbers to a later prescription.
+    result = []
+    for item in db.execute(
+            "SELECT r.*,s.name AS recorder,p.version AS current_previous_version,p.voided_at AS previous_void "
+            "FROM pharmacy_change_reasons r JOIN staff s ON s.staff_id=r.created_by "
+            "LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=r.previous_id AND p.patient_id=r.patient_id "
+            "WHERE r.patient_id=? AND r.prescription_id=? ORDER BY r.reason_id DESC",
+            (rx["patient_id"], rx["prescription_id"])):
+        if position and (item["position"] != position or item["prescription_version"] != version):
+            continue
+        source = sources.get(item["cause_id"])
+        if inquiry and (not source or source["inquiry_id"] != inquiry or item["prescription_version"] != version):
+            continue
+        row = {k: item[k] for k in ("reason_id", "version", "created_at", "recorder", "change_kind", "reason_kind",
+                                     "prescription_version", "position", "cause_id", "target_version", "confirmation")}
+        row["pair"] = json.loads(item["snapshot_json"])
+        missing = item["cause_id"] and (
+            not source or source["state"] == "unavailable" or source["version"] != item["target_version"]
+            or item["source_quote"] and item["source_quote"] not in source["fields"].get(item["source_field"], ""))
+        if item["cancelled_at"] is not None:
+            row.update(state="withdrawn", cancelled_at=item["cancelled_at"])
+        elif missing:
+            row["state"] = "unavailable"
+        else:
+            historical = (item["prescription_version"] != rx["version"] or rx["voided_at"] is not None
+                          or item["previous_version"] != item["current_previous_version"] or item["previous_void"] is not None)
+            row["state"] = "historical" if historical else "current"
+            row.update({k: item[k] for k in ("source_field", "source_quote", "speaker", "stated_on", "assessment")})
+        result.append(row)
+    return result
+
+
+def _choices(db, rx):
+    # This is requested only when opening the form. Selection stays explicit even for the same name and date.
+    return [dict(row) for row in db.execute(
+        "SELECT p.prescription_id,p.version,p.issued_on,p.institution,l.position,l.drug_name,l.usage,l.days "
+        "FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id) "
+        "WHERE p.patient_id=? AND p.prescription_id<>? AND p.issued_on<=? AND p.voided_at IS NULL "
+        "ORDER BY p.issued_on DESC,p.prescription_id DESC,l.position",
+        (rx["patient_id"], rx["prescription_id"], rx["issued_on"]))]
+
+
+def read(db, params, ctx):
+    rx = prescription_for(db, params, ctx, positions=True)
+    patient, key = rx["patient_id"], rx["prescription_id"]
+    version = record_id(params.get("version"))
+    position = record_id(params["position"]) if "position" in params else None
+    inquiry = record_id(params["inquiry"]) if "inquiry" in params else None
+    if version > rx["version"] or rx["void_kind"] == "wrong_patient":
+        raise Conflict("version_conflict")
+    sources = _sources(db, patient, key)
+    history = _history(db, rx, sources, version, position, inquiry)
+    if inquiry:
+        sources = {k: v for k, v in sources.items() if v["inquiry_id"] == inquiry}
+    current = version == rx["version"] and rx["voided_at"] is None
+    result = {"patient_id": patient, "prescription_id": key, "version": version, "current_version": rx["version"],
+              "issued_on": rx["issued_on"], "voided": rx["voided_at"] is not None, "items": history,
+              "sources": list(sources.values()), "head": _head(db, patient, key)}
+    if current and position:
+        result["selected"] = _line(rx, position)
+    if params.get("choices") == "1":
+        if not current or not position or inquiry:
+            raise Conflict("version_conflict")
+        result["choices"] = _choices(db, rx)
+    return result

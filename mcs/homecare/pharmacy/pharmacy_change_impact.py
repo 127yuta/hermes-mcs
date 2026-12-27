@@ -22,14 +22,16 @@ def stale_orders(db, allowed):
     return dispensing.stale_orders(db, allowed)
 
 
-def prescription_for(db, params, ctx):
+def prescription_for(db, params, ctx, *, positions=False):
     """Called in the scoped patient read transaction. A foreign ID is indistinguishable from a missing one."""
-    require_pharmacist(db, (ctx.actor_context or {}).get("staff_id"), ctx.registry)
+    if (ctx.actor_context or {}).get("auth_method") != "session":
+        raise ValueError("auth_required")
+    require_pharmacist(db, ctx.actor_context.get("staff_id"), ctx.registry)
     patient, key = record_id(params.get("patient")), record_id(params.get("prescription"))
     if not db.execute("SELECT 1 FROM pharmacy_prescriptions WHERE patient_id=? AND prescription_id=?",
                       (patient, key)).fetchone():
         raise ValueError("not_found")
-    return prescriptions.prescription(db, key, for_review=True)
+    return prescriptions.courses_by_id(db, {key}, positions=positions)[key]
 
 
 def _event(db, rx):
