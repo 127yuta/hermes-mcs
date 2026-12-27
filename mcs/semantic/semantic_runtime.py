@@ -245,16 +245,20 @@ class JobToken:
         )
 
 
+def _validate_intake_indexes(db, kind):
+    if kind == 'semantic':
+        import semantic_intake_hold
+        import semantic_intake_unstored
+        semantic_intake_hold.validate_indexes(db)
+        semantic_intake_unstored.unstored_unique_index(db)
+
+
 def job_matches(ledger, token: JobToken) -> bool:
     """Check the complete identity captured before external work."""
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
-    if token.kind == 'semantic':
-        import semantic_intake_hold
-        import semantic_intake_unstored
-        semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_unstored.unstored_unique_index(ledger.db)
+    _validate_intake_indexes(ledger.db, token.kind)
     row = ledger.db.execute(
         "SELECT job_id,kind,project_id,message_id,state,attempts,payload, "
         "CASE WHEN kind='semantic' AND EXISTS (SELECT 1 FROM main.artifacts "
@@ -331,6 +335,22 @@ def failure_reason_code(code) -> str:
     return "unclassified"
 
 
+def revive_failed_tx(ledger, row, payload, now) -> bool:
+    """Fence a revival, including legacy arrivals, against changed jobs and new intake holds."""
+    _validate_intake_indexes(ledger.db, row['kind'])
+    changed = ledger.db.execute(
+        "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,reason_code=NULL,updated_at=? "
+        "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? AND state='failed' "
+        "AND attempts IS ? AND updated_at IS ? AND typeof(payload)='text' "
+        "AND CAST(payload AS BLOB) IS ? AND CAST(reason_code AS BLOB) IS ?" + _NO_INTAKE_HOLD,
+        (payload, now, now, row['job_id'], row['kind'], row['project_id'], row['message_id'],
+         row['attempts'], row['updated_at'], row['payload'], row['reason'])).rowcount
+    if changed:
+        from ledger import bump_semantic_job_state_epoch_tx
+        bump_semantic_job_state_epoch_tx(ledger.db)
+    return changed == 1
+
+
 def transition_tx(ledger, token: JobToken, action: str,
                   retry_in: float = 300,
                   max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
@@ -355,11 +375,7 @@ def transition_tx(ledger, token: JobToken, action: str,
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
-    if token.kind == 'semantic':
-        import semantic_intake_hold
-        import semantic_intake_unstored
-        semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_unstored.unstored_unique_index(ledger.db)
+    _validate_intake_indexes(ledger.db, token.kind)
     now = time.time()
     args = _where_args(token)
     if action == "done":
