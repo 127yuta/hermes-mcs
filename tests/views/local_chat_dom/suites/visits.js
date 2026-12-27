@@ -3184,6 +3184,13 @@ async function checkVisitPeriods(visit) {
     home.actor = 2;
     assert.equal(run("heldVisitStaff")(), undefined);
     home.actor = 1;
+    home.staff = restore.staff;
+    Object.assign(days[26], {planned: 0, by_staff: {}});
+    await run("showDay")(day, {period: {mode: "month", kind, hideCancelled: true}});
+    assert.equal(page().querySelector(".day-staff").querySelector("select").value, "all");
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), "all");
+    assert.equal(page().querySelectorAll(".visit-card").length, 1);
     sandbox.api = async () => ({days: days.slice(0, 28)});
     await run("showDay")(day, {period});
     assert.match(content(page()), /この月の訪問件数を取得できませんでした/);

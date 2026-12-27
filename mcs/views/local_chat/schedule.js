@@ -71,6 +71,11 @@ function writeVisitPeriod(params) {
 function heldVisitStaff() {
   return hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
 }
+function visitStaffOptions(held) {
+  // A remembered ID alone is not a roster entry. Each view adds its own recorded assignments below.
+  return hc.staff.filter(person => person.active || person.staff_id === held)
+    .map(person => [person.staff_id, staffOptionLabel(person)]);
+}
 function visitOwnerKey(key) {
   return key === "all" || key === "none" ? key : key === hc.actor ? "mine" : "";
 }
@@ -118,8 +123,8 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
     return el("button", label, "button", {type: "button", disabled: !CALENDAR_MONTH.test(calendarMonthOf(next)),
       onclick: () => move(next, "month-day")});
   };
-  const owner = pickList([["all", "全員"], ...hc.staff.filter(row => row.active).map(row => [row.staff_id, staffOptionLabel(row)]),
-    ["none", "担当未定"]]);
+  const held = heldVisitStaff(), roster = visitStaffOptions(held);
+  const owner = pickList([["all", "全員"], ...roster, ["none", "担当未定"]]);
   owner.setAttribute("aria-label", "月の訪問件数を担当で絞る");
   const nav = el("div", null, "calendar-moves", step("前の月", -1),
     el("button", "今月", "button", {type: "button", onclick: () => move(siteToday(), "month-day")}), step("次の月", 1),
@@ -142,10 +147,8 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
     return;
   }
   const rows = periodVisitDays(answer.days, period);
-  const keys = new Set(hc.staff.filter(row => row.active).map(row => String(row.staff_id)));
-  const held = heldVisitStaff();
+  const keys = new Set(roster.map(([id]) => String(id)));
   const seen = new Set(rows.flatMap(day => Object.keys(day.by_staff)));
-  if (Number.isSafeInteger(held)) seen.add(String(held));
   for (const key of seen) {
     if (key === "none" || keys.has(key)) continue;
     keys.add(key);
@@ -1910,11 +1913,10 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const booked = new Map([...visitGridRows(data.items, data.items, "all"), ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
   // Keep the roster in the same order on every date. Also retain a selected colleague on days with no bookings.
-  const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
-  for (const [key, name] of booked) staff.set(key, name);
   const held = returnStaff ?? heldVisitStaff();
+  const staff = new Map(visitStaffOptions(held));
+  for (const [key, name] of booked) staff.set(key, name);
   if (held === "none") staff.set("none", assignedName(null));
-  else if (Number.isSafeInteger(held) && !staff.has(held)) staff.set(held, assignedName(held));
   let who = dayStaffStart(staff, booked, returnStaff);
   list.selectedStaff = () => who;
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
