@@ -309,8 +309,17 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     // Leaving a field, a tap and a tick are finished answers; typing waits for a pause.
     timer = setTimeout(save, typed && event.type !== "change" ? RECORD_SAVE_DELAY : 0);
   }
-  root.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
-  root.addEventListener("compositionend", event => {composing = false; changed(event);});
+  // Embedded forms such as the residual counter save independently of the visit draft.
+  root.addEventListener("compositionstart", event => {
+    if (!own(event.target)) return;
+    composing = true;
+    clearTimeout(timer);
+  });
+  root.addEventListener("compositionend", event => {
+    if (!own(event.target)) return;
+    composing = false;
+    changed(event);
+  });
   root.addEventListener("input", changed);
   root.addEventListener("change", changed);
 
