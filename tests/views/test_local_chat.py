@@ -1440,6 +1440,14 @@ def test_local_chat_css_custom_properties_are_defined():
     assert not (used - defined)
 
 
+def test_visit_fields_clear_the_sticky_actions_outside_patient_registration():
+    """A visit form has its own action bar without a patient-create wrapper."""
+    css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
+    rule = re.search(r"([^{}]*\.hc-form:has\(> \.patient-create-actions\)[^{}]*)\{([^{}]*)\}", css)
+    assert rule and ".patient-create," in rule[1] and "input" in rule[1]
+    assert re.search(r"scroll-margin-block-end:\s*[1-9]", rule[2])
+
+
 def test_collab_feed_grid_areas_do_not_leak_to_other_sections():
     css = (Path(__file__).resolve().parents[2] / "mcs/views/local_chat/homecare.css").read_text(encoding="utf-8")
     for cls, area in (("collab-composer", "create"), ("collab-search-form", "search"), ("feed-groups", "filters")):

@@ -1638,7 +1638,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .patient-create-actions .state-note:empty { display: none; }
 .patient-create-actions .state-note[data-tone="draft"] { color: var(--muted); }
 .patient-create-actions .state-note[data-tone="done"] { color: var(--done-ink); }
-.patient-create :is(input, textarea, select, summary) { scroll-margin-block-end: 70px; }
+:is(.patient-create, .hc-form:has(> .patient-create-actions)) :is(input, textarea, select, summary) {
+  scroll-margin-block-end: 70px;
+}
 @media (max-width: 699px), (max-width: 899px) and (max-height: 600px) {
   .patient-create-actions { bottom: var(--mobile-nav-height); }
   .settings-form { --settings-bottom: var(--mobile-nav-height); }
