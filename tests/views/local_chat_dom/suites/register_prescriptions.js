@@ -522,7 +522,7 @@ async function checkPrescriptionAndPlanAccess() {
     assert.ok(button(action, "この処方で調剤"));
     assert.match(content(action), /処方ID/);
     assert.ok([...view.children].indexOf(action) < [...view.children].indexOf(view.querySelector("table")));
-    assert.ok(button(normal.history, "＋ 処方を受け付ける") && button(normal.item, "直す"));
+    assert.ok(button(normal.history, "手入力") && button(normal.item, "直す"));
     assert.equal(button(normal.item, confirm), null);
     assert.match(content(normal.item), /服用期間の確定.*ログイン/);
     assert.equal(button(normal.plans, "＋ 計画を作る"), null);
@@ -537,7 +537,7 @@ async function checkPrescriptionAndPlanAccess() {
     assert.equal(button(drafts.approved, "見直す"), null);
     for (const read of [await draw("read_only"), await draw("clinical_confirm", true)]) {
       assert.match(content(read.history), /閲覧のみ/);
-      assert.equal(button(read.history, "＋ 処方を受け付ける"), null);
+      assert.equal(button(read.history, "手入力"), null);
       for (const label of [confirm, "直す", "この処方から作る", "写す", "取り消す"]) {
         assert.equal(button(read.item, label), null);
       }
@@ -617,7 +617,7 @@ async function checkRxMobileGate() {
 
     const section = h.run("rxHistory")(1, () => true, () => {});
     await settle();
-    const adder = find(section, node => node.tagName === "button" && node.textContent.includes("処方を受け付ける"));
+    const adder = find(section, node => node.tagName === "button" && node.textContent === "手入力");
     assert.ok(adder && classes(adder).includes("rx-create-entry"), "the reception button carries the phone gate");
     const area = find(section, node => classes(node).includes("hc-adder"));
     assert.ok(area && classes(area).includes("rx-create-entry"), "the workspace the button opens is gated with it");
@@ -630,7 +630,8 @@ async function checkRxMobileGate() {
     assert.ok(area.querySelector(".rx-do"), "前回Do sits inside the gated workspace");
     const workspace = area.querySelector("form");
     const person = workspace.querySelector(".rx-person");
-    assert.ok(document.activeElement === person, "read the patient and cautions before the reception controls");
+    assert.match(content(person), /合成 花子.*患者ID 1.*未登録/s);
+    assert.ok(document.activeElement === workspace.querySelector('[name="issued_on"]'), "a deliberate start selects the first missing field");
     const toReview = workspace.querySelector(".rx-recv").querySelector(".rx-jump");
     assert.equal(toReview.type, "button");
     toReview.click();
@@ -644,7 +645,7 @@ async function checkRxMobileGate() {
     adder.onclick();
     assert.ok(area.hidden);
     adder.onclick();
-    assert.ok(document.activeElement === person);
+    assert.ok(document.activeElement === workspace.grid.rows()[0].inputs.drug_name);
     assert.equal(workspace.querySelector('[name="issued_on"]').value, "2026-10-20");
     h.run("trackEditor")(area.querySelector("form"), false);
 

@@ -418,7 +418,7 @@ async function checkPrescriptionConfirmationLock() {
       const section = h.run("rxHistory")(1, () => true, () => {}, read);
       await settle();
       const open = async () => {
-        await button(section, "＋ 処方を受け付ける").onclick(); await settle();
+        await button(section, "手入力").onclick(); await settle();
         return section.querySelector(".rx-workspace");
       };
       const form = await open();

@@ -220,25 +220,27 @@ function openScan(patientId, onDraft, current, onClose) {
 
 function rxScanEntry(section, patientId, current, onDraft) {
   if (!hc.resident || hc.readOnly) return;
-  const open = el("button", "お薬手帳・処方箋のQR", "button rx-open-scan", {type: "button", hidden: true});
+  const open = el("button", "QRを読む", "button rx-open-scan", {type: "button", hidden: true});
   const host = el("div", null, "rx-scan-entry");
-  section.querySelector(".card-actions").append(open);
+  section.querySelector(".card-actions").prepend(open);
   section.insertBefore(host, section.firstChild.nextElementSibling);
   api("hc/settings", {module: "pharmacy"}).then(data => {
-    if (!current() || data.settings?.["pharmacy.read.enabled"]?.value !== true) return;
+    if (!current() || !hc.resident || data.settings?.["pharmacy.read.enabled"]?.value !== true) return;
     section.scanEnabled = true;
-    const note = section.querySelector(".rx-mobile-note");
-    if (note) note.textContent = "手入力と前回Doは、画面の広い端末で行えます。";
-    open.hidden = false;
+    section.rxStart.refresh();
   }).catch(() => {});
   open.onclick = () => {
-    if (!hc.resident || hc.readOnly || open.hidden || !current() || !hc.actor || hc.patient !== patientId) return;
-    open.hidden = true;
-    const panel = openScan(patientId, onDraft, current, focus => {
-      open.hidden = false;
-      if (focus && open.isConnected && current()) open.focus();
+    if (!hc.resident || open.hidden || !hc.actor || !section.rxStart.allow()) return;
+    const actor = hc.actor;
+    const active = () => current() && hc.resident && hc.actor === actor;
+    const panel = openScan(patientId, onDraft, active, (focus, method) => {
+      section.rxStart.refresh();
+      if (!focus || !active()) return;
+      if (method && section.rxStart.switchTo(method)) return;
+      open.focus();
     });
     host.append(panel);
+    section.rxStart.refresh();
     panel.querySelector("button").focus();
   };
 }

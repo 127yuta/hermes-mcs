@@ -770,7 +770,7 @@ async function checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen() {
     const held = document.createElement("textarea");
     section.querySelector(".hc-section-body").append(held);
     h.run("trackEditor")(held, true, "合成の編集");
-    await button(section, "＋ 処方を受け付ける").onclick(); await settle();
+    await button(section, "手入力").onclick(); await settle();
     const form = section.querySelector(".rx-workspace");
     h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
     h.type(form, "合成医院", form.querySelector('[name="institution"]'));
@@ -802,7 +802,7 @@ async function checkNotebookRegistrationReachesTheTimeline() {
     const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
     document.body.append(section);
     await settle();
-    button(section, "お薬手帳・処方箋のQR").onclick();
+    button(section, "QRを読む").onclick();
     onDraft(document.createElement("div"), [], () => {}, () => true);
     await afterSave({patient_id: 1, prescription_id: 50});
     await settle();

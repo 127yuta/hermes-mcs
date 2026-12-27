@@ -31,6 +31,7 @@ function rxPatientHeading(patientId) {
 // Keep the version and allergy check tied to the same patient details that are on screen.
 function rxSafetyBand(form, patientId, initial) {
   const opened = ledgerPatient(patientId);
+  const range = careRangeGuard();
   let reviewed = initial;
   const showCaution = patient => {
     if (!patient || !Object.hasOwn(patient, "caution_note")) return;
@@ -38,7 +39,7 @@ function rxSafetyBand(form, patientId, initial) {
     if (patient.caution_note) allergies.after(el("p", `患者の注意事項　${patient.caution_note}`, "rx-patient-caution"));
   };
   const allergies = prescriptionAllergies(patientId, initial?.allergies, patient => {
-    if (!rxPatientMatches(opened, patient)) return false;
+    if (!range() || !rxPatientMatches(opened, patient)) return false;
     reviewed = patient;
     showCaution(patient);
   });
@@ -55,10 +56,13 @@ function rxSourcePicker(form, patientId) {
   const area = el("div", null, "rx-source-picker", {hidden: true});
   // Only the applied institution and department belong to the draft, not this late-arriving picker.
   area.dataset.noDraft = "true";
+  let generation = 0;
   const load = async () => {
+    const turn = ++generation, scope = rxWriteScope(form, patientId);
+    const active = () => turn === generation && scope.current();
     try {
       const data = await api("hc/pharmacy/sources", {patient: patientId, purpose: "entry"});
-      if (!form.isConnected) return;
+      if (!active()) return;
       const choices = new Map();
       for (const source of [...(data.patient_items || []), ...(data.items || [])]) {
         if (!source.merged_into && !choices.has(source.source_id)) choices.set(source.source_id, source);
@@ -77,7 +81,7 @@ function rxSourcePicker(form, patientId) {
       select.onchange = () => {button.disabled = !select.value;};
       button.onclick = () => {
         const row = choices.get(Number(select.value));
-        if (!row) return;
+        if (!row || !active() || button.disabled) return;
         const department = rxInput(form, "department");
         institution.value = row.name; department.value = row.department || "";
         rxNotify(institution, {byStaff: true}); rxNotify(department, {byStaff: true});
@@ -85,11 +89,12 @@ function rxSourcePicker(form, patientId) {
       };
       area.append(reviewField("過去の処方元", select), button);
     } catch (error) {
-      if (!form.isConnected) return;
+      if (!active()) return;
       area.hidden = false;
       area.replaceChildren(readProblem("過去の処方元を取得できません。医療機関と診療科は直接入力できます。", error, load));
     }
   };
+  area.reload = load;
   load();
   return area;
 }
@@ -300,10 +305,9 @@ function rxPeriodConfirmed(record, actor) {
   return record.period_confirmed_by === actor && Number.isFinite(record.period_confirmed_at) && record.period_confirmed_at > 0;
 }
 function rxWriteScope(form, patientId) {
-  const {actor, user, scope, scopeResolved, view, mode, patient} = hc;
+  const {actor, view, mode, patient} = hc, range = careRangeGuard(), turn = form.actorTurn;
   // Folding the entry can hide its controls without leaving the chart that owns the receipt.
-  const current = () => form.isConnected && actor === hc.actor && user === hc.user &&
-    scope === hc.scope && scopeResolved === hc.scopeResolved && view === hc.view && mode === hc.mode &&
+  const current = () => form.isConnected && range() && turn === form.actorTurn && actor === hc.actor && view === hc.view && mode === hc.mode &&
     patient === hc.patient && (!patient || patient === patientId) && scopeAllowsPatient(patientId);
   return {current, visible: () => current() && rxShown(form)};
 }
@@ -400,6 +404,12 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
 const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
 const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
+function rxPreviousMenu(menu, place, button, sources, label, choose) {
+  menu.show(place, "rx-do-menu", "前回Do の処方元", sources.map((source, index) => {
+    const hint = index < 9 ? String(index + 1) : "";
+    return {label: label(source), hint, keys: hint ? [hint] : [], run: () => choose(source)};
+  }), button, button);
+}
 // Match pharmacy_sources.group_key for a previous prescription and the surviving source returned at save.
 const rxDoSourceKey = source => source.effective_source_id != null ? `source:${source.effective_source_id}` :
   "text:" + JSON.stringify([source.institution || "", source.department || ""]);
@@ -551,7 +561,8 @@ function rxReceiptReference(row, fields, canUse, edits) {
 // used, the source keys and prescription IDs already saved in this sitting.
 function rxForm(patientId, record, onSaved, options = {}) {
   let copiedFrom = options.copiedFrom || null;
-  const form = el("form", null, "rx-form rx-workspace", {noValidate: true});
+  const form = el("form", null, "rx-form rx-workspace actor-restricted", {noValidate: true});
+  form.actorTurn = 0;
   const problems = formProblems(form), message = el("p", null, "state-note", {role: "status"});
   const identity = () => rxPatient(patientId);
   const {opened, allergies} = rxSafetyBand(form, patientId, copiedFrom?.patient);
@@ -591,18 +602,19 @@ function rxForm(patientId, record, onSaved, options = {}) {
     rxLabeled("診療科", department), rxLabeled("処方医", prescriber),
     el("div", null, "rx-kind-field", rxLabeled("定期・臨時", kind), kindNote));
 
-  // ---- The reception band: when it came in, the start of every rp, 前回Do and the original.
+  // ---- Reception, dates and source. The original document opens next to the medicine count.
   const received = control("received_at", record?.prescription_id ? record.received_at : rxReceivedNow(), "受付日時（日本時間）", {type: "datetime-local"});
   const startAll = control("start_all", "", "服用開始日（まとめて）", {type: "date"});
-  const origin = el("span", "", "rx-origin-note");
+  const origin = el("span", current ? "登録済みの処方を訂正" : "手入力", "rx-origin-note");
   const doButton = el("button", null, "button rx-do", {type: "button", disabled: true, "aria-haspopup": "menu"});
   doButton.append(el("b", "前回Do"), el("span", "前回の処方を確かめています…", "rx-do-source"));
   const starts = el("div", null, "rx-starts");
   const originalButton = el("button", "原本を開く", "text-button rx-original-open", {type: "button"});
-  const original = el("div", null, "rx-original");
+  const original = el("div", null, "rx-original", {id: `rx-original-${++recordControlId}`});
+  originalButton.setAttribute("aria-controls", original.id);
   original.hidden = true;
   const band = el("div", null, "rx-recv", {role: "group", "aria-label": "受付"},
-    rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), origin, doButton, starts, originalButton, original);
+    rxLabeled("受付日時（日本時間）", received), rxLabeled("開始日を一括入力", startAll), origin, doButton, starts);
   if (current || copiedFrom || options.origin) doButton.hidden = true;
   if (options.origin) origin.textContent = `${options.origin.label}から作成`;
   if (copiedFrom) origin.textContent = `${copiedFrom.issued_on ? dayLabel(copiedFrom.issued_on) + "の" : ""}処方から作成`;
@@ -612,29 +624,58 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const memo = el("details", null, "rx-note", el("summary", "メモ"), rxLabeled("メモ（500字まで）", note));
   memo.open = Boolean(note.value);
   const sourcePicker = rxSourcePicker(form, patientId);
-  const main = el("div", null, "rx-main-area", band, grid.legend, grid.prepPanel, grid.doseTable, grid.count, el("div", null, "rx-grid-scroll", sheet, grid.table), grid.missing, grid.undoBar,
-    sourcePicker, el("div", null, "rx-options", memo,
+  sheet.append(sourcePicker);
+  const main = el("div", null, "rx-main-area", band, sheet, grid.legend, grid.prepPanel, grid.doseTable,
+    el("div", null, "hc-inline", grid.count, originalButton), original,
+    el("div", null, "rx-grid-scroll", grid.table), grid.missing, grid.undoBar, el("div", null, "rx-options", memo,
       el("details", null, "rx-keys hc-quiet", el("summary", "キー操作"), el("p", RX_KEY_HINTS),
         ...[kind, grid.rps()[0].inputs.form, grid.rows()[0].inputs.potency].map(select => el("p", select.title)))));
 
   // ---- The rail: the next step with the one green button, what will change, and what comes after.
   const save = el("button", current ? "保存" : "登録", "button button-primary", {type: "submit"});
-  const resend = el("button", "同じ内容で再送", "button rx-resend", {type: "button", hidden: true});
+  const resend = el("button", "同じ内容で再送", "button button-primary rx-resend", {type: "button", hidden: true});
   const nextText = el("p", "", "rx-next-text hc-caution");
   const outlook = el("section", null, "rx-outlook", {"aria-label": "前回との違い"});
   const after = el("div", null, "rx-after");
-  const toInputs = el("button", "処方日へ戻る", "text-button rx-jump", {type: "button"});
+  const toInputs = el("button", "入力に戻る", "text-button rx-jump", {type: "button"});
   const next = el("section", null, "rx-next", {tabIndex: -1, "aria-label": "処方の登録・保存"},
     el("h2", "次にすること", "sr-only"), nextText, save, resend, message, toInputs);
   const toReview = el("button", "確認欄へ", "text-button rx-jump", {type: "button"});
   toReview.onclick = () => focusReadingStart(next);
-  toInputs.onclick = () => focusReadingStart(issued, sheet);
-  band.insertBefore(toReview, original);
+  toInputs.onclick = () => form.focusEntry();
+  band.append(toReview);
   const rail = el("aside", null, "rx-rail", {"aria-label": "処方の確認"}, next, outlook, after);
   // The safety band (design 3.1): the allergies and the patient's own cautions, above every line being entered.
   const heading = rxPatientHeading(patientId);
   heading.tabIndex = -1;
-  form.focusEntry = () => focusReadingStart(heading);
+  const state = el("span", "", "rx-entry-state");
+  let busy = false, blocked = false, pending = null, sending = false;
+  const showState = () => {
+    const text = pending ? "登録結果が不明" : current ? `処方ID ${current.prescription_id}・第${current.version}版` +
+      (form.dataset.unsaved === "true" ? "・変更は未保存" : "") : "未登録";
+    if (state.textContent !== text) state.textContent = text;
+  };
+  showState();
+  heading.append(state);
+  let lastField = null;
+  form.addEventListener("focusin", ({target}) => {
+    if (["input", "textarea", "select"].includes(rxTag(target)) && !sourcePicker.contains(target)) lastField = target;
+  });
+  form.focusEntry = () => {
+    if (form.holdEntry()) return;
+    const shown = input => rxShown(input) && !input.closest?.("details:not([open])");
+    if (lastField && form.contains(lastField) && shown(lastField)) {
+      lastField.focus({preventScroll: true});
+      lastField.scrollIntoView?.({block: "nearest"});
+      return;
+    }
+    const missing = rxProblems(form).find(({input}) => shown(input));
+    const target = missing?.input || heading;
+    focusReadingStart(target, heading);
+    if (target !== heading && target.getBoundingClientRect && postStart(scroller(), target) <= 0) {
+      target.scrollIntoView({block: "center"});
+    }
+  };
   form.prepend(heading);
   form.append(problems.summary, el("div", null, "rx-layout", main, rail));
   const unreadable = record?.lines?.flatMap((line, i) => line.unreadable_direction ? [i + 1] : []);
@@ -662,18 +703,23 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const snapshot = (input = values()) => JSON.stringify(read ? [input, read.request()] : input);
   const markUnsaved = () => {
     if (!ready) return;
-    if (!draft && form.dataset.unsaved === "true") return;
+    if (!draft && form.dataset.unsaved === "true") return showState();
     const label = draft ? "作成中の処方" : baseline !== null && snapshot() !== baseline ? "処方" : "";
-    if (!label) return;
+    if (!label) return showState();
     trackEditor(form, true, label);
     form.dataset.unsaved = "true";
+    showState();
   };
-  const saved = () => {draft = false; reset(); baseline = snapshot();};
+  const saved = () => {draft = false; reset(); baseline = snapshot(); showState();};
   for (const type of ["input", "change"]) form.addEventListener(type, event => {
     if (rxByStaff(event)) edits++;
     markUnsaved();
   });
-  let busy = false, blocked = false, pending = null;
+  form.holdEntry = () => {
+    if (!sending && !pending && (!busy || current)) return false;
+    focusReadingStart(next);
+    return true;
+  };
   const held = () => grid.rows().filter(row => row.review && !row.review.done).length;
   const refreshNext = () => {
     const count = held();
@@ -738,7 +784,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let checking = null;
   const inspect = input => {
     const body = asRequest(input), key = JSON.stringify(body);
-    if (checking?.key === key) return checking.result;
+    if (checking?.key === key && checking.scope.current()) return checking.result;
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
       if (!ok) {
         const reason = status === 413 ? "処方の入力が上限を超えています。メモや補足の長さを確認してください。" :
@@ -755,7 +801,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }
       return data;
     }).finally(() => {if (checking?.result === result) checking = null;});
-    checking = {key, result};
+    checking = {key, result, scope: rxWriteScope(form, patientId)};
     return result;
   };
   const comparisonParts = (data, reviewing = false) => {
@@ -787,7 +833,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
   };
   const preview = async () => {
-    const turn = ++previewTurn;
+    const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
     if (busy) return;
     if (rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
@@ -796,12 +842,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const input = values();
     try {
       const data = await inspect(input);
-      if (turn !== previewTurn || !form.isConnected) return;
+      if (turn !== previewTurn || !scope.current()) return;
       read?.duplicate(data.duplicate);
       rxDrawMarks(grid, data);
       outlook.replaceChildren(...comparisonParts(data));
     } catch (error) {
-      if (turn !== previewTurn || !form.isConnected) return;
+      if (turn !== previewTurn || !scope.current()) return;
       const reason = readError(error);
       if (reason) outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
       else outlookFailed();
@@ -837,7 +883,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   form.addEventListener("input", event => {
     const target = event?.target;
     if (!event.isComposing) startNext(target);
-    if (target?.closest?.(".rx-grid-scroll")) changed(true);
+    if (target?.closest?.(".rx-grid-scroll, .rx-sheet")) changed(true);
   });
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
@@ -868,23 +914,26 @@ function rxForm(patientId, record, onSaved, options = {}) {
     for (const source of sources) if (usedSources.has(source.prescription_id)) rememberSource(source);
   };
   const loadSources = async startFrom => {
+    const scope = rxWriteScope(form, patientId), generation = edits;
     doButton.disabled = true;
     try {
       const data = await readSources();
-      if (!form.isConnected || current) return;
+      if (!scope.current() || current) return;
       setSources(data);
       const retried = retrySources;
       retrySources = false;
       showSources();
       if (blocked) return;
       if (retried) message.textContent = "前回の処方の表示を更新しました。" + sourceAdvice();
-      if (startFrom) {
+      if (startFrom && generation !== edits && !busy) {
+        message.textContent = "読み込むあいだに入力が変わったので、前回の処方を写していません。";
+      } else if (startFrom && !busy) {
         const start = availableSources().find(source => sameDoSource(source, startFrom));
         if (start) await doFrom(start);
         else message.textContent = "前回の処方が変わりました。" + sourceAdvice();
       }
     } catch {
-      if (!form.isConnected || current) return;
+      if (!scope.current() || current) return;
       retrySources = true;
       doButton.disabled = false;
       doButton.lastChild.textContent = "読み込めませんでした。もう一度読み込む";
@@ -896,6 +945,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const open = availableSources();
     const none = !sources.length && !usedSources.size ? "前回の処方はありません" : "前回の処方はすべて写しました";
     doButton.disabled = !open.length;
+    doButton.hidden = !open.length;
     doButton.lastChild.textContent = !open.length ? none : open.length === 1 ? doLabel(open[0]) : `処方元 ${open.length}か所から選ぶ`;
     doButton.setAttribute("aria-label", open.length ? `前回Do　${doButton.lastChild.textContent}` : `前回Do（${none}）`);
   };
@@ -965,7 +1015,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const doFrom = async source => {
     if (!canCopy()) return;
-    const actor = hc.actor;
+    const scope = rxWriteScope(form, patientId);
     // Anything typed by hand is asked about first: the drugs, and the heading 前回Do writes over (the received time
     // the screen filled is not the staff's own).
     const entered = grid.rows().filter(row => row.inputs.drug_name.value.trim()).length;
@@ -975,7 +1025,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       fields: [identity(), ["前回Do", doLabel(source)]],
       description: "入れた剤と薬剤、医療機関・診療科・処方医・定期/臨時・メモを、前回の処方の内容に置き換えます。処方日は空欄になります。",
       accept: "置き換える"})) return;
-    if (!canCopy() || actor !== hc.actor) return;
+    if (!canCopy() || !scope.current()) return;
     // What the read is laid over: the rows as typed (every edit counts) and the record as saved (a save while it reads
     // makes the rows a saved prescription, which 前回Do never replaces).
     const generation = edits, selected = ledgerPatient(patientId);
@@ -995,7 +1045,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "読み込むあいだに処方を保存したので、前回Do を写していません。";
         return;
       }
-      if (edits !== generation || actor !== hc.actor || busy ||
+      if (edits !== generation || !scope.current() || busy ||
           before.some(([input, value, partial]) => input.value !== value || Boolean(input.validity?.badInput) !== partial)) {
         message.textContent = "読み込むあいだに入力が変わったので、前回Do を写していません。入力を確かめて、もう一度前回Do を押してください。";
         return;
@@ -1046,7 +1096,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       bindPrescription();
       issued.focus();
     } catch {
-      if (form.isConnected && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
+      if (scope.current() && !blocked) message.textContent = "前回の処方を読み込めませんでした。もう一度お試しください。";
     } finally {
       doReading = false;
       showSources();
@@ -1057,10 +1107,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (retrySources) return loadSources();
     const open = availableSources();
     if (open.length === 1) return doFrom(open[0]);
-    menu.show(band, "rx-do-menu", "前回Do の処方元", open.map((source, index) => {
-      const hint = index < 9 ? String(index + 1) : "";
-      return {label: doLabel(source), hint, keys: hint ? [hint] : [], run: () => doFrom(source)};
-    }), doButton, doButton);
+    rxPreviousMenu(menu, band, doButton, open, doLabel, doFrom);
   };
   if (!doButton.hidden) loadSources(options.doFrom);
 
@@ -1068,12 +1115,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let originalTurn = 0;
   originalButton.setAttribute("aria-expanded", "false");
   const loadOriginal = async () => {
-    const turn = ++originalTurn;
+    const turn = ++originalTurn, scope = rxWriteScope(form, patientId);
     const currentPanel = () => form.isConnected && turn === originalTurn && !original.hidden;
     const samePatient = () => {
       if (!currentPanel()) return false;
       const person = ledgerPatient(patientId);
-      if (hc.patient === patientId && person && opened?.patient_id === patientId && person.name === opened.name) return true;
+      if (scope.current() && hc.patient === patientId && person && opened?.patient_id === patientId && person.name === opened.name) return true;
       original.replaceChildren(el("p", RX_PATIENT_CHANGED, "state-note", {role: "alert"}));
       return false;
     };
@@ -1133,19 +1180,64 @@ function rxForm(patientId, record, onSaved, options = {}) {
       }));
     }
   };
-  originalButton.onclick = () => {
-    original.hidden = !original.hidden;
-    originalButton.setAttribute("aria-expanded", String(!original.hidden));
-    originalButton.textContent = original.hidden ? "原本を開く" : "原本を閉じる";
-    if (!original.hidden) return loadOriginal();
+  // Keep a visible dose and its unit in view as the file list grows. Do not scroll
+  // on a late answer after a different field, panel or operator has taken over.
+  let restorePlace;
+  const closeOriginal = () => {
     originalTurn++;
+    original.hidden = true;
     original.replaceChildren();
+    originalButton.setAttribute("aria-expanded", "false");
+    originalButton.textContent = "原本を開く";
+  };
+  originalButton.onclick = async () => {
+    if (!original.hidden) {
+      closeOriginal();
+      restorePlace?.();
+      if (lastField) form.focusEntry();
+      return;
+    }
+    const field = lastField, page = scroller(), top = postStart(page, field);
+    restorePlace = null;
+    original.hidden = false;
+    originalButton.setAttribute("aria-expanded", "true");
+    originalButton.textContent = "原本を閉じる";
+    const request = loadOriginal(), turn = originalTurn;
+    await request;
+    if (turn !== originalTurn || document.activeElement !== originalButton || field !== lastField ||
+        top === null || top < 0 || top >= page.clientHeight || !field.isConnected) return;
+    restorePlace = () => {if (field === lastField && field.isConnected) page.scrollTop += postStart(page, field) - top;};
+    restorePlace();
+    field.scrollIntoView({block: "nearest"});
+    page.scrollTop += Math.min(0, postStart(page, originalButton));
+  };
+
+  // A patient tab can survive selection of an operator. Retire the previous operator's reads
+  // even when the same person is chosen again before their request completes.
+  let operator = hc.actor;
+  form.refreshActorRead = () => {
+    if (operator === hc.actor) return false;
+    operator = hc.actor;
+    form.actorTurn++;
+    previewTurn++;
+    closeOriginal();
+    restorePlace = lastField = null;
+    sourcePicker.hidden = true;
+    sourcePicker.replaceChildren();
+    institution.removeAttribute("list");
+    return true;
+  };
+  form.refreshActor = () => {
+    if (!form.refreshActorRead() || !form.isConnected || hc.patient !== patientId || busy || blocked) return;
+    sourcePicker.reload();
+    allergies.reload();
+    if (!current && !copiedFrom && !options.origin) loadSources();
   };
 
   // ---- The screen's menu on the band and the heading.
   const openScreenMenu = back => menu.show(band, "rx-screen-menu", "処方の操作", [
     {label: "前回Do", hint: "P", keys: ["p", "P"], disabled: doButton.hidden || doButton.disabled, run: () => doButton.onclick()},
-    {label: "原本を開く", hint: "G", keys: ["g", "G"], run: () => originalButton.onclick()},
+    {label: originalButton.textContent, hint: "G", keys: ["g", "G"], run: () => {originalButton.focus(); originalButton.click();}},
     {label: "服用開始日をまとめて入れる", hint: "S", keys: ["s", "S"], run: () => startAll.focus()},
     {label: current ? "確かめて保存" : "確かめて登録", hint: "Ctrl+Enter", keys: [], run: () => submit()},
   ], back);
@@ -1273,6 +1365,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // edit the confirmed version even when refreshing the history fails.
   const confirmation = remaining => rxConfirmation(patientId, current, confirmed => {
     current = confirmed;
+    showState();
     bindPrescription();
     return onSaved(current, {remaining});
   }, form, lock, openLatest);
@@ -1456,6 +1549,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   const send = async approved => {
     const {op, body, checked} = approved;
+    sending = true;
     try {
       const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, record =>
         rxMatchesReview(record, checked) && (!body.read || record.entry_method === "read" && record.dispensed_on === options.read.dispensed_on) &&
@@ -1469,18 +1563,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (error.requestKeyUnused) {
         pending = null;
+        showState();
         resend.hidden = true;
       }
       if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error, approved.scope.visible);
       pending = approved;
+      showState();
       blocked = true;
       resend.hidden = !["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code);
       message.dataset.tone = "warn";
       message.textContent = resend.hidden ? "再送できません。処方履歴で登録結果を確認してください。" :
         "登録結果が不明です。通信の回復後に再送してください。";
       lock(false);
+      if (approved.scope.visible() && (canFocusCareTarget() || form.contains(document.activeElement))) focusReadingStart(next);
       return;
-    }
+    } finally {sending = false;}
     starts.replaceChildren();
     if (read) {
       delete form.readOriginal;

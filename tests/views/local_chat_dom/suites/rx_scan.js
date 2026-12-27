@@ -13,17 +13,17 @@ async function checkScan() {
     h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: false}}};
     const off = history();
     await settle();
-    assert.ok(button(off, "お薬手帳・処方箋のQR").hidden);
-    assert.ok(button(off, "＋ 処方を受け付ける"));
+    assert.ok(button(off, "QRを読む").hidden);
+    assert.ok(button(off, "手入力"));
     h.answers["hc/settings"].settings["pharmacy.read.enabled"].value = true;
     h.model.resident = false;
     const manual = history();
     await settle();
-    assert.ok(!button(manual, "お薬手帳・処方箋のQR") && button(manual, "＋ 処方を受け付ける"));
+    assert.ok(!button(manual, "QRを読む") && button(manual, "手入力"));
     h.model.resident = true;
     const on = history();
     await settle();
-    assert.ok(!button(on, "お薬手帳・処方箋のQR").hidden);
+    assert.ok(!button(on, "QRを読む").hidden);
     const calls = [], drafts = [];
     const open = () => h.run("openScan")(1, (_, rows) => drafts.push(rows), () => true, () => {});
     const send = (panel, size = 20) => {
