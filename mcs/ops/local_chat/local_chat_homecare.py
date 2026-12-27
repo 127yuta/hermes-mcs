@@ -385,13 +385,14 @@ def _directory_projects(db, view, allowed, projects):
             if room["project_id"] not in held and (projects is None or room["project_id"] in projects)}
 
 
-def _directory_generation():
+def _directory_generation(source):
     """A previously published comparison cannot outlive its account or the collection opt-in."""
     import mcs_account
-    from mcs_util import load_config_checked
+    from mcs_util import DB, load_config_checked
+    from member_epoch import matches
     from member_observations import account_generation
     cfg = load_config_checked(wait=False)
-    if not cfg or cfg.get("care_team_metadata") is not True:
+    if not cfg or cfg.get("care_team_metadata") is not True or not matches(source, DB):
         return ""
     return account_generation(mcs_account.resolve_account(cfg)[0]) or ""
 
@@ -420,10 +421,10 @@ def professional_reader(db, snapshot, allowed, *, record_access=None, record_roo
             own = colleagues.union((own_id,))
             if directory == "team":
                 profile = latest_self_profile(view.db)
-                profile["directory_generation"] = _directory_generation()
+                profile["directory_generation"] = _directory_generation(view.db)
                 yield visible, view.db, rooms, own, profile
             elif directory == "roles":
-                yield visible, directory_rosters(view.db, rooms, now=time.time(), generation=_directory_generation()), own, latest_self_profile(view.db)
+                yield visible, directory_rosters(view.db, rooms, now=time.time(), generation=_directory_generation(view.db)), own, latest_self_profile(view.db)
             elif directory == "posts":
                 yield visible, professional_posts(view.db, visible), own
             else:
@@ -1443,9 +1444,13 @@ def handle(handler, method, route, query=None, body=None):
         def record_access(project):
             return _record(handler, "GET", route, (project, [project]), "ok" if method == "GET" else "submit")
 
+        reviewed = set()
+
         def record_rooms(projects):
-            return _record(handler, "GET", route, (projects[0] if len(projects) == 1 else None, projects),
-                           "ok" if method == "GET" else "submit")
+            if method == "GET":
+                reviewed.update(projects)
+                return True
+            return _record(handler, "GET", route, (projects[0] if len(projects) == 1 else None, projects), "submit")
 
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
                         record_access=record_access, session_tag=session_tag, record_rooms=record_rooms)
@@ -1472,8 +1477,11 @@ def handle(handler, method, route, query=None, body=None):
         _failed(handler, method, route, subject, "storage_unavailable")
         handler._error(503, "storage_unavailable")
     else:
-        if pre_recorded or _record(handler, method, route, mcs_subject(method, route, query, body, result), "ok",
-                                    query):
+        shown = mcs_subject(method, route, query, body, result)
+        if reviewed:
+            reviewed.update(shown[1] if shown else ())
+            shown = (next(iter(reviewed)) if len(reviewed) == 1 else None, sorted(reviewed))
+        if pre_recorded or _record(handler, method, route, shown, "ok", query):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
             elif method == "GET" and route == "team":

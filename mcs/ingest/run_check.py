@@ -76,7 +76,7 @@ import semantic_policy
 from mcs_adapter import MCSAdapter
 from mcs_contract import MCSError, SessionExpired, describe_error
 from ledger import Ledger, message_write_failure_diagnostic
-from mcs_util import CACHE, CONF_PATH, DB, HOME, load_config
+from mcs_util import CACHE, CONF_PATH, DB, HOME, UnreadableConfig, load_config_marked
 from writer_lock import RUN_LOCK, UPDATE_MARKER_NAME, RunLockLost, acquire_run_lock
 import job_ops
 import chat_destination
@@ -113,7 +113,7 @@ HEALTH_PUBLISH_RESERVE_S = 5.0
 
 
 def _config() -> dict:
-    return load_config(CONF_PATH)
+    return load_config_marked(CONF_PATH)
 
 
 # ---------- health contract (F20) ----------
@@ -1283,12 +1283,9 @@ def _run_tick_stages(adapter, ledger, args, cfg, result, deadline, run_id,
     issue, jobs, a cheap same-slot summary check, derive, delivery, summaries,
     semantic, metadata, housekeeping, finish, post-finish backup validation and the health write."""
     # A temporary settings read failure is not an operator decision to discard the comparison.
-    if cfg and cfg.get("care_team_metadata") is not True:
-        import member_observations
-        import notify_cards
-        with ledger.db:
-            if member_observations.disable_team(ledger.db):
-                notify_cards.mark_snapshot_dirty(ledger.db)
+    if not isinstance(cfg, UnreadableConfig):
+        import member_epoch
+        member_epoch.synchronize(ledger.db, enabled=cfg.get("care_team_metadata") is True)
     sem_on = _semantic_enabled(ledger, cfg, result)
     seed_on = sem_on and _semantic_seeding(cfg)
     notify_max_age_s = _notify_max_age_s(cfg, result)

@@ -64,6 +64,21 @@ class TeamRouteTest(unittest.TestCase):
         self.assertEqual(rooms, [[11, 22]])
         self.assertEqual(case.db.execute("SELECT actor_staff_id FROM patient_team_reviews").fetchone()[0], case.actor)
 
+    def test_sheet_records_the_union_once_before_returning_counts(self):
+        case = self.case
+        case.server.tailnet_host = "synthetic.invalid"
+        events = []
+        handler = SimpleNamespace(server=case.server, user={"staff_id": case.actor}, _cookie_header=lambda: "",
+                                  _audit=lambda *args, **kwargs: events.append(("audit", kwargs)) or True,
+                                  _json=lambda *args: events.append(args), _error=lambda *args: events.append(args))
+        chat.handle(handler, "GET", "sheet", f"patient={case.patient}")
+        self.assertEqual([e[0] for e in events], ["audit", 200])
+        self.assertEqual(events[0][1]["patients"], [11, 22])
+        self.assertEqual(events[1][1]["member_review"]["count"], 1)
+        handler._audit = lambda *a, **kw: False
+        chat.handle(handler, "GET", "sheet", f"patient={case.patient}")
+        self.assertEqual(events[2:], [(503, "access_log_unavailable")])
+
     def test_revoked_scope_does_not_reveal_or_accept_old_selection(self):
         self.case.server.allowed = {22}
         result = self.case.read("team")
