@@ -610,6 +610,7 @@ function visibleChannel(row) {
 // A handover ends this reader's outstanding work, even if the original operator
 // returns before a room, notification, post, or reply reaches the screen.
 let postReader = null;
+let pendingNotification = null;
 function postReadGuard() {
   if (!postReader?.()) postReader = careScopeGuard();
   const reader = postReader;
@@ -625,6 +626,11 @@ function checkPatientStateScope() {
   if (postReader && !postReader()) {
     postReader = null;
     stopPostLookup();
+    if (pendingNotification?.current()) {
+      sectionReads.main.cancel();
+      pendingNotification = null;
+      patientUnavailable("通知の投稿を開けませんでした", "職員または表示範囲が変わりました。元の通知を開き直してください。");
+    }
   }
   if (state.detailReader && !state.detailReader()) closeDetail();
   if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;

@@ -2912,14 +2912,17 @@ function setMode(mode) {
 }
 async function loadNotification(item) {
   const request = state.patientRequest, detail = state.detailRequest, sameReader = postReadGuard();
-  const current = () => request === state.patientRequest && detail === state.detailRequest && sameReader();
+  const lookup = pendingNotification = sectionReads.main.begin(
+    () => request === state.patientRequest && detail === state.detailRequest);
   let target, message = "通知の投稿を確認できません。元の通知を開き直すか、一覧から患者を選んでください。";
   try {
-    target = await api("item", {item});
+    target = await api("item", {item}, {signal: lookup.signal});
   } catch (error) {
     message = error.message || message;
+  } finally {
+    if (pendingNotification === lookup) pendingNotification = null;
   }
-  if (!current()) return;
+  if (!lookup.current() || !sameReader()) return;
   if (target?.item_id === item && Number.isSafeInteger(target.project_id) && target.project_id > 0 &&
       Number.isSafeInteger(target.message_id) && target.message_id > 0) {
     if (scopeAllowsProject(target.project_id)) return openLinkedMessage(target.project_id, target.message_id);

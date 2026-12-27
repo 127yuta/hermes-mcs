@@ -266,13 +266,18 @@ async function checkNotificationLinks() {
     finish = null;
     await visit(item("c"));
     assert.equal(typeof finish, "function");
+    const status = document.getElementById("timeline-status");
+    assert.match(content(status), /照合しています/);
     run("hc").actor = actor === 1 ? 2 : 1;
     run("checkPatientStateScope()");
+    assert.equal(status.classList.contains("is-loading"), false);
+    assert.match(content(status), /元の通知を開き直して/);
     run("hc").actor = actor;
     run("checkPatientStateScope()");
     finish();
     await tick();
     assert.equal(run("state.project"), null, "an interrupted notification lookup stays retired");
+    assert.match(content(status), /元の通知を開き直して/);
     run('hc.scope = "home"; hc.scopeResolved = {projects: [1], patients: []}');
     await visit(item("b"));
     assert.equal(run("state.project"), null);
