@@ -1334,14 +1334,15 @@ _READ_FIELDS = {
     "pharmacy/change-reasons": frozenset({"patient", "prescription", "version", "position", "inquiry",
                                           "choices", "actor", "scope"}),
     "pharmacy/change-worklist": frozenset({"date", "scope", "actor", "owner", "offset", "visits"}),
-    "pharmacy/my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision"}),
+    "pharmacy/my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision",
+                                            "filter", "closure", "offset", "patient", "detail"}),
     "pharmacy/hearing-organization": frozenset({"patient", "visit", "version", "scope", "actor"}),
     "pharmacy/hearing-reuse": frozenset({
         "patient", "visit", "id", "operation_id", "impact", "document", "version", "confirmed_version", "actor", "scope",
     }),
     "pharmacy/hearings": frozenset({"patient", "visit", "id", "purpose", "sources", "actor", "scope"}),
     "pharmacy/onsite-checks": frozenset({"patient", "visit", "version", "scope", "actor", "handoff"}),
-    "pharmacy/problem-candidates": frozenset({"patient", "problem", "version", "kind", "key", "scope", "actor"}),
+    "pharmacy/problem-candidates": frozenset({"patient", "problem", "version", "kind", "key", "scope", "actor", "offset"}),
     "pharmacy/state-review": frozenset({"patient", "detail", "history", "archive", "scope", "actor"}),
     "pharmacy/wishes": frozenset({"patient", "select", "revision", "id", "offset", "scope", "actor"}),
     "pharmacy/wish-goals": frozenset({"patient", "problem", "revision", "use", "version", "select",
@@ -1397,7 +1398,8 @@ def _team_publication(server, db, route, *, intake=False):
     professional = route in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}
     if not intake and not professional and route not in {
             "pharmacy/matching.review", "pharmacy/matching.link", "pharmacy/inquiry.answer",
-            "pharmacy/problem.link", "pharmacy/discharge.save"}:
+            "pharmacy/problem.link", "pharmacy/problem.decide", "pharmacy/discharge.save",
+            "pharmacy/state.confirm", "pharmacy/state.baseline", "pharmacy/state.review", "pharmacy/state.resolve"}:
         yield None
         return
 
