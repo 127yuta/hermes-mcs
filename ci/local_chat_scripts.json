@@ -971,6 +971,7 @@
      "staffLabel"
     ],
     "contacts.js": [
+     "closeDiscardedContacts",
      "contactFollowups",
      "contactsEnabled",
      "noticeContact",
@@ -1809,6 +1810,7 @@
     "CONTACT_KINDS",
     "VISIT_CONTACT_LINES",
     "VISIT_CONTACT_OPEN",
+    "closeDiscardedContacts",
     "contactAdder",
     "contactChoices",
     "contactDue",
@@ -1860,6 +1862,7 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "preserveEditors",
      "staffLabel"
     ],

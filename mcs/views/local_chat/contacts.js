@@ -164,7 +164,13 @@ function contactReader(label, build, {current, saved}) {
     const load = async () => {
       area.replaceChildren(el("p", "連絡先を読み込んでいます…", "hc-quiet", {role: "status"}));
       try {
-        const form = await build(async () => {add.close(); add.button.focus({preventScroll: true}); await saved();});
+        const form = await build(async () => {
+          const active = document.activeElement;
+          const held = !active || active === document.body || add.area.contains(active);
+          add.close();
+          if (held) add.button.focus({preventScroll: true});
+          await saved();
+        });
         if (!area.isConnected || !current()) return;
         area.replaceChildren(form);
         // Reading again takes the pressed button away, and focus falls back to the page.
@@ -327,6 +333,13 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
   return add;
 }
 
+// A confirmed discard releases the editor guard before the read. Close only those forms, never a new edit.
+function closeDiscardedContacts(box) {
+  for (const area of box.querySelectorAll(".hc-adder")) {
+    if (area.querySelector('[data-unsaved="true"]') && !hasEditors(area)) area.close();
+  }
+}
+
 // A retry in a different list can replace the refresh control while a notice is being recorded.
 function syncContactRefresh(box) {
   const read = box.querySelector(".draft-refresh")?.querySelector("button");
@@ -473,7 +486,11 @@ function contactFollowups(screenSignal, read = api) {
     } else if (canWriteNonclinical()) {
       const current = () => line.isConnected;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
-        contactAdder("続きを記録", patient, {threadId: row.thread_id, current, saved: box.reread});
+        contactAdder("続きを記録", patient, {threadId: row.thread_id, current, saved: async () => {
+          await box.reread();
+          const keep = box.querySelector(".draft-refresh");
+          if (keep && document.activeElement === add.button) focusReadingStart(keep.querySelector("button"), keep);
+        }});
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
       line.resume = add.button;
@@ -482,10 +499,13 @@ function contactFollowups(screenSignal, read = api) {
   };
   async function load(from = read) {
     const {signal, current} = reads.begin();
+    const keep = (failed = false) => preserveEditors(box, box.reread, box.readName, failed);
+    if (keep()) return;
     try {
       const data = await from("hc/contact-followups", {}, {signal});
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("連絡の記録を確認できませんでした。");
+      if (keep()) return;
       const rows = scopedRows(data.items, "patient");
       const heading = el("h3", `連絡の返事待ち ${rows.length}件`, "", {tabIndex: -1});
       const nodes = [el("div", null, "card-head", heading), el("ul", null, "hc-notice-list", rows.map(entry))];
@@ -495,13 +515,17 @@ function contactFollowups(screenSignal, read = api) {
       redrawContacts(box, ".notice-row", nodes, place);
       box.hidden = empty;
     } catch (error) {
-      if (!current()) return;
+      if (!current() || keep(true)) return;
       place = () => box.querySelector("button");
       redrawContacts(box, ".notice-row", [readProblem("連絡の返事待ちを読み込めませんでした。", error, load)], place);
       box.hidden = false;
     }
   }
-  Object.assign(box, {readName: "連絡の返事待ち", reread: () => load(api), returnTo: contactReturn(box, () => place())});
+  function reread() {
+    closeDiscardedContacts(box);
+    return load(api);
+  }
+  Object.assign(box, {readName: "連絡の返事待ち", reread, returnTo: contactReturn(box, () => place())});
   box.loaded = load();
   return box;
 }
