@@ -1964,6 +1964,7 @@
     "topicActor",
     "topicCallForm",
     "topicDenied",
+    "topicHandoffButtons",
     "topicStaff",
     "verifiedTopicCall"
    ],
@@ -3708,9 +3709,11 @@
     "handoverEditor",
     "handoverHistory",
     "handoverLabel",
+    "hasPeriodDocument",
     "recipientChoices",
     "recipientIdLabel",
     "recipientKey",
+    "recipientMonthPeriod",
     "recipientPicker",
     "recipientTable",
     "recipientTitle"
@@ -3755,8 +3758,10 @@
      "dayLabel",
      "hc",
      "longDay",
+     "openPatient",
      "pickList",
      "recordActions",
+     "scopeAllowsPatient",
      "scopedRows",
      "showNotice",
      "showPrintPreview",
@@ -4439,6 +4444,9 @@
      "visitWhen",
      "warningText",
      "writeScreenHash"
+    ],
+    "document_review.js": [
+     "documentReview"
     ],
     "change_worklist.js": [
      "appendScheduleWork"
@@ -5289,6 +5297,7 @@
      "patientTagCard"
     ],
     "patient_register.js": [
+     "focusRegisterSection",
      "keypersonContact"
     ],
     "patient_documents.js": [
@@ -5793,12 +5802,16 @@
    "provides": [
     "documentFits",
     "documentMakers",
+    "documentMonthPeriod",
     "documentOpener",
+    "documentPeriodMonth",
     "documentRowRecipient",
     "documentRowText",
     "documentsEnabled",
     "patientDocuments",
-    "patientDocumentsCard"
+    "patientDocumentsCard",
+    "periodDocumentsEnabled",
+    "validDocumentPeriod"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6769,7 +6782,9 @@
      "hc"
     ],
     "pharmacy_read_matches.js": [
-     "rxMatchButton"
+     "rxDispensingSourcesPanel",
+     "rxMatchButton",
+     "rxReconcileActions"
     ],
     "pharmacy_editor.js": [
      "rxForm"
@@ -6780,16 +6795,30 @@
   {
    "name": "pharmacy_read_matches.js",
    "provides": [
+    "RX_COMPARE_FIELDS",
+    "RX_COMPARE_REASONS",
+    "RX_DISPENSING_AUDIT_REASONS",
+    "RX_DISPENSING_STATES",
+    "RX_RECONCILE_REASONS",
+    "RX_UNMATCHED_REASONS",
+    "rxCanConfirmDispensing",
+    "rxDispensingCompareEditor",
+    "rxDispensingLineText",
+    "rxDispensingSourcesPanel",
+    "rxFormatFieldValue",
     "rxMatchButton",
     "rxMatchDialog",
     "rxMatchScope",
     "rxMatchSummary",
+    "rxPrescribedLineText",
     "rxReconcileActions"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
      "readProblem",
+     "reviewAction",
+     "reviewField",
      "sectionRuntime",
      "watchReviewOwner"
     ],
@@ -6797,11 +6826,19 @@
      "api",
      "restoreFocus"
     ],
+    "record_forms.js": [
+     "RESEND_WINDOW_MS",
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "newRequestKey",
+     "staffLabel"
+    ],
     "homecare.js": [
      "careScopeGuard",
      "dayLabel",
      "hc",
      "hcPost",
+     "pickList",
      "scopeAllowsPatient"
     ],
     "pharmacy_parts.js": [
@@ -6825,7 +6862,8 @@
     "rxReadDrug",
     "rxReadMappings",
     "rxReadNotes",
-    "rxReadText"
+    "rxReadText",
+    "rxThreeLayerView"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6893,6 +6931,7 @@
   {
    "name": "pharmacy_registration.js",
    "provides": [
+    "rxDispensingLinkReview",
     "rxRegistrationReview"
    ],
    "needs": {
@@ -6904,6 +6943,7 @@
      "rxSelect"
     ],
     "pharmacy_read_matches.js": [
+     "rxDispensingCompareEditor",
      "rxMatchDialog",
      "rxMatchScope",
      "rxMatchSummary"
@@ -7323,6 +7363,7 @@
     "outcomeCaption",
     "outcomeEntry",
     "outcomeForm",
+    "outcomeIsRecord",
     "outcomeLineKey",
     "outcomeLineName",
     "outcomeLive",
@@ -7331,7 +7372,9 @@
     "outcomeResult",
     "outcomeTimelineSave",
     "proposalOutcomeList",
-    "proposalOutcomes"
+    "proposalOutcomes",
+    "recordOutcomeList",
+    "recordOutcomes"
    ],
    "needs": {
     "ui_kit.js": [
@@ -9621,6 +9664,7 @@
     "planPrepChanges",
     "planQuery",
     "planReading",
+    "planReviewMaterials",
     "planSources"
    ],
    "needs": {

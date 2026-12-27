@@ -20,6 +20,7 @@ Object.assign(HC_ERRORS, {
   supply_adjustment_exists: "この見込み日はすでに直されています。画面を更新してください。",
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
+  unconfirmed_instruction: "未確認の追加指示があります。処方内容の確認を終えてから工程を進めてください。",
 });
 hc.deniedCodes = [...(hc.deniedCodes || []), "pharmacist_required"];
 function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
