@@ -570,9 +570,15 @@ def test_same_schema_restored_witness_reconciles_then_resumes(
             assert con.execute(
                 "SELECT reason FROM notification_restore_holds WHERE hold_id=903"
             ).fetchone()[0] == "synthetic-historical-hold"
-    # Reconciliation intentionally changes only disputed delivery records.
+    # Reconciliation changes disputed delivery records. The first writer also
+    # binds the member comparison marker to the restored file, not its source.
     durable = {table: rows for table, rows in expected.items()
                if table != "notify_outbox" and not table.startswith("notification_")}
+    columns, rows = durable["member_directory_state"]
+    info = live.stat()
+    identity = mcs_util.payload_hash([info.st_dev, info.st_ino, getattr(info, "st_birthtime", None)])
+    assert len(rows) == 1 and rows[0][:3] == (-1, None, None) and rows[0][3] != identity
+    durable["member_directory_state"] = columns, [(-1, None, None, identity)]
     _preserved(live, durable)
     assert _sha(backup) == backup_hash
     assert _sha(source) == original_hash

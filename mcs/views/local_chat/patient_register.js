@@ -464,9 +464,9 @@ function registerView(patientId, data, current) {
     const versions = new Map(Array.from(page.querySelectorAll(".rx-allergies"), node => [node, node.readVersion()]));
     return prepare(fresh => {
       // A more recent clinical read or a newly opened prescription takes precedence.
-      const notices = Array.from(page.querySelectorAll(".rx-allergies"));
-      if (notices.some(node => versions.get(node) !== node.readVersion())) {
-        throw new Error("処方欄でアレルギー情報を読み直しました。もう一度、登録内容を開いてください。");
+      const notices = [...page.querySelectorAll(".rx-allergies")];
+      if (notices.some(node => versions.get(node) == null || versions.get(node) !== node.readVersion())) {
+        throw new Error("処方欄のアレルギー情報を確認してから、もう一度、登録内容を開いてください。");
       }
       const sections = registerCore(patientId, fresh, current, readPart);
       groups.forEach((group, i) => group.forEach((placeholder, j) => {

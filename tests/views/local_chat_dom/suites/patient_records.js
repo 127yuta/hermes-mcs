@@ -419,6 +419,16 @@ async function checkDeferredRegisterReads() {
       await settle();
       assert.match(view.querySelector(".state-note").textContent, /患者情報が変わりました/);
       let release;
+      let finishRead;
+      sandbox.api = () => new Promise(resolve => {finishRead = resolve;});
+      const reload = band.reload();
+      next = rest;
+      button(view, "アレルギー・副作用歴").click();
+      await settle();
+      assert.equal(rendered, undefined);
+      finishRead({patient: {...rest.patient, allergies: {items: [{kind: "allergy", cause: "合成新規"}]}}});
+      await reload;
+      assert.match(content(band), /合成新規/);
       next = new Promise(resolve => {release = resolve;});
       button(view, "アレルギー・副作用歴").click();
       band.updateFor(7, {items: [{kind: "allergy", cause: "合成項目"}]});

@@ -222,16 +222,17 @@ function allergyNotice(allergies, cls = "hc-caution", quiet = "hc-quiet") {
 // Keep the safety band on this patient and discard older reads after a copy or a clinical update.
 function prescriptionAllergies(patientId, initial, onPatient) {
   const notice = el("div", null, "rx-allergies", {role: "status"});
-  let turn = 0;
+  let turn = 0, reading = null;
   const load = async () => {
     const request = ++turn;
+    reading = request;
     notice.ready = false;
     notice.replaceChildren(el("span", "アレルギー・副作用歴を確認しています。", "hc-quiet"));
     const data = await api("hc/patient", {patient: patientId}).catch(() => null);
     if (request === turn) notice.updatePatient(data?.patient);
   };
   notice.reload = load;
-  notice.readVersion = () => turn;
+  notice.readVersion = () => reading === turn ? null : turn;
   notice.updatePatient = patient => {
     if (patient?.patient_id !== patientId) {
       notice.updateFor(patientId, undefined);
