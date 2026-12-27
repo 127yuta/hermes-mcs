@@ -12,6 +12,7 @@ import homecare_settings
 from homecare_visit_priority import site_dates
 from homecare_visits import CARE_VISITS
 from mcs_util import canonical, load_config_checked, payload_hash, positive, strict_json
+import pharmacy_inference_lease as lease
 from pharmacy_staff import PHARMACIST
 
 CODE = "pharmacy.brief_digest"
@@ -192,7 +193,7 @@ def supplement(db, ctx, patient, channel, data, *, defer=False):
         if not current:
             data["digest_state"] = "partial" if _duplicates(channel, data) else "empty"
             return
-        if cached["revision"] != current[0] or cached["state"] == "running":
+        if lease.pending(cached, current[0], time.time()):
             data["digest_state"] = "pending"
             return
         if cached["state"] != "done":

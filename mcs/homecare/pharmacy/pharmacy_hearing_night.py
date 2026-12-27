@@ -7,8 +7,10 @@ import homecare_inference as inference
 import homecare_inference_contract as contract
 import homecare_inference_runs as runs
 import homecare_store as store
+import pharmacy_inference_lease as lease
+from pharmacy_inference_lease import LEASE
 from mcs_util import canonical, load_config_checked, payload_hash
-from pharmacy_brief_night import FINISH_SECONDS, LEASE
+from pharmacy_brief_night import FINISH_SECONDS
 import pharmacy_hearing_organize as organize
 from pharmacy_hearing_organize import CODE, PURPOSE
 
@@ -23,7 +25,7 @@ def _due(row, revision, now):
     if row["revision"] != revision:
         return True
     # A temporary failure to recheck the setting can leave a still-eligible revision stale.
-    return (row["state"] in ("failed", "running", "stale") and row["attempt"] < organize.MAX_ATTEMPTS
+    return (row["state"] in ("failed", "running", "stale") and row["attempt"] < lease.MAX_ATTEMPTS
             and row["updated_at"] <= now - LEASE)
 
 
@@ -64,8 +66,7 @@ def _process(db, registry, cfg, root, target, item, previous):
         fresh = load_config_checked(wait=False)
         if (fresh is None or contract.resolve(db, registry, CODE, fresh, root) != target
                 or contract.readiness(db, registry, CODE, fresh, root=root, target=target) != "ready"
-                or not db.execute("SELECT 1 FROM pharmacy_hearing_indexes WHERE request=? AND state='running'",
-                                  (request,)).fetchone()):
+                or not lease.active(db, CODE, key, request)):
             return False
         live = organize.eligible(db, fact["patient_id"], target, visit=fact["visit_id"], single=fact).get(key)
         return live is not None and live.revision == item.revision
@@ -74,7 +75,7 @@ def _process(db, registry, cfg, root, target, item, previous):
     def guard(latest):
         # SQLite's serial writer covers only the final check and spawning. Never wait for a model inside it.
         with store.transaction(db):
-            if not current() or time.monotonic() >= latest:
+            if not current() or time.monotonic() >= latest or not lease.active(db, CODE, key, request):
                 raise inference.StaleRequest
             yield
 
@@ -93,12 +94,12 @@ def _process(db, registry, cfg, root, target, item, previous):
             state = "invalid"
         saved = state if state in ("done", "stale") else "failed"
         indices = value["indices"] if saved == "done" else []
+        now = time.time()
         changed = db.execute("UPDATE pharmacy_hearing_indexes SET state=?,indices=?,updated_at=? "
-                             "WHERE request=? AND state='running'",
-                             (saved, canonical(indices).decode(), time.time(), request)).rowcount
-        store.system_audit(db, registry, CODE, "inference.result", key, None,
-                           {"request": request, "state": state if changed else "stale",
-                            "seconds": round(time.monotonic() - started, 3)})
+                             "WHERE request=? AND state='running' AND updated_at>?",
+                             (saved, canonical(indices).decode(), now, request, now - LEASE)).rowcount
+        lease.result(db, registry, CODE, key, request, state if changed else "stale",
+                     seconds=round(time.monotonic() - started, 3))
 
 
 def prepare(db, registry, cfg, root, deadline):
@@ -108,6 +109,7 @@ def prepare(db, registry, cfg, root, deadline):
     minimum = inference.call_budget(PURPOSE, "") + FINISH_SECONDS
     if time.monotonic() + minimum >= deadline:
         return
+    lease.recover(db, registry, CODE)
     target = contract.resolve(db, registry, CODE, cfg, root)
     patients = db.execute("SELECT DISTINCT f.patient_id FROM pharmacy_hearing_facts f "
                           "WHERE f.withdrawn=0 AND NOT EXISTS "

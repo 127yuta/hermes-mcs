@@ -424,3 +424,20 @@ def test_ordinary_visit_record_writes_discard_in_flight_and_saved_headings(scene
         assert not w.read()["items"]
         w.prepare()
         assert w.calls == [FIRST, FIRST]
+
+
+@pytest.mark.parametrize("late", [False, "at_expiry", "after_recovery"])
+def test_final_hearing_lease_expires_without_a_third_run(scene, monkeypatch, late):
+    from test_pharmacy_brief_digest import interrupted_final_attempt
+
+    scene.save()
+    scene.authorise()
+    fixed = scene.read()["matches"]
+
+    def show():
+        result = scene.read()
+        assert not result["items"] and result["matches"] == fixed
+        return result["state"]
+
+    interrupted_final_attempt(scene, monkeypatch, table="pharmacy_hearing_indexes", payload="indices",
+                              state=scene.state, show=show, late=late)

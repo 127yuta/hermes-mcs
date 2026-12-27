@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import time
 
 import homecare_inference_contract as contract
 import homecare_links as links
@@ -11,6 +12,7 @@ import homecare_settings
 import homecare_store as store
 from mcs_util import HOME, canonical, load_config_checked, payload_hash, positive, strict_json
 from homecare_visits import site_today
+import pharmacy_inference_lease as lease
 from pharmacy_staff import PHARMACIST, require_pharmacist
 
 CODE = "pharmacy.hearing_organize"
@@ -24,7 +26,6 @@ TERMS = (
     ("連絡", r"電話|折り返し|折返し|連絡|伝言"),
 )
 MAX_QUOTE = 1200
-MAX_ATTEMPTS = 2
 
 
 def keywords(quote):
@@ -167,6 +168,7 @@ def _result(db, facts, *, ready):
     cache = _saved(db, facts) if ready else {}
     matches, selected = [], []
     pending = failed = False
+    now = time.time()
     for key, item in facts.items():
         anchors = keywords(item.data["quote"])
         reference = {"fact_id": key, "version": item.fact["version"]}
@@ -174,8 +176,7 @@ def _result(db, facts, *, ready):
         if not ready:
             continue
         row = cache.get(key)
-        if (not row or row["revision"] != item.revision or row["state"] == "running"
-                or row["state"] == "stale" and row["attempt"] < MAX_ATTEMPTS):
+        if lease.pending(row, item.revision, now):
             pending = True
             continue
         if row["state"] != "done":

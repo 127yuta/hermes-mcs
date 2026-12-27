@@ -394,3 +394,76 @@ def test_rejected_references_are_not_saved_as_a_successful_empty_answer(world, m
     assert w.show(digest="only")["digest_state"] == label
     assert w.show(digest="fixed")["sections"][-1]["items"][0]["text"] == "合成・未解消"
     assert replies == [1]
+
+
+def interrupted_final_attempt(w, monkeypatch, *, table, payload, state, show, late):
+    """Both jobs use the same lease. Stop after the committed claim, before saving any result."""
+    class Stopped(BaseException):
+        pass
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def stop():
+        raise Stopped
+
+    def read():
+        before = w.db.total_changes, len(w.calls)
+        result = show()
+        assert before == (w.db.total_changes, len(w.calls))
+        return result
+
+    def row():
+        return w.db.execute(f"SELECT request,attempt,state,{payload} AS result FROM {table}").fetchone()
+
+    state["during"] = stop
+    with pytest.raises(Stopped):
+        w.prepare()
+    first = row()
+    assert first["attempt"] == 1 and first["state"] == "running"
+    now += night.LEASE - 1
+    w.prepare()
+    assert read() == "pending" and row()["request"] == first["request"]
+
+    def finish_late():
+        nonlocal now
+        now += night.LEASE
+        if late == "after_recovery":
+            w.prepare()
+
+    now += 1
+    assert read() == "pending"
+    if late:
+        state["during"] = finish_late
+        w.prepare()
+    else:
+        with pytest.raises(Stopped):
+            w.prepare()
+        now += night.LEASE - 1
+        w.prepare()
+        assert read() == "pending" and row()["state"] == "running"
+        now += 1
+    del state["during"]
+    final = row()
+    assert final["request"] != first["request"] and final["attempt"] == 2
+    assert read() == "partial" and final["result"] == "[]"
+    w.prepare()
+    now += 1
+    w.prepare()
+    assert read() == "partial" and row()["state"] == "failed" and len(w.calls) == 2
+    audits = w.db.execute("SELECT after_json FROM audit_events WHERE kind='inference.result' "
+                          "AND json_extract(after_json,'$.request')=?", (final["request"],)).fetchall()
+    assert len(audits) == 1 and json.loads(audits[0][0])["state"] in ("stale", "failed")
+
+
+@pytest.mark.parametrize("late", [False, "at_expiry", "after_recovery"])
+def test_final_brief_lease_expires_without_a_third_run(world, monkeypatch, late):
+    fixed = world.show()["sections"]
+
+    def show():
+        result = world.show()
+        assert "digest" not in result and result["sections"] == fixed
+        return result["digest_state"]
+
+    interrupted_final_attempt(world, monkeypatch, table="pharmacy_brief_digests", payload="groups_json",
+                              state=world.original, show=show, late=late)
