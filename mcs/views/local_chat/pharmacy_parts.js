@@ -127,6 +127,14 @@ function pharmacyMatchesVisit(target, row, created = row.visit_created_at) {
   return row.patient_id === target.patient && row.visit_id === target.visit && (expected == null || expected === created);
 }
 
+// Both the day board and the open visit check the exact appointment the operator saw.
+function pharmacyRunMatches(row, data, version = row.version, status = "planned") {
+  const target = {patient: row.patient_id, visit: row.visit_id, created: row.created_at};
+  return Boolean(data?.visit && pharmacyMatchesVisit(target, data.visit, data.visit.created_at) &&
+    data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
+    (status !== "planned" || data.visit.staff_id === row.staff_id));
+}
+
 function pharmacyVisitTarget(row, current, created = row.created_at) {
   const patient = row.patient_id, visit = row.visit_id;
   const previous = pharmacyTarget(patient, current);

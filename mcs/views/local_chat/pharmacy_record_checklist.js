@@ -161,8 +161,10 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   async function held() {
     try {
       const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId, visit: visit.visit_id});
-      const rows = records.filter(row => row.visit_id === visit.visit_id);
-      return rows.length > 1 || rows.some(row => row.patient_id !== patientId) ? undefined : rows[0] || null;
+      const row = records[0];
+      if (records.length > 1 || row && (row.visit_id !== visit.visit_id || row.patient_id !== patientId ||
+          row.visit_version != null && row.visit_version !== visitVersion)) return undefined;
+      return row || null;
     } catch (error) {active(error); return undefined;}
   }
   // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first. Answers true
@@ -221,7 +223,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       if (Boolean(row.leftover_none) !== Boolean(before?.leftover_none)) extras.leftover?.refreshCheck?.();
       record = {...row, visit_version: visitVersion};
       saved = sent;
-      if (root.isConnected) say("下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));
+      if (root.isConnected) say(unsent() ? "追加入力は未保存です。" :
+        "下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));
       return true;
     };
     say("保存しています…");
@@ -249,7 +252,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (!active()) return;
+    // A timer can have started before composition and then waited for an older write.
+    if (!active() || composing && !now) return;
     if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = refusal();
     if (problem) {say("保存できていません。" + problem, true); return;}
@@ -309,7 +313,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   root.append(
     // The patient and the visit are named by the head of the visit, which stays in sight above this list.
     el("div", null, "record-check-head", el("h4", title), count), status,
-    el("p", "入力は下書きとして自動で保存します。確定するには患者個別の確認結果が必要です。", "hc-quiet"),
+    el("p", "下書きを自動で保存します。記入数は下書きの目安です。薬歴の確定には患者個別の確認結果が必要です。", "hc-quiet"),
     drafts, el("div", null, "record-check-rows", rows.map(item => item.row)));
   describe();
   return root;

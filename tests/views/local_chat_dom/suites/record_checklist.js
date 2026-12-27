@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const {document, sandbox, content, button, settle, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {visitParts} = require("./visit_parts");
+const {visitParts, assertPendingVisitDraft} = require("./visit_parts");
 
 const VISIT = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-02", version: 2};
 
@@ -84,6 +84,16 @@ async function checkRowsSayWhatIsWritten() {
     assert.match(content(h.list), /3 \/ 9 項目に記入/);
     h.type("leftover_none", true, "change");
     assert.match(h.rows()[2], /残薬なし/);
+    for (const key of ["condition_change", "storage", "concurrent", "support", "guidance", "consultation", "points"])
+      h.type(key, "合成の下書き");
+    h.type("patient_specific", "");
+    assert.match(content(h.list), /9 \/ 9 項目に記入/);
+    assert.match(content(h.list), /記入数は下書きの目安/);
+    assert.match(h.rows()[8], /確定時に必須/);
+    await h.list.saveNow();
+    assert.deepEqual(h.posts.map(([op]) => op), ["pharmacy/visit-record.create"]);
+    assert.equal(h.posts[0][1].values.patient_specific, "");
+    assert.equal(h.posts[0][1].values.interactions, "");
   }, {extras: {leftover}});
 }
 
@@ -184,6 +194,26 @@ async function checkTapsAreSavedWithTheirCodes() {
 
 // What changed while a write was under way is sent next, even when it went back to what the ledger held before.
 async function checkChangeDuringAWrite() {
+  await withChecklist(async h => {
+    let release;
+    h.answer = (op, body) => new Promise(resolve => {
+      release = () => resolve({record: {...body.values, record_id: 9, version: 1, status: "draft"}});
+    });
+    h.type("support", "合成の支援");
+    await runTimers();
+    const area = h.field("support");
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("support", "合成の支援を追記");
+    release();
+    await settle();
+    assertPendingVisitDraft(h.list, area, "合成の支援を追記");
+    assert.equal(h.posts.length, 1);
+    h.answer = null;
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts[1][1].values.support, "合成の支援を追記");
+    assert.match(h.status(), /下書き保存済み/);
+  });
   await withChecklist(async h => {
     let release;
     h.answer = (op, body) => new Promise(resolve => {

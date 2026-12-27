@@ -4,11 +4,7 @@ async function pharmacyVisitRun(row, current, stop) {
   if (!row.kind.startsWith("pharmacy.")) return null;
   const params = {patient: row.patient_id, visit: row.visit_id};
   const read = () => api("hc/pharmacy/visit-run", params);
-  const matches = (data, version = row.version, status = "planned") => data?.visit?.visit_id === row.visit_id &&
-    data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
-    data.visit.patient_id === row.patient_id &&
-    (status !== "planned" || data.visit.staff_id === row.staff_id) &&
-    (row.created_at == null || data.visit.created_at === row.created_at);
+  const matches = (data, version, status) => pharmacyRunMatches(row, data, version, status);
   let run = await read();
   if (!matches(run) || typeof run.supported !== "boolean") throw new Error();
   if (!run.supported) return null;
