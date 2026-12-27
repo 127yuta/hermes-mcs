@@ -407,7 +407,18 @@ function visitTranscript(visit, patient) {
     return true;
   }
 
-  const handle = {box, open};
+  // A run owns one list even when it is empty or still loading. Ordinary
+  // statement links must continue to find only lists visible on screen.
+  function forDraft(patientId, visitId) {
+    if (visitId !== visit.visit_id || patientId !== visit.patient_id || !box.isConnected) return null;
+    const first = loaded;
+    if (!first) reload();
+    else first.then(rows => {
+      if (!rows && first === loaded && box.hidden && box.isConnected) reload();
+    });
+    return handle;
+  }
+  const handle = {box, open, forDraft};
   box.visitTranscript = handle;
   audioObserve(transcriptBoxes, {box, visitId: visit.visit_id, reload, api: handle, cancel() {
     ++opening;

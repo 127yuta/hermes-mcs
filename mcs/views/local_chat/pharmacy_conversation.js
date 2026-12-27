@@ -5,7 +5,7 @@ if (typeof visitTranscriptMarks !== "undefined") {
   visitTranscriptMarks = async params => (await api("hc/pharmacy/conversation-marks", params)).marks;
 }
 
-function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready, initialVisit = null) {
+function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready, initialVisit = null, voice = null) {
   const visitId = visit.visit_id;
   const actor = hc.actor, purpose = conversation ? "pharmacy.visit_conversation" : "pharmacy.visit_memo";
   const title = conversation ? "会話から下書きを作る" : "メモを項目に分ける";
@@ -15,7 +15,8 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const status = el("p", "", "hc-quiet", {role: "status"});
   const source = el("p", "", "hc-memo-old"), list = el("div", null, "note-memo-options");
   const related = el("div", null, "note-memo-draft");
-  const existing = conversation && visitTranscriptFor(visitId);
+  const existing = conversation && (voice?.querySelector(".visit-transcript")?.visitTranscript?.forDraft(patient, visitId)
+    || visitTranscriptFor(visitId));
   const transcript = conversation && (existing || visitTranscript({...visit, patient_id: visit.patient_id ?? patient}, {patient_id: patient}));
   const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
   const stillInScope = careScopeGuard();

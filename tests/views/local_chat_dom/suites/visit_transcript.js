@@ -108,7 +108,26 @@ async function checkStatesSayWhatIsKnown() {
     fakeBoard(reads, {recordings: []});
     const empty = await shown(saved);
     assert.equal(empty.box.hidden, true, "a visit without recordings or text shows nothing");
+    assert.equal(empty.forDraft(7, 41), empty);
+    assert.equal(empty.forDraft(8, 41), null);
+    assert.equal(empty.forDraft(7, 42), null);
+    assert.equal(sandbox.visitTranscriptFor(41), null);
+    await settle();
+    assert.equal(reads.length, 1);
     empty.box.remove();
+    assert.equal(empty.forDraft(7, 41), null);
+    let attempts = 0;
+    sandbox.api = async () => {
+      if (!attempts++) throw new Error("synthetic offline");
+      return {recordings: []};
+    };
+    const pending = saved.create();
+    document.body.append(pending.box);
+    assert.equal(pending.forDraft(7, 41), pending);
+    assert.equal(attempts, 1);
+    await settle();
+    assert.equal(attempts, 2, "retry the failed read on the same list");
+    pending.box.remove();
     fakeBoard(reads, {recordings: [recording({audio_id: 1, state: "queued", version: null, segment_count: 0}),
       recording({audio_id: 2, state: "running"}), recording({audio_id: 3, state: "failed", retryable: true}),
       recording({audio_id: 4, state: "failed", retryable: false}), recording({audio_id: 6, state: "silent", segment_count: 0}),

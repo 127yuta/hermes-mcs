@@ -210,7 +210,7 @@ function visitRunButton(visit, reload, patient = null) {
         if (slot === "onsite" && hc.meta.visit_purposes)
           section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
         for (const module of modules) {
-          const part = module[slot]?.(row, active, reload);
+          const part = module[slot]?.(row, active, reload, voice.node);
           if (part) section.append(part);
         }
         const last = flow?.after(slot);

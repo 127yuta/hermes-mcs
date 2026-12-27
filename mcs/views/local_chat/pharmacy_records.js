@@ -201,7 +201,7 @@ function recordVisitTimes(patientId, visit, check, ready, readBack, initialVisit
   return times;
 }
 
-function visitRecordForm(patientId, visit, record, limits, reload, choiceData = null) {
+function visitRecordForm(patientId, visit, record, limits, reload, choiceData = null, voice = null) {
   const choices = {};
   const correction = record?.status === "confirmed";
   const title = correction ? "確定記録の訂正" : "訪問記録の下書き";
@@ -224,7 +224,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"), initialVisit);
   if (initialVisit) times.onReload = memoDraft.recoverMemo;
   const conversationReady = ready("visit_conversation");
-  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady);
+  const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady, null, voice);
   actions.controls.append(memoDraft.box, conversation.box);
   const context = el("p", recordVisitLabel(visit), "visit-context");
   form.append(el("h4", title), rxPatientHeading(patientId), context,
@@ -531,7 +531,7 @@ function pharmacyVisitRecords(patientId, current, read, changed) {
 function visitRecordLogin() {
   return el("p", "訪問記録の下書きを作るには、常駐モードでログインしてください。", "hc-quiet");
 }
-function pharmacyRunRecord(visit, current) {
+function pharmacyRunRecord(visit, current, voice = null) {
   const patientId = visit.patient_id;
   const editable = canDraftClinical();
   return pharmacyPart("訪問記録", current, () => Promise.all([
@@ -548,7 +548,7 @@ function pharmacyRunRecord(visit, current) {
       if (record?.status === "confirmed") return el("div", null, "", el("p", "確定済み"), pharmacyRecordContents(record));
       if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),
         record && el("div", null, "", el("p", "下書き保存済み"), pharmacyRecordContents(record)), visitRecordLogin());
-      const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data);
+      const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data, voice);
       if (record) form.querySelector(".record-result").textContent = "下書き保存済み";
       return el("div", null, "", pharmacyRunDiff(visit, current, form), form);
     }).box;
