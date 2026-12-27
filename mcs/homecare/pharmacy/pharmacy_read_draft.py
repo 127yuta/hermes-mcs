@@ -6,8 +6,8 @@ DB・設定・時計に依存しない。照合に要る値（台帳の患者・
 時点・回数は推定しない。読んだ患者の情報は照合だけに使い、結果には載せない。
 
 ``checks`` の種類: ``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・``quantity``・``drug``・
-``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``unit``・``amount``・``comment``・``institution``・
-``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
+``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``amount``・``comment``・``institution``・
+``department``・``prescriber``・``creator_unavailable``・``not_transcribed``。明細のものは ``line``、RP のものは ``rp`` を持つ。
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import pharmacy_dosage as dosage
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
-from pharmacy_techo import FORMS as TECHO_FORMS
+from pharmacy_techo import FORMS as TECHO_FORMS, PREFECTURES
 import pharmacy_usage_master as master
 
 # 別表 4 の剤形 → 台帳の剤形（pharmacy_directions.FORMS）。浸煎・湯（6・7）は扱いを決めていないので当てない。
@@ -115,12 +115,31 @@ def patient_match(read, ledger) -> tuple:
 
 def own_code(setting):
     """設定の 10 桁（都道府県 2・点数表 1・薬局コード 7）。形が違えば未設定と同じに扱う。"""
-    return setting if isinstance(setting, str) and re.fullmatch(r"[0-9]{2}4[0-9]{7}", setting) else None
+    return setting if (isinstance(setting, str) and setting[:2] in PREFECTURES
+                       and re.fullmatch(r"[0-9]{2}4[0-9]{7}", setting)) else None
 
 
-def _is_own(pharmacy, code):
-    return bool(pharmacy and code and (pharmacy["prefecture"], pharmacy["table"], pharmacy["code"])
-                == (code[:2], code[2], code[3:]))
+def _source_block(rx, code):
+    """出力区分 1 の処方を採用できない理由。調剤した薬局だけを照合し、処方元では代用しない。"""
+    if rx["creator_verified"] is False:
+        return "creator_unverified"
+    pharmacy = rx["pharmacy"]
+    if pharmacy and pharmacy["table"] in ("1", "3"):
+        return "in_hospital"
+    if not pharmacy or not pharmacy["code"]:
+        return "pharmacy_unverified"
+    if (pharmacy["prefecture"], pharmacy["table"], pharmacy["code"]) != (code[:2], code[2], code[3:]):
+        return "not_own_pharmacy"
+    return None
+
+
+def for_lookup(parsed, institution_code):
+    """不採用の手帳の薬名・用法は検索に使わない。元の処方の並びは読取キーと採否の表示に残す。"""
+    if parsed.get("format") == "rx":
+        return parsed
+    code = own_code(institution_code)
+    return {"prescriptions": [rx for rx in parsed["prescriptions"]
+                              if code and parsed["output_class"] == "1" and not _source_block(rx, code)]}
 
 
 def receipt_codes(parsed) -> set:
@@ -198,6 +217,10 @@ def _conflict(drug, form, item, basis, unit):
             return "strength"
         if not _same_drug(name, listed) or (basis == "name" and exact_name_key(name) != exact_name_key(listed)):
             return "name"
+    # 手帳08の一般名は矛盾を検出するためだけに使い、調剤銘柄を探す名前にはしない。
+    if (drug.get("generic_name") and item.get("generic_name")
+            and exact_name_key(drug["generic_name"]) != exact_name_key(item["generic_name"])):
+        return "generic_name"
     if (not unit or not drug["unit"]
             or unicodedata.normalize("NFKC", unit) != unicodedata.normalize("NFKC", drug["unit"])):
         return "unit"
@@ -226,6 +249,8 @@ def _drug(drug, form, known, excluded, candidates):
     original["master"] = item["name"]
     reason = _conflict(drug, form, item, basis, unit)
     if reason:
+        if reason == "generic_name":
+            original.update(generic_name=drug["generic_name"], master_generic_name=item["generic_name"])
         return blank, None, {"kind": "drug_conflict", **original, "reason": reason,
                              "unit": drug["unit"], "master_unit": unit}
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
@@ -294,10 +319,13 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=
             if not drug["amount"]:
                 amount = ""
                 checks.append({"kind": "amount", "line": position})
+            elif usage.get("form") in _UNDECIDED:
+                amount = ""
+                checks.append({"kind": "amount", "line": position, "read": dosage.with_unit(drug["amount"], drug["unit"])})
             elif fixed_mismatch:
                 amount = ""
                 checks.append({"kind": "amount", "line": position,
-                               "read": f"{dosage.with_unit(drug['amount'], drug['unit'])} × {quantity_read} ＝ 総量を入力してください"})
+                               "read": f"{dosage.with_unit(drug['amount'], drug['unit'])}（原本で全量を確認してください）"})
             else:
                 amount = drug["amount"]
             comment = _comment([*drug["supplements"], *(usage.get("supplements", []) if index == 0 else [])])
@@ -345,15 +373,19 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     elif parsed["output_class"] != "1":
         # 表 3-9 出力区分 2 は患者等が渡すデータで、この薬局が調剤した記録ではない（併用薬の扱いは #718）。
         result["blocked"] = "not_dispensed_here"
-    elif code is None:
+    elif code is None and parsed["prescriptions"]:
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
     for rx in parsed["prescriptions"]:
-        if not _is_own(rx["pharmacy"], code):
-            result["drafts"].append({"record": None, "checks": [], "blocked": "not_own_pharmacy"})
+        blocked = _source_block(rx, code)
+        if blocked:
+            result["drafts"].append({"record": None, "checks": [], "blocked": blocked})
             continue
-        record, checks = _draft(rx, known, excluded, mappings, notes, candidates)
+        source_notes = [{"kind": "creator_unavailable"}] if rx["creator_verified"] is None else []
+        source_notes.extend({"kind": "not_transcribed", "record": number, "count": count}
+                            for number, count in rx["omitted"].items())
+        record, checks = _draft(rx, known, excluded, mappings, [*notes, *source_notes], candidates)
         if len(record["lines"]) > prescriptions.MAX_LINES or len(rx["rps"]) > rp.MAX_RP:
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:

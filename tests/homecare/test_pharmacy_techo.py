@@ -149,6 +149,9 @@ def test_version_02_uses_the_ver_1_1_columns():
     rp = parsed["prescriptions"][0]["rps"][0]
     assert rp["drugs"][0]["code"] == "690000001" and rp["usage"]["quantity"] == 14
     assert parsed["prescriptions"][0]["dispensed_on"] == "2018-01-01"
+    assert parsed["prescriptions"][0]["creator_verified"] is None
+    assert not rp["drugs"][0]["supplements"] and not rp["usage"]["supplements"]
+    assert parsed["prescriptions"][0]["omitted"] == {"281": 1, "311": 1}
     # 02 の表に分割制御は無い
     with pytest.raises(techo.TechoError, match="^split$"):
         techo.read_part(encode([*lines, "911,12345678901234,2,1"]))
@@ -159,20 +162,116 @@ def before_generic_names(version):
             "301,1,【分２ 朝夕食後服用】,14,日分,1,1,,1"]
 
 
-@pytest.mark.parametrize("version", ["03", "07"])
-def test_versions_before_the_generic_name_columns(version):
+@pytest.mark.parametrize("version", ["03", "04", "05", "06", "07"])
+@pytest.mark.parametrize("eof", [True, False])
+def test_versions_before_the_generic_name_columns(version, eof):
     lines = before_generic_names(version)
-    assert only(encode(lines))["prescriptions"][0]["rps"][0]["drugs"][0]["code"] == "690000001"
+    rx, = only(encode(lines, eof=eof))["prescriptions"]
+    assert rx["rps"][0]["drugs"][0]["code"] == "690000001" and rx["creator_verified"] is True
+    assert reason(encode([lines[0][:-2], *lines[1:]])) == "malformed"  # 区分のない版は02だけ。
     # 08 の 10 列はこの版では合わない
     assert reason(encode([lines[0], *example()[1:]])) == "malformed"
+
+
+@pytest.mark.parametrize("number", ["5", "11", "51", "55", "201", "301"])
+@pytest.mark.parametrize("creator", ["1", "2", "8", "9"])
+def test_creator_marks_the_section_or_the_whole_dispensing_without_renumbering(number, creator):
+    # 同一の調剤情報に医師2人、同じRPに2行。その後に別の調剤情報が続く。
+    rows = [*example()[:7], oral_rp(1)[0], *oral_rp(1), "55,合成 第二医師,外科,1", *oral_rp(2),
+            *example(date="R061202")[2:7], *oral_rp(1)]
+    pos = next(i for i, row in enumerate(rows) if row.startswith(number + ",")) + int(number == "201")
+    fields = rows[pos].split(",")
+    fields[7 if number == "201" else -1] = creator
+    rows[pos] = ",".join(fields)
+    first, second, last = only(encode(rows))["prescriptions"]
+    assert first["creator_verified"] is (creator == "1")
+    assert second["creator_verified"] is (creator == "1" or number not in ("5", "11", "51"))
+    assert last["creator_verified"] is True
+    assert [(rx["dispensing_no"], rx["rps"][0]["rp_no"], len(rx["rps"][0]["drugs"]))
+            for rx in (first, second, last)] == [(1, 1, 2), (1, 2, 1), (2, 1, 1)]
+
+
+@pytest.mark.parametrize("number", ["5", "11", "51", "55", "201", "281", "301", "311"])
+@pytest.mark.parametrize("missing", [False, True])
+def test_both_an_empty_creator_and_a_missing_column_are_structural_errors(number, missing):
+    rows = example()
+    index = next(i for i, row in enumerate(rows) if row.startswith(number + ","))
+    fields = rows[index].split(",")
+    at = 7 if number == "201" else -1
+    if missing:
+        fields.pop(at)
+    else:
+        fields[at] = ""
+    rows[index] = ",".join(fields)
+    assert reason(encode(rows)) == "malformed"
+
+
+@pytest.mark.parametrize("bad", [
+    ["301,1,合成用法,7,日分,1,1,,1"],                             # 孤立した用法
+    [*oral_rp(1), "55,合成 第二医師,内科,1", *oral_rp(1)],        # 同じ調剤情報で元番号を振り直した
+    [oral_rp(1)[0], "55,合成 第二医師,内科,1", oral_rp(1)[1]],    # 薬と用法の間で医師が変わった
+    ["5,R061202,1", "5,R061203,1", PHARMACY],                   # 薬局のない調剤情報
+    [*oral_rp(1), "311,2,合成の補足,1"],                          # 直前の用法に属さない
+    [oral_rp(1)[0], "281,2,合成の補足,1", oral_rp(1)[1]],          # 直前の薬に属さない
+])
+def test_an_unattributable_prescription_is_not_just_a_rejected_section(bad):
+    assert reason(encode([*example()[:7], *bad])) == "malformed"
 
 
 def test_known_unused_records_are_skipped_and_unknown_ones_counted():
     lines = [*example(), "421,合成の残薬,1", "999,合成,1", "501,合成の備考,1"]
     parsed = only(encode(lines))
     assert (parsed["skipped"], parsed["unknown"]) == (2, 1)
+    assert parsed["prescriptions"][0]["omitted"] == {"421": 1, "501": 1}
+    assert all(value not in repr(parsed) for value in ("合成の残薬", "合成の備考"))
     # 残薬確認は Ver.2.4（07）から。それより前の版では表に無い番号として数える。
     assert only(encode([*before_generic_names("06"), "421,合成の残薬,1"]))["unknown"] == 1
+
+
+@pytest.mark.parametrize("number,limit", [("281", 100), ("291", 400), ("311", 100), ("391", 400)])
+def test_rp_notes_require_their_reference_content_and_creator(number, limit):
+    drug, usage = oral_rp()
+
+    def data(note):
+        rp = [drug, note, usage] if number in ("281", "291") else [drug, usage, note]
+        return encode([*example()[:7], *rp])
+
+    text = "あ" * (limit // 2)
+    parsed = only(data(f"{number},1,{text},9"))
+    assert parsed["prescriptions"][0]["omitted"] == {number: 1} and text not in repr(parsed)
+    for invalid in (f"1,{text}A,1", "1,,1", "1,合成,3", "1,合成", "2,合成,1"):
+        assert reason(data(f"{number},{invalid}")) == "malformed"
+
+
+@pytest.mark.parametrize("note", [
+    "401,合成", "401,合成,3", "411,合成,1", "411,合成,32,1", "411,合成,99,", "421,,1", "501,合成,1,",
+    "601,合成,20240231", "601,合成,1", "601,合成", "601,,", "401," + "あ" * 200 + "A,1",
+])
+def test_omitted_notices_still_require_structurally_valid_fields(note):
+    assert reason(encode([*example(), note])) == "malformed"
+
+
+@pytest.mark.parametrize("provided", ["30", "31", "99"])
+@pytest.mark.parametrize("entered", ["", "20241201", "R061201"])
+def test_notices_leave_counts_without_their_contents_or_entry_dates(provided, entered):
+    rows = [*example(), "401," + "あ" * 200 + ",1", f"411,非転記,{provided},2", "421,非転記,8", "501,非転記,9",
+            f"601,非転記,{entered}"]
+    parsed = only(encode(rows))
+    rx, = parsed["prescriptions"]
+    assert rx["creator_verified"] and parsed["skipped"] == 5
+    assert rx["omitted"] == {"401": 1, "411": 1, "421": 1, "501": 1, "601": 1}
+    assert "非転記" not in repr(parsed) and "あ" * 200 not in repr(parsed)
+
+
+@pytest.mark.parametrize("kind,code", [("1", "1012040400000000"), ("2", ""), ("2", "1" * 17), ("3", "1")])
+def test_a_prescribing_institution_must_use_a_valid_usage_code_pair(kind, code):
+    assert reason(encode([*example()[:9], f"301,1,合成用法,14,日分,1,{kind},{code},1"])) == "malformed"
+
+
+def test_a_patient_handover_may_omit_the_usage_code():
+    rows = [*example(version="JAHISTC08,2")[:9], "301,1,合成用法,14,日分,1,2,,2"]
+    parsed = only(encode(rows))
+    assert parsed["output_class"] == "2" and parsed["prescriptions"][0]["rps"][0]["usage"]["code"] is None
 
 
 @pytest.mark.parametrize("change", [
@@ -291,7 +390,7 @@ def test_record_order_and_required_records_follow_the_tables(change):
 
 
 def test_information_only_dispensing_has_no_prescription():
-    lines = [*example(), "5,R061130,1", PHARMACY, "15,合成 薬剤師,,1", "411,合成の提供情報,1"]
+    lines = [*example(), "5,R061130,1", PHARMACY, "15,合成 薬剤師,,1", "411,合成の提供情報,99,1"]
     parsed = only(encode(lines))
     assert len(parsed["prescriptions"]) == 1 and parsed["dispensing_count"] == 2
 

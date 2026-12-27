@@ -674,12 +674,13 @@ def _complete(db, registry, scan_id, held, parsed, result, store):
     # 完了済みの同じ紙を撮り直した場合も、初回の発行時刻と元行を保つ。
     existing = {doc.digest for doc in held.completed}
     parsed = [item for item in parsed if item["digest"] not in existing]
-    known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
-    queries = [read_draft.candidate_queries(item) for item in parsed]
+    eligible = [read_draft.for_lookup(item, held.generation.institution_code) for item in parsed]
+    known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in eligible)))
+    queries = [read_draft.candidate_queries(item) for item in eligible]
     candidates = _candidate_lookup(set().union(*(codes for codes, _ in queries)),
                                    set().union(*(names for _, names in queries)))
     excluded = products.excluded_medicines()
-    texts = {(block["usage"] or {}).get("name") or "" for item in parsed for rx in item["prescriptions"]
+    texts = {(block["usage"] or {}).get("name") or "" for item in eligible for rx in item["prescriptions"]
              for block in rx["rps"]} - {""}
     with _snapshot(db):
         patient, generation = gate(db, registry, actor=held.staff_id, patient_id=held.patient_id, allowed=held.allowed)

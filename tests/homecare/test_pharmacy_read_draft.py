@@ -97,20 +97,80 @@ def test_patient_details_read_from_the_code_never_reach_the_result():
     assert "1955-01-01" not in text and "ゴウセイ" not in text and "合成 花子" not in text
 
 
-@pytest.mark.parametrize("setting", ["", "134900000", "1319000001", "13490000011", None])
+@pytest.mark.parametrize("setting", ["", "134900000", "1319000001", "13490000011", "0049000001", "4849000001", None])
 def test_without_a_valid_office_code_nothing_can_be_registered(setting):
     assert build(example(), code=setting)["blocked"] == "institution_code_unset"
 
 
-def test_another_pharmacys_data_is_not_a_prescription_here():
-    for other in ("11,合成薬局 支店,13,4,9000002,,,,1", "11,合成薬局 本店,14,4,9000001,,,,1",
-                  "11,合成病院,13,1,9000001,,,,1"):
-        result = build(simple(oral_rp(1), pharmacy=other))
-        assert result["drafts"] == [{"record": None, "checks": [], "blocked": "not_own_pharmacy"}]
+@pytest.mark.parametrize("pharmacy,reason", [
+    ("11,合成薬局 支店,13,4,9000002,,,,1", "not_own_pharmacy"),
+    ("11,合成薬局 本店,14,4,9000001,,,,1", "not_own_pharmacy"),
+    ("11,合成病院,13,1,9000001,,,,1", "in_hospital"),
+    ("11,合成歯科,13,3,9000001,,,,1", "in_hospital"),
+    ("11,合成薬局 本店,13,4,,,,,1", "pharmacy_unverified"),
+    ("11,合成薬局 本店,13,4,9000001,,,,9", "creator_unverified"),
+])
+def test_only_a_confirmed_dispensing_from_this_pharmacy_is_accepted(pharmacy, reason):
+    result = build(simple(oral_rp(1), pharmacy=pharmacy))
+    assert result["drafts"] == [{"record": None, "checks": [], "blocked": reason}]
+
+
+def test_a_pharmacy_code_is_compared_including_leading_zeros():
+    lines = simple(oral_rp(1), pharmacy="11,合成薬局 支店,01,4,0000123,,,,1")
+    assert one(lines, code="0140000123")["record"]["institution"] == "合成医療法人 合成病院"
+    assert build(lines, code="0140000124")["drafts"][0]["blocked"] == "not_own_pharmacy"
+
+
+@pytest.mark.parametrize("code", [None, OWN])
+def test_provision_without_medicine_gives_no_prescription_even_without_an_office_code(code):
+    result = build([*example()[:5], "411,合成の情報,99,1"], code=code)
+    assert result["blocked"] is None and result["drafts"] == []
+
+
+def test_legacy_creator_is_unknown_and_supplement_text_is_not_adopted():
+    item = one(["JAHISTC02", "1,合成 花子,2,S300101,,,,,,", "5,H300101", PHARMACY[:-2], INSTITUTION[:-2],
+                "201,1,合成薬A錠5mg,2,錠,2,690000001", "281,1,合成の記入",
+                "301,1,【分２ 朝夕食後服用】,14,日分,1,1,", "311,1,合成の記入"])
+    assert "creator_unavailable" in kinds(item)
+    assert [c for c in item["checks"] if c["kind"] == "not_transcribed"] == [
+        {"kind": "not_transcribed", "record": "281", "count": 1},
+        {"kind": "not_transcribed", "record": "311", "count": 1}]
+    assert not item["record"]["lines"][0]["comment"] and "合成の記入" not in repr(item)
+
+
+def test_dispensing_staff_and_pharmacy_are_not_the_prescriber_and_institution():
+    rows = [*example()[:4], "15,合成 薬剤師,,2", INSTITUTION, *oral_rp(1), *oral_rp(2)]
+    record = one(rows)["record"]
+    assert record["institution"] == "合成医療法人 合成病院"
+    assert record["prescriber"] == record["department"] == ""
+    assert "合成 薬剤師" not in repr(record) and "合成薬局" not in repr(record)
+    assert [line["rp_no"] for line in record["lines"]] == [1, 2]
 
 
 def test_data_a_patient_hands_over_is_not_registered_as_dispensed_here():
     assert build(simple(oral_rp(1), head="JAHISTC08,2"))["blocked"] == "not_dispensed_here"
+
+
+@pytest.mark.parametrize("kind,code", [("2", "690000001"), ("4", "9990000F9999"), ("1", "")])
+def test_generic_name_disagreement_blocks_code_and_name_candidates_without_replacing_the_brand(kind, code):
+    drug, usage = oral_rp(1, usage=OFFICIAL, code_type=kind, code=code)
+    data = parsed(simple([drug[:-3] + ",合成成分B,,", usage]))
+    candidates = {"code": {code: ("690000001", ITEM)}, "name": {"合成薬A錠5mg": ("690000001", ITEM)}}
+    item, = draft.build(data, LEDGER, OWN, KNOWN, {}, candidates=candidates)["drafts"]
+    line, = item["record"]["lines"]
+    assert not line["drug_code"] and not line["drug_name"] and "selection_digest" not in line
+    assert not item["record"]["product_units"]
+    check, = [c for c in item["checks"] if c["kind"] == "drug_conflict"]
+    assert (check["read"], check["master"], check["reason"]) == ("合成薬A錠5mg", ITEM["name"], "generic_name")
+    assert (check["generic_name"], check["master_generic_name"]) == ("合成成分B", ITEM["generic_name"])
+
+
+def test_the_generic_name_never_replaces_an_agreeing_dispensed_brand():
+    drug, usage = oral_rp(1)
+    item = one(simple([drug[:-3] + ",合成成分Ａ,,", usage]))
+    line, = item["record"]["lines"]
+    assert (line["drug_name"], line["drug_code"]) == (ITEM["name"], "690000001")
+    assert "drug_conflict" not in kinds(item)
 
 
 def test_a_receipt_code_in_the_master_fills_the_product_with_its_selection():
@@ -315,6 +375,11 @@ def test_decoction_forms_are_left_for_a_person_with_the_read_quantity(form, unit
     [line] = item["record"]["lines"]
     assert line["direction"]["form"] == "" and "form" in kinds(item) and (line["days"], line["times"]) == (None, None)
     assert {"kind": "quantity", "rp": 1, "read": f"7{unit}"} in item["checks"]
+    assert {"kind": "amount", "line": 1, "read": "3g"} in item["checks"]
+    assert line["dosage"]["amount"] == line["dosage"]["potency"] == ""
+    errors = []
+    prescriptions._clean_line(line, errors, "lines.1")
+    assert "lines.1.direction.form" in errors and "lines.1.dosage" in errors
 
 
 @pytest.mark.parametrize("form", ["2", "4", "5", "9", "10"])
@@ -322,7 +387,23 @@ def test_a_fixed_quantity_other_than_one_is_flagged(form):
     item = one(simple(["201,1,合成薬A錠5mg,2,錠,2,690000001,1,,,", f"301,1,合成用法,14,調剤,{form},1,,1"]))
     assert item["record"]["lines"][0]["dosage"]["amount"] == ""
     assert {"kind": "quantity", "rp": 1, "read": "14調剤"} in item["checks"]
-    assert {"kind": "amount", "line": 1, "read": "2錠 × 14調剤 ＝ 総量を入力してください"} in item["checks"]
+    assert {"kind": "amount", "line": 1, "read": "2錠（原本で全量を確認してください）"} in item["checks"]
+
+
+@pytest.mark.parametrize("form,amount,unit,quantity,count_unit,days,times,potency", [
+    ("1", "2", "錠", 14, "日分", 14, None, "1"),
+    ("3", "1", "錠", 5, "回分", None, 5, "1"),
+    ("5", "20", "g", 1, "調剤", None, None, ""),
+    ("5", "20", "mL", 1, "調剤", None, None, ""),
+])
+def test_daily_single_and_total_amounts_are_not_multiplied(form, amount, unit, quantity, count_unit,
+                                                            days, times, potency):
+    drug = oral_rp(1, amount=amount, unit=unit)[0]
+    item = one(simple([drug, f"301,1,合成用法,{quantity},{count_unit},{form},1,,1"]))
+    line, = item["record"]["lines"]
+    assert (line["dosage"]["amount"], line["dosage"]["potency"]) == (amount, potency)
+    assert (line["days"], line["times"]) == (days, times)
+    assert "amount" not in kinds(item) and "quantity" not in kinds(item)
 
 
 def test_a_quantity_in_another_unit_is_flagged():
@@ -343,6 +424,36 @@ def test_supplements_become_line_comments_without_marks():
     assert first["comment"] == "朝１錠、夕１錠、一包化"
     assert second["comment"] == "" and third["comment"] == ""
     assert "one_pack" not in first and "mixing" not in first
+
+
+@pytest.mark.parametrize("length", [200, 201])
+def test_line_comment_limit_requires_editing_without_silent_truncation(length):
+    first, second = "A" * 100, "B" * (length - 101)
+    drug, usage = oral_rp(usage=OFFICIAL)
+    item = one(simple([drug, f"281,1,{first},1", usage, f"311,1,{second},1"]))
+    line, = item["record"]["lines"]
+    assert line["comment"] == f"{first}、{second}" and len(line["comment"]) == length
+    assert ("comment" in kinds(item)) is (length > 200)
+    errors = []
+    prescriptions._clean_line(line, errors, "lines.1")
+    assert errors == (["lines.1.comment"] if length > 200 else [])
+
+
+@pytest.mark.parametrize("creator", ["2", "8", "9"])
+def test_only_attributable_supplements_are_transcribed_and_other_records_are_counted_locally(creator):
+    first, usage = oral_rp()
+    second = oral_rp(name="合成薬B", code="690000002")[0]
+    rows = [*example()[:7], first, "281,1,薬の記入,1", f"281,1,非転記,{creator}", "291,1,非転記,1",
+            second, "281,1,別の薬の記入,1", "291,1,非転記,1", usage, "311,1,用法の記入,1",
+            f"311,1,非転記,{creator}", "391,1,非転記,1", "55,合成 第二医師,外科,1", *oral_rp(2),
+            "401,非転記,1", "421,非転記,1", *example(date="R061202")[2:]]
+    result = build(rows)
+    first_rx, second_rx, next_date = result["drafts"]
+    assert [line["comment"] for line in first_rx["record"]["lines"]] == ["薬の記入、用法の記入", "別の薬の記入"]
+    assert "非転記" not in repr(result)
+    counts = [{c["record"]: c["count"] for c in rx["checks"] if c["kind"] == "not_transcribed"}
+              for rx in (first_rx, second_rx, next_date)]
+    assert counts == [{"281": 1, "291": 2, "311": 1, "391": 1, "401": 1, "421": 1}, {"401": 1, "421": 1}, {}]
 
 
 def test_each_prescriber_becomes_its_own_draft_with_rps_numbered_from_one():
