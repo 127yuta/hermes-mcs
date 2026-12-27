@@ -1336,9 +1336,22 @@ def _revival_payload(db, row, codec, execution, now, out):
         # cannot be committed by the processor, even if marked eligible.
         if row["kind"] != JOB_KIND:
             return None
-        aliases = (VERSION_KEY + "\0", "eligible\0", "notification_free\0")
-        if not _legacy_arrival(pl) or any(key.startswith(aliases) for key in pl):
+        # Do not turn a history import or a replay into an arrival. A job
+        # with an explicit execution contract belongs to the replay path.
+        if (not _legacy_arrival(pl) or pl.get("eligible") is not True
+                or not mcs_util.valid_hash(pl.get("source_generation"))
+                or any("\0" in key for key in pl)
+                or any(key in pl for key in ("execution_generation", "execution_contract",
+                                              "reprocess_reasons", "summary_redo_targets"))
+                or pl.get("reprocess_only", False) is not False
+                or pl.get("notification_free", False) is not False):
             return None
+        if "origin" in pl:
+            origin = pl["origin"]
+            if (not isinstance(origin, dict) or origin.get("notification_free", False) is not False
+                    or origin.get("source") not in ("unread", "discovery", "history")
+                    or not mcs_util.positive(origin.get("event_id"))):
+                return None
     n = pl.get("auto_retry", 0)
     if type(n) is not int or not 0 <= n < runtime.MAX_SQL_INTEGER:
         return None
@@ -1356,10 +1369,7 @@ def _revival_payload(db, row, codec, execution, now, out):
     pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
     if row["kind"] == JOB_KIND:
         semantic_unsent_defers.reset(pl)
-    updated = mcs_util.canonical(pl).decode("utf-8")
-    if len(updated.encode(codec)) > _REPROCESS_JOB_MAX_BYTES:
-        return None
-    return runtime.RevivalInput(updated, pl.get("targets"), legacy)
+    return runtime.RevivalInput(pl, codec, legacy)
 
 
 def _revive_kind(ledger, kind, now, execution, out) -> None:

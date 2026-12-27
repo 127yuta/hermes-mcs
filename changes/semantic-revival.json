@@ -11,10 +11,11 @@
     "再開位置の番号が誤って小数で保存されていても、確認をやり直して次の記録へ進みます。",
     "抽出チェックを処理待ちに戻す直前に、投稿日時をもう一度確認します。日時が不明なときや正しく読めないとき、投稿から60日を超えたときは、失敗の理由を残したまま見送ります。",
     "再試行の登録時に、対象の返信が別のスレッドに移っていないか確認します。移動した返信は失敗の理由を残して見送ります。",
-    "元のスレッドに対象の投稿があり、その投稿に使える新着通知の記録が残っている場合に限り、旧版の意味解析を再登録します。照合は1回につき20件までです。移行できない意味解析と旧版の抽出チェックは、失敗の理由を残したままにします。",
-    "実行世代の記録が不正な場合は再試行の上限を延長しません。旧版でこの記録がない場合の扱いは変わりません。",
+    "旧版で失敗した意味解析は、1回につき20件まで照合します。親投稿と対象の投稿がすべて元のスレッドにあり、入力が変わっていないことと、新着通知の記録がまだ使えることを確認できた場合に限り、再登録と同時に現行版へ移します。試行回数と通知できる範囲はそのままです。",
+    "旧版の意味解析で実行世代を指定していた場合や、履歴だけを処理する場合、通知の記録を正しく読めない場合は、失敗の理由を残して見送ります。旧版の抽出チェックも同様です。",
+    "自動再試行に使った実行世代の記録が不正な場合は、再試行の上限を延長しません。この記録がない場合の扱いは変わりません。",
     "再解析の進捗を記録している場合は、再試行の登録と同時に進捗の番号も更新します。番号が無効と記録されている場合や、番号を正しく更新できない場合は、その項目の再試行は登録しません。"
   ],
   "meaning_contract": "unchanged",
-  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_due_selection.py", "mcs/semantic/semantic_scheduler_state.py", "mcs/semantic/semantic_intake_hold.py", "mcs/semantic/semantic_qc.py"]
+  "refs": ["mcs/semantic/semantic_drain.py", "mcs/semantic/semantic_runtime.py", "mcs/semantic/semantic_notice.py", "mcs/semantic/semantic_due_selection.py", "mcs/semantic/semantic_scheduler_state.py", "mcs/semantic/semantic_intake_hold.py", "mcs/semantic/semantic_qc.py"]
 }

@@ -32,7 +32,10 @@ def outbox_has_delivery(db, delivery_key: str) -> bool:
 
 
 def arrival_ids(raw) -> list[int]:
-    payload = loads_dict(raw)
+    return _arrival_ids(loads_dict(raw))
+
+
+def _arrival_ids(payload) -> list[int]:
     if not isinstance(payload, dict):
         return []
     ids = payload.get("message_ids")
@@ -41,8 +44,26 @@ def arrival_ids(raw) -> list[int]:
     return ids
 
 
+def _revival_record(row):
+    """An unknown attempt or ambiguous receipt cannot prove a failed arrival is still live."""
+    if (type(row["attempts"]) is not int or row["attempts"] < 0
+            or row["state"] not in ("pending", "failed", "in_flight", "accepted", "suppressed")):
+        return None, None
+    try:
+        payload = strict_json(row["payload"])
+        progress = {} if row["progress"] in (None, "", b"") else strict_json(row["progress"])
+    except (ValueError, TypeError, RecursionError):
+        return None, None
+    if (not isinstance(payload, dict) or type(payload.get("degraded", False)) is not bool
+            or not isinstance(progress, dict) or "invalid_progress" in progress or "hold_reason" in progress
+            or progress.get("sending") is not None or not isinstance(progress.get("sent", []), list)
+            or type(progress.get("next", 0)) is not int or progress.get("next", 0) != len(progress.get("sent", []))):
+        return None, None
+    return payload, progress
+
+
 def origin_event_id(db, project_id: int,
-                      message_ids: list) -> int | None:
+                      message_ids: list, *, for_revival=False) -> int | None:
     """The newest new_messages outbox intent covering any of these
     message ids — the stored origin event this evaluation descends
     from. Notification eligibility is decided by the recorded origin
@@ -61,11 +82,19 @@ def origin_event_id(db, project_id: int,
     # A delivery attempt consumes its arrival event, not every future arrival
     # for the same message. A correction can have a separately recorded origin.
     attempted = set()
+    # Match the send gate's per-record bounds without holding the writer
+    # lock. A truncated receipt would not prove that a delivery is unused.
+    bounded = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
+               "state,attempts,CASE WHEN octet_length(progress)>65536 THEN 0 ELSE progress END AS progress")
+    fields = bounded if for_revival else "payload,state,attempts,progress"
     for row in db.execute(
-            "SELECT payload,state,attempts,progress FROM notify_outbox "
+            f"SELECT {fields} FROM notify_outbox "
             "WHERE kind='semantic_notice' AND project_id=?", (project_id,)):
-        payload = loads_dict(row["payload"])
-        progress = loads_dict(row["progress"] or "{}")
+        if for_revival:
+            payload, progress = _revival_record(row)
+        else:
+            payload = loads_dict(row["payload"])
+            progress = loads_dict(row["progress"] or "{}")
         if not isinstance(payload, dict) or not isinstance(progress, dict):
             return None
         if payload.get("degraded"):
@@ -76,12 +105,21 @@ def origin_event_id(db, project_id: int,
             if any(type(value) is not int or value <= 0 for value in identity):
                 return None
             attempted.add(identity)
+    fields = bounded if for_revival else "payload"
     for r in db.execute(
-            "SELECT event_id,payload FROM notify_outbox "
+            f"SELECT event_id,{fields} FROM notify_outbox "
             "WHERE kind='new_messages' AND project_id=? "
             "AND state != 'suppressed' "
             "ORDER BY event_id DESC", (project_id,)):
-        ids = arrival_ids(r["payload"])
+        if for_revival:
+            payload, _ = _revival_record(r)
+            ids = _arrival_ids(payload)
+            if (not ids or len(set(ids)) != len(ids) or not positive(r["event_id"])
+                    or payload.get("source", "unread") not in ("unread", "discovery", "history")
+                    or payload.get("notification_free", False) is not False):
+                return None
+        else:
+            ids = arrival_ids(r["payload"])
         if ids:
             covered = want.intersection(ids)
             if any((r["event_id"], mid) not in attempted for mid in covered):

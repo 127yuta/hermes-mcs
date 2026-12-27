@@ -348,50 +348,87 @@ def revival_scope_sql(kind, now):
 
 @dataclass(frozen=True)
 class RevivalInput:
-    payload: str
-    targets: list[int] | None
+    payload: dict
+    codec: str
     legacy: bool
 
 
-def _lock_legacy_arrival(db, row, targets) -> bool:
-    """Prove the pending arrival can seed this root before clearing its failure."""
+def _legacy_revival_origin(ledger, row, payload):
+    """Require this exact source and every target, including a stored thread root."""
     import semantic_notice
 
     project, root = row['project_id'], row['message_id']
+    targets = payload.get('targets', [root])
+    if len(set(targets)) != len(targets):
+        return None
+    members = set(targets) | {root}
+    count = ledger.db.execute(
+        'SELECT count(*) FROM messages WHERE project_id=? AND '
+        '((message_id=? AND parent_id IS NULL) OR (message_id!=? AND parent_id=?)) '
+        'AND message_id IN (SELECT value FROM json_each(?))',
+        (project, root, root, root, json.dumps(list(members)))).fetchone()[0]
+    if count != len(members) or semantic_notice.initial_history_ids(ledger.db, project, targets):
+        return None
+    origin = semantic_notice.origin_event_id(ledger.db, project, targets, for_revival=True)
+    if origin is None or ('origin' in payload and payload['origin']['event_id'] != origin):
+        return None
+    try:
+        source = ledger._semantic_source_generation(project, root)
+    except (TypeError, UnicodeError):
+        # Raw BLOBs in the persisted text fields cannot be serialized.
+        return None
+    except AttributeError as error:
+        if error.name == 'encode' and isinstance(error.obj, bytes):
+            return None
+        raise
+    return origin if source == payload['source_generation'] else None
+
+
+def _prepare_legacy_revival(ledger, row, payload):
+    """Prove an arrival outside the writer lock. Never reseed or reset its budget."""
+    import sqlite3
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    db = ledger.db
+    if db.in_transaction:
+        return None
     version = db.execute('PRAGMA data_version').fetchone()[0]
     changes = db.total_changes
-    # semantic_seed_tx groups only stored targets, by their current root.
-    # Unlike current inputs, an entirely missing legacy thread cannot migrate.
-    targets = set(targets or [root])
-    members = set()
-    for mid, pid, parent in db.execute(
-            'SELECT message_id, project_id, COALESCE(parent_id,message_id) FROM messages '
-            'WHERE message_id IN (SELECT value FROM json_each(?))', (json.dumps(list(targets)),)):
-        if pid != project or parent != root:
-            return False
-        members.add(mid)
-    if not members:
-        return False
-    # Match _adopt_pending_arrival, including consumed and suppressed events.
-    # If only some posts exist, the selected event must cover a real member.
-    origin = semantic_notice.origin_event_id(db, project, list(targets))
-    if origin is None or (members != targets and
-                          semantic_notice.origin_event_id(db, project, list(members)) != origin):
-        return False
-    # Keep the potentially long history lookup outside the writer lock.
-    # Discard the proof on either a local or another connection's change.
-    if not db.in_transaction:
-        db.execute('BEGIN IMMEDIATE')
-    return db.total_changes == changes and db.execute('PRAGMA data_version').fetchone()[0] == version
+    try:
+        origin = _legacy_revival_origin(ledger, row, payload)
+    except sqlite3.OperationalError as error:
+        # Only CPython's invalid SQLite TEXT conversion is an unreadable
+        # input. Do not turn an I/O failure into a skipped arrival.
+        if (getattr(error, 'sqlite_errorcode', None) is None
+                and str(error).startswith('Could not decode to UTF-8 column ')):
+            return None
+        raise
+    if origin is None:
+        return None
+    payload.update({VERSION_KEY: CURRENT_VERSION, 'generation': uuid.uuid4().hex,
+                    'origin': payload.get('origin', {'source': 'unread', 'event_id': origin})})
+    return version, changes
 
 
 def revive_failed_tx(ledger, row, prepared: RevivalInput, now) -> bool:
-    """Check the job, intake holds and current thread membership in the same write."""
+    """Apply the verified migration and retry in one conditional update."""
+    from mcs_util import canonical
     from semantic_intake_hold import outside_targets_sql
-    payload, targets = prepared.payload, prepared.targets
+    from semantic_store import _REPROCESS_JOB_MAX_BYTES
+
     _validate_intake_indexes(ledger.db, row['kind'])
-    if prepared.legacy and not _lock_legacy_arrival(ledger.db, row, targets):
+    if prepared.legacy:
+        proof = _prepare_legacy_revival(ledger, row, prepared.payload)
+        if proof is None:
+            return False
+    targets = prepared.payload.get('targets')
+    payload = canonical(prepared.payload).decode('utf-8')
+    if len(payload.encode(prepared.codec)) > _REPROCESS_JOB_MAX_BYTES:
         return False
+    if prepared.legacy:
+        ledger.db.execute('BEGIN IMMEDIATE')
+        if (ledger.db.execute('PRAGMA data_version').fetchone()[0], ledger.db.total_changes) != proof:
+            return False
     scope, params = revival_scope_sql(row['kind'], now)
     if targets:
         outside, args = outside_targets_sql(targets, row['project_id'], row['message_id'])

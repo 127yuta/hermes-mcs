@@ -507,6 +507,10 @@ class SemanticRevival(unittest.TestCase):
         self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
         self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 9)
 
+    def legacy(self, root, **overrides):
+        return {"eligible": True, "source_generation": self.ledger._semantic_source_generation(1, root),
+                **overrides}
+
     def test_only_genuine_legacy_arrivals_pass_the_version_gate(self):
         alias = {VERSION_KEY + "\0suffix": CURRENT_VERSION}
         legacy = {VERSION_KEY: drain.LEGACY_VERSION}
@@ -520,6 +524,7 @@ class SemanticRevival(unittest.TestCase):
         with self.db:
             for mid, data in enumerate(blocked + allowed, start=1):
                 self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(?,1)", (mid,))
+                data["source_generation"] = self.ledger._semantic_source_generation(1, mid)
                 self.fail_job(mid, json.dumps(data))
         before = self.rows()
         self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], len(allowed))
@@ -558,37 +563,135 @@ class SemanticRevival(unittest.TestCase):
         sent = [self.ledger.outbox_add("semantic_notice", 1, {"src_event_id": event, "target_message_id": mid})
                 for mid in (3, 4)]
         correction = arrival(4)
-        arrival(5, 6, 17, 18, 19)
+        arrival(5, 6, 17, 18, 19, 20, 21)
         with self.db:
             self.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (suppressed,))
             self.db.executemany("UPDATE notify_outbox SET attempts=1 WHERE event_id=?", [(i,) for i in sent])
-            for mid in (1, 2, 3, 4, 6, 7, 8, 9, 17, 18):
-                parent = {6: 10, 17: 7, 18: 8}.get(mid)
+            for mid in (1, 2, 3, 4, 6, 7, 8, 9, 10, 17, 18, 20, 21):
+                parent = {6: 10, 17: 7, 18: 8, 20: 10, 21: 11}.get(mid)
                 self.db.execute("INSERT INTO messages(message_id,project_id,parent_id) VALUES(?,1,?)", (mid, parent))
-            for root in range(1, 10):
-                targets = {7: [17], 8: [18, 28], 9: [9, 19]}.get(root, [root])
-                self.fail_job(root, json.dumps({"eligible": True, "targets": targets}))
+            for root in range(1, 12):
+                targets = {7: [17], 8: [18, 28], 9: [9, 19], 10: [10, 20], 11: [21]}.get(root, [root])
+                self.fail_job(root, json.dumps(self.legacy(root, targets=targets)))
         before = self.rows()
         outbox = list(self.db.execute("SELECT * FROM notify_outbox ORDER BY event_id"))
         self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 3)
         after = self.rows()
-        for mid in (1, 2, 3, 5, 6, 9):
+        for mid in (1, 2, 3, 5, 6, 8, 9, 11):
             self.assertEqual(after[mid], before[mid])
-        for mid in (4, 7, 8):
+        for mid in (4, 7, 10):
             self.assertEqual(after[mid]["state"], "pending")
             self.assertEqual(after[mid]["attempts"], 6)
-            adopted = drain._adopt_pending_arrival(self.ledger, after[mid])
-            payload = json.loads(adopted["payload"])
+            payload = json.loads(after[mid]["payload"])
+            self.assertEqual(payload["targets"], json.loads(before[mid]["payload"])["targets"])
+            self.assertEqual((payload["auto_retry"], runtime.attempt_limit(payload)), (1, 7))
+            self.assertEqual(drain._adopt_pending_arrival(self.ledger, after[mid]), after[mid])
             self.assertEqual(payload[VERSION_KEY], CURRENT_VERSION)
             if mid == 4:
                 self.assertEqual(payload["origin"]["event_id"], correction)
         self.assertEqual(list(self.db.execute("SELECT * FROM notify_outbox ORDER BY event_id")), outbox)
 
+    def test_legacy_revival_keeps_unverifiable_origins_and_history_failed(self):
+        blocked = [{"source_generation": "b" * 64}, {"source_generation": None},
+                   {"execution_contract": 1, "execution_generation": "a" * 64},
+                   {"summary_redo_targets": [4]}, {"reprocess_only": True}, {"reprocess_reasons": []},
+                   {"origin": {"source": "history_import"}}, {"origin": {"source": "initial_history"}},
+                   {"origin": {"source": "inference_reprocess"}}, {"origin": {"source": "unknown"}},
+                   {"origin": {"source": "unread", "event_id": 999}}, {"targets": [12, 12]}]
+        ids = list(range(1, len(blocked) + 3))
+        self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": ids})
+        with self.db:
+            for mid in ids:
+                self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(?,1)", (mid,))
+            for mid, extra in enumerate(blocked, 1):
+                self.fail_job(mid, json.dumps(self.legacy(mid, **extra)))
+            self.fail_job(ids[-2], json.dumps({"eligible": True}))
+            self.fail_job(ids[-1])
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        after = self.rows()
+        self.assertEqual(after[ids[-1]]["state"], "pending")
+        for mid in ids[:-1]:
+            self.assertEqual(after[mid], before[mid])
+
+    def test_legacy_migration_preserves_projections_and_restricted_rights_after_suppression(self):
+        event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        with self.db:
+            self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
+            old = self.legacy(1, generation="old", auto_retry=1, intake_notification_targets={})
+            self.fail_job(1, json.dumps(old))
+        self.ledger.artifact_add("canonical_projection", "{}", project_id=1, message_id=1, meta=self.version)
+        self.ledger.artifact_add("patient_rollup", "{}", project_id=1, meta=self.version)
+        query = "SELECT * FROM artifacts ORDER BY artifact_id"
+        artifacts = list(self.db.execute(query))
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event,))
+        job = self.rows()[1]
+        self.assertEqual(drain._adopt_pending_arrival(self.ledger, job), job)
+        payload = json.loads(job["payload"])
+        self.assertEqual(payload[VERSION_KEY], CURRENT_VERSION)
+        self.assertNotEqual(payload["generation"], old["generation"])
+        self.assertEqual(payload["source_generation"], old["source_generation"])
+        self.assertEqual((job["attempts"], payload["auto_retry"], runtime.attempt_limit(payload)), (6, 2, 7))
+        self.assertFalse(intake.notification_allowed(self.ledger, payload, 1, 1))
+        self.assertEqual(list(self.db.execute(query)), artifacts)
+        self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 1)
+
+    def test_unreadable_delivery_history_only_blocks_the_legacy_job(self):
+        with self.db:
+            self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
+            self.fail_job(1, json.dumps(self.legacy(1)))
+        before = self.rows()[1]
+        self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        mid = 1
+        for kind in ("new_messages", "semantic_notice"):
+            for column, value in (("payload", "CAST(x'ff' AS TEXT)"), ("progress", "CAST(x'ff' AS TEXT)"),
+                                  ("state", "CAST(x'ff' AS TEXT)"), ("attempts", "'bad'"),
+                                  ("attempts", "x'01'"), ("attempts", "-1"), ("payload", "'{'"),
+                                  ("progress", """'{"sending":1}'"""), ("progress", "zeroblob(65537)"),
+                                  ("payload", "zeroblob(1048577)")):
+                with self.subTest(kind=kind, column=column, value=value):
+                    mid += 1
+                    event = self.ledger.outbox_add(kind, 1, {"source": "unread", "message_ids": [1]})
+                    with self.db:
+                        self.fail_job(mid)
+                        self.db.execute(f"UPDATE notify_outbox SET {column}={value} WHERE event_id=?", (event,))
+                    self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+                    self.assertEqual(self.rows()[mid]["state"], "pending")
+                    self.assertEqual(self.rows()[1], before)
+                    with self.db:
+                        self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
+        error = sqlite3.OperationalError("Could not decode to UTF-8 column synthetic")
+        error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+        with patch.object(semantic_notice, "origin_event_id", side_effect=error):
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                drain.revive_failed(self.ledger, self.now)
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.rows()[1], before)
+
+    def test_legacy_source_with_unreadable_text_does_not_stop_the_scan(self):
+        self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2, 3]})
+        with self.db:
+            for mid in range(1, 4):
+                self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(?,1)", (mid,))
+                self.fail_job(mid, json.dumps(self.legacy(mid)))
+            self.db.execute("UPDATE messages SET body_text=CAST(x'ff' AS TEXT) WHERE message_id=1")
+            self.db.execute("UPDATE messages SET body_text=x'01' WHERE message_id=2")
+            self.db.execute("UPDATE messages SET sender_name=x'02' WHERE message_id=3")
+            self.fail_job(4)
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        after = self.rows()
+        self.assertEqual(after.pop(4)["state"], "pending")
+        before.pop(4)
+        self.assertEqual(after, before)
+
     def test_consumption_after_origin_check_keeps_the_failed_row(self):
         event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
         with self.db:
             self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
-            self.fail_job(1, json.dumps({"eligible": True}))
+            self.fail_job(1, json.dumps(self.legacy(1)))
         before = self.rows()
         resolve = semantic_notice.origin_event_id
         with closing(sqlite3.connect(self.path, timeout=0.1)) as other:
@@ -596,9 +699,9 @@ class SemanticRevival(unittest.TestCase):
                 with connection:
                     connection.execute("UPDATE notify_outbox SET state='pending' WHERE event_id=?", (event,))
 
-                def suppress(*args):
+                def suppress(*args, **kwargs):
                     self.assertFalse(self.db.in_transaction)
-                    result = resolve(*args)
+                    result = resolve(*args, **kwargs)
                     self.assertEqual(result, event)
                     with connection:
                         connection.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (event,))
@@ -613,7 +716,7 @@ class SemanticRevival(unittest.TestCase):
         with self.db:
             for mid in range(1, 6):
                 self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(?,1)", (mid,))
-                payload = {"eligible": True}
+                payload = self.legacy(mid)
                 if mid == 1:
                     payload["auto_retry"] = drain.REVIVE_PER_INPUT
                 self.fail_job(mid, json.dumps(payload))
