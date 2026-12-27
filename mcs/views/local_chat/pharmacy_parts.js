@@ -278,3 +278,39 @@ function pharmacyEvidence(label, read, refresh) {
   details.ontoggle = load;
   return details;
 }
+
+// Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the
+// same summary when closing. A form with unsaved changes is kept until the page's leave guard runs.
+function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label,
+  loading = label + "を読み込んでいます…", failure = label + "を読み込めませんでした。", className = "review-evidence"} = {}) {
+  const summary = el("summary", initial);
+  summary.style.minHeight = "var(--control)";
+  const body = el("div", null, "pharmacy-evidence");
+  const panel = el("details", null, className + " actor-restricted", summary, body);
+  let turn = 0;
+  const clear = () => {turn++; body.replaceChildren();};
+  panel.refreshActorRead = panel.refreshActor = () => {
+    clear();
+    summary.textContent = label;
+    panel.open = false;
+  };
+  const reload = async () => {
+    if (hasEditors(panel)) return;
+    clear();
+    if (!panel.open) return;
+    const request = turn, same = careScopeGuard(), selected = hc.patient;
+    const valid = () => request === turn && panel.isConnected && panel.open && current() && same() &&
+      selected === hc.patient && scopeAllowsPatient(patient);
+    summary.textContent = label;
+    if (!valid()) return;
+    body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    try {
+      const node = await render(reload, valid, summary);
+      if (valid()) body.replaceChildren(node);
+    } catch (error) {
+      if (valid()) body.replaceChildren(readProblem(failure, error, reload));
+    }
+  };
+  panel.ontoggle = reload;
+  return panel;
+}
