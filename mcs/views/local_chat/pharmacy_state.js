@@ -8,7 +8,7 @@ const stateButton = (label, run) => el("button", label, "text-button", {type: "b
 const stateTime = stamp => Number.isFinite(stamp) ? fmt(stamp) : "不明";
 const stateWhen = row => row.confirmation?.observed_at?.replace("T", " ") || row.observed_day ||
   (row.observed_text ? row.observed_text + "（日付不明）" : "観察日不明");
-const stateStatus = row => row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
+const stateStatus = row => row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
   "確認 " + postTime(row.confirmation.at) + "・" + row.confirmation.method_label : "確認の記録なし";
 
 function stateDetails(row, rooms) {
@@ -149,7 +149,7 @@ function pharmacyStateReview(patientId, current) {
         ...spec.filter(([key, , type]) => type !== "checkbox" || inputs[key]).map(([key, name, type, options]) =>
           [name, type === "select" ? options[inputs[key]] : type === "checkbox" ? "採用" : inputs[key]])];
       return actions.submit({op: "pharmacy/state." + kind,
-        body: {patient: patientId, key: row.key, expected_version: row.version, decision, values, reason},
+        body: {patient: patientId, key: row.key, expected_version: row.version, decision: config.decision || decision, values, reason},
         review: {title: label, fields: review, accept: label},
         verify: receipt => receipt.patient_id === patientId && receipt.key === row.key && receipt.version === row.version &&
           Number.isSafeInteger(receipt.review_id),
@@ -157,7 +157,7 @@ function pharmacyStateReview(patientId, current) {
     };
     target.hidden = true;
     target.after(editor);
-    editor.querySelector("select")?.focus();
+    (editor.querySelector("select") || editor.querySelector("textarea"))?.focus();
   }
   function action(row, config) {
     const button = stateButton(config.label, () => {
@@ -170,6 +170,14 @@ function pharmacyStateReview(patientId, current) {
       el("span", stateStatus(row), "hc-quiet"));
     const node = el("details", null, "hc-details", summary, el("p", row.text), stateDetails(row, data.rooms), original(row));
     if (data.available && edit()) node.append(action(row, stateConfirmation(row)));
+    if (row.confirmation) {
+      const target = el("div");
+      node.append(stateButton("確認の履歴を見る", () => load({history: row.item}, target, result => {
+        const history = result.history.filter(event => event.subject_key === row.key || event.scope.rows?.includes(row.key));
+        target.replaceChildren(...history.map(event => el("p", [stateTime(event.created_at), event.actor_name,
+          stateMethods[event.decision] || "見直し", event.scope.premise?.day, event.reason].filter(Boolean).join("・"))));
+      })), target);
+    }
     return node;
   }
   function pairRow(pair, rows) {
@@ -209,6 +217,22 @@ function pharmacyStateReview(patientId, current) {
     })), past);
     return node;
   }
+  function checkRow(check, rows, available) {
+    const status = {due: "未確認", planned: "予定・実施未確認", future: "今後の予定", stale: "変更元を再確認"};
+    const who = rows.get(check.rows[0]).confirmation;
+    const target = [who.target, who.place, stateScenes[who.scene], stateRoles[who.role]].filter(Boolean).join("・");
+    const basis = "生活の変更 " + check.premise.exception_id + "・第" + check.premise.version + "版";
+    const box = el("details", null, "hc-details", el("summary", null, "",
+      el("span", check.day + "　" + check.reason), el("span", status[check.status], "hc-quiet")),
+      el("p", target), el("p", basis, "hc-quiet"));
+    for (const key of check.rows) {
+      const row = rows.get(key);
+      box.append(el("p", stateWhen(row) + "　" + row.text), original(row));
+    }
+    if (available && edit() && check.status === "due") box.append(action({...check, text: [check.day, check.reason, target, basis].join("・")},
+      {kind: "review", label: "この理由の確認を記録", decision: "rechecked", spec: [["reason", "確認内容（必須）", "textarea"]]}));
+    return box;
+  }
   function display(data, notice) {
     const nodes = [];
     if (notice) nodes.push(el("p", notice, "state-note", {role: "status"}));
@@ -221,6 +245,10 @@ function pharmacyStateReview(patientId, current) {
     }
     if (!data.available) nodes.push(el("p", "確認履歴を取得できません。画面を更新してください。", "state-note"));
     const rows = new Map(data.items.map(row => [row.key, row]));
+    if (data.reviews?.length) {
+      nodes.push(el("h4", "生活の変更に伴う見直し"));
+      for (const check of data.reviews) nodes.push(checkRow(check, rows, data.available));
+    }
     if (data.pairs?.length) {
       nodes.push(el("h4", "観察の違い"));
       for (const pair of data.pairs) nodes.push(pairRow(pair, rows));

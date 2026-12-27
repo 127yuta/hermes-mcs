@@ -34,7 +34,8 @@ def affected(row, event):
     if event["kind"] == "move":
         return bool(scope.get("place")) and row["item"] in ("nutrition", "medication", "mobility", "assistance", "sleep")
     return (event["kind"] == "change" and event["role"] not in ("none", "unknown") and
-            scope.get("role") == event["role"] and scope.get("scene") == event["scene"])
+            scope.get("role") == event["role"] and scope.get("scene") == event["scene"]
+            and scope.get("place") == event.get("place", scope.get("place")))
 
 
 def boundary(row, periods, start, end):

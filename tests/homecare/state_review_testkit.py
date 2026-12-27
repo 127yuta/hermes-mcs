@@ -61,3 +61,26 @@ class World:
     def confirm(self, mid, day, value, method="direct", **scope):
         row = next(row for row in self.read()["items"] if row["source"]["message_id"] == mid)
         return self.write(row, "confirm", method, conditions(day, value, **scope))
+
+
+def life_change(world, kind, *, existing=None, status="confirmed", day="2026-01-04"):
+    """One real L3 exception on the same patient's medication-carrying assignment."""
+    import time
+    import uuid
+
+    def save(op, values):
+        now = homecare_api.read(world.db, "pharmacy/life-support", dict(patient=world.patient, day=day),
+                                registry=REGISTRY, allowed=world.allowed)
+        body = dict(actor=world.actor, values=dict(patient_id=world.patient, **values), revision=now["revision"],
+                    request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+                    supersedes=existing["exception_id"] if existing else None,
+                    expected_version=existing["version"] if existing else 0)
+        return homecare_api.write(world.db, "pharmacy/" + op, body, registry=REGISTRY, allowed=world.allowed,
+                                  actor_context={"auth_method": "session", "staff_id": world.actor})["record"]
+
+    if not hasattr(world, "rule"):
+        world.rule = save("life-rule.save", dict(starts_on="2026-01-01", ends_on="", weekdays=list(range(7)),
+                                                  scene="daycare", role="carry", place="自宅", time_band="irregular",
+                                                  source="合成の確認", supporter_kind="unknown"))
+    return save("life-exception.save", dict(rule_id=world.rule["rule_id"], rule_version=world.rule["version"],
+                                            day=day, kind=kind, status=status, reason="合成の変更", starts_at="", ends_at=""))

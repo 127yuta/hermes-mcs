@@ -11,6 +11,7 @@ from mcs_util import payload_hash
 import patient_state_sources
 import pharmacy_state_baselines as baselines
 import pharmacy_state_comparisons as comparisons
+import pharmacy_state_rechecks as rechecks
 from pharmacy_staff import require_pharmacist
 from site_time import JST
 from snapshot_access import table_exists
@@ -118,6 +119,7 @@ def _material(db, patient, ctx):
     data.update(patient_id=patient, available=available, pairs=pairs, reviews=[], changes=[],
                 conflicts=[pair for pair in pairs if pair["relation"] == "conflict"])
     data["periods"] = baselines.periods(db, patient) if data["items"] else []
+    data["reviews"] = rechecks.pending(data["items"], data["periods"], events)
     disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
     for row in data["items"]:
         row["disputed"] = row["key"] in disputed
@@ -163,6 +165,8 @@ def read(db, params, ctx):
     for group in data["baselines"]:
         group["candidates"] = [row["key"] for row in group["candidates"]]
         group.pop("members")
+    for review in data["reviews"]:
+        review.pop("sources")
     for pair in data["pairs"]:
         pair.pop("sources")
     return data
@@ -172,6 +176,10 @@ def _decision(data, body, kind):
     values, decision = body.get("values"), body.get("decision")
     if not isinstance(values, dict) or not isinstance(decision, str):
         raise records.InvalidFields(["values"])
+    if kind == "review":
+        row = _selected(data["reviews"], body.get("key"))
+        records.require_same_version(row, body.get("expected_version"))
+        return rechecks.recheck(row, decision, values)
     if kind == "baseline":
         group = _selected(data["baselines"], body.get("key"))
         records.require_same_version(group, body.get("expected_version"))

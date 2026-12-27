@@ -1,0 +1,74 @@
+"""生活の変更が影響する項目だけを元の確認と照合する。予定を実施として扱わない。"""
+from collections import defaultdict
+
+import homecare_records as records
+from homecare_store import Conflict
+import homecare_visits
+from mcs_util import payload_hash
+from pharmacy_state_comparisons import moment
+
+_REASONS = {"closed": "通所休業のため持参先を確認", "change": "支援者の変更に伴う役割の確認",
+            "absent": "支援者不在時の分担を確認", "away": "外泊先での支援を確認",
+            "discharge": "退院後の管理方法を確認", "move": "転居後の管理場所を確認"}
+
+
+def applies(row, event):
+    """A rule names one role at one scene. The observation period, if specified, bounds its use."""
+    c = row.get("confirmation")
+    if not c or event["kind"] not in _REASONS or not event.get("current") or event["status"] == "cancelled":
+        return False
+    if c["starts_on"] and not c["starts_on"] <= event["day"] <= c["ends_on"]:
+        return False
+    if not moment(row) or moment(row)[:10] > event["day"]:
+        return False
+    if event["kind"] in ("discharge", "move"):
+        return row["item"] in ("medication", "assistance") and c["role"] not in ("unknown", "none")
+    if (c["role"] in ("unknown", "none") or c["scene"] == "unknown" or
+            (c["role"], c["scene"], c["place"]) != (event["role"], event["scene"], event["place"])):
+        return False
+    return event["kind"] != "closed" or c["role"] == "carry"
+
+
+def _targets(items, event):
+    by_scope = defaultdict(list)
+    for row in items:
+        if applies(row, event):
+            c = row["confirmation"]
+            identity = (row["item"], row["subject"], c["target"], c["role"], c["scene"], c["place"])
+            by_scope[identity].append(row)
+    for candidates in by_scope.values():
+        latest = max(map(moment, candidates))
+        yield sorted((row for row in candidates if moment(row) == latest), key=lambda row: row["key"])
+
+
+def pending(items, periods, events):
+    resolved = {e["subject_key"] for e in events if e["kind"] == "review"}
+    today = homecare_visits.site_today()
+    checks = []
+    for event in periods:
+        if event["kind"] not in _REASONS:
+            continue
+        for rows in _targets(items, event):
+            row = rows[0]
+            premise = {k: event[k] for k in ("exception_id", "version", "rule_id", "rule_version", "kind", "day")}
+            key = payload_hash(["state-review", premise, [(r["key"], r["version"]) for r in rows]])
+            if key in resolved:
+                continue
+            planned = event["status"] == "planned"
+            future = event["day"] > today
+            status = "stale" if event["stale"] else "future" if future else "planned" if planned else "due"
+            checks.append(dict(key=key, version=1, reason=_REASONS[event["kind"]], item=row["item"], label=row["label"],
+                               day=event["day"], premise=premise, status=status, planned=planned,
+                               rows=[r["key"] for r in rows], sources=[r["source"] for r in rows]))
+            if not future:
+                for r in rows:
+                    r["recheck"] = True
+    return sorted(checks, key=lambda check: (check["status"] == "future", check["day"], check["key"]))
+
+
+def recheck(row, decision, values):
+    if decision != "rechecked" or values:
+        raise records.InvalidFields(["decision"])
+    if row["status"] != "due":
+        raise Conflict("version_conflict")
+    return row["item"], row["sources"], {"premise": row["premise"], "rows": row["rows"]}
