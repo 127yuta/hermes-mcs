@@ -456,6 +456,18 @@ def for_day(db, visit_date):
         f"ORDER BY {_IN_DAY}", (_day(visit_date),))]
 
 
+def chat_step(db, visit_date, patient_id, visit_id, *, patients):
+    """Recheck one chosen schedule row, including errands, cancellations and round membership."""
+    day = _day(visit_date)
+    if patients is not None and patient_id not in patients:
+        return []
+    return [dict(row) for row in db.execute(
+        "SELECT v.visit_id, v.patient_id, p.name AS patient_name, v.staff_id, s.name AS staff_name, "
+        "v.visit_date, v.start_time, v.kind, v.status, v.round_id, v.version, v.created_at "
+        "FROM visits v JOIN patients p USING(patient_id) LEFT JOIN staff s USING(staff_id) "
+        "WHERE v.visit_id=? AND v.patient_id=? AND v.visit_date=?", (visit_id, patient_id, day))]
+
+
 def day_overview(db, visit_date, *, patients):
     """Only the visits, names and identities needed by the ticking next-visit shortcut."""
     clause, ids = homecare_links.patients_clause(patients, "v.patient_id")

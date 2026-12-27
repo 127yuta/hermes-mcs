@@ -955,6 +955,11 @@ def _read_facility_candidates(db, params, ctx):
 
 
 def _read_schedule(db, params, ctx):
+    if params.get("view") == "chat-step":
+        day = params.get("date")
+        rows = visits.chat_step(db, day, _id(params.get("patient")), _id(params.get("visit")),
+                                 patients=_visit_patients(db, params, ctx))
+        return {"visits": homecare_absences.mark_visits(db, day, rows)}
     day = params.get("date") or visits.site_today()
     if params.get("view") == "overview":
         return {"visits": visits.day_overview(db, day, patients=_visit_patients(db, params, ctx))}

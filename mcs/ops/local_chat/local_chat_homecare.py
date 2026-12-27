@@ -1162,7 +1162,13 @@ def _read_params(route, query):
         # Patient sequences and coordinates must not appear in URLs, browser history or referrers.
         raise ValueError("stale_client")
     fields = _READ_FIELDS.get(route)
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=len(fields) if fields else 5)
+    limit = len(fields) if fields else 5
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=6 if route == "schedule" else limit)
+    if route == "schedule":
+        if params.get("view") == ["chat-step"]:
+            fields = {"date", "view", "patient", "visit", "scope", "actor"}
+        elif query and query.count("&") >= limit:
+            raise ValueError("bad_arguments")
     if fields and not fields.issuperset(params):
         raise ValueError("bad_arguments")
     return {key: one_param(params, key) for key in list(params)}
