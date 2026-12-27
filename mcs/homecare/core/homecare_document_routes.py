@@ -64,7 +64,7 @@ def write_save(db, body, op, ctx):
     with transaction(db):
         return {"record": documents.save_draft_tx(
             db, ctx.registry, _id(body.get("id")), body.get("values"), expected_version=body.get("expected_version"),
-            actor=body.get("actor"), allowed=ctx.allowed)}
+            actor=body.get("actor"), allowed=ctx.allowed, removed_hearing_uses=body.get("removed_hearing_uses", ()))}
 
 
 def write_generate(db, body, op, ctx):

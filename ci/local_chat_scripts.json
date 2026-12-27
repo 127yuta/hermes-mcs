@@ -5628,6 +5628,9 @@
     ],
     "patient_evidence_search.js": [
      "patientEvidenceSearch"
+    ],
+    "pharmacy_reuse.js": [
+     "hearingRemovals"
     ]
    },
    "needs_at_load": {}
@@ -8660,6 +8663,9 @@
    "name": "pharmacy_reuse.js",
    "provides": [
     "hearingImpacts",
+    "hearingRemovals",
+    "hearingRequestOwner",
+    "hearingRequests",
     "hearingReuse"
    ],
    "needs": {
@@ -8671,14 +8677,21 @@
      "api"
     ],
     "record_forms.js": [
+     "canConfirmClinical",
      "changedField",
      "leaveEditors",
      "newRequestKey",
      "trackEditor"
     ],
+    "visit_run.js": [
+     "visitAccessLost"
+    ],
     "homecare.js": [
      "canDraftClinical",
+     "careScopeGuard",
+     "hc",
      "hcPost",
+     "scopeAllowsPatient",
      "setScreen"
     ],
     "pharmacy_parts.js": [
@@ -8686,7 +8699,8 @@
      "pharmacyReadPanel"
     ],
     "pharmacy_editor.js": [
-     "rxPatient"
+     "rxPatient",
+     "rxProfession"
     ],
     "pharmacy_history.js": [
      "rxChangeImpact"
@@ -9064,6 +9078,10 @@
     "pharmacy_visit_choices.js": [
      "pharmacyChoiceField",
      "pharmacyChoiceSignature"
+    ],
+    "pharmacy_reuse.js": [
+     "hearingImpacts",
+     "hearingRemovals"
     ],
     "pharmacy_chart_copy.js": [
      "pharmacyChartCopy"

@@ -1,11 +1,13 @@
 """合成の聞き取りを別画面で訂正したとき、採用後の再確認と履歴を区別する。"""
 import pytest
 
+import homecare_api
 import homecare_memos
+import homecare_records
 import pharmacy_chart_copy as chart
 import pharmacy_records_reports as records
 from homecare_store import Conflict, transaction
-from test_pharmacy_reuse import BODY, choice, kit, post, save, select, sources
+from test_pharmacy_reuse import BODY, choice, kit, post, save, select, session, sources
 from test_pharmacy_visit_report import World
 
 
@@ -25,6 +27,24 @@ def setup_record(db):
 def withdraw(db, args):
     actor, patient, visit, fact = args
     post(db, actor, patient, visit, op="withdraw", id=fact, expected_version=1, reason="合成の撤回")
+
+
+def detach(db, op, actor, patient, key, version, values, use_id, **options):
+    def send(ids):
+        body = dict(actor=actor, patient=patient, id=key, expected_version=version, values=values,
+                    removed_hearing_uses=ids, **options)
+        return homecare_api.write(db, op, body, registry=kit.REGISTRY, allowed=None,
+                                  actor_context=session(actor))["record"]
+
+    with pytest.raises(Conflict):
+        send([use_id + 1])
+    for invalid in ([use_id, use_id], [True], [float(use_id)], "1"):
+        with pytest.raises(homecare_records.InvalidFields):
+            send(invalid)
+    result = send([use_id])
+    with pytest.raises(Conflict):
+        send([use_id])
+    return result
 
 
 def test_review_record_again_before_confirmation(db):
@@ -64,8 +84,7 @@ def test_only_private_addition_changed_then_only_quote_removed(db):
             row = records.update_tx(db, key, values, expected_version=version, actor=actor)
         assert evidence.report_fields(db, key, row)["consultation"] == "合成の相談"
     values = records._snapshot(row) | {"consultation": "合成の相談\n内部用の補足"}
-    with transaction(db):
-        row = records.update_tx(db, key, values, expected_version=4, actor=actor, removed_hearing_uses=[use["use_id"]])
+    row = detach(db, "pharmacy/visit-record.update", actor, world.pid, key, 4, values, use["use_id"])
     assert row["consultation"] == values["consultation"]
     assert evidence.report_fields(db, key, row)["consultation"] == "合成の相談"
     assert read(db, *args)["history"][0]["removed"]
@@ -84,9 +103,9 @@ def test_correction_preserves_original_print_and_only_keeps_private_addition_in_
         chart.mark_tx(db, key, actor=actor, expected_version=3, expected_digest=chart.state(db, key)["digest"])
     withdraw(db, args)
     values = records._snapshot(row) | {"consultation": "合成の相談\n合成の内部加筆"}
+    corrected = detach(db, "pharmacy/visit-record.correct", actor, world.pid, key, 3, values, use["use_id"],
+                       reason="合成の削除")
     with transaction(db):
-        corrected = records.correct_tx(db, key, values, actor=actor, expected_version=3, reason="合成の削除",
-                                       removed_hearing_uses=[use["use_id"]])
         state = chart.state(db, key)
         result = chart.copy_text_tx(db, key, actor=actor, expected_version=4, expected_digest=state["digest"])
     assert state["corrected"] and state["mark"]["record_version"] == 3
@@ -110,9 +129,7 @@ def test_report_keeps_another_quote_and_addition_across_regeneration(db, monkeyp
     with pytest.raises(Conflict), transaction(db):
         homecare_documents.save_draft_tx(db, kit.REGISTRY, key, {"key_message": text}, **options,
                                          removed_hearing_uses=[second["use_id"]])
-    with transaction(db):
-        homecare_documents.save_draft_tx(db, kit.REGISTRY, key, {"key_message": text}, **options,
-                                         removed_hearing_uses=[first["use_id"]])
+    detach(db, "document.save", actor, patient, key, document["version"], {"key_message": text}, first["use_id"])
     fresh = world.generate(world.get(document))
     assert fresh["values"]["key_message"] == text
     assert len(fresh["evidence"]["key_message"]) == 1

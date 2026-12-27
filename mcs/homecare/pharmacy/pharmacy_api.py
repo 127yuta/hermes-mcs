@@ -1319,6 +1319,10 @@ def _write_building_confirm(db, body, op, ctx):
 
 def _save_visit_record(db, body, actor, write, *args, **kwargs):
     with transaction(db):
+        if "removed_hearing_uses" in body:
+            if write is records_reports.create_tx:
+                raise InvalidFields(["removed_hearing_uses"])
+            kwargs["removed_hearing_uses"] = body["removed_hearing_uses"]
         if "inference_request" in body:
             if write is records_reports.correct_tx:
                 raise InvalidFields(["inference_request"])
