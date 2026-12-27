@@ -80,6 +80,36 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 連携先や更新の確認が止まった理由を区別
+
+- 定義したコードだけを記録します。エラーに含まれる入力内容やファイルの場所は記録しません。患者の要約の評価や、更新と復旧の条件は変わりません。
+- 根拠: mcs/core/error_codes.py、tests/core/test_error_code_registry.py
+
+#### 入居先に登録した所属名と一致するMCS投稿を表示
+
+- 今回の入居期間中の投稿で、本文を取得できたものが対象です。返信は含みません。所属名を複数の施設に登録した場合や、施設全体を閲覧できない場合は一致を表示しません。投稿者の在職や担当関係を推定せず、投稿や名簿の取得回数は変わりません。
+- 根拠: mcs/homecare/core/homecare_facilities.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/patient_sheet.js、mcs/views/local_chat/app.js
+
+#### 予定表と患者ファイルで使える操作を台帳と画面で統一
+
+- 渡した記録の打ち消しと予定表の再発行は、元の記録を残して追記します。取り下げた患者ファイルは開けません。以前のサーバーが操作の一覧を返さない場合は従来の表示条件を使います。
+- 根拠: mcs/homecare/core/homecare_states.py、mcs/views/local_chat/state_actions.js
+
+#### 名簿を使う台帳で意味解析の保留を記録できるように修正
+
+- 台帳が作成する名簿の更新処理と定義が一致する場合だけ受け入れます。定義が異なる場合や一時的な処理がある場合は復旧を止めます。
+- 根拠: mcs/core/ledger/member_observations.py、mcs/semantic/semantic_intake_unstored.py、mcs/semantic/semantic_intake_hold.py
+
+#### 予定チェックで訪問日ごとの目安を表示
+
+- 訪問日によって目安が変わる場合も、その日に適用した回数や日数を表示します。画面下の「判定の範囲と目安」も、訪問日ごとに保険の別や回数の例外を確認する説明に改めました。
+- 根拠: mcs/views/local_chat/pharmacy.js、docs/specs/facility-home-care-primary-sources.md
+
+#### 訪問記録の選択を外しても貼り付けた文を保持
+
+- 別の段落だけを編集した場合は、選択を外すと、選択肢から入れた文だけが消えます。編集範囲が分からない場合は入力した文を残し、選択だけを外します。
+- 根拠: mcs/views/local_chat/pharmacy_visit_choices.js
+
 #### 訪問前に前回の指導記録からの変化を確認
 
 - 「前回の指導記録から」を押すと、確定した記録に「指導の内容」がある直近の薬局訪問の開始時刻からMCSの変化を確認できます。対象は配薬だけの訪問を除く実施済みの訪問です。起点が同じときや該当する記録がないときはボタンを表示しません。依頼も選んだ時刻の前後に分けて表示します。処方、残薬、申し送りはそのままです。「前回の訪問から」で元に戻せます。
