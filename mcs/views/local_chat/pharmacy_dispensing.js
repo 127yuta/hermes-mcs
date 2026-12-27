@@ -155,7 +155,7 @@ function showDispensingBoard(options = {}) {
     if (!byVisit || !rows.length || !rows.every(row => row.visit_status === "cancelled" &&
         row.visit_created_at != null && pharmacyMatchesVisit(visitFilter, row))) return false;
     const active = document.activeElement;
-    const inside = [toolbar, list, detail].some(node => node.contains(active));
+    const inside = [menu, toolbar, list, detail].some(node => node?.contains(active));
     // A late list or detail must not reopen this visit or offer a new order for it.
     ++generation;
     ++selection;
@@ -749,13 +749,17 @@ function showDispensingBoard(options = {}) {
   }
   async function show(id, patient, prescription, expected = null) {
     const turn = ++selection, sameScope = careScopeGuard();
-    let pendingPanel;
+    let pendingPanel, focusedStep;
     // Opening an order moves to its heading. A later response replaces only the focus it removes.
     function present(...content) {
       const active = document.activeElement, previous = pendingPanel;
       pendingPanel = drawPanel(...content);
       if (!previous) return pendingPanel.heading.focus();
       if (document.hidden) return;
+      if (focusedStep) {
+        const selector = `[data-pharmacy-step="${focusedStep}"]`;
+        return (detail.querySelector(selector) || menu.querySelector(selector) || pendingPanel.heading).focus();
+      }
       if (active === previous.back) pendingPanel.back.focus({preventScroll: true});
       else if (active === previous.heading || (active === document.body && list.getClientRects?.().length === 0)) {
         pendingPanel.heading.focus({preventScroll: true});
@@ -776,6 +780,8 @@ function showDispensingBoard(options = {}) {
       const data = await api("hc/pharmacy/dispensing.order", {id});
       if (!current() || turn !== selection) return;
       if (!sameScope()) return present("表示範囲を確認してください");
+      // A filtered board swaps its top menu for the same actions within the order.
+      if (menu?.contains(document.activeElement)) focusedStep = document.activeElement.dataset.pharmacyStep;
       if (patient && (data.record.order_id !== id || data.record.patient_id !== patient ||
           data.record.prescription_id !== prescription || data.prescription.patient_id !== patient ||
           data.prescription.prescription_id !== prescription)) throw new Error("order_mismatch");

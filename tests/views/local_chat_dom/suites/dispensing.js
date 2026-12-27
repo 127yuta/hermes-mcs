@@ -50,6 +50,21 @@ async function checkVisitOrders(run, model, root, row) {
     await button(root, "絞り込み解除").onclick();
     assert.deepEqual(destination, ["pharmacy.dispensing", undefined]);
 
+    const api = sandbox.api;
+    for (const cancelled of [false, true]) {
+      let complete;
+      sandbox.api = (route, params) => route === detail ? new Promise(resolve => {complete = resolve;}) : api(route, params);
+      await open({...target, order: null});
+      root.querySelector(".dispensing-entry").click();
+      await settle();
+      button(root.querySelector(".pharmacy-flow"), "報告書").focus();
+      const record = {...done, visit_created_at: 12, visit_status: cancelled ? "cancelled" : "planned"};
+      complete({record, prescription: {patient_id: 17, prescription_id: record.prescription_id, lines: []}});
+      await settle();
+      const expected = cancelled ? button(root, "絞り込み解除") : button(panel(), "報告書");
+      assert.ok(expected && document.activeElement === expected, "keep the same workflow action or the way out of a cancelled visit");
+    }
+    sandbox.api = api;
     rows = [done, second];
     await open({...target, order: null});
     assert.equal(root.querySelectorAll(".dispensing-entry").length, 2);
