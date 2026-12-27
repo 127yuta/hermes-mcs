@@ -583,3 +583,65 @@ async function removalReferences() {
   } finally {sandbox.api = api;}
 }
 module.exports.push(whenPharmacy(collected("436 removal references", removalReferences)));
+
+// R08 (#1628): 紙の原指示・登録処方・手帳の調剤結果を3層で分離表示し、rxReadNotes の表示フローへ配線する。
+async function paperThreeLayerDisplay() {
+  const h = require("../rx_support").rxWorkspaceHarness({readBasis: "rx_51"});
+  try {
+    const viewData = {
+      layers: {
+        paper_origin: {
+          present: true, source_kind: "rx",
+          header: {issued_on: "2026-12-17", expires_on: "2026-12-24", residual_instruction: "inquiry",
+            split: {total: 3, current: 1}, refill_count: 2},
+          lines: [{drug_name: "合成先発錠５ｍｇ", amount: "2", unit: "錠", days: 14,
+            split_current: 14, split_total: 42, change_restrictions: ["generic_prohibited"], brand_preference: true}],
+        },
+        registered: {
+          present: true, source_kind: "rx",
+          header: {prescription_id: 101, version: 2, issued_on: "2026-12-17", issued_on_basis: "rx_51"},
+          lines: [{drug_name: "合成先発錠５ｍｇ", amount: "2", unit: "錠", days: 10}],
+        },
+        dispensed: {
+          present: true, source_kind: "techo",
+          header: {dispensed_on: "2026-12-18", pharmacy: "合成調剤薬局"},
+          lines: [{drug_name: "合成後発錠５ｍｇ", amount: "2", unit: "錠", days: 10}],
+        },
+      },
+      comparisons: {
+        origin_vs_registered: {recheck_required: true, affected_targets: [{scope: "line", field: "days"}]},
+        registered_vs_dispensed: {has_differences: true, rows: [{index: 1, status: "different", changed_fields: ["drug"]}]},
+      },
+      workflow: {mode: "registered_with_both", projected_counts: {prescriptions: 0, orders: 0, dispensing_documents: 0}},
+    };
+    const root = sandbox.rxThreeLayerView(viewData);
+    const paperPanel = root.querySelector('[data-layer="paper_origin"]');
+    const regPanel = root.querySelector('[data-layer="registered"]');
+    const dispPanel = root.querySelector('[data-layer="dispensed"]');
+    assert.ok(paperPanel && regPanel && dispPanel);
+    assert.match(content(paperPanel), /使用期限 2026-12-24[\s\S]*3回中1回目[\s\S]*総使用2回/);
+    assert.match(content(paperPanel), /合成先発錠５ｍｇ[\s\S]*14日分[\s\S]*後発品変更不可[\s\S]*先発医薬品患者希望/);
+    assert.match(content(regPanel), /処方ID 101[\s\S]*第2版[\s\S]*10日分/);
+    assert.match(content(dispPanel), /調剤日 2026-12-18[\s\S]*合成調剤薬局[\s\S]*合成後発錠５ｍｇ/);
+    assert.match(content(root), /再確認対象/);
+    assert.match(content(root), /登録処方と調剤結果に違いがあります（理由は推測せず原本を確認）：1行目 薬品が異なります/);
+    assert.match(content(root), /処方 0件 ・ 調剤作業 0件 ・ 調剤資料 0件/);
+
+    // rxReadNotes の既存表示フローへ draft.three_layer として配線されること。
+    const {rxElectronicLine, RX_TEST_AM} = require("../rx_support");
+    const draft = {
+      read_id: "r08-wired", source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null,
+      record: {issued_on: "2026-12-17", institution: "合成医院", department: "", prescriber: "", prescription_kind: "",
+        lines: [rxElectronicLine("合成先発錠５ｍｇ", {selection_digest: "a".repeat(64)})],
+        product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}},
+      checks: [],
+      three_layer: viewData,
+    };
+    const form = h.run("rxForm")(1, draft.record, () => {});
+    const notes = h.run("rxReadNotes")(form, draft);
+    assert.ok(notes.top.querySelector(".rx-three-layer"));
+    assert.ok(notes.top.querySelector('[data-layer="paper_origin"]'));
+    assert.ok(notes.top.querySelector('[data-layer="dispensed"]'));
+  } finally {h.restore();}
+}
+module.exports.push(whenPharmacy(collected("1628 paper three layer display", paperThreeLayerDisplay)));

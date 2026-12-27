@@ -89,6 +89,14 @@ def test_r01_legacy_projection_keeps_q01_keys_and_distinguishes_52_and_64_in_sou
     assert legacy["source"]["refill_count"] == 2 and refill["source"]["refill_count"] == 3
     assert legacy["source"] != expiry["source"] and legacy["source"] != refill["source"]
 
+    # 52 使用期限・64 リフィル・63 分割・62 残薬の実日付・実回数が build() の checks に含まれること（R01）。
+    _, built_full = _build([*HEAD, "52,5081224", "62,2", "63,3,1", "64,3", "101,1,1,,42", "102,1,14,42", RP[1], RP[2]])
+    full_checks = built_full["drafts"][0]["checks"]
+    assert {"kind": "expires_on", "date": "2026-12-24", "read": "2026-12-24"} in full_checks
+    assert any(c["kind"] == "refill" and c["count"] == 3 and "3回" in c["read"] for c in full_checks)
+    assert any(c["kind"] == "split" and c["total"] == 3 and c["current"] == 1 for c in full_checks)
+    assert any(c["kind"] == "residual" and c["instruction"] == "reduce_inform" for c in full_checks)
+
 
 # --- R02 (#1622): 分割調剤の今回量・外用総量・剤形不明の空欄 ---
 
@@ -225,12 +233,15 @@ def test_r03_conversion_unresolved_and_structural_errors():
 
 
 def test_r04_portions_and_single_dose():
-    # 221 正常: 日量2・2回の 1.5 + 0.5（順序保持）および 5項目。
+    # 221 正常: 日量2・2回の 1.5 + 0.5（順序保持）および 5項目。portion_codes も record/checks へ引き渡す。
     p2, b2 = _build([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2",
                      "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1.5,0.5,,,,C1,C2,,,"])
     line2 = b2["drafts"][0]["record"]["lines"][0]
     assert line2["dosage"]["portions"] == ["1.5", "0.5"]
     assert p2["source"]["rps"][0]["drugs"][0]["portion_codes"] == ["C1", "C2"]
+    assert b2["drafts"][0]["record"]["portion_codes"] == {"1": ["C1", "C2"]}
+    assert any(c["kind"] == "portions" and c["line"] == 1 and c.get("portion_codes") == ["C1", "C2"]
+               for c in b2["drafts"][0]["checks"])
     errs = []
     dosage.clean(line2["dosage"], form="1", daily_count=2, errors=errs)
     assert not errs
@@ -295,8 +306,9 @@ def test_r05_prep_scopes_are_not_merged_and_81_does_not_expand_across_multiple_r
         "101,2,1,,7", "111,2,1,,合成内服B,", "201,2,1,1,1,,合成錠B,1,1,錠",
     ])
     assert "prep_groups" not in b_ambig["drafts"][0]["record"]
-    assert any(c["kind"] == "prep" and c["prep_kind"] == "one_pack" and c["reason"] == "ambiguous_scope"
-               for c in b_ambig["drafts"][0]["checks"])
+    prep_checks = [c for c in b_ambig["drafts"][0]["checks"]
+                   if c["kind"] == "prep" and c["prep_kind"] == "one_pack" and c["reason"] == "ambiguous_scope"]
+    assert len(prep_checks) == 1 and "一包化" in prep_checks[0].get("read", "")
     assert "全体の一包化指示" not in json.dumps(b_ambig, ensure_ascii=False)
 
     # 同じ種類でも別 RP の 181・別薬品の 281 は別群を維持する。

@@ -523,7 +523,12 @@ def _prep_groups(rx, checks=None):
     if rx["prep"] and single_oral_rp is None and checks is not None:
         reason = "ambiguous_scope" if len(oral_rps) > 1 else "no_oral_rp"
         for kind in rx["prep"]:
-            checks.append({"kind": "prep", "prep_kind": kind, "scope": "rx", "reason": reason})
+            label = rp.PREP_KINDS.get(kind, kind)
+            detail = ("複数の内服剤があるため自動設定していません。対象を確認してください"
+                      if reason == "ambiguous_scope"
+                      else "内服剤がないため自動設定していません。対象を確認してください")
+            checks.append({"kind": "prep", "prep_kind": kind, "scope": "rx", "reason": reason,
+                           "read": f"{label}（{detail}）"})
 
     raw_groups = []
     line = 0
@@ -620,18 +625,26 @@ def _apply_conversion(drug, drug_source, line, record, checks, position, known, 
     line["dosage"]["conversion"] = conv
 
 
-def _apply_portions_and_single(drug_source, line, checks, position):
+def _apply_portions_and_single(drug_source, line, checks, position, record=None):
     """221 不均等用量と 241 の 1 回量を dosage 欄へ反映する（R04）。"""
     portions = drug_source.get("portions")
     if portions is not None:
+        portion_codes = list(drug_source.get("portion_codes") or ())
+        has_codes = any(portion_codes)
+        if has_codes and record is not None:
+            record.setdefault("portion_codes", {})[str(position)] = portion_codes
         conflict = drug_source.get("portions_conflict")
         if conflict is not None or line["direction"]["form"] != "1":
             line["dosage"]["portions"] = []
             line["dosage"]["amount"] = ""
             checks.append({"kind": "portions", "line": position, "read": "、".join(portions),
-                           "reason": conflict or "form"})
+                           "reason": conflict or "form",
+                           **({"portion_codes": portion_codes} if has_codes else {})})
         else:
             line["dosage"]["portions"] = list(portions)
+            if has_codes:
+                checks.append({"kind": "portions", "line": position, "read": "、".join(portions),
+                               "portion_codes": portion_codes})
     raw_single = drug_source.get("single")
     if raw_single is not None:
         normalized = dosage._number(raw_single, single=True)
@@ -669,6 +682,20 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
     if groups:
         record["prep_groups"] = groups
     _instructions(checks, rx)
+    source = parsed["source"]
+    if source.get("expires_on"):
+        checks.append({"kind": "expires_on", "date": source["expires_on"], "read": source["expires_on"]})
+    if source.get("residual_instruction"):
+        res_text = ("保険医療機関へ疑義照会した上で調剤" if source["residual_instruction"] == "inquiry"
+                    else "調剤する薬剤を減量した上で、保険医療機関へ情報提供")
+        checks.append({"kind": "residual", "instruction": source["residual_instruction"], "read": res_text})
+    if source.get("split"):
+        sp = source["split"]
+        checks.append({"kind": "split", "total": sp["total"], "current": sp["current"],
+                       "read": f"分割調剤 {sp['total']}回中{sp['current']}回目"})
+    if source.get("refill_count") is not None:
+        checks.append({"kind": "refill", "count": source["refill_count"],
+                       "read": f"リフィル 総使用回数 {source['refill_count']}回"})
     position = 0
     for number, block in enumerate(rx["rps"], 1):
         source_rp = source_rps[number - 1] if number - 1 < len(source_rps) else {}
@@ -692,7 +719,7 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
                 line["times"] = None
             _total(block, drug, line, checks, position, source_rp)
             _apply_conversion(drug, drug_source, line, record, checks, position, known, excluded, candidates)
-            _apply_portions_and_single(drug_source, line, checks, position)
+            _apply_portions_and_single(drug_source, line, checks, position, record=record)
             _instructions(checks, drug, line=position)
     result["drafts"].append({"record": record, "dispensed_on": None, "checks": checks, "blocked": None})
     return result
