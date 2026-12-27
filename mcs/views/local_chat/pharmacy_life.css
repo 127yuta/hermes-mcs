@@ -19,6 +19,28 @@
 .life-panel .life-place { margin: var(--space-8) 0 0; color: var(--ink-2); }
 .life-panel .life-alert { align-self: center; font-weight: 600; }
 .life-panel .life-alert p { margin: 0; }
+.life-panel .life-unmatched-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8) var(--space-12);
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-8) var(--space-12);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius-sm);
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  font-weight: 600;
+}
+.life-panel .life-unmatched-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-12);
+  align-items: center;
+  justify-content: space-between;
+}
+.life-panel .life-unmatched-head h4 { margin: 0; }
+.life-panel .life-unmatched-jump { justify-self: start; text-align: start; }
 .life-panel .life-pending { color: var(--warn-ink); }
 .life-panel .life-duty {
   display: grid;
@@ -52,7 +74,8 @@
 .life-panel .life-use { font-weight: 650; color: var(--accent-ink); }
 .life-panel .life-use details { font-weight: 400; color: var(--ink); }
 @container life (width > 38em) {
-  .life-controls, .life-compare { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+  .life-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; }
+  .life-compare { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
   .life-panel .life-compare { gap: var(--space-24); }
 }
 @container life (width >= 18rem) {

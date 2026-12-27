@@ -427,7 +427,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     };
     try {
       const node = await render(refresh, valid, summary, original);
-      if (valid()) body.replaceChildren(node);
+      if (valid()) {body.replaceChildren(node); node?.afterMount?.();}
     } catch (error) {
       if (!valid() || refresh.onDenied(error)) return;
       if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
