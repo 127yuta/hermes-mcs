@@ -5,6 +5,7 @@ let recordControlId = 0;
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
 const editorLeaveDecisions = new WeakMap();
+const editorChanges = new WeakMap();
 // A dialog can be visually closed before its close event resolves the choice. A batch must not
 // send its next write during either part of the decision, even if the first receipt already arrived.
 async function editorCanContinue(control) {
@@ -38,6 +39,7 @@ function trackPageDraft(draft, dirty, label) {
 function trackEditor(control, dirty, label) {
   if (dirty) {
     if (!changedEditors.size) closedEditors?.observe(document.body, {childList: true, subtree: true});
+    editorChanges.set(control, (editorChanges.get(control) || 0) + 1);
     changedEditors.set(control, label);
   }
   else changedEditors.delete(control);
@@ -62,15 +64,39 @@ function focusChangedEditor(controls) {
   if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
   target.focus();
 }
-async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
+function discardEditorDrafts(controls) {
+  // Keep the owner, the unload guard and the form intact until every deletion has been acknowledged.
+  const discarded = new Set(controls);
+  for (const control of controls) {
+    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
+    for (const nested of control.detachedDrafts?.() || []) discarded.add(nested);
+  }
+  const pending = [];
+  for (const editor of discarded) {
+    const clearing = clearEditorDraft(editor, {leaving: true});
+    if (clearing !== undefined) pending.push(clearing);
+  }
+  return pending.length ? Promise.allSettled(pending).then(results =>
+    results.every(result => result.status === "fulfilled" && result.value === true)) : null;
+}
+async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true,
+  also = null, rechecksEditors = false} = {}) {
   // A draft that saves by itself is in the ledger before anything is called unsaved.
   const settling = settleDrafts(root, () => null);
   if (settling) await settling;
+  if (!current()) return false;
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
   // Refreshing one record keeps drafts owned by other screens.
   const drafts = reloading && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
+  // The choice covers these edits only. Typing and undoing a change is still a new edit.
+  const before = new Map(controls.map(control => [control, editorChanges.get(control)]));
+  const sameInput = () => root.isConnected && current() &&
+    controls.every(control => editorChanges.get(control) === before.get(control)) &&
+    // A patient reload rechecks *new* editors separately after expiring operator-specific reads.
+    (rechecksEditors || editingControls(root).every(control => before.has(control))) &&
+    (!also || editingControls(also).every(control => before.has(control)));
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
@@ -83,24 +109,27 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
     accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);
-  let decision;
-  try {decision = await review;}
-  finally {
+  const earlier = controls.map(control => [control, changedEditors.get(control)]);
+  try {
+    if (!await review) {
+      focusChangedEditor(controls);
+      return false;
+    }
+    if (!sameInput()) return false;
+    const pending = discardEditorDrafts(controls);
+    if (pending) {
+      const cleared = await pending;
+      if (!sameInput()) return false;
+      if (!cleared) {
+        focusChangedEditor(controls);
+        fail(new Error("一時保存の破棄を確認できませんでした。入力を残したまま移動を止めました。"));
+        return false;
+      }
+    }
+  } finally {
     for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);
   }
-  if (!decision) {
-    focusChangedEditor(controls);
-    return false;
-  }
-  if (!root.isConnected || !current()) return false;
-  const earlier = controls.map(control => [control, changedEditors.get(control)]);
-  // A single discard decision can cover separately keyed fields, such as the contact text.
-  const discarded = new Set(controls);
-  for (const control of controls) {
-    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
-    trackEditor(control, false);
-  }
-  for (const editor of discarded) clearEditorDraft(editor);
+  for (const control of controls) trackEditor(control, false);
   for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
   catch (error) {
@@ -135,7 +164,8 @@ function settleDrafts(root, proceed) {
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 
 function guardForm(form, label, onChange = null) {
-  const inputs = () => [...form.querySelectorAll("input, select, textarea")];
+  const inputs = () => [form, ...(form.detachedDrafts?.() || [])]
+    .flatMap(part => [...part.querySelectorAll("input, select, textarea")]);
   const value = input => input.type === "checkbox" || input.type === "radio" ? input.checked : input.value;
   const initial = new WeakMap();
   const reset = () => {
@@ -149,7 +179,8 @@ function guardForm(form, label, onChange = null) {
     // Partial numbers and dates can have visible input while the DOM still reports an empty value.
     const changed = inputs().filter(input => input.validity?.badInput ||
       (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
-    const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
+    const first = changed.find(input => form.contains(input) && !input.disabled && !input.closest("[hidden]")) ||
+      (changed.length ? changed.find(input => form.contains(input)) || form.detachedFocus || form : null);
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
     if (first) {

@@ -44,6 +44,12 @@ function editorDraftTransport({request, status, live, restored, audience = false
           retireOnly = true;
           stored = undefined;
           if (desired !== null) desired = undefined;
+        } else if (!audience && op === "drop" && !conflict) {
+          // The same operator may explicitly retry this exact revision after a lost reply.
+          // Never auto-save or retarget a deletion whose outcome is unknown.
+          cancel();
+          retireOnly = true;
+          desired = undefined;
         } else stop();
         show(conflict ? "conflict" : op === "read" ? "error" : "unknown");
       }
@@ -91,6 +97,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
         if (!current() || revision !== at) return false;
       }
       desired = undefined;
+      if (!audience && stored === null) retireOnly = false;
       show(stored === null ? "cleared" : "saved");
       return true;
     });
@@ -107,13 +114,15 @@ function editorDraftTransport({request, status, live, restored, audience = false
     limit ??= setTimeout(flush, 3000);
     show("pending");
   }
-  function clear() {
+  function clear({leaving = false} = {}) {
     if (!current()) return Promise.resolve(false);
     cancel();
     revision++;
     // Returning to the initial form forgets pending input, not an unchosen restored draft.
     desired = held || !version ? undefined : null;
-    return flush();
+    const clearing = flush();
+    // Leaving abandons the current input only. A prior draft still awaiting a choice belongs to neither action.
+    return leaving ? clearing.then(ok => ok || current() && held) : clearing;
   }
   function pause() {
     cancel();
@@ -229,8 +238,8 @@ async function draftDigest(value) {
   const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(bytes)].map(n => n.toString(16).padStart(2, "0")).join("");
 }
-function clearEditorDraft(form) {
-  return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear();
+function clearEditorDraft(form, options) {
+  return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear(options);
 }
 async function retireEditorDraft(form) {
   const binding = editorDrafts.get(form);
@@ -382,9 +391,10 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       return false;
     }
     return retired;
-  }, clear() {
+  }, clear(options) {
+    if (options?.leaving && (composing || applying)) return Promise.resolve(false);
     if (!active) return;
-    clearing = active.stream.clear();
+    clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
     bound.abort();

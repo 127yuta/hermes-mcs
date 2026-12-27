@@ -268,6 +268,64 @@ async function checkNotice({hc}) {
   assert.equal(button(line(false), "連絡する"), null);
 }
 
+async function checkRecipientDiscard({host, hc}) {
+  const prev = {clearEditorDraft: sandbox.clearEditorDraft, reviewAction: sandbox.reviewAction, fail: sandbox.fail};
+  const patient = {patient_id: 3, name: "合成 花子", version: 1};
+  try {
+    for (const mode of ["cancel", "reject", "unknown", "typing", "owner", "permission", "done"]) {
+      const form = sandbox.contactForm(patient, {recipients: RECIPIENTS, choices: CHOICES}, {current: () => true});
+      host.replaceChildren(form);
+      pick(form, "purpose", "core.schedule_change");
+      pick(form, "recipient", "keyperson:4");
+      const earlier = form.querySelector("details").querySelector(".work-fields");
+      earlier.dataset.draftBound = "true";
+      input(earlier, "new_date").value = "2026-12-26";
+      pick(form, "recipient", "organization:9");
+      assert.ok(![...form.querySelectorAll(".work-fields")].includes(earlier));
+      assert.equal(input(form, "new_date").value, "");
+      const active = form.querySelector("details").querySelector(".work-fields");
+      active.dataset.draftBound = "true";
+      const memo = input(form, "memo");
+      memo.value = "合成の連絡メモ";
+      form.listeners.input({target: memo});
+      let release, moved = false, allowed = true, failure = "";
+      const waiting = new Promise(resolve => {release = resolve;});
+      const cleared = [];
+      sandbox.clearEditorDraft = async editor => {
+        cleared.push(editor);
+        if (editor !== earlier) return true;
+        await waiting;
+        if (mode === "unknown") throw new Error("合成の通信断");
+        return mode !== "reject";
+      };
+      sandbox.reviewAction = async () => mode !== "cancel";
+      sandbox.fail = error => {failure = error.message;};
+      const leaving = sandbox.leaveEditors(host, () => {moved = true; hc.actor = 2;},
+        {current: () => allowed && hc.actor === 1});
+      await settle();
+      assert.ok(sandbox.hasEditors(host));
+      assert.equal(hc.actor, 1, "do not switch before every draft was cleared");
+      if (mode === "typing") {
+        for (const text of ["合成の再入力", "合成の連絡メモ"]) {
+          memo.value = text; form.listeners.input({target: memo});
+        }
+      }
+      if (mode === "owner") hc.actor = 3;
+      if (mode === "permission") allowed = false;
+      release();
+      await leaving;
+      assert.deepEqual(cleared, mode === "cancel" ? [] : [form, active, earlier]);
+      assert.equal(moved, mode === "done", mode);
+      assert.equal(sandbox.hasEditors(host), !moved);
+      assert.equal(hc.actor, moved ? 2 : mode === "owner" ? 3 : 1);
+      if (["reject", "unknown"].includes(mode)) assert.match(failure, /破棄を確認できません/);
+      assert.equal(memo.value, "合成の連絡メモ");
+      hc.actor = 1;
+      sandbox.trackEditor(form, false);
+    }
+  } finally {Object.assign(sandbox, prev);}
+}
+
 async function checkEnded({host}) {
   const read = sandbox.api;
   for (const [change, words] of [[{inquiry_id: 5}, /提案・照会を取り下げたため、終わりました/],
@@ -559,6 +617,7 @@ module.exports = [
   collected("a missed call and a reversal", withContacts(checkMissedCall)),
   collected("the text for a recipient", withContacts(checkText)),
   collected("contact from a notice", withContacts(checkNotice)),
+  collected("discard the current and previous recipient's drafts before switching staff", withContacts(checkRecipientDiscard)),
   collected("why a matter ended", withContacts(checkEnded)),
   collected("a visit confirmed in two presses", withContacts(checkVisitTwoTaps)),
   collected("a call without an answer before a visit", withContacts(checkVisitMissed)),

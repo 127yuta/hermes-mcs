@@ -123,13 +123,29 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
   const contactIdentity = [id, patient.version, last ? "continue" : "new",
     thread?.thread_id, last?.contact_id, notice?.notice_id, notice?.visit_id];
   input("contacted_at").setAttribute("data-draft-clock", "");
+  // Each recipient and purpose owns a different draft. Keep a single editor per key until the
+  // containing form is closed, so discarding the form can also clear its off-screen text.
+  const messages = new Map();
+  const messageOwner = () => {
+    const allowed = careScopeGuard(), {patient, mode, csrf} = hc, level = hc.meta?.write_level;
+    return () => allowed() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf && level === hc.meta?.write_level;
+  };
+  let owner = messageOwner();
+  form.detachedDrafts = () => [...messages.values()].filter(box => box !== text.firstElementChild)
+    .map(box => box.querySelector(".work-fields"));
+  form.detachedFocus = input("recipient");
   const reset = guardForm(form, label);
   bindEditorDraft(form, ["patientContact", ...contactIdentity]);
   for (const key of ["recipient", "purpose", "direction", "result"]) input(key)?.setAttribute("data-draft-change", "");
   const showRecipient = () => {
-    const person = recipient(), box = person && contactText(id, person, purpose());
-    if (box) bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
-      purpose(), person.kind, person.id]);
+    if (!owner()) {messages.clear(); owner = messageOwner();}
+    const person = recipient(), key = person && JSON.stringify([purpose(), person.kind, person.id]);
+    const box = person && (messages.get(key) || contactText(id, person, purpose()));
+    if (box && !messages.has(key)) {
+      messages.set(key, box);
+      bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
+        purpose(), person.kind, person.id]);
+    }
     phone.replaceChildren(...(person ? [withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : [])] : []));
     text.replaceChildren(...(box ? [box] : []));
     reset.compare();

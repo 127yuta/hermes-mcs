@@ -3115,7 +3115,9 @@ async function initHomecare() {
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
+    let actorChoice = 0;
     $("hc-actor").onchange = () => {
+      const choice = ++actorChoice;
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
       // The patient sheet includes operator-specific messages even when no form is dirty.
@@ -3149,9 +3151,13 @@ async function initHomecare() {
       const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
       if (reloadForActor || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
-        const current = todayReloadGuard(hc.mode);
+        const allowed = careScopeGuard(), canLeave = todayReloadGuard(hc.mode);
+        const {page, patient, mode, csrf} = hc, level = hc.meta?.write_level;
+        const current = () => choice === actorChoice && allowed() && canLeave() && page === hc.page &&
+          patient === hc.patient && mode === hc.mode && csrf === hc.csrf && level === hc.meta?.write_level &&
+          (!next || hc.staff.some(row => row.active && String(row.staff_id) === next));
         if (!current()) return;
-        return leaveEditors(hc.page, change, {current});
+        return leaveEditors(hc.page, change, {current, rechecksEditors: Boolean(reloadForActor && hc.mode === "patients")});
       }
       change();
     };

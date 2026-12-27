@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "連絡の下書きを破棄できたことを確かめてから職員を切り替え",
+  "summary": "連絡の相手を変える前に入力した文面も、職員を切り替える前にまとめて破棄できます。通信が途切れたときや別の端末で下書きが更新されたときは、入力を残して切り替えを止めます。",
+  "upgrade": "画面を更新してください。",
+  "details": ["破棄の確認中に編集した場合や文字を変換している間も入力を残します。復元するかをまだ選んでいない下書きは消しません。"],
+  "refs": ["mcs/views/local_chat/record_forms.js", "mcs/views/local_chat/contacts.js", "mcs/views/local_chat/editor_drafts.js", "mcs/views/local_chat/homecare.js"]
+}

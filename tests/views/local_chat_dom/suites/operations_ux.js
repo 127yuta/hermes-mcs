@@ -741,6 +741,7 @@ async function checkEditorDraftTransport() {
     assert.equal(await stream.flush(), false);
     stream.change("取り消す入力");
     assert.equal(await stream.clear(), false);
+    assert.equal(await stream.clear({leaving: true}), true, "leaving alone must not retire the unchosen prior draft");
     assert.equal(calls.length, 1);
     const dropping = choice.choose("replace");
     await settle();
@@ -777,6 +778,26 @@ async function checkEditorDraftTransport() {
       assert.equal(states.at(-1), expected);
       assert.deepEqual(calls.map(c => c.op), ["read", "save"]);
     }
+    calls.length = 0;
+    let receiptLost = true;
+    respond = ({op}) => {
+      if (op === "read") return {version: first, value: null};
+      if (op === "save") return {version: second, value: null};
+      if (receiptLost) throw new TypeError("合成の通信断");
+      return {version: third, value: null};
+    };
+    stream = open();
+    await stream.start();
+    stream.change("合成の一時保存");
+    await stream.flush();
+    assert.equal(await stream.clear({leaving: true}), false);
+    receiptLost = false;
+    stream.change("確認前の編集");
+    await runTimers();
+    assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
+    assert.equal(await stream.clear({leaving: true}), true);
+    assert.deepEqual(calls.slice(-2), [{op: "drop", version: second}, {op: "drop", version: second}]);
+    stream.stop();
     calls.length = 0;
     stream = open();
     await stream.start();
