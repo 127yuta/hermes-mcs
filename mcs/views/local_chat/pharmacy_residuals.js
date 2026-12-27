@@ -227,7 +227,7 @@ function residualStepper(form, quantity, name) {
     const button = el("button", delta > 0 ? "＋" : "−", "button", {type: "button",
       "aria-label": name + (delta > 0 ? "を1増やす" : "を1減らす")});
     button.onclick = () => {
-      if (quantity.validity?.badInput) {quantity.focus(); return;}
+      if (quantity.validity?.badInput || (delta < 0 && quantity.value === "")) {quantity.focus(); return;}
       const value = Math.max(0, Number((Number(quantity.value) + delta).toPrecision(15)));
       if (value > 9999) return;
       quantity.value = String(value);
