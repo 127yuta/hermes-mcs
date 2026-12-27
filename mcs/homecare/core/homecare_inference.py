@@ -42,6 +42,8 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
         target = contract.resolve(db, registry, code, cfg, root)
         deadline = time.monotonic() + contract.LIMIT
         if purpose.split is None:
+            if checkpoint is not None and not checkpoint(0, 0):
+                return "stale", None
             return _one(code, purpose, data, target, root, source, deadline)
         # Cloud workers reload the whole source row. Never substitute that row for a part.
         if source is not None or checkpoint is None:

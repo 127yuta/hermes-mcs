@@ -72,6 +72,43 @@ def test_owner_stale_and_audit(world):
     assert w.read(token) == {"state": "gone"}
 
 
+@pytest.mark.parametrize("change,expected", [("cancel", "gone"), ("during_read", "gone"),
+                                              ("revision", "stale"), ("none", "done")])
+def test_single_rechecks_before_worker_launch(world, monkeypatch, change, expected):
+    from dataclasses import replace
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    calls = []
+
+    def run(*args, **kwargs):
+        calls.append(True)
+        return SimpleNamespace(returncode=0, stdout='{"state":"answered","answer":{"ok":true}}')
+
+    def cancel():
+        api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+
+    monkeypatch.setattr(runs.inference, "run_owned", run)
+    purpose = w.registry.inferences["sample.sort"]
+
+    def collect(db, ids):
+        if change == "during_read" and db is not w.db:
+            cancel()
+        return purpose.collect(db, ids)
+
+    w.registry.inferences["sample.sort"] = replace(purpose, collect=collect, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    if change == "cancel":
+        cancel()
+    if change == "revision":
+        w.versions[0] += 1
+    w.queue.pop()()
+    result = w.read(token)
+    assert result["state"] == expected and "total" not in result
+    assert len(calls) == int(change == "none")
+    audit = w.db.execute("SELECT after_json FROM audit_events WHERE kind='inference.result'").fetchall()
+    assert [json.loads(row[0])["state"] for row in audit] == ["cancelled" if expected == "gone" else expected]
+
+
 def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
     w = world
     with pytest.raises(ValueError, match="project_not_allowed"):

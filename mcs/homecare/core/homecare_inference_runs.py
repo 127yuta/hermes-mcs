@@ -314,7 +314,9 @@ class Runs:
                 _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
             except ValueError:
                 return False
-            return revision == job.revision
+            # Cancellation can arrive while the ledger is being read.
+            with self.lock:
+                return not self.closed and job.state == "running" and revision == job.revision
 
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
                              source=job.source, checkpoint=checkpoint)
