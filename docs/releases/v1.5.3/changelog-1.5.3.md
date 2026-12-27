@@ -80,6 +80,11 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 施設情報に夜間の看護体制とMCS上の所属名を登録
+
+- 登録した所属名から投稿者や患者を自動で紐付けることはありません。連絡先の選択、通知、外部送信、既読の扱いは変わりません。
+- 根拠: #571、mcs/homecare/core/migrations/0082_facility_shifts.sql、mcs/homecare/core/homecare_facilities.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/facilities.js
+
 #### 協力薬局への依頼に届いた返信が別の代行案件に反映される問題を修正
 
 - 初回の取り込み時と職員が患者の部屋を確認した後の両方で、返信先の投稿と案件の対応を照合します。
