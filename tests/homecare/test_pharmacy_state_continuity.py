@@ -158,3 +158,31 @@ def test_a_later_basis_from_an_inaccessible_room_never_replaces_a_visible_choice
         world.write(group, "baseline", "withdrawn", {}, "以前の画面からの再送")
     _reported(world)
     assert world.read()["baselines"][0]["active"]["scope"]["basis"] == {"text": "持参"}
+
+
+def test_brief_retains_the_visible_observation_after_its_comparison_post_disappears(db):
+    from types import SimpleNamespace
+
+    import pharmacy_state_review
+    from state_review_testkit import home_case, home_save
+
+    world = World(db)
+    values = dict(home_case(world), observed_at="2026-12-23T18:00", timing="evening", result="empty")
+    home_save(world, values)
+    world.posts = [observation(3, "2026-12-23", "合成の投稿本文", item="medication")]
+    world.confirm(3, values["observed_at"], "設置済み", "family", target="合成錠 1錠 合成用法", scene="dinner",
+                  role="check", place=values["place"], informant="家族", condition="カレンダー",
+                  starts_on=values["starts_on"], ends_on=values["ends_on"], scale="", unit="", denominator="")
+    pair, = world.read()["pairs"]
+    world.write(pair, "resolve", "corrected", {}, "合成の整理理由")
+    world.posts.clear()
+    ctx = SimpleNamespace(allowed=world.allowed, care_events=world.reader)
+    brief = dict(snapshot=world.snapshot)
+    pharmacy_state_review.supplement(db, ctx, world.patient, {"project_id": 11}, brief)
+    remaining, = brief["state_comparison"]["items"]
+    assert remaining["counterpart_missing"] and remaining["source"]["kind"] == "observation"
+    assert "合成の投稿本文" not in str(brief) and "合成の整理理由" not in str(brief)
+    homecare_links.unlink(db, world.patient, 11, actor=world.actor)
+    homecare_links.link(db, world.patient, 11, actor=world.actor)
+    pharmacy_state_review.supplement(db, ctx, world.patient, {"project_id": 11}, brief)
+    assert not brief["state_comparison"]["items"]

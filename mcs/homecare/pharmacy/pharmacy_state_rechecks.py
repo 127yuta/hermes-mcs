@@ -5,7 +5,7 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 from mcs_util import payload_hash
-from pharmacy_state_comparisons import moment, source_identity
+from pharmacy_state_comparisons import moment, post_replacements, source_identity
 
 _REASONS = {"closed": "通所休業のため持参先を確認", "change": "支援者の変更に伴う役割の確認",
             "absent": "支援者不在時の分担を確認", "away": "外泊先での支援を確認",
@@ -30,19 +30,39 @@ def applies(row, event):
     return event["kind"] != "closed" or c["role"] == "carry"
 
 
-def _scopes(items, events):
-    # A corrected source can still need the same checks. Never copy its prior confirmation into the view.
-    previous = {}
-    for event in events:
-        if event["kind"] == "confirm":
-            previous.setdefault((source_identity(event["sources"][0]), event["item"]), event["scope"])
+def prior_scopes(items, confirmations):
+    """A post edition may contain several drugs. Never spread a check to sibling facts."""
+    if not confirmations:
+        return {}
+    by_source = defaultdict(dict)
+    for event in confirmations:
+        source, = event["sources"]
+        key = (source_identity(source), event["item"])
+        by_source[key].setdefault(source["fact_id"], event)
+    single = post_replacements(items)
+    result = {}
+    for row in items:
+        source = row["source"]
+        key = (source_identity(source), row["item"])
+        prior = by_source.get(key)
+        if not prior:
+            continue
+        event = prior.get(source["fact_id"])
+        # A correction can change the fact itself. Require an unambiguous replacement on both sides.
+        if not event and key in single and len(prior) == 1:
+            event = next(iter(prior.values()))
+        if event and any(event["sources"][0][field] != source[field] for field in ("source_version", "revision")):
+            result[row["key"]] = event["scope"]
+    return result
+
+
+def _scopes(items, prior):
+    # Use the former scope for detecting pending reasons only. Never put it back in the response.
     for row in items:
         if row["confirmation"]:
             yield row, row
-        elif row["needs_review"]:
-            scope = previous.get((source_identity(row["source"]), row["item"]))
-            if scope:
-                yield row, dict(row, confirmation=scope)
+        elif row["needs_review"] and row["key"] in prior:
+            yield row, dict(row, confirmation=prior[row["key"]])
 
 
 def _targets(scopes, event):
@@ -57,11 +77,11 @@ def _targets(scopes, event):
         yield sorted((row for stamp, row in candidates if stamp == latest), key=lambda row: row["key"])
 
 
-def pending(items, periods, events):
+def pending(items, periods, events, prior):
     resolved = {e["subject_key"] for e in events if e["kind"] == "review"}
     today = homecare_visits.site_today()
     checks = []
-    scopes = list(_scopes(items, events)) if periods else []
+    scopes = list(_scopes(items, prior)) if periods else []
     for event in periods:
         if event["kind"] not in _REASONS:
             continue

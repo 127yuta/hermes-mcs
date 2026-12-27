@@ -57,3 +57,28 @@ def test_planned_even_when_overdue_is_not_an_observed_event(db, monkeypatch):
             world.write(check, "review", "rechecked", {}, "実施の推定は不可")
     life_change(world, "closed", existing=planned, status="cancelled")
     assert not world.read()["reviews"]
+
+
+def test_recheck_never_uses_another_drug_from_the_same_post_or_page(db):
+    from state_review_testkit import conditions
+
+    world = World(db)
+    world.posts = [observation(1, text="合成薬" + drug, item="medication") for drug in ("A", "B")]
+    for source, label in zip(world.posts, ("a", "b"), strict=True):
+        source["source"]["fact_id"] = label
+    first = next(r for r in world.read()["items"] if r["source"]["fact_id"] == "a")
+    world.write(first, "confirm", "direct", conditions(first["observed_day"], "持参", target="合成薬A",
+                                                      role="carry", scene="daycare"))
+    life_change(world, "closed")
+    for edition in (1, 2):
+        if edition == 2:
+            for post in world.posts:
+                post["source"].update(revision=edition, source_version="合成の改版")
+            world.posts.reverse()
+        data = world.read()
+        a, b = sorted(data["items"], key=lambda r: r["text"])
+        assert a["needs_review"] is (edition == 2)
+        assert not b["needs_review"] and not b.get("recheck") and b["confirmation"] is None
+        check, = data["reviews"]
+        assert check["rows"] == [a["key"]]
+        assert check["status"] == ("due" if edition == 1 else "stale")

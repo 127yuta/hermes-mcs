@@ -6,6 +6,7 @@ import time
 
 import homecare_links
 import homecare_records as records
+import homecare_scope
 import homecare_visits
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
@@ -133,8 +134,7 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
 def _material(db, patient, ctx, *, observations=None, first=False):
     data, events, links = _sources(db, patient, ctx, observations=observations, first=first)
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
-    prior = {(r["kind"], r["row_key"], r["source_id"], r["link"], e["item"]) for e in confirmed.values()
-             for r in e["sources"]}
+    prior = rechecks.prior_scopes(data["items"], confirmed.values())
     for row in data["items"]:
         source = row["source"]
         event = confirmed.get(row["key"])
@@ -142,22 +142,23 @@ def _material(db, patient, ctx, *, observations=None, first=False):
             row["confirmation"] = dict(event["scope"], method=event["decision"], method_label=_METHODS[event["decision"]],
                                        actor=event["actor"], actor_name=event["actor_name"], at=event["created_at"])
             row["version"] = event["version"] + 1
-        elif (source["kind"], source["row_key"], source["source_id"], source["link"], row["item"]) in prior:
+        elif row["key"] in prior:
             row["needs_review"] = True
     data["items"].sort(key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0, row["key"]), reverse=True)
-    witnesses.cancelled_pairs(db, patient, data["items"], events, rooms=data["rooms"], links=links, status=data["status"])
+    successors = witnesses.cancelled_pairs(db, patient, data["items"], events, rooms=data["rooms"],
+                                            links=links, status=data["status"])
     # Keep adjacency over the full sequence. Without any human decisions only witnessed
     # observations can conflict. Never cut off a past decision or a pending comparison.
     visible = None
     if first and not events and len(data["items"]) > 20:
         visible = {row["key"] for row in data["items"][:20]}
         visible.update(row["key"] for row in data["items"] if "witness" in row)
-    pairs = comparisons.comparisons(data["items"], events, visible=visible)
+    pairs = comparisons.comparisons(data["items"], events, visible=visible, successors=successors)
     previous = data.pop("previous", {})
     if previous:
         pairs = [pair for pair in pairs if previous[pair["rows"][1]] == pair["rows"][0]]
     data.update(pairs=pairs, conflicts=[pair for pair in pairs if pair["pending"]])
-    data["reviews"] = rechecks.pending(data["items"], data["periods"], events)
+    data["reviews"] = rechecks.pending(data["items"], data["periods"], events, prior)
     disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
     for row in data["items"]:
         row["disputed"] = row["key"] in disputed
@@ -181,8 +182,19 @@ def summary(db, patient, ctx, *, observations=None):
     return {k: data[k] for k in ("status", "conflicts", "reviews", "changes")}
 
 
-def read(db, params, ctx):
+def _patient(db, params, signed_in):
     patient = records.record_id(params.get("patient"))
+    actor = records.record_id(params["actor"]) if params.get("actor") is not None else signed_in
+    if signed_in is not None and actor != signed_in:
+        raise ValueError("actor_required")
+    visible = homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor)
+    if visible is not None and patient not in visible:
+        raise ValueError("bad_scope")
+    return patient
+
+
+def read(db, params, ctx):
+    patient = _patient(db, params, (getattr(ctx, "actor_context", None) or {}).get("staff_id"))
     if "detail" in params or "history" in params:
         detail = params.get("detail")
         if "detail" in params and (not isinstance(detail, str) or len(detail) != 64):
@@ -222,8 +234,6 @@ def read(db, params, ctx):
 def _first(data):
     """Keep every live comparison and outstanding reason, plus the latest twenty observations."""
     used = {row["key"] for row in data["items"][:20]}
-    used.update(row["key"] for row in data["items"] if row.get("needs_review")
-                or row.get("counterpart_cancelled") or row.get("counterpart_missing"))
     used.update(_references(data))
     data["items"] = [row for row in data["items"] if row["key"] in used]
     data["pairs"] = [pair for pair in data["pairs"] if all(key in used for key in pair["rows"])]
@@ -264,11 +274,14 @@ def supplement(db, ctx, patient, channel, data):
 
 def _references(data):
     used = {key for pair in data["pairs"] if pair["pending"] for key in pair["rows"]}
+    used.update(row["key"] for row in data["items"] if row.get("needs_review")
+                or row.get("counterpart_cancelled") or row.get("counterpart_missing"))
     used.update(key for check in data["reviews"] for key in check["rows"])
     for group in data["baselines"]:
         if group["active"]:
             used.update(r["key"] for r in group["active"]["scope"]["observations"])
     used.update(c["current"] for c in data["changes"])
+    used.update(key for c in data["changes"] for key in c.get("undated", ()))
     return used
 
 
@@ -314,12 +327,12 @@ def write(db, body, op, ctx):
                 or ctx.staff_id is not None and (type(ctx.staff_id) is not int or ctx.staff_id != ctx.actor)):
             raise ValueError("actor_required")
         require_pharmacist(db, ctx.actor, ctx.registry)
-        bad = records.unknown_fields(body, ("patient", "actor", "key", "expected_version", "decision", "reason", "values"))
+        bad = records.unknown_fields(body, ("patient", "actor", "scope", "key", "expected_version", "decision", "reason", "values"))
         kind = op.removeprefix("state.")
         reason = records.text_field(body, bad, "reason", 500, required=kind != "confirm")
         if bad:
             raise records.InvalidFields(bad)
-        patient = records.record_id(body.get("patient"))
+        patient = _patient(db, body, ctx.actor)
         data, _ = _material(db, patient, ctx)
         if not data["available"]:
             raise Conflict("version_conflict")

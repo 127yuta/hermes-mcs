@@ -61,3 +61,33 @@ def test_missing_ranges_and_stale_actor_do_not_create_confirmations(db):
     for sql in ("UPDATE pharmacy_state_reviews SET actor=actor", "DELETE FROM pharmacy_state_reviews"):
         with pytest.raises(sqlite3.IntegrityError, match="append_only"):
             db.execute(sql)
+
+
+def test_assignment_must_still_cover_each_page_and_each_write(db):
+    import homecare_api
+    import homecare_team
+    from state_review_testkit import REGISTRY
+
+    world = World(db)
+    mine = dict(scope="mine", actor=world.actor)
+    assignment = homecare_team.assign(db, REGISTRY, world.patient, world.actor, "pharmacy.primary_pharmacist",
+                                      expected_assignments=[], actor=world.actor)
+    row, = world.read(**mine)["items"]
+    values = conditions(row["observed_day"], "3")
+    world.write(row, "confirm", "self", values, scope="mine")
+    current, = world.read(**mine)["items"]
+    assert world.read(**mine, detail=current["key"])["original"]
+    assert world.read(**mine, history=current["item"])["history"]
+    with pytest.raises(ValueError, match="actor_required"):
+        homecare_api.read(db, "pharmacy/state-review", dict(patient=world.patient, **mine), registry=REGISTRY,
+                          actor_context=dict(auth_method="session", staff_id=world.actor + 1), care_events=world.reader)
+    homecare_team.end(db, REGISTRY, assignment, actor=world.actor)
+    before = db.total_changes
+    for query in ({}, {"detail": current["key"]}, {"history": current["item"]}, {"archive": "1"}):
+        with pytest.raises(ValueError, match="bad_scope"):
+            world.read(**mine, **query)
+    for kind in ("confirm", "review", "resolve", "baseline"):
+        with pytest.raises(ValueError, match="bad_scope"):
+            world.write(current, kind, "self", values, "合成の理由", scope="mine")
+    assert db.total_changes == before
+    assert world.read(scope="all")["items"][0]["confirmation"]["method"] == "self"
