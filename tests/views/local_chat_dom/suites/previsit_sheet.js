@@ -124,18 +124,23 @@ const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answe
   assert.match(content(unknown), /合成の変化/);
 });
 
-const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => {
+const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls, opened}) => {
   const recent = {...LINK, guidance_key: "current", since: LINK.since + 86400,
     since_visit: {...LINK.since_visit, visit_date: "2026-01-11", visit_id: 5}};
   const earlier = {...LINK, guidance_key: "current", from_guidance: true};
   assert.doesNotMatch(content(await show()), /前回の指導記録から/);
   const read = ({compare, section, page}) => {
-    if (compare === "visit") return brief(recent);
+    if (compare === "visit") {
+      const result = brief(recent);
+      result.data.sections[1].head.push("前回の訪問: 1/11");
+      return result;
+    }
     assert.ok(["guidance", "current"].includes(compare));
     const result = brief(earlier);
     result.data.sections[1].head.push("両室とも　前回の訪問: 1/10");
     if (section) result.data = {...result.data, sections: undefined, section,
-      panel: card(section, [row(32, LINK.since, "指導以降の続き")], {page, pages: 2})};
+      panel: card(section, [row(32, LINK.since, "指導以降の続き")],
+        {page, pages: 2, head: ["前回の指導記録: 1/10"]})};
     return result;
   };
   answers["hc/sheet-brief"] = read;
@@ -143,15 +148,23 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   const box = await show();
   assert.match(content(box), /前回の指導記録[\s\S]*1月10日[\s\S]*前回の指導記録より後の依頼[\s\S]*両室とも　前回の指導記録:/);
   await button(box, "次のページ").onclick(); await settle();
-  assert.match(content(box), /指導以降の続き/);
-  await button(box, "前回の訪問から").onclick(); await settle();
-  assert.match(content(box), /1月11日/);
-  assert.doesNotMatch(content(box), /指導以降の続き/);
-  assert.deepEqual(calls.filter(([k]) => k === "hc/sheet-brief").map(([, p]) => p.compare),
-    ["guidance", "current", "visit"]);
+  assert.match(content(box), /前回の指導記録: 1\/10[\s\S]*指導以降の続き/);
+  await box.querySelector('[data-post="32"]').onclick();
+  const [project, message, source] = opened.at(-1);
+  assert.deepEqual([project, message, source.patient, source.room.since_visit.visit_id], [11, 32, 7, 4]);
   assert.equal(calls.filter(([k]) => k === "hc/visit-carryovers").length, 1);
-  await button(box, "前回の指導記録から").onclick(); await settle();
-  await box.querySelector('[data-post="31"]').onclick();
+  const returned = await show({open: false});
+  assert.match(content(returned), /前回の指導記録: 1\/10[\s\S]*指導以降の続き/);
+  assert.equal(document.activeElement, returned.querySelector('[data-post="32"]'));
+  const before = calls.filter(([k]) => k === "hc/visit-carryovers").length;
+  await button(returned, "前回の訪問から").onclick(); await settle();
+  assert.match(content(returned), /1月11日[\s\S]*前回の訪問: 1\/11/);
+  assert.doesNotMatch(content(returned), /指導以降の続き|前回の指導記録: 1\/10/);
+  assert.deepEqual(calls.filter(([k]) => k === "hc/sheet-brief").map(([, p]) => p.compare),
+    ["guidance", "current", "current", "current", "visit"]);
+  assert.equal(calls.filter(([k]) => k === "hc/visit-carryovers").length, before);
+  await button(returned, "前回の指導記録から").onclick(); await settle();
+  await returned.querySelector('[data-post="31"]').onclick();
   answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: recent});
   const resumed = await show({project: undefined, open: false});
   assert.match(content(resumed), /1月10日/);
