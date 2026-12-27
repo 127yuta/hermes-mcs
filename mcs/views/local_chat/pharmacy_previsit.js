@@ -345,7 +345,9 @@ function previsitCarry(patientId, sheet, reload) {
   const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
   const [source] = carry.evidence;
   if (source) {
-    follow.append(el("p", `${visitWhen(source)} ・ ${VISIT_STATUS[source.visit_status]}`, "hc-quiet"));
+    const time = source.actual_start_time ? "実開始 " + source.actual_start_time :
+      source.start_time ? "予定 " + source.start_time : "時刻未登録";
+    follow.append(el("p", [dayLabel(source.visit_date), time, VISIT_STATUS[source.visit_status]].join(" ・ "), "hc-quiet"));
     if (carry.items.length) follow.append(kv(carry.items.map(item =>
       [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
     else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));

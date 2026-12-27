@@ -350,6 +350,22 @@ const checkPrevisitReturnIdentity = () => withCheck(async ({answers, show, calls
   assert.notEqual(document.activeElement, next.querySelector('[data-post="31"]'), "a new snapshot cannot restore the old row");
 });
 
+const checkPrevisitRecordTime = () => withCheck(async ({hc, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const source = {visit_date: "2026-01-10", start_time: "09:00", actual_start_time: "14:30", visit_status: "done"};
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet: {patient_id: 7,
+    prescription_diff: {state: "none", items: [], evidence: []}, carryover: {items: [], evidence: [source]}}});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
+  const record = async () => content((await show()).querySelector(".previsit-carry"));
+  assert.match(await record(), /実開始 14:30/);
+  assert.doesNotMatch(await record(), /09:00/);
+  source.actual_start_time = null;
+  assert.match(await record(), /予定 09:00/);
+  source.start_time = null;
+  assert.match(await record(), /時刻未登録/);
+});
+
 const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
   hc.meta.modules = [{name: "pharmacy"}];
   const sheet = {patient_id: 7, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
@@ -613,6 +629,7 @@ module.exports = [
   collected("previsit latest page and operator", checkPrevisitCurrentPage),
   collected("previsit return requires matching appointment and snapshot", checkPrevisitReturnIdentity),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
+  whenPharmacy(collected("previsit record time", checkPrevisitRecordTime)),
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),

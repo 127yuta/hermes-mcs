@@ -56,6 +56,8 @@ def sheet(db, patient_id, *, diff_only=False):
         carryover = {"items": items, "state": "ok" if items else "empty",
                      "evidence": [{key: record[key] for key in
                                       ("record_id", "visit_id", "visit_date", "start_time", "visit_status", "visit_version", "version")}]}
+        if record["actual_start_time"]:
+            carryover["evidence"][0]["actual_start_time"] = record["actual_start_time"]
     return {"patient_id": patient_id,
             "prescription_diff": diff_section,
             "discharge": pharmacy_discharge.counts(db, patient_id),
