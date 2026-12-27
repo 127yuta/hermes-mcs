@@ -627,6 +627,143 @@ async function checkReportSuggestionNonBlockingCancelAndStates() {
   }
 }
 
+async function checkReportSuggestionVisibility() {
+  const {listeners} = require("../runtime");
+  const saved = {AbortController: sandbox.AbortController, MutationObserver: sandbox.MutationObserver, setTimeout: sandbox.setTimeout};
+  const original = new Set(listeners.visibilitychange), hidden = document.hidden, hc = run("hc"), staff = hc.staff;
+  const watchers = new Set(), timers = [], polls = [];
+  const mine = () => listeners.visibilitychange.filter(listener => !original.has(listener));
+  const tab = value => {document.hidden = value; for (const f of mine()) f();};
+  const observe = () => {for (const f of watchers) f();};
+  const released = () => {
+    assert.equal(watchers.size, 0);
+    assert.deepEqual(mine(), []);
+    polls.length = 0;
+  };
+  try {
+    document.hidden = false;
+    sandbox.AbortController = AbortController;
+    sandbox.MutationObserver = class {
+      constructor(fn) {this.fn = fn;}
+      observe() {watchers.add(this.fn);}
+      disconnect() {watchers.delete(this.fn);}
+    };
+    sandbox.setTimeout = (fn, delay) => delay === 2000 ? timers.push(fn) : saved.setTimeout(fn, delay);
+    await withEditor(async h => {
+      hc.staff = [{staff_id: 1, qualifications: ["pharmacy.pharmacist"]}];
+      hc.meta.ready_inferences = ["pharmacy.report_shorten"];
+      const entry = {item: "points_excerpt", method: "llm_candidate", type: "multiline", paper: "none", label: "残す文"};
+      const report = synthetic({kind: "pharmacy.visit_report", form: [...FORM, entry]});
+      const job = {state: "running", request: 4, run: "sample"};
+      const done = text => ({...job, state: "done", value: {document: report, candidates: {points_excerpt: text}}});
+      h.answers = [report];
+      h.write = async () => job;
+      const read = sandbox.api;
+      sandbox.api = (path, params, options) => path !== "hc/inference-run" ? read(path, params) :
+        new Promise((resolve, reject) => polls.push({params: {...params}, signal: options?.signal, resolve, reject}));
+      const box = await open(h);
+      const pending = button(box, "短縮案を作る").onclick();
+      tab(true); // The start reply arrives after the tab is hidden.
+      await settle();
+      assert.equal(polls.length, 0, "no read of a new run in a hidden tab");
+      tab(false);
+      await settle();
+      assert.equal(polls.length, 1);
+      tab(true);
+      assert.ok(polls[0].signal.aborted);
+      polls[0].resolve(done("合成の旧案"));
+      await settle();
+      assert.equal(h.reads, 1);
+      assert.doesNotMatch(content(box), /合成の旧案/);
+      tab(false);
+      await settle();
+      polls[1].resolve(job);
+      await settle();
+      box.hidden = true;
+      observe();
+      timers.shift()();
+      await settle();
+      assert.equal(polls.length, 2, "a hidden ancestor pauses the next read");
+      box.hidden = false;
+      observe();
+      await settle();
+      polls[2].resolve(done("合成の新案"));
+      await pending;
+      assert.deepEqual(polls.map(p => p.params), Array(3).fill({patient: 3, actor: 1, run: "sample"}));
+      assert.deepEqual(h.posts, [["document.suggest", {id: 12}]]);
+      assert.match(content(box), /合成の新案/);
+      released();
+      box.remove();
+
+      // A hidden reader must not strand a manual cancellation or revive it on return.
+      const stopped = await open(h);
+      const wait = button(stopped, "短縮案を作る").onclick();
+      await settle();
+      tab(true);
+      polls[0].reject(new Error("照会の中断"));
+      await settle();
+      assert.equal(h.posts.length, 2);
+      button(stopped, "やめる").click();
+      await wait;
+      tab(false);
+      assert.equal(polls.length, 1);
+      released();
+      assert.deepEqual(h.posts.slice(2), [["inference.cancel", {patient: 3, run: job.run}]]);
+      stopped.remove();
+
+      // The document version is checked after a completed run. A hidden response cannot draw an old choice.
+      const final = await open(h);
+      const verify = button(final, "短縮案を作る").onclick();
+      await settle();
+      let release;
+      h.pending = new Promise(resolve => {release = resolve;});
+      const before = h.reads;
+      polls[0].resolve(done("前の書面の案"));
+      await settle();
+      assert.equal(h.reads, before + 1);
+      tab(true);
+      release();
+      await settle();
+      assert.doesNotMatch(content(final), /前の書面の案/);
+      h.answers = [{...report, version: report.version + 1}];
+      tab(false);
+      await verify;
+      assert.equal(h.reads, before + 2);
+      assert.match(content(final), /文書が変わりました/);
+      assert.doesNotMatch(content(final), /前の書面の案/);
+      released();
+      final.remove();
+
+      // Even if an abandoned request delivers a late success, it used one of the 110 reads.
+      const limit = await open(h);
+      const untilLimit = button(limit, "短縮案を作る").onclick();
+      await settle();
+      tab(true);
+      tab(false);
+      polls[0].resolve(done("表示してはいけない案"));
+      await settle();
+      for (let i = 1; i < 110; i++) {
+        polls[i].resolve(job);
+        await settle();
+        assert.equal(timers.length, 1);
+        timers.shift()();
+        await settle();
+      }
+      assert.equal(polls.length, 110);
+      await untilLimit;
+      assert.deepEqual(h.posts.slice(3).map(([op]) => op), ["document.suggest", "document.suggest", "inference.cancel"]);
+      assert.doesNotMatch(content(limit), /表示してはいけない案/);
+      released();
+      limit.remove();
+    });
+  } finally {
+    document.hidden = hidden;
+    hc.staff = staff;
+    Object.assign(sandbox, saved);
+    for (const fn of mine()) document.removeEventListener("visibilitychange", fn);
+  }
+}
+
 async function checkEditorKeepsQualifiedItemsToQualifiedStaff() {
   const savedStaff = run("hc.staff");
   const item = {item: "message", label: "一番伝えたいこと", group: "", type: "multiline", required: false, choices: [],
@@ -3958,6 +4095,7 @@ module.exports = [
   whenPharmacy(each(checkReportSuggestion)),
   whenPharmacy(each(checkReportSuggestionRetryAndBatch)),
   whenPharmacy(each(checkReportSuggestionNonBlockingCancelAndStates)),
+  whenPharmacy(each(checkReportSuggestionVisibility)),
   each(checkEditorKeepsQualifiedItemsToQualifiedStaff),
   each(checkEditorSavesOnlyChanges),
   each(checkEditorKeepsInputOnConflict),

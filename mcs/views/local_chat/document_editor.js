@@ -127,10 +127,57 @@ function refreshDocumentConfirmation(record, source = null) {
   }
 }
 
+// Visibility invalidates only an in-flight read. The job can still be running on another screen.
+function documentSuggestionReader(panel, valid) {
+  const reads = panelReads();
+  let wake = null;
+  const shown = () => {
+    if (document.hidden) return false;
+    for (let node = panel; node; node = node.parentElement) {
+      if (node.hidden || node.inert || (node.tagName === "DETAILS" && !node.open)) return false;
+    }
+    return true;
+  };
+  const changed = () => {
+    const active = valid(), visible = shown();
+    if (!active || !visible) reads.cancel();
+    if (!active || visible) wake?.();
+  };
+  const observer = typeof MutationObserver === "function" ? new MutationObserver(changed) : null;
+  for (let node = panel; node; node = node.parentElement) {
+    observer?.observe(node, {childList: true, attributes: true, attributeFilter: ["hidden", "inert", "open"]});
+  }
+  document.addEventListener("visibilitychange", changed);
+  return {
+    async read(get) {
+      while (valid()) {
+        if (!shown()) {
+          await new Promise(resolve => {wake = resolve;});
+          wake = null;
+          continue;
+        }
+        const check = reads.begin(shown);
+        try {
+          const data = await get(check.signal);
+          if (check.current()) return data;
+        } catch (error) {
+          if (check.current()) throw error;
+        }
+      }
+    },
+    close() {
+      document.removeEventListener("visibilitychange", changed);
+      observer?.disconnect();
+      reads.cancel();
+      wake?.();
+    }
+  };
+}
+
 // Opens document `documentId` of the patient shown now. Answers that arrive after the patient, the operator or the
 // editor itself changed are dropped. Returns the editor's node; it reads by itself. `onChanged` is called when a save
 // or an operation has changed the document, so a list beside it can read again.
-function documentEditor(documentId, {patientId, read = params => api("hc/document", params), onChanged = null} = {}) {
+function documentEditor(documentId, {patientId, read = (params, options) => api("hc/document", params, options), onChanged = null} = {}) {
   const box = el("section", null, "document-editor actor-restricted", {"aria-label": "文書"});
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
   let actor = hc.actor;
@@ -155,10 +202,13 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
     if (focus && origin?.isConnected && origin !== document.body && !box.contains(origin)) focus = null;
     const follow = focus && watchActionFocus(origin, {reading: true});
     box.replaceChildren(el("p", "文書を読み込んでいます…", "hc-quiet", {role: "status"}), ...(kept ? [kept] : []));
+    const reader = suggestion && documentSuggestionReader(box, current);
     let record;
     try {
-      ({record} = await read({id: documentId}));
+      // Recheck the document version if the editor was hidden before the choices could be drawn.
+      const data = reader ? await reader.read(signal => read({id: documentId}, {signal})) : await read({id: documentId});
       if (!current()) return;
+      record = data.record;
       if (!belongs(record)) throw new Error("表示を始めた後に文書の対象が変わりました。");
     } catch (error) {
       if (current()) {
@@ -167,6 +217,7 @@ function documentEditor(documentId, {patientId, read = params => api("hc/documen
       }
       return;
     } finally {
+      reader?.close();
       if (follow && !follow()) focus = null;
     }
     draw(record, focus, {kept, suggestion: stillAllowed?.() ? suggestion : null});
@@ -555,10 +606,12 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
     });
     const choiceControls = [];
     if (hc.meta?.ready_inferences?.includes(definition.purpose)) {
-      let suggestGen = 0, activeRun = null;
+      let suggestGen = 0, activeRun = null, watcher = null;
       const request = button("短縮案を作る");
       const stop = el("button", "やめる", "text-button", {type: "button", hidden: true});
       const finishSuggest = () => {
+        watcher?.close();
+        watcher = null;
         activeRun = null;
         request.disabled = false;
         for (const control of choiceControls) control.disabled = false;
@@ -605,18 +658,26 @@ function documentOperations(live, {action, readFresh, belongs, load, onDetached,
           if (!stillWaiting()) {cancelRun(job?.run); return;}
           if (job.state !== "running" || !job.run) {status.textContent = suggestProblem(job.state); return;}
           activeRun = job.run;
-          for (let i = 0; i < 110; i++) {
-            const result = await api("hc/inference-run", {patient, actor, run: job.run});
+          watcher = documentSuggestionReader(panel, () => gen === suggestGen && current() && inScope() && !dirty());
+          const reader = watcher;
+          // An aborted read also counts. Hiding the editor must not reset the limit or resubmit the job.
+          let attempts = 0;
+          const poll = signal => {
+            if (attempts >= 110) return null;
+            attempts++;
+            return api("hc/inference-run", {patient, actor, run: job.run}, {signal});
+          };
+          while (true) {
+            const result = await reader.read(poll);
             if (gen !== suggestGen) return;
             if (!stillWaiting()) {cancelRun(job.run); return;}
+            if (!result) break;
             if (result.state === "done" && job.request === result.request && result.run === job.run) {
               activeRun = null;
               return load({focus: "heading", suggestion: result.value});
             }
             if (result.state !== "running") {status.textContent = suggestProblem(result.state); return;}
             await new Promise(resolve => setTimeout(resolve, 2000));
-            if (gen !== suggestGen) return;
-            if (!stillWaiting()) {cancelRun(job.run); return;}
           }
           cancelRun(job.run);
           status.textContent = "今は短縮案を作れません。";
