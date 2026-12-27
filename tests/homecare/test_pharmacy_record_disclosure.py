@@ -326,3 +326,68 @@ def test_duplicate_sentences_are_not_both_released_as_the_other_copy(world):
     assert all(row["restricted"] and row["uncertain"] for row in rows)
     assert not evidence.shareable(db, key, patient, "physician", {"consultation": line})
     assert evidence.shareable(db, key, patient, "physician", {"consultation": ""})
+
+
+def test_replacing_a_classified_draft_finding_keeps_only_the_new_findings_in_both_reports(world):
+    import pharmacy_hearing_origins as origins
+    from homecare_store import transaction
+    from pharmacy_records_reports import confirm_tx, correct_tx, update_tx
+    from test_pharmacy_visit_report import RECORD
+
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    world.coverage()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    first, second = "合成の私事Ａ", "合成の内情Ｂ"
+    original = f"{first}。\n{second}。"
+    updated = "合成の新しい確認結果。"
+    key = world.record(visit, confirm=False, patient_specific=original)["record_id"]
+    src = next(s for s in sources(db, patient, vid)["sources"] if s["field"] == "patient_specific")
+    fact, = post(db, actor, patient, vid, facts=[select(src, 0, len(original), purposes=["record"])])
+    with transaction(db):
+        update_tx(db, key, dict(RECORD, patient_specific=updated), expected_version=1, actor=actor)
+        confirm_tx(db, kit.REGISTRY, key, expected_version=2, actor=actor)
+    for relation in ("physician", "caremanager"):
+        doc = world.generate(world.open(visit, relation))
+        assert not doc["missing"] and doc["values"]["patient_specific"] == updated
+        world.confirm(doc)
+    saved, = db.execute("SELECT after_json FROM audit_events WHERE kind='pharmacy.hearing.save' AND entity_id=?", (fact,))
+    assert all(word not in saved[0] for word in (first, second, updated))
+    assert not db.execute("SELECT 1 FROM pharmacy_visit_record_revisions WHERE record_id=?", (key,)).fetchone()
+    # Older installations have no proof that the original draft wording is gone.
+    held, = origins.classified(db, [key])
+    legacy_row = dict(held, draft_spans=None)
+    match, = origins.protected([legacy_row], {"patient_specific": updated})
+    assert match[1:] == ("patient_specific", [[0, len(updated)]], True)
+    with transaction(db):
+        corrected = correct_tx(db, key, dict(RECORD, patient_specific="合成の内 情B。" + updated + first + "。"),
+                               reason="合成の訂正", expected_version=3, actor=actor)
+    assert evidence.report_fields(db, key, corrected)["patient_specific"] == updated
+
+
+def test_later_classification_of_different_words_does_not_block_an_earlier_report(world):
+    import homecare_document_review as review
+    from homecare_store import transaction
+    from pharmacy_records_reports import correct_tx
+    from test_pharmacy_reuse import impacts
+    from test_pharmacy_visit_report import RECORD
+
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    world.coverage()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    key = world.record(visit, consultation=SAFE)["record_id"]
+    doc = world.confirm(world.generate(world.open(visit, "physician")))
+    with transaction(db):
+        correct_tx(db, key, dict(RECORD, consultation=QUOTE), reason="合成の訂正", expected_version=2, actor=actor)
+    src = next(s for s in sources(db, patient, vid)["sources"] if s["field"] == "consultation")
+    post(db, actor, patient, vid, facts=[select(src, 0, len(QUOTE), purposes=["record"])])
+    assert not impacts(db, actor, patient, visit=vid, version=visit["version"])
+    checks = review.read(db, kit.REGISTRY, doc["document_id"], 1)
+    assert {issue["kind"] for issue in checks["issues"]} == {"source_changed"}
+    output = write(world, "document.output", **output_entry(doc),
+                   expected_check=checks["digest"], checked={"kinds": ["source_changed"]})
+    assert output["values"]["consultation"] == SAFE
+    assert shorten.collect(db, {"id": key})[0].get("consultation", "") == ""

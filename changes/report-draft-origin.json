@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "聞き取りの発言を訂正した前後の報告書を区別",
+  "summary": "訪問記録の下書きで選んだ発言を別の確認結果に書き換えると、医師用とケアマネジャー用の報告書に新しい結果が載ります。訂正後に別の発言を登録しても、その発言を含まない過去の報告書を点検して出力できます。",
+  "upgrade": "更新前の下書きで選んだ発言が残っているか確かめられない場合は、引き続きその欄を自動転記できません。",
+  "details": [
+    "訪問記録の下書きから発言を登録するときに、選んだ部分の長さと照合用の値を文ごとに監査記録へ残します。発言の本文は複製しません。",
+    "元の発言が残る文は自動転記や短縮の対象から外します。宛先別の採用と出力前の点検は引き続き必要です。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_hearing_origins.py",
+    "mcs/homecare/pharmacy/pharmacy_hearings.py",
+    "tests/homecare/test_pharmacy_record_disclosure.py"
+  ]
+}

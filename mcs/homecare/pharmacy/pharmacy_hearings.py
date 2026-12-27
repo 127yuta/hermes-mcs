@@ -351,8 +351,10 @@ def _append(db, ctx, patient, visit, values, original=None):
     ident = db.execute(f"INSERT INTO {_TABLE} ({','.join(data)}) VALUES ({','.join('?' for _ in data)})",
                        tuple(data.values())).lastrowid
     event = "withdraw" if withdrawal else "save"
-    audit(db, ctx.actor, "pharmacy.hearing." + event, ident, None,
-          {k: data[k] for k in ("patient_id", "visit_id", "version", "supersedes", "supplements", "withdrawn")})
+    details = {k: data[k] for k in ("patient_id", "visit_id", "version", "supersedes", "supplements", "withdrawn")}
+    if not withdrawal:
+        details.update(origins.draft_spans(data, original))
+    audit(db, ctx.actor, "pharmacy.hearing." + event, ident, None, details)
     return ident
 
 
