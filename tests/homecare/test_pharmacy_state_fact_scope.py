@@ -1,7 +1,15 @@
 """#1591。確認した薬と同じ投稿にある別の薬を、訂正後も区別する。"""
+from types import SimpleNamespace
+from unittest import TestCase
+
 import pytest
 
-from state_review_testkit import World, conditions, home_case, home_save, life_change, observation
+import homecare_api
+import homecare_links
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_onsite_sources as onsite
+from state_review_testkit import REGISTRY, World, conditions, home_case, home_save, life_change, observation
 
 
 def _drug(name, revision=1):
@@ -94,3 +102,112 @@ def test_resolution_tracks_a_changed_fact_only_when_both_editions_are_unambiguou
     assert revised["pending"] and "再確認" in revised["reason"] and "resolution" not in revised
     world.posts.append(_drug("B", 2))
     assert not any(p["pending"] for p in world.read()["pairs"])
+
+
+def _reopened_a(world):
+    data = world.read()
+    assert not any(r.get("counterpart_missing") for r in data["items"])
+    a, b = (next(r for r in data["items"] if r["source"]["fact_id"] == name) for name in "AB")
+    assert a["needs_review"] and not a["confirmation"]
+    assert not b["needs_review"] and not b["confirmation"]
+    pair, = [p for p in data["pairs"] if p["pending"]]
+    assert a["key"] in pair["rows"] and b["key"] not in pair["rows"]
+    assert "再確認" in pair["reason"] and "resolution" not in pair
+    return a
+
+
+def _confirm_again(world, row):
+    world.write(row, "confirm", "direct", conditions("2026-01-03T08:00", "あり", target="合成薬A",
+                                                     scale="", unit="", denominator=""))
+
+
+@pytest.mark.parametrize("names", ["AB", "BA"])
+@pytest.mark.parametrize("physical", [False, True])
+def test_newer_resolution_cannot_turn_a_sibling_into_the_old_counterpart(db, names, physical):
+    world = _resolve_drug_pair(db, "A", physical=physical)
+    visit = homecare_visits.create(db, REGISTRY, dict(patient_id=world.patient, staff_id=world.actor,
+                                   kind="pharmacy.home_visit", visit_date="2026-12-24"), actor=world.actor)
+    ctx = SimpleNamespace(allowed=world.allowed, care_events=world.reader)
+    other = world.posts[1:]
+    world.posts = [_drug(name, 2) for name in names] + other
+    _confirm_again(world, _reopened_a(world))
+    pair, = [p for p in world.read()["pairs"] if p["pending"]]
+    world.write(pair, "resolve", "corrected", {}, "合成の再整理")
+    assert not any(p["pending"] for p in world.read()["pairs"])
+
+    world.posts = [_drug("B", 3), *other]
+    before = db.total_changes
+    for data in (world.read(), world.read(archive="1")):
+        assert not any(p["pending"] for p in data["pairs"])
+        remaining, = [r for r in data["items"] if r.get("counterpart_missing")]
+        assert remaining["source"]["fact_id"] != "B" and "合成の再整理" not in str(data)
+    questions, missing, support = onsite.material(db, world.patient, visit, ctx)
+    assert not missing and not support["conflicts"]
+    assert not any(q.get("support_kind") == "conflicts" for q in questions.values())
+
+    world.posts = [_drug(name, 4) for name in reversed(names)] + other
+    _reopened_a(world)
+    questions, missing, support = onsite.material(db, world.patient, visit, ctx)
+    assert not missing and len(support["conflicts"]) == 1
+    assert sum(q.get("support_kind") == "conflicts" for q in questions.values()) == 1
+    assert db.total_changes == before
+    world.allowed.clear()
+    with TestCase().assertRaisesRegex(ValueError, "project_not_allowed"):
+        world.read()
+
+
+def test_confirmation_alone_blocks_fallback_across_a_multi_fact_edition(db):
+    world = _resolve_drug_pair(db, "A")
+    other = world.posts[1]
+    world.posts = [_drug("A", 2), _drug("B", 2), other]
+    _confirm_again(world, _reopened_a(world))
+    world.posts = [_drug("B", 3), other]
+    assert not any(p["pending"] for p in world.read()["pairs"])
+
+
+def test_resolution_alone_blocks_inheriting_a_confirmation_but_not_an_explicit_new_check(db):
+    world = _resolve_drug_pair(db, "A")
+    other = world.posts[1]
+
+    def same_name(revision):
+        return dict(_drug("B", revision), text="合成薬A", profession="介護職")
+
+    world.posts = [_drug("A", 2), same_name(2), other]
+    pair, = [p for p in world.read()["pairs"] if p["pending"]]
+    world.write(pair, "resolve", "unresolved", {}, "合成の未解決")
+    unresolved, = [p for p in world.read()["pairs"] if p["pending"]]
+    assert unresolved["resolution"]["decision"] == "unresolved"
+    world.posts = [same_name(3), other]
+
+    def current():
+        data = world.read()
+        assert not any(p["pending"] for p in data["pairs"])
+        assert "合成の未解決" not in str(data)
+        return next(r for r in data["items"] if r["source"]["fact_id"] == "B")
+
+    b = current()
+    assert not b["needs_review"] and not b["confirmation"]
+    world.write(b, "confirm", "direct", conditions("2026-01-03T08:00", "あり", target="合成薬A", scene="dinner",
+                                                   scale="", unit="", denominator=""))
+    assert current()["confirmation"]["scene"] == "dinner"
+    world.posts[0] = same_name(4)
+    b = current()
+    assert b["needs_review"] and not b["confirmation"]
+
+
+def test_relinked_room_and_a_different_signed_in_actor_cannot_recover_a_prior_resolution(db):
+    world = _resolve_drug_pair(db, "A")
+    world.posts[:1] = [_drug("A", 2), _drug("B", 2)]
+    _reopened_a(world)
+    actor = kit.staff(db, world.actor, name="合成の別担当", codes=("pharmacy.pharmacist",))["staff_id"]
+    with TestCase().assertRaisesRegex(ValueError, "actor_required"):
+        homecare_api.read(db, "pharmacy/state-review", {"patient": world.patient, "actor": world.actor},
+                          registry=REGISTRY, allowed=world.allowed, care_events=world.reader,
+                          actor_context={"auth_method": "session", "staff_id": actor})
+    homecare_links.unlink(db, world.patient, 11, actor=world.actor)
+    world.patient = kit.patient(db, world.actor)["patient_id"]
+    homecare_links.link(db, world.patient, 11, actor=actor)
+    data = world.read()
+    assert not any(p["pending"] or "resolution" in p for p in data["pairs"])
+    assert not any(r["needs_review"] or r["confirmation"] or r.get("counterpart_missing") for r in data["items"])
+    assert not world.read(history="medication")["history"]

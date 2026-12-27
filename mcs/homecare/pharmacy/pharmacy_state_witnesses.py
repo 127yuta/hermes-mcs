@@ -66,18 +66,14 @@ def _published_room(source, rooms, links):
 
 def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
     """Mark visible counterparts and return only replacements present in the authorized view."""
-    events = [event for event in events if event["kind"] == "resolve"]
-    if not events:
+    resolutions = [event for event in events if event["kind"] == "resolve"]
+    if not resolutions:
         return {}
-    latest = _successors(db, patient, events)
+    latest = _successors(db, patient, resolutions)
     current = {row["source"]["source_id"]: row for row in items if "witness" in row}
     successors = {old: current[new] for old, new in latest.items() if new in current}
-    by_key = {row["key"]: row for row in items}
-    posts = comparisons.post_replacements(items)
-    for event in events:
-        sources = event["sources"]
-        found = comparisons.prior_rows(event, by_key, successors, posts)
-        missing = [s for row, s in zip(found, sources, strict=True) if not row]
+    for event, found in comparisons.prior_pairs(items, events, successors):
+        missing = [s for row, s in zip(found, event["sources"], strict=True) if not row]
         if len(missing) != 1:
             continue
         source, = missing

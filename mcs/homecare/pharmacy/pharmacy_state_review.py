@@ -148,7 +148,7 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
 def _material(db, patient, ctx, *, observations=None, first=False):
     data, events, links = _sources(db, patient, ctx, observations=observations, first=first)
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
-    prior = rechecks.prior_scopes(data["items"], confirmed.values())
+    prior = rechecks.prior_scopes(data["items"], events)
     for row in data["items"]:
         source = row["source"]
         event = confirmed.get(row["key"])

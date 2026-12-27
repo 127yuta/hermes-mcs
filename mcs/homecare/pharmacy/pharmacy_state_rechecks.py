@@ -5,7 +5,7 @@ import homecare_records as records
 from homecare_store import Conflict
 import homecare_visits
 from mcs_util import payload_hash
-from pharmacy_state_comparisons import moment, post_replacements, replacement, source_identity
+from pharmacy_state_comparisons import moment, post_replacements, prior_decisions, replacement, source_identity
 
 _REASONS = {"closed": "通所休業のため持参先を確認", "change": "支援者の変更に伴う役割の確認",
             "absent": "支援者不在時の分担を確認", "away": "外泊先での支援を確認",
@@ -30,15 +30,16 @@ def applies(row, event):
     return event["kind"] != "closed" or c["role"] == "carry"
 
 
-def prior_scopes(items, confirmations):
+def prior_scopes(items, events):
     """A post edition may contain several drugs. Never spread a check to sibling facts."""
-    if not confirmations:
-        return {}
     by_source = defaultdict(dict)
-    for event in confirmations:
-        source, = event["sources"]
-        key = (source_identity(source), event["item"])
-        by_source[key].setdefault(source["fact_id"], event)
+    for event, eligible in prior_decisions(events):
+        if event["kind"] == "confirm":
+            source, = event["sources"]
+            key = (source_identity(source), event["item"])
+            by_source[key].setdefault(source["fact_id"], (event, bool(eligible)))
+    if not by_source:
+        return {}
     single = post_replacements(items)
     result = {}
     for row in items:
@@ -47,11 +48,11 @@ def prior_scopes(items, confirmations):
         prior = by_source.get(key)
         if not prior:
             continue
-        event = prior.get(source["fact_id"])
+        event, _ = prior.get(source["fact_id"], (None, False))
         # A correction can change the fact itself. Require an unambiguous replacement on both sides.
         if not event and len(prior) == 1:
-            candidate = next(iter(prior.values()))
-            if replacement(candidate["sources"][0], row["item"], single, was_single=candidate.get("single_fact")) is row:
+            candidate, was_single = next(iter(prior.values()))
+            if replacement(candidate["sources"][0], row["item"], single, was_single=was_single) is row:
                 event = candidate
         if event and any(event["sources"][0][field] != source[field] for field in ("source_version", "revision")):
             result[row["key"]] = event["scope"]
