@@ -239,8 +239,9 @@ def _carry_access_ends(path, aside) -> bool:
 def _versions_clear(applying: dict) -> bool:
     """Two distinct versions and a known direction identify the older ledger. A rollback tag requires a matching flag."""
     previous, target = applying.get("prev_sha"), applying.get("sha")
-    return (all(isinstance(sha, str) and sha.strip() for sha in (previous, target)) and previous != target
-            and journal_store.direction_clear(applying))
+    return (isinstance(previous, str) and isinstance(target, str)
+            and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
+            and len(previous) == len(target) and previous != target and journal_store.direction_clear(applying))
 
 
 def _older_program(applying) -> str | None:
@@ -290,11 +291,16 @@ def return_unfinished(ledger=None) -> bool:
         return False
     saw_aside = False
     unreadable, applying = _return_journal()
+    # The set-aside reference itself may have been lost along with the direction.
+    if applying and not journal_store.direction_clear(applying):
+        return True
     if not unreadable:
         # A second rollback may have started. Use its version, but wait if the marker vanished.
         saw_aside = bool(applying.get("homecare_set_aside"))
         del applying
         unreadable, applying = _return_journal()
+        if applying and not journal_store.direction_clear(applying):
+            return True
     has_aside = bool(applying.get("homecare_set_aside"))
     if unreadable:
         del applying

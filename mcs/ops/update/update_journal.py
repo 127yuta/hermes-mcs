@@ -108,10 +108,11 @@ def valid_state(state):
 
 
 def direction_clear(applying):
-    """Whether a journaled operation tells an update from a rollback. An omitted flag means an update,
-    so only a tag written by the rollback itself can show that the flag was lost."""
+    """An operation tag, when present, must agree with the direction. A missing flag means update."""
     tag, rollback = applying.get("tag"), applying.get("rollback", False)
-    return type(rollback) is bool and (rollback or not (isinstance(tag, str) and tag.startswith("rollback:")))
+    if type(rollback) is not bool:
+        return False
+    return "tag" not in applying or (isinstance(tag, str) and tag.startswith("rollback:") == rollback)
 
 
 def read_control_json(path):

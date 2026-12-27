@@ -470,7 +470,7 @@ def test_resumed_target_retains_apply_history_and_restarts_gateway(
         rec, tmp_path, monkeypatch, gateway_restarts, rollback):
     repo = _make_repo(tmp_path)
     target = _git(repo, "rev-parse", "HEAD").stdout.strip()
-    state = _applying("0" * 40, sha=target, stage="postcheck")
+    state = _applying("0" * 40, tag="rollback:v1.1.0" if rollback else "v1.1.0", sha=target, stage="postcheck")
     previous = {"sha": "1" * 40, "tag": "v0.9.0"}
     reverted = {"sha": "0" * 40, "prev_sha": target, "tag": "v1.1.0"}
     state["applied"] = [previous, reverted]

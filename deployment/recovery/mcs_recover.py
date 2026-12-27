@@ -925,7 +925,9 @@ def _lock_provider_editor():
 def _direction_clear(applying):
     """= update_journal.direction_clear, without importing the checkout during recovery."""
     tag, rollback = applying.get("tag"), applying.get("rollback", False)
-    return type(rollback) is bool and (rollback or not (isinstance(tag, str) and tag.startswith("rollback:")))
+    if type(rollback) is not bool:
+        return False
+    return "tag" not in applying or (isinstance(tag, str) and tag.startswith("rollback:") == rollback)
 
 
 def _put_back_records(state, *, classified_head=None):
@@ -940,8 +942,9 @@ def _put_back_records(state, *, classified_head=None):
             return state  # Leave an unclassifiable checkout to the existing diagnostics.
         if head != classified_head:
             return None
-    if (not all(isinstance(sha, str) and sha.strip() for sha in (previous, target)) or previous == target
-            or not _direction_clear(applying)):
+    if (not (isinstance(previous, str) and isinstance(target, str)
+             and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target)))
+            or len(previous) != len(target) or previous == target or not _direction_clear(applying)):
         return state if classified_head is None else None
     if not head or head != (previous if applying.get("rollback") else target):
         return state
@@ -1194,8 +1197,7 @@ def _recover_legacy(if_stale=False):
         if applying and not _direction_clear(applying):
             if not record:
                 return 0  # A fresh journal stays untouched even if it ages during this pass.
-            # = mcs_update: only a care board whose ledger was never exchanged may start again below.
-            record = not applying.get("homecare_set_aside")
+            record = False  # A damaged journal cannot establish that the ledger was never exchanged.
             return _hold("rollback_direction_unverified", 2)
         if not (if_stale and _journal_fresh(state)):
             with suppress(OSError, ValueError, TypeError):

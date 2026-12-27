@@ -348,9 +348,7 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
         if if_stale and _journal_is_fresh(state, applying):
             return 0                   # fresh journal — leave it alone
         if applying and not journal_store.direction_clear(applying):
-            # Either reading could finish the wrong operation and consume its receipt. Change nothing;
-            # only a care board whose ledger was never exchanged may start again below.
-            unfinished = not applying.get("homecare_set_aside")
+            # Do not consume the receipt or request a restart, even if the set-aside reference is gone.
             with suppress(OSError, ValueError):
                 print("更新記録の操作名と巻戻しの指定が一致しないため、復旧を保留しました。"
                       "data/ の中は変えずに、管理担当者に確認してください。")

@@ -142,7 +142,7 @@ def _rollback_state(rec, tmp_path, backup_path):
     head = _git(repo, "rev-parse", "HEAD").stdout.strip()
     state = _applying("0" * 40, sha=head, stage="applying")
     state["applying"].update(
-        {"rollback": True, "command_id": "cid-rb",
+        {"tag": "rollback:v1.1.0", "rollback": True, "command_id": "cid-rb",
          "backup_path": backup_path})
     with open(rec.mcs_recovery_core.STATE_PATH, "w") as f:
         json.dump(state, f)

@@ -430,7 +430,8 @@ def test_the_recovery_pass_puts_records_back_only_under_the_newer_program(world,
         _git(world.repo, "reset", "-q", "--hard", world.prev)
     source, target = (world.head, world.prev) if rollback else (world.prev, world.head)
     state = world.state()
-    state["applying"] = {"tag": "v1.1.0", "sha": target, "prev_sha": source, "at": 1.0, "homecare_set_aside": {"path": "x"},
+    state["applying"] = {"tag": "rollback:v1.1.0" if rollback else "v1.1.0", "sha": target,
+                         "prev_sha": source, "at": 1.0, "homecare_set_aside": {"path": "x"},
                          **({"rollback": True, "schema_bump": False} if rollback else {})}
     state["stages"] = [{"stage": "rollback" if rollback else "merge", "at": 1.0}]
     updater.journal_store.save_state(updater.STATE_PATH, state)
@@ -551,13 +552,17 @@ def test_recovery_rechecks_the_version_before_finishing_with_a_set_aside(
     assert case.actions.count("restart") == 1
 
 
+OLD_COMMIT, NEW_COMMIT = "a" * 40, "b" * 40
+EARLIER_COMMIT, OTHER_COMMIT = "c" * 40, "d" * 40
+
+
 @pytest.mark.parametrize("direction", [{}, {"rollback": False}])
 def test_forward_recovery_keeps_the_older_ledger_before_merge(recovery_pass, updater, recovery_ledgers, direction):
     live, kept, record = recovery_ledgers
     state = updater.journal_store.default_state()
-    state["applying"] = {"prev_sha": "old", "sha": "new", "homecare_set_aside": record, **direction}
+    state["applying"] = {"prev_sha": OLD_COMMIT, "sha": NEW_COMMIT, "homecare_set_aside": record, **direction}
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    recovery_pass.heads.extend(["old"] * 4)
+    recovery_pass.heads.extend([OLD_COMMIT] * 4)
     assert recovery_pass.recover() == 0 and not recovery_pass.heads
     assert updater.journal_store.load_state(updater.STATE_PATH)["applying"] is None
     assert (_count(live), _count(kept)) == (2, 3)
@@ -565,13 +570,13 @@ def test_forward_recovery_keeps_the_older_ledger_before_merge(recovery_pass, upd
 
 
 @pytest.mark.parametrize("older, rollback", [
-    (older, flag) for older in ("new", None, " \t", 7) for flag in (False, True)
-] + [("old", flag) for flag in ("false", 0, 1, 1.0, None, [], {})])
+    (older, flag) for older in (NEW_COMMIT, None, " \t", 7, "abc", "g" * 40, "c" * 64) for flag in (False, True)
+] + [(OLD_COMMIT, flag) for flag in ("false", 0, 1, 1.0, None, [], {})])
 def test_ambiguous_versions_keep_both_ledgers_on_retry(recovery_pass, updater, recovery_ledgers, rollback, older):
     live, kept, record = recovery_ledgers
     state = updater.journal_store.default_state()
     applying = {"rollback": rollback, "homecare_set_aside": record, "command_id": "job"}
-    applying["prev_sha" if rollback else "sha"] = "new"
+    applying["prev_sha" if rollback else "sha"] = NEW_COMMIT
     if older is not None:
         applying["sha" if rollback else "prev_sha"] = older
     state["applying"] = applying
@@ -582,14 +587,14 @@ def test_ambiguous_versions_keep_both_ledgers_on_retry(recovery_pass, updater, r
     paths = (live, kept, marker, Path(updater.STATE_PATH))
     before = [mcs_util.file_sha256(path) for path in paths]
     # A failed first read must not become the classification read. Retry with and without a working terminal.
-    for first, closed in [(None, False), ("new", False), ("new", True)]:
+    for first, closed in [(None, False), (NEW_COMMIT, False), (NEW_COMMIT, True)]:
         output = StringIO()
         if closed:
             output.close()
         # A malformed direction must stop even before the first checkout read.
         valid_direction = type(rollback) is bool
         if valid_direction:
-            recovery_pass.heads.extend([first, "new", "new"])
+            recovery_pass.heads.extend([first, NEW_COMMIT, NEW_COMMIT])
         with redirect_stdout(output):
             assert recovery_pass.recover() == (1 if valid_direction else 2)
         assert not recovery_pass.heads and not recovery_pass.actions
@@ -604,9 +609,9 @@ def test_ambiguous_versions_keep_both_ledgers_on_retry(recovery_pass, updater, r
 
 
 @pytest.mark.parametrize("rollback, previous, target, observed, final", [
-    (True, "new", "old", "old", "new"), (True, "new", "old", "new", "old"),
-    (False, "old", "new", "old", None), (False, "old", "new", "old", "new"),
-    (False, "old", "new", "new", "old"), (False, "same", "same", "same", "same")])
+    (True, NEW_COMMIT, OLD_COMMIT, OLD_COMMIT, NEW_COMMIT), (True, NEW_COMMIT, OLD_COMMIT, NEW_COMMIT, OLD_COMMIT),
+    (False, OLD_COMMIT, NEW_COMMIT, OLD_COMMIT, None), (False, OLD_COMMIT, NEW_COMMIT, OLD_COMMIT, NEW_COMMIT),
+    (False, OLD_COMMIT, NEW_COMMIT, NEW_COMMIT, OLD_COMMIT), (False, OLD_COMMIT, OLD_COMMIT, OLD_COMMIT, OLD_COMMIT)])
 def test_uncertain_checkout_keeps_the_receipt_and_the_pending_postcheck(
         recovery_pass, updater, rollback, previous, target, observed, final):
     state = updater.journal_store.default_state()
@@ -627,14 +632,14 @@ def test_uncertain_checkout_keeps_the_receipt_and_the_pending_postcheck(
 @pytest.mark.parametrize("consent", [False, True])
 def test_uncertain_checkout_preserves_the_restore_freeze(recovery_pass, updater, consent):
     state = updater.journal_store.default_state()
-    state["applying"] = {"prev_sha": "new", "sha": "old", "rollback": True, "schema_bump": True,
+    state["applying"] = {"prev_sha": NEW_COMMIT, "sha": OLD_COMMIT, "rollback": True, "schema_bump": True,
                          "backup_path": str(Path(updater.DATA, "synthetic.db")), "restore_incomplete": True,
                          "homecare_set_aside": {"path": "unused"}, "command_id": "job"}
     state["executed"]["job"] = {"result": "failed", "detail": "original"}
     if consent:
         state["restore_consent"] = {"report_id": "synthetic"}
     updater.journal_store.save_state(updater.STATE_PATH, state)
-    recovery_pass.heads.extend(["old", "old", None])
+    recovery_pass.heads.extend([OLD_COMMIT, OLD_COMMIT, None])
     assert recovery_pass.recover() == 1 and not recovery_pass.heads
     assert not recovery_pass.actions and Path(updater.MARKER_PATH).exists()
     assert updater.journal_store.load_state(updater.STATE_PATH) == state
@@ -978,27 +983,32 @@ def test_a_missing_attachment_refuses_the_rollback_before_anything_stops(world, 
 
 @pytest.mark.parametrize("rollback", [True, False])
 @pytest.mark.parametrize("first, second, kept, head, held", [
-    ("clear", "bad", False, "new", False),
-    ("clear", "bad", True, "new", True),
-    ("clear", "mixed", False, "new", True),
-    ("clear", "mixed", False, "old", True),
+    ("clear", "bad", False, NEW_COMMIT, False),
+    ("clear", "bad", True, NEW_COMMIT, True),
+    ("clear", "mixed", False, NEW_COMMIT, True),
+    ("clear", "mixed", False, OLD_COMMIT, True),
     ("clear", "mixed", False, None, True),
-    ("clear", "mixed", True, "old", True),
-    ("aside", "mixed", False, "old", True),
-    ("aside", "next", False, "old", True),
-    ("aside", "next", False, "older", False),
-    ("clear", "aside", False, "old", False),
-    ("clear", "aside", False, "new", True),
+    ("clear", "mixed", True, OLD_COMMIT, True),
+    ("aside", "mixed", False, OLD_COMMIT, True),
+    ("aside", "next", False, OLD_COMMIT, True),
+    ("aside", "next", False, EARLIER_COMMIT, False),
+    ("clear", "aside", False, OLD_COMMIT, False),
+    ("clear", "aside", False, NEW_COMMIT, True),
     ("clear", "aside", False, "unknown", True),
     ("clear", "aside", False, None, True),
+    ("clear", "conflict", False, None, True),
+    ("clear", "corrupt_conflict", False, None, True),
 ])
 def test_a_second_journal_read_keeps_the_latest_version_check(monkeypatch, rollback, first, second, kept, head, held):
     def aside(old, new):
         versions = {"rollback": True, "sha": old, "prev_sha": new} if rollback else {"sha": new, "prev_sha": old}
         return {"v": 1, "applying": {**versions, "homecare_set_aside": {"path": "x"}}}
 
-    states = {"clear": {"v": 1}, "bad": {"v": 2}, "aside": aside("old", "new"),
-              "mixed": {**aside("old", "new"), "_corrupt": True}, "next": aside("older", "old")}
+    states = {"clear": {"v": 1}, "bad": {"v": 2}, "aside": aside(OLD_COMMIT, NEW_COMMIT),
+              "mixed": {**aside(OLD_COMMIT, NEW_COMMIT), "_corrupt": True}, "next": aside(EARLIER_COMMIT, OLD_COMMIT)}
+    conflict = {"tag": "v1.1.0" if rollback else "rollback:v1.1.0", "rollback": rollback}
+    states["conflict"] = {"v": 1, "applying": conflict}
+    states["corrupt_conflict"] = {**states["conflict"], "_corrupt": True}
     reads = [states[first], states[second]]
     scan = Mock(return_value=kept)
     checkout = Mock(return_value=head, side_effect=update_homecare.UpdateError("synthetic") if head is None else None)
@@ -1137,16 +1147,20 @@ def test_a_corrupt_set_aside_blocks_opening_until_a_stable_retry(
 
 
 @pytest.mark.parametrize("versions, head, held", [
-    ({"prev_sha": "old"}, "old", True),
-    ({"rollback": True, "sha": "old"}, "old", True),
-    ({"prev_sha": "old", "sha": "old"}, "old", True),
-    ({"prev_sha": "old", "sha": " \t"}, "old", True),
-    ({"rollback": True, "prev_sha": 7, "sha": "old"}, "old", True),
-    ({"prev_sha": "old", "sha": "new"}, "other", True),
-    ({"prev_sha": "old", "sha": "new"}, "old", False),
-    ({"rollback": False, "prev_sha": "old", "sha": "new"}, "old", False),
-    ({"rollback": True, "prev_sha": "new", "sha": "old"}, "old", False),
-] + [({"rollback": flag, "prev_sha": "a", "sha": "b"}, "b" if flag else "a", True)
+    ({"prev_sha": OLD_COMMIT}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": "abc"}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": "z" * 40}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": "c" * 64}, OLD_COMMIT, True),
+    ({"prev_sha": "a" * 64, "sha": "b" * 64}, "a" * 64, False),
+    ({"rollback": True, "sha": OLD_COMMIT}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": OLD_COMMIT}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": " \t"}, OLD_COMMIT, True),
+    ({"rollback": True, "prev_sha": 7, "sha": OLD_COMMIT}, OLD_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": NEW_COMMIT}, OTHER_COMMIT, True),
+    ({"prev_sha": OLD_COMMIT, "sha": NEW_COMMIT}, OLD_COMMIT, False),
+    ({"rollback": False, "prev_sha": OLD_COMMIT, "sha": NEW_COMMIT}, OLD_COMMIT, False),
+    ({"rollback": True, "prev_sha": NEW_COMMIT, "sha": OLD_COMMIT}, OLD_COMMIT, False),
+] + [({"rollback": flag, "prev_sha": OLD_COMMIT, "sha": NEW_COMMIT}, NEW_COMMIT if flag else OLD_COMMIT, True)
      for flag in ("false", 0, 1, 1.0, None, [], {})])
 def test_a_readable_set_aside_must_identify_the_older_program(monkeypatch, versions, head, held):
     state = {"v": 1, "applying": {**versions, "homecare_set_aside": {"path": "x"}}}
@@ -1155,13 +1169,13 @@ def test_a_readable_set_aside_must_identify_the_older_program(monkeypatch, versi
     monkeypatch.setattr(update_homecare, "_head_sha", lambda: calls.append("HEAD") or head)
     monkeypatch.setattr(local_backup, "homecare_set_aside_kept", lambda: pytest.fail("already saw the set-aside"))
     assert update_homecare.return_unfinished() is held
-    assert calls == ["read", "read", "HEAD"]
+    assert calls == (["read", "read", "HEAD"] if type(versions.get("rollback", False)) is bool else ["read"])
 
 
 @pytest.mark.parametrize("mode, versions", [
-    ("resident", {"prev_sha": "new", "sha": "old", "rollback": 0}),
-    ("manual", {"prev_sha": "new"}),
-    ("alias", {"prev_sha": "old", "sha": "new", "rollback": "false"}),
+    ("resident", {"prev_sha": NEW_COMMIT, "sha": OLD_COMMIT, "rollback": 0}),
+    ("manual", {"prev_sha": NEW_COMMIT}),
+    ("alias", {"prev_sha": OLD_COMMIT, "sha": NEW_COMMIT, "rollback": "false"}),
 ])
 def test_a_deferred_recovery_also_stops_the_board_before_it_opens_the_ledger(
         recovery_pass, updater, recovery_ledgers, tmp_path, monkeypatch, mode, versions):
@@ -1172,7 +1186,7 @@ def test_a_deferred_recovery_also_stops_the_board_before_it_opens_the_ledger(
     paths = (ledger, kept, updater.STATE_PATH)
     before = [mcs_util.file_sha256(path) for path in paths]
     if mode == "manual":  # Missing version. The two other cases have invalid directions.
-        recovery_pass.heads.extend(["new"] * 3)
+        recovery_pass.heads.extend([NEW_COMMIT] * 3)
     assert recovery_pass.recover() == (1 if mode == "manual" else 2)
     assert not recovery_pass.heads and not recovery_pass.actions
 
@@ -1180,7 +1194,7 @@ def test_a_deferred_recovery_also_stops_the_board_before_it_opens_the_ledger(
     earlier = [{"v": 1}, {"v": 1}] if mode == "resident" else []
     read_file = updater.journal_store.read_control_json
     read = Mock(side_effect=lambda path: earlier.pop(0) if earlier else read_file(path))
-    checkout = Mock(return_value="new")
+    checkout = Mock(return_value=NEW_COMMIT)
     monkeypatch.setattr(updater.journal_store, "read_control_json", read)
     monkeypatch.setattr(update_homecare, "_head_sha", checkout)
     monkeypatch.setattr(mcs_util, "HOME", str(tmp_path))
@@ -1199,8 +1213,11 @@ def test_a_deferred_recovery_also_stops_the_board_before_it_opens_the_ledger(
         "--homecare-db", str(ledger), "--homecare-module", "pharmacy"]
     with pytest.raises(SystemExit, match="元の版へ戻す処理"):
         mcs_local_chat.main(args)
-    checkout.assert_called_once_with()
-    assert read.call_count == (5 if mode == "resident" else 3)
+    if mode == "manual":
+        checkout.assert_called_once_with()
+    else:
+        checkout.assert_not_called()
+    assert read.call_count == {"resident": 4, "manual": 3, "alias": 2}[mode]
     assert [mcs_util.file_sha256(path) for path in paths] == before
 
 
@@ -1212,13 +1229,15 @@ def _with(record, **fields):
 
 
 @pytest.mark.parametrize("tag, flag, older", [
-    ("rollback:v1.1.0", True, "sha"), ("v1.1.0", True, "sha"), (LOST, True, "sha"),
+    ("rollback:v1.1.0", True, "sha"), ("v1.1.0", True, None), (LOST, True, "sha"),
+    ("candidate:" + NEW_COMMIT, True, None),
     ("v1.1.0", LOST, "prev_sha"), ("v1.1.0", False, "prev_sha"), (LOST, LOST, "prev_sha"),
     ("rollback:v1.1.0", LOST, None), ("rollback:v1.1.0", False, None),
     *[("v1.1.0", flag, None) for flag in ("false", 0, 1, None, [], {})],
 ])
 def test_only_a_journal_that_agrees_with_itself_names_the_older_program(monkeypatch, tag, flag, older):
-    applying = _with({"sha": "a", "prev_sha": "b", "homecare_set_aside": {"path": "x"}}, tag=tag, rollback=flag)
+    applying = _with({"sha": OLD_COMMIT, "prev_sha": NEW_COMMIT, "homecare_set_aside": {"path": "x"}},
+                     tag=tag, rollback=flag)
     monkeypatch.setattr(update_homecare.journal_store, "read_control_json", lambda _path: {"v": 1, "applying": applying})
     for name, other in (("sha", "prev_sha"), ("prev_sha", "sha")):
         monkeypatch.setattr(update_homecare, "_head_sha", lambda name=name: applying[name])
@@ -1230,7 +1249,8 @@ def test_only_a_journal_that_agrees_with_itself_names_the_older_program(monkeypa
 @pytest.mark.parametrize("engine", ["updater", "watchdog"])
 @pytest.mark.parametrize("flag, exchanged, program", [
     (LOST, True, "newer"), (False, True, "newer"), (0, True, "newer"), (LOST, True, "older"), (False, True, "older"),
-    (LOST, False, "newer"), (False, False, "newer")])
+    (LOST, False, "newer"), (False, False, "newer"),
+    (True, True, "newer"), (True, True, "older"), (True, False, "older")])
 def test_a_rollback_whose_direction_was_lost_is_left_alone_and_its_ledger_unopened(
         world, updater, tmp_path, monkeypatch, engine, flag, exchanged, program):
     import mcs_local_chat
@@ -1242,6 +1262,8 @@ def test_a_rollback_whose_direction_was_lost_is_left_alone_and_its_ledger_unopen
         _git(world.repo, "reset", "-q", "--hard", world.prev)
     state = world.state()
     assert state["applying"]["tag"] == "rollback:v1.1.0" and state["applying"]["rollback"] is True
+    if flag is True:  # The tag alone now claims the opposite direction.
+        state["applying"]["tag"] = "v1.1.0"
     state["applying"] = _with(state["applying"], rollback=flag, **({} if exchanged else {"homecare_set_aside": LOST}))
     updater.journal_store.save_state(updater.STATE_PATH, state)
     Path(updater.MARKER_PATH).write_text("synthetic writer hold")
@@ -1271,12 +1293,10 @@ def test_a_rollback_whose_direction_was_lost_is_left_alone_and_its_ledger_unopen
         assert recover() == 2
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert (report["result"], report["held"]) == ("rollback_direction_unverified", True)
-    assert started == ([] if exchanged else ["board"] * 2)       # nothing was exchanged: people can use their records
+    assert not started
     assert [mcs_util.file_sha256(str(path)) for path in kept] == before
     assert world.at() == checkout and world.notices == notices
-    if not exchanged:
-        assert not update_homecare.return_unfinished()
-        return
+    assert update_homecare.return_unfinished()
 
     monkeypatch.setattr(mcs_local_chat, "View", lambda _path: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(mcs_local_chat, "ChatServer", forbidden)
