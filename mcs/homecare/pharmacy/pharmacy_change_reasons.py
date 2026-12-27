@@ -144,7 +144,12 @@ def _head(db, patient, key):
 
 
 def _get(db, patient, ident):
-    row = db.execute("SELECT * FROM pharmacy_change_reasons WHERE patient_id=? AND reason_id=?", (patient, ident)).fetchone()
+    row = db.execute(
+        "SELECT r.* FROM pharmacy_change_reasons r JOIN pharmacy_prescriptions p USING(patient_id,prescription_id) "
+        "LEFT JOIN pharmacy_prescriptions b ON b.prescription_id=r.previous_id AND b.patient_id=r.patient_id "
+        "WHERE r.patient_id=? AND r.reason_id=? AND p.void_kind IS NOT 'wrong_patient' "
+        "AND (r.previous_id IS NULL OR (b.prescription_id IS NOT NULL AND b.void_kind IS NOT 'wrong_patient'))",
+        (patient, ident)).fetchone()
     if not row:
         raise ValueError("not_found")
     return dict(row)

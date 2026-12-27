@@ -474,3 +474,19 @@ def test_two_versions_of_one_prescription_are_two_explicit_line_choices(world):
     assert {r["version"] for r in read(version=3, position=1, choices="1")["choices"] if r["prescription_id"] == key} == {1, 2}
     with pytest.raises(Conflict):
         write(**dict(fields, expected_head=1))
+
+
+def test_withdrawal_rechecks_both_prescriptions_for_wrong_patient(world):
+    db, actor, _, patient, _ = world
+    first = _rx(db, actor, patient, "2026-10-01")
+    current = _rx(db, actor, patient, "2026-10-03", amount="2")
+    read, write = _reason_api(db, actor, patient, current)
+    created = write(prescription_id=current["prescription_id"], prescription_version=1, position=1,
+                    previous_id=first["prescription_id"], previous_version=1, previous_position=1,
+                    change_kind="increase", reason_kind="unknown", confirmation="pending", expected_head=0)
+    prescriptions.void(db, first["prescription_id"], "wrong_patient", "合成の取り違え", expected_version=1, actor=actor)
+    before = db.total_changes
+    assert not read(position=1)["items"]
+    with pytest.raises(ValueError, match="not_found"):
+        write("remove", id=created["reason_id"], expected_version=1, withdrawal="合成の訂正")
+    assert db.total_changes == before

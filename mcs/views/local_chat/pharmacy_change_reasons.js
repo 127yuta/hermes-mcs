@@ -125,7 +125,8 @@ function rxReasonEntry(data, item, valid, reload, editable) {
     prepare: values => values.withdrawal.trim() ? {body: {id: item.reason_id, expected_version: item.version, ...values},
       review: [["対象", title], ["処方行", rxChangeLine(item.pair.after || item.pair.before)], ["撤回理由", values.withdrawal]]} :
       "撤回理由を入力してください。",
-    verify: row => row.reason_id === item.reason_id && row.version === item.version + 1 && !!row.cancelled_at
+    verify: row => row.reason_id === item.reason_id && row.version === item.version + 1 && !!row.cancelled_at &&
+      row.prescription_id === data.prescription_id && row.prescription_version === item.prescription_version && row.position === item.position
   })));
   return card;
 }
@@ -139,9 +140,9 @@ function rxReasonObservations(area, events) {
     event.item, event.value, event.unit, event.evidence].filter(Boolean).join("　"), "hc-note"));
 }
 
-function rxReasonHistory(data, rows, valid, reload) {
+function rxReasonHistory(data, rows, valid, reload, canWithdraw) {
   const prior = el("section", null, "", el("h5", "当時の変更理由"));
-  for (const row of rows) prior.append(rxReasonEntry(data, row, valid, reload, false));
+  for (const row of rows) prior.append(rxReasonEntry(data, row, valid, reload, canWithdraw));
   if (!rows.length) prior.append(el("p", "当時の変更理由は見つかりません。", "hc-quiet"));
   rxReasonObservations(prior, data.past_observations);
   const present = el("section", null, "", el("h5", data.voided ? "取消済みの処方" : "現在の処方"));
@@ -156,14 +157,15 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
     const area = el("div", null, "rx-change-reasons");
     if (data.voided || data.current_version !== version) area.append(el("p",
       "選択した処方は旧版です。現在の処方は第" + data.current_version + "版です。", "hc-caution"));
-    const editable = !inquiry && !!data.selected && canConfirmClinical();
+    const canWithdraw = !inquiry && canConfirmClinical();
+    const editable = canWithdraw && !!data.selected;
     if (!data.items.length && data.current_version === version && !data.voided) area.append(el("p", "この版の処方行に結んだ理由は見つかりません。", "hc-quiet"));
-    if (data.current_version !== version || data.voided) area.append(rxReasonHistory(data, data.items, valid, reload));
-    else for (const item of data.items) area.append(rxReasonEntry(data, item, valid, reload, editable));
-    if (data.earlier) area.append(pharmacyReadPanel(patient, "この処方の旧版の理由と経過（全行）", async () => {
+    if (data.current_version !== version || data.voided) area.append(rxReasonHistory(data, data.items, valid, reload, canWithdraw));
+    else for (const item of data.items) area.append(rxReasonEntry(data, item, valid, reload, canWithdraw));
+    if (data.earlier) area.append(pharmacyReadPanel(patient, "この処方の旧版の理由と経過（全行）", async (_reload, visible) => {
       const prior = await read({});
       if (prior.current_version !== data.current_version || prior.head !== data.head) throw new Error("画面を更新してください。");
-      return rxReasonHistory(prior, prior.items.filter(row => row.prescription_version !== version), valid, reload);
+      return rxReasonHistory(prior, prior.items.filter(row => row.prescription_version !== version), visible, reload, canWithdraw);
     }, {current: valid}));
     if (editable) area.append(rxPaperAction("変更理由を追加", async () => {
       const choices = await read({...params, choices: "1"});
