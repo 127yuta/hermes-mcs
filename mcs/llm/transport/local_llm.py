@@ -1252,7 +1252,7 @@ def chat(prompt: str, *, endpoint: str = ENDPOINT, model: str = MODEL,
                                           sent_slot)
     if status != 200 or len(raw) > bounded_http.MAX_RESPONSE_BYTES:
         return {"text": None, "finish_reason": None, "usage": None,
-                "status": status, "rejection": _rejection_kind(status, raw)}
+                "status": status, **_rejection_details(status, raw)}
     # An HTTP 200 proves the backend finished the request even when the
     # body is unusable — report "protocol" so admission retires the
     # permit instead of holding it as an unknown transport failure.
@@ -1299,12 +1299,19 @@ _RATE_LIMIT = re.compile(
     r"\b(?:quota|rate[ _-]?limit(?:ed|ing)?|[rt]p[ms])\b|"
     r"(?:\bper\s+|/\s*)(?:\d+\s*)?(?:s|sec|second|m|min|minute|h|hr|hour|day|week|month)s?\b",
     re.I)
+_MODEL_OR_QUOTA_REFUSAL = re.compile(
+    r"\b(?:model[ _-]name (?:is )?too long|(?:quota|rate limit) exceeded|"
+    r"exceeded (?:your |the )?(?:current )?quota|insufficient quota)\b", re.I)
+_TOKEN_RATE = re.compile(
+    r"\b(?:too many (?:input |prompt )?(?:requests?|tokens?)|"
+    r"(?:requests?|token count|tokens?|input length|prompt length)(?: \([\d,]+ tokens?\))? exceeds?|"
+    r"(?:input|prompt) \([\d,]+ tokens?\) (?:is )?too long)\b", re.I)
 _CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
 _OVERFLOW_TEXT = re.compile(
     r"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?\d+ tokens?|"
     rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
     rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
-    r"(?:input|prompt)(?: length| token count)?(?: is)? too long|"
+    r"(?:input|prompt)(?: length| token count| \([\d,]+ tokens?\))?(?: is)? too long|"
     r"(?:input|prompt) (?:length|token count)(?: \([\d,]+ tokens?\))? "
     r"exceeds? (?:the )?(?:max(?:imum)?|limit|\d+ tokens?)|"
     r"too many (?:input|prompt) tokens|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
@@ -1313,26 +1320,42 @@ _OVERFLOW_TEXT = re.compile(
 
 def _rejection_kind(status, raw) -> str | None:
     """Classify a bounded local-server rejection without retaining response text."""
+    return _rejection_details(status, raw)["rejection"]
+
+
+def _rejection_details(status, raw) -> dict:
+    """Keep the persisted rejection categories; only the live call needs retry advice."""
     if status not in (400, 404, 422):
-        return None
+        return {"rejection": None}
     detail = ""
+    limited = False
     try:
         body = json.loads(raw.decode("utf-8"))
         if isinstance(body, dict):
-            error = body.get("error")
+            error = body.get("error", body)
             if isinstance(error, dict):
                 detail = " ".join(str(error.get(key) or "") for key in ("code", "message", "type"))
+                limited = any(error.get(key) in ("rate_limit_exceeded", "insufficient_quota")
+                              for key in ("code", "type"))
             elif error is not None:
                 detail = str(error)
             elif body.get("message") is not None:
                 detail = str(body["message"])
     except (UnicodeDecodeError, ValueError, RecursionError):
         detail = ""
-    if _OVERFLOW_CODE.search(detail) or (
-            _OVERFLOW_TEXT.search(detail) and not _FORMAT_REFUSAL.search(detail)
-            and not _RATE_LIMIT.search(detail)):
-        return "context_overflow"
-    return "http_rejection"
+    if _OVERFLOW_CODE.search(detail):
+        return {"rejection": "context_overflow"}
+    if not _FORMAT_REFUSAL.search(detail):
+        rate = _RATE_LIMIT.search(detail)
+        if limited or _MODEL_OR_QUOTA_REFUSAL.search(detail) or (rate and _TOKEN_RATE.search(detail)):
+            return {"rejection": "http_rejection", "format_independent": True}
+        if not rate and _OVERFLOW_TEXT.search(detail):
+            return {"rejection": "context_overflow"}
+    return {"rejection": "http_rejection"}
+
+
+def _format_independent(response: dict) -> bool:
+    return response.get("rejection") == "context_overflow" or response.get("format_independent") is True
 
 
 def _malformed(error_out: dict | None) -> None:
@@ -1381,6 +1404,8 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
     deadline expired before the request was handed to the wire
     (``not_sent``), refused by the connection (``unreachable``) or
     answered 408, 429 or 503 returns ``None`` so callers can defer.
+    A known context, model-name or quota refusal also defers the body:
+    the server has not established that any format is unsupported.
     A deadline between candidate formats also leaves the probe incomplete.
     *slot* pins the probe's wire ``id_slot``; ``None`` resolves it via
     :func:`request_slot`, so the per-process ``MCS_LLM_SLOT`` override —
@@ -1458,9 +1483,9 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             sts = error_out.setdefault("statuses", [])
             if response["status"] not in sts and len(sts) < 8:
                 sts.append(response["status"])
-            if response["status"] in (408, 429, 503):
-                # Timeout, throttling or an unavailable server: do not
-                # immediately send another probe or an unconstrained body.
+            if response["status"] in (408, 429, 503) or _format_independent(response):
+                # A refusal unrelated to the format cannot establish a
+                # weaker verdict. Defer before any further probe or body.
                 error_out["status"] = response["status"]
                 return None
             if response["status"] != 200:
@@ -1737,8 +1762,7 @@ def formatted_chat(prompt: str, *, endpoint: str, model: str, fmt: str | None = 
                                        downgrades, sends, str(interruption), probe_err)
             if (response_format is not None and response is not None
                     and response.get("status") in FORMAT_REJECT_STATUSES
-                    # an over-long prompt is refused in every format
-                    and response.get("rejection") != "context_overflow"
+                    and not _format_independent(response)
                     and fmt in NEXT_FORMAT):
                 fmt = NEXT_FORMAT[fmt]
                 downgrades += 1

@@ -140,8 +140,8 @@ def test_many_facts_are_asked_in_parts_and_joined(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("status", [404, 422])
-@pytest.mark.parametrize("case", ["split", "single", "other", "model_name", "minute", "length"])
+@pytest.mark.parametrize("status", [400, 404, 422])
+@pytest.mark.parametrize("case", ["split", "single", "other", "empty", "model_name", "minute", "length", "window"])
 def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, status, case):
     import local_llm
     _no_failure(monkeypatch)
@@ -154,12 +154,15 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
     def send(endpoint, method, body, timeout, deadline=None):
         numbers = _numbers(body["messages"][-1]["content"])
         sent.append(numbers)
-        if case == "single" or len(numbers) > 1:
+        if case == "empty":
+            return status, {}, b""
+        if case in ("single", "other", "model_name", "minute") or len(numbers) > 1:
             messages = {
                 "other": "unrelated",
                 "model_name": "model name is too long",
                 "minute": "input token count exceeds maximum of 60000 tokens per minute",
                 "length": "total input length (10000 tokens) exceeds the maximum allowed length (8192 tokens)",
+                "window": "The input (10000 tokens) is too long for this context window (8192 tokens).",
             }
             error = {"message": messages[case]} if case in messages else {"code": "context_length_exceeded"}
             return status, {}, json.dumps({"error": error}).encode()
@@ -173,9 +176,17 @@ def test_local_summary_splits_only_context_refusals(tmp_path, monkeypatch, statu
             semantic_transport.set_inference_target(1, "summary")
             summary = semantic_llm.summarize(
                 semantic_transport.llm_chat, bundle, 1, _facts(1 if case == "single" else 2), {})
-        if case in ("other", "model_name", "minute"):
-            assert sent == [[0, 1]] * 3  # schema, object, plain
+        if case in ("model_name", "minute"):
+            assert sent == [[0, 1]]
             assert summary is None and semantic_transport.last_llm_failure() == "http_status"
+            assert not semantic_transport._format_marks()
+            assert not semantic_transport._SUMMARY_FMT_CACHE
+        elif case in ("other", "empty"):
+            assert sent == [[0, 1]] * 3 + ([[0]] if status == 400 else [])
+            if status == 400:
+                assert summary["_input_oversize"] is True and summary["claims"] == []
+            else:
+                assert summary is None and semantic_transport.last_llm_failure() == "http_status"
             assert len(semantic_transport._format_marks()) == 1
         elif case == "single":
             assert not semantic_transport._format_marks()

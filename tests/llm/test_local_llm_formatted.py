@@ -202,6 +202,14 @@ def _rejecting_wire(sent, message):
 
 
 @pytest.mark.parametrize("message,sent_formats,rejection", [
+    ("model name is too long", ["json_schema"], "http_rejection"),
+    ("quota exceeded", ["json_schema"], "http_rejection"),
+    ("input token count exceeds maximum of 60000 tokens per minute", ["json_schema"], "http_rejection"),
+    ("field quota has invalid type", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("expected one update per minute", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("invalid grammar: model name is too long", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("The input (10000 tokens) is too long for this context window (8192 tokens).",
+     ["json_schema"], "context_overflow"),
     ("request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it",
      ["json_schema"], "context_overflow"),
     ("number of repetitions exceeds sane defaults, please reduce the number of repetitions",
@@ -217,6 +225,36 @@ def test_formatted_chat_steps_down_only_for_a_refused_format(monkeypatch, messag
     assert sent == sent_formats
     assert (result.sends, result.downgrades, len(downgraded)) == (len(sent), len(sent) - 1, len(sent) - 1)
     assert result.outcome == "http_status" and result.response["rejection"] == rejection
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+@pytest.mark.parametrize("error", [
+    {"code": "rate_limit_exceeded"}, {"type": "insufficient_quota"},
+    {"message": "model name is too long"},
+    {"message": "input token count exceeds maximum of 60000 tokens per minute"},
+    {"code": "context_length_exceeded", "message": "schema"},
+])
+def test_probe_keeps_send_evidence_without_downgrading_an_unrelated_refusal(monkeypatch, status, error):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    memory, evidence, posts = {}, {}, []
+
+    def send(endpoint, method, body, timeout, deadline):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            return status, {}, json.dumps({"error": error}).encode()
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": '{"probe":"schema"}'}, "finish_reason": "stop"}]}).encode()
+
+    def probe(out):
+        return local_llm.probe_format_cached(local_llm.ENDPOINT, "synthetic", _SCHEMA, memory=memory,
+                                             client_route="mcs.extract", request_fn=send, error_out=out)
+
+    assert probe(evidence) is None and not memory
+    assert evidence["sent"] is True and evidence["statuses"] == [status] and evidence["status"] == status
+    assert posts == ["json_schema"]
+    assert probe({}) == "schema" and posts == ["json_schema", "json_schema"]
 
 
 @pytest.mark.parametrize("schema,statuses,probes_again", [
