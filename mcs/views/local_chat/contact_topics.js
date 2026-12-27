@@ -337,3 +337,65 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
   };
   return form;
 }
+
+// The patient's page: every matter with its records, the ones without a reply first.
+function patientContactsCard(patient, sheetCurrent) {
+  const id = patient.patient_id, body = el("div"), current = () => sheetCurrent() && hc.patient === id;
+  let turn = 0;
+  async function load() {
+    const seq = ++turn;
+    if (!body.childElementCount) body.append(el("p", "連絡の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    let data = null, problem = null;
+    try {data = await readContacts(id);} catch (error) {problem = error;}
+    if (seq !== turn || !current()) return;
+    if (patientScopeDenied(problem)) return invalidatePatient();
+    if (problem) {
+      redrawContacts(body, ".ledger-entry", [readProblem("連絡の記録を読み込めませんでした。", problem, load)], () => body.querySelector("button"));
+      return;
+    }
+    const nodes = data.items.map(entry);
+    if (canWriteNonclinical()) {
+      const add = contactAdder("連絡を記録", patient, {current, saved: load});
+      nodes.unshift(add.button, add.area, contactTopics(patient, data, {current, saved: load}));
+    }
+    if (!data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
+    if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
+    redrawContacts(body, ".ledger-entry", nodes, () => body.querySelector("button"));
+  }
+  function entry(item) {
+    const last = item.rows.find(row => row.contact_id === item.last_id), shown = last || item.rows[0];
+    const node = el("article", null, "ledger-entry", el("h4", null, "", el("span", contactMatter(shown)),
+      item.open ? chip("返事の記録なし", "warn") : null, last ? null : chip("取消し")));
+    if (last) {
+      node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
+        ["次の担当", item.open || last.next_staff_id ? contactStaff(last) : ""], ["期限", contactDue(last)], ["メモ", last.memo]]));
+      if (item.settled) node.append(el("p", last.inquiry_id && !last.notice_key ? "提案・照会を取り下げたため、終わりました。" :
+        "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
+      if (item.visit_over) node.append(el("p", "訪問の予定が終わりました。", "hc-quiet"));
+      if (canWriteNonclinical()) {
+        const add = item.of_visit && !item.visit_over ?
+          visitContactAdder({visit: {visit_id: last.visit_id, patient_id: id, patient_name: patient.name, status: "planned"}}, {label: "続きを記録", current, saved: load}) :
+          contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
+        // The pressed button is off while it saves, so focus waits on the result until the matter is drawn again.
+        // A reader who has moved on is left alone.
+        const actions = recordActions(`${shown.purpose_label}の操作`, () => {
+          if (document.activeElement === document.body || actions.box.contains(document.activeElement)) actions.message.focus({preventScroll: true});
+          return load();
+        });
+        actions.controls.append(add.button, el("button", "最後の記録を取り消す", "text-button", {type: "button", onclick: () => actions.submit({
+          op: "contact.reverse", body: reason => ({id: last.contact_id, reason}),
+          review: {title: "最後の記録を取り消しますか", accept: "取り消す", ...(last.about ? {description:
+            `${last.about.call_size > 1 ? `同じ連絡の${last.about.call_size}人分をまとめて取り消します。` : ""}連絡済みの印も直します。動かした日時や中止した予定は元に戻りません。`} : {}), reason: {label: "理由（必須・200文字まで）", limit: 200},
+            fields: [patientRef(patient), ["用件", last.purpose_label], ["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`]]},
+          verify: ({record}) => record?.reverses_id === last.contact_id && record.patient_id === id,
+          saved: "記録を取り消しました。"}, {guard: contactGuard(id, current)})}));
+        node.append(actions.box, add.area);
+        Object.assign(node, {threadId: item.thread_id, resume: add.button});
+      }
+    }
+    node.append(contactHistory(item.rows));
+    return node;
+  }
+  void load();
+  return card("連絡の記録", [body]);
+}

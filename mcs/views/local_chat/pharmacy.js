@@ -386,7 +386,7 @@ hc.modules.pharmacy = {
     prepare: (row, current) => previsitReview(row.patient_id, current).node,
     onsite: (row, current, _reload, voice) => row.kind.startsWith("pharmacy.") ?
       el("div", null, "", pharmacyRunRecord(row, current, inDraft => visitResiduals(row, current, inDraft),
-        visitRecordChecklist, voice), visitSupplyDays(row, current)) : null,
+        visitRecordChecklist, voice), hearingPanel(row, current), visitSupplyDays(row, current)) : null,
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
@@ -483,8 +483,13 @@ hc.modules.pharmacy = {
     notes[1].dataset.registerSection = "reports";
     carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
-    return [previsit.node, prescriptions, timeline, pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
+    return [previsit.node, prescriptions, timeline, pharmacyWishes(patientId, current),
+      pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
   },
+  stateReview: pharmacyStateReview,
+  stateBrief: pharmacyStateBrief,
+  onsiteChecks: pharmacyOnsiteChecks,
+  handoff: pharmacyVisitHandoff,
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {
     const kindNames = {medical: "医療保険", care: "介護保険"};

@@ -1,0 +1,15 @@
+{
+  "category": "added",
+  "title": "患者ごとに聞き取りと生活の記録を参照できる画面を追加",
+  "summary": "患者票や訪問先から、聞き取った内容と希望、現物の確認結果、服薬の支援を参照できます。未解決の用件は相手ごとにまとめて開けます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "処方変更の影響や介入の振り返りには、担当と閲覧範囲に応じた記録を表示します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/index.html",
+    "mcs/views/local_chat/pharmacy.js",
+    "mcs/views/local_chat/contact_topics.js",
+    "mcs/ops/local_chat/local_chat_assets.py"
+  ]
+}

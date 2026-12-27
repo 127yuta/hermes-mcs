@@ -148,10 +148,10 @@ function pharmacyWishes(patient, current) {
       if (item.response !== "withdrawn") entry.append(el("div", null, "card-actions", action("希望を変更", item),
         action("希望を撤回", item, true)));
       if (item.supersedes) entry.append(pharmacyReadPanel(patient, "変更前の記録", async (again, same) => {
-        const fetch = offset => load({id: item.wish_id, revision: data.revision, offset});
-        const page = await fetch(0), rows = el("div");
+        const readHistory = offset => load({id: item.wish_id, revision: data.revision, offset});
+        const page = await readHistory(0), rows = el("div");
         return el("div", null, "", rows, historyPages(rows, page, row => row.wish_id === item.wish_id ? el("div") :
-          el("div", null, "", el("h5", wishLabel(row)), wishSummary(row)), fetch, "さらに表示", same, again));
+          el("div", null, "", el("h5", wishLabel(row)), wishSummary(row)), readHistory, "さらに表示", same, again));
       }, {current: valid}));
       return entry;
     };

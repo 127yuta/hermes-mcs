@@ -6,13 +6,13 @@ function problemCandidates(patient, problem, refresh, current, types, original) 
     const valid = () => active() && current() && wishAccess();
     if (!valid()) return el("p", "ログインした薬剤師が確認できます。", "hc-quiet");
     const query = {problem: problem.problem_id, version: problem.version, kind, offset};
-    const fetch = async values => {
+    const readCandidate = async values => {
       const data = await api("hc/pharmacy/problem-candidates", {patient, ...query, ...values});
       if (!valid() || data.patient_id !== patient || data.problem_id !== problem.problem_id ||
           data.problem_version !== problem.version) throw new Error();
       return data;
     };
-    const data = await fetch({});
+    const data = await readCandidate({});
     const filter = field(["kind", "候補の種類", "select", types], kind, "problem-candidates");
     const select = filter.querySelector("select");
     const page = (next, start) => {
@@ -37,7 +37,7 @@ function problemCandidates(patient, problem, refresh, current, types, original) 
       const detail = el("details", null, "rx-record", el("summary", null, "hc-note", el("strong", title),
         el("p", row.excerpt || "原文で確認してください。", "hc-note")), el("p", row.reasons.join(" ・ "), "hc-quiet"));
       detail.append(pharmacyReadPanel(patient, "原文を確認", async () => {
-        const found = await fetch({key: row.key});
+        const found = await readCandidate({key: row.key});
         if (!valid() || found.key !== row.key || found.source.kind !== kind ||
             found.source.source_id !== row.source.source_id || found.source.source_version !== row.source.source_version ||
             found.source.row_key !== row.source.row_key) throw new Error();
