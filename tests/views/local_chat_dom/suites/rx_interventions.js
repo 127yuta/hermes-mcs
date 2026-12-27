@@ -25,11 +25,14 @@ async function individualReview() {
     assert.match(content(panel), /実施した介入/);
     assert.doesNotMatch(content(panel), /合成 患者|一覧を絞り込む/);
     h.answers[route] = params => !params.detail ? data : {...data, detail: {...row, reasons: [], history: [],
-      goals: [{goal: "合成目標", quote: "本人の希望", reports: [{respondent: "patient", words: "準備しにくい"}]}]}};
+      goals: [{goal: "合成目標", wish_id: 1, quote: "本人の希望", reports: []},
+        {goal: "合成の旧目標", previous: true, wish_id: 1, quote: "本人の希望",
+          reports: [{respondent: "patient", words: "準備しにくい"}]}]}};
     await form.onsubmit({preventDefault() {}});
     button(panel, "合成 患者 ・ 2026-12-10 ・ 評価あり ・ 自分で準備").click();
     await settle();
-    assert.match(content(view), /準備しにくい/);
+    assert.match(content(view), /変更前の目標　合成の旧目標\s*準備しにくい/);
+    assert.equal(content(view).split("本人の希望").length - 1, 2);
     assert.doesNotMatch(content(view), /確認できません/);
     button(panel, "絞り込んだ一覧に戻る").click();
     await settle();

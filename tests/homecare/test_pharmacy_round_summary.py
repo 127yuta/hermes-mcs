@@ -45,3 +45,33 @@ def test_page_with_filter_does_not_reveal_stale_or_unrelated_episodes(db):
     with pytest.raises(ValueError):
         w.review(**query, detail=ident, patient=w.patient)
     assert not w.review()["total"]
+
+
+def test_earlier_feedback_stays_with_that_goal_and_use_only_while_permitted(db):
+    w = Rounds(db)
+    ident = w.proposal()
+    first = w.outcome(ident)
+    another = w.outcome(ident, 1, observed_at="2026-12-11T13:00")
+    row = w.record(ident, [first])
+    before = w.goal(first)
+    w.report(before, 0, "patient", "合成の負担")
+    w.report(before, 1, "family", "合成の観察", respondent_name="合成家族", observed_on="2026-12-12")
+    after = w.goal(first, old=before, goal="合成の新目標")
+    other = w.goal(another)
+    w.report(other, 0, "patient", "別の使用回", observed_on="2026-12-12")
+
+    def detail(day):
+        return w.review(detail=row["round_id"], patient=w.patient, revision=w.review()["revision"], as_of=day)["detail"]
+
+    assert [g["goal_id"] for g in detail("2026-12-10")["goals"]] == [after]
+    current, historical = detail("2026-12-11")["goals"]
+    assert current["goal_id"] == after and not current["reports"] and not current["previous"]
+    assert historical["goal_id"] == before and historical["version"] == 1 and historical["previous"]
+    assert [r["words"] for r in historical["reports"]] == ["合成の負担"]
+    assert [r["respondent"] for g in detail("2026-12-12")["goals"] for r in g["reports"]] == ["patient", "family"]
+    w.allowed = set()
+    with pytest.raises(ValueError):
+        detail("2026-12-12")
+    w.allowed = {11}
+    w.wish(None, w.wish_id, response="withdrawn")
+    assert not detail("2026-12-12")["goals"]

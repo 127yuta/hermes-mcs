@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "目標を変えた後も介入の明細に本人の実感を表示",
+  "summary": "同じ使用回で目標を変えた後も、変更前の目標に対する本人の実感を「自分の介入」で確認できます。",
+  "upgrade": "更新時の追加操作は不要です。",
+  "details": [
+    "本人の実感、家族の観察、薬剤師の評価を、それぞれ記録した時点の目標と一緒に表示します。新しい目標への回答には移しません。",
+    "基準日より後の回答や別の使用回の回答は表示しません。本人が希望を撤回した場合や閲覧権限を失った場合も、その希望と回答は表示しません。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_goals.py", "mcs/homecare/pharmacy/pharmacy_round_summary.py", "mcs/views/local_chat/pharmacy_interventions.js"]
+}

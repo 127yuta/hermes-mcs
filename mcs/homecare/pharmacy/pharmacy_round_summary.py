@@ -142,12 +142,16 @@ def _detail(db, ctx, row, events, cutoff):
     if not source:
         raise Conflict("version_conflict")
     goals = []
-    for goal in pharmacy_goals.current(db, patient, ctx):
-        if goal["use_id"] not in row["use_ids"] or goal["wish"]["observed_on"] > cutoff:
+    for goal in pharmacy_goals.for_intervention(db, patient, ctx, row["use_ids"]):
+        if goal["wish"]["observed_on"] > cutoff:
             continue
         reports = [{k: r[k] for k in ("observed_on", "respondent", "respondent_name", "words", "author")}
                    for r in goal["reports"] if r["observed_on"] <= cutoff]
-        goals.append(dict(use_id=goal["use_id"], goal=goal["goal"], quote=goal["wish"]["quote"],
+        previous = bool(goal["replaced_by"] or goal["stale"])
+        if previous and not reports:
+            continue
+        goals.append(dict(use_id=goal["use_id"], goal_id=goal["goal_id"], version=goal["version"], previous=previous,
+                          wish_id=goal["wish_id"], goal=goal["goal"], quote=goal["wish"]["quote"],
                           stated_on=goal["wish"]["observed_on"], reports=reports))
     history, targets = [], set()
     for event in events:

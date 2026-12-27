@@ -45,12 +45,16 @@ function roundTimeline(row, end, valid, back) {
     }
   }
   let answered = false;
+  const wishes = new Set();
   for (const goal of row.goals) {
-    add(goal.stated_on, "本人の希望", goal.quote);
-    box.append(el("p", "目標　" + goal.goal, "hc-note"));
+    if (!goal.wish_id || !wishes.has(goal.wish_id)) add(goal.stated_on, "本人の希望", goal.quote);
+    wishes.add(goal.wish_id);
+    const target = (goal.previous ? "変更前の目標" : "目標") + "　" + goal.goal;
+    if (!goal.previous) box.append(el("p", target, "hc-note"));
     for (const r of goal.reports) {
       if (r.respondent === "patient") answered = true;
-      add(r.observed_on, [GOAL_VOICES[r.respondent], r.respondent_name, "記録者 " + r.author].filter(Boolean).join(" ・ "), r.words);
+      const label = [GOAL_VOICES[r.respondent], r.respondent_name, "記録者 " + r.author].filter(Boolean).join(" ・ ");
+      add(r.observed_on, label, row.goals.length > 1 || goal.previous ? target + "\n" + r.words : r.words);
     }
   }
   if (!answered) box.append(el("p", "基準日までの本人の実感は確認できません。", "hc-quiet"));

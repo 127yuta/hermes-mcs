@@ -94,4 +94,4 @@ class GoalWorld(World):
 
     def report(self, goal, version, source, text, **extra):
         return self.save("goal.report", patient=self.patient, goal_id=goal, goal_version=1, expected_version=version,
-                         values=dict(respondent=source, words=text, observed_on="2026-12-11", **extra))
+                         values=dict(respondent=source, words=text, observed_on="2026-12-11") | extra)

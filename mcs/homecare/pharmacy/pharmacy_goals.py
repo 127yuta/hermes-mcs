@@ -73,6 +73,15 @@ def history_for_impact(db, patient, ctx):
             if not row.get("unavailable") and not row["withdrawn"] and not row["replaced_by"]]
 
 
+def for_intervention(db, patient, ctx, use_ids):
+    """Keep reports on their original goal. Recheck today's permission and the exact live use."""
+    wishes.reader(db, patient, ctx)
+    rows = _rows(db, patient, _choices(db, patient), old=True,
+                 where="AND g.use_id IN (SELECT value FROM json_each(?)) AND g.withdrawn=0",
+                 args=(json.dumps(use_ids),))
+    return [g for g in rows if not g.get("unavailable") and g["use"] and g["use"]["version"] == g["use_version"]]
+
+
 def current(db, patient, ctx, *, on_day=None):
     """Open goals only. No statement or report becomes a plan field."""
     wishes.reader(db, patient, ctx)
