@@ -665,6 +665,50 @@ class SemanticRevival(unittest.TestCase):
                     semantic_notice.origin_event_id(self.db, 1, [1])
             self.assertIs(raised.exception, error)
 
+    def test_ignore_damaged_delivery_fields_only_for_provably_unrelated_targets(self):
+        origin = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        faults = [("attempts", "'bad'"), ("attempts", "CAST(x'ff' AS TEXT)"), ("state", "NULL"),
+                  ("state", "CAST(x'ff' AS TEXT)"), ("progress", "CAST(x'ff' AS TEXT)"),
+                  ("progress", "CAST(x'fffe7b007d00' AS TEXT)")]
+        for target in (1, 2):
+            records = [
+                ("new_messages", {"source": "reply_job", "message_ids": [target]}),
+                ("semantic_notice", {"src_event_id": origin, "target_message_id": target}),
+                ("semantic_notice", {"src_event_id": origin, "degraded": True, "target_message_ids": [target]}),
+            ]
+            for kind, payload in records:
+                event = self.ledger.outbox_add(kind, 1, payload)
+                for column, value in faults:
+                    with self.subTest(kind=kind, target=target, column=column, value=value):
+                        with self.db:
+                            self.db.execute("UPDATE notify_outbox SET attempts=0,progress=NULL,state='pending' "
+                                            "WHERE event_id=?", (event,))
+                            self.db.execute(f"UPDATE notify_outbox SET {column}={value} WHERE event_id=?", (event,))
+                        for strict in (False, True):
+                            self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict),
+                                             origin if target == 2 else None)
+                with self.db:
+                    self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
+
+    def test_ambiguous_delivery_identity_cannot_expose_an_older_arrival(self):
+        self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        records = [
+            ("new_messages", '{"message_ids":[1],"message_ids":[2]}'),
+            ("new_messages", '{"message_ids":[2,false]}'),
+            ("new_messages", '{"message_ids":[2,2]}'),
+            ("semantic_notice", '{"target_message_id":1,"target_message_id":2}'),
+            ("semantic_notice", '{"target_message_id":2,"target_message_ids":[1]}'),
+            ("semantic_notice", '{"degraded":true,"target_message_ids":[2,0]}'),
+        ]
+        for kind, raw in records:
+            event = self.ledger.outbox_add(kind, 1, {})
+            with self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?", (raw, event))
+            for strict in (False, True):
+                self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict))
+            with self.db:
+                self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
+
     def test_legacy_revival_keeps_unverifiable_origins_and_history_failed(self):
         blocked = [{"source_generation": "b" * 64}, {"source_generation": None},
                    {"execution_contract": 1, "execution_generation": "a" * 64},

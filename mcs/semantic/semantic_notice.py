@@ -56,22 +56,46 @@ def unreadable_text(error):
             and str(error).startswith("Could not decode to UTF-8 column "))
 
 
-def _revival_record(row):
-    """An unknown attempt or ambiguous receipt cannot prove a failed arrival is still live."""
-    if (type(row["attempts"]) is not int or row["attempts"] < 0
-            or row["state"] not in ("pending", "failed", "in_flight", "accepted", "suppressed")):
-        return None, None
+def _origin_payload(row):
+    """Duplicate keys or an unreadable payload cannot establish that a row is unrelated."""
     try:
         payload = strict_json(row["payload"])
-        progress = {} if row["progress"] in (None, "", b"") else strict_json(row["progress"])
     except (ValueError, TypeError, RecursionError):
-        return None, None
-    if (not isinstance(payload, dict) or type(payload.get("degraded", False)) is not bool
-            or not isinstance(progress, dict) or "invalid_progress" in progress or "hold_reason" in progress
-            or progress.get("sending") is not None or not isinstance(progress.get("sent", []), list)
-            or type(progress.get("next", 0)) is not int or progress.get("next", 0) != len(progress.get("sent", []))):
-        return None, None
-    return payload, progress
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _notice_targets(payload):
+    if payload is None or type(payload.get("degraded", False)) is not bool:
+        return None
+    if payload.get("degraded"):
+        if "target_message_id" in payload:
+            return None
+        ids = payload.get("target_message_ids")
+        if not isinstance(ids, list) or any(not positive(mid) for mid in ids) or len(set(ids)) != len(ids):
+            return None
+        return ids
+    mid = payload.get("target_message_id")
+    return [mid] if positive(mid) and "target_message_ids" not in payload else None
+
+
+def _origin_progress(row, for_revival, codec):
+    """Validate the delivery record only after establishing the target overlap."""
+    if row["attempts"] is None or row["state"] is None:
+        return None
+    raw = row["progress"]
+    try:
+        if row["progress_text"] and isinstance(raw, bytes):
+            raw = raw.decode(codec)
+        progress = {} if raw in (None, "", b"") else strict_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if (not isinstance(progress, dict) or "invalid_progress" in progress or "hold_reason" in progress
+            or (for_revival and progress.get("sending") is not None)
+            or not isinstance(progress.get("sent", []), list) or type(progress.get("next", 0)) is not int
+            or progress.get("next", 0) != len(progress.get("sent", []))):
+        return None
+    return progress
 
 
 def origin_event_id(db, project_id: int, message_ids: list, *, for_revival=False) -> int | None:
@@ -105,56 +129,55 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
     is what lets a crash-lost intent heal."""
     if not message_ids:
         return None
+    from semantic_intake_hold import _codec
+    codec = _codec(db)
     want = set(message_ids)
     # A delivery attempt consumes its arrival event, not every future arrival
     # for the same message. A correction can have a separately recorded origin.
     attempted = set()
-    # Match the send gate's per-record bounds without holding the writer
-    # lock. A truncated receipt would not prove that a delivery is unused.
-    bounded = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
-               "state,attempts,CASE WHEN octet_length(progress)>65536 THEN 0 ELSE progress END AS progress")
-    fields = bounded if for_revival else "payload,state,attempts,progress"
+    # SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
+    # defer decoding the receipt until its message IDs prove it relevant.
+    fields = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
+              "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
+              "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
+              "typeof(progress)='text' AS progress_text,"
+              "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
     for row in db.execute(
             f"SELECT {fields} FROM notify_outbox "
             "WHERE kind='semantic_notice' AND project_id=?", (project_id,)):
-        if for_revival:
-            payload, progress = _revival_record(row)
-        else:
-            payload = loads_dict(row["payload"])
-            progress = loads_dict(row["progress"] or "{}")
-        if (not isinstance(payload, dict) or not isinstance(progress, dict)
-                or type(row["attempts"]) is not int or row["attempts"] < 0):
+        payload = _origin_payload(row)
+        ids = _notice_targets(payload)
+        if not ids:
+            return None
+        if want.isdisjoint(ids):
+            continue
+        progress = _origin_progress(row, for_revival, codec)
+        if progress is None or not positive(payload.get("src_event_id")):
             return None
         if payload.get("degraded"):
             continue
         if (row["state"] in ("accepted", "in_flight")
-                or row["attempts"] > 0 or progress.get("sent")):
-            identity = (payload.get("src_event_id"), payload.get("target_message_id"))
-            if any(type(value) is not int or value <= 0 for value in identity):
-                return None
-            attempted.add(identity)
+                or row["attempts"] > 0 or progress.get("sent") or progress.get("sending") is not None):
+            attempted.add((payload["src_event_id"], payload["target_message_id"]))
     # A later reply may have a different origin. Verify the saved event
     # itself without replacing it with the newest event for a sibling.
-    fields = bounded if for_revival else "payload,attempts"
     match, params = "", (project_id,)
     if recorded_origin is not None:
         match, params = " AND event_id=?", (project_id, recorded_origin["event_id"])
     for r in db.execute(
             f"SELECT event_id,{fields} FROM notify_outbox "
             "WHERE kind='new_messages' AND project_id=? "
-            f"AND state != 'suppressed'{match} "
+            f"AND state IS NOT 'suppressed'{match} "
             "ORDER BY event_id DESC", params):
-        if for_revival:
-            payload, _ = _revival_record(r)
-        else:
-            payload = loads_dict(r["payload"])
+        payload = _origin_payload(r)
         ids = _arrival_ids(payload)
-        if (not ids or len(set(ids)) != len(ids) or not positive(r["event_id"])
-                or type(r["attempts"]) is not int or r["attempts"] < 0):
+        if not ids or len(set(ids)) != len(ids):
             return None
         covered = want.intersection(ids)
         if not covered:
             continue
+        if not positive(r["event_id"]) or _origin_progress(r, for_revival, codec) is None:
+            return None
         if for_revival:
             source = payload.get("source")
             if (not arrival_source(source) or payload.get("notification_free", False) is not False
