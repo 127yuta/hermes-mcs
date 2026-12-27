@@ -1,7 +1,7 @@
 "use strict";
 // Review keyboard, drafts, memos, badges, reports, admin screens, rounds and notification operations.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, document, sandbox, realApi, realOpsPost, content, find, button, tick, settle, reply
+const {Element, document, sandbox, realApi, realOpsPost, content, find, button, tick, settle, runTimers, reply
 } = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {residentSession} = require("../resident_support");
@@ -671,6 +671,139 @@ function checkReviewViewport() {
   } finally {
     document.activeElement = focused;
     if (saved) sandbox.ResizeObserver = saved; else delete sandbox.ResizeObserver;
+  }
+}
+
+// A delayed read or write belongs to the editor that issued it. Saving a temporary draft is not submission.
+async function checkEditorDraftTransport() {
+  const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
+  const calls = [], states = [], delays = [], previous = sandbox.setTimeout;
+  let respond, choice, active = true;
+  const open = () => sandbox.editorDraftTransport({
+    request(body) {calls.push({...body}); return respond(body);},
+    status: state => states.push(state), live: () => active,
+    restored(value, choose) {choice = {value, choose};},
+  });
+  let stream;
+  try {
+    sandbox.setTimeout = (fn, delay) => {delays.push(delay); return previous(fn, delay);};
+    let release;
+    respond = () => new Promise(resolve => {release = resolve;});
+    stream = open();
+    const reading = stream.start();
+    stream.change("先に入力");
+    await settle();
+    assert.deepEqual(calls, [{op: "read", version: ""}]);
+    release({version: first, value: "前の下書き"});
+    await reading;
+    await runTimers();
+    assert.equal(choice.value, "前の下書き");
+    assert.equal(await stream.flush(), false);
+    stream.change("取り消す入力");
+    assert.equal(await stream.clear(), false);
+    assert.equal(calls.length, 1);
+    const dropping = choice.choose("replace");
+    await settle();
+    assert.deepEqual(calls.at(-1), {op: "drop", version: first});
+    delays.length = 0;
+    stream.change("続き");
+    stream.change("新しい入力");
+    assert.deepEqual(delays, [500, 3000, 500]);
+    await runTimers();
+    assert.equal(calls.length, 2);
+    respond = () => ({version: third, value: null});
+    release({version: second, value: null});
+    assert.equal(await dropping, false);
+    await settle();
+    assert.deepEqual(calls.slice(2), [{op: "save", value: "新しい入力", version: second}]);
+    assert.equal(states.at(-1), "saved");
+    stream.change("新しい入力");
+    await runTimers();
+    assert.equal(calls.length, 3);
+    stream.stop();
+    for (const [failure, expected] of [[{status: 409}, "conflict"], [new TypeError("合成の通信断"), "unknown"]]) {
+      calls.length = 0;
+      respond = ({op}) => {
+        if (op === "read") return {version: first, value: null};
+        throw failure;
+      };
+      stream = open();
+      await stream.start();
+      stream.change("編集中");
+      assert.equal(await stream.flush(), false);
+      stream.change("変更後");
+      await runTimers();
+      assert.equal(await stream.clear(), false);
+      assert.equal(states.at(-1), expected);
+      assert.deepEqual(calls.map(c => c.op), ["read", "save"]);
+    }
+    calls.length = 0;
+    stream = open();
+    await stream.start();
+    stream.change("交代前");
+    active = false;
+    await runTimers();
+    assert.equal(calls.length, 1);
+  } finally {
+    stream?.stop();
+    sandbox.setTimeout = previous;
+  }
+}
+
+async function checkEditorDraftComposition() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, focus = document.activeElement;
+  const initialConnect = globalThis.connectByParent;
+  const previous = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
+    TextEncoder: sandbox.TextEncoder, csrfPost: sandbox.csrfPost};
+  const form = document.createElement("form"), field = document.createElement("textarea"), calls = [];
+  // Only select elements have options. The runtime has no bare [data-*] presence selector.
+  Object.defineProperty(field, "options", {value: undefined});
+  field.hasAttribute = name => field.getAttribute(name) !== null;
+  form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) :
+    Element.prototype.matches.call(form, selector);
+  form.append(field);
+  document.body.append(form);
+  const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
+  try {
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, patient: 7, csrf: "synthetic", scope: "all"});
+    Object.assign(sandbox, {AbortController, TextEncoder, crypto: {subtle: {digest: async () => new Uint8Array(32)}},
+      csrfPost: async (path, body) => {
+        calls.push({path, ...body});
+        return {ok: true, data: {version: "a".repeat(64), value: body.op === "read" ? '[[0,"以前の合成記録"]]' : null}};
+      }});
+    globalThis.connectByParent = true;
+    sandbox.bindEditorDraft(form, ["record", "patient", 7]);
+    assert.equal(calls.length, 0);
+    emit("focusin");
+    emit("compositionstart");
+    await settle();
+    const restore = button(form, "下書きを復元");
+    restore.click();
+    assert.equal(field.value, "", "an active composition must not be overwritten");
+    emit("compositionend");
+    restore.click();
+    assert.equal(field.value, "以前の合成記録");
+    emit("compositionstart");
+    field.value = "へん";
+    emit("input");
+    emit("focusout");
+    await runTimers();
+    assert.equal(calls.length, 1);
+    field.value = "変更した合成記録";
+    emit("compositionend");
+    await runTimers();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1], {path: "api/hc/editor-draft", actor: 1, key: calls[0].key, op: "save",
+      version: "a".repeat(64), value: JSON.stringify([[0, field.value]])});
+    assert.match(content(form), /一時保存済み（未登録）/);
+  } finally {
+    form.remove();
+    globalThis.connectByParent = initialConnect;
+    document.activeElement = focus;
+    Object.assign(hc, before);
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete sandbox[key]; else sandbox[key] = value;
+    }
   }
 }
 
@@ -2154,6 +2287,8 @@ module.exports = [
   direct(checkNoticeReason),
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
+  direct(checkEditorDraftTransport),
+  direct(checkEditorDraftComposition),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),
   direct(checkMemoEditor),
