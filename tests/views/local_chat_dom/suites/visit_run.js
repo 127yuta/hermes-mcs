@@ -1811,7 +1811,7 @@ async function checkPharmacyRun() {
     const attempts = writes.length;
     await submit(lostForm);
     assert.match(content(lostForm), /台帳ではこの訪問は実施済み/);
-    assert.ok(button(lostForm, "画面を読み直す"));
+    assert.ok(button(lostForm, "画面を更新する"));
     await submit(lostForm);
     assert.equal(writes.length, attempts + 1);
     await tap("閉じる");

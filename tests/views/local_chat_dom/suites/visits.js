@@ -1627,7 +1627,7 @@ async function checkVisitPurposeHistory() {
         assert.equal(sends.length, 1);
         assert.equal(saved.length, 1);
         assert.equal(add.querySelector("input").value, "");
-        assert.match(content(add), /訪問を開き直して/);
+        assert.match(content(add), /画面を更新して/);
       } finally {home.actor = actor;}
     } finally {Object.assign(sandbox, handlers);}
     assert.ok(button(form, "確かめた"));

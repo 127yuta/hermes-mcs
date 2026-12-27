@@ -376,7 +376,7 @@ function nextCarryoverForm(visit, saved) {
     input.value = "";
     reset();
     submit.disabled = input.disabled = input.readOnly = true;
-    submit.textContent = "訪問を開き直して申し送りを確認してください";
+    submit.textContent = "画面を更新して申し送りを確認してください";
     return true;
   };
   form.classList.add("actor-restricted");
@@ -387,7 +387,7 @@ function nextCarryoverForm(visit, saved) {
     const retrying = Boolean(pending);
     if (retrying && (Date.now() < pending.at || Date.now() - pending.at > RESEND_WINDOW_MS)) {
       submit.disabled = true;
-      submit.textContent = "画面を読み直して申し送りを確認してください";
+      submit.textContent = "画面を更新して申し送りを確認してください";
       return;
     }
     if (!pending) {
@@ -413,7 +413,7 @@ function nextCarryoverForm(visit, saved) {
         input.disabled = false;
         submit.disabled = Boolean(pending && !pending.body.request_key);
         input.readOnly = Boolean(pending);
-        submit.textContent = submit.disabled ? "画面を読み直して申し送りを確認してください" :
+        submit.textContent = submit.disabled ? "画面を更新して申し送りを確認してください" :
           pending ? "同じ申し送りを再送" : "申し送りを追加";
         (pending && !submit.disabled ? submit : input).focus();
       }

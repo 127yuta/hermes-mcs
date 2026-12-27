@@ -513,8 +513,9 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
         });
         if (active() && form.isConnected) {
           const retry = actions.message.querySelector("button");
-          const text = done ? "台帳ではこの訪問は実施済みです。記録を読み直してください。" :
-            "保存結果を確認できません。訪問予定を読み直して確かめてください。";
+          if (retry) retry.textContent = "画面を更新する";
+          const text = done ? "台帳ではこの訪問は実施済みです。画面を更新して記録を確認してください。" :
+            "保存結果を確認できません。画面を更新して訪問予定を確かめてください。";
           actions.message.replaceChildren(el("p", text), ...[retry].filter(Boolean));
         }
       }

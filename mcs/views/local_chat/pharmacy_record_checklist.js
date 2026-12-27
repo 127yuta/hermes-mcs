@@ -35,7 +35,7 @@ function visitAutosaveGuard(root, status, current) {
     const reason = actor === hc.actor ? "表示範囲が変わりました。" :
       root.getAttribute("aria-busy") === "true" ? "操作者が変わりました。" : "操作者が変わったため保存していません。";
     status.textContent = reason +
-      "再送を止めました。訪問を開き直して保存結果を確かめてください。";
+      "再送を止めました。画面を更新して保存結果を確かめてください。";
     root.replaceChildren(status);
     root.closest(".visit-run")?.expireVisit?.();
     return false;
