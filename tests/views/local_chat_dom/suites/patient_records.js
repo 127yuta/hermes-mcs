@@ -397,6 +397,42 @@ async function checkDeferredRegisterReads() {
     assert.equal((await waiting).value, 2);
     assert.equal((await plan.read("hc/deferred", {patient: 7})).value, 3);
     assert.deepEqual(individual, ["hc/deferred"]);
+    const core = sandbox.registerCore, meta = home.meta, modules = home.modules;
+    try {
+      const draft = sandbox.card("処方"), field = document.createElement("input");
+      draft.dataset.registerSection = "prescriptions";
+      draft.append(field);
+      home.meta = {modules: [{name: "demo", label: "薬局"}]};
+      home.modules = {demo: {patient: () => [draft]}};
+      let rendered;
+      sandbox.registerCore = (id, fresh) => {
+        rendered = fresh.patient.allergies;
+        return [5, 4, 4].map(count => Array.from({length: count}, () => sandbox.card("最新情報")));
+      };
+      const active = () => true;
+      active.workTarget = {section: "prescriptions"};
+      const view = sandbox.registerView(7, data, active);
+      assert.equal(rendered, undefined);
+      next = Promise.resolve({...rest, patient: {...rest.patient, version: 3}});
+      button(view, "すべての登録内容を表示").click();
+      await settle();
+      assert.match(view.querySelector(".state-note").textContent, /患者情報が変わりました/);
+      let release;
+      next = new Promise(resolve => {release = resolve;});
+      button(view, "アレルギー・副作用歴").click();
+      field.value = "入力中";
+      field.focus();
+      release({...rest, patient: {...rest.patient, allergies: {items: [{cause: "合成項目"}]}}});
+      await settle();
+      assert.equal(rendered.items[0].cause, "合成項目");
+      assert.equal(document.activeElement, field);
+      assert.equal(field.value, "入力中");
+      assert.ok(!view.querySelector(".state-note"));
+      button(view, "アレルギー・副作用歴").click();
+      assert.equal(document.activeElement.textContent, "最新情報");
+    } finally {
+      sandbox.registerCore = core; home.meta = meta; home.modules = modules;
+    }
     const stale = sandbox.registerReads(7, data, () => current);
     const opening = stale.prepare();
     current = false;
