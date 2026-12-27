@@ -58,6 +58,8 @@ def test_two_facts_one_sentence_no_duplicate_words_or_implicit_profile_change(db
     assert post(db, actor, patient, visit, facts=[first, second]) == ids
     assert tuple(db.execute("SELECT * FROM patients WHERE patient_id=?", (patient,)).fetchone()) == before
     row, = hearings.available(db, patient, "profile")
+    assert hearings.available(db, patient, "record", ids={ids[0]}) == [row]
+    assert not hearings.available(db, patient, "record", ids=[])
     assert (row["quote"], row["speaker"], row["fact_id"]) == (BODY[:pos], "patient", ids[0])
     plan = hearings.current(db, patient, ids[1], 1, "record")
     assert (plan["quote"], plan["starts_on"], plan["speaker_name"]) == (BODY[pos+1:-1], "2027-01-01", "娘")

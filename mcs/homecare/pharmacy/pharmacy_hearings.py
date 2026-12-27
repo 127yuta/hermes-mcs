@@ -42,7 +42,8 @@ def _sources(db, patient, visits, kinds):
         for row in db.execute(
                 "SELECT m.* FROM visit_memos m WHERE m.patient_id=? AND m.visit_id IN (SELECT value FROM json_each(?)) "
                 "AND m.memo_id=(SELECT MAX(n.memo_id) FROM visit_memos n WHERE n.visit_id=m.visit_id)", args):
-            yield _source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"], row["written_at"])
+            yield _source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
+                          row["written_at"]) | {"written_by": row["written_by"]}
     if "record" in kinds:
         for row in db.execute("SELECT * FROM pharmacy_visit_records WHERE patient_id=? "
                               "AND visit_id IN (SELECT value FROM json_each(?))", args):
@@ -75,12 +76,15 @@ def _visit(db, patient, visit):
     return dict(row)
 
 
-def _facts(db, patient, *, visit=None, ident=None, history=False):
+def _facts(db, patient, *, visit=None, ident=None, ids=None, history=False):
     filters, args = ["f.patient_id=?"], [patient]
     for key, value in (("visit_id", visit), ("fact_id", ident)):
         if value is not None:
             filters.append(f"f.{key}=?")
             args.append(value)
+    if ids is not None:
+        filters.append("f.fact_id IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(sorted({record_id(i) for i in ids})))
     if not history:
         filters.append("next.fact_id IS NULL AND f.withdrawn=0")
     return [dict(row) for row in db.execute(
@@ -117,11 +121,11 @@ def _checked(rows, sources, purpose=None, history=False):
     return result
 
 
-def available(db, patient, purpose, *, visit=None):
+def available(db, patient, purpose, *, visit=None, ids=None):
     """Live references for an already scoped patient. The destination still checks its own date, actor and rules."""
     if purpose not in PURPOSES:
         raise InvalidFields(["purpose"])
-    rows = _facts(db, patient, visit=visit)
+    rows = _facts(db, patient, visit=visit, ids=ids)
     rows = [row for row in rows if purpose in json.loads(row["purposes"])]
     return _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
 
