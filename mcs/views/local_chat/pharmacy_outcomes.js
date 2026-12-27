@@ -24,14 +24,15 @@ function proposalOutcomes(row, use = null) {
 
 function proposalOutcomeList(patient, current, plans = null, original = null) {
   const requested = original?.use;
-  const title = requested ? "この使用回の再評価" : original ? "この提案の実施確認・再評価" : plans ? "申し送りに関連する提案の再評価" : "実施確認・再評価";
+  const title = requested ? "この使用回の再評価" : original ? "この提案の実施確認・再評価" : plans ? "提案の再評価（確認予定・申し送り）" : "実施確認・再評価";
   let filter = original || plans ? "all" : "pending";
   const panel = pharmacyReadPanel(patient, title, async (reload, active) => {
     const pharmacist = rxProfession(), resident = hc.resident;
     const valid = () => active() && pharmacist === rxProfession() && resident === hc.resident;
     const query = {patient, filter};
     if (original) query.id = original.inquiry_id;
-    if (plans) Object.assign(query, {planned: "1", carryovers: plans.join(",")});
+    if (plans) query.planned = "previsit";
+    if (plans?.length) query.carryovers = plans.join(",");
     const fetchPage = async offset => {
       const data = await api("hc/pharmacy/outcomes", {...query, offset});
       if (!valid() || !Array.isArray(data.items) || !Array.isArray(data.plans) ||
@@ -158,9 +159,11 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
       fixedUse ? null : action("use"), action("assessment")));
   }
   if (single) return content;
+  const dates = [...new Set(current.map(event => event.review_on).filter(Boolean))].sort();
+  const schedule = dates.length ? "確認予定日　" + dates[0] + (dates.length > 1 ? ` ほか${dates.length - 1}日` : "") : "確認予定日なし";
   return el("details", null, "rx-record", el("summary", null, "rx-headline",
     el("strong", outcomeCaption(row), "rx-main-date"), el("span", state, "rx-origin"),
-    el("span", useText), el("span", status)), content);
+    el("span", useText), el("span", status), el("span", schedule)), content);
 }
 
 function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {

@@ -674,7 +674,7 @@ function previsitCarryovers(patientId, visit, current, onError) {
           "未確認の申し送りはありません。", "hc-quiet"), ...earlier.map(row));
       if (unknown.length) box.append(el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
         el("p", "元の訪問で時刻を確かめてください。", "hc-quiet"), ...unknown.map(row));
-      if (items.length && hc.meta?.modules?.some(module => module.name === "pharmacy"))
+      if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
         box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
     } catch (error) {
       onError(error);

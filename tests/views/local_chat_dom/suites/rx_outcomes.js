@@ -23,7 +23,8 @@ async function outcomeRead() {
     assert.deepEqual(h.reads, []);
     panel.open = true;
     await panel.ontoggle();
-    assert.deepEqual(h.reads, [[route, {patient: 1, filter: "all", planned: "1", carryovers: "7", offset: 0}]]);
+    assert.deepEqual(h.reads, [[route, {patient: 1, filter: "all", planned: "previsit", carryovers: "7", offset: 0}]]);
+    assert.match(content(panel.querySelector(".rx-headline")), /確認予定日なし/);
     assert.match(content(panel), /一部反映/);
     assert.match(content(panel), /未評価/);
     assert.match(content(panel), /実施の記録なし/);
@@ -75,6 +76,21 @@ async function previsitPlan() {
     assert.match(content(view.box), /確認予定日　2026-12-11/);
     assert.match(content(view.box), /未評価/);
     assert.doesNotMatch(content(view.box), /不変/);
+    h.answers["hc/visit-carryovers"] = {items: [{...item, from_visit_date: "2026-12-23"}]};
+    h.answers[route] = {...sample, plans: [], items: [{...proposal, history: [
+      {...use, carryover_id: null}, {...use, outcome_id: 9, review_on: "2026-12-16", carryover_id: null},
+      {...use, outcome_id: 10, review_on: "2026-12-01", stale: true}]}]};
+    const dated = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22"}, () => true, e => {throw e;});
+    host.replaceChildren(dated.box);
+    await dated.ready;
+    assert.equal(h.reads.length, 3, "opening the visit does not fetch any outcomes");
+    assert.match(content(dated.box), /未確認の申し送りはありません/);
+    const [panel] = dated.box.querySelectorAll("details");
+    panel.open = true;
+    await panel.ontoggle();
+    assert.deepEqual(h.reads[3], [route, {patient: 1, filter: "all", planned: "previsit", offset: 0}]);
+    assert.match(content(panel.querySelector(".rx-headline")), /確認予定日　2026-12-11 ほか1日/);
+    assert.doesNotMatch(content(panel.querySelector(".rx-headline")), /2026-12-01/);
     assert.deepEqual(h.posts, []);
   } finally {host.remove(); h.restore();}
 }

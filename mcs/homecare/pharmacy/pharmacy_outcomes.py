@@ -111,13 +111,13 @@ def read(db, params, ctx):
         homecare_links.require_row_patient_scope(db, "pharmacy_inquiries", "inquiry_id", ident, ctx.allowed)
         where = " AND i.inquiry_id=?"
         args.append(ident)
+    dated = "EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='')"
     conditions = {
         "all": "1",
         "withdrawn": "p.cancelled",
         "answered": "NOT p.cancelled AND p.status='sent' AND p.answered_at IS NOT NULL",
         "unplanned": "NOT p.cancelled AND p.status!='rejected'",
-        "undated": """NOT p.cancelled AND p.status!='rejected' AND NOT EXISTS (
-            SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='')""",
+        "undated": "NOT p.cancelled AND p.status!='rejected' AND NOT " + dated,
         "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
@@ -129,8 +129,11 @@ def read(db, params, ctx):
     condition = conditions.get(selected) if isinstance(selected, str) else None
     if not condition:
         raise ValueError("bad_request")
-    plans = _open_plans(db, patient)
-    if params.get("planned") == "1" or selected == "unplanned":
+    previsit = params.get("planned") == "previsit"
+    # Only handovers already shown for this visit qualify. No IDs means none, even if
+    # there are open handovers from a later visit. A review date stands on its own.
+    plans = [] if previsit and "carryovers" not in params else _open_plans(db, patient)
+    if previsit or params.get("planned") == "1" or selected == "unplanned":
         if "carryovers" in params:
             raw = params["carryovers"]
             if not isinstance(raw, str):
@@ -138,10 +141,14 @@ def read(db, params, ctx):
             selected_ids = {record_id(key) for key in raw.split(",")}
             plans = [plan for plan in plans if plan["carryover_id"] in selected_ids]
         # A changed basis requires review. Do not drop an open handover when it becomes stale.
-        condition += " AND NOT p.cancelled AND " + ("NOT " if selected == "unplanned" else "") + """EXISTS (
+        linked = """EXISTS (
             SELECT 1 FROM pharmacy_intervention_outcomes x WHERE x.inquiry_id=p.inquiry_id AND x.patient_id=p.patient_id
             AND x.carryover_id IN (SELECT value FROM json_each(?))
             AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=x.outcome_id))"""
+        if previsit:
+            condition += f" AND NOT p.cancelled AND ({linked} OR {dated})"
+        else:
+            condition += " AND NOT p.cancelled AND " + ("NOT " if selected == "unplanned" else "") + linked
         args.append(json.dumps([item["carryover_id"] for item in plans]))
     offset = page_offset(params)
     items = [dict(row) for row in db.execute(f"""
