@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "計画書の発行時に予定と用件の件数を維持",
+  "summary": "計画書を発行するときに、変わらない「今日」と「訪問予定」の件数を取り直す通信を省きました。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "発行の記録と、印刷直前の職員・権限・資料の確認はこれまでどおりです。訪問や用件を変更したときは件数を更新します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/homecare.js",
+    "tests/views/local_chat_dom/suites/plan_recheck.js"
+  ]
+}

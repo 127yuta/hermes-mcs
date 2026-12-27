@@ -101,6 +101,8 @@ const OUTPUT_FAILED = "出力できませんでした。", OUTPUT_UNKNOWN = "サ
 const failureTexts = op => LOOKUPS.has(op) ? [LOOKUP_FAILED, LOOKUP_FAILED] : op === "output" ? [OUTPUT_FAILED, OUTPUT_UNKNOWN] :
   ["保存できませんでした。", "保存結果を確認できませんでした。画面を更新して、記録を確かめてください。"];
 const COUNTS_KEPT = new Set(["session.signout", "inference.start", "inference.cancel", ...LOOKUPS,
+  // Printing a care plan records its issue only. The plan and the visits do not change.
+  "pharmacy/care-plan-document.issue",
   // A recording sends a piece every second; none of its writes changes a count.
   "audio.start", "audio.piece", "audio.stop"]);
 // A write whose outcome csrfPost cannot know is outcome_unknown: it may have been stored.

@@ -138,6 +138,9 @@ async function receiptAfterHistory() {
 async function printAuthority() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = sandbox.el("div");
   document.body.append(host);
+  const {navLoaded, navCounts} = h.model;
+  // Exercise the same path as an already open schedule. Issuing a plan changes no task or visit.
+  Object.assign(h.model, {navLoaded: true, navCounts: {today: 3, visits: 5}});
   const prior = sandbox.showPrintPreview;
   const plan = {patient_id: 1, plan_id: 22, version: 4, status: "confirmed"};
   const digest = "d".repeat(64);
@@ -155,7 +158,8 @@ async function printAuthority() {
     await issue();
     assert.equal(await check(), true);
     assert.deepEqual(h.reads.at(-1)[1], {patient_id: 1, plan_id: 22, version: 4, draft: "0", print_actor: 1});
-    assert.equal(h.reads.length, 2);
+    assert.deepEqual(h.reads.map(([route]) => route), ["hc/pharmacy/care-plan-document", "hc/pharmacy/care-plan-document"]);
+    assert.deepEqual(h.model.navCounts, {today: 3, visits: 5});
     for (answer of [{document: paper}, {document: paper, print_actor: 2},
       {document: {...paper, fields: [["患者", "異なる記載"]]}, print_actor: 1}]) {
       assert.equal(await check(), false);
@@ -169,7 +173,10 @@ async function printAuthority() {
     assert.ok(button(host, "発行記録を確認"));
     h.answers["hc/pharmacy/care-plan-document"] = {receipt: {output_id: 19, digest}};
     await button(host, "発行記録を確認").onclick();
-  } finally {host.remove(); sandbox.showPrintPreview = prior; h.restore();}
+  } finally {
+    Object.assign(h.model, {navLoaded, navCounts});
+    host.remove(); sandbox.showPrintPreview = prior; h.restore();
+  }
 }
 
 module.exports = [planRecheck, historyRead, receiptAfterHistory, printAuthority].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));
