@@ -1955,6 +1955,7 @@
     "patientContactsCard",
     "topicActor",
     "topicCallForm",
+    "topicDenied",
     "topicStaff",
     "verifiedTopicCall"
    ],
@@ -1980,7 +1981,8 @@
      "guardForm",
      "leaveEditors",
      "newRequestKey",
-     "staffLabel"
+     "staffLabel",
+     "trackEditor"
     ],
     "contacts.js": [
      "contactAdder",
@@ -6012,6 +6014,9 @@
     ],
     "patient_sheet.js": [
      "previsitCheck"
+    ],
+    "pharmacy_discharge.js": [
+     "pharmacyDischarge"
     ]
    },
    "needs_at_load": {}
@@ -6060,9 +6065,6 @@
      "contactsEnabled",
      "readContacts"
     ],
-    "visit_run.js": [
-     "visitAccessLost"
-    ],
     "homecare.js": [
      "HC_ERRORS",
      "VISIT_STATUS",
@@ -6077,7 +6079,8 @@
      "carryoverSource"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_home_observations.js": [
      "pharmacyHomeObservations"
@@ -7029,10 +7032,15 @@
     ],
     "record_forms.js": [
      "field",
-     "leaveEditors"
+     "leaveEditors",
+     "preserveEditors"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_wishes.js": [
      "clinicalReferenceForm",
@@ -8414,6 +8422,9 @@
      "patientWriteGuard",
      "recordActions"
     ],
+    "pharmacy_parts.js": [
+     "pharmacyReferenceDenied"
+    ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxProfession"
@@ -8787,12 +8798,14 @@
     "HEARING_KINDS",
     "HEARING_ORIGIN",
     "HEARING_PEOPLE",
+    "HEARING_RESERVED",
     "HEARING_USES",
     "hearingButton",
     "hearingInfo",
     "hearingOrigin",
     "hearingPanel",
     "hearingQuote",
+    "hearingReserved",
     "hearingSame",
     "hearingSelection",
     "hearingWho",
