@@ -1295,14 +1295,19 @@ _FORMAT_REFUSAL = re.compile(
     r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
 # Length and quota complaints can concern unrelated fields. Require a
 # context bound or a prompt/input length complaint before splitting the input.
+_RATE_LIMIT = re.compile(
+    r"\b(?:quota|rate[ _-]?limit(?:ed|ing)?|[rt]p[ms])\b|"
+    r"(?:\bper\s+|/\s*)(?:\d+\s*)?(?:s|sec|second|m|min|minute|h|hr|hour|day|week|month)s?\b",
+    re.I)
 _CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
 _OVERFLOW_TEXT = re.compile(
     r"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?\d+ tokens?|"
     rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
     rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
     r"(?:input|prompt)(?: length| token count)?(?: is)? too long|"
-    r"(?:input|prompt) (?:length|token count) exceeds? (?:the )?(?:max(?:imum)?|limit|\d+ tokens?)(?! per)|"
-    r"too many (?:input|prompt) tokens(?! per)|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
+    r"(?:input|prompt) (?:length|token count)(?: \([\d,]+ tokens?\))? "
+    r"exceeds? (?:the )?(?:max(?:imum)?|limit|\d+ tokens?)|"
+    r"too many (?:input|prompt) tokens|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
     re.I)
 
 
@@ -1324,7 +1329,8 @@ def _rejection_kind(status, raw) -> str | None:
     except (UnicodeDecodeError, ValueError, RecursionError):
         detail = ""
     if _OVERFLOW_CODE.search(detail) or (
-            _OVERFLOW_TEXT.search(detail) and not _FORMAT_REFUSAL.search(detail)):
+            _OVERFLOW_TEXT.search(detail) and not _FORMAT_REFUSAL.search(detail)
+            and not _RATE_LIMIT.search(detail)):
         return "context_overflow"
     return "http_rejection"
 
