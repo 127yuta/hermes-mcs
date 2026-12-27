@@ -601,7 +601,12 @@ function buildComposer(kind, {onCreated, preset = null}) {
       title: "入力中の下書きを破棄しますか？", fields: [], accept: "破棄する",
     })) return;
     if (!active() || draft.pending) return;
-    clearEditorDraft(form);
+    const original = raw();
+    const clearing = clearEditorDraft(form);
+    if (clearing) {
+      await clearing;
+      if (!active() || draft.pending || !same(original, raw())) return;
+    }
     if (quick) {owner.close(); return;}
     // A discarded draft may belong to a previous directory. Start the next input with a fresh read.
     boundTarget = null;

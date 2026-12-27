@@ -138,6 +138,10 @@ def test_api_routes_round_trip(db):
     written = homecare_api.write(db, "notice.ack",
                                  {"actor": actor, "values": {"notice_id": key, "until": "2099-12-31"}}, registry=REGISTRY, allowed=None, mcs_patients=[])
     assert written["record"]["notice_key"] == key
+    with pytest.raises(Conflict, match="^version_conflict$"):
+        homecare_api.write(db, "notice.ack", {"actor": actor, "today": "2100-01-01",
+                           "values": {"notice_id": key, "note": "合成の再確認"}},
+                           registry=REGISTRY, allowed=None, mcs_patients=[])
     read = homecare_api.read(db, "notices", {"acked": "1"}, registry=REGISTRY, mcs_patients=[])
     assert read["items"] == [] and read["counts"]["acked"] == 1
     homecare_api.write(db, "notice.unack", {"actor": actor, "id": written["record"]["ack_id"]}, registry=REGISTRY, allowed=None, mcs_patients=[])
