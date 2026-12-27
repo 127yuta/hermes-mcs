@@ -209,6 +209,7 @@
     "attachmentSearchMark",
     "channelIds",
     "checkPatientRead",
+    "checkPatientStateScope",
     "checkSnapshotGeneration",
     "chronological",
     "clearPatientSearch",
@@ -4472,6 +4473,7 @@
     "app.js": [
      "api",
      "channelIds",
+     "checkPatientStateScope",
      "checkSnapshotGeneration",
      "clearPatientSearch",
      "clearTimeline",
@@ -7127,6 +7129,9 @@
     "pharmacy_records.js": [
      "pharmacyRecordContents",
      "recordVisitLabel"
+    ],
+    "pharmacy_plans.js": [
+     "planInfo"
     ]
    },
    "needs_at_load": {}
@@ -7143,6 +7148,7 @@
     "symptomCoverage",
     "symptomEvents",
     "symptomKind",
+    "symptomLink",
     "symptomMeasure",
     "symptomPlot",
     "symptomSummary",
@@ -7230,6 +7236,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "el",
      "kv",
