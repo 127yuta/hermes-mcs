@@ -80,6 +80,22 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 訪問記録の変換途中の文字を保存しないように修正
+
+- 変換を確定すると下書きを自動で保存します。
+- 根拠: mcs/views/local_chat/pharmacy_record_checklist.js
+
+#### 別の職員が保存した訪問記録の下書きへの上書きを防止
+
+- 同じ文でも、今回の操作者が保存したと確認できなければ再送を止め、入力を残します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_record_checklist.js
+
+#### 個別連絡の訂正時に同名の後任へ宛先が移るのを防止
+
+- 宛先を確認できないときは「最新の職員を確認」を押し、本文の @氏名 を範囲選択して職員ID付きの宛先に置き換えられます。置き換えだけでは送信しません。
+- 宛先のない本文や引用だけの連絡は、保存直前に無関係の職員が増えても、名簿の照合だけを理由に送信を止めません。
+- 根拠: mcs/homecare/core/homecare_messages.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/collab.js
+
 #### 訪問中に別の職員が更新した残薬への再送を防止
 
 - 画面を離れるときも変換途中の単位は台帳に書き込まず、残薬欄で文字を変換しても薬歴の下書きは自動保存されます。
