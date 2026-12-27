@@ -168,9 +168,9 @@ def _external(row, excluded, stations, *, known=False):
     if not row or row.get("is_self") is True or row["id"] in excluded:
         return False
     role = professionals._text(row.get("type")).casefold()
-    facts = _member(row)
-    return (facts["organization"] not in stations and
-            (role in ("medical", "staff") or role == "user" and (known or bool(facts["profession"]))))
+    if professionals._text(row.get("facility")) in stations:
+        return False
+    return role in ("medical", "staff") or role == "user" and (known or bool(_member(row)["profession"]))
 
 
 def _other_sources(people, owners, registrations, posts, sources, eligible, scope, rooms, generation):
@@ -246,14 +246,20 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
             sid, kind = r["sender_id"], r["sender_type"]
             member = members.get(sid)
             post = posts.get((project, sid, kind))
-            eligible = (sid not in excluded and kind.casefold() in ("staff", "medical", "user")
-                        and r["organization"] not in stations
-                        and (not member or (member["type"] == kind and _external(
-                            member, excluded, stations, known=(sid, kind) in changed_offices)))
-                        and r["patient_link_id"] == patient["link_id"]
-                        and observation.get("reason") not in {"identity_changed", "identity_unknown"})
-            if eligible:
+            # Match identity first. A missing profession can pause the role comparison
+            # without hiding a change of membership for a unique external contact.
+            matched = (sid not in excluded and kind.casefold() in ("staff", "medical", "user")
+                       and r["organization"] not in stations
+                       and (not member or (member["type"] == kind and _external(
+                           member, excluded, stations, known=True)))
+                       and r["patient_link_id"] == patient["link_id"]
+                       and observation.get("reason") not in {"identity_changed", "identity_unknown"})
+            if matched:
                 bound[sid, kind].append(r)
+            # Membership evidence alone does not enable post, source or phone operations.
+            eligible = matched and (not member or (sid, kind) in changed_offices
+                                    or _external(member, excluded, stations))
+            if eligible:
                 eligible_ids.add(r["professional_id"])
             version = post["origin"] if post else None
             multiple = len(offices[sid, kind]) > 1
@@ -271,12 +277,13 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         for change in changes:
             if min(change["occurred_at"], change.get("previous_at", change["occurred_at"])) < patient["linked_at"]:
                 continue
-            candidates = bound.get((change["id"], change["type"]), [])
-            if len(candidates) > 1:
+            identity = change["id"], change["type"]
+            candidates = bound.get(identity, [])
+            if len(offices.get(identity, ())) > 1:
                 old = _member(change["before"]) or {}
                 candidates = [r for r in candidates if r["organization"] == old.get("organization")]
             registration = candidates[0] if len(candidates) == 1 else None
-            known = registration is not None and change["kind"] == "facility"
+            known = registration is not None and change["kind"] in {"facility", "missing", "returned"}
             if any(row and not _external(row, excluded, stations, known=known)
                    for row in (change["before"], change["after"])):
                 continue

@@ -394,6 +394,45 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual(self.accessed[-1], {33})
         self.assertEqual(self.read(set())["projects"], [])
 
+    def collect_directory(self, day, users):
+        at = self.now + day * 86400
+        client = SimpleNamespace(_get=lambda *a, **kw: {"users": users, "paginate": {
+            "has_next": False, "total_entries": len(users)}})
+        with patch.object(metadata, "time", SimpleNamespace(time=lambda: at)):
+            result = metadata._directory_walk(self.case.store, client, 11, (71, "medical"), lambda: None, account_id=99)
+            self.assertIsNotNone(result)
+        return self.read({11}, now=at + 1)
+
+    def test_blank_profession_keeps_missing_and_returned_for_one_external_registration(self):
+        contact = self.register(kind="user", org="外部甲")
+        for mid, uid in enumerate((52, 53, 54), 2):
+            self.register(mid=mid, sender=uid, kind="user", org="外部甲")
+        self.case.post(5, sender=54, kind="user", org="外部乙")
+        post, = [r for r in self.read()["items"] if r["kind"] == "post"]
+        self.write(post, "add")
+        self.profile["organizations"] = ["内部"]
+
+        def collect(day):
+            # Keep a bystander in the room. An abrupt zero would put the whole comparison on hold.
+            offices = {51: "外部甲", 52: "外部甲", 53: "内部", 54: "外部丙", 55: "未登録"}
+            users = [{"id": uid, "type": "user", "is_self": uid == 52, "station": {"name": org},
+                      "specialist_categories": None if day else [{"name": "看護師"}]}
+                     for uid, org in offices.items() if day != 2]
+            return self.collect_directory(day, [*users, {"id": 56, "type": "staff"}])
+
+        collect(0)
+        self.assertEqual(collect(1)["metrics"]["pending"], 0)
+        for day, kind in ((2, "missing"), (3, "returned")):
+            with self.subTest(kind=kind):
+                result = collect(day)
+                rows = [r for r in result["items"] if r["source"] == "roster"]
+                self.assertEqual([(r["kind"], r["professional_id"]) for r in rows], [(kind, contact)])
+                self.assertTrue(rows[0]["pending"])
+                self.assertEqual(result["metrics"]["pending"], 1)
+                counts = team.member_review(self.db, {self.pid}, allowed={11}, observe=self.observe,
+                                            now=self.now + day * 86400 + 1)
+                self.assertEqual(counts[self.pid]["count"], 1)
+
     def test_blank_profession_keeps_only_registered_external_user_facility_change(self):
         contact = self.register(kind="user", org="外部甲")
         self.register(mid=2, sender=52, kind="user", org="外部甲")
@@ -401,15 +440,10 @@ class TeamViewTest(unittest.TestCase):
         self.profile["organizations"] = ["内部"]
 
         def collect(day, org, jobs):
-            at = self.now + day * 86400
             users = [{"id": uid, "type": "user", "is_self": uid == 52 and day == 2,
                       "station": {"name": "内部" if uid == 53 and day == 2 else org},
                       "specialist_categories": jobs} for uid in (51, 52, 53, 54)]
-            client = SimpleNamespace(_get=lambda *a, **kw: {"users": users, "paginate": {
-                "has_next": False, "total_entries": len(users)}})
-            with patch.object(metadata, "time", SimpleNamespace(time=lambda: at)):
-                metadata._directory_walk(self.case.store, client, 11, (71, "medical"), lambda: None, account_id=99)
-            return self.read({11}, now=at + 1)
+            return self.collect_directory(day, users)
 
         collect(0, "外部甲", [{"name": "看護師"}])
         changed = collect(1, "外部乙", [{"name": "看護師"}])

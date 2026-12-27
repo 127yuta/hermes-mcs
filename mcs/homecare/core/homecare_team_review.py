@@ -243,21 +243,20 @@ def phone_warnings(db, owners, items, *, versions=None):
         else:
             verified[key] = max(verified.get(key, 0), phone["verified_at"])
 
-    # Old clients terminate the registration without a review event. Seek its last
-    # explicit binding, including an unconfirmed link carried across replacement.
-    rows = db.execute("""
-        WITH latest AS (SELECT link_id,at FROM patient_mcs_actions WHERE patient_id=? ORDER BY link_id DESC LIMIT 1)
-        SELECT coalesce(p.ended_at,latest.at),r.link_id,r.contact_id FROM patient_professionals p
-        CROSS JOIN latest
-        JOIN patient_team_reviews r ON r.review_id=coalesce(
-            (SELECT max(review_id) FROM patient_team_reviews WHERE professional_id=p.professional_id
-             AND project_id=p.project_id AND action IN ('bind','unbind','verify_phone')),
-            (SELECT max(review_id) FROM patient_team_reviews WHERE result_professional_id=p.professional_id
-             AND action='update'))
-        WHERE p.patient_id=? AND p.project_id IN (SELECT value FROM json_each(?))
-          AND (p.ended_at IS NOT NULL OR p.patient_link_id<>latest.link_id) AND r.link_id IS NOT NULL
-    """, (patient, patient, json.dumps(sorted(owners))))
+    # A removed or superseded binding leaves the manual number intact. Probe only
+    # the latest use of each displayed number in each visible room, never the full history.
     choices = _choices(db, {patient})[patient]
+    rows = db.execute("""
+        WITH numbers AS (
+            SELECT json_extract(value,'$[0]') AS link,json_extract(value,'$[1]') AS contact
+            FROM json_each(?)
+        ), rooms AS (SELECT value AS room FROM json_each(?))
+        SELECT r.link_id,r.contact_id,r.created_at,p.ended_at FROM numbers CROSS JOIN rooms
+        JOIN patient_team_reviews r ON r.review_id=(
+            SELECT max(review_id) FROM patient_team_reviews
+            WHERE patient_id=? AND link_id=link AND contact_id IS contact AND project_id=room)
+        JOIN patient_professionals p ON p.professional_id=r.professional_id
+    """, (json.dumps(list(choices)), json.dumps(sorted(owners)), patient))
     if versions is not None:
         # After a room change the old room may no longer be visible. Give no information
         # about it: leave every unverified number in the ordinary "unchecked" state.
@@ -266,9 +265,9 @@ def phone_warnings(db, owners, items, *, versions=None):
         versions.extend({"link_id": link, "contact_id": contact, "version": number}
                         for (link, contact), (_, _, number) in choices.items()
                         if not relinked or (link, contact) in verified)
-    for ended, link, contact in rows:
+    for link, contact, used, ended in rows:
         key = link, contact
-        if key in choices and verified.get(key, 0) <= ended:
+        if key not in verified or verified[key] < used or (ended is not None and verified[key] <= ended):
             warnings.add(key)
     return [{"link_id": link, "contact_id": contact}
             for link, contact in sorted(warnings, key=lambda key: (key[0], key[1] or 0))]

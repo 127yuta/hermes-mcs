@@ -180,7 +180,7 @@ function professionalContacts(patient, mcs, current, reload) {
   }};
 }
 
-function organizationSection(patient, current, mcs, readPart = api) {
+function organizationSection(patient, current, mcs, readPart = api, history = []) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
   const professionals = professionalContacts(patient, mcs, current, reload);
   const patientRoom = hc.enabled && mcs?.kind === "patient_room";
@@ -203,7 +203,8 @@ function organizationSection(patient, current, mcs, readPart = api) {
     }
     add.button.disabled = false;
     const entries = professionals.show(data.professionals || []);
-    const phones = patientRoom && (review || mcs.on_hold || mcs.restricted) ? [] : null;
+    const previousRoom = Array.isArray(history) && history.some(row => row.kind === "patient_room");
+    const phones = hc.enabled && (patientRoom || previousRoom) ? [] : null;
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);

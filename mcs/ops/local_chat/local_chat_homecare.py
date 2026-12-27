@@ -424,7 +424,8 @@ def professional_reader(db, snapshot, allowed, *, record_access=None, record_roo
                 from mcs_util import DB
                 from member_epoch import contact_epoch
                 profile["directory_generation"] = _directory_generation(view.db)
-                profile["contact_epoch"] = contact_epoch(view.db, DB)
+                epoch = contact_epoch(view.db, DB)
+                profile["contact_epoch"] = (epoch, profile["directory_generation"]) if epoch else None
                 yield visible, view.db, rooms, own, profile
             elif directory == "roles":
                 yield visible, directory_rosters(view.db, rooms, now=time.time(), generation=_directory_generation(view.db)), own, latest_self_profile(view.db)

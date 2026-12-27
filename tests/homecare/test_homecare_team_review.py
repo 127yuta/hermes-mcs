@@ -311,6 +311,24 @@ class TeamReviewTest(unittest.TestCase):
         self.save("end")
         self.assertEqual(self.warnings(), warning)
 
+    def test_unbinding_or_switching_a_direct_line_never_confirms_the_remaining_number(self):
+        direct = {"link_id": self.link, "contact_id": self.contact}
+        main = {"link_id": self.link, "contact_id": None}
+        self.save("bind", **direct)
+        self.save("unbind")
+        self.assertIsNone(self.items()[0]["phone"])
+        self.assertEqual(self.warnings(), [direct])
+        self.save("bind", **direct)
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [])
+        self.save("bind", **main)
+        self.assertEqual(self.warnings(), [main, direct])
+        self.save("verify_phone")
+        self.assertEqual(self.warnings(), [direct])
+        self.save("unbind")
+        self.assertEqual(self.warnings(), [main, direct])
+        self.assertEqual(review.phone_warnings(self.db, {33: self.patient}, self.items()), [])
+
     def test_unconfirmed_change_and_update_cannot_reuse_old_verification(self):
         warning = [{"link_id": self.link, "contact_id": None}]
         self.save("bind", link_id=self.link)
@@ -497,7 +515,13 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         world.write(world.check()["items"][0], "verify_phone")
         self.assertEqual(world.check()["phone_warnings"], [])
 
+    def test_opt_out_before_sync_cannot_reuse_confirmation_from_before_first_roster(self):
+        self._opt_out_phone(initially_enabled=True)
+
     def test_directory_opt_out_does_not_restore_a_pre_opt_in_phone(self):
+        self._opt_out_phone(initially_enabled=False)
+
+    def _opt_out_phone(self, *, initially_enabled):
         import local_chat_homecare
         import mcs_util
         import member_epoch
@@ -515,15 +539,21 @@ class TeamSourceIntegrationTest(unittest.TestCase):
             case.publish()
             world.f.observe = local_chat_homecare.professional_reader(world.db, case.server.snapshot, None)
 
+        def enable():
+            member_epoch.invalidate(case.path)
+            cfg["care_team_metadata"] = True
+            member_epoch.synchronize(world.store.db, enabled=True)
+
+        if initially_enabled:
+            enable()
         publish()
         link, contact = world.bind_phone()
         warning = [{"link_id": link, "contact_id": contact}]
         publish()
         self.assertEqual(world.check()["phone_warnings"], [])  # A new snapshot alone changes nothing.
 
-        member_epoch.invalidate(case.path)  # config_edit rotates the marker before enabling collection.
-        cfg["care_team_metadata"] = True
-        member_epoch.synchronize(world.store.db, enabled=True)
+        if not initially_enabled:
+            enable()
         world.collect(person())
         world.collect(person(org="乙"))
         publish()
@@ -548,7 +578,7 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         publish()
         self.assertEqual(world.check()["phone_warnings"], [])
 
-    def test_invisible_membership_episode_does_not_restore_phone(self):
+    def test_repeated_absence_after_incomplete_return_does_not_restore_phone(self):
         from test_team_scenarios import TeamScenarios, person
 
         world = TeamScenarios()
@@ -559,8 +589,9 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         warning = [{"link_id": link, "contact_id": contact}]
         world.collect(person(52))
         world.collect(person(jobs=None), person(52))
+        self.assertEqual(world.check("returned")["phone_warnings"], warning)
         world.collect(person(52))
-        self.assertEqual(world.check()["phone_warnings"], warning)
+        self.assertEqual(world.check("missing")["phone_warnings"], warning)
 
     def test_resolved_station_change_requires_new_phone_confirmation(self):
         from test_team_scenarios import TeamScenarios, person

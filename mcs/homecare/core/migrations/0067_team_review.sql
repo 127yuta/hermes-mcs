@@ -64,6 +64,8 @@ CREATE INDEX patient_team_reviews_personal ON patient_team_reviews(professional_
     WHERE action='later';
 CREATE INDEX patient_team_reviews_contact ON patient_team_reviews(professional_id,project_id,review_id)
     WHERE action IN ('bind','unbind','verify_phone');
+CREATE INDEX patient_team_reviews_number ON patient_team_reviews(patient_id,link_id,contact_id,project_id,review_id)
+    WHERE link_id IS NOT NULL;
 CREATE INDEX patient_team_reviews_result ON patient_team_reviews(result_professional_id,review_id)
     WHERE result_professional_id IS NOT NULL;
 CREATE TRIGGER patient_team_reviews_append_only_update BEFORE UPDATE ON patient_team_reviews
