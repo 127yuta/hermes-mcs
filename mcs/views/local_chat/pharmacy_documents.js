@@ -573,6 +573,29 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   const valid = () => box.isConnected && hc.view === view && hc.patient === patientId && scopeAllowsPatient(patientId);
   let busy = false, deferred = false, uncertain = null, drawn = "", ready = [];
   const available = () => valid() && !busy && !tools.hidden && !uncertain;
+  const canConfirmHere = current => valid() && current() && rxProfession() && canConfirmClinical();
+  // A provision can replace the button before or after a scope review interrupts confirmation.
+  // Match only the papers to be confirmed, including a changed heading at the same revision.
+  let confirmButton = null, retry = null;
+  const retryKey = targets => JSON.stringify(targets.map(({row, record}) =>
+    [row.document_id, row.version, row.status, record.version, record.status, record.digest]));
+  function syncRetry(next = retry) {
+    if (!next && !retry) return;
+    if (next && (!canConfirmHere(next.current) || !hc.page?.contains(box) || !confirmButton?.isConnected ||
+        ready.some(({record}) => !record.digest) || next.key !== retryKey(ready))) next = null;
+    if (!next || tools.hidden) {
+      retry?.note.remove();
+      confirmButton?.removeAttribute("aria-describedby");
+    } else if (confirmButton.nextElementSibling !== next.note) {
+      confirmButton.after(next.note);
+      confirmButton.setAttribute("aria-describedby", next.note.id);
+    }
+    retry = next;
+  }
+  function showTools(show) {
+    tools.hidden = !show;
+    syncRetry();
+  }
   function lock(value) {
     busy = value;
     tools.inert = value;
@@ -581,12 +604,12 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   function unknown(documentId, op) {
     reads.cancel();
     uncertain = {documentId, op};
-    tools.hidden = true;
+    showTools(false);
   }
   const provisions = visitReportProvisions({patientId, refresh, changed, valid, message, available, lock, unknown});
   box.classList.add("actor-restricted");
   box.refreshActor = () => {
-    tools.hidden = true;
+    showTools(false);
     return refresh();
   };
 
@@ -623,14 +646,14 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       }
     } catch (error) {
       if (current()) {
-        tools.hidden = true;
+        showTools(false);
         list.replaceChildren();
         status.replaceChildren(readProblem("報告書の状態を読み込めませんでした。", error, uncertain ? null : refresh));
       }
       return;
     }
     draw(rows, drafts);
-    tools.hidden = false;
+    showTools(true);
     if (uncertain) {
       const {documentId, op} = uncertain;
       if (op === "document.confirm") {
@@ -673,6 +696,8 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       row.provided_on, visitReportSetReasons(row, drafts.get(row.document_id))])]);
     if (state === drawn) return;
     drawn = state;
+    confirmButton?.removeAttribute("aria-describedby");
+    confirmButton = null;
     tools.replaceChildren();
     if (!current.length) return;
     if (!canWriteNonclinical()) {
@@ -684,6 +709,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       else if (!canConfirmClinical()) tools.append(el("p", "この起動方法では確定できません。サインインしてから確定してください。", "hc-quiet"));
       else if (ready.length) {
         const confirm = el("button", `${ready.length}通をまとめて確定`, "button button-primary", {type: "button"});
+        confirmButton = confirm;
         confirm.onclick = () => confirmAll(ready, confirm).catch(fail);
         tools.append(confirm);
       }
@@ -697,6 +723,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
   // One review shows every paper one after another; the pharmacist's one press confirms them in order.
   async function confirmAll(targets, trigger) {
     if (!available() || !trigger.isConnected || !rxProfession() || !canConfirmClinical()) return;
+    syncRetry(null);
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const current = patientWriteGuard(patientId);
     if (!current()) {message.textContent = WRITE_GUARD_MOVED; return;}
@@ -710,7 +737,7 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
     };
     if (editing()) return;
     lock(true);
-    const here = () => valid() && current() && rxProfession() && canConfirmClinical();
+    const here = () => canConfirmHere(current);
     try {
       message.replaceChildren("最新の文書を確認しています…");
       let fresh;
@@ -737,6 +764,12 @@ function visitReportSet({patientId, visitId, visitDate, changed = () => {}}) {
       }
       if (!here() || editing()) return;
       message.textContent = "";
+      if (scopeLeavePending(box)) {
+        const note = el("div", "確定していません。もう一度押してください。", "state-note",
+          {role: "status", id: `visit-report-confirm-${++recordControlId}`});
+        syncRetry({current, key: retryKey(targets), note});
+        return;
+      }
       const choice = await reviewAction({title: `${fresh.length}通をこの内容で確定しますか`, owner: box,
         fields: fresh.map((record, index) => [visitReportRunName(record), [documentPaperTitle(record), `文書 ${record.document_id}`,
           checks[index].issues.length && `照合の指摘 ${checks[index].issues.length}件`].filter(Boolean).join(" ・ ")]),

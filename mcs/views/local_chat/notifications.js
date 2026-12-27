@@ -1277,23 +1277,44 @@ async function toggleItemBookmark(itemType, itemId) {
   return res;
 }
 
-async function openNotificationTarget(item) {
+async function openNotificationTarget(item, source = null) {
   const actor = hc.actor;
   if (item.recipient_staff_id !== actor) return;
-  const closing = closeNotifDrawer();
-  if (closing && (await closing === false || hc.actor !== actor)) return;
+  // The same notification can also be opened from the page, a toast or the browser.
+  const opener = source && notifState.open && $("notif-drawer")?.contains(source) ? notifState.opener : null;
+  const finishFocus = opener && watchActionFocus(source, {reading: true});
+  let restoreFocus;
+  try {
+    const closing = closeNotifDrawer();
+    if (closing && (await closing === false || hc.actor !== actor)) return;
+  } finally {
+    restoreFocus = finishFocus && finishFocus();
+  }
+  // Accepting the discard prompt releases the draft guard even if the page stays open.
+  let section;
+  if (item.entity_type === "mcs_message" && item.project_id && item.mcs_message_id) section = "mcs";
+  else if (["tenant_message", "tenant_task"].includes(item.entity_type) && item.entity_id) {
+    section = item.entity_type === "tenant_message" ? "messages" : "tasks";
+  } else if (item.category === "system_notice") section = "system";
+  else if (item.patient_id) section = "patient";
+  else {
+    if (restoreFocus && !notifState.open && hc.actor === actor && notifEnabled() && document.hasFocus?.() !== false) {
+      restoreDrawerFocus();
+    }
+    return;
+  }
+
   if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openNotificationTarget(item));
   let opened = false;
   try {
-    if (item.entity_type === "mcs_message" && item.project_id && item.mcs_message_id) {
+    if (section === "mcs") {
       opened = await openLinkedMessage(item.project_id, item.mcs_message_id) === true;
-    } else if (["tenant_message", "tenant_task"].includes(item.entity_type) && item.entity_id) {
-      const section = item.entity_type === "tenant_message" ? "messages" : "tasks";
+    } else if (section === "messages" || section === "tasks") {
       await setScreen("collab", {section, id: item.entity_id,
         onOpened: id => { opened = id === item.entity_id; }});
-    } else if (item.category === "system_notice") {
+    } else if (section === "system") {
       opened = await openSystemNews();
-    } else if (item.patient_id) {
+    } else if (section === "patient") {
       await openPatient(item.patient_id);
       opened = hc.mode === "patients" && hc.patientView === "unified" && hc.patientIdentity?.patient_id === item.patient_id;
     }
@@ -1307,6 +1328,48 @@ async function openNotificationTarget(item) {
       if (actor === hc.actor) collabChanged();
     } catch (err) {
       if (actor === hc.actor) showNotice(err?.message || "通知の既読を確認できませんでした。");
+    }
+  }
+
+  // An aggregate browser notification can open the drawer while the app bar is hidden.
+  // Check the original control only after the drawer has released its inert siblings.
+  function restoreDrawerFocus() {
+    const enabled = node => node?.isConnected && !node.disabled && !node.matches(":disabled") && !node.closest("[inert]");
+    if (!enabled(opener)) return;
+    const view = globalThis.visualViewport;
+    const left = view?.offsetLeft ?? 0, top = view?.offsetTop ?? 0;
+    const width = view?.width ?? globalThis.innerWidth, height = view?.height ?? globalThis.innerHeight;
+    if (width <= 0 || height <= 0) return;
+    const right = left + width, bottom = top + height;
+    const panel = $("timeline-panel"), skip = $("skip-main");
+    const shown = node => {
+      if (node.hidden) return false;
+      if (node.checkVisibility) {
+        if (!node.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+      } else if (globalThis.getComputedStyle) {
+        if (getComputedStyle(node).visibility !== "visible") return false;
+        for (let el = node; el; el = el.parentElement) {
+          if (getComputedStyle(el).opacity === "0") return false;
+        }
+      }
+      const box = node.getBoundingClientRect?.();
+      if (!box) return true;
+      // Leave the main reading position alone, even when only part of it is visible.
+      return box.width > 0 && box.height > 0 && (node !== panel ||
+        (box.left < right && box.right > left && box.top < bottom && box.bottom > top));
+    };
+    let target = opener;
+    if (!shown(opener)) {
+      if (opener !== $("notif-bell")) return;
+      target = [$("patient-name"), panel, skip].find(node => enabled(node) && shown(node));
+      if (!target) return;
+    }
+    target.focus({preventScroll: true});
+    if (document.activeElement !== target || target === panel) return;
+    // The skip button moves on :focus. Reveal a clipped control only after it has focus.
+    const box = target.getBoundingClientRect?.();
+    if (box && (box.left < left || box.right > right || box.top < top || box.bottom > bottom)) {
+      target.scrollIntoView({block: "nearest", inline: target === skip && box.width > width ? "center" : "start"});
     }
   }
 }
@@ -1404,7 +1467,7 @@ function buildNotificationCard(item, {onChanged = null, onRemovedFromFilter = nu
   const text = el("span", title, "notif-item-title");
   const summary = item.summary ? el("span", item.summary, "notif-item-summary") : null;
   const open = el("button", null, "notif-open", {type: "button", title: item.title,
-    onclick: () => live() && openNotificationTarget(item)},
+    onclick: () => live() && openNotificationTarget(item, open)},
     top, el("span", null, "notif-copy", text,
       item.visit ? el("span", taskVisitLabel(item.visit), item.visit.status === "cancelled" ? "hc-caution" : "hc-quiet") : null, summary),
     el("span", "を開く", "sr-only"), icon("chevron"));

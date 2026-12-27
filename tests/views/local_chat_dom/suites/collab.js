@@ -1542,6 +1542,102 @@ async function checkNoticeActions(run) {
   }
 }
 
+async function checkNotificationDrawerFocus(drawer, notice, field) {
+  const bell = document.getElementById("notif-bell"), previous = document.activeElement;
+  const close = sandbox.closeNotifDrawer, hasFocus = document.hasFocus;
+  const events = ["focusin", "pointerdown", "touchstart", "wheel", "keydown", "visibilitychange"];
+  const watched = () => events.map(type => listeners[type]?.length || 0);
+  const prior = watched();
+  const focusSubject = async (opener = bell) => {
+    sandbox.openNotifDrawer(opener);
+    await tick();
+    const subject = drawer.querySelector(".notif-open");
+    subject.focus();
+    return subject;
+  };
+  try {
+    const subject = await focusSubject();
+    const opening = subject.onclick();
+    assert.ok(document.activeElement === bell, "the bell regains keyboard focus when the subject has no destination");
+    await opening;
+    assert.equal(drawer.hidden, true);
+    assert.deepEqual(watched(), prior);
+
+    // Keep the real close, but let another action run before its result is handled.
+    sandbox.closeNotifDrawer = async (...args) => close(...args);
+    for (const moved of [null, "focusin", "pointerdown", "external", "wheel", "keydown", "outside", "reopen"]) {
+      const button = await focusSubject();
+      const pending = moved === "external" ? sandbox.openNotificationTarget(notice) : button.onclick();
+      if (moved === "focusin") field.focus();
+      if (moved === "reopen") sandbox.openNotifDrawer(bell);
+      document.hasFocus = () => moved !== "outside";
+      if (events.includes(moved)) {
+        for (const listener of listeners[moved] || []) listener({type: moved, target: field});
+      }
+      // Removing the focused element returns focus to body in a browser.
+      document.activeElement = document.body;
+      await pending;
+      assert.ok(document.activeElement === (moved ? document.body : bell),
+        "only an uninterrupted drawer action may return to the bell");
+      assert.deepEqual(watched(), prior, "closing the drawer releases all focus listeners");
+      if (moved === "reopen") sandbox.dismissNotifDrawer();
+    }
+    await checkNotificationReturnTargets(bell, focusSubject);
+    sandbox.closeNotifDrawer = async () => false;
+    const refused = await focusSubject();
+    await refused.onclick();
+    assert.ok(document.activeElement === refused && !drawer.hidden);
+    assert.deepEqual(watched(), prior);
+  } finally {
+    sandbox.dismissNotifDrawer();
+    document.hasFocus = hasFocus;
+    sandbox.closeNotifDrawer = close;
+    document.activeElement = previous;
+  }
+}
+
+async function checkNotificationReturnTargets(bell, focusSubject) {
+  const heading = document.getElementById("patient-name"), panel = document.getElementById("timeline-panel");
+  const skip = document.getElementById("skip-main"), viewport = sandbox.visualViewport;
+  const saved = [bell, heading, panel, skip].map(node => [node, node.getBoundingClientRect, node.scrollOptions]);
+  const box = (left, top, width, height) => () => ({left, top, width, height, right: left + width, bottom: top + height});
+  const select = async (expected, opener = bell) => {
+    const button = await focusSubject(opener);
+    const pending = button.onclick();
+    document.activeElement = document.body;
+    await pending;
+    assert.ok(document.activeElement === expected, "use the original control or the nearest remaining reading position");
+  };
+  try {
+    sandbox.visualViewport = {offsetLeft: 50, offsetTop: 60, width: 160, height: 200};
+    bell.getBoundingClientRect = box(20, 80, 44, 44);
+    await select(bell);
+    assert.deepEqual({...bell.scrollOptions}, {block: "nearest", inline: "start"});
+    bell.getBoundingClientRect = box(0, 0, 0, 0);
+    const other = Object.assign(document.createElement("button"), {getBoundingClientRect: bell.getBoundingClientRect});
+    heading.getBoundingClientRect = box(50, 60, 100, 24);
+    await select(document.body, other);
+    await select(heading);
+
+    // A sliver of the main area is enough. Don't scroll its posts or activate the skip button.
+    heading.getBoundingClientRect = box(0, 0, 0, 0);
+    panel.getBoundingClientRect = box(0, 259, 320, 400);
+    panel.scrollOptions = null;
+    await select(panel);
+    assert.equal(panel.scrollOptions, null);
+    panel.getBoundingClientRect = box(0, 260, 320, 400);
+    skip.getBoundingClientRect = box(12, 8, 182, 44);
+    await select(skip);
+    assert.deepEqual({...skip.scrollOptions}, {block: "nearest", inline: "center"});
+  } finally {
+    sandbox.visualViewport = viewport;
+    for (const [node, bounds, scroll] of saved) {
+      node.getBoundingClientRect = bounds;
+      node.scrollOptions = scroll;
+    }
+  }
+}
+
 async function checkNotificationPrefsDraft(run, findBtn) {
   const state = run("collabState"), before = state.notifShowPrefs;
   const handlers = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction,
@@ -1553,18 +1649,18 @@ async function checkNotificationPrefsDraft(run, findBtn) {
     field.checked = value;
     field.dispatchEvent(new StubEvent("change", {bubbles: true}));
   };
-  const decisions = [], writes = [];
+  const decisions = [], writes = [], notices = [];
   let discard = false, saved = 0, finish;
   try {
     sandbox.AbortController = AbortController;
     sandbox.api = async route => route === "hc/notification-prefs" ?
-      {mcs_urgent: true, tasks: true, quiet_start: "21:00", quiet_end: "07:00"} : {items: [], unread_total: 0};
+      {mcs_urgent: true, tasks: true, quiet_start: "21:00", quiet_end: "07:00"} : {items: notices, unread_total: notices.length};
     sandbox.pollNotifications = async () => {};
     sandbox.broadcastNotifSync = () => {};
     sandbox.reviewAction = async review => {decisions.push(review.title); return discard;};
     sandbox.hcPost = async (op, {values}) => {
-      assert.equal(op, "notification-prefs.update");
       writes.push(values);
+      assert.equal(op, "notification-prefs.update");
       if (writes.length === 1) return new Promise(resolve => {finish = resolve;});
       if (writes.length > 2) throw new Error("合成の設定保存失敗");
     };
@@ -1626,12 +1722,52 @@ async function checkNotificationPrefsDraft(run, findBtn) {
     assert.equal(prefs(drawer), null);
     run("closeNotifDrawer()");
     discard = false;
+    const notice = {notification_id: 71, recipient_staff_id: run("hc.actor"), category: "system_alert",
+      entity_type: "system", entity_id: 0, title: "合成の運用警告", severity: "urgent", read: false};
+    notices.push(notice);
     state.notifShowPrefs = true;
     run('showCollab({section: "notifications"})');
     await tick();
     const page = run("hc.page"), inline = prefs(page);
     const toggle = page.querySelectorAll("button").find(node => node.title === "通知設定");
-    change(inline.querySelector('[name="tasks"]'), false);
+    const field = inline.querySelector('[name="tasks"]');
+    const start = decisions.length, sent = writes.length;
+    change(field, false);
+    discard = true;
+    await page.querySelector(".notif-open").onclick();
+    assert.equal(decisions.length, start, "no destination must not discard a page edit");
+    assert.ok(sandbox.hasEditors(inline));
+
+    await checkNotificationDrawerFocus(drawer, notice, field);
+    assert.equal(decisions.length, start);
+    assert.ok(sandbox.hasEditors(inline));
+    assert.equal(field.checked, false);
+
+    discard = false;
+    button(document.getElementById("heading-actions"), "メッセージ").onclick();
+    await tick();
+    assert.deepEqual(decisions.slice(start), ["未保存の入力があります"]);
+    assert.equal(prefs(page), inline);
+    assert.equal(field.checked, false);
+    await sandbox.openNotificationTarget({...notice, category: "system_notice"});
+    assert.equal(decisions.length, start + 2, "release news has a destination even with entity_id zero");
+
+    // A browser notification can be opened while both settings forms have edits.
+    run("openNotifDrawer()");
+    findBtn(drawer, "設定").onclick();
+    await tick();
+    change(prefs(drawer).querySelector('[name="tasks"]'), false);
+    discard = true;
+    await sandbox.openNotificationTarget({...notice, recipient_staff_id: notice.recipient_staff_id + 1});
+    assert.equal(run("notifState.open"), true);
+    assert.equal(decisions.length, start + 2);
+    await sandbox.openNotificationTarget(notice);
+    assert.equal(run("notifState.open"), false);
+    assert.equal(decisions.length, start + 3, "only the drawer is closing");
+    assert.ok(sandbox.hasEditors(inline));
+    assert.equal(writes.length, sent);
+
+    discard = false;
     await submit(inline);
     await toggle.onclick();
     assert.equal(prefs(page), inline);
