@@ -377,8 +377,8 @@ async function loadPanel(follow = false, registeredAt = null, history = null, re
   if (!state.project) return;
   const project = state.project, section = state.panel;
   const registered = section === "registered";
-  const {signal, current} = sectionReads.main.begin(section === "states" ? patientReadGuard(project) :
-    () => project === state.project);
+  state.observationReader = section === "states" ? patientReadGuard(project) : null;
+  const {signal, current} = sectionReads.main.begin(state.observationReader || (() => project === state.project));
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {

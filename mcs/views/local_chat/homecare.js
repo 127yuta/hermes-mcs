@@ -1796,6 +1796,7 @@ compactAppBar?.addEventListener?.("change", () => {
 
 function updateAccountMenu() {
   checkCareSearchScope();
+  checkPatientStateScope();
   const account = $("hc-account");
   if (!account) return;
   const viewer = $("viewer-tools") && !$("viewer-tools").hidden;
@@ -2126,6 +2127,7 @@ function installScope(scope, resolved) {
   }
   hc.scope = scope; hc.scopeResolved = resolved;
   checkCareSearchScope();
+  checkPatientStateScope();
   // The chat deck drops every patient's reading state, closed columns and saved posts.
   if (typeof chatCheckEpoch === "function") chatCheckEpoch();
   select.value = scope;

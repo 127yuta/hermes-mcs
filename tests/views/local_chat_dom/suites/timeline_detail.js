@@ -352,7 +352,10 @@ async function checkPanel() {
 async function checkStateHistory() {
   const run = code => vm.runInContext(code, sandbox);
   const view = document.getElementById("panel-view"), oldApi = sandbox.api, active = document.activeElement;
-  const state = run("state"), initial = {project: state.project, panel: state.panel, panelPage: state.panelPage};
+  const state = run("state"), hc = run("hc");
+  const initial = {project: state.project, panel: state.panel, panelPage: state.panelPage,
+    observationReader: state.observationReader, openPatient: state.openPatient, countBox: state.countBox, countNotes: state.countNotes};
+  const prior = {actor: hc.actor, scope: hc.scope, assignmentRevision: hc.assignmentRevision, previsitPlace: hc.previsitPlace};
   const calls = [];
   const pain = {item: "pain", group: "痛み", history_count: 3, state: "conflicting", state_label: "相反する報告"};
   const reports = [{...pain, message_id: 21, quotes: ["合成の痛みなし"]}, {...pain, message_id: 22, quotes: ["合成の痛みあり"]}];
@@ -381,7 +384,30 @@ async function checkStateHistory() {
     done(answer("pain"));
     await delayed;
     assert.doesNotMatch(content(view), /合成の痛み|以前の合成報告/);
+    for (const change of [{actor: 42}, {scope: "mine"}, {assignmentRevision: 2}]) {
+      Object.assign(state, {project: 101, panel: "states", panelPage: 0});
+      Object.assign(hc, {actor: 1, scope: "all", assignmentRevision: 1, previsitPlace: {}});
+      hc.previsitPlace.valid = run("careScopeGuard()");
+      sandbox.api = async (kind, params) => {
+        calls.push([kind, params.state_item]);
+        const data = answer(params.state_item);
+        data.panel.head = ["全3件中 1〜3件目"];
+        return data;
+      };
+      await run('loadPanel(true, null, {item: "pain", page: 0})');
+      const back = button(view, "患者の状態に戻る"), n = calls.length;
+      assert.match(content(view), /全3件/);
+      assert.match(content(view), /以前の合成報告/);
+      Object.assign(hc, change);
+      run("updateAccountMenu()");
+      assert.equal(hc.previsitPlace, null);
+      assert.equal(state.project, null);
+      assert.doesNotMatch(content(view), /全3件|合成報告|患者の状態に戻る/);
+      await back.onclick();
+      assert.equal(calls.length, n);
+    }
   } finally {
+    Object.assign(hc, prior);
     Object.assign(state, initial);
     sandbox.api = oldApi;
     document.activeElement = active;
