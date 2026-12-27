@@ -228,7 +228,10 @@ def _read_expected_overdue(db, params, ctx):
 
 
 def _read_previsit_sheet(db, params, ctx):
-    return {"sheet": previsit.sheet(db, _id(params.get("patient")))}
+    part = params.get("part")
+    if part not in (None, "prescription_diff"):
+        raise ValueError("bad_request")
+    return {"sheet": previsit.sheet(db, _id(params.get("patient")), diff_only=part == "prescription_diff")}
 
 
 def _read_expected_next(db, params, ctx):
@@ -263,10 +266,14 @@ def _read_conversation_marks(db, params, ctx):
 
 
 def _read_visit_records(db, params, ctx):
-    patient_id = params.get("patient_id")
-    if not patient_id:
-        raise ValueError("bad_request")
-    return {"records": records_reports.of_patient(db, _id(patient_id)), "limits": records_reports.TEXT_LIMITS}
+    patient_id = _id(params.get("patient_id"))
+    visit_id = None
+    if "visit" in params:
+        visit = _pharmacy_visit(db, params, ctx)
+        if visit["patient_id"] != patient_id:
+            raise ValueError("not_found")
+        visit_id = visit["visit_id"]
+    return {"records": records_reports.of_patient(db, patient_id, visit_id=visit_id), "limits": records_reports.TEXT_LIMITS}
 
 
 def _read_chart_copy(db, params, ctx):

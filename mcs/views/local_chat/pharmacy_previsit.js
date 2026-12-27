@@ -76,7 +76,7 @@ function previsitReview(patientId, current, readPart = api) {
 
 function pharmacyRunDiff(visit, current, form) {
   const input = form?.querySelector('[name="guidance"]');
-  return pharmacyPart("処方の違い", current, () => api("hc/pharmacy/previsit-sheet", {patient: visit.patient_id}),
+  return pharmacyPart("処方の違い", current, () => api("hc/pharmacy/previsit-sheet", {patient: visit.patient_id, part: "prescription_diff"}),
     ({sheet}, reload) => {
       if (sheet.patient_id !== visit.patient_id) throw new Error();
       const diff = sheet.prescription_diff;

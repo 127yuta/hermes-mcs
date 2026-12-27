@@ -535,7 +535,7 @@ function pharmacyRunRecord(visit, current) {
   const patientId = visit.patient_id;
   const editable = canDraftClinical();
   return pharmacyPart("訪問記録", current, () => Promise.all([
-    api("hc/pharmacy/visit-records", {patient_id: patientId}),
+    api("hc/pharmacy/visit-records", {patient_id: patientId, visit: visit.visit_id}),
     editable ? api("hc/pharmacy/visit-choices", {patient: patientId, visit: visit.visit_id}) : null,
   ]), ([{records, limits}, data], reload) => {
       const target = {patient: patientId, visit: visit.visit_id, created: visit.created_at};

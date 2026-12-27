@@ -245,18 +245,21 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     return dict(_record(db, record_id))
 
 
-def _patient_rows(db, patient_id):
+def _patient_rows(db, patient_id, *, visit_id=None):
     """Use the visit chronology, independent of the order in which staff entered the records."""
-    return db.execute(
+    query = (
         "SELECT r.*,v.visit_date,v.start_time,v.kind AS visit_kind,v.status AS visit_status,"
         "v.version AS visit_version,v.created_at AS visit_created_at,v.staff_id,s.name AS staff_name "
         "FROM pharmacy_visit_records r JOIN visits v ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
-        "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? "
-        "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC", (patient_id,))
+        "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? ")
+    if visit_id is not None:
+        return db.execute(query + "AND r.visit_id=?", (patient_id, visit_id))
+    return db.execute(query + "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC",
+                      (patient_id,))
 
 
-def of_patient(db, patient_id):
-    return [dict(row) for row in _patient_rows(db, patient_id)]
+def of_patient(db, patient_id, *, visit_id=None):
+    return [dict(row) for row in _patient_rows(db, patient_id, visit_id=visit_id)]
 
 
 def latest_confirmed_of_patient(db, patient_id):

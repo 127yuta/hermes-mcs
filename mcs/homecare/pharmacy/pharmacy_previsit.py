@@ -28,7 +28,7 @@ def _prescription_diff(db, patient_id):
     return diff_section
 
 
-def sheet(db, patient_id):
+def sheet(db, patient_id, *, diff_only=False):
     """The deterministic one-pager before a visit: prescription difference, expected day, carryovers.
 
     Every item carries its evidence (prescription id, record id) so the screen can open it. Sections with no
@@ -37,6 +37,8 @@ def sheet(db, patient_id):
         diff_section = _prescription_diff(db, patient_id)
     except pharmacy_directions.UnreadableDirection:
         diff_section = {"items": [], "state": "unreadable_direction", "evidence": [], "unchosen": None}
+    if diff_only:
+        return {"patient_id": patient_id, "prescription_diff": diff_section}
     expected_day = expected.expected_next(db, patient_id)
     carryover = {"items": [], "state": "none", "evidence": []}
     record = records_reports.latest_confirmed_of_patient(db, patient_id)
