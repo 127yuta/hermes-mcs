@@ -649,6 +649,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null; draft.error = "";
       return {saved: true, record: data?.record, edited};
     } catch (err) {
+      offerMentionDirectory(err, form, editor.shortcuts.at(-1));
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
         draft.uncertainDirectory = stamp;
         draft.uncertain = values;

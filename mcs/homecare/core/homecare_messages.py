@@ -92,8 +92,13 @@ def _plan_mentions(db, body, now, *, selected=(), before=None, participants=None
 
     text = notifications.resolve_text_mention_sources(db, body, now=now)
     duty, everyone = text["via_duty"], text["via_all"]
-    if before is not None and (text["has_duty"] or text["has_all"]):
+    # A bare name already present in the old text must not acquire a different
+    # recipient on an unrelated correction. Require an explicit staff ID.
+    added = text["unqualified"].difference(existing)
+    if before is not None and (added or text["has_duty"] or text["has_all"]):
         old_tokens = set(notifications.parse_text_mention_tokens(db, before["body"], previous=True))
+        if any(("staff", sid) in old_tokens for sid in added):
+            raise records.InvalidFields(["mention_target"])
         old_duty, old_all = _previous_groups(db, before, existing, old_tokens)
         # Keeping @当番 retains the original shift. @全員 also reaches new staff.
         if text["has_duty"] and ("duty", None) in old_tokens:

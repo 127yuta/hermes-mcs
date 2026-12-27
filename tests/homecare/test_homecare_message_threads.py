@@ -1039,3 +1039,31 @@ def test_edit_from_draft_rechecks_namesake_inside_write_transaction(db, reply):
     result = homecare_api.write(db, "message.update", request, registry=REGISTRY, allowed=None)
     assert result["record"]["version"] == msg["version"] + 1
     assert db.execute("SELECT 1 FROM tenant_message_mentions WHERE staff_id=?", (replacement,)).fetchone()
+
+
+def test_edit_old_direct_message_cannot_transfer_a_bare_name_to_a_namesake(db):
+    actor, old, _, _ = _setup_tenant(db)
+    msg = homecare_messages.create(db, {"channel": "direct", "body": "@合成職員B 連絡"}, actor=actor)
+    with homecare_store.transaction(db):
+        db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (old,))
+    new = staff(db, actor, name="合成職員B")["staff_id"]
+    mid = msg["message_id"]
+    with pytest.raises(homecare_records.InvalidFields) as rejected:
+        homecare_messages.update(db, mid, {"body": "@合成職員B 連絡の訂正", "version": msg["version"]}, actor=actor)
+    assert rejected.value.fields == ["mention_target"]
+    with pytest.raises(ValueError, match="not_found"):
+        homecare_messages.detail(db, mid, actor=new)
+    assert [m["staff_id"] for m in homecare_messages.detail(db, mid, actor=actor)["mentions"]] == [old]
+    result = homecare_messages.update(db, mid, {
+        "body": f"@合成職員B（職員ID {new}） 宛先の変更", "version": msg["version"]}, actor=actor)
+    assert [m["staff_id"] for m in result["mentions"]] == [new]
+
+
+@pytest.mark.parametrize("op", ["message.create", "task.create"])
+def test_unrelated_directory_change_allows_plain_or_qualified_text(db, op):
+    actor, recipient, _, _ = _setup_tenant(db)
+    for text in ("合成のメモ", "> @合成職員B 引用のみ", f"@合成職員B（職員ID {recipient}） 選び直し"):
+        values = {"body": text} if op == "message.create" else {"title": "合成作業", "detail": text}
+        result = homecare_api.write(db, op, {"actor": actor, "values": values, "draft_directory": "0" * 64},
+                                    registry=REGISTRY, allowed=None)
+        assert result["record"]["version"] == 1

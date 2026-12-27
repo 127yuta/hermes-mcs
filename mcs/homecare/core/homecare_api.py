@@ -2945,10 +2945,19 @@ def _check_draft_directory(db, body):
     # Compare inside the write transaction, after request-key replay handling.
     if "draft_directory" not in body:
         return
+    values = body.get("values")
+    text = values.get("body", values.get("detail")) if isinstance(values, dict) else body.get("body")
+    if not isinstance(text, str) or not ("@" in text or "＠" in text):
+        return
     directory = [(sid, name.strip()) for sid, name in db.execute(
         "SELECT staff_id,name FROM staff WHERE active=1 ORDER BY staff_id")]
     if body["draft_directory"] != payload_hash(directory):
-        raise records.InvalidFields(["mention_target"])
+        # Explicit IDs are validated against active staff by the normal parser.
+        # Never retarget bare names, unknown aliases or groups to a new roster.
+        bare = set()
+        tokens = homecare_notifications.parse_text_mention_tokens(db, text, unqualified=bare)
+        if bare or any(kind != "staff" for kind, _ in tokens):
+            raise records.InvalidFields(["mention_target"])
 
 
 def _write_message_create(db, body, op, ctx):

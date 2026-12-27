@@ -291,7 +291,7 @@ def _mention_target(rest, names, candidates):
     return None, 0
 
 
-def parse_text_mention_tokens(db, text, *, previous=False):
+def parse_text_mention_tokens(db, text, *, previous=False, unqualified=None):
     """Parse unique mentions. Old text can still be corrected after staff names or membership change."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
@@ -322,13 +322,16 @@ def parse_text_mention_tokens(db, text, *, previous=False):
             raise
         if token:
             tokens[token] = None
+            if unqualified is not None and token[0] == "staff" and not _MENTION_WITH_ID.match(normalized[pos:pos + length]):
+                unqualified.add(token[1])
         pos += length
     return list(tokens)
 
 
 def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     """Resolve non-quoted mention tokens in ``text`` into per-source staff sets and ordered recipients."""
-    tokens = parse_text_mention_tokens(db, text, previous=previous)
+    bare = set()
+    tokens = parse_text_mention_tokens(db, text, previous=previous, unqualified=bare)
     ordered = {}
     via_name = set()
     via_duty = set()
@@ -348,6 +351,7 @@ def resolve_text_mention_sources(db, text, *, now=None, previous=False):
     return {
         "ordered": list(ordered),
         "via_name": via_name,
+        "unqualified": bare,
         "via_duty": via_duty,
         "via_all": via_all,
         "has_duty": ("duty", None) in tokens,

@@ -732,6 +732,55 @@ function collabRecordLinks(item) {
 
 // The server resolves @names against active staff. A replacement with the same name is a different audience.
 // The directory is part of the local key digest only. It never travels with the draft or the post.
+// An old bare name is not authority to redirect a message. Let the author
+// select the exact replacement without discarding the text or changing other forms.
+function offerMentionDirectory(error, form, input) {
+  if (!error.fields?.includes("mention_target") || !form.isConnected || form.querySelector(".mention-recheck")) return;
+  const allowed = careScopeGuard(), patient = hc.patient;
+  const current = () => allowed() && hc.patient === patient && form.isConnected && form.contains(input);
+  const box = el("div", null, "mention-recheck", {"data-no-draft": "true"});
+  const load = el("button", "最新の職員を確認", "text-button", {type: "button"});
+  const result = el("div", null, "state-note", {role: "status"});
+  box.append(load, result);
+  input.closest(".mention-autocomplete-wrap")?.after(box);
+  if (!box.isConnected) form.append(box);
+  load.onclick = async () => {
+    if (!current() || load.disabled) return;
+    load.disabled = true;
+    result.textContent = "職員を確認しています…";
+    try {
+      const {items} = await api("hc/staff");
+      if (!current()) return;
+      const people = items.filter(row => row.active && Number.isSafeInteger(row.staff_id) && row.staff_id > 0 && row.name?.trim());
+      if (!people.length) {result.textContent = "在籍中の職員を確認できません。"; return;}
+      const select = el("select", null, "", {"aria-label": "職員IDを確認して選択"});
+      select.append(new Option("職員を選択", ""));
+      for (const row of people) {
+        const name = row.name.trim() + "（職員ID " + row.staff_id + "）";
+        select.append(new Option(name, "@" + name));
+      }
+      const insert = el("button", "選択した宛先に置き換える", "button", {type: "button", disabled: true});
+      select.onchange = () => {insert.disabled = !select.value;};
+      const info = el("span", "本文の @氏名 を範囲選択してから、職員を選んでください。");
+      insert.onclick = () => {
+        if (!current() || !select.value || input.disabled || input.readOnly) return;
+        const part = input.value.slice(input.selectionStart, input.selectionEnd);
+        if (!/^[@＠][^@＠\r\n]+$/.test(part) || input.value.length - part.length + select.value.length > input.maxLength) {
+          info.textContent = "置き換える @氏名 だけを選び、本文の長さを確認してください。";
+          return;
+        }
+        input.setRangeText(select.value, input.selectionStart, input.selectionEnd, "end");
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        input.focus();
+        box.remove();
+      };
+      result.replaceChildren(info, select, insert);
+    } catch {
+      if (current()) result.textContent = "職員の確認に失敗しました。入力を残しています。";
+    } finally {load.disabled = false;}
+  };
+}
+
 function collabDraftAudience() {
   const directory = new Map(activeStaffOptions().map(row => [row.staff_id, row.name.trim()]));
   const seen = [...directory].sort(([a], [b]) => a - b);
@@ -843,6 +892,7 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
     } catch (err) {
       if (pending.get(slot) !== attempt) return;
       pending.delete(slot);
+      offerMentionDirectory(err, form, input);
       let notice = err.message || (task ? "追記できませんでした。" : "返信できませんでした。");
       if (err.code === "outcome_unknown" || (retrying && !err.requestKeyUnused)) {
         const retryKey = key && !err.requestKeyUnused ? key : null;
@@ -1154,6 +1204,7 @@ function buildMessageCard(msg, handlers) {
         }});
         saved = res.record;
       } catch (err) {
+        offerMentionDirectory(err, form, input);
         status.textContent = err.message || (reply ? "返信を保存できませんでした" : "保存できませんでした");
         unlock();
         if (retired && form.isConnected) bind();
@@ -1612,6 +1663,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     } catch (err) {
       errNote.textContent = err.message || "保存できませんでした。";
       statusLine.textContent = err.message || "保存できませんでした。";
+      offerMentionDirectory(err, editForm, detailIn);
       unlock();
       if (err.code === "outcome_unknown") saveBtn.disabled = true;
     }
