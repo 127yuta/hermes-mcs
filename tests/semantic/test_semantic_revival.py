@@ -915,6 +915,252 @@ class SemanticRevival(unittest.TestCase):
             self.db.execute("DELETE FROM notification_outbox_idempotency WHERE event_id=?", (rescue,))
             blocked()
 
+    def test_pending_summary_can_continue_only_through_its_verified_rescue(self):
+        first, rescue = self.rescue_arrival()
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1, first, [1])
+        self.assertTrue(clear())
+        self.assertTrue(clear(degraded=True))
+        self.assertFalse(clear(registering=True))
+        self.assertTrue(semantic_notice.delivery_hold_clear(self.db, 1, rescue, [1], registering=True))
+        with self.db:
+            for state in ("accepted", "in_flight"):
+                self.db.execute("UPDATE notify_outbox SET state=? WHERE event_id=?", (state, rescue))
+                self.assertTrue(clear())
+                self.assertFalse(clear(degraded=True))
+            self.db.execute("UPDATE notify_outbox SET state='suppressed' WHERE event_id=?", (rescue,))
+            self.assertFalse(clear())
+            self.db.execute("UPDATE notify_outbox SET state='pending' WHERE event_id=?", (rescue,))
+            self.db.execute("DELETE FROM notification_outbox_idempotency WHERE event_id=?", (rescue,))
+            self.assertFalse(clear())
+
+    def test_degraded_uses_the_rescue_card_progress_for_existing_and_new_notices(self):
+        first, event = self.rescue_arrival()
+        with self.db:
+            self.db.execute("INSERT INTO notification_cards(card_key,kind,project_id,anchor_key,created_at,updated_at) "
+                            "VALUES('key','thread',1,'anchor',0,0)")
+            self.db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,"
+                            "payload_hash,correlation,state,created_at,updated_at) "
+                            "VALUES('d',1,'create',1,1,'hash','correlation','queued',0,0)")
+            self.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage,delivery_id) "
+                            "VALUES(?,1,'[1]','d')", (event,))
+            self.db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,"
+                            "state,created_at) VALUES('a','d','start','granted',0)")
+            self.db.execute("INSERT INTO notification_cards(card_key,kind,project_id,anchor_key,created_at,updated_at) "
+                            "VALUES('other','thread',1,'other',0,0)")
+            self.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage) VALUES(?,2,'[2]')",
+                            (event,))
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1)
+        for state in ("granted", "unknown", "delivered", "not_sent"):
+            with self.db:
+                self.db.execute("UPDATE notification_delivery_attempts SET state=?", (state,))
+                self.db.execute("UPDATE notification_intent_cards SET state=? WHERE card_id=1",
+                                ("delivered" if state == "delivered" else "pending",))
+            for src in (first, event):
+                self.assertEqual(clear(src, [1], degraded=True), state == "not_sent")
+                self.assertTrue(clear(src, [2], degraded=True))
+                self.assertTrue(clear(src, [1]))
+            self.assertEqual(clear(event, [1], degraded=True, registering=True), state == "not_sent")
+
+    def check_swapped_batch_receipt(self, group, *, release_all=False, future=False):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        if future:
+            earlier = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+            notice = self.add_bound_notice(earlier)
+            self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+        with patch.object(notify_batch, "residency_group", return_value=group):
+            with self.db:
+                self.db.execute("BEGIN IMMEDIATE")
+                batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings, cfg)
+            self.ledger.outbox_mark(self.add_bound_notice(batch), "accepted", accepted_ref="synthetic")
+            split = ([1, 2], []) if release_all else ([1], [2])
+            with patch.object(notify_batch, "split_immediate", return_value=split):
+                self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), len(split[0]))
+            immediate = semantic_notice.origin_event_id(self.db, 1, [1])
+            self.assertGreater(immediate, batch)
+            self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, batch, [1]))
+            self.assertTrue(semantic_notice.delivery_hold_clear(self.db, 1, immediate, [1]))
+            import semantic_send_gate as gate
+            previous = {"src_event_id": batch, "target_message_id": 1}
+            for started, error in ((False, gate.StaleSend), (True, gate.FreezeSend)):
+                with self.assertRaises(error):
+                    gate.marker_source_gate(self.db, 1, previous, in_progress=started)
+            if not future:
+                notice = self.add_bound_notice(immediate)
+                self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+            with self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=json_set(payload,'$.src_event_id',?) "
+                                "WHERE event_id=?", (batch, notice))
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+            with self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=json_remove(payload,'$.notice_receipt_id') "
+                                "WHERE event_id=?", (notice,))
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+
+    def test_accepted_summary_cannot_switch_to_a_patient_batch(self):
+        self.check_swapped_batch_receipt(None)
+
+    def test_accepted_summary_cannot_switch_to_a_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11))
+
+    def test_accepted_summary_cannot_switch_to_a_fully_released_patient_batch(self):
+        self.check_swapped_batch_receipt(None, release_all=True)
+
+    def test_accepted_summary_cannot_switch_to_a_fully_released_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11), release_all=True)
+
+    def test_accepted_summary_cannot_switch_to_a_later_patient_batch(self):
+        self.check_swapped_batch_receipt(None, release_all=True, future=True)
+
+    def test_accepted_summary_cannot_switch_to_a_later_facility_batch(self):
+        self.check_swapped_batch_receipt(("facility", 11), release_all=True, future=True)
+
+    def test_accepted_summary_does_not_block_immediate_release_from_an_open_batch(self):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings)
+        notice = self.add_bound_notice(batch)
+        self.ledger.outbox_mark(notice, "accepted", accepted_ref="synthetic")
+        pending = self.add_bound_notice(batch)
+        with patch.object(notify_batch, "split_immediate", return_value=([1], [2])):
+            self.assertEqual(notify_batch.release_immediate(self.ledger, cfg, 1800000001), 1)
+        immediate = self.db.execute("SELECT max(event_id) FROM notify_outbox WHERE kind='new_messages'").fetchone()[0]
+        self.assertGreater(immediate, batch)
+        lookup = partial(semantic_notice.origin_event_id, self.db, 1)
+        clear = partial(semantic_notice.delivery_hold_clear, self.db, 1)
+        self.assertEqual(lookup([1]), immediate)
+        self.assertEqual(lookup([2]), batch)
+        self.assertFalse(clear(batch, [1]))
+        self.assertTrue(clear(immediate, [1]))
+        self.ledger.outbox_hold(pending, "send_outcome_unknown")
+        self.assertIsNone(lookup([1]))
+        self.assertFalse(clear(immediate, [1]))
+
+    def test_preparation_attempt_needs_receipt_and_unsent_progress_after_batch_release(self):
+        import notify_batch
+        import notify_flush
+        import semantic_send_gate as gate
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings)
+        notice = self.add_bound_notice(batch)
+
+        def current():
+            return self.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (notice,)).fetchone()
+
+        notify_flush._fail_event(self.ledger, current(), {}, {"failed": 0}, OSError("synthetic"))
+        self.assertEqual(current()["attempts"], 1)
+        self.assertEqual(notify_batch.release_immediate(self.ledger, {}, 1800000001), 2)
+        lookup = partial(semantic_notice.origin_event_id, self.db, 1, [1])
+        self.assertEqual(current()["state"], "failed")
+        self.assertIsNotNone(current()["next_try"])
+        immediate = lookup()
+        self.assertGreater(immediate, notice)
+        scheduled = current()["next_try"]
+        with self.db:
+            for invalid in (None, -1, float("inf"), "unknown"):
+                self.db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (invalid, notice))
+                self.assertIsNone(lookup())
+            self.db.execute("UPDATE notify_outbox SET next_try=? WHERE event_id=?", (scheduled, notice))
+        for state in ("failed", "suppressed"):
+            if state == "suppressed":
+                notify_flush._fail_event(self.ledger, current(), {}, {"suppressed": 0},
+                                         gate.StaleSend("src_event_ineligible"))
+            self.assertEqual(current()["state"], state)
+            self.assertEqual(lookup(), immediate)
+            with self.db:
+                original = current()
+                for progress in ({"next": 1, "sent": ["42"]}, {"sending": 1}, {"invalid_progress": True}):
+                    self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?", (json.dumps(progress), notice))
+                    self.assertIsNone(lookup())
+                self.db.execute("UPDATE notify_outbox SET progress=NULL,payload=json_remove(payload,'$.notice_receipt_id') "
+                                "WHERE event_id=?", (notice,))
+                self.assertIsNone(lookup())
+                self.db.execute("UPDATE notify_outbox SET payload=?,progress=? WHERE event_id=?",
+                                (original["payload"], original["progress"], notice))
+
+    def test_shared_batch_can_release_every_post_of_its_first_patient(self):
+        import notify_batch
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        cfg = {"notify": {"batch": {"enabled": True}}}
+        with self.db, patch.object(notify_batch, "residency_group", return_value=("facility", 11)):
+            self.db.execute("BEGIN IMMEDIATE")
+            first, second = [notify_batch.merge_messages(self.ledger, self.db, pid, [pid], 1800000000, settings, cfg)
+                             for pid in (1, 2)]
+            self.assertEqual(first, second)
+        self.ledger.outbox_mark(self.add_bound_notice(first), "accepted", accepted_ref="synthetic")
+        with closing(Ledger(self.path)) as other:
+            with patch.object(notify_batch, "split_immediate", side_effect=[([1], []), ([], [2])]):
+                self.assertEqual(notify_batch.release_immediate(other, cfg, 1800000001), 1)
+            immediate = semantic_notice.origin_event_id(other.db, 1, [1])
+            self.assertIsNotNone(immediate)
+            self.assertGreater(immediate, first)
+            self.assertFalse(semantic_notice.delivery_hold_clear(other.db, 1, first, [1]))
+
+    def test_batch_coverage_can_grow_after_restart(self):
+        import notify_batch
+        import notify_cards
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+
+        def append(ledger, mid):
+            with ledger.db:
+                ledger.db.execute("BEGIN IMMEDIATE")
+                return notify_batch.merge_messages(ledger, ledger.db, 1, [mid], 1800000000, settings)
+
+        first = append(self.ledger, 2)
+        with closing(Ledger(self.path)) as reopened:
+            self.assertIsNotNone(reopened.db.execute(
+                "SELECT 1 FROM notification_outbox_idempotency WHERE event_id=?", (first,)).fetchone())
+            self.assertEqual(append(reopened, 1), first)
+            for mid in (1, 2):
+                self.assertEqual(semantic_notice.origin_event_id(reopened.db, 1, [mid]), first)
+                self.assertTrue(semantic_notice.delivery_hold_clear(reopened.db, 1, first, [mid]))
+            self.assertTrue(notify_cards.revert_to_text(reopened, first))
+            self.assertEqual(semantic_notice.origin_event_id(reopened.db, 1, [1]), first)
+            self.assertTrue(semantic_notice.delivery_hold_clear(reopened.db, 1, first, [2]))
+            with reopened.db:
+                reopened.db.execute("UPDATE notify_outbox SET payload=json_remove(payload,'$.groups') WHERE event_id=?",
+                                    (first,))
+            self.assertFalse(semantic_notice.delivery_hold_clear(reopened.db, 1, first, [1]))
+
+    def test_card_attempt_outcomes_override_preparation_failure(self):
+        import notify_flush
+        event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET attempts=? WHERE event_id=?",
+                            (notify_flush.PRE_SEND_MAX_ATTEMPTS, event))
+            self.db.execute("INSERT INTO notification_cards(card_key,kind,project_id,anchor_key,created_at,updated_at) "
+                            "VALUES('key','thread',1,'anchor',0,0)")
+            self.db.execute("INSERT INTO notification_renders(delivery_id,card_id,op,render_rev,route_epoch,"
+                            "payload_hash,correlation,state,created_at,updated_at) "
+                            "VALUES('d',1,'create',1,1,'hash','correlation','queued',0,0)")
+            self.db.execute("INSERT INTO notification_intent_cards(event_id,card_id,coverage,delivery_id) "
+                            "VALUES(?,1,'[1]','d')", (event,))
+            self.db.execute("INSERT INTO notification_delivery_attempts(attempt_id,delivery_id,begin_command_id,"
+                            "state,created_at) VALUES('a','d','start','granted',0)")
+        row = self.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (event,)).fetchone()
+        notify_flush._record_dispatch_failure(self.ledger, row, {"failed": 0}, raised=False, sealed=None)
+        for state in ("granted", "unknown", "delivered", "not_sent"):
+            with self.db:
+                self.db.execute("UPDATE notification_delivery_attempts SET state=?", (state,))
+            self.assertEqual(semantic_notice.delivery_hold_clear(self.db, 1, event, [1]), state == "not_sent")
+            for strict in (False, True):
+                self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict),
+                                 event if state == "not_sent" else None)
+        with self.db:
+            self.db.execute("UPDATE notification_delivery_attempts SET state='granted'")
+            self.db.execute("UPDATE notification_intent_cards SET delivery_id=NULL")
+            self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, event, [1]))
+            self.db.execute("UPDATE notification_intent_cards SET delivery_id='d'")
+            self.db.execute("UPDATE notification_delivery_attempts SET state='not_sent'")
+            self.db.execute("UPDATE notification_renders SET state='sending'")
+        self.assertFalse(semantic_notice.delivery_hold_clear(self.db, 1, event, [1]))
+
     def test_unsent_card_dispatch_failure_preserves_the_summary_origin(self):
         import notify_flush
         for raised in (False, True):

@@ -12,6 +12,12 @@ from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
+def released_batch_sql():
+    """Detect a closed batch whose original IDs remain after release_immediate."""
+    return ("CASE WHEN kind='new_messages' AND state='accepted' THEN "
+            "accepted_ref GLOB 'patient_batch_release:*' END")
+
+
 class DeferredSend(Exception):
     """Not deliverable under CURRENT policy (e.g. semantic mode left
     enforce) — the committed intent stays pending for a later flush;
@@ -755,13 +761,14 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
         if not semantic_intake_unstored.rowid_primary_key(db, 'notify_outbox', 'event_id'):
             raise _SourceUnverified()
         row = db.execute(
-            "SELECT state,attempts,typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
+            f"SELECT state,attempts,{released_batch_sql()} AS released_batch,"
+            "typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
             "CASE WHEN typeof(progress) IN ('integer','real') THEN progress END AS progress_scalar "
             "FROM main.notify_outbox WHERE event_id=? AND kind='new_messages' AND project_id=?",
             (event_id, project_id)).fetchone()
         if row is None:
             return None, None
-        if row["state"] == "suppressed":
+        if row["state"] == "suppressed" or row["released_batch"]:
             return {"state": "suppressed"}, None
         def bounded(column, storage, limit):
             if storage not in ('text', 'blob'):
@@ -787,7 +794,7 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
 def _delivery_hold_gate(db, project_id, payload, in_progress):
     from semantic_notice import delivery_hold_clear
     targets = payload["target_message_ids"] if payload.get("degraded") else [payload["target_message_id"]]
-    if not delivery_hold_clear(db, project_id, payload["src_event_id"], targets):
+    if not delivery_hold_clear(db, project_id, payload["src_event_id"], targets, degraded=payload.get("degraded", False)):
         raise _deferred("src_event_unverified", in_progress)
 
 
@@ -839,9 +846,9 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     if type(src) is not int or src <= 0:
         raise ValueError('payload_invalid')
     row = db.execute(
-        "SELECT state,attempts,typeof(progress) AS progress_type FROM main.notify_outbox "
+        f"SELECT state,{released_batch_sql()} AS released_batch FROM main.notify_outbox "
         "WHERE event_id=? AND kind='new_messages' AND project_id=?", (src, project_id)).fetchone()
-    if row is None or row['state'] == 'suppressed':
+    if row is None or row['state'] == 'suppressed' or row['released_batch']:
         _stale('src_event_ineligible', in_progress)
     try:
         ids = semantic_intake_hold._arrival_targets(db, project_id, src, strict=True)
@@ -940,8 +947,14 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         target_ids = payload.get("target_message_ids")
         if (not isinstance(target_ids, list) or not target_ids
                 or any(type(mid) is not int or mid <= 0 for mid in target_ids)
-                or len(set(target_ids)) != len(target_ids)
-                or not set(target_ids).issubset(source_ids)):
+                or len(set(target_ids)) != len(target_ids)):
+            raise ValueError("payload_invalid")
+        if not set(target_ids).issubset(source_ids):
+            # The receipt still binds the original targets. A partial release
+            # moved them out of this batch, just as at the send marker.
+            from semantic_notice import _merged_batch
+            if _merged_batch(project_id, source["message_ids"], source, released=True):
+                _stale("src_event_ineligible", in_progress)
             raise ValueError("payload_invalid")
         if _has_initial_history(db, project_id, target_ids):
             _stale("initial_history", in_progress)
