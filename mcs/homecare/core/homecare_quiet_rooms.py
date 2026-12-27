@@ -1,5 +1,4 @@
 """Eligibility shared by quiet-room review and the human-approved notification change."""
-from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -7,6 +6,7 @@ from types import SimpleNamespace
 
 import homecare_links
 import homecare_settings
+import homecare_store
 import homecare_visits
 import notify_levels
 import patient_channels
@@ -76,13 +76,16 @@ def quiet_rooms(db, view, allowed, *, days, today=None, selected=None):
                 found.append((ids, change, sorted(set().union(*(people.get(pid, ()) for pid in ids)))))
     patients_to_check = sorted({patient for _, _, patients in found for patient in patients})
     try:
+        # A different office ledger at the same path invalidates an outstanding review, even after a restore.
+        main = _main_file(db)
+        info = Path(main).stat() if main else None
+        identity = (main, info.st_dev, info.st_ino) if info else None
         planned = homecare_visits.next_planned_dates(db, today or homecare_visits.site_today(), patients_to_check)
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         # Do not discard the intake list if the schedule is unavailable. Never offer a blind change.
         result["unverified"] = len(found)
         return result
     heads = homecare_links.history_heads(db)
-    identity = _main_file(db)
     for ids, change, patients in found:
         if not planned.keys().isdisjoint(patients):
             continue
@@ -110,12 +113,7 @@ def matches_locked(ledger, entries, guard, now, stack):
         return False
     path = Path(main).with_name("homecare.db")
     try:
-        db = stack.enter_context(closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True,
-                                                        isolation_level=None, timeout=0.25)))
-        db.row_factory = sqlite3.Row
-        # A WAL reader alone would allow a visit to be added between this test and the receipt.
-        db.execute("BEGIN IMMEDIATE")
-        db.execute("PRAGMA query_only=ON")
+        db = stack.enter_context(homecare_store.locked_existing(path, timeout=0.25))
         days = homecare_settings.stored_value(db, homecare_settings.CORE_SCHEMA, "core.patients.quiet_days")
         if days is None:
             return False
@@ -124,5 +122,5 @@ def matches_locked(ledger, entries, guard, now, stack):
         candidates = quiet_rooms(db, view, None, days=days, selected=ids)["rooms"]
         checks = {project: room["quiet_check"] for room in candidates for project in room["change_ids"]}
         return all(project in checks for project in ids) and guard == payload_hash([checks[pid] for pid in ids])
-    except (sqlite3.Error, OSError, ValueError, TypeError):
+    except (sqlite3.Error, OSError, RuntimeError, ValueError, TypeError):
         return False

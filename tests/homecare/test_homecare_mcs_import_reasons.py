@@ -1,6 +1,7 @@
 """Why a room waits for staff, and which quiet rooms are listed. Synthetic charts, ledger and snapshot only."""
 from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 import sqlite3
 
 import pytest
@@ -9,6 +10,7 @@ import homecare_api
 import homecare_catalog
 import homecare_links as links
 import homecare_mcs_import
+import homecare_quiet_rooms
 import homecare_records as records
 import homecare_store
 import homecare_visits
@@ -273,12 +275,20 @@ def test_unverified_quiet_rooms_cannot_be_selected_or_used_by_a_legacy_screen(of
     assert not listed(result) and result["quiet"]["unverified"] == 2
 
 
-@pytest.mark.parametrize("change", ["scheduled", "relinked", "held", "recent", "busy", "none"])
+@pytest.mark.parametrize("change", [
+    "scheduled", "relinked", "held", "recent", "busy", "none", "deleted", "foreign", "copy", "legacy",
+])
 def test_a_quiet_batch_checks_every_patient_through_its_receipt(office, quiet, change):
     quiet.add(1, age=70)
     quiet.add(2, age=65, chart=902, name="合成 組")
     quiet.add(3, age=64, chart=902, name="合成 組", kind="patient")
-    rows = quiet.read(query="quiet_only=1&guarded=1")["quiet"]["rooms"]
+    if change == "legacy":
+        # Earlier reviews included the path alone. A pending confirmation must be renewed after upgrade.
+        original = homecare_quiet_rooms.payload_hash
+        with patch.object(homecare_quiet_rooms, "payload_hash", lambda data: original([data[0][0], *data[1:]])):
+            rows = quiet.read(query="quiet_only=1&guarded=1")["quiet"]["rooms"]
+    else:
+        rows = quiet.read(query="quiet_only=1&guarded=1")["quiet"]["rooms"]
     assert [r["change_ids"] for r in rows] == [[1], [2, 3]]
     body = {"project_ids": [1, 2, 3], "reason": "合成の理由", "level": "digest_only",
             "quiet_checks": [r["quiet_check"] for r in rows for _ in r["change_ids"]]}
@@ -298,6 +308,16 @@ def test_a_quiet_batch_checks_every_patient_through_its_receipt(office, quiet, c
     elif change == "recent":
         with quiet.store.db:
             quiet.store.db.execute("UPDATE messages SET posted_at_ts=? WHERE project_id=3", (quiet.generated_at,))
+    elif change in {"deleted", "foreign", "copy"}:
+        office.db.close()
+        previous = office.path.rename(office.path.with_suffix(".original"))
+        if change == "copy":
+            office.path.write_bytes(previous.read_bytes())
+        elif change == "foreign":
+            wrong = sqlite3.connect(office.path)
+            wrong.execute("CREATE TABLE unrelated (id INTEGER)")
+            wrong.close()
+            before = office.path.read_bytes()
     if change == "busy":
         with homecare_store.transaction(office.db):
             result = mcs_requests.apply_command(quiet.store, command)
@@ -323,6 +343,9 @@ def test_a_quiet_batch_checks_every_patient_through_its_receipt(office, quiet, c
         assert blocked == [sqlite3.SQLITE_BUSY]
         with homecare_store.transaction(office.db):
             assert office.db.in_transaction
+        # Losing the office ledger after COMMIT cannot change an already issued receipt.
+        office.db.close()
+        office.path.rename(office.path.with_suffix(".original"))
     else:
         result = mcs_requests.apply_command(quiet.store, command)
     assert mcs_requests.apply_command(quiet.store, command) == result
@@ -331,3 +354,36 @@ def test_a_quiet_batch_checks_every_patient_through_its_receipt(office, quiet, c
         assert result["outcome"] == "applied" and count == 3
     else:
         assert result["outcome"] == "rejected" and result["error"] == "quiet_room_changed" and count == 0
+    if change == "deleted":
+        assert not office.path.exists()
+    elif change == "foreign":
+        assert office.path.read_bytes() == before
+
+
+def test_locked_check_releases_on_interrupt_without_migration(office):
+    with patch.object(homecare_store, "_migrate", side_effect=AssertionError), pytest.raises(KeyboardInterrupt):
+        with homecare_store.locked_existing(office.path, timeout=0.25) as guard:
+            assert guard.in_transaction and guard.execute("PRAGMA busy_timeout").fetchone()[0] == 250
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                guard.execute("DELETE FROM schema_migrations")
+            raise KeyboardInterrupt
+    with pytest.raises(sqlite3.ProgrammingError):
+        guard.execute("SELECT 1")
+    office.db.execute("PRAGMA busy_timeout=0")
+    with homecare_store.transaction(office.db):
+        assert office.db.in_transaction
+
+
+def test_disappearance_during_open_does_not_create_an_empty_ledger(office):
+    office.db.close()
+    connect = sqlite3.connect
+
+    def remove_before_open(name, **kwargs):
+        if "mode=rw" in str(name):
+            office.path.unlink()
+        return connect(name, **kwargs)
+
+    with patch.object(sqlite3, "connect", remove_before_open), pytest.raises(sqlite3.OperationalError):
+        with homecare_store.locked_existing(office.path, timeout=0.25):
+            raise AssertionError("opened a missing ledger")
+    assert not office.path.exists()
