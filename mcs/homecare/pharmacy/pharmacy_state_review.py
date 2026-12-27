@@ -9,6 +9,7 @@ import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
 import patient_state_sources
+import pharmacy_state_baselines as baselines
 import pharmacy_state_comparisons as comparisons
 from pharmacy_staff import require_pharmacist
 from site_time import JST
@@ -116,6 +117,11 @@ def _material(db, patient, ctx):
     pairs = comparisons.comparisons(data["items"])
     data.update(patient_id=patient, available=available, pairs=pairs, reviews=[], changes=[],
                 conflicts=[pair for pair in pairs if pair["relation"] == "conflict"])
+    data["periods"] = baselines.periods(db, patient) if data["items"] else []
+    disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
+    for row in data["items"]:
+        row["disputed"] = row["key"] in disputed
+    data["baselines"] = baselines.groups(patient, data["items"], events, data["periods"], links)
     return data, events
 
 
@@ -153,6 +159,10 @@ def read(db, params, ctx):
         return dict(patient_id=patient, item=params["history"], history=history)
     # The screen already has these source rows, including their citations. Do not send them twice.
     data.pop("conflicts")
+    data.pop("periods")
+    for group in data["baselines"]:
+        group["candidates"] = [row["key"] for row in group["candidates"]]
+        group.pop("members")
     for pair in data["pairs"]:
         pair.pop("sources")
     return data
@@ -162,6 +172,10 @@ def _decision(data, body, kind):
     values, decision = body.get("values"), body.get("decision")
     if not isinstance(values, dict) or not isinstance(decision, str):
         raise records.InvalidFields(["values"])
+    if kind == "baseline":
+        group = _selected(data["baselines"], body.get("key"))
+        records.require_same_version(group, body.get("expected_version"))
+        return baselines.choose(group, values, decision, data["periods"])
     if kind != "confirm":
         raise ValueError("bad_request")
     row = _selected(data["items"], body.get("key"))

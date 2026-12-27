@@ -46,6 +46,35 @@ function stateConfirmation(row) {
     }};
 }
 
+function stateBasisText(scope) {
+  const {text, low, high, unit} = scope.basis;
+  return text || (low === high ? low : low + "〜" + high) + unit;
+}
+
+function stateBaseline(group, rows) {
+  const options = {"": "選択してください", selected: "複数の記録から選択", reported: "本人が述べた普段"};
+  if (group.active) options.withdrawn = "基準を撤回";
+  const spec = [["decision", "基準の扱い（必須）", "select", options],
+    ["starts_on", "療養期間の開始日", "date"], ["ends_on", "終了日（継続中は空欄）", "date"]];
+  const candidates = group.candidates.map(key => rows.get(key));
+  candidates.forEach((row, index) => {
+    const c = row.confirmation;
+    spec.push(["sample" + index, [stateWhen(row), c.value + c.unit, c.denominator, c.place, stateScenes[c.scene],
+      c.condition, c.informant, c.method_label].filter(Boolean).join("・"), "checkbox"]);
+  });
+  spec.push(["reason", "選択・変更の理由（必須）", "textarea"]);
+  return {kind: "baseline", label: "普段を選ぶ", spec, identity: candidates.map(row => [row.key, row.version]),
+    prepare: (values, decision) => {
+      if (decision === "withdrawn") return {};
+      const observations = candidates.flatMap((row, index) =>
+        values["sample" + index] ? [{key: row.key, version: row.version}] : []);
+      if (!values.starts_on || values.ends_on && values.ends_on < values.starts_on) return "療養期間を確認してください。";
+      if (decision === "reported" ? observations.length !== 1 : observations.length < 2)
+        return decision === "reported" ? "本人が普段について話した記録を1つ選んでください。" : "同じ条件の記録を2つ以上選んでください。";
+      return {starts_on: values.starts_on, ends_on: values.ends_on, observations};
+    }};
+}
+
 function pharmacyStateReview(patientId, current) {
   const body = el("div", null, "hc-section-body");
   const section = card("普段と今回", [body], {wide: true});
@@ -109,15 +138,16 @@ function pharmacyStateReview(patientId, current) {
       el("button", label, "button button-primary", {type: "submit"}), close));
     for (const node of editor.querySelectorAll('[aria-required="true"]')) node.required = true;
     const reset = guardForm(editor, label);
-    bindEditorDraft(editor, ["pharmacyState", patientId, kind, row.key, row.version], guard);
+    bindEditorDraft(editor, ["pharmacyState", patientId, kind, row.key, row.version, config.identity], guard);
     editor.onsubmit = event => {
       event.preventDefault();
       if (!guard()) return;
       const inputs = formValues(editor, spec), {decision, reason = "", ...rest} = inputs;
-      const values = prepare(rest);
+      const values = prepare(rest, decision);
       if (typeof values === "string") {actions.message.textContent = values; actions.message.focus(); return;}
       const review = [rxPatient(patientId), ["項目", row.label], ["根拠", row.text || row.reason],
-        ...spec.map(([key, name, type, options]) => [name, type === "select" ? options[inputs[key]] : inputs[key]])];
+        ...spec.filter(([key, , type]) => type !== "checkbox" || inputs[key]).map(([key, name, type, options]) =>
+          [name, type === "select" ? options[inputs[key]] : type === "checkbox" ? "採用" : inputs[key]])];
       return actions.submit({op: "pharmacy/state." + kind,
         body: {patient: patientId, key: row.key, expected_version: row.version, decision, values, reason},
         review: {title: label, fields: review, accept: label},
@@ -152,7 +182,32 @@ function pharmacyStateReview(patientId, current) {
         el("p", basis.join("・"), "hc-quiet"), el("p", row.text),
         checked?.value ? el("p", checked.value + (checked.unit || "")) : null, original(row)));
     }
-    return el("details", null, "hc-details", el("summary", pair.label + "　" + pair.reason), columns);
+    const days = [...new Set(pair.rows.map(key => stateWhen(rows.get(key))))].join(" ／ ");
+    return el("details", null, "hc-details", el("summary", null, "",
+      el("span", pair.label + "　" + pair.reason), el("span", days, "hc-quiet")), columns);
+  }
+  function basisRow(group, rows, available) {
+    const chosen = group.active;
+    const describe = event => {
+      const s = event.scope;
+      const kind = {selected: "記録から選択", reported: "本人が述べた普段", withdrawn: "撤回"}[event.decision];
+      return el("div", null, "previsit-lines",
+        el("p", kind + "・" + stateBasisText(s) + "（観察" + s.count + "回）"),
+        el("p", s.starts_on + " 〜 " + (s.ends_on || "終了日の登録なし")),
+        el("p", [stateTime(event.created_at), event.actor_name, event.reason].join("・"), "hc-quiet"),
+        ...s.observations.map(ref => rows.has(ref.key) ? el("div", null, "",
+          el("span", stateWhen(rows.get(ref.key)), "hc-quiet"), original(rows.get(ref.key))) : null));
+    };
+    const title = group.target + "　" + (chosen ? "普段 " + stateBasisText(chosen.scope) : group.reason);
+    const node = el("details", null, "hc-details", el("summary", title));
+    if (chosen) node.append(describe(chosen));
+    if (available && edit() && (group.candidates.length || chosen)) node.append(action(group, stateBaseline(group, rows)));
+    const past = el("div");
+    node.append(stateButton("以前の期間と選んだ理由を見る", () => load({history: group.item}, past, result => {
+      const history = result.history.filter(e => e.kind === "baseline" && e.subject_key === group.key);
+      past.replaceChildren(...(history.length ? history.map(describe) : [el("p", "表示できる基準の履歴はありません。")]));
+    })), past);
+    return node;
   }
   function display(data, notice) {
     const nodes = [];
@@ -169,6 +224,10 @@ function pharmacyStateReview(patientId, current) {
     if (data.pairs?.length) {
       nodes.push(el("h4", "観察の違い"));
       for (const pair of data.pairs) nodes.push(pairRow(pair, rows));
+    }
+    if (data.baselines?.length) {
+      nodes.push(el("h4", "普段の基準"));
+      for (const group of data.baselines) nodes.push(basisRow(group, rows, data.available));
     }
     if (data.items.length) nodes.push(el("h4", "観察と確認の記録"));
     nodes.push(...data.items.map(row => report(row, data)));
