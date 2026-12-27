@@ -60,21 +60,27 @@ function pharmacyProblems(patientId, current) {
     body.querySelector("h4")?.focus();
   }
   // A new page replaces the old one immediately, even when the new read fails.
-  async function load(target, request, render, retry) {
+  async function load(target, request, render, retry, owner = target) {
     if (!active()) return;
     if (target === body) generation++;
     const valid = guard();
     target.replaceChildren(el("p", "読み込んでいます…", "state-note", {role: "status"}));
     try {
       const data = await request();
-      if (valid() && target.isConnected) render(data);
+      if (valid() && body.contains(target)) render(data);
     } catch (error) {
-      if (!valid() || !target.isConnected) return;
+      // Another original can replace its preview while the quoted row is
+      // still visible. A rejection applies to that row, never to a new page.
+      if (!valid() || !body.contains(owner)) return;
       if (patientScopeDenied(error)) return invalidatePatient();
-      if ([401, 403].includes(error.status) || ["version_conflict", "not_found", "auth_required", "forbidden"].includes(error.code)) {
+      if (pharmacyReferenceDenied(error) || [404, 409].includes(error.status) ||
+          ["version_conflict", "not_found"].includes(error.code)) {
+        const focused = body.contains(document.activeElement);
         generation++;
-        body.replaceChildren(readProblem("最新の課題と閲覧範囲を確認してください。", error, list));
-      } else target.replaceChildren(readProblem("記録を読み込めませんでした。", error, retry));
+        const notice = readProblem("最新の課題と閲覧範囲を確認してください。", error, list);
+        body.replaceChildren(notice);
+        if (focused) notice.querySelector("button").focus();
+      } else if (body.contains(target)) target.replaceChildren(readProblem("記録を読み込めませんでした。", error, retry));
     }
   }
   function pages(offset, more, change) {
@@ -320,7 +326,7 @@ function pharmacyProblems(patientId, current) {
             answer => {
               original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source, patientId));
               if (document.activeElement === open) back.focus();
-            }, readOriginal);
+            }, readOriginal, row);
           open.focus({preventScroll: true});
           return readOriginal();
         }, "text-button");

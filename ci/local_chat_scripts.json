@@ -8299,6 +8299,9 @@
      "recordActions",
      "scopeAllowsPatient"
     ],
+    "pharmacy_parts.js": [
+     "pharmacyReferenceDenied"
+    ],
     "pharmacy_editor.js": [
      "rxPatient",
      "rxProfession"
