@@ -88,16 +88,15 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   // A sequence of date selections may share an unfinished count, never a settled result.
   // Opening a new screen, changing scope or reloading after a write starts a new range.
   const comparing = focus === "week-day" && range?.from === from;
-  if (range?.from !== from || !range.canShare()) {
-    range = {from, canShare: boardReadScope(), pending: null, hasCancelled: false};
-  }
+  const weekRange = shareBadge => ({from, canShare: boardReadScope(), pending: null, hasCancelled: false, shareBadge});
+  if (range?.from !== from || !range.canShare()) range = weekRange(true);
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
   const expanded = () => toggle.getAttribute("aria-expanded") === "true";
   toggle.onclick = () => toggle.setAttribute("aria-expanded", String(!expanded()));
   const navigate = (next, key) => current() && changeScheduleDay(next, {from, range, focus: key,
     weekOpen: key === "week-day" || expanded()});
   // Keep the dates the reader is comparing, but start a fresh count on a retry.
-  const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded()});
+  const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded(), range: weekRange(false)});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty is-loading", {role: "status"});
@@ -129,7 +128,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const selected = strip.querySelector(".week-selected");
     const reader = trackEarlierPage(scroller(), retry || (comparing ? selected : week), body);
     // A badge already sent for one day is never used as a whole week.
-    const shared = !retry && !range.pending && pendingBadges?.canShare() && from === pendingBadges.from &&
+    const shared = !retry && range.shareBadge && !range.pending && pendingBadges?.canShare() && from === pendingBadges.from &&
       pendingBadges.visitView !== "badge" && pendingBadges.visits;
     if (shared) pendingBadges.visitView = "staff";
     const pending = range.pending ||= shared || sharedBoardRead(signal => readVisitCounts(from, "staff", signal));
