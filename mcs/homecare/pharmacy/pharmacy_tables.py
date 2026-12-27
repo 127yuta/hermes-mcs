@@ -14,6 +14,11 @@ TABLES = {
     "pharmacy_change_reasons": Table(MUTABLE_ROOT, audit="audited as pharmacy.change-reason.*"),
     "pharmacy_onsite_checks": Table(APPEND_ONLY),
     "pharmacy_hearing_indexes": Table(PROJECTION),
+    "pharmacy_wish_goals": Table(APPEND_ONLY),
+    "pharmacy_goal_reports": Table(APPEND_ONLY),
+    "pharmacy_hearing_uses": Table(APPEND_ONLY),
+    "pharmacy_life_events": Table(APPEND_ONLY),
+    "pharmacy_problem_choices": Table(APPEND_ONLY),
     "pharmacy_wishes": Table(APPEND_ONLY),
     "pharmacy_state_reviews": Table(APPEND_ONLY),
     "pharmacy_hearing_facts": Table(APPEND_ONLY),
@@ -137,6 +142,11 @@ BACKUP_TABLES = {
     "pharmacy_life_exceptions": 61,
     "pharmacy_change_reasons": 62,
     "pharmacy_onsite_checks": 63,
+    "pharmacy_wish_goals": 65,
+    "pharmacy_goal_reports": 65,
+    "pharmacy_hearing_uses": 66,
+    "pharmacy_life_events": 67,
+    "pharmacy_problem_choices": 68,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

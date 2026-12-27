@@ -319,7 +319,13 @@ def test_afternoon_check_only_marks_the_selected_item_even_if_the_confirmed_reco
     assert [item["text"] for item in record["items"]] == [text]
     assert [item["state"] for item in carryovers.for_patient(db, pid)] == ["open", "open"]
     assert db.total_changes == changes
-    write("mark", carryover=first, visit=later, action="checked", expected_version=1, expected_source_version=1)
+    decision = dict(carryover=first, visit=later, action="checked", expected_version=1, expected_source_version=1)
+    with pytest.raises(homecare_records.InvalidFields):
+        write("mark", **decision, expected_visit_version=1)
+    assert db.total_changes == changes
+    completed = visits.update(db, REGISTRY, later, dict(status="done", actual_start_time="14:00",
+                              actual_end_time="14:30"), expected_version=1, actor=actor)
+    write("mark", **decision, expected_visit_version=completed["version"])
     remaining, done = carryovers.for_patient(db, pid)
     assert (remaining["carryover_id"], remaining["state"], remaining["marks"]) == (second, "open", [])
     assert (done["carryover_id"], done["state"], len(done["marks"])) == (first, "checked", 1)

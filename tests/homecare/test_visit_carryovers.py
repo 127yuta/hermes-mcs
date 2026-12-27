@@ -4,9 +4,12 @@ import sqlite3
 import pytest
 
 import homecare_api
+import homecare_carryovers as carryovers
+import homecare_contact_topics as topics
 import homecare_records
 import homecare_store
 import homecare_visits as visits
+import pharmacy_outcomes
 from test_visit_purpose import world as world
 
 
@@ -58,16 +61,95 @@ def test_same_day_earlier_done_visit_only(world):
     def write(op, **body):
         return homecare_api.write(db, "visit_carryover." + op, dict(body, actor=actor), registry=registry, allowed=None)
 
+    patient = values["patient_id"]
     later = create(start_time="13:00")
     source = create(status="done", start_time="15:00", actual_start_time="09:00", actual_end_time="10:00")
     key = write("add", visit=source, body="合成の午前の依頼")["carryover"]["carryover_id"]
-    for refused in (source, create(), create(start_time="08:59"), create(start_time="09:00"), create(start_time="09:30")):
+
+    def read(target):
+        item, = homecare_api.read(db, "visit-carryovers", {"patient": patient, "target": target},
+                                 registry=registry)["items"]
+        return item
+
+    decision = dict(carryover=key, visit=later, expected_version=1, expected_source_version=1, expected_visit_version=1)
+    assert read(source)["order"] == "exclude"
+    assert read(later)["order"] == "unknown"
+    for refused in (source, later, create(), create(start_time="08:59"), create(start_time="09:00"),
+                    create(start_time="09:30"), create(status="done", start_time="16:00"),
+                    create(status="done", actual_start_time="10:00"), create(status="done", actual_start_time="09:59"),
+                    create(status="done", actual_start_time="08:00", actual_end_time="08:30")):
         with pytest.raises(homecare_records.InvalidFields):
-            write("mark", carryover=key, visit=refused, action="checked")
+            write("mark", action="checked", **{**decision, "visit": refused})
     with pytest.raises(homecare_store.Conflict):
         write("mark", carryover=key, visit=later, action="checked", expected_source_version=2)
-    write("mark", carryover=key, visit=later, action="carried", expected_source_version=1)
-    item, = homecare_api.read(db, "visit-carryovers", {"patient": values["patient_id"]}, registry=registry)["items"]
+    assert read(later)["marks"] == []
+    visits.update(db, registry, later, dict(status="done", actual_start_time="13:00", actual_end_time="14:00"),
+                  expected_version=1, actor=actor)
+    item = read(later)
+    assert (item["order"], item["target_version"], item["version"]) == ("earlier", 2, 1)
+    with pytest.raises(homecare_store.Conflict):
+        write("mark", **decision, action="checked")
+    decision["expected_visit_version"] = 2
+    for field in ("expected_source_version", "expected_visit_version", "expected_version"):
+        partial = {k: v for k, v in decision.items() if k != field}
+        for extra in ({}, {field: None}, {field: True}, {field: 7}):
+            with pytest.raises(homecare_store.Conflict):
+                write("mark", **partial, **extra, action="carried")
+    write("mark", **decision, action="carried")
+    item = read(later)
     assert (item["state"], item["carried"], item["from_visit_status"], item["from_actual_start_time"]) == (
         "open", 1, "done", "09:00")
-    write("mark", carryover=key, visit=later, action="checked", expected_version=2)
+    decision["expected_version"] = 2
+    with pytest.raises(homecare_store.Conflict):
+        write("mark", **decision, action="carried")
+    write("mark", **decision, action="checked")
+    with pytest.raises(homecare_store.Conflict):
+        write("mark", **decision, action="checked")
+    item = read(later)
+    assert item["state"] == "checked"
+    assert [(m["source_version"], m["visit_version"]) for m in item["marks"]] == [(1, 2), (1, 2)]
+    assert not pharmacy_outcomes._open_plans(db, patient) and not topics._carryovers(db, patient)
+    visits.update(db, registry, later, {"note": "別の補足"}, expected_version=2, actor=actor)
+    assert read(later)["state"] == "checked"
+    for version, start in ((3, "10:00"), (4, "13:00")):
+        visits.update(db, registry, later, {"actual_start_time": start}, expected_version=version, actor=actor)
+        row = read(later)
+        assert row["order"] == ("unknown" if start == "10:00" else "earlier")
+        assert row["state"] == "open" and row["recheck"] and row["version"] == 3
+        assert [m["recheck"] for m in row["marks"]] == ["corrected", "corrected"]
+    page = [{"visit_id": source}]
+    carryovers.attach(db, patient, page)
+    attached, = page[0]["carryovers"]
+    assert attached["recheck"] and attached["state"] == "open" and attached["version"] == 3
+    assert topics._carryovers(db, patient)[key]["source_version"] == "1:-" + str(item["marks"][-1]["mark_id"])
+    assert [plan["carryover_id"] for plan in pharmacy_outcomes._open_plans(db, patient)] == [key]
+    write("mark", carryover=key, visit=later, expected_version=3, expected_source_version=1,
+          expected_visit_version=5, action="checked")
+    assert read(later)["state"] == "checked" and not read(later)["recheck"]
+    visits.update(db, registry, source, {"actual_end_time": "11:00"}, expected_version=1, actor=actor)
+    assert read(later)["recheck"]
+    write("mark", carryover=key, action="withdrawn", expected_source_version=2, expected_version=4)
+    assert read(later)["state"] == "withdrawn"
+    for sql in ("DELETE FROM visit_carryover_rechecks", "UPDATE visit_carryover_rechecks SET reason=reason"):
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute(sql)
+
+
+@pytest.mark.parametrize(("start", "ready"), [("00:30", False), ("01:00", False), ("01:01", True)])
+def test_carryover_uses_the_actual_end_day_at_midnight(world, start, ready):
+    db, registry, actor, values = world
+    source = visits.create(db, registry, dict(values, status="done", actual_start_time="23:00",
+                           actual_end_time="01:00", actual_end_next_day=True), actor=actor)
+    target = visits.create(db, registry, dict(values, status="done", visit_date="2026-12-21",
+                           actual_start_time=start), actor=actor)
+    item = carryovers.add(db, source["visit_id"], {"body": "合成の夜間の確認"}, actor=actor)
+    row, = carryovers.for_patient(db, values["patient_id"], target_id=target["visit_id"])
+    assert row["order"] == ("earlier" if ready else "unknown")
+    body = dict(action="checked", expected_source_version=1, expected_visit_version=1, expected_version=1)
+    if ready:
+        result = carryovers.mark(db, item["carryover_id"], target["visit_id"], body, actor=actor)
+        assert result["action"] == "checked"
+    else:
+        with pytest.raises(homecare_records.InvalidFields):
+            carryovers.mark(db, item["carryover_id"], target["visit_id"], body, actor=actor)
+        assert not db.execute("SELECT 1 FROM visit_carryover_marks").fetchone()

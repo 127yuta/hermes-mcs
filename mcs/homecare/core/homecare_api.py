@@ -690,9 +690,11 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
 
 def _read_carryovers(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
-    if visit_id is not None:
-        links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
-    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id)}
+    target_id = _id(params["target"]) if "target" in params else None
+    for key in (visit_id, target_id):
+        if key is not None:
+            links.require_row_patient_scope(db, "visits", "visit_id", key, ctx.allowed)
+    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id, target_id=target_id)}
 
 
 def _read_visits(db, params, ctx):
@@ -1802,7 +1804,7 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
             return spec["handler"](db, clean, op, ctx)
 
         def run():
-            if body.get("request_key") is not None and op in homecare_write_requests.OPS:
+            if homecare_write_requests.uses_key(op, body):
                 return homecare_write_requests.once(db, op, body, handle,
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
             return handle(body)

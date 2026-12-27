@@ -1,32 +1,76 @@
 """次の訪問で確かめることと、確認・持ち越し・取り下げの履歴。"""
 import time
+from datetime import date
 
 import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 import homecare_visits as visits
 
 
-def for_patient(db, patient_id, *, visit_id=None):
+_SOURCE = (
+    "c.patient_id,c.from_visit_id,v.visit_date AS from_visit_date,v.status AS from_visit_status,"
+    "v.version AS from_visit_version,v.start_time AS from_start_time,v.actual_start_time AS from_actual_start_time,"
+    "v.actual_end_time AS from_actual_end_time,v.actual_end_next_day AS from_actual_end_next_day")
+
+
+def _order(source, target):
+    """Use the same clock evidence for reads and writes. A plan is never proof of order."""
+    if (source["from_visit_id"] == target["visit_id"] or source["patient_id"] != target["patient_id"]
+            or "cancelled" in (source["from_visit_status"], target["status"])):
+        return "exclude", "同じ訪問や取り消した訪問では確認できません。"
+    days = (date.fromisoformat(target["visit_date"]) - date.fromisoformat(source["from_visit_date"])).days
+    next_day = bool(source["from_actual_end_next_day"])
+    if days < 0:
+        return "exclude", "確認先より後の訪問です。"
+    if days > int(next_day):
+        return "earlier", ""
+    if source["from_visit_status"] != "done" or target["status"] != "done":
+        return "unknown", "両方の訪問を完了してから、実績時刻を確かめてください。"
+    end, start = source["from_actual_end_time"], target["actual_start_time"]
+    if not records.clock_time(end) or not records.clock_time(start):
+        return "unknown", "元の訪問の実績終了と今回の実績開始を確かめてください。"
+    if days == int(next_day) and end < start:
+        return "earlier", ""
+    target_end, source_start = target["actual_end_time"], source["from_actual_start_time"]
+    if (not days and not target["actual_end_next_day"] and records.clock_time(target_end)
+            and records.clock_time(source_start) and target_end < source_start):
+        return "exclude", "確認先より後の訪問です。"
+    return "unknown", "元の訪問の終了と今回の開始が同時か、実績が重なっています。"
+
+
+def for_patient(db, patient_id, *, visit_id=None, target_id=None):
     """Open items first, oldest first within each group. A visit filter names the source."""
     records.get(db, "patient", patient_id)
+    if target_id is not None:
+        target = db.execute("SELECT * FROM visits WHERE patient_id=? AND visit_id=?",
+                            (patient_id, target_id)).fetchone()
+        if target is None:
+            raise ValueError("not_found")
     where = " AND c.from_visit_id=?" if visit_id is not None else ""
     args = (patient_id, visit_id) if where else (patient_id,)
-    items = {row["carryover_id"]: dict(row, carried=0, state="open", marks=[]) for row in db.execute(
-        "SELECT c.*, v.visit_date AS from_visit_date,v.status AS from_visit_status,v.version AS from_visit_version, "
-        "v.start_time AS from_start_time,v.actual_start_time AS from_actual_start_time, "
-        "v.actual_end_time AS from_actual_end_time,v.actual_end_next_day AS from_actual_end_next_day, "
-        "s.name AS actor_name FROM visit_carryovers c "
+    items = {row["carryover_id"]: dict(row, carried=0, state="open", version=1, recheck=False, marks=[])
+             for row in db.execute(
+        f"SELECT {_SOURCE},c.carryover_id,c.body,c.actor,c.created_at,s.name AS actor_name FROM visit_carryovers c "
         "JOIN visits v ON v.visit_id=c.from_visit_id JOIN staff s ON s.staff_id=c.actor "
         "WHERE c.patient_id=?" + where + " ORDER BY c.carryover_id", args)}
     for mark in db.execute(
-            "SELECT m.*, s.name AS actor_name FROM visit_carryover_marks m JOIN visit_carryovers c USING(carryover_id) "
+            "SELECT m.*, r.reason AS recheck,s.name AS actor_name FROM visit_carryover_marks m "
+            "LEFT JOIN visit_carryover_rechecks r USING(mark_id) JOIN visit_carryovers c USING(carryover_id) "
             "JOIN staff s ON s.staff_id=m.actor WHERE c.patient_id=?" + where + " ORDER BY m.mark_id", args):
         item = items[mark["carryover_id"]]
         item["marks"].append(dict(mark))
+        item["version"] += 1
+        item["recheck"] = bool(mark["recheck"])
+        if mark["recheck"]:
+            continue
         if mark["action"] == "carried":
             item["carried"] += 1
         else:
             item["state"] = mark["action"]
+    if target_id is not None:
+        for item in items.values():
+            item["order"], item["order_reason"] = _order(item, target)
+            item.update(target_id=target_id, target_version=target["version"])
     return sorted(items.values(), key=lambda item: item["state"] != "open")
 
 
@@ -39,8 +83,10 @@ def attach(db, patient_id, rows):
         return
     for item in db.execute(
             "SELECT c.carryover_id,c.from_visit_id,c.body,COUNT(CASE WHEN m.action='carried' THEN 1 END) AS carried,"
+            "COUNT(m.mark_id)+1 AS version,"
+            "COALESCE(MAX(CASE WHEN m.recheck IS NOT NULL THEN m.mark_id END)=MAX(m.mark_id),0) AS recheck,"
             "COALESCE(MAX(CASE WHEN m.action!='carried' THEN m.action END),'open') AS state "
-            "FROM visit_carryovers c LEFT JOIN visit_carryover_marks m USING(carryover_id) "
+            "FROM visit_carryovers c LEFT JOIN visit_carryover_results m USING(carryover_id) "
             f"WHERE c.patient_id=? AND c.from_visit_id IN ({','.join('?' * len(by_visit))}) "
             "GROUP BY c.carryover_id ORDER BY c.carryover_id", (patient_id, *by_visit)):
         by_visit[item["from_visit_id"]]["carryovers"].append(dict(item))
@@ -76,44 +122,39 @@ def add(db, visit_id, body, *, actor):
         return item
 
 
-def _before(source, target):
-    """On the same day, a completed visit must be demonstrably earlier. Never infer order from ids."""
-    if source["visit_date"] != target["visit_date"]:
-        return source["visit_date"] < target["visit_date"]
-    start = source["actual_start_time"] or source["start_time"]
-    cutoff = target["actual_start_time"] or target["start_time"]
-    return bool(source["status"] == "done" and start and cutoff and start < cutoff
-                and not source["actual_end_next_day"]
-                and (not source["actual_end_time"] or source["actual_end_time"] <= cutoff))
-
-
 def mark(db, key, visit_id, body, *, actor):
     with transaction(db):
         records.require_actor(db, actor)
         action = body.get("action")
         if action not in ("checked", "carried", "withdrawn"):
             raise records.InvalidFields(["action"])
-        source = db.execute("SELECT c.patient_id,v.visit_date,v.status,v.version,v.start_time,v.actual_start_time,"
-                            "v.actual_end_time,v.actual_end_next_day FROM visit_carryovers c "
+        source = db.execute(f"SELECT {_SOURCE} FROM visit_carryovers c "
                             "JOIN visits v ON v.visit_id=c.from_visit_id WHERE c.carryover_id=?", (key,)).fetchone()
         if source is None:
             raise ValueError("not_found")
         source_version = body.get("expected_source_version")
-        if source_version is not None and (type(source_version) is not int or source_version != source["version"]):
+        if source_version is not None and (type(source_version) is not int
+                                           or source_version != source["from_visit_version"]):
             raise Conflict("version_conflict")
         count, closed, carried = db.execute(
             "SELECT COUNT(*),MAX(action!='carried'),MAX(action='carried' AND visit_id=?) "
-            "FROM visit_carryover_marks WHERE carryover_id=?", (visit_id, key)).fetchone()
+            "FROM visit_carryover_results WHERE carryover_id=?", (visit_id, key)).fetchone()
         expected = body.get("expected_version", count + 1)
         if closed or (action == "carried" and carried) or type(expected) is not int or expected != count + 1:
             raise Conflict("version_conflict")
+        target_version = None
         if visit_id is not None or action != "withdrawn":
             row = _visit(db, visit_id, body.get("expected_visit_version"))
-            if row["patient_id"] != source["patient_id"] or not _before(source, row):
+            if _order(source, row)[0] != "earlier":
                 raise records.InvalidFields(["visit"])
+            target_version = row["version"]
+            if source["from_visit_date"] == row["visit_date"] or source["from_actual_end_next_day"]:
+                if source_version is None or body.get("expected_visit_version") is None or "expected_version" not in body:
+                    raise Conflict("version_conflict")
         item = dict(carryover_id=key, visit_id=visit_id, action=action, note=_text(body, "note"),
-                    actor=actor, at=time.time())
-        item["mark_id"] = db.execute("INSERT INTO visit_carryover_marks(carryover_id,visit_id,action,note,actor,at) "
-                                     "VALUES(?,?,?,?,?,?)", tuple(item.values())).lastrowid
+                    actor=actor, at=time.time(), source_version=source["from_visit_version"], visit_version=target_version)
+        item["mark_id"] = db.execute(
+            "INSERT INTO visit_carryover_marks(carryover_id,visit_id,action,note,actor,at,source_version,visit_version) "
+            "VALUES(?,?,?,?,?,?,?,?)", tuple(item.values())).lastrowid
         audit(db, actor, "visit_carryover.mark", key, None, item)
         return item
