@@ -394,6 +394,15 @@ def linked_story(office):
     post = next(item for item in office.get("api/chats")["items"] if item["message_id"] == REQUEST)
     equal((post["project_id"], "残薬の確認をお願いします" in post["body_text"]), (101, True), "request in the conversation")
     visit = office.visit(1)
+    example = office.gateway.example
+    task = office.get(f'api/hc/task?actor={office.gateway.actor}&id={example["task"]}')["record"]
+    equal((task["status"], task["patient_id"], task["visit_id"], task["project_id"], task["mcs_message_id"]),
+          ("open", 1, visit["visit_id"], 101, REQUEST), "practice task and source")
+    handover = office.get(f'api/hc/message?actor={office.gateway.actor}&id={example["handover"]}')["record"]
+    equal((handover["patient_id"], handover["project_id"], handover["mcs_message_id"], handover["message_id"]),
+          (1, 101, REQUEST, task["source_message_id"]), "internal handover")
+    equal(example, {"patient": 1, "visit": visit["visit_id"], "date": visit["visit_date"], "project": 101,
+                    "message": REQUEST, "task": task["task_id"], "handover": handover["message_id"]}, "practice destinations")
     office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
                 values={"cause": "core.cause.mcs_post", "cause_ref": f"mcs:101:{REQUEST}"})
     receipt = office.receipt(1, "みほん在宅クリニック")
@@ -412,6 +421,53 @@ def linked_story(office):
     equal([(item["quantity"], item["visit_id"]) for item in residuals], [(5, visit["visit_id"])], "residuals")
     equal(office.get("api/hc/pharmacy/receipts.pending")["items"], [], "pending")
     equal({item["patient_id"] for item in office.get("api/hc/pharmacy/dispensing.board")["items"]}, {1}, "dispensing")
+
+
+@case("practice-reply", "事業所内連絡・タスク", "申し送りへの返信と着手後も元のMCS投稿は変わらない")
+def practice_reply(office):
+    sample = office.gateway.example
+    actor = office.gateway.actor
+    before = office.get("api/chats")["items"]
+    reply = office.post("message.create", values={"parent_id": sample["handover"], "body": "訪問後に共有します。"})["record"]
+    equal((reply["patient_id"], reply["project_id"], reply["mcs_message_id"]), (1, 101, REQUEST), "reply source")
+    thread = office.get(f'api/hc/message?actor={actor}&id={sample["handover"]}')["record"]
+    equal([row["body"] for row in thread["replies"]], ["訪問後に共有します。"], "saved reply")
+    target = f'api/hc/task?actor={actor}&id={sample["task"]}'
+    task = office.get(target)["record"]
+    office.post("task.update", task_id=sample["task"], values={"status": "in_progress", "version": task["version"]})
+    changed = office.get(target)["record"]
+    equal((changed["status"], changed["source_message_id"]), ("in_progress", sample["handover"]), "task progress")
+    equal(office.get("api/chats")["items"], before, "source chat unchanged")
+
+
+@case("practice-draft", "残薬・提案", "残薬から作った提案は下書きのまま残り、他の患者には表示されない", since="1.5.2")
+def practice_draft(office):
+    previous = office.prescriptions(1)[0]["lines"][0]
+    item = office.post("pharmacy/residual.save", values={
+        "patient_id": 1, "drug_name": previous["drug_name"], "quantity": 5, "unit": "錠"})["record"]
+    values = {"patient_id": 1, "kind": "proposal", "category": "residual", "target_drug": previous["drug_name"],
+              "residual_item_key": item["item_key"], "content": "次回の日数を相談", "rationale": "5錠の残薬を確認",
+              "to_whom": "見本 医師", "channel": "phone"}
+    draft = office.post("pharmacy/inquiry.save", values=values)["record"]
+    [saved] = office.get("api/hc/pharmacy/inquiries?patient=1")["items"]
+    equal((saved["inquiry_id"], saved["residual_item_key"], saved["status"], saved["sent_at"]),
+          (draft["inquiry_id"], item["item_key"], "draft", None), "draft only")
+    equal(office.get("api/hc/pharmacy/inquiries?patient=2")["items"], [], "other patient")
+    equal(office.prescriptions(1)[0]["lines"][0], previous, "unchanged prescription")
+
+
+@case("practice-professional", "関係機関", "同姓同名の候補から選んだ1人だけが患者に紐づく")
+def practice_professional(office):
+    path = "api/hc/professional-candidates?patient=1"
+    candidates = office.get(path)["items"]
+    nurses = {item["sender_id"]: item for item in candidates if item["name"] == "訪問看護 デモ"}
+    equal(sorted(nurses), ["101", "102"], "different senders")
+    selected = office.post("patient-professional.link", patient=1, revision=nurses["101"]["revision"])["record"]
+    saved = office.get("api/hc/patient-organizations?patient=1&professionals=1")["professionals"]
+    equal([item["professional_id"] for item in saved], [selected["professional_id"]], "registered person")
+    equal([item["sender_id"] for item in office.get(path)["items"] if item["name"] == "訪問看護 デモ"],
+          ["102"], "other sender remains")
+    equal(office.get("api/hc/patient-organizations?patient=2&professionals=1")["professionals"], [], "other patient")
 
 
 def _version(tag):

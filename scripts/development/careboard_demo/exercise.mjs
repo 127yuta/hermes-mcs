@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import {refused} from "./http_check.mjs";
 
 // The first release whose screen has each of these. A check of HEAD always includes them.
-const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2", mcsChat: "v1.5.3"};
+const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2", mcsChat: "v1.5.3",
+  practice: "v1.5.3"};
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
@@ -149,6 +150,61 @@ export function board(page, version, release = version.tag) {
     assert(await fits(), "the visit screen is wider than the phone");
     await help();
     await openMemo(entered.memo);
+    await page.setViewportSize(contextOptions.viewport);
+  }
+  // A previous release can run inside the new shell. A previously deployed
+  // site can still have the original three shortcuts and no guide.
+  async function practice() {
+    const control = id => page.locator("#demo-" + id);
+    if (!shows("practice", release) && !await control("course").count()) return;
+    await page.setViewportSize(narrow);
+    const advance = async (action, index) => {
+      await control(action).press("Enter");
+      await control("hint").filter({hasText: index + " / 5"}).waitFor();
+      assert(await fits(), "the guide is wider than the phone");
+    };
+    await advance("course", 1);
+    const source = page.locator("#detail .post").filter({hasText: "次の訪問で朝の薬の残り"}).first();
+    await source.getByText("原文", {exact: true}).click();
+    await source.getByText(/次の訪問で残薬の確認をお願いします/).waitFor();
+    await advance("next", 2);
+    await visible("お薬カレンダーは食卓の横。").waitFor();
+    await control("pause").press("Enter");
+    await control("guide").waitFor({state: "hidden"});
+    await help();
+    await advance("course", 2);
+    await advance("prev", 1);
+    await source.waitFor();
+    await advance("next", 2);
+    await advance("next", 3);
+    await prescriptions(3);
+    await advance("next", 4);
+    await page.getByRole("button", {name: /09:30/}).first().waitFor();
+    await advance("next", 5);
+    await memo.fill(entered.memo);
+    await control("prev").click();
+    await visible("未保存の入力があります").waitFor();
+    await page.getByRole("button", {name: "戻る", exact: true}).last().click();
+    await control("hint").filter({hasText: "5 / 5"}).waitFor();
+    await control("next").click();
+    await control("guide").waitFor({state: "hidden"});
+    assert.equal(await memo.inputValue(), entered.memo, "leaving the guide lost the memo");
+    await button("メモを保存").click();
+    await visible("保存済み").waitFor();
+    const open = async path => {
+      await help();
+      await page.locator(`[data-path="${path}"]`).click();
+    };
+    await open("tasks");
+    await visible("残薬を確認する").waitFor();
+    await button("着手する").click();
+    await button("未着手へ戻す").waitFor();
+    await open("messages");
+    await visible("朝の薬が何錠残っているか、訪問後にここへ返信してください。").waitFor();
+    await button("返信を送信").waitFor();
+    await open("memo");
+    await memo.waitFor();
+    assert.equal(await memo.inputValue(), entered.memo, "the guide opened another visit");
     await page.setViewportSize(contextOptions.viewport);
   }
   async function showMap() {
@@ -325,7 +381,7 @@ export function board(page, version, release = version.tag) {
     await page.locator("#demo-notice[data-kind=unavailable]").waitFor();
     await page.locator("#demo-notice-close").click();
   }
-  const actions = {ready, help, prescriptions, openPrescriptions, registerPatient, searchPatient, addPrescription, saveMemo,
+  const actions = {ready, help, practice, prescriptions, openPrescriptions, registerPatient, searchPatient, addPrescription, saveMemo,
     showMap, reset, resetWhileWaiting, isInitial, narrowLayout, narrowNavigation, refusal, cancelReset: async () => {
       await page.locator("#demo-reset").click();
       await button("キャンセル").click();
@@ -399,6 +455,8 @@ export async function exercise(page, {site, home, reset = work => work(), reques
     await other.goto(home, {timeout: startup});
     await second.ready();
     await second.isInitial();
+    await second.practice();
+    await step("案内後の保存の範囲", () => storage(other, site));
     await other.close();
     await demo.help();
     await demo.openPrescriptions(4);

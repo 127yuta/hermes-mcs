@@ -21,6 +21,7 @@ const fetch = (() => {
   for (const name of ["BroadcastChannel", "Notification"])
     Object.defineProperty(globalThis, name, {value: undefined, configurable: true});
 
+  const size = bytes => `約${Math.ceil(bytes / 1e6)} MB`;
   let worker, example, mapBytes, sequence = 0, loaded = false, resetting = false, complete;
   const ready = new Promise(resolve => { complete = resolve; });
   const slow = setTimeout(() => {
@@ -70,6 +71,7 @@ const fetch = (() => {
     byId("demo-retry").hidden = false;
     byId("demo-open").hidden = true;
     byId("demo-close").hidden = true;
+    byId("demo-course").disabled = true;
     for (const button of choices) button.disabled = true;
     if (!welcome.open) welcome.showModal();
   }
@@ -79,7 +81,25 @@ const fetch = (() => {
     status.hidden = true;
     start.setAttribute("aria-busy", "false");
     help.disabled = false;
-    for (const button of choices) button.disabled = false;
+    // A new demo shell can also host a previous release of the board.
+    const supported = {
+      professionals: typeof officeSection === "function" && officeSection("professionals") === "professionals",
+      team: typeof professionalContacts === "function",
+      receipt: typeof pharmacyReceipts === "function",
+      medicine: typeof drugTimeline === "function",
+      residual: typeof pharmacyResiduals === "function",
+      inquiry: typeof pharmacyInquiries === "function",
+    };
+    for (const button of choices) {
+      button.hidden = supported[button.dataset.path] === false;
+      button.disabled = button.hidden;
+    }
+    const omitted = [...choices].filter(button => button.hidden).map(button => button.querySelector("strong").textContent);
+    const versionNote = byId("demo-omitted");
+    versionNote.hidden = omitted.length === 0;
+    versionNote.textContent = omitted.length ? "この版には次の機能がありません。「" + omitted.join("」「") + "」" : "";
+    byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
+    course.disabled = false;
     byId("demo-retry").hidden = true;
     byId("demo-close").hidden = false;
     byId("demo-open").hidden = false;
@@ -162,7 +182,7 @@ const fetch = (() => {
     if (state === "loading") {
       label.textContent = "道路の地図を読み込んでいます…";
       const show = () => announce("map", "map-loading",
-        `道路の地図を読み込んでいます（約${Math.ceil(mapBytes / 1e6)} MB、初回だけ）。ほかの画面は使えます。`);
+        `道路の地図を読み込んでいます（${size(mapBytes)}）。ほかの画面は使えます。`);
       // A map kept on this device is ready before anyone could read this.
       if (mapFailed) show();
       else mapDelay = setTimeout(show, 400);
@@ -178,7 +198,7 @@ const fetch = (() => {
         announce("map", "map-missing", "体験版が更新されたため、地図を読み込めません。再読み込みすると使えます（入力は消えます）。",
           "再読み込み", () => location.reload());
       } else {
-        announce("map", "map-failed", "道路の地図を読み込めませんでした。予定とメモは使えます。", "もう一度", () => {
+        announce("map", "map-failed", `道路の地図（${size(mapBytes)}）を読み込めませんでした。予定とメモは使えます。`, "もう一度", () => {
           byId("demo-notice-close").focus();
           worker?.postMessage({type: "map"});
         });
@@ -191,8 +211,10 @@ const fetch = (() => {
   byId("demo-close").onclick = () => welcome.close();
   byId("demo-open").onclick = () => welcome.close();
   help.onclick = () => {
-    byId("demo-open").textContent = "画面に戻る";
+    course.hidden = step >= 0;
+    byId("demo-open").textContent = step >= 0 ? "案内に戻る" : "画面に戻る";
     welcome.showModal();
+    welcome.scrollTop = 0;
   };
   byId("demo-retry").onclick = () => location.reload();
   byId("demo-reset").onclick = () => { reset.returnValue = ""; reset.showModal(); };
@@ -213,14 +235,140 @@ const fetch = (() => {
     resetting = false;
     failed("stopped");
   });
-  for (const button of choices) {
-    button.onclick = () => {
-      welcome.close();
-      if (button.dataset.path === "patient") openNewHcPatient();
-      else if (button.dataset.path === "rx") pharmacyPatientOpen(example, "prescriptions")();
-      else setScreen("visits", {date: siteToday()});
-    };
+  // Use the same destinations and unsaved-input checks as the board. Shortcuts
+  // never submit a form. A new appointment must not change the memo we open.
+  function prescriptionPart(title) {
+    return setScreen("patients", {patient: example.patient, tab: "edit", section: "prescriptions", onShown() {
+      const section = hc.page?.querySelector('[data-register-section="prescriptions"]');
+      // Older releases have no section IDs for these disclosures.
+      const heading = [...(section?.querySelectorAll(":scope > details.rx-estimate-source > summary") || [])]
+        .find(node => node.textContent.trim() === title);
+      if (!heading) return unavailable();
+      heading.parentElement.open = true;
+      focusRegisterSection(section, heading);
+    }});
   }
+  async function feed(path) {
+    const turn = state.patientRequest, actor = hc.actor, scope = hc.scope;
+    const {patient} = await api("hc/patient", scopeParams({patient: example.patient}));
+    if (!loaded || turn !== state.patientRequest || actor !== hc.actor || scope !== hc.scope) return false;
+    if (patient?.patient_id !== example.patient || !scopeAllowsPatient(example.patient)) {
+      unavailable();
+      return false;
+    }
+    return openBriefFeed(path, patient, path === "tasks" ? example.task : example.handover);
+  }
+  function openMemo() {
+    const {patient, visit, date} = example;
+    const onFound = row => {
+      if (row.visit_id !== visit || row.patient_id !== patient || row.visit_date !== date) return;
+      // The visit view focuses the matching row only after it has expanded.
+      // Move to its memo without opening a phone keyboard or stealing later input.
+      queueMicrotask(() => {
+        const toggle = document.activeElement;
+        if (hc.patient !== patient || !toggle?.matches(".hc-toggle[aria-expanded=true]")) return;
+        const title = toggle.closest("tr")?.nextElementSibling?.querySelector(".hc-memo .memo-heading");
+        if (!title || !hc.page?.contains(title)) return;
+        title.tabIndex = -1;
+        title.focus({preventScroll: true});
+        title.scrollIntoView({block: "center"});
+      });
+    };
+    return setScreen("patients", {patient, tab: "visits", section: {visit, date, onFound}});
+  }
+  function navigate(path, guided) {
+    const {patient, project, message, date} = example;
+    if ((guided || !["patient", "visit", "today", "facilities", "professionals"].includes(path)) &&
+        (!scopeAllowsPatient(patient) || path === "request" && !scopeAllowsProject(project))) {
+      announce("unavailable", "unavailable", "見本の患者が表示範囲にいません。「患者の範囲」を「全体」に戻してからお試しください。");
+      return false;
+    }
+    switch (path) {
+      case "patient": return openNewHcPatient();
+      case "rx": return pharmacyPatientOpen(patient, "prescriptions")();
+      case "medicine": return pharmacyPatientOpen(patient, "drug-timeline")();
+      case "receipt": return prescriptionPart("処方箋の受取");
+      case "team": return setScreen("patients", {patient, tab: "edit", section: "organizations"});
+      case "inquiry": return prescriptionPart("提案・照会");
+      case "residual": return prescriptionPart("残薬");
+      case "summary": return setScreen("patients", {patient, tab: "sheet"});
+      case "visit": return setScreen("visits", {date: guided ? date : siteToday()});
+      case "memo": return openMemo();
+      case "request": return openLinkedMessage(project, message);
+      case "messages": case "tasks": return feed(path);
+      case "today": case "facilities": return setScreen(path);
+      case "professionals": return setScreen("office", {section: "professionals"});
+      default: throw new Error("unknown_demo_path");
+    }
+  }
+
+  // The visitor controls the pace. These hints never infer that a record was saved.
+  const course = byId("demo-course"), guide = byId("demo-guide");
+  const prev = byId("demo-prev"), next = byId("demo-next"), pause = byId("demo-pause");
+  const intro = course.textContent;
+  const steps = ["request", "summary", "rx", "visit", "memo"];
+  let step = -1, resume = 0, moving = false;
+  // A narrow post opens as a modal. Its siblings are inert until it closes,
+  // so the same controls must travel with it, including on rotation.
+  const detail = byId("detail");
+  function placeGuide() {
+    const inside = step === 0 && detail?.getAttribute("aria-modal") === "true";
+    const parent = inside ? detail : bar;
+    if (parent === guide.parentElement) return;
+    const focus = guide.contains(document.activeElement) && document.activeElement;
+    if (inside) detail.querySelector(".detail-heading").after(guide);
+    else bar.append(guide);
+    if (focus && !guide.hidden) focus.focus({preventScroll: true});
+  }
+  if (detail) new MutationObserver(placeGuide).observe(detail, {attributes: true, attributeFilter: ["aria-modal"]});
+  function showStep(index) {
+    step = index;
+    guide.hidden = step < 0;
+    placeGuide();
+    if (guide.hidden) {
+      byId("demo-hint").textContent = "";
+      return;
+    }
+    const item = start.querySelector(`[data-path="${steps[step]}"]`);
+    byId("demo-hint").textContent = `${step + 1} / ${steps.length}　${item.dataset.hint}`;
+    prev.disabled = step === 0;
+    next.textContent = step + 1 === steps.length ? "案内を終える" : "次へ";
+  }
+  function stopGuide(at, restore = true) {
+    resume = at;
+    course.textContent = at ? `訪問の流れを再開する（${at + 1} / ${steps.length}）` : intro;
+    showStep(-1);
+    if (!restore) return;
+    if (detail?.getAttribute("aria-modal") === "true") byId("close-detail").focus({preventScroll: true});
+    else help.focus({preventScroll: true});
+  }
+  async function go(path, index = -1) {
+    if (moving || !loaded) return;
+    moving = help.disabled = true;
+    guide.setAttribute("aria-busy", "true");
+    const previous = step;
+    welcome.close();
+    try {
+      if (await navigate(path, index >= 0) === false || !loaded) return;
+      if (index < 0 && previous >= 0) stopGuide(previous, false);
+      else showStep(index);
+    } catch {
+      if (loaded) announce("unavailable", "unavailable", "画面を開けませんでした。「試し方」からもう一度お試しください。");
+    } finally {
+      moving = false;
+      help.disabled = !loaded;
+      guide.setAttribute("aria-busy", "false");
+    }
+  }
+  for (const button of choices) button.onclick = () => go(button.dataset.path);
+  course.onclick = () => go(steps[resume], resume);
+  prev.onclick = () => go(steps[step - 1], step - 1);
+  next.onclick = () => {
+    if (moving) return;
+    if (step + 1 === steps.length) stopGuide(0);
+    else return go(steps[step + 1], step + 1);
+  };
+  pause.onclick = () => { if (!moving) stopGuide(step); };
 
   // Links to real MCS rooms, external sites and phone actions do not belong in the public demo.
   function guard(event) {
@@ -245,7 +393,13 @@ const fetch = (() => {
     }
     if (data.type === "map") return showMap(data);
     if (data.type === "progress") {
-      status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
+      if (data.stage === "download") {
+        const initial = size(data.initialBytes);
+        status.querySelector("span").textContent = `体験版と見本データ（${initial}）を読み込んでいます。地図は後から開けます。`;
+        byId("demo-download").textContent = `体験版と見本データは${initial}、道路の地図は${size(data.mapBytes)}です。ブラウザが保存したファイルを消した場合や版が変わったときは、必要な分を再取得します。`;
+      } else {
+        status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
+      }
       return;
     }
     if (data.type === "ready") {

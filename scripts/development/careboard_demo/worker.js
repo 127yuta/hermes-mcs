@@ -165,6 +165,8 @@ function serve(py, loadMap) {
 
 async function start(url) {
   const {runtime, office, seed, map, map_region: region} = await readManifest(url);
+  const initialBytes = [...runtime.values(), office, seed].reduce((total, asset) => total + asset.bytes, 0);
+  postMessage({type: "progress", stage: "download", initialBytes, mapBytes: map.bytes});
   const [py, code, ledger] = await Promise.all([loadRuntime(runtime), assets.download(office), assets.kept(seed)]);
   postMessage({type: "progress", stage: "office"});
   py.unpackArchive(code, "zip", {extractDir: "/app"});
@@ -172,7 +174,7 @@ async function start(url) {
   closeNetwork();
   py.runPython("import sys; sys.path.insert(0, '/app'); import browser");
   self.onmessage = serve(py, mapLoader(py, map, region));
-  postMessage({type: "ready", actor: py.runPython("browser.actor"), example: py.runPython("browser.example"),
+  postMessage({type: "ready", actor: py.runPython("browser.actor"), example: JSON.parse(py.runPython("browser.example")),
     mapBytes: map.bytes});
 }
 
