@@ -675,7 +675,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     }
     return data;
   };
-  let source = null;
+  let source = null, selectedReceipt = null;
   // Every save path tells the views beside the list at once (the timeline reads again), even while another editor
   // holds the list back; a newly registered one is offered on the dispensing board.
   const saved = (rx, register = true) => {
@@ -737,7 +737,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       await added();
       if (current() && canFocusCareTarget() && receipt.isConnected) receipt.querySelector("button")?.focus();
     }
-  }, {doFrom: source, fromList: Boolean(source)})} : null);
+  }, {doFrom: source, fromList: Boolean(source), receipt: selectedReceipt})} : null);
   const flow = pharmacyRegisterFlow(section, patientId, current, "prescriptions");
   flow.after(receipt);
   if (!writable) return section;
@@ -746,12 +746,19 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
       saved(rx);
       return redraw?.();
     }));
-  section.openPrevious = previous => {
+  const openEntry = (previous, row) => {
     const area = section.querySelector(".hc-adder");
-    if (!current() || !area || area.firstChild) return;
+    if (!current() || !scope() || !area || area.firstChild) return;
     source = previous;
-    try {area.reveal();} finally {source = null;}
+    selectedReceipt = row;
+    try {area.reveal();} finally {source = selectedReceipt = null;}
     area.firstChild?.focusEntry?.();
+  };
+  section.openPrevious = previous => openEntry(previous, null);
+  section.openReceipt = row => {
+    if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
+      openEntry(null, {...row, channelLabel: RECEIPT_CHANNELS[row.channel]});
+    }
   };
   return section;
 }

@@ -5114,6 +5114,7 @@
     "rxPeriodConfirmed",
     "rxProblems",
     "rxProfession",
+    "rxReceiptReference",
     "rxReceivedNow",
     "rxResolveConflict",
     "rxReviewedAmount",
@@ -5132,6 +5133,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "csrfPost",
      "el",
      "fail",
@@ -5142,7 +5144,8 @@
     ],
     "app.js": [
      "api",
-     "focusReadingStart"
+     "focusReadingStart",
+     "scopeParams"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -5172,6 +5175,7 @@
     ],
     "homecare.js": [
      "HC_ERRORS",
+     "careRangeGuard",
      "dayLabel",
      "focusOperator",
      "hc",
@@ -5256,6 +5260,7 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "field",
      "formValues",
      "guardForm",
@@ -5263,10 +5268,12 @@
     ],
     "homecare.js": [
      "adder",
+     "careRangeGuard",
      "hc",
      "historyPages",
      "recordActions",
      "scopeAllowsPatient",
+     "setScreen",
      "showNotice",
      "visitWhen"
     ],
@@ -5558,6 +5565,7 @@
      "rxSourceLabel"
     ],
     "pharmacy_receipts.js": [
+     "RECEIPT_CHANNELS",
      "receiptEntry",
      "rxPaperList"
     ],

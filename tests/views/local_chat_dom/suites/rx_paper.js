@@ -21,6 +21,98 @@ async function receiptStates() {
 }
 module.exports = [whenPharmacy(collected("436 receipt states", receiptStates))];
 
+const receipt = {patient_id: 1, receipt_id: 17, version: 4, channel: "fax", received_at: "2026-11-29T09:15",
+  issued_on: "2026-11-28", institution: "合成受取医院", prescriber: "合成 受取医"};
+const fillReceipt = form => button(form, "医療機関・処方医を空欄に入れる");
+const header = form => ["institution", "department", "prescriber", "issued_on", "received_at"]
+  .map(name => form.querySelector('[name="' + name + '"]').value);
+
+async function receiptToPrescription() {
+  const {document} = require("../runtime"), h = require("../rx_support").rxWorkspaceHarness();
+  const original = sandbox.setScreen, page = h.model.page, active = document.activeElement;
+  try {
+    const history = sandbox.rxHistory(1, () => true);
+    h.model.page = {querySelector: () => history};
+    sandbox.setScreen = (mode, options) => {
+      assert.equal(mode, "patients");
+      assert.equal(options.patient, receipt.patient_id);
+      assert.equal(options.section, "prescriptions");
+      h.model.mode = mode;
+      options.onShown("edit");
+    };
+    const route = "hc/pharmacy/receipts", requests = () => h.reads.filter(([kind]) => kind === route);
+    h.answers[route] = {items: [{...receipt}]};
+    button(sandbox.receiptEntry(receipt, () => {}, true), "処方を入力").click();
+    await settle();
+    const form = history.querySelector(".rx-workspace");
+    assert.ok(form);
+    assert.match(content(form), /受取番号 17.*FAX/);
+    const received = header(form)[4];
+    assert.ok(received && received !== receipt.received_at);
+    assert.deepEqual(header(form), ["", "", "", "", received]);
+    assert.deepEqual(requests(), []);
+    assert.equal(h.run("changedEditors").has(form), false);
+    fillReceipt(form).click();
+    await settle();
+    assert.deepEqual(requests(), [[route, {patient: 1, id: 17, version: 4}]]);
+    assert.deepEqual(header(form), [receipt.institution, "", receipt.prescriber, "", received]);
+    assert.ok(h.run("changedEditors").has(form));
+    assert.deepEqual(h.posts, []);
+  } finally {
+    sandbox.setScreen = original;
+    h.model.page = page;
+    document.activeElement = active;
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("receipt to new prescription", receiptToPrescription)));
+
+async function receiptFillGuards() {
+  const h = require("../rx_support").rxWorkspaceHarness();
+  try {
+    h.model.mode = "patients";
+    const make = () => sandbox.rxForm(1, null, () => {}, {receipt});
+    const route = "hc/pharmacy/receipts";
+    h.answers[route] = {items: [receipt]};
+    for (const field of ["institution", "prescriber", "department"]) {
+      const form = make();
+      await settle();
+      h.type(form, "別の入力", form.querySelector('[name="' + field + '"]'));
+      const before = header(form);
+      fillReceipt(form).click();
+      await settle();
+      assert.deepEqual(header(form), before, field);
+    }
+    const partial = make();
+    await settle();
+    h.type(partial, receipt.institution, partial.querySelector('[name="institution"]'));
+    h.type(partial, "2026-12-01", partial.querySelector('[name="issued_on"]'));
+    h.type(partial, "2026-12-02T09:30", partial.querySelector('[name="received_at"]'));
+    fillReceipt(partial).click();
+    await settle();
+    assert.deepEqual(header(partial), [receipt.institution, "", receipt.prescriber, "2026-12-01", "2026-12-02T09:30"]);
+    for (const change of ["version", "cancelled", "typing", "patient", "actor"]) {
+      let finish;
+      h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+      const form = make();
+      await settle();
+      fillReceipt(form).click();
+      await settle();
+      assert.ok(finish, change);
+      if (change === "typing") h.type(form, "2026-11-30", form.querySelector('[name="issued_on"]'));
+      if (change === "patient") h.model.patient = 2;
+      if (change === "actor") h.model.actor = null;
+      const before = header(form);
+      finish({items: change === "cancelled" ? [] : [change === "version" ? {...receipt, version: 5} : receipt]});
+      await settle();
+      assert.deepEqual(header(form), before, change);
+      Object.assign(h.model, {patient: 1, actor: 1});
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+module.exports.push(whenPharmacy(collected("receipt fill guards", receiptFillGuards)));
+
 async function inquiryStates() {
   const row = {patient_id: 1, inquiry_id: 1, kind: "inquiry", status: "sent", channel: "phone",
     content: "合成の照会", category: "other", sent_at: "2026-12-10T09:00", version: 2};

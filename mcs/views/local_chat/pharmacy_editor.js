@@ -492,6 +492,54 @@ function rxEntryCounter(form, origin, now = rxVisibleTime) {
   };
 }
 
+// A receipt is a reference for a blank form, never a link or a prescription date.
+function rxReceiptReference(row, fields, canUse, edits) {
+  const {patient_id: patient, receipt_id: id, version} = row;
+  const actor = hc.actor, scope = careRangeGuard();
+  const panel = el("div", null, "rx-receipt-reference");
+  const note = el("p", "", "hc-quiet", {role: "status"});
+  panel.append(el("p", [`受取番号 ${id}`, row.received_at.replace("T", " "), row.channelLabel,
+    row.issued_on && "交付日 " + row.issued_on, row.institution, row.prescriber].filter(Boolean).join("・")));
+  if (!row.institution && !row.prescriber) return panel;
+  const use = el("button", "医療機関・処方医を空欄に入れる", "button", {type: "button"});
+  note.textContent = "原本と照合してください。処方への紐付けは別に行います。";
+  panel.append(use, note);
+  const active = () => panel.isConnected && canUse() && scope() && actor === hc.actor &&
+    hc.patient === patient && scopeAllowsPatient(patient) && canWriteNonclinical();
+  bindReadButton(use, async () => {
+    const generation = edits();
+    let data;
+    try {
+      data = await api("hc/pharmacy/receipts", scopeParams({patient, id, version}));
+    } catch {
+      if (active()) note.textContent = "受取を確認できませんでした。入力はそのままです。もう一度お試しください。";
+      return;
+    }
+    if (!active()) return;
+    const item = data?.items?.length === 1 && data.items[0];
+    if (!item || ["patient_id", "receipt_id", "version", "received_at", "channel", "issued_on", "institution", "prescriber"]
+        .some(key => (item[key] ?? null) !== (row[key] ?? null))) {
+      panel.replaceChildren(el("p", "受取が変わった可能性があります。未入力の処方箋を読み直してください。", "hc-caution", {role: "status"}));
+      return;
+    }
+    const names = ["institution", "prescriber"];
+    if (edits() !== generation || fields.department.value || names.some(key => fields[key].value && fields[key].value !== item[key])) {
+      note.textContent = "入力中の内容があるため、写していません。原本を見ながら入力してください。";
+      return;
+    }
+    for (const key of names) {
+      if (!fields[key].value && item[key]) {
+        fields[key].value = item[key];
+        rxNotify(fields[key], {byStaff: true});
+      }
+    }
+    note.textContent = "受取の内容を反映しました。処方日と受付日時は変えていません。紐付けは別に行います。";
+    if (document.activeElement === use) fields.issued.focus();
+    use.remove();
+  }, active);
+  return panel;
+}
+
 // The prescription workspace. ``options``: copiedFrom {id, version, issued_on, patient} for a draft from a saved
 // prescription; origin {kind, label} for a draft read from elsewhere; doFrom, a source of 前回Do to start with;
 // used, the source keys and prescription IDs already saved in this sitting.
@@ -840,6 +888,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // The same form is now an editor. Never start a copy into a saved or saving record.
   let doReading = false;
   const canCopy = () => !read && !doReading && !busy && !blocked && !current && form.isConnected;
+  const receipt = !record && options.receipt?.patient_id === patientId && !options.doFrom && !options.origin ?
+    rxReceiptReference(options.receipt, {institution, department, prescriber, issued}, () => canCopy() && !copiedFrom, () => edits) : null;
+  if (receipt) main.insertBefore(receipt, grid.legend);
   const defaults = current || read ? null : rxDefaultBar(grid, patientId, canCopy, () => edits);
   if (defaults) main.insertBefore(defaults, grid.legend);
   const showStarts = () => {
@@ -961,6 +1012,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       issued.value = "";
       grid.load(rxStoredLines(previous).map(line => ({...line, started_on: null, ended_on: null})), previous.prep_groups, previous.mixes, previous.rp_numbers);
       for (const row of grid.rows()) if (row.more.comment.value.trim()) {row.copiedComment = true; row.refreshMarks();}
+      receipt?.remove();
       copiedFrom = {id: previous.prescription_id, version: previous.version, issued_on: previous.issued_on, patient};
       selectedSource = latest;
       counter?.previous(options.fromList && sameDoSource(source, options.doFrom));
@@ -1419,6 +1471,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       origin.textContent = `${options.origin.label}から登録済み`;
     }
     counter?.stop();
+    receipt?.remove();
     defaults?.remove();
     grid.saved(current);
     saved();

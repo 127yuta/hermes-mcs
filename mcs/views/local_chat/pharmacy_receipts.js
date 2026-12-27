@@ -192,7 +192,15 @@ function receiptEntry(row, reload, office) {
   else {
     if (office) {
       const entry = el("button", "処方を入力", "button rx-create-entry", {type: "button",
-        onclick: pharmacyPatientOpen(row.patient_id, "prescriptions")});
+        onclick: () => {
+          const patient = row.patient_id, actor = hc.actor, scope = careRangeGuard();
+          return setScreen("patients", {patient, tab: "edit", section: "prescriptions", onShown: tab => {
+            if (tab !== "edit" || hc.mode !== "patients" || hc.patient !== patient || actor !== hc.actor ||
+                !scope() || !scopeAllowsPatient(patient) || hc.patientIdentity?.patient_id !== patient ||
+                !canWriteNonclinical()) return;
+            hc.page?.querySelector('[data-register-section="prescriptions"]')?.openReceipt?.(row);
+          }});
+        }});
       entry.style.minHeight = "44px";
       node.append(entry);
     }
