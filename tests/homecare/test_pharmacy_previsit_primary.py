@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 import homecare_api
+import homecare_links
 import homecare_store
 import homecare_testkit as kit
 import homecare_visits as visits
@@ -99,3 +100,43 @@ def test_same_day_missing_actual_time_and_correction_keep_the_visit_and_record_v
     after, = carry["evidence"]
     assert after["version"] == before["version"] + 1 and after["visit_version"] == before["visit_version"]
     assert carry["items"][0]["text"] == "合成の訂正"
+
+
+def test_selected_visit_limits_only_the_prior_record_not_the_complete_patient_sheet(db):
+    actor, patient = kit.staff_and_patient(db)
+    old = _record(db, actor, patient, "14:00", "08:15")
+    _record(db, actor, patient, "08:00", "10:00")
+    selected = _record(db, actor, patient, "15:00", "10:00")
+    late = _record(db, actor, patient, "09:00", "14:30")
+    key = db.execute("SELECT visit_id FROM pharmacy_visit_records WHERE record_id=?", (selected,)).fetchone()[0]
+    query = {"patient": patient, "part": "primary", "visit": str(key), "visit_version": "1"}
+
+    def load(**options):
+        return homecare_api.read(db, "pharmacy/previsit-sheet", query | options, registry=kit.REGISTRY)["sheet"]
+
+    sheet = load()
+    assert sheet["comparison_visit"] == {"visit_id": key, "version": 1, "visit_date": "2026-01-10",
+                                          "start_time": "15:00", "actual_start_time": "10:00"}
+    assert sheet["carryover"]["evidence"][0]["record_id"] == old
+    assert _primary(db, patient)["carryover"]["evidence"][0]["record_id"] == late
+    assert previsit.sheet(db, patient)["carryover"]["evidence"][0]["record_id"] == late
+    other = kit.patient(db, actor)["patient_id"]
+    with pytest.raises(ValueError, match="not_found"):
+        load(patient=other)
+    homecare_links.link(db, patient, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    outside = kit.old_row(db, "visits", patient_id=other, staff_id=actor, kind="pharmacy.home_visit",
+                          visit_date="2026-01-10", status="done")
+    for ref in (outside, outside + 1):
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            homecare_api.read(db, "pharmacy/previsit-sheet", query | {"visit": ref}, registry=kit.REGISTRY, allowed={11})
+    for values in ({"visit_version": None}, {"visit": None}, {"part": "prescription_diff"}):
+        with pytest.raises(ValueError, match="bad_request"):
+            load(**values)
+    db.execute("UPDATE visits SET version=version+1,actual_start_time=NULL,start_time=NULL WHERE visit_id=?", (key,))
+    with pytest.raises(homecare_store.Conflict):
+        load()
+    assert load(visit_version=2)["carryover"]["state"] == "none"
+    db.execute("UPDATE visits SET status='cancelled',version=version+1 WHERE visit_id=?", (key,))
+    with pytest.raises(ValueError, match="not_found"):
+        load(visit_version=3)

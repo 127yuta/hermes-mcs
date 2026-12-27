@@ -296,13 +296,15 @@ def draft_saved_by(db, row, actor):
     return [event[0] for event in authors] == [actor]
 
 
-def _primary_record(db, patient_id):
+def _primary_record(db, patient_id, before):
     # Walk the patient's visit-date index backwards. Probe the unique visit record by visit_id
     # before fetching any narrative. Sorting is limited to ties on the latest qualifying day.
+    boundary = "AND v.status='done' " + homecare_visits.BEFORE_VISIT if before else ""
     latest = db.execute(
         "SELECT v.visit_id,v.visit_date,v.actual_start_time FROM visits v INDEXED BY visits_patient "
         "CROSS JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
-        "WHERE v.patient_id=? AND r.status='confirmed' " + _VISIT_ORDER + " LIMIT 1", (patient_id,)).fetchone()
+        "WHERE v.patient_id=? AND r.status='confirmed' " + boundary + _VISIT_ORDER + " LIMIT 1",
+        (patient_id, *(before or ()))).fetchone()
     if latest is None:
         return None
     row = next(_patient_rows(db, patient_id, visit_id=latest["visit_id"]))
@@ -311,16 +313,16 @@ def _primary_record(db, patient_id):
         "SELECT 1 FROM visits v INDEXED BY visits_patient "
         "CROSS JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
         "WHERE v.patient_id=? AND v.visit_date=? AND v.visit_id<>? AND r.status='confirmed' "
-        "AND (? IS NULL OR v.actual_start_time IS NULL OR v.actual_start_time=?) LIMIT 1",
-        (patient_id, latest["visit_date"], latest["visit_id"], latest["actual_start_time"],
+        + boundary + "AND (? IS NULL OR v.actual_start_time IS NULL OR v.actual_start_time=?) LIMIT 1",
+        (patient_id, latest["visit_date"], latest["visit_id"], *(before or ()), latest["actual_start_time"],
          latest["actual_start_time"])).fetchone()
     return dict(row, order_uncertain=uncertain is not None)
 
 
-def latest_confirmed_of_patient(db, patient_id, *, primary=False):
+def latest_confirmed_of_patient(db, patient_id, *, primary=False, before=None):
     """The latest confirmed record by visit, regardless of when it was confirmed."""
     if primary:
-        return _primary_record(db, patient_id)
+        return _primary_record(db, patient_id, before)
     selected = None
     # Read to the end so SQLite still reports unreadable text in older rows.
     for row in _patient_rows(db, patient_id):

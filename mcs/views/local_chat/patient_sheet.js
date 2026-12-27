@@ -476,10 +476,11 @@ function latestPost(row, open) {
     el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postFacilityMatch(row),
     el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
-function readSheetBrief(patient, project, {section, page, compare, visit, signal, checkSnapshot, onError = () => null} = {}) {
+function readSheetBrief(patient, project, {section, page, compare, visit, digest, signal, checkSnapshot, onError = () => null} = {}) {
   const params = {patient, project, section, page};
   if (compare !== undefined) params.compare = compare;
   if (visit !== undefined) params.visit = visit;
+  if (digest !== undefined) params.digest = digest;
   return patientApi("hc/sheet-brief", scopeParams(params), signal, checkSnapshot).catch(onError);
 }
 // Requests before and after the last visit stay apart; a post without a time is put in neither.
@@ -814,7 +815,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
             (answer.mcs.comparison_key || answer.mcs.guidance_key) === compare) &&
         sheetBriefDataMatches(answer, id, answer.mcs);
       const rejected = error => live() && onError(error);
-      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, signal, onError: rejected, checkSnapshot: answer => {
+      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, digest: "fixed", signal, onError: rejected, checkSnapshot: answer => {
         if (!live() || !matches(answer)) throw new Error("投稿の対象が変わりました。");
       }});
       if (!live()) return;
@@ -838,7 +839,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief)
         notices.append(hc.modules.pharmacy.stateBrief(id, data.state_comparison, live));
       if (shown && live() && link && (data?.digest?.length || data?.digest_state))
-        deferBriefDigest(box, data, places, sections, live);
+        deferBriefDigest(box, data, places, sections, live, {id, link, signal, onError: rejected});
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
@@ -859,7 +860,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       return same;
     };
-    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError)).filter(Boolean);
+    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError, visit)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
     const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
       hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});

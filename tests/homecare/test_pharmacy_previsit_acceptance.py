@@ -85,8 +85,15 @@ def test_unreadable_older_draft_still_fails_the_sheet_and_only_omits_affected_pa
                (draft["record_id"],))
     with pytest.raises(sqlite3.OperationalError):
         homecare_api.read(db, "pharmacy/previsit-sheet", params, registry=REGISTRY)
-    after = set(register())
-    assert before - after == {"pharmacy/previsit-sheet", "pharmacy/visit-records"}
+    # The interactive first page now reads only the chosen confirmed record. The legacy full API
+    # and the history page must still report an unreadable draft instead of silently losing it.
+    pages = register()
+    after = set(pages)
+    assert before - after == {"pharmacy/visit-records"}
+    primary = pages["pharmacy/previsit-sheet"]
+    assert primary["params"] == {**params, "part": "primary"}
+    assert "expected_next" not in primary["data"]["sheet"]
+    assert primary["data"]["sheet"]["carryover"]["items"][0]["text"] == "合成の留意点"
     assert {"visits", "pharmacy/care-plans"} <= after
 
 

@@ -72,6 +72,7 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
   assert.match(text, /前回の訪問より後の依頼[\s\S]*電話済み・返答待ちの依頼[\s\S]*前回の訪問より前からの依頼[\s\S]*前からの依頼[\s\S]*投稿日時未確認の依頼[\s\S]*時刻のない依頼/);
   assert.match(text, /申し送り　1〜1件目 \/ 1件[\s\S]*合成の申し送り/);
   assert.equal(calls.find(([kind]) => kind === "hc/sheet-brief")[1].visit, 9);
+  assert.equal(calls.find(([kind]) => kind === "hc/sheet-brief")[1].digest, "fixed");
   assert.ok(button(box, "2026-01-10の訪問を見る"));
   const actual = {...LINK, since_visit: {...LINK.since_visit, actual_start_time: "10:05"}};
   answers["hc/sheet-brief"] = () => brief(actual);
@@ -374,6 +375,38 @@ const checkPrevisitRecordTime = () => withCheck(async ({hc, show, answers}) => {
     assert.match(content(panel), /表示後に記録が変わりました/);
     assert.doesNotMatch(content(panel), /訂正後の内容/);
   }
+});
+
+const checkSelectedRecordBoundary = () => withCheck(async ({run, hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const visit = {patient_id: 7, visit_id: 9, version: 1, visit_date: "2026-01-20", start_time: "11:00",
+    actual_start_time: "10:00", kind: "care"};
+  const sheet = {patient_id: 7, prescription_diff: {state: "none", evidence: [], items: []},
+    carryover: {items: [{label: "合成の確認", text: "午前の訪問より前の合成記録"}],
+      evidence: [{visit_date: visit.visit_date, actual_start_time: "08:00", visit_status: "done"}]}};
+  const primary = "hc/pharmacy/previsit-sheet";
+  answers[primary] = () => ({sheet: {...sheet, comparison_visit: {...visit}}});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
+  const box = await show({visit});
+  assert.match(content(box), /午前の訪問より前の合成記録/);
+  assert.deepEqual(calls.filter(([kind]) => kind === primary).map(([, params]) => ({...params})),
+    [{patient: 7, part: "primary", visit: 9, visit_version: 1}]);
+  const prepare = hc.modules.pharmacy.visitRun.prepare(visit, () => true);
+  box.append(prepare);
+  await settle();
+  assert.match(content(prepare), /午前の訪問より前の合成記録/);
+  assert.equal(calls.filter(([kind, p]) => kind === primary && p.visit === 9 && p.visit_version === 1).length, 2);
+  for (const changed of [{visit_id: 10}, {version: 2}, {visit_date: "2026-01-21"}, {actual_start_time: "15:00"}]) {
+    answers[primary] = () => ({sheet: {...sheet, comparison_visit: {...visit, ...changed}}});
+    assert.doesNotMatch(content(await show({visit})), /午前の訪問より前の合成記録/);
+  }
+  const read = run("registerReader")({"pharmacy/previsit-sheet": {params: {patient: "7", part: "primary"}, data: {sheet}}});
+  const count = calls.length;
+  assert.equal(await run("previsitRead")(7, read), sheet);
+  assert.equal(calls.length, count, "the first page uses the exact preloaded response");
+  await assert.rejects(run("previsitRead")(7, read));
+  assert.equal(calls.length, count + 1, "another read cannot silently reuse that response");
 });
 
 const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
@@ -717,6 +750,7 @@ module.exports = [
   collected("previsit return requires matching appointment and snapshot", checkPrevisitReturnIdentity),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit record time", checkPrevisitRecordTime)),
+  whenPharmacy(collected("previsit selected record boundary and register", checkSelectedRecordBoundary)),
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),

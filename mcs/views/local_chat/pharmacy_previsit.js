@@ -246,9 +246,19 @@ function supplyDayActions(patientId, day, current, changed) {
 }
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
-async function previsitRead(patientId, readPart) {
-  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", {patient: patientId, part: "primary"});
-  if (sheet?.patient_id !== patientId) throw new Error();
+async function previsitRead(patientId, readPart, visit) {
+  const params = {patient: patientId, part: "primary"};
+  if (visit) {
+    if (visit.patient_id !== patientId || ![visit.visit_id, visit.version].every(n => Number.isSafeInteger(n) && n > 0))
+      throw new Error("訪問を開き直してください。");
+    Object.assign(params, {visit: visit.visit_id, visit_version: visit.version});
+  }
+  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", params);
+  const target = sheet?.comparison_visit;
+  if (sheet?.patient_id !== patientId || Boolean(target) !== Boolean(visit) || visit &&
+      (target.visit_id !== params.visit || target.version !== params.visit_version ||
+       ["visit_id", "version", "visit_date", "start_time", "actual_start_time"].some(key => (target[key] ?? null) !== (visit[key] ?? null))))
+    throw new Error("訪問を開き直してください。");
   return sheet;
 }
 // The forecast has its own lifetime and retry. The prescription comparison and record are usable while it is pending.
@@ -366,7 +376,8 @@ function previsitCarry(patientId, sheet, reload) {
         record.visit_id === source.visit_id && record.status === "confirmed" && record.version === source.version &&
         record.visit_version === source.visit_version ? pharmacyRecordContents(record) : null;
     }, reload));
-  } else follow.append(el("p", "確定した訪問の記録がまだありません。", "hc-quiet"));
+  } else follow.append(el("p", sheet.comparison_visit ? "この訪問より前の確定記録は見つかりません。" :
+    "確定した訪問の記録がまだありません。", "hc-quiet"));
   return follow;
 }
 function previsitReader(read, onError) {
@@ -375,7 +386,7 @@ function previsitReader(read, onError) {
     catch (error) {onError(error); throw error;}
   };
 }
-function previsitReview(patientId, current, readPart = api) {
+function previsitReview(patientId, current, readPart = api, visit = null) {
   const title = "訪問前の1枚", node = card(title, [], {wide: true});
   let expired = false;
   const active = () => !expired && current();
@@ -385,7 +396,7 @@ function previsitReview(patientId, current, readPart = api) {
       node.replaceChildren(el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
     }
   });
-  const part = pharmacyPart(title, active, () => previsitRead(patientId, read), (sheet, reload) =>
+  const part = pharmacyPart(title, active, () => previsitRead(patientId, read, visit), (sheet, reload) =>
     el("div", null, "previsit-lines", el("div", null, "previsit-material", previsitChange(patientId, sheet.prescription_diff, reload),
       previsitForecast(patientId, sheet, active, read, reload), previsitCarry(patientId, sheet, reload)),
     previsitDetails(patientId, active, sheet)));
@@ -474,10 +485,10 @@ function previsitResiduals(patientId, current, readPart) {
     return list;
   });
 }
-function pharmacyPrevisit(patientId, current, onError = () => {}) {
+function pharmacyPrevisit(patientId, current, onError = () => {}, visit = null) {
   const readPart = previsitReader(api, onError);
   let pending = null;
-  const read = () => pending ||= previsitRead(patientId, readPart).finally(() => {pending = null;});
+  const read = () => pending ||= previsitRead(patientId, readPart, visit).finally(() => {pending = null;});
   const compared = diff => diff.evidence.length === 2;
   const check = pharmacyPart("処方の比較", current, read, sheet => compared(sheet.prescription_diff) ? el("div") :
     el("p", "処方を前回と比べられません。理由は「処方と残薬」にあります。", "hc-caution"));
