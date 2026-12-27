@@ -403,7 +403,7 @@ sh scripts/mcs install --mode standalone
 [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
 
 1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。手動で起動したまちそいは終了してください。
-2. v1.5.2で更新ボタンが表示された場合、登録した開発者は導入先の了承を得て[画面から更新を予約](docs/guides/LOCAL_CHAT.md#画面から更新する)できます。予約済みならMacで重ねて更新しないでください。
+2. **MCS単独で使っている場合は、Macで更新します。** Slackを使っていなくても、接続用のソフトウェアを入れ直すため、v1.5.2からの更新は画面で予約できません。Hermes連携のv1.5.2で更新ボタンが表示された場合、登録した開発者は導入先の了承を得て[画面から更新を予約](docs/guides/LOCAL_CHAT.md#画面から更新する)できます。予約済みならMacで重ねて更新しないでください。
 3. Macから更新する場合は、現在の導入形態と更新計画を確認します。v1.5.3以降の更新ツールで開始すると、導入済みの独立復旧ツールを[更新前に照合](docs/guides/UPGRADE_AGENT.md#recovery-before-update)します。適用前に、停止する処理と再導入の有無を確認し、担当者の承認を得てください。
 4. 独立復旧ツールを使っていて、通常の更新で古い版が残る場合は、管理担当者が承認を得て[復旧ツールを再導入](docs/guides/UPGRADE_AGENT.md#recovery-tool-153)します。前回の除外設定を維持し、`--no-services` を付けます。更新時に復旧ツールも再導入した場合は繰り返しません。
 5. [更新後の稼働](docs/guides/UPGRADE_AGENT.md#6-後処理と検証)を確かめます。直近7日の緊急の印は、最初の集計で根拠を確認できたものだけが残ります。印がなくても、必要な連絡は原文で確認してください。
