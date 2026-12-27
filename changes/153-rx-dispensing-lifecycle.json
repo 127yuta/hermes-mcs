@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "処方を訂正・取消したときに調剤資料との対応を再確認",
+  "summary": "調剤の内容に関わる処方の訂正や取消があると、以前の対応をそのまま使わず再確認が必要な状態にします。調剤資料の取消を戻しても、以前の処方との対応は自動で復元しません。",
+  "upgrade": "受付時刻の変更と服用期間の確認だけでは、処方との対応は変わりません。",
+  "details": [
+    "処方との対応を外す操作と、資料の取消・復元を区別し、変更した職員と理由を履歴に残します。",
+    "処方と調剤資料が同じ原本を使う場合、どちらか一方を取り消しても、もう一方が有効な間は同じ原本を再登録できません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_dispensing_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_dispensing_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
+    "tests/homecare/test_pharmacy_dispensing_lifecycle.py"
+  ]
+}

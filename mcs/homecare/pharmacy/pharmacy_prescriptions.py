@@ -499,6 +499,9 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
                 raise Conflict("order_exists")
             db.execute("UPDATE pharmacy_dispensing_orders SET kind=?,updated_at=? WHERE order_id=?",
                        (new_kind, time.time(), pending[0]))
+    import pharmacy_dispensing_lifecycle as lifecycle
+
+    lifecycle.prescription_changed_tx(db, after, actor=actor)
     audit(db, actor, "pharmacy.prescription.update", prescription_id, before, after)
     return after
 
@@ -923,6 +926,9 @@ def void_tx(db, prescription_id, kind, note, *, superseded_by=None, expected_ver
                (now, actor, kind, note, superseded_by, now, prescription_id, expected_version))
     read_sources.set_prescription_active_tx(db, prescription_id, active=False, now=now)
     after = prescription(db, prescription_id, for_review=True)
+    import pharmacy_dispensing_lifecycle as lifecycle
+
+    lifecycle.prescription_changed_tx(db, after, actor=actor)
     audit(db, actor, "pharmacy.prescription.void", prescription_id, before, after)
     episodes.settle_prescription_entries(db, prescription_id, actor=actor)
     return after

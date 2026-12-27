@@ -196,7 +196,12 @@ def test_original_sections_and_versioned_edges_survive_replacement_and_void(tmp_
         replacement = prescriptions.update(db, rx["prescription_id"], {"prep_groups": [], "mixes": [],
                                            "lines": [line("合成薬A錠５ｍｇ", days=3)]}, actor=w["actor"], expected_version=1)
         assert replacement["version"] == 2
-        _append(w, keys[0], 2, "stale")
+        for key, version in zip(keys, (3, 5), strict=True):
+            expired = _history(w, key)
+            assert (expired["version"], expired["state"]) == (version, "stale")
+            assert expired["versions"][-1]["reason"] == "prescription_changed"
+        with pytest.raises(store.Conflict):
+            _append(w, keys[0], 2, "stale")
         _append(w, keys[0], 3, "voided")
         setting(db, w["actor"], session.SETTING_ENABLED, False)
         saved = _history(w, keys[0])
@@ -305,8 +310,26 @@ def test_read_setting_is_checked_again_for_new_documents_and_links(world):
         _create(w, second)
 
 
-def test_original_prescription_and_its_document_share_one_origin(world):
-    w, db = world, world["db"]
+def test_only_a_missing_identity_can_be_resolved_by_confirming_the_original(world):
+    w = world
+    known = _scan(w)
+    missing = _scan(w, [_book()[0], *_book()[2:]])
+    held = w["store"].read(known, staff_id=w["actor"], patient_id=w["patient"], allowed=None)
+    for flag in (False, True):
+        with pytest.raises(records.InvalidFields):
+            documents._section(replace(held, patient_match="mismatch"), patient_confirmed=flag)
+    for rid, flag in ((known, True), (known, 0), (missing, 1), (missing, False), (missing, "true")):
+        with pytest.raises(records.InvalidFields):
+            _create(w, rid, patient_confirmed=flag)
+    _, lines = documents.verified_section(w["db"], kit.REGISTRY, w["patient"], missing, **w["access"],
+                                          expected_patient_version=1, store=w["store"], patient_confirmed=True)
+    saved = _history(w, _create(w, missing, patient_confirmed=True))
+    assert saved["lines"] == lines
+    assert saved["versions"][0]["reason"] == "patient_confirmed"
+
+
+def shared_original(w):
+    db = w["db"]
     rid = _scan(w)
     held = w["store"].read(rid, staff_id=w["actor"], patient_id=w["patient"], allowed=None)
     read = {**held.origin(), "read_key": held.read_key, "terms": {}}
@@ -317,7 +340,12 @@ def test_original_prescription_and_its_document_share_one_origin(world):
         key = db.execute("SELECT read_source_id FROM pharmacy_read_prescriptions WHERE prescription_id=?",
                          (rx["prescription_id"],)).fetchone()[0]
         assert _create(w, rid, read_source_id=key) == key
-    assert _counts(db, ("pharmacy_read_sources", "pharmacy_read_prescriptions", _TABLES[0])) == (1, 1, 1)
+    return rx, key
+
+
+def test_original_prescription_and_its_document_share_one_origin(world):
+    shared_original(world)
+    assert _counts(world["db"], ("pharmacy_read_sources", "pharmacy_read_prescriptions", _TABLES[0])) == (1, 1, 1)
 
 
 def test_clinical_decision_requires_its_actor_and_both_live_revisions(world):

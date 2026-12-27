@@ -89,10 +89,12 @@ def _line(row, position, edition):
     return values
 
 
-def _section(read):
+def _section(read, *, patient_confirmed=False):
     code = read.source_institution_code
+    identified = (read.patient_match == "match" and patient_confirmed is False
+                  or read.patient_match == "unknown" and patient_confirmed is True)
     if (read.source_kind != "techo" or read.own_pharmacy is not True or not drafts.own_code(read.institution_code)
-            or read.patient_match != "match" or read.source_version not in techo.VERSIONS
+            or not identified or read.source_version not in techo.VERSIONS
             or not calendar_date(read.dispensed_on) or not _number(read.dispensing_no, techo.MAX_LINES)
             or not _number(read.source_position, techo.MAX_LINES) or not _text(read.source_institution, 120)
             or not _text(read.source_department, 80, optional=True)
@@ -128,7 +130,7 @@ def _origin_tx(db, read, source_id, now):
     return source_id
 
 
-def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=None, rx=None):
+def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=None, rx=None, reason=None):
     """A version closes its edges. Audit only the owner and version references, never the read or drug text."""
     target = (rx["prescription_id"], rx["version"], dispensing.content_digest(rx)) if rx else (None, None, None)
     db.execute("""
@@ -138,12 +140,12 @@ def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=No
     result = {"read_source_id": source_id, "patient_id": patient_id, "version": version, "state": state}
     if rx:
         result.update(prescription_id=target[0], prescription_version=target[1])
-    audit(db, actor, "pharmacy.dispensing-source." + state, source_id, before, result)
+    audit(db, actor, "pharmacy.dispensing-source." + state, source_id, before, {**result, "reason": reason})
     return result
 
 
 def verified_section(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
-                     store=None, start=False):
+                     store=None, start=False, patient_confirmed=False):
     """Check the same server-held section for review and storage. Looking at it need not end the scan."""
     scope = None if allowed is None else frozenset(allowed)
     patient, generation = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=scope)
@@ -153,16 +155,17 @@ def verified_section(db, registry, patient_id, read_id, *, actor, allowed, expec
     if (type(read) is not context.Read or read.patient_id != patient_id or read.staff_id != actor
             or read.allowed != scope or read.generation != generation):
         raise Conflict("version_conflict")
-    return read, _section(read)
+    return read, _section(read, patient_confirmed=patient_confirmed)
 
 
 def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
-              read_source_id=None, store=None):
+              read_source_id=None, store=None, patient_confirmed=False):
     """Retain one verified section. The caller consumes the read only after the outer transaction commits."""
     require_write_target(db, actor, "patient", patient_id)
     require_level("nonclinical_write")
     read, rows = verified_section(db, registry, patient_id, read_id, actor=actor, allowed=allowed,
-                                  expected_patient_version=expected_patient_version, store=store, start=True)
+                                  expected_patient_version=expected_patient_version, store=store, start=True,
+                                  patient_confirmed=patient_confirmed)
     for row in rows:
         row["unknown_reasons"] = json.dumps(row["unknown_reasons"])
     now = time.time()
@@ -174,7 +177,8 @@ def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_pat
     db.executemany(f"""
         INSERT INTO pharmacy_dispensing_source_lines(read_source_id,{','.join(_LINE)},line_digest)
         VALUES(?,{','.join('?' * len(_LINE))},?)""", [(source_id, *values.values()) for values in rows])
-    return _seal_tx(db, source_id, patient_id, 1, "pending", actor, now)
+    return _seal_tx(db, source_id, patient_id, 1, "pending", actor, now,
+                    reason="patient_confirmed" if patient_confirmed else "held")
 
 
 def checked_edges(pairs, source_positions, target):
@@ -215,10 +219,14 @@ def comparison_target(db, patient_id, dispensed_on, prescription_id, version):
         raise Conflict("version_conflict")
     require_same_version(current, version)
     rx = prescriptions.for_ids(db, [prescription_id])[prescription_id]
+    return rx, prescription_lines(db, rx)
+
+
+def prescription_lines(db, rx):
+    """Bind an unmodified decoded line to its stored position, also when rechecking an existing link."""
     positions = [row[0] for row in db.execute("SELECT position FROM pharmacy_prescription_lines WHERE prescription_id=? "
-                                              "ORDER BY position", (prescription_id,))]
-    target = {pos: line_digest(line) for pos, line in zip(positions, rx["lines"], strict=True)}
-    return rx, target
+                                              "ORDER BY position", (rx["prescription_id"],))]
+    return {pos: line_digest(line) for pos, line in zip(positions, rx["lines"], strict=True)}
 
 
 def _link(db, header, prescription_id, version, pairs):
@@ -228,10 +236,9 @@ def _link(db, header, prescription_id, version, pairs):
     return rx, checked_edges(pairs, source, target)
 
 
-def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowed, expected_patient_version,
-                      expected_version, state, prescription_id=None, prescription_version=None, pairs=()):
-    """Store a reviewed edition. The lifecycle caller owns the reason, key release/reclaim and retry policy."""
-    require_write_target(db, actor, "patient", patient_id)
+def review_version(db, registry, patient_id, read_source_id, *, actor, allowed, expected_patient_version,
+                   expected_version, state, prescription_id=None, prescription_version=None, pairs=()):
+    """The same checks before review and under the writer's lock."""
     pharmacy_staff.require_pharmacist(db, actor, registry)
     if state == "linked":
         patient, _ = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=allowed)
@@ -248,14 +255,34 @@ def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowe
         rx, edges = _link(db, header, prescription_id, prescription_version, pairs)
     elif prescription_id is not None or prescription_version is not None or pairs not in ((), []):
         raise InvalidFields(["pairs"])
-    now, version = time.time(), expected_version + 1
-    db.execute("""UPDATE pharmacy_dispensing_sources SET version=?,state=?,updated_by=?,updated_at=?
-        WHERE read_source_id=? AND version=?""", (version, state, actor, now, read_source_id, expected_version))
+    return header, rx, edges
+
+
+def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowed, expected_patient_version,
+                      expected_version, state, prescription_id=None, prescription_version=None, pairs=()):
+    """Store a reviewed edition. The lifecycle caller owns the reason, key release/reclaim and retry policy."""
+    require_write_target(db, actor, "patient", patient_id)
+    header, rx, edges = review_version(db, registry, patient_id, read_source_id, actor=actor, allowed=allowed,
+                                       expected_patient_version=expected_patient_version, expected_version=expected_version,
+                                       state=state, prescription_id=prescription_id,
+                                       prescription_version=prescription_version, pairs=pairs)
+    return _append_tx(db, header, state, actor, rx=rx, edges=edges)
+
+
+def _append_tx(db, header, state, actor, *, rx=None, edges=(), reason=None):
+    """Seal one validated transition, including a forced recheck after a prescription correction."""
+    patient_id, read_source_id = header["patient_id"], header["read_source_id"]
+    now, version = time.time(), header["version"] + 1
+    changed = db.execute("""UPDATE pharmacy_dispensing_sources SET version=?,state=?,updated_by=?,updated_at=?
+        WHERE read_source_id=? AND patient_id=? AND version=? AND state=?""",
+                         (version, state, actor, now, read_source_id, patient_id, header["version"], header["state"]))
+    if changed.rowcount != 1:
+        raise Conflict("version_conflict")
     db.executemany("""INSERT INTO pharmacy_dispensing_source_pairs(read_source_id,version,source_position,
         prescription_position,prescription_line_digest,unmatched_reason) VALUES(?,?,?,?,?,?)""",
                    [(read_source_id, version, *row) for row in edges])
     before = {k: header[k] for k in ("read_source_id", "patient_id", "version", "state")}
-    return _seal_tx(db, read_source_id, patient_id, version, state, actor, now, before=before, rx=rx)
+    return _seal_tx(db, read_source_id, patient_id, version, state, actor, now, before=before, rx=rx, reason=reason)
 
 
 def _header(db, patient_id, source_id):
@@ -316,8 +343,15 @@ def history(db, patient_id, read_source_id, *, actor, allowed):
     with nullcontext() if db.in_transaction else read_snapshot(db):
         _access(db, patient_id, actor, allowed)
         header, = _with_lines(db, [_header(db, patient_id, read_source_id)])
-        versions = {row["version"]: {**row, "pairs": []} for row in db.execute(
+        versions = {row["version"]: {**row, "pairs": [], "reason": None} for row in db.execute(
             "SELECT * FROM pharmacy_dispensing_source_versions WHERE read_source_id=? ORDER BY version", (read_source_id,))}
+        # Earlier editions have no reason. The append-only audit identifies each edition by owner and version.
+        for event in db.execute("""SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN
+                ('pharmacy.dispensing-source.pending','pharmacy.dispensing-source.linked',
+                 'pharmacy.dispensing-source.stale','pharmacy.dispensing-source.voided')""", (read_source_id,)):
+            result = json.loads(event["after_json"])
+            if result.get("patient_id") == patient_id and result.get("version") in versions:
+                versions[result["version"]]["reason"] = result.get("reason")
         for row in db.execute("""SELECT version,source_position,prescription_position,prescription_line_digest,unmatched_reason
                 FROM pharmacy_dispensing_source_pairs WHERE read_source_id=?
                 ORDER BY version,source_position,prescription_position""", (read_source_id,)):

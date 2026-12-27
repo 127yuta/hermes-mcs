@@ -245,14 +245,24 @@ def test_saved_reference_is_not_rebound_when_an_instruction_changes_or_is_cancel
     view = _compare(w, received, read_source_id=key, expected_version=2)
     assert view["relation"] == {"status": "same_content", "prescription_version": 1}
     assert view["prescription"]["version"] == 2
+    # A pre-existing unflagged change must also be detected while reading, without rewriting the old edition.
+    db.execute("SAVEPOINT old_data")
+    try:
+        db.execute("UPDATE pharmacy_prescriptions SET issued_on='2026-12-16' WHERE prescription_id=?",
+                   (rx["prescription_id"],))
+        result = _compare(w, received, read_source_id=key, expected_version=2)
+        assert result["relation"] == {"status": "stale", "prescription_version": 1} and not result["pairs"]
+    finally:
+        db.execute("ROLLBACK TO old_data")
+        db.execute("RELEASE old_data")
     changed = prescriptions.update(db, rx["prescription_id"], {"prep_groups": [], "mixes": [],
                                    "lines": [line("合成薬A錠５ｍｇ", days=3)]}, actor=w["actor"], expected_version=2)
     with pytest.raises(store.Conflict):
         _compare(w, rx, read_source_id=key, expected_version=2)
-    result = _compare(w, changed, read_source_id=key, expected_version=2)
-    assert result["relation"] == {"status": "stale", "prescription_version": 1} and not result["pairs"]
-    data._append(w, key, 2, "stale")
-    assert not _compare(w, changed, read_source_id=key, expected_version=3)["pairs"]
+    with pytest.raises(store.Conflict):
+        _compare(w, changed, read_source_id=key, expected_version=2)
+    result = _compare(w, changed, read_source_id=key, expected_version=3)
+    assert result["source"]["state"] == "stale" and not result["pairs"]
     data._append(w, key, 3, "voided")
     with pytest.raises(store.Conflict):
         _compare(w, changed, read_source_id=key, expected_version=4)

@@ -119,21 +119,61 @@ def acquire_tx(db, patient_id, fields, *, now):
     return row[0]
 
 
-def set_prescription_active_tx(db, prescription_id, *, active, now):
-    """Release or reclaim the original source; a new registration always has its own source."""
+def _set_active_tx(db, row, *, active, now):
+    """Release after the last owner is voided, or reacquire before restoring the first."""
     if not db.in_transaction:
         raise RuntimeError("read source outside transaction")
-    row = db.execute("""
-        SELECT s.read_source_id,s.read_key,s.legacy_read_key,s.released_at
-        FROM pharmacy_prescriptions p LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
-        LEFT JOIN pharmacy_read_sources s ON s.read_source_id=b.read_source_id
-            AND s.patient_id=p.patient_id AND s.read_key=p.read_key
-        WHERE p.prescription_id=? AND p.read_key IS NOT NULL""", (prescription_id,)).fetchone()
-    if row is None:
-        return
     if row["read_source_id"] is None or (row["released_at"] is None) == active:
         raise Conflict("version_conflict")
     if active:
         _require_available(db, row)
     db.execute("UPDATE pharmacy_read_sources SET released_at=?,updated_at=?,version=version+1 "
                "WHERE read_source_id=?", (None if active else now, now, row["read_source_id"]))
+
+
+def set_prescription_active_tx(db, prescription_id, *, active, now):
+    """The original binding does not move when a dispensing document is linked to a different prescription."""
+    if not db.in_transaction:
+        raise RuntimeError("read source outside transaction")
+    row = db.execute("""
+        SELECT s.read_source_id,s.read_key,s.legacy_read_key,s.released_at,d.state,v.prescription_id AS linked
+        FROM pharmacy_prescriptions p LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
+        LEFT JOIN pharmacy_read_sources s ON s.read_source_id=b.read_source_id
+            AND s.patient_id=p.patient_id AND s.read_key=p.read_key
+        LEFT JOIN pharmacy_dispensing_sources d ON d.read_source_id=s.read_source_id
+            AND d.patient_id=p.patient_id AND d.state!='voided'
+        LEFT JOIN pharmacy_dispensing_source_versions v ON v.read_source_id=d.read_source_id AND v.version=d.version
+        WHERE p.prescription_id=? AND p.read_key IS NOT NULL""", (prescription_id,)).fetchone()
+    if row is None:
+        return
+    if row["state"] is not None:
+        if row["released_at"] is not None:
+            raise Conflict("version_conflict")
+        if active and row["state"] == "linked" and row["linked"] != prescription_id:
+            raise Conflict("read_registered")
+        return
+    _set_active_tx(db, row, active=active, now=now)
+
+
+def document_key(db, patient_id, read_source_id, *, restoring, prescription_id=None):
+    """Check the immutable owner, not a later clinical link. Never expose the key to a client."""
+    row = db.execute("""
+        SELECT s.read_source_id,s.read_key,s.legacy_read_key,s.released_at,p.prescription_id AS owner
+        FROM pharmacy_read_sources s LEFT JOIN pharmacy_read_prescriptions b USING(read_source_id)
+        LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=b.prescription_id AND p.patient_id=s.patient_id
+            AND p.read_key=s.read_key AND p.voided_at IS NULL
+        WHERE s.read_source_id=? AND s.patient_id=? AND s.read_source_kind='techo'""",
+                     (read_source_id, patient_id)).fetchone()
+    if row is None or row["released_at"] is not None and (not restoring or row["owner"] is not None):
+        raise Conflict("version_conflict")
+    if prescription_id is not None and row["owner"] not in (None, prescription_id):
+        raise Conflict("read_registered")
+    if restoring and row["released_at"] is not None:
+        _require_available(db, row)
+    return row
+
+
+def set_document_active_tx(db, row, *, active, now):
+    """A live original prescription retains the key. Old voided documents may still hold their own key."""
+    if row["owner"] is None and (row["released_at"] is None) != active:
+        _set_active_tx(db, row, active=active, now=now)
