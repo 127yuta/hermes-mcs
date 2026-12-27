@@ -348,7 +348,8 @@ def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigg
         assert _marks(db, "mention") == history
         assert db.execute("SELECT updated_at FROM patient_day_marks WHERE kind='mention'").fetchone()[0] == NOW
         assert (1, "2026-10-31") not in _marks(db)
-        assert (2, "2026-10-31") in _marks(db)
+        expected = [2, 3] if trigger == "followup" else [2]
+        assert _marks(db)[(2, "2026-10-31")] == (len(expected), [{"message_id": mid} for mid in expected])
         assert _sync(store, NOW + 120)["days"] == 0
     finally:
         store.close()

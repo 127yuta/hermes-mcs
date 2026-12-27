@@ -32,19 +32,22 @@ def _inputs_digest(patients, cursors):
     An earlier release advances the cursors without this seal, so returning from it also rebuilds the
     kept days. The digest is stored as decimal digits because that release reads every state value as
     a number; it is compared as text here."""
-    document = json.dumps([MARKS_VERSION, patients, [cursors[key] for key in STATE_KEYS]],
-                          separators=(",", ":"))
+    return _decimal_digest([MARKS_VERSION, patients, [cursors[key] for key in STATE_KEYS]])
+
+
+def _decimal_digest(value):
+    document = json.dumps(value, separators=(",", ":"))
     return str(int(hashlib.sha256(document.encode()).hexdigest(), 16))
 
 
 def _urgent_followup_rows(db, floor_day):
-    """Follow-up rows per first-seen day. A stored count survives a failed run, a shared timestamp and a clock step."""
-    counts = {}
-    for row in db.execute("SELECT first_seen_at FROM followup_items WHERE kind='urgent' AND first_seen_at>=?",
-            (_day_start(floor_day),)):
-        day = _day(row["first_seen_at"])
-        counts[day] = counts.get(day, 0) + 1
-    return counts
+    """Identify the urgent inputs on each day, even when arrivals and expiry cancel out."""
+    by_day = {}
+    for row in db.execute(
+            "SELECT first_seen_at,item_id,project_id,message_id,signal_key FROM followup_items "
+            "WHERE kind='urgent' AND first_seen_at>=? ORDER BY item_id", (_day_start(floor_day),)):
+        by_day.setdefault(_day(row["first_seen_at"]), []).append(tuple(row)[1:])
+    return {day: _decimal_digest(items) for day, items in by_day.items()}
 
 
 def _kept_days(db, floor_day):
@@ -239,9 +242,9 @@ def sync(db, *, now=None):
         "SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")]
     followup_rows = _urgent_followup_rows(db, floor_day)
     days, urgent_days, advanced = _touched_days(db, state, floor_wall)
-    # Fewer rows means retention removed closed ones; the recorded history of that day stays.
-    urgent_days.update(day for day, count in followup_rows.items()
-                       if count > float(stored.get(FOLLOWUP_ROWS_PREFIX + day, 0)))
+    # Expiry of the last row alone does not rebuild a historical day.
+    urgent_days.update(day for day, digest in followup_rows.items()
+                       if digest != stored.get(FOLLOWUP_ROWS_PREFIX + day))
     if stored.get(INPUTS_KEY) != _inputs_digest(patients, state):
         urgent_days |= _kept_days(db, floor_day)
     touched = days | urgent_days
@@ -249,7 +252,7 @@ def sync(db, *, now=None):
     for day in sorted(day for day in touched if day >= floor_day):
         written += _rebuild_day(db, day, now=now, urgency_refresh=day not in days)
     current = {key: str(value) for key, value in advanced.items() if value != state[key]}
-    current.update({FOLLOWUP_ROWS_PREFIX + day: str(count) for day, count in followup_rows.items()})
+    current.update({FOLLOWUP_ROWS_PREFIX + day: digest for day, digest in followup_rows.items()})
     current[INPUTS_KEY] = _inputs_digest(patients, advanced)
     _write_state(db, {key: value for key, value in current.items() if stored.get(key) != value})
     for key in stored:

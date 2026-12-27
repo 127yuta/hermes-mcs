@@ -1160,7 +1160,7 @@
 {"mode":"100644","path":"mcs/views/patient_brief.py","sha256":"bc4340ea83d9ae38f00ed3465c68685c9a587d68d4da1831e3491e8211ee0789"},
 {"mode":"100644","path":"mcs/views/patient_channel_view.py","sha256":"6ba047d04a7c29c41ac5f34894a62386b8c01671a059615390218e48c91f4fac"},
 {"mode":"100644","path":"mcs/views/patient_context_view.py","sha256":"148e33593c898bfac4855cbd83c1d3843a1dc48d349c1df26c510e0dbcecaebb"},
-{"mode":"100644","path":"mcs/views/patient_day_marks.py","sha256":"32e76ab3f828fe0d554b9ecd049fdfdc80b2585ee087ad29f8db0b916020c03c"},
+{"mode":"100644","path":"mcs/views/patient_day_marks.py","sha256":"fa87c25b5f4221977499fca98ae1ae89eafdce430991a546e9c03399594ccbf2"},
 {"mode":"100644","path":"mcs/views/patient_directory.py","sha256":"61a9d613ae7b9920e9eac3f2c9d0abd85b28b831ad0cf2e9d6396b113000545d"},
 {"mode":"100644","path":"mcs/views/patient_observation_view.py","sha256":"abec758ecfc08ab2e1905d9e00d6c2b67be941b3e5b5c7517bdf8bd5f1c4a46e"},
 {"mode":"100644","path":"mcs/views/patient_review_view.py","sha256":"9d7d80c2a1c0e15bad601cc738e0ec08ced7ee1576eeed48a8b8775e921e5750"},
