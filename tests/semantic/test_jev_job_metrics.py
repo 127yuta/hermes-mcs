@@ -122,3 +122,49 @@ def test_newer_response_supersedes_rate_limit(metrics, later):
     assert row["jev_requests"] == 2
     assert row["usage"]["reported_requests"] == int(later == 200)
     assert (row["jev_error"] or {}).get("status") == (None if later == 200 else later)
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("refusal", ["key", "day"])
+def test_rejected_second_send_is_excluded_once_even_if_retake_masks_it(metrics, late, refusal):
+    client = jev.JevClient("synthetic", max_attempts=2)
+    reserved = []
+
+    def request(*args, **kwargs):
+        if len(reserved) == 1:
+            return 429, {}, b""
+        if refusal == "day":
+            raise bounded_http.ReservationDayChanged()
+        raise jev.JevError("no_api_key", "jev_key_changed")
+
+    def transport(call, *args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        finally:
+            if late and len(reserved) == 2:
+                raise semantic_drain._LateLockRetake("jev")
+
+    client.request = request
+    finish = metrics(client, "deferred")
+    with pytest.raises(semantic_drain._LateLockRetake if late else jev.JevError):
+        client.evaluate({}, {}, 60, reserve_fn=lambda *_: reserved.append(1), transport=transport)
+    row = finish()
+    assert len(reserved) == 2
+    assert client.requests_made == (2 if late else 1)
+    assert row["jev_requests"] == row["usage"]["unreported_requests"] == 1
+    assert row["jev_error"]["status"] == 429
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_oversized_rate_limit_response_keeps_protocol_error(metrics, extra):
+    def post(*_):
+        return 429, {}, b"x" * (jev.MAX_RESPONSE_BYTES + extra)
+
+    client = jev.JevClient("synthetic", max_attempts=1, post_fn=post)
+    finish = metrics(client)
+    with pytest.raises(jev.JevError):
+        client.evaluate({}, {}, 60)
+    row = finish()
+    assert row["jev_requests"] == 1
+    assert row["jev_error"]["kind"] == ("protocol_error" if extra else "rate_limited")
+    assert row["jev_error"]["detail"] == ("response_too_large" if extra else "http_429")

@@ -3,7 +3,10 @@
   "title": "Jev の送信件数と利用制限の記録を修正",
   "summary": "意味解析の実行記録で、送信前に期限が切れたと確認できた要求を集計から除きます。Jev が利用制限（HTTP 429）を返した後に次の送信を見送った場合も、同じジョブの診断に利用制限を残します。日次予算の予約や再送の条件は変わりません。",
   "upgrade": "追加操作は不要です。更新後の実行記録に適用し、過去の記録は変更しません。",
-  "details": ["送信の有無が分からないタイムアウトは含める。"],
+  "details": [
+    "送信の有無が分からないタイムアウトは含める。",
+    "応答本文が上限を超えた場合は HTTP 429 よりも protocol_error（response_too_large）を優先する。ロックの再取得が遅れてその応答を破棄した場合は、どちらも記録しない。"
+  ],
   "meaning_contract": "unchanged",
   "refs": ["mcs/semantic/semantic_jev.py", "mcs/semantic/semantic_drain_accounting.py"]
 }

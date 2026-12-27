@@ -640,7 +640,7 @@ class JevClient:
         self.requests_made = 0
         # Diagnostics only. Attempt limits and reservation settlement use
         # requests_made even when the HTTP worker proves it did not send.
-        self._unsent_timeouts = 0
+        self.observed_requests = 0
         self.last_429_at: int | None = None
         self.usage_totals = {"input_tokens": 0, "output_tokens": 0,
                              "reported_requests": 0}
@@ -662,17 +662,19 @@ class JevClient:
         """evaluate() counts a request right before its POST and uncounts only pre-send refusals."""
         return True
 
-    @property
-    def observed_requests(self) -> int:
-        """Count possible sends, including those with an unknown outcome."""
-        return self.requests_made - self._unsent_timeouts
-
     def _observe_post(self, send, *args, **kwargs):
         """Observe inside the transport window, before a late lock retake discards the result."""
+        # A late retake can mask the original exception before evaluate()
+        # adjusts requests_made. Count possible sends independently here.
+        self.observed_requests += 1
         try:
             status, headers, raw = send(*args, **kwargs)
-        except bounded_http.NotSentTimeout:
-            self._unsent_timeouts += 1
+        except (bounded_http.NotSentTimeout, bounded_http.ReservationDayChanged):
+            self.observed_requests -= 1
+            raise
+        except JevError as error:
+            if error.detail == "jev_key_changed":
+                self.observed_requests -= 1
             raise
         if status == 429 and len(raw) <= MAX_RESPONSE_BYTES:
             self.last_429_at = self.observed_requests
