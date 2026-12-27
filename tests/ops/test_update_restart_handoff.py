@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from mcs_standalone import service
 from ops_testkit import _load
+import cloud_policy
 import install_options
 import update_apply
 import update_preflight
@@ -377,6 +378,75 @@ class RestartHandoff(unittest.TestCase):
         self.assertEqual(install_options.inspect(config, legacy), expected)
         config.write_text(json.dumps({**self.cfg, "install_args": []}))
         self.assertNotEqual(install_options.inspect(config, legacy), expected)
+
+    def test_crash_after_retiring_install_options_requires_the_exact_private_archive(self):
+        config = self.root / "config.json"
+        legacy = self.data / "install_options.json"
+        self.data.chmod(0o700)
+        self.cfg.update(install_args=["--no-llm"], mcs_login_id="synthetic", notify_target="local",
+                        cloud_llm={"mode": "off", "provider": "openai", "model": "gpt-6-luna"},
+                        semantic={"mode": "off", "daily_request_budget": 2})
+        config.write_text(json.dumps(self.cfg))
+        config.chmod(0o600)
+        legacy.write_text(json.dumps({"v": 1, "install_args": ["--no-llm"], "other": True}))
+        legacy.chmod(0o600)
+        original = legacy.read_bytes()
+        self.enterContext(patch.object(cloud_policy, "provider_key", lambda *a, **k: None))
+        self.enterContext(patch.multiple(update_preflight, DATA=str(self.data), HOME=str(self.root), STATE_PATH=self.path))
+        self.enterContext(patch.object(update_preflight.mcs_util, "CONF_PATH", str(config)))
+        state = self.load()
+        active = dict(state["applied"].pop(), homecare_backup=None, provider_settings_migration_required=True,
+                      install_options_base=install_options.inspect(config, legacy))
+        state.update(applying=active, stages=[{"stage": "merge"}])
+        self.save(state)
+        self.marker.write_text("synthetic")
+        self.marker.chmod(0o600)
+        retire = install_options.retire_legacy
+
+        def interrupted(*args):
+            retire(*args)
+            raise KeyboardInterrupt
+
+        with patch.object(install_options, "retire_legacy", interrupted), self.assertRaises(KeyboardInterrupt):
+            update_recovery.update_migrations.migrate_provider_settings(self.root)
+        archive, = self.data.glob(".install-options-pre-v3-*/install_options.json")
+        self.assertFalse(legacy.exists())
+        self.assertFalse(update_preflight._provider_migration_needed())
+        self.enterContext(patch.object(update_recovery.update_migrations, "migrate_cloud_budget_defaults", lambda *a: None))
+        with patch.multiple(update_recovery, DATA=str(self.data), _tree_clean=lambda: True,
+                            _provider_migration_recovery_hold=lambda **kw: self.fail("unexpected repeated migration"),
+                            _services_reconcile=lambda: None, restart_agents=lambda *a, **k: [], _postcheck=lambda *a: [],
+                            _enable_log_rotation=lambda: None, _remove_marker=self.tool.mcs_recovery_core._remove_marker), patch.object(
+                update_recovery, "restart_services", return_value=True) as restart, patch.object(
+                update_recovery, "_enqueue_notice") as notice:
+            for fault in ("bytes", "private", "link", "choice"):
+                with self.subTest(fault=fault):
+                    if fault == "bytes":
+                        archive.write_bytes(original + b" ")
+                    elif fault == "private":
+                        archive.chmod(0o644)
+                    elif fault == "link":
+                        os.link(archive, self.root / "other")
+                    else:
+                        saved = config.read_bytes()
+                        config.write_text(json.dumps({**json.loads(saved), "install_args": []}))
+                    self.assertEqual(update_recovery.recover_interrupted(), 2)
+                    self.assertTrue(self.marker.exists())
+                    self.assertEqual(self.load(), state)
+                    notice.assert_not_called()
+                    restart.assert_not_called()
+                    if fault == "choice":
+                        config.write_bytes(saved)
+                    if fault == "link":
+                        (self.root / "other").unlink()
+                    archive.chmod(0o600)
+                    archive.write_bytes(original)
+            self.assertEqual(update_recovery.recover_interrupted(), 0)
+            notice.assert_called_once()
+            restart.assert_called_once()
+            self.assertEqual(self.load()["executed"]["C1"]["result"], "applied")
+            self.assertEqual(archive.read_bytes(), original)
+            self.assertFalse(legacy.exists() or self.marker.exists())
 
     def test_legacy_done_waits_for_both_verified_saves(self):
         for watchdog in (True, False):

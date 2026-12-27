@@ -236,7 +236,13 @@ def _finish_resumed(previous, applying, locks, *, consolidated_base=None):
     if applying and not applying.get("rollback") and "install_options_base" in applying:
         try:
             expected = consolidated_base if consolidated_base is not None else applying["install_options_base"]
-            if not os.path.lexists(mcs_util.CONF_PATH) or _install_options_snapshot()[0] != expected:
+            current = _install_options_snapshot()[0]
+            if (current != expected and consolidated_base is None
+                    and applying.get("provider_settings_migration_required") is True):
+                # A previous recovery may have retired the legacy record just before a crash.
+                expected = install_options.consolidated_base(
+                    mcs_util.CONF_PATH, os.path.join(DATA, "install_options.json"), expected, retired=True)
+            if not os.path.lexists(mcs_util.CONF_PATH) or current != expected:
                 raise ValueError("install_options_changed")
         except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError):
             print("導入設定を照合できないため、更新の確定を保留しました。記録を残し、管理者に確認してください。")
