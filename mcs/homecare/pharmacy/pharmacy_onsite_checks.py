@@ -70,7 +70,11 @@ _SAME_VISIT = """(v.version=c.visit_version OR (v.version>c.visit_version AND v.
 
 def _decisions(db, visit):
     rows = db.execute(f"""
-        SELECT c.*,s.name AS actor_name, {_SAME_VISIT} AS current_visit
+        SELECT c.*,s.name AS actor_name, {_SAME_VISIT} AS current_visit,
+               (v.status='planned' OR NOT EXISTS (
+                   SELECT 1 FROM audit_events a WHERE a.entity_id=c.visit_id AND a.kind='visit.update'
+                     AND json_extract(a.after_json,'$.version') BETWEEN c.visit_version+1 AND v.version
+               )) AS task_only
         FROM pharmacy_onsite_checks c JOIN staff s ON s.staff_id=c.actor
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
         WHERE c.patient_id=? AND c.visit_id=? AND NOT EXISTS (
@@ -121,6 +125,7 @@ def _material(db, visit, ctx):
     except sqlite3.OperationalError:
         missing.append("methods")
         selected, earlier = {}, {}
+    inherited = sources.task_decisions(questions, selected, visit)
     answers.candidates(db, visit, questions, ctx)
     phones = answers.phone_answers(db, patient, questions, missing)
     for key, row in questions.items():
@@ -128,7 +133,7 @@ def _material(db, visit, ctx):
         row["version"] = previous["version"] if previous else 0
         row["reason"] = "現物の場所と状態を確認するため" if row["physical"] else ""
         legacy = row.pop("legacy_key", None)
-        previous = previous or selected.get(legacy)
+        previous = previous or selected.get(legacy) or inherited.get(key)
         prior = selected.get(row.pop("prior_key", None))
         if not previous and not row.get("reviews") and prior and prior["action"] in ("missed", "other"):
             previous = prior
@@ -139,7 +144,8 @@ def _material(db, visit, ctx):
             previous = old
         if previous:
             same_version = previous["visit_version"] == visit["version"]
-            usable = same_version or (row.get("multiple") and previous.get("current_visit"))
+            task_only = row["source"] in ("carryover", "outcome") and previous.get("task_only")
+            usable = same_version or (previous.get("current_visit") and (row.get("multiple") or task_only))
             if "previous_day" in row or (usable and previous["actor"] == visit["staff_id"]):
                 if row.get("multiple") and previous["action"] == "checked":
                     row["recheck"] = False

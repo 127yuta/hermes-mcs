@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "訪問の書類作業を更新した後も、申し送りと再評価の確認方法を保持",
+  "summary": "書類などの作業状況だけを更新した場合は、訪問前に指定した確認方法や同席の条件を引き続き確認できます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "同じ訪問で担当者と根拠が変わっていない場合に限り、直近の指定を引き継ぎます。訪問時刻や根拠の変更があった場合は、前の指定を使いません。更新前に開いていた画面では、最新の内容を確かめてから記録してください。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_onsite_checks.py",
+    "mcs/homecare/pharmacy/pharmacy_onsite_sources.py",
+    "tests/homecare/test_pharmacy_onsite_completion.py"
+  ]
+}

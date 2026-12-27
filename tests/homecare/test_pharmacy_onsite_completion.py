@@ -9,7 +9,7 @@ import homecare_store
 from homecare_store import Conflict
 import homecare_testkit as kit
 import homecare_visits
-from test_pharmacy_onsite_checks import _body, _change, _check_use, _context, _read, _reject, _two_uses, _write
+from test_pharmacy_onsite_checks import _body, _change, _check_use, _context, _read, _reject, _setup, _two_uses, _write
 
 
 def _later(db, first, day="2026-12-03"):
@@ -201,3 +201,52 @@ def test_reopened_proof_leaves_the_second_visit_plan_unresolved(db):
         _write(db, second, _body(second, eligible, action="complete", note="旧画面"))
     a, b = _read(db, second)["items"]
     assert a["action"] == "plan" and not b.get("can_complete") and not _summary(db, second)["marks"]
+
+
+def _paperwork(db, params, field="paperwork"):
+    saved = homecare_api.write(db, "pharmacy/visit-tasks.save", dict(
+        id=params["visit"], actor=params["actor"], expected_version=params["version"],
+        values={field: "done"}), **_context(params))["record"]
+    return dict(params, version=saved["version"])
+
+
+def test_task_only_keeps_single_handover_and_review_methods_separate(db):
+    params, _ = _two_uses(db)
+    first = _read(db, params)["items"][0]["reviews"][0]
+    values = dict(kind="use", result="used", source_kind="direct", observed_at="2026-12-01T12:00",
+                  precision="minute", informant="本人", evidence="合成の使用記録", position=1,
+                  prescription_id=first["prescription_id"], review_on="2026-12-02", reason="確認予定日の訂正")
+    body = dict(actor=params["actor"], id=first["inquiry_id"], patient=params["patient"], inquiry_version=3,
+                target_version=1, reflection_version=None, expected_version=2, supersedes=first["outcome_id"], values=values)
+    homecare_api.write(db, "pharmacy/outcome.record", body, **_context(params))
+    initial = {row["source"]: row for row in _read(db, params)["items"]}
+    assert set(initial) == {"carryover", "outcome"} and not initial["carryover"]["multiple"]
+    for kind, row in initial.items():
+        methods = ["present"] if kind == "carryover" else ["self"]
+        _write(db, params, _body(params, row, action="plan", methods=methods, reason="合成の個別確認"))
+    params = _paperwork(db, params)
+    current = {row["source"]: row for row in _read(db, params)["items"]}
+    carry, review = current["carryover"], current["outcome"]
+    assert carry["methods"] == ["present"] and carry["version"] == 0
+    assert review["methods"] == ["self"] and review["version"] == 1
+    _write(db, params, _body(params, carry, action="plan", methods=["remote"]))
+    params = _paperwork(db, params, "prescription")
+    current = {row["source"]: row for row in _read(db, params)["items"]}
+    assert current["carryover"]["methods"] == ["remote"] and current["outcome"]["methods"] == ["self"]
+    params = _change(db, params, start_time="13:00")
+    assert all(not row.get("action") for row in _read(db, params)["items"])
+
+
+def test_single_method_only_survives_proven_task_edits(db):
+    params = _setup(db)
+    row, = _read(db, params)["items"]
+    _write(db, params, _body(params, row, action="plan", methods=["present"], reason="家族同席"))
+    old, = _read(db, params)["items"]
+    changed = _paperwork(db, params)
+    with _reject(Conflict):
+        _write(db, changed, _body(changed, old, action="checked", note="旧表示"))
+    inherited, = _read(db, changed)["items"]
+    assert inherited["methods"] == ["present"] and inherited["reason"] == "家族同席"
+    assert inherited["key"] != old["key"] and inherited["version"] == 0
+    done = _change(db, changed, status="done", actual_start_time="12:00", actual_end_time="12:30")
+    assert not _read(db, done)["items"][0].get("action")
