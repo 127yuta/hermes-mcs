@@ -1,0 +1,17 @@
+/* Keep the drug and edition in view while reading either side of a change. */
+.rx-change-view, .rx-change-pair {
+  display: grid;
+  gap: var(--space-12);
+  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+.rx-change-view > *, .rx-change-pair > *, .rx-change-reasons select { min-width: 0; max-width: 100%; }
+.rx-change-view .dt-detail { margin: 0; }
+.rx-change-view .dt-detail > h4 {
+  position: sticky; top: 0; z-index: 1; background: var(--bg);
+  padding-block: var(--space-6); margin: 0;
+}
+.rx-impact, .rx-change-reasons { overflow-wrap: anywhere; }
+.rx-impact h5, .rx-change-reasons h5 { margin-block: var(--space-12) var(--space-6); font-size: inherit; }
+.rx-change-entry + .rx-change-entry { border-top: 1px solid var(--line); margin-top: var(--space-10); }
+.rx-impact-source .rx-summary { overflow: auto; }
