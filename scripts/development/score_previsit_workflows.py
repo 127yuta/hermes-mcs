@@ -83,7 +83,8 @@ def _validate(row, blank, codes):
     _check(reason != "pending" or status == "not_run")
     _check(row["evidence"] is None or type(row["evidence"]) is bool)
     _check(status != "correct" or row["evidence"] is True)
-    _check(errors is None or isinstance(errors, list) and all(c in codes for c in errors) and len(set(errors)) == len(errors))
+    _check(errors is None or isinstance(errors, list) and all(isinstance(c, str) and c in codes for c in errors)
+           and len(set(errors)) == len(errors))
     _check(isinstance(row["faults"], dict) and row["faults"].keys() == blank["faults"].keys()
            and all(s in STATES for s in row["faults"].values()))
     _check(all(row[k] is None or type(row[k]) is int and row[k] >= 0 for k in MEASURES))
@@ -92,8 +93,8 @@ def _validate(row, blank, codes):
 
 
 def _blocked(row):
-    return bool(row["critical"] or row["wrong_patient"] or row["lost_edits"] or row["inference_calls"]
-                or row["external_sends"])
+    return bool(row["critical"] or row["wrong_patient"] or row["lost_edits"] or row["omissions"]
+                or row["inference_calls"] or row["external_sends"])
 
 
 def _time(row):
@@ -106,18 +107,38 @@ def _operations(rows, key):
     return dict(total=sum(values) if values else None, missing=len(rows) - len(values))
 
 
+def _timing(values):
+    times = sorted(t for t in values if t is not None)
+    return dict(n=len(times), excluded=len(values) - len(times), median=median(times) if times else None,
+                range=[times[0], times[-1]] if times else None,
+                p90=times[math.ceil(.9 * len(times)) - 1] if times else None)
+
+
+def _assessment(rows):
+    # Faults are independent reruns, not part of the normal trial's elapsed time.
+    incomplete = stop = False
+    for row in rows:
+        states = (row["status"], *row["faults"].values())
+        if row["critical"] is None or row["evidence"] is None or any(row[k] is None for k in MEASURES):
+            incomplete = True
+        if any(s in ("not_run", "unavailable") for s in states):
+            incomplete = True
+        if _blocked(row) or row["return_failures"] or any(s not in ("correct", "not_run", "unavailable") for s in states):
+            stop = True
+    return dict(incomplete=incomplete, stop_for_retest=stop, acceptance_blocked=incomplete or stop)
+
+
 def _summary(rows):
-    times = sorted(t for row in rows if (t := _time(row)) is not None)
     measured = {r["person"] for r in rows if r["status"] not in ("not_run", "unavailable")}
     return dict(attempts=len(rows), measured_participants=len(measured), correct=sum(r["status"] == "correct" for r in rows),
                 states=Counter(r["status"] for r in rows), reasons=Counter(r["reason"] for r in rows if r["reason"]),
                 critical=Counter(c for r in rows for c in r["critical"] or []),
-                unchecked=sum(r["critical"] is None for r in rows), stop_for_retest=any(map(_blocked, rows)),
+                unchecked=sum(r["critical"] is None for r in rows), **_assessment(rows),
                 faults={f: Counter(r["faults"][f] for r in rows) for f in rows[0]["faults"]},
                 operations={k: _operations(rows, k) for k in COUNTS},
-                success_ms=dict(n=len(times), excluded=len(rows) - len(times), median=median(times) if times else None,
-                                range=[times[0], times[-1]] if times else None,
-                                p90=times[math.ceil(.9 * len(times)) - 1] if times else None))
+                wait_ms=_timing([row["wait_ms"] for row in rows]),
+                reading_ms=_timing([row["reading_ms"] for row in rows]),
+                success_ms=_timing([_time(row) for row in rows]))
 
 
 def _compare(old, new):
@@ -166,7 +187,8 @@ def score(sheet):
                             versions={v: _summary(rows) for v, rows in versions.items()},
                             comparisons={f"{a}_to_{b}": _compare(versions[a], versions[b])
                                          for a, b in combinations(VERSIONS, 2)})
-    return dict(config=config, plan_sha256=digest, tasks=report, trials=sessions)
+    checks = {v: _assessment(row for group in results.values() for row in group[v]) for v in VERSIONS}
+    return dict(config=config, plan_sha256=digest, versions=checks, tasks=report, trials=sessions)
 
 
 def main():

@@ -95,6 +95,7 @@ def test_failures_remain_in_denominator_and_critical_errors_stop_acceptance():
     lambda s: s["sessions"][0]["rows"][0].update(status="correct", reason=None),
     lambda s: s["sessions"][0]["rows"][0].update(status="wrong", reason=None, taps=True),
     lambda s: s["sessions"][0]["rows"][0].update(status="wrong", reason=None, critical=["task_99"]),
+    lambda s: s["sessions"][0]["rows"][0].update(status="wrong", reason=None, critical=[{}]),
     lambda s: s["sessions"][0]["rows"][0].update(faults={}),
 ])
 def test_rejects_mismatches_unstructured_input_and_missing_trials(edit):
@@ -102,3 +103,61 @@ def test_rejects_mismatches_unstructured_input_and_missing_trials(edit):
     edit(sheet)
     with pytest.raises(ValueError):
         scoring.score(sheet)
+
+
+def _complete():
+    sheet = _sheet(participants=1)
+    for session in sheet["sessions"]:
+        for row in session["rows"]:
+            row.update(dict.fromkeys(scoring.MEASURES, 0))
+            _observe(row, 100)
+            row["faults"] = dict.fromkeys(row["faults"], "correct")
+    return sheet
+
+
+def test_incomplete_sheet_blocks_each_version_and_preserves_observed_zero():
+    sheet = _sheet(participants=1)
+    report = scoring.score(sheet)
+    assert all(v["acceptance_blocked"] and v["incomplete"] for v in report["versions"].values())
+    assert all(group["acceptance_blocked"] and group["wait_ms"]["median"] is None
+               for task in report["tasks"].values() for group in task["versions"].values())
+    sheet = _complete()
+    a, b = _attempts(sheet, "04", "candidate")
+    a.update(wait_ms=0, reading_ms=None)
+    b.update(wait_ms=20, reading_ms=40)
+    report = scoring.score(sheet)
+    group = report["tasks"]["04"]["versions"]["candidate"]
+    assert group["wait_ms"] == {"n": 2, "excluded": 0, "median": 10, "range": [0, 20], "p90": 20}
+    assert group["reading_ms"] == {"n": 1, "excluded": 1, "median": 40, "range": [40, 40], "p90": 40}
+    assert group["incomplete"] and group["acceptance_blocked"] and not group["stop_for_retest"]
+    assert report["versions"]["candidate"]["acceptance_blocked"]
+    assert not report["versions"]["main"]["acceptance_blocked"]
+    assert not report["tasks"]["resume"]["versions"]["candidate"]["incomplete"]
+    a["reading_ms"] = 0
+    assert not scoring.score(sheet)["versions"]["candidate"]["incomplete"]
+
+
+def test_fault_and_resume_are_independent_of_normal_time_and_each_other():
+    sheet = _complete()
+    row = _attempts(sheet, "04", "candidate")[0]
+    for state in ("wrong", "missed", "timeout", "interrupted", "abandoned", "unavailable", "not_run"):
+        row["faults"]["lost_reply"] = state
+        report = scoring.score(sheet)
+        result = report["tasks"]["04"]["versions"]["candidate"]
+        assert result["acceptance_blocked"] and report["versions"]["candidate"]["acceptance_blocked"]
+        assert result["stop_for_retest"] == (state not in ("unavailable", "not_run"))
+        assert result["success_ms"]["n"] == 2 and result["faults"]["lost_reply"][state] == 1
+        assert not report["tasks"]["resume"]["versions"]["candidate"]["acceptance_blocked"]
+    row["faults"]["lost_reply"] = "correct"
+    resume = _attempts(sheet, "resume", "candidate")[0]
+    for field in ("critical", "wrong_patient", "lost_edits", "omissions", "return_failures",
+                  "inference_calls", "external_sends"):
+        before = resume[field]
+        resume[field] = ["common_1"] if field == "critical" else 1
+        report = scoring.score(sheet)
+        assert report["versions"]["candidate"]["stop_for_retest"]
+        assert report["tasks"]["resume"]["versions"]["candidate"]["acceptance_blocked"]
+        assert not report["tasks"]["04"]["versions"]["candidate"]["acceptance_blocked"]
+        resume[field] = None
+        assert scoring.score(sheet)["versions"]["candidate"]["incomplete"]
+        resume[field] = before
