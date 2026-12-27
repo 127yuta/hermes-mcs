@@ -1330,7 +1330,12 @@ def _revival_payload(db, row, codec, execution, now, out):
         return None
     # SQLite may see a NUL-suffixed key as the real version or arrival flag.
     # A legacy row must also pass the drain's exact-key adoption check.
-    if not is_current(pl):
+    legacy = not is_current(pl)
+    if legacy:
+        # Only semantic arrivals have a migration path. An old QC token
+        # cannot be committed by the processor, even if marked eligible.
+        if row["kind"] != JOB_KIND:
+            return None
         aliases = (VERSION_KEY + "\0", "eligible\0", "notification_free\0")
         if not _legacy_arrival(pl) or any(key.startswith(aliases) for key in pl):
             return None
@@ -1354,7 +1359,7 @@ def _revival_payload(db, row, codec, execution, now, out):
     updated = mcs_util.canonical(pl).decode("utf-8")
     if len(updated.encode(codec)) > _REPROCESS_JOB_MAX_BYTES:
         return None
-    return updated, pl.get("targets")
+    return runtime.RevivalInput(updated, pl.get("targets"), legacy)
 
 
 def _revive_kind(ledger, kind, now, execution, out) -> None:
@@ -1368,6 +1373,9 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
     query, params = _revival_input(kind, now)
     codec = semantic_intake_hold._codec(ledger.db)
     quota = out["revived"] + REVIVE_MAX
+    # Arrival provenance can require walking a project's notification
+    # history. Only verify otherwise runnable legacy jobs, at most one batch.
+    legacy_left = REVIVE_MAX
     for index, (updated_at, job_id) in enumerate(keys):
         if out["revived"] >= quota or index >= scan_limit or remaining < _REPROCESS_JOB_MAX_BYTES:
             # Freeze the cutoff until the end of this sweep: new failures
@@ -1378,11 +1386,17 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
         if row is None:
             continue
         remaining -= len(row["payload"])
-        payload = _revival_payload(ledger.db, row, codec, execution, now, out)
-        if payload is not None:
-            with ledger.db:
-                changed = runtime.revive_failed_tx(ledger, row, payload, now)
-            out["revived"] += changed
+        prepared = _revival_payload(ledger.db, row, codec, execution, now, out)
+        if prepared is None:
+            continue
+        if prepared.legacy:
+            if not legacy_left:
+                position = [*keys[index - 1], cutoff]
+                break
+            legacy_left -= 1
+        with ledger.db:
+            changed = runtime.revive_failed_tx(ledger, row, prepared, now)
+        out["revived"] += changed
     if out["revived"] >= quota and expected is None:
         return  # A full batch leaves the oldest remaining failures first.
     _save_revival_cursor(ledger, key, expected, position)

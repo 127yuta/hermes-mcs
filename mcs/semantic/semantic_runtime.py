@@ -346,11 +346,52 @@ def revival_scope_sql(kind, now):
             f"AND {scope})", params)
 
 
-def revive_failed_tx(ledger, row, prepared, now) -> bool:
+@dataclass(frozen=True)
+class RevivalInput:
+    payload: str
+    targets: list[int] | None
+    legacy: bool
+
+
+def _lock_legacy_arrival(db, row, targets) -> bool:
+    """Prove the pending arrival can seed this root before clearing its failure."""
+    import semantic_notice
+
+    project, root = row['project_id'], row['message_id']
+    version = db.execute('PRAGMA data_version').fetchone()[0]
+    changes = db.total_changes
+    # semantic_seed_tx groups only stored targets, by their current root.
+    # Unlike current inputs, an entirely missing legacy thread cannot migrate.
+    targets = set(targets or [root])
+    members = set()
+    for mid, pid, parent in db.execute(
+            'SELECT message_id, project_id, COALESCE(parent_id,message_id) FROM messages '
+            'WHERE message_id IN (SELECT value FROM json_each(?))', (json.dumps(list(targets)),)):
+        if pid != project or parent != root:
+            return False
+        members.add(mid)
+    if not members:
+        return False
+    # Match _adopt_pending_arrival, including consumed and suppressed events.
+    # If only some posts exist, the selected event must cover a real member.
+    origin = semantic_notice.origin_event_id(db, project, list(targets))
+    if origin is None or (members != targets and
+                          semantic_notice.origin_event_id(db, project, list(members)) != origin):
+        return False
+    # Keep the potentially long history lookup outside the writer lock.
+    # Discard the proof on either a local or another connection's change.
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
+    return db.total_changes == changes and db.execute('PRAGMA data_version').fetchone()[0] == version
+
+
+def revive_failed_tx(ledger, row, prepared: RevivalInput, now) -> bool:
     """Check the job, intake holds and current thread membership in the same write."""
     from semantic_intake_hold import outside_targets_sql
-    payload, targets = prepared
+    payload, targets = prepared.payload, prepared.targets
     _validate_intake_indexes(ledger.db, row['kind'])
+    if prepared.legacy and not _lock_legacy_arrival(ledger.db, row, targets):
+        return False
     scope, params = revival_scope_sql(row['kind'], now)
     if targets:
         outside, args = outside_targets_sql(targets, row['project_id'], row['message_id'])
