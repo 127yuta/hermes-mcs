@@ -380,7 +380,8 @@ def _read_patient_organizations(db, params, ctx):
     patient_id = _id(params.get("patient"))
     result = {"items": homecare_organizations.of_patient(db, patient_id)}
     if params.get("professionals") == "1":
-        result["professionals"] = homecare_professionals.active(db, patient_id, allowed=ctx.allowed)
+        result["professionals"] = homecare_professionals.active(
+            db, patient_id, allowed=ctx.allowed, mcs_patients=ctx.mcs_patients)
     return result
 
 
@@ -1142,7 +1143,9 @@ def _read_patient(db, params, ctx):
         row["profile"] = homecare_profiles.for_patient(db, patient_id)
     sections = None
     if params.get("register") == "1" or params.get("visits") == "1":
-        sections = _register_sections(db, ctx, patient_id, visits_only=params.get("register") != "1")
+        # Keep the register on the same room identities used for this patient's channel.
+        register_ctx = homecare_registry.context(**{**vars(ctx), "mcs_patients": lambda: list(scope.values())})
+        sections = _register_sections(db, register_ctx, patient_id, visits_only=params.get("register") != "1")
     return {"patient": row, **link_data,
             **({"register": sections} if sections is not None else {}),
             "team": team.current(db, patient_id),
@@ -3056,15 +3059,16 @@ def sheet(db, patient_id, *, registry, mcs_patients=_empty_list, today=None, all
         result["mcs"] = _sheet_channel(db, patient_id, mcs_patients(), [], allowed)
         return result
     recent = visits.done(db, patient_id)
+    rooms = tuple(mcs_patients())
     return {**result, "team": team.current(db, patient_id),
-            "professionals": homecare_professionals.active(db, patient_id, allowed=allowed),
+            "professionals": homecare_professionals.active(db, patient_id, allowed=allowed, mcs_patients=lambda: rooms),
             "files": homecare_files.of_patient(db, patient_id),
             "file_rules": homecare_files.rules(),
             "next_visits": visits.upcoming(db, patient_id, today),
             "recent_visits": recent,
             "modules": {module.name: module.api.sheet(db, patient_id)
                         for module in registry.modules if getattr(module.api, "sheet", None) is not None},
-            "mcs": _sheet_channel(db, patient_id, mcs_patients(), recent, allowed)}
+            "mcs": _sheet_channel(db, patient_id, rooms, recent, allowed)}
 
 
 def error_body(exc):

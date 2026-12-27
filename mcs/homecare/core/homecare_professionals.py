@@ -4,19 +4,33 @@ import time
 
 import homecare_links as links
 import homecare_records as records
+import patient_channels
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash, positive, valid_hash
 from self_identity import normalize_sender_id
 from site_time import JST
 
 
-def active(db, patient_id, *, allowed):
-    """The contacts explicitly chosen for this patient, including their recorded affiliation."""
-    rows = db.execute(
-        "SELECT professional_id,project_id,name,profession,organization,CAST(sender_id AS TEXT) AS sender_id "
-        "FROM patient_professionals WHERE patient_id=? AND ended_at IS NULL "
-        "ORDER BY organization,name,professional_id", (patient_id,))
-    return [dict(row) for row in rows if allowed is None or row["project_id"] in allowed]
+def active(db, patient_id, *, allowed, mcs_patients):
+    """Show a registration only while its own room and patient link are still verified."""
+    from homecare_team_view import room_owners
+
+    rows = db.execute("""
+        SELECT professional_id,project_id,name,profession,organization,CAST(sender_id AS TEXT) AS sender_id
+        FROM patient_professionals WHERE patient_id=? AND ended_at IS NULL
+          AND linked_at >= (SELECT at FROM patient_mcs_actions WHERE patient_id=? ORDER BY link_id DESC LIMIT 1)
+        ORDER BY organization,name,professional_id""", (patient_id, patient_id))
+    contacts = [row for row in rows if allowed is None or row["project_id"] in allowed]
+    if not contacts:
+        return []
+    requested = {row["project_id"] for row in contacts}
+    scope = {r["project_id"]: r for r in mcs_patients() if allowed is None or r["project_id"] in allowed}
+    # Check siblings for ambiguous charts before narrowing the result to the source of each contact.
+    rooms = patient_channels.related(scope, requested)
+    charts, _ = patient_channels.charts(rooms)
+    identified = {room["project_id"] for chart in charts.values() for room in chart}
+    owners = room_owners(db, {patient_id}, requested & identified, rooms=rooms)
+    return [dict(row) for row in contacts if row["project_id"] in owners]
 
 
 def _text(value):

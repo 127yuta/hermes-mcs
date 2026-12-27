@@ -22,6 +22,8 @@ if __name__ == "__main__":
     sys.path[:0] = [str(root / "mcs"), str(root / "tests/homecare")]
     import _mcs_path  # noqa: F401
 
+import homecare_api
+import homecare_links as links
 import homecare_organizations as organizations
 import homecare_professionals as professionals
 from homecare_store import Conflict, transaction
@@ -183,6 +185,52 @@ class TeamViewTest(unittest.TestCase):
         self.assertEqual((metrics["carryover_known"], metrics["carryover_unknown"]), (1, 1))
         self.assertIsNone(metrics["carryover"])
         self.assertIsNone(metrics["attempt_span_seconds"])
+
+    def test_existing_patient_routes_verify_primary_room_before_returning_contacts(self):
+        self.register(sender=811, name="合成非表示氏名", org="合成非表示所属")
+        self.case.post(2, 22, sender=812, name="合成閲覧可")
+        choice, = professionals.candidates(self.db, self.pid, allowed=None, observe=self.observe)["items"]
+        professionals.link(self.db, self.pid, choice["revision"], actor=self.actor, allowed=None, observe=self.observe)
+        rooms = {r["project_id"]: r for r in patient_channels.rooms(self.source, None)}
+
+        def check(expected, *, allowed=None):
+            for route, extra in (("patient-organizations", {"professionals": "1"}),
+                                 ("sheet", {}), ("sheet", {"part": "details"}), ("patient", {"register": "1"})):
+                with self.subTest(route=route, params=extra, allowed=allowed):
+                    calls = []
+
+                    def publication():
+                        calls.append(True)
+                        return list(rooms.values())
+
+                    result = homecare_api.read(self.db, route, {"patient": str(self.pid), **extra},
+                        registry=fixture.REGISTRY, allowed=allowed, mcs_patients=publication)
+                    self.assertLessEqual(len(calls), 1)
+                    if route == "patient":
+                        result = result["register"]["patient-organizations"]["data"]
+                    rows = result["professionals"]
+                    self.assertEqual({r["sender_id"] for r in rows}, expected)
+                    if "811" not in expected:
+                        self.assertNotIn("合成非表示", repr(rows))
+
+        check({"811", "812"})
+        check({"812"}, allowed={22})
+        primary = rooms.pop(11)
+        check({"812"})
+        for change in ({"fetch_state": "forbidden"}, {"fetch_reason": "access_revoked"},
+                       {"is_archived": 1}, {"karte_id": 771}):
+            rooms[11] = {**primary, **change}
+            check({"812"})
+        rooms[11] = primary
+        with transaction(self.db):
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason='inactive' WHERE project_id=11")
+        check({"812"})
+        with transaction(self.db):
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason=NULL WHERE project_id=11")
+        check({"811", "812"})
+        links.unlink(self.db, self.pid, 11, actor=self.actor)
+        links.link(self.db, self.pid, 11, actor=self.actor)
+        check(set())
 
     def test_member_counts_open_only_registered_visible_patients_once(self):
         def counts(patients, allowed=None):
