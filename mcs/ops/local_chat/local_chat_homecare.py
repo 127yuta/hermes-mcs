@@ -396,7 +396,7 @@ def _directory_generation():
     return account_generation(mcs_account.resolve_account(cfg)[0]) or ""
 
 
-def professional_reader(db, snapshot, allowed, *, record_access=None):
+def professional_reader(db, snapshot, allowed, *, record_access=None, record_rooms=None):
     """Open a single publication for the visible rooms, without reading message bodies."""
     @contextmanager
     def read(projects, *, directory=None):
@@ -411,9 +411,11 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
                             if room["project_id"] in requested and patient_channels.eligible(room)}
                 held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
                 visible = [pid for pid in projects if pid in eligible and pid not in held]
-            for project in visible:
-                if record_access and not record_access(project):
+            if visible and record_rooms is not None:
+                if not record_rooms(visible):
                     raise AccessLogError("access_log_unavailable")
+            elif record_access and not all(record_access(project) for project in visible):
+                raise AccessLogError("access_log_unavailable")
             own_id, colleagues = view._identity()
             own = colleagues.union((own_id,))
             if directory == "team":
@@ -421,7 +423,7 @@ def professional_reader(db, snapshot, allowed, *, record_access=None):
                 profile["directory_generation"] = _directory_generation()
                 yield visible, view.db, rooms, own, profile
             elif directory == "roles":
-                yield visible, directory_rosters(view.db, rooms, now=time.time()), own, latest_self_profile(view.db)
+                yield visible, directory_rosters(view.db, rooms, now=time.time(), generation=_directory_generation()), own, latest_self_profile(view.db)
             elif directory == "posts":
                 yield visible, professional_posts(view.db, visible), own
             else:
@@ -1178,7 +1180,7 @@ def _team_publication(server, db, route):
 
 
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
-           session_tag=None):
+           session_tag=None, record_rooms=None):
     """The pharmacy records under api/hc/; a fresh connection per request keeps threads apart.
 
     ``actor`` is the authenticated staff member of a resident-mode read: it replaces whatever the page sent."""
@@ -1194,6 +1196,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
     try:
         if method == "GET":
             params = _read_params(route, query)
+            if resident:
+                actor = session_member
             if actor is not None:
                 params["actor"] = str(actor)
             if route in ("notifications", "notifications.poll", "handover", "tasks"):
@@ -1215,7 +1219,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
                                      professional_posts=professional_reader(
                                          db, server.snapshot, server.allowed,
-                                         record_access=record_access if route in ("sheet", "visits", "schedule") else None),
+                                         record_access=record_access if route in ("sheet", "visits", "schedule") else None,
+                                         record_rooms=record_rooms if route in ("sheet", "visits", "schedule") else None),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,
@@ -1223,11 +1228,14 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context)
+        if resident and route == "patient-professional.review":
+            body = {**body, "actor": session_member}
         with _team_publication(server, db, route):
             result = homecare_api.write(
                 db, route, body, registry=registry, allowed=server.allowed,
                 sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
-                professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access),
+                professional_posts=professional_reader(db, server.snapshot, server.allowed, record_access=record_access,
+                                                       record_rooms=record_rooms if route == "patient-professional.review" else None),
                 mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                 route_settings=server.route_settings, followup_items=items,
                 inference_runs=getattr(server, "inference_runs", None),
@@ -1435,8 +1443,12 @@ def handle(handler, method, route, query=None, body=None):
         def record_access(project):
             return _record(handler, "GET", route, (project, [project]), "ok" if method == "GET" else "submit")
 
+        def record_rooms(projects):
+            return _record(handler, "GET", route, (projects[0] if len(projects) == 1 else None, projects),
+                           "ok" if method == "GET" else "submit")
+
         result = answer(handler.server, method, route, query, body, actor=reader, session_member=session_member,
-                        record_access=record_access, session_tag=session_tag)
+                        record_access=record_access, session_tag=session_tag, record_rooms=record_rooms)
         if method == "GET" and route == "staff-security" and isinstance(result.get("sessions"), list):
             # The list names which login is this very screen, so ending it can say so first.
             with closing(homecare_store.connect_readonly(handler.server.homecare)) as db:

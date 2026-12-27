@@ -24,6 +24,8 @@ import patient_channels
 import patient_context_view
 import self_identity
 import mcs_local_chat
+from member_observations import account_generation
+import project_metadata
 from project_metadata_contract import ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND
 from project_metadata_view import directory_rosters, get_project_metadata
 from site_time import JST
@@ -42,7 +44,8 @@ class ProfessionalTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.root / "source.db"
-        self.source = self.enterContext(closing(ledger.Ledger(str(self.path)))).db
+        self.store = self.enterContext(closing(ledger.Ledger(str(self.path))))
+        self.source = self.store.db
         self.server = SimpleNamespace(homecare=self.root / "data" / "care.db", homecare_registry=REGISTRY,
                                       allowed=None, route_settings=None, tailnet_host=None)
         self.db = self.enterContext(closing(homecare_store.connect(self.server.homecare, REGISTRY.modules)))
@@ -220,13 +223,35 @@ class ProfessionalTest(unittest.TestCase):
             self.source.execute("INSERT INTO artifacts(kind,project_id,content,meta,created_at) VALUES(?,?,?,'{}',?)",
                                 (kind, project, json.dumps(record) if raw is None else raw, time.time()))
 
+    def acquire(self, project, rows, *, attempted_at=None, count=None):
+        """Run the automatic path with a matched synthetic execution account and a stubbed GET."""
+        if not hasattr(self, "directory_config"):
+            self.directory_config = dict(care_team_metadata=True, mcs_account_user_id=50)
+            self.enterContext(patch("mcs_util.load_config_checked", return_value=self.directory_config))
+            if not self_identity.latest_self_profile(self.source):
+                with self.source:
+                    self_identity.record_self_profile(self.source, {"sender_id": 50})
+        room = self.source.execute("SELECT karte_id,project_type FROM patients WHERE project_id=?", (project,)).fetchone()
+        users = [dict(id=r["id"], type=r["type"], is_self=r["is_self"], is_director=r["is_director"],
+                      station={"name": r["facility"]}, specialist_categories=None if r["professions"] is None
+                      else [{"name": job} for job in r["professions"]]) for r in rows]
+        response = dict(users=users, paginate=dict(has_next=False, total_entries=len(users)))
+        if count is not None:
+            response["count"] = count
+        client = SimpleNamespace(_get=lambda *args, **kwargs: response)
+        stamp = attempted_at if attempted_at is not None else time.time() - 60
+        with patch.object(project_metadata, "time", SimpleNamespace(time=lambda: stamp)):
+            outcome = project_metadata._directory_walk(self.store, client, project, tuple(room), lambda: None,
+                                                       account_id=50)
+            self.assertIsNotNone(outcome)
+
     def roles(self, query=""):
         return chat.answer(self.server, "GET", "professional-roles", query=query)
 
     def test_untyped_staff_number_can_hide_a_single_visible_sender_of_another_type(self):
         homecare_identities.create(self.db, self.actor, "mcs_sender", "51", actor=self.actor)
         self.post(1, 11, sender=51, kind="user")
-        self.roster(11, [_member(51, kind="user")])
+        self.acquire(11, [_member(51, kind="user")])
         self.publish()
         for response in (self.directory(), self.roles()):
             self.assertEqual(response["items"], [])
@@ -239,16 +264,16 @@ class ProfessionalTest(unittest.TestCase):
                                               "stations": [{"id": 1, "name": "合成 支店"}, {"id": 2, "name": "合成 本店"}]})
             self_identity.record_station_staff(self.source, [{"staff_id": 51}])
         homecare_identities.create(self.db, self.actor, "mcs_sender", "52", actor=self.actor)
-        self.roster(11, [_member(n, "非表示") for n in (50, 51, 52, 53)] + [
+        self.acquire(11, [_member(n, "非表示") for n in (50, 51, 52, 53)] + [
             _member(54, "合成 自社"), _member(55, "合成 支店"), _member(56, "合成 本店"),
             _member(57, "合成 別室", is_self=True), _member(58, "合成 甲", ("医師", "看護師", "医師", None)),
             _member(59, None, ("薬剤師",), "user"), _member(60, "合成 乙", None, "staff"),
             _member(61, "非表示", None, "user"), _member(62, None, ()),
             *[_member(n, "非表示", kind=k) for n, k in enumerate(("patient", "family", "system", "other", None), 70)]],
             attempted_at=now - 200)
-        self.roster(22, [_member(53, is_self=True), _member(51, kind="staff"), _member(59, "合成 甲", ("医師",))],
+        self.acquire(22, [_member(53, is_self=True), _member(51, kind="staff"), _member(59, "合成 甲", ("医師",))],
                     attempted_at=now)
-        self.roster(33, [], attempted_at=now - 30)
+        self.acquire(33, [], attempted_at=now - 30)
         self.roster(33, [_member(200, "手動", first_name="名前")], kind=ARTIFACT_KIND, names_retained=True)
         self.post(1, 33, sender=59, org="投稿", name="合成 氏名")
         self.publish()
@@ -267,9 +292,9 @@ class ProfessionalTest(unittest.TestCase):
     def test_roles_do_not_revive_old_members_after_invalid_incomplete_or_reassigned_observations(self):
         rooms = {11: {"project_id": 11, "karte_id": 71, "project_type": "medical"}}
         now = 1700000000
-        self.roster(11, [_member(1)], attempted_at=now - 86400)
-        self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("complete", now - 86400, [_member(1)])])
-        self.assertEqual(list(directory_rosters(self.source, rooms, now=now + 1)), [("stale", None, ())])
+        self.acquire(11, [_member(1)], attempted_at=now - 86400)
+        self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now)), [("complete", now - 86400, [_member(1)])])
+        self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now + 1)), [("stale", None, ())])
         for change in ({"complete": False, "pages": 0, "reason": "fetch_error", "rows": []},
                        {"reason": "snapshot_missing"}, {"http_status": 500}, {"raw": "{"},
                        {"karte_id": 72}, {"project_type": "patient"}, {"entity_id": 33}, {"scheduled": 1},
@@ -278,11 +303,28 @@ class ProfessionalTest(unittest.TestCase):
             with self.subTest(change=change):
                 self.roster(11, [_member(1)], attempted_at=now - 60)
                 self.roster(11, **{"rows": [_member(2)], "attempted_at": now, **change})
-                self.assertEqual(list(directory_rosters(self.source, rooms, now=now)), [("failed", None, ())])
+                self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now)), [("failed", None, ())])
+
+    def test_roles_require_current_opt_in_account_and_confirmed_counts(self):
+        now = time.time() - 60
+        self.acquire(11, [_member(1)], attempted_at=now - 86400)
+        self.acquire(11, [], attempted_at=now)
+        self.acquire(22, [_member(2)], count=2)
+        self.acquire(33, [_member(3)])
+        self.publish()
+        result = self.roles()
+        self.assertEqual(result["rooms"], dict(complete=1, empty=0, stale=0, failed=2, unknown=0))
+        self.assertEqual(result["items"], [{"organization": "合成 事業所", "profession": "看護師"}])
+        for config in (dict(care_team_metadata=False, mcs_account_user_id=50),
+                       dict(care_team_metadata=True, mcs_account_user_id=99), {}):
+            with patch("mcs_util.load_config_checked", return_value=config):
+                result = self.roles()
+                self.assertEqual(result["items"], [])
+                self.assertEqual(result["rooms"]["unknown"], 3)
 
     def test_roles_keep_failure_stale_and_missing_distinct_and_apply_scope_before_reading(self):
-        self.roster(11, [_member(1)], attempted_at=time.time() - 86401)
-        self.roster(22, [_member(2)])
+        self.acquire(11, [_member(1)], attempted_at=time.time() - 86401)
+        self.acquire(22, [_member(2)])
         self.roster(22, [], complete=False, pages=0, reason="fetch_error")
         self.roster(33, [_member(3)], kind=ARTIFACT_KIND)
         self.roster(44, [_member(4)])
@@ -304,7 +346,7 @@ class ProfessionalTest(unittest.TestCase):
         endpoint = "api/hc/professional-roles"
         self.assertNotIn(endpoint, mcs_local_chat.UNAUTHENTICATED_ROUTES)
         self.assertFalse(mcs_local_chat.reader_route(endpoint, write=False))
-        self.roster(33, [_member(43)])
+        self.acquire(33, [_member(43)])
         self.publish()
         with self.db:
             self.db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) "

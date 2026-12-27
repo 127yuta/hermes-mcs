@@ -8,7 +8,7 @@ import time
 
 from clinical_display import lab_retracted
 from mcs_contract import SchemaError, valid_id
-from project_metadata_contract import (ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND, CLINICAL_DATASETS, JSON,
+from project_metadata_contract import (ARTIFACT_KIND, CLINICAL_DATASETS, JSON,
                                        MAX_ROWS, accepted_reasons, attempt_state, clinical_definition_fingerprint,
                                        metadata_target, normalize_rows)
 import mcs_queries
@@ -439,11 +439,9 @@ def _roster_input(rows):
             for row in rows]
 
 
-def _directory_attempt(content, room, now):
+def _directory_attempt(record, room, now):
     """Only the newest daily attempt for this exact room can describe current membership."""
-    from mcs_util import strict_json
     try:
-        record = strict_json(content)
         _check_roster_scope(record, room["project_id"])
         fetched = record["attempted_at"]
         if (record["contract"] != "project-metadata/1" or record["scope"] != "project"
@@ -452,6 +450,7 @@ def _directory_attempt(content, room, now):
                 or record["karte_id"] != room["karte_id"] or record["item_id"] is not None
                 or record["complete"] is not True or record["reason"] is not None or record["http_status"] is not None
                 or type(fetched) not in (int, float) or not 0 <= fetched <= now
+                or not fetched <= record["attempt_finished_at"] <= now
                 or type(record["pages"]) is not int or not 1 <= record["pages"] <= 5):
             return "failed", None, ()
         stored = record["rows"]
@@ -473,19 +472,20 @@ def _directory_attempt(content, room, now):
         return "failed", None, ()
 
 
-def directory_rosters(db, rooms, *, now):
-    """Read only the newest scheduled record per allowed room. Omitted rooms have never been fetched."""
-    projects = list(rooms)
-    for start in range(0, len(projects), 400):
-        batch = projects[start:start + 400]
-        marks = ",".join("?" for _ in batch)
-        # Select by ID before decoding. A failed or malformed last attempt must mask older successes.
-        for row in db.execute(f"""
-            SELECT project_id,content FROM artifacts WHERE artifact_id IN (
-                SELECT max(artifact_id) FROM artifacts WHERE kind=? AND message_id IS NULL AND project_id IN ({marks})
-                GROUP BY project_id)
-        """, (CARE_TEAM_DIRECTORY_KIND, *batch)):
-            yield _directory_attempt(row["content"], rooms[row["project_id"]], now)
+def directory_rosters(db, rooms, *, now, generation):
+    """Read current anonymous roles only from the configured account's verified daily heads."""
+    from member_observations import verified_heads
+
+    if not generation:
+        return
+    for pid, data, record in verified_heads(db, rooms, generation=generation, now=now):
+        # Unknown user types cannot support identity comparisons. Anonymous
+        # aggregates can still use other typed rows from that complete response.
+        if not data or not (data["state"] in ("baseline", "compared") or
+                            data["state"] == "held" and data["reason"] == "identity_unknown"):
+            yield "failed", None, ()
+            continue
+        yield _directory_attempt(record, rooms[pid], now)
 
 
 def _check_roster_scope(record, entity_id):

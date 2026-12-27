@@ -105,11 +105,14 @@ def _state(db, pid, aid):
     return _load(pid, aid, *row) if row else {}
 
 
-def _matches(content, digest):
+def _evidence(content, digest):
     try:
-        return payload_hash(strict_json(content)) == digest
+        record = strict_json(content)
+        if isinstance(record, dict) and payload_hash(record) == digest:
+            return record
     except (ValueError, TypeError, RecursionError, OverflowError):
-        return False
+        pass
+    return None
 
 
 def _absences(db, pid, rows):
@@ -151,7 +154,7 @@ def start_tx(db, payload, account_id, prior_id, append):
     previous = _state(db, pid, prior_id)
     if previous:
         head = db.execute("SELECT CAST(content AS BLOB) FROM artifacts WHERE artifact_id=?", (prior_id,)).fetchone()
-        if not head or not _matches(head[0], previous["evidence"]):
+        if not head or _evidence(head[0], previous["evidence"]) is None:
             previous = {}
     if not generation or previous.get("scope") != _scope(payload):
         db.execute("DELETE FROM member_directory_missing WHERE project_id=?", (pid,))
@@ -216,11 +219,41 @@ def _read_heads(db, ids):
     for start in range(0, len(ids), 400):
         chunk = ids[start:start+400]
         marks = ",".join("?" for _ in chunk)
-        yield from db.execute(f"""SELECT s.project_id,s.artifact_id,s.content,s.digest,CAST(a.content AS BLOB)
-            FROM member_directory_state s JOIN artifacts a ON a.artifact_id=s.artifact_id
-            WHERE s.project_id IN ({marks}) AND s.artifact_id=(
-                SELECT MAX(h.artifact_id) FROM artifacts h WHERE h.kind=? AND h.project_id=s.project_id
-                AND h.message_id IS NULL)""", (*chunk, CARE_TEAM_DIRECTORY_KIND))
+        yield from db.execute(f"""SELECT p.project_id,a.artifact_id,s.content,s.digest,CAST(a.content AS BLOB)
+            FROM patients p JOIN artifacts a ON a.artifact_id=(
+                SELECT MAX(h.artifact_id) FROM artifacts h WHERE h.kind=? AND h.project_id=p.project_id
+                AND h.message_id IS NULL)
+            LEFT JOIN member_directory_state s ON s.project_id=p.project_id AND s.artifact_id=a.artifact_id
+            WHERE p.project_id IN ({marks})""", (CARE_TEAM_DIRECTORY_KIND, *chunk))
+
+
+def verified_heads(db, rooms, *, generation, now, round_info=None):
+    """Return current, scope-verified heads only. An invalid head masks all earlier successes."""
+    db = getattr(db, "db", db)
+    if not rooms or not db.execute(
+            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='member_directory_state'").fetchone():
+        return
+    actual = _current(db)
+    if not actual or generation is not None and actual != generation:
+        return
+    latest = _state(db, 0, None) if round_info is not None else {}
+    scopes = {}
+    for pid, room in rooms.items():
+        if not (positive(pid) and room["project_id"] == pid and positive(room["karte_id"])
+                and room["project_type"] in ("medical", "patient")):
+            continue
+        scopes[pid] = [actual, room["project_type"], room["karte_id"]]
+        marker = latest.get("rooms", {}).get(str(pid))
+        if (marker and latest["generation"] == actual and marker[:2] == scopes[pid][1:]
+                and 0 <= now - latest["started"] < _DAY):
+            round_info[pid].update(round_at=latest["started"], carryover=marker[2], round_seconds=latest["seconds"])
+    for pid, aid, raw, digest, evidence in _read_heads(db, list(scopes)):
+        data = _load(pid, aid, raw, digest)
+        record = _evidence(evidence, data["evidence"]) if data.get("scope") == scopes[pid] else None
+        if record is None:
+            yield pid, None, None
+        else:
+            yield pid, data, record
 
 
 def read_team(db, rooms, *, now, generation=None):
@@ -231,29 +264,9 @@ def read_team(db, rooms, *, now, generation=None):
                         round_seconds=None, attempt_finished_at=None, last_failed_at=None, last_complete_at=None,
                         historical_changes=[])
               for pid in rooms}
-    if not rooms or not db.execute(
-            "SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='member_directory_state'").fetchone():
-        return result
-    actual = _current(db)
-    if not actual or generation is not None and actual != generation:
-        return result
-    latest = _state(db, 0, None)
-    scopes = {}
-    for pid, room in rooms.items():
-        if not (positive(pid) and room["project_id"] == pid and positive(room["karte_id"])
-                and room["project_type"] in ("medical", "patient")):
-            continue
-        scopes[pid] = [actual, room["project_type"], room["karte_id"]]
-        marker = latest.get("rooms", {}).get(str(pid))
-        if (marker and latest["generation"] == actual and marker[:2] == scopes[pid][1:]
-                and 0 <= now - latest["started"] < _DAY):
-            result[pid].update(round_at=latest["started"], carryover=marker[2], round_seconds=latest["seconds"])
     with_history = []
-    for pid, aid, raw, digest, evidence in _read_heads(db, list(scopes)):
-        data = _load(pid, aid, raw, digest)
-        if data.get("scope") != scopes[pid]:
-            continue
-        if not _matches(evidence, data["evidence"]):
+    for pid, data, _ in verified_heads(db, rooms, generation=generation, now=now, round_info=result):
+        if not data:
             continue
         row = result[pid]
         age = now - data["attempted_at"]
