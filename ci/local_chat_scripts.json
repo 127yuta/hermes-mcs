@@ -1491,6 +1491,7 @@
     "exceptionPicker",
     "generationReview",
     "patientSeries",
+    "recurrenceDate",
     "recurrenceFields",
     "recurrencePeriod",
     "recurrenceText",
@@ -1509,6 +1510,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "recordForm",
@@ -1529,6 +1533,7 @@
      "pickList",
      "plannedVisitKinds",
      "recordActions",
+     "shiftDay",
      "showNotice",
      "siteToday"
     ]
