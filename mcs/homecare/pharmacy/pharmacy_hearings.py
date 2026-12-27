@@ -5,6 +5,7 @@ import time
 from contextlib import nullcontext
 
 import homecare_links
+import pharmacy_hearing_spans as spans
 from homecare_auth import require_level
 from homecare_records import (InvalidFields, calendar_date, qualifications, record_id, require_actor, require_same_version,
                               text_field, unknown_fields)
@@ -84,12 +85,18 @@ def _sources(db, patient, visits, kinds):
             yield _source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
                           row["written_at"]) | {"written_by": row["written_by"]}
     if "record" in kinds:
-        for row in db.execute("SELECT * FROM pharmacy_visit_records WHERE patient_id=? "
-                              "AND visit_id IN (SELECT value FROM json_each(?))", args):
+        records = {row["record_id"]: row for row in db.execute(
+            "SELECT * FROM pharmacy_visit_records WHERE patient_id=? AND visit_id IN (SELECT value FROM json_each(?))",
+            args)}
+        held = spans.reserved(records, spans.record_uses(db, records))
+        for key, row in records.items():
             for field in TEXT_LIMITS:
                 if row[field]:
-                    yield _source("record", row["record_id"], row["version"], field, row[field], row["visit_id"],
-                                  row["updated_at"], row["status"] == "confirmed")
+                    source = _source("record", key, row["version"], field, row[field], row["visit_id"],
+                                     row["updated_at"], row["status"] == "confirmed")
+                    if (key, field) in held:
+                        source["reserved"] = spans.covered(row[field], held[key, field])
+                    yield source
     if "contact" in kinds:
         for row in db.execute(
                 "SELECT c.*,coalesce(v.visit_id,c.visit_id) AS owner FROM contact_logs c "
@@ -137,6 +144,10 @@ def _key(row):
     return tuple(row[key] for key in ("visit_id", *ORIGIN))
 
 
+def _reserved(original, start, end):
+    return any(a < end and start < b for a, b in original.get("reserved", ()))
+
+
 def _checked(rows, sources, purpose=None, history=False):
     originals = {_key(src): src for src in sources}
     result = []
@@ -147,7 +158,7 @@ def _checked(rows, sources, purpose=None, history=False):
             continue
         original = originals.get(_key(item))
         stale = (item["withdrawn"] or item["replaced_by"] or not original or item["end"] > len(original["body"])
-                 or item["visit_date"] != item["current_date_of_visit"])
+                 or item["visit_date"] != item["current_date_of_visit"] or _reserved(original, item["start"], item["end"]))
         if stale:
             if history:
                 result.append({k: item[k] for k in ("fact_id", "version", "visit_id", "patient_id", "source_kind", "source_id",
@@ -254,6 +265,8 @@ def _classify(values, original):
     if (type(start) is not int or type(end) is not int or not 0 <= start < end <= len(original["body"])
             or not original["body"][start:end].strip()):
         raise InvalidFields(["start", "end"])
+    if _reserved(original, start, end):
+        raise Conflict("version_conflict")
     data.update(start=start, end=end)
     for key, options in (("speaker", PEOPLE), ("subject", PEOPLE), ("kind", KINDS),
                          ("certainty", ("direct", "reported", "unknown"))):

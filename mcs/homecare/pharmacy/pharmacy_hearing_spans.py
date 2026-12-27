@@ -5,6 +5,7 @@ from collections import defaultdict
 
 from homecare_records import InvalidFields
 from homecare_store import Conflict
+from snapshot_access import table_exists
 
 
 def digest(text):
@@ -57,6 +58,43 @@ def current(db, rows, *, document=False):
                 if rewrite:
                     uses[ident]["rewrite"] = rewrite[0]
     return list(uses.values())
+
+
+def record_uses(db, keys):
+    """Read each adoption with its current offsets, including additions still private after removal."""
+    if not keys or not table_exists(db, "pharmacy_hearing_uses"):
+        return []
+    rows = db.execute(
+        "SELECT * FROM pharmacy_hearing_uses WHERE purpose='record' AND status='saved' "
+        "AND target_id IN (SELECT value FROM json_each(?)) ORDER BY use_id", (json.dumps(sorted(keys)),))
+    return sorted(current(db, rows), key=lambda u: -u["offset"])
+
+
+def covered(text, ranges):
+    """Keep offsets in the source. A separator without words is not another selectable statement."""
+    merged = []
+    for start, end in sorted(ranges):
+        if merged and not text[merged[-1][1]:start].strip():
+            merged[-1][1] = max(end, merged[-1][1])
+        else:
+            merged.append([start, end])
+    if len(merged) == 1 and not (text[:merged[0][0]] + text[merged[0][1]:]).strip():
+        return [[0, len(text)]]
+    return merged
+
+
+def reserved(records, uses):
+    """A copy in the record cannot become a new, less restricted source of the same words."""
+    held = defaultdict(list)
+    for use in uses:
+        if not use["length"]:
+            continue
+        key, field = use["target_id"], use["field"]
+        text = records[key][field] or ""
+        if text:
+            held[key, field].append([use["offset"], use["offset"] + use["length"]]
+                                    if adopted(use, text) else [0, len(text)])
+    return held
 
 
 def rewritten(use, text):

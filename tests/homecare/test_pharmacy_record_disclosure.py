@@ -2,6 +2,7 @@
 import pytest
 
 import homecare_api
+import homecare_memos
 import homecare_document_pipeline as pipeline
 import homecare_visits
 import pharmacy_hearing_evidence as evidence
@@ -159,3 +160,34 @@ def test_disclosure_impacts_distinguish_sentences_and_replay_the_pinned_edition(
     rows = impacts(TEXT)
     assert {r["fact_id"] for r in rows} == {args[-1], second}
     assert len(rows) == 2 and all(r["restricted"] and not r["uncertain"] for r in rows)
+
+
+def test_record_adoption_cannot_be_reclassified_to_add_another_recipient(world):
+    from homecare_store import transaction
+    from pharmacy_records_reports import confirm_tx
+
+    visit = world.visit()
+    db, actor, patient, key = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    world.coverage()
+    homecare_memos.add(db, key, QUOTE, actor=actor)
+    memo, = sources(db, patient, key)["sources"]
+    fact, = post(db, actor, patient, key, facts=[select(memo, 0, len(QUOTE), purposes=["record", "doctor"])])
+    before, extra = "合成の別の記載🌱", "合成の内部加筆"
+    row = world.record(visit, confirm=False, consultation=before)
+    save(db, choice(db, (actor, patient, key, fact), "record", "consultation", end=len(QUOTE), addition=extra))
+    with transaction(db):
+        confirm_tx(db, kit.REGISTRY, row["record_id"], expected_version=2, actor=actor)
+    original = next(s for s in sources(db, patient, key)["sources"] if s["field"] == "consultation")
+    start = len(before) + 1
+    assert original["body"] == "\n".join((before, QUOTE, extra))
+    assert original["reserved"] == [[start, len(original["body"])]]
+    for a, b in ((start, start + len(QUOTE)), (0, start + 1), (start + len(QUOTE) + 1, len(original["body"]))):
+        copy = select(original, a, b, purposes=["record", "care_manager"])
+        with pytest.raises(Conflict, match="version_conflict"):
+            post(db, actor, patient, key, facts=[copy])
+    separate = select(original, 0, len(before), purposes=["record", "care_manager"])
+    with pytest.raises(Conflict, match="version_conflict"):
+        post(db, actor, patient, key, facts=[separate, copy])
+    assert db.execute("SELECT count(*) FROM pharmacy_hearing_facts").fetchone()[0] == 1
+    ident, = post(db, actor, patient, key, facts=[separate])
+    assert ident != fact

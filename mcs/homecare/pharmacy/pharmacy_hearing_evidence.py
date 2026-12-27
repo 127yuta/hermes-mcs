@@ -15,11 +15,7 @@ RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
 
 
 def record_uses(db, key):
-    if not table_exists(db, "pharmacy_hearing_uses"):
-        return []
-    rows = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE purpose='record' AND target_id=? AND status='saved' "
-                      "ORDER BY offset DESC", (key,)).fetchall()
-    return sorted(spans.current(db, rows), key=lambda u: -u["offset"])
+    return spans.record_uses(db, [key])
 
 
 def review_record(db, row, values, removed):
