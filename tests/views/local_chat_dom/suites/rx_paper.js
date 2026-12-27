@@ -68,6 +68,7 @@ async function receiptToPrescription() {
 module.exports.push(whenPharmacy(collected("receipt to new prescription", receiptToPrescription)));
 
 async function receiptFillGuards() {
+  const {document} = require("../runtime"), active = document.activeElement;
   const h = require("../rx_support").rxWorkspaceHarness();
   try {
     h.model.mode = "patients";
@@ -103,13 +104,17 @@ async function receiptFillGuards() {
       if (change === "patient") h.model.patient = 2;
       if (change === "actor") h.model.actor = null;
       const before = header(form);
+      const date = form.querySelector('[name="issued_on"]');
+      if (change === "version") date.focus();
       finish({items: change === "cancelled" ? [] : [change === "version" ? {...receipt, version: 5} : receipt]});
       await settle();
       assert.deepEqual(header(form), before, change);
+      if (change === "version") assert.equal(document.activeElement, date);
+      if (change === "cancelled") assert.match(document.activeElement.textContent, /受取が変わった/);
       Object.assign(h.model, {patient: 1, actor: 1});
     }
     assert.deepEqual(h.posts, []);
-  } finally {h.restore();}
+  } finally {document.activeElement = active; h.restore();}
 }
 module.exports.push(whenPharmacy(collected("receipt fill guards", receiptFillGuards)));
 

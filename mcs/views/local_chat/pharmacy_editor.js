@@ -519,7 +519,11 @@ function rxReceiptReference(row, fields, canUse, edits) {
     const item = data?.items?.length === 1 && data.items[0];
     if (!item || ["patient_id", "receipt_id", "version", "received_at", "channel", "issued_on", "institution", "prescriber"]
         .some(key => (item[key] ?? null) !== (row[key] ?? null))) {
-      panel.replaceChildren(el("p", "受取が変わった可能性があります。未入力の処方箋を読み直してください。", "hc-caution", {role: "status"}));
+      const follow = document.activeElement === use;
+      const warning = el("p", "受取が変わった可能性があります。「未入力の処方箋」の表示を更新してください。", "hc-caution",
+        {role: "status", tabIndex: -1});
+      panel.replaceChildren(warning);
+      if (follow) warning.focus();
       return;
     }
     const names = ["institution", "prescriber"];

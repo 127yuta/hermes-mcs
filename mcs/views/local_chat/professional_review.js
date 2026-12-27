@@ -93,7 +93,7 @@ function professionalDecision(item, ctx, phoneOnly = false) {
     }
     actions.submit({op: "patient-professional.review", body: review.collect ? choice => choice : body,
       verify: result => result.done === true, review, cancelFocus: check,
-      staleNotice: "登録や確認状況が変わりました。最新の内容を読み直してください。",
+      staleNotice: "登録や確認状況が変わりました。表示を更新してください。",
       saved: "「" + label + "」を記録しました。" + reminder}, {guard: ctx.active});
   };
   actions.controls.append(el("label", "確認結果", "hc-field", select), target, check);
@@ -225,7 +225,7 @@ function prepareProfessionalCalls(phones, patientId, mcs, active, current, reloa
     const number = link.textContent;
     const check = el("button", number, "text-button", {type: "button", "aria-label": number + " の発信先を確認"});
     const status = el("span", null, "state-note", {role: "status", hidden: true});
-    const refresh = el("button", "番号を読み直す", "text-button", {type: "button", hidden: true, onclick: reload});
+    const refresh = el("button", "番号の表示を更新する", "text-button", {type: "button", hidden: true, onclick: reload});
     link.before(check, status, refresh);
     link.hidden = true;
     let pending = 0, expiry;

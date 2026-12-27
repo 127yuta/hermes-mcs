@@ -1254,10 +1254,10 @@ function teamDirectory(current, active) {
     }
     const revision = data.page_revision;
     if ((offset || data.more) && (typeof revision !== "string" || !revision)) {
-      return problem("一覧の更新状況を確認できません。先頭から読み直してください。", () => load(organization, 0));
+      return problem("一覧の更新状況を確認できません。一覧を更新してください。", () => load(organization, 0));
     }
     if (offset && revision !== previousRevision) {
-      return problem("連携先の一覧が変わりました。先頭から読み直してください。", () => load(organization, 0));
+      return problem("連携先の一覧が変わりました。一覧を更新してください。", () => load(organization, 0));
     }
     const until = Math.min(data.valid_until * 1000, start + data.valid_for_seconds * 1000);
     const expire = () => problem("連携先の表示期限が切れました。");
