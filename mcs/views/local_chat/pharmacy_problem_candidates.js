@@ -2,14 +2,16 @@
 // These are references for manual selection, not proposed edits or medication instructions.
 function problemCandidates(patient, problem, refresh, current, types, original) {
   let kind = "post", offset = 0;
-  const panel = pharmacyReadPanel(patient, "課題に関連する候補と保留分", async (reload, active) => {
+  const panel = pharmacyReadPanel(patient, "課題に関連する候補と保留分", async (reload, active, summary) => {
     const valid = () => active() && current() && wishAccess();
     if (!valid()) return el("p", "ログインした薬剤師が確認できます。", "hc-quiet");
     const query = {problem: problem.problem_id, version: problem.version, kind, offset};
     const readCandidate = async values => {
       const data = await api("hc/pharmacy/problem-candidates", {patient, ...query, ...values});
-      if (!valid() || data.patient_id !== patient || data.problem_id !== problem.problem_id ||
-          data.problem_version !== problem.version) throw new Error();
+      if (!valid()) throw new Error(WRITE_GUARD_MOVED);
+      if (data.patient_id !== patient) throw Object.assign(new Error(), {code: "bad_scope"});
+      if (data.problem_id !== problem.problem_id || data.problem_version !== problem.version)
+        throw Object.assign(new Error(), {code: "version_conflict"});
       return data;
     };
     const data = await readCandidate({});
@@ -36,19 +38,32 @@ function problemCandidates(patient, problem, refresh, current, types, original) 
         row.source.row_key && kind === "prescription" && "処方" + row.source.source_id + "・" + row.source.row_key + "行目"].filter(Boolean).join(" ・ ");
       const detail = el("details", null, "rx-record", el("summary", null, "hc-note", el("strong", title),
         el("p", row.excerpt || "原文で確認してください。", "hc-note")), el("p", row.reasons.join(" ・ "), "hc-quiet"));
-      detail.append(pharmacyReadPanel(patient, "原文を確認", async () => {
+      const source = pharmacyReadPanel(patient, "原文を確認", async () => {
         const found = await readCandidate({key: row.key});
-        if (!valid() || found.key !== row.key || found.source.kind !== kind ||
+        if (!found.source || found.key !== row.key || found.source.kind !== kind ||
             found.source.source_id !== row.source.source_id || found.source.source_version !== row.source.source_version ||
-            found.source.row_key !== row.source.row_key) throw new Error();
+            found.source.row_key !== row.source.row_key) throw Object.assign(new Error(), {code: "version_conflict"});
         return original(found.source, patient);
-      }, {current: valid}));
+      }, {current: valid});
+      source.onReferenceInvalid = error => {
+        if (!valid() || !source.isConnected) return;
+        summary.focus();
+        if (pharmacyReferenceDenied(error)) {
+          panel.refreshActorRead();
+          summary.textContent = "課題に関連する候補を表示できません。閲覧権限を確認してください。";
+          return;
+        }
+        // Retire the rejected excerpt and its decision before checking for other unsaved work.
+        detail.remove();
+        if (!preserveEditors(box, reload, "課題に関連する候補")) return reload();
+      };
+      detail.append(source);
       const options = {"": "選択してください", ...labels};
       if (row.held) delete options.hold;
       if (row.blocked) delete options.adopt;
       detail.append(clinicalReferenceForm(patient, {
         label: "判断を記録", op: "problem.decide", spec: [["decision", "この課題との関係（必須）", "select", options]],
-        reload: record => record.decision === "adopt" ? refresh() : reload(), valid,
+        reload: record => record.decision === "adopt" ? refresh() : reload(), valid: () => valid() && detail.isConnected,
         draftKey: [problem.problem_id, problem.version, row.key, row.version],
         verify: record => record.candidate_key === row.key && record.version === row.version + 1 &&
           record.problem_id === problem.problem_id && record.problem_version === problem.version,

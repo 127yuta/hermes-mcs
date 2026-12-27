@@ -37,3 +37,53 @@ async function chooseReference() {
   } finally {view.remove(); h.restore();}
 }
 module.exports = [whenPharmacy(collected("1580 holds a single fact without deciding the other", chooseReference))];
+
+async function invalidCandidate() {
+  for (const code of ["project_not_allowed", "version_conflict"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const view = sandbox.problemCandidates(1, {problem_id: 6, version: 3}, () => {}, () => true, {post: "投稿"}, sandbox.problemOriginal);
+    document.body.append(view);
+    try {
+      let stale = false, reject;
+      const second = {...item, excerpt: "合成の旧抜粋"};
+      h.answers[route] = params => {
+        if (!params.offset) return {...sample, more: true};
+        assert.equal(params.offset, 25);
+        if (!params.key) return {...sample, items: [stale ? {...item, key: "3".repeat(64), excerpt: "合成の新版"} : second]};
+        if (stale) throw Object.assign(new Error(), {code, status: code === "project_not_allowed" ? 403 : 409});
+        return new Promise((_, fail) => {reject = fail;});
+      };
+      view.open = true;
+      await view.ontoggle();
+      const byText = name => view.querySelectorAll("button").find(b => b.textContent === name);
+      await byText("次の候補").onclick();
+      await settle();
+      const child = view.querySelector(".review-evidence");
+      const old = view.querySelector("form");
+      assert.match(content(view), /合成の旧抜粋/);
+      child.open = true;
+      const slow = child.ontoggle();
+      child.open = false; await child.ontoggle();
+      stale = true;
+      child.open = true; await child.ontoggle();
+      await settle();
+      assert.doesNotMatch(content(view), /合成の旧抜粋/);
+      assert.equal(view.querySelectorAll("form").includes(old), false);
+      reject(Object.assign(new Error(), {code: "project_not_allowed"}));
+      await slow;
+      old.querySelector("select").value = "hold";
+      await old.onsubmit({preventDefault() {}});
+      assert.deepEqual(h.posts, []);
+      assert.equal(document.activeElement, view.querySelector("summary"));
+      if (code === "project_not_allowed") {
+        assert.equal(view.querySelector("form"), null);
+        assert.match(content(view), /閲覧権限/);
+      } else {
+        assert.match(content(view), /合成の新版/);
+        assert.equal(h.reads.at(-1)[1].offset, 25);
+        assert.ok(byText("前の候補"));
+      }
+    } finally {view.remove(); h.restore();}
+  }
+}
+module.exports.push(whenPharmacy(collected("1580 2頁目の原文拒否・版変更で抜粋と旧判断を無効化する", invalidCandidate)));
