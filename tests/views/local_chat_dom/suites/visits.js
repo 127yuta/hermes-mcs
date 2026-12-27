@@ -1502,6 +1502,23 @@ async function checkVisitActualTimesForm() {
     const hidden = actualField(other, "actual_start_time").closest(".visit-actual");
     assert.equal(hidden.hidden, true, "a planned visit's form hides the actual times");
     const status = actualField(other, "status");
+    const overnight = actualField(other, "actual_end_next_day"), kind = actualField(other, "kind");
+    assert.notEqual(overnight.getAttribute("data-draft-choice"), null);
+    const changes = new Map([[status, "done"], [kind, "pharmacy.home_visit"], [overnight, true]]);
+    for (const name of ["actual_start_time", "actual_end_time", "actual_end_next_day"]) {
+      const rule = actualField(other, name).draftEnabledBy;
+      assert.equal(rule.select, status);
+      assert.equal(rule.container, hidden);
+      assert.equal(rule.allows(changes), true);
+    }
+    const hc = run("hc");
+    hc.meta.done_requires = {"pharmacy.home_visit": ["pharmacist"]};
+    hc.meta.write_level = "clinical_confirm";
+    assert.equal(other.draftAccept(changes), false, "the restored kind needs its own qualification");
+    hc.staff[0].qualifications = ["pharmacist"];
+    assert.equal(other.draftAccept(changes), true);
+    assert.equal(other.draftAccept(new Map([[overnight, true]])), false, "no actual times on a planned visit");
+    assert.equal(hidden.disabled, true, "preflight does not enable the fields");
     status.value = "done"; status.listeners.change({target: status});
     assert.equal(hidden.hidden, false, "choosing 実施 shows them");
     const review = run("reviewPatientVisit");

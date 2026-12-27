@@ -256,8 +256,8 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     invalid: "入力途中の値があるため一時保存を待っています。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
     conflict: "別の画面で下書きが変わりました。この入力は一時保存していません。",
-    unknown: "一時保存の結果を確認できません。入力を残したまま、通常の保存をお使いください。",
-    error: "下書きを取得できません。入力後は通常の保存をお使いください。",
+    unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
+    error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
   };
   function begin() {
     if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
@@ -302,7 +302,9 @@ function bindEditorDraft(form, identity, permitted = () => true) {
         restore.disabled = discard.disabled = true;
         const verified = await stream.verify();
         restore.disabled = discard.disabled = false;
-        if (!verified || !restore.isConnected || composing) return;
+        if (!restore.isConnected) return;
+        if (!sameOwner()) return display("担当や表示範囲が変わったため復元を止めました。");
+        if (!verified || composing) return;
         const values = applicable();
         const refuse = () => display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
         if (!values || changes().length) return refuse();
@@ -327,7 +329,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
         display("入力欄が変わりました。通常の保存をお使いください。");
         return;
       }
-      if (fields.some(f => f.validity?.badInput)) return stream.pause();
+      if (fields.some(f => f.validity?.badInput || f.draftInvalid?.())) return stream.pause();
       const values = changes();
       if (values.length) stream.change(JSON.stringify(values));
       else stream.clear();
