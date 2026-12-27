@@ -126,7 +126,11 @@ def _inquiries(db, rx, digest):
             scope, saved = row["reflected_scope"], row["reflected_version"]
             reasons, group = _compare(rx, row["prescription_digest"], row["prescription_digest"] != digest)
         else:
-            reasons, group = _compare(rx, None, False, cancelled=row["status"] == "withdrawn")
+            saved = row["sent_prescription_version"] if row["sent_at"] else None
+            reasons, group = _compare(rx, saved, saved != rx["version"], cancelled=row["status"] == "withdrawn")
+            if reasons == ["changed"]:
+                # A newer edition need not change dispensing content.
+                reasons = ["sent_edition"]
         yield _row("inquiry", row["inquiry_id"], row["version"], row["updated_at"], saved, reasons, group,
                    roles=roles, status=row["status"], reflected_scope=scope)
 
@@ -135,7 +139,8 @@ def _links(db, rx):
     patient, key = rx["patient_id"], rx["prescription_id"]
     for row in db.execute(
             "SELECT prescription_id,version,updated_at,voided_at FROM pharmacy_prescriptions "
-            "WHERE patient_id=? AND (prescription_id=? OR superseded_by=?)", (patient, rx["superseded_by"], key)):
+            "WHERE patient_id=? AND (prescription_id=? OR superseded_by=?) AND void_kind IS NOT 'wrong_patient'",
+            (patient, rx["superseded_by"], key)):
         relation = "successor" if row["prescription_id"] == rx["superseded_by"] else "predecessor"
         yield _row("prescription", row["prescription_id"], row["version"], row["updated_at"], None,
                    [relation], "history", voided=row["voided_at"] is not None)
@@ -176,14 +181,18 @@ def _observations(db, rx):
         yield row, entry
 
 
-def _problems(db, rx):
+def _problems(db, rx, links):
     patient, key = rx["patient_id"], rx["prescription_id"]
     refs = [dict(r) for r in db.execute(
         "SELECT l.*,p.title,p.status,p.assessment,p.version AS problem_version "
         "FROM pharmacy_problem_links l JOIN pharmacy_problems p USING(problem_id) "
-        "WHERE p.patient_id=? AND l.kind='prescription' AND l.source_id=? AND l.removed_at IS NULL", (patient, key))]
-    for link, (source, changed) in zip(refs, problem_sources.resolve(db, patient, None, refs)):
-        saved = int(link["source_version"]) if link["source_version"].isdecimal() else None
+        "WHERE p.patient_id=? AND l.kind='prescription' AND l.source_id=?", (patient, key))]
+    for link in refs:
+        link["saved_version"] = int(link["source_version"]) if link["source_version"].isdecimal() else None
+        links.setdefault(link["problem_id"], []).append(link)
+    live = [link for link in refs if link["removed_at"] is None]
+    for link, (source, changed) in zip(live, problem_sources.resolve(db, patient, None, live)):
+        saved = link["saved_version"]
         reasons, group = _compare(rx, saved, bool(changed))
         if not source and not changed and not rx["voided_at"]:
             reasons, group = ["missing"], "unknown"
@@ -214,13 +223,14 @@ def _interventions(db, rx, uses):
             yield row, event
 
 
-def _plans(db, rx, ctx, rows, uses):
+def _plans(db, rx, ctx, links, uses):
     # A plan follows a goal's explicitly chosen use or the evidence attached to its chosen problem at that time.
-    links = [row for row in rows if row["kind"] == "problem"]
     if not uses and not links:
         return
     for goal in goals.history_for_impact(db, rx["patient_id"], ctx):
-        anchors = [link for link in links if link["problem_id"] == goal["problem_id"] and link["at"] <= goal["created_at"]]
+        anchors = [link for link in links.get(goal["problem_id"], ())
+                   if link["created_at"] <= goal["created_at"]
+                   and (link["removed_at"] is None or goal["created_at"] < link["removed_at"])]
         if use := uses.get((goal["use_id"], goal["use_version"])):
             anchors.append(use)
         if not anchors or not goal["plan"]:
@@ -236,9 +246,9 @@ def _plans(db, rx, ctx, rows, uses):
 
 
 def _clinical(db, rx, ctx, rows, params, gaps):
-    selected, uses = {}, {}
-    for kind, entries in (("home", _observations(db, rx)), ("problem", _problems(db, rx)),
-                          ("intervention", _interventions(db, rx, uses)), ("plan", _plans(db, rx, ctx, rows, uses))):
+    selected, uses, links = {}, {}, {}
+    for kind, entries in (("home", _observations(db, rx)), ("problem", _problems(db, rx, links)),
+                          ("intervention", _interventions(db, rx, uses)), ("plan", _plans(db, rx, ctx, links, uses))):
         try:
             for row, detail in entries:
                 rows.append(row)
@@ -318,7 +328,7 @@ def _detail(db, rx, row, ctx, selected):
 def read(db, params, ctx):
     """Read one snapshot. Recheck the requested prescription and the entire ordering on page changes."""
     rx = prescription_for(db, params, ctx)
-    if record_id(params.get("version")) != rx["version"]:
+    if rx["void_kind"] == "wrong_patient" or record_id(params.get("version")) != rx["version"]:
         raise Conflict("version_conflict")
     digest = dispensing.content_digest(rx)
     rows = [*_orders(db, rx), *_uses(db, rx, digest), *_inquiries(db, rx, digest), *_links(db, rx)]

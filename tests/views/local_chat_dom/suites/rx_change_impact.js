@@ -96,7 +96,24 @@ async function correctedVisit() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function originalInquiry() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {...item, kind: "inquiry", roles: ["original"], status: "partial", reasons: ["sent_edition"]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      current: {...ref, name: "現在の薬"}, saved: {...ref, version: 1, name: "伝達時の薬"}}} : {...page, items: [row]};
+    await open(panel);
+    assert.match(content(panel), /照会元.*伝達時は第1版/s);
+    assert.doesNotMatch(content(panel), /一部反映/);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /当時の処方.*伝達時の薬.*現在の処方.*現在の薬/s);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1586 transmitted edition belongs to the original prescription", originalInquiry)),
   whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),
   whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),
   whenPharmacy(collected("1586 two steps to the original order and prescription", orderEvidence)),

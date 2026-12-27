@@ -278,3 +278,54 @@ def test_goal_keeps_its_original_use_as_the_only_prescription_link(db):
     assert not any(r["kind"] == "intervention" and r["id"] == use["outcome_id"] for r in result["items"])
     detail = w.read("change-impact", prescription=key, version=2, detail="plan", id=plan["id"], revision=result["revision"])
     assert detail["detail"]["plan"]["use_id"] == use["outcome_id"]
+
+
+def test_transmitted_and_partly_reflected_prescriptions_keep_their_own_editions(case):
+    db, actor, patient, key, _, write, read = case
+    other = rx.create(db, {"patient_id": patient, "issued_on": DAY, "institution": "合成別院", "lines": _lines()}, actor=actor)
+    destination = other["prescription_id"]
+    inquiry = _proposal(write, patient, key)
+    write("inquiry.send", id=inquiry, expected_version=1, sent_at=DAY + "T10:00")
+    write("inquiry.answer", id=inquiry, expected_version=2, answered_at=DAY + "T11:00", answer="1剤だけ変更",
+          answer_source="合成の電話")
+    write("inquiry.resolve", id=inquiry, expected_version=3, status="partial", reflected_prescription_id=destination,
+          prescription_version=1, reflected_scope="合成薬A錠5mgのみ")
+    rx.update(db, key, dict(lines=_lines()[::-1], prep_groups=[], mixes=[]), expected_version=1, actor=actor)
+    original = read(2)
+    item, = original["items"]
+    assert item["roles"] == ["original"] and not item["reflected_scope"]
+    assert item["saved_version"] == 1 and item["group"] == "review" and item["reasons"] == ["sent_edition"]
+    detail = read(2, detail="inquiry", id=inquiry, revision=original["revision"])["detail"]
+    assert detail["saved"]["version"] == detail["inquiry"]["sent_prescription_version"] == 1
+    assert detail["saved"]["prescription_id"] == key and detail["saved"]["lines"][0]["drug_name"] == "合成薬A錠5mg"
+    reflected, = read(prescription=destination)["items"]
+    assert reflected["roles"] == ["reflected"] and reflected["reflected_scope"] == "合成薬A錠5mgのみ"
+    assert reflected["group"] == "history"
+    rx.void(db, key, "wrong_patient", "合成の取り違え", expected_version=2, actor=actor)
+    with pytest.raises(ValueError, match="version_conflict"):
+        read(3)
+
+
+def test_goal_keeps_only_the_prescription_link_effective_when_it_was_recorded(db):
+    from wish_testkit import GoalWorld
+
+    w = GoalWorld(db)
+    key = rx.create(db, dict(patient_id=w.patient, issued_on=DAY, lines=[line(days=7)]), actor=w.actor)["prescription_id"]
+    w.goal(goal="根拠を結ぶ前の目標")
+    w.problem = w.save("problem.link", id=w.problem["problem_id"], expected_version=w.problem["version"],
+                       patient_id=w.patient, relation="prescription",
+                       source=dict(kind="prescription", source_id=key, row_key=1, source_version="1"))
+    w.scope.update(version=w.problem["version"])
+    original = w.goal()
+    link = db.execute("SELECT link_id FROM pharmacy_problem_links WHERE problem_id=?", (w.problem["problem_id"],)).fetchone()[0]
+    w.problem = w.save("problem.unlink", id=w.problem["problem_id"], expected_version=w.problem["version"],
+                       patient_id=w.patient, link_id=link, expected_link_version=1)
+    w.scope.update(version=w.problem["version"])
+    w.goal(goal="根拠を外した後の目標")
+    rx.update(db, key, dict(lines=[line(days=8)], mixes=[], prep_groups=[]), expected_version=1, actor=w.actor)
+    before = db.total_changes
+    result = w.read("change-impact", prescription=key, version=2)
+    row, = result["items"]
+    assert row["kind"] == "plan" and row["id"] == original and row["group"] == "review" and row["saved_version"] == 1
+    detail = w.read("change-impact", prescription=key, version=2, revision=result["revision"], detail="plan", id=original)
+    assert detail["detail"]["plan"]["stale"] and db.total_changes == before

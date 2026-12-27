@@ -49,14 +49,16 @@ const RX_IMPACT_KIND = {order: "調剤指図", residual: "残薬の活用", inqu
   document: "訪問報告書", draft: "訪問報告書の下書き"};
 const RX_IMPACT_WHY = {changed: "処方の内容が変わりました", voided: "処方は取消済み", unrecorded: "当時の内容を照合できません",
   same: "処方の内容は一致", missing: "元の記録を照合できません", cancelled: "取消済み", remand: "差し戻し",
+  sent_edition: "伝達後に処方の版が変わりました",
   target_cancelled: "関連する記録は取消済み", basis: "関連する根拠に変更あり", successor: "差し替え後の処方", predecessor: "差し替え前の処方"};
 const RX_IMPACT_STEP = {input: "入力", packaging: "一包化", audit: "監査", stapling: "ホチキス止め", set: "セット"};
 
 function rxImpactLabel(row) {
   const step = row.kind === "order" && (row.status === "ready" ?
     (row.ready ? "セット済み" : "変更前にセット") : RX_IMPACT_STEP[row.step]);
-  const target = row.kind === "inquiry" && (row.status === "partial" ? "一部反映" :
-    row.roles.includes("reflected") ? "反映先" : "照会元");
+  const reflected = row.kind === "inquiry" && row.roles.includes("reflected");
+  const target = row.kind === "inquiry" && [row.roles.includes("original") && "照会元",
+    reflected && (row.status === "partial" ? "一部反映先" : "反映先")].filter(Boolean).join("・");
   const attached = row.kind === "home" ? homeObservationText(row) :
     row.kind === "intervention" ? OUTCOME_LABEL[row.stage] : row.kind === "plan" ? "計画" + row.plan_id + "・第" + row.plan_version + "版" : "";
   const document = row.document_id && [row.recipient, row.confirmed_version &&
@@ -67,7 +69,8 @@ function rxImpactLabel(row) {
     row.target_version ? "関連付け時は第" + row.target_version + "版" : "関連付け時の版は不明",
     row.live_version && row.target_version !== row.live_version && "現在は第" + row.live_version + "版"].filter(Boolean).join("　");
   return [RX_IMPACT_KIND[row.kind], step, target, attached, document, cause, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
-    row.saved_version && "第" + row.saved_version + "版を参照", row.position && row.position + "行目"].filter(Boolean).join("　");
+    row.saved_version && (row.kind === "inquiry" ? (reflected ? "反映時は" : "伝達時は") : "") + "第" + row.saved_version + "版を参照",
+    row.position && row.position + "行目"].filter(Boolean).join("　");
 }
 
 function rxImpactDocument(area, item, detail, patient, current, reload) {
