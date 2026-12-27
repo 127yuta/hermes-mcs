@@ -157,6 +157,33 @@ function checkVisitChoices() {
   button(area, "適切").click();
   assert.equal(input.value, "");
   assert.equal(choices.storage, undefined);
+  // A second paragraph can repeat a label. Neither occurrence is safe to delete automatically.
+  for (const text of ["適切\n\n合成の追記\n適切", "適切\n合成の追記\n\n適切"]) {
+    const field = document.createElement("textarea"), codes = {};
+    field.maxLength = 500;
+    const controls = render("storage", "保管", field, data, codes);
+    button(controls, "前回と同じ").click();
+    field.value = text;
+    field.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    assert.equal(codes.storage, undefined);
+    assert.match(content(controls), /文を残して選択を外しました/);
+    button(controls, "適切").click();
+    assert.equal(field.value, text);
+    assert.equal(codes.storage, undefined);
+    assert.equal(button(controls, "適切").getAttribute("aria-pressed"), "false");
+    field.value = "合成の追記\n適切";
+    field.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    button(controls, "適切").click();
+    assert.equal(field.value, "合成の追記\n適切");
+    assert.equal(codes.storage, undefined);
+  }
+  const reopened = document.createElement("textarea"), restored = {};
+  reopened.maxLength = 500;
+  reopened.value = "適切\n合成の追記\n適切";
+  const duplicate = render("storage", "保管", reopened, {...data, choices: {storage: ["proper"]}}, restored);
+  assert.equal(restored.storage, undefined);
+  button(duplicate, "散在している").click();
+  assert.equal(reopened.value, "適切\n合成の追記\n適切\n散在している");
   const condition = render("condition_change", "体調", input, data, choices);
   assert.equal(button(condition, "前回と同じ"), null);
   button(condition, "変化あり").click();

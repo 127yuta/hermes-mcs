@@ -6,8 +6,14 @@ function pharmacyChoiceSignature(choices) {
 // Codes describe taps only. Never infer them from a clinician's prose or copy that prose from another visit.
 function pharmacyChoiceField(key, title, input, data, choices) {
   const options = data.fields[key];
+  // With two matching paragraphs there is no way to identify the line added by the button.
+  const uniqueLine = (lines, label) => {
+    const index = lines.indexOf(label);
+    return index === lines.lastIndexOf(label) ? index : -1;
+  };
+  const initial = input.value.split("\n");
   const selected = new Set((data.choices[key] || []).filter(code =>
-    options.some(item => item.code === code && input.value.split("\n").includes(item.label))));
+    options.some(item => item.code === code && uniqueLine(initial, item.label) >= 0)));
   const conflicts = data.conflicts?.[key] || [];
   // Keep previously saved prose intact, but don't select contradictory labels from an older editor.
   for (const code of conflicts.filter(pair => pair.every(code => selected.has(code))).flat()) selected.delete(code);
@@ -29,7 +35,7 @@ function pharmacyChoiceField(key, title, input, data, choices) {
       return;
     }
     for (const item of remove) {
-      const index = lines.lastIndexOf(item.label);
+      const index = uniqueLine(lines, item.label);
       if (index >= 0) lines.splice(index, 1);
     }
     for (const item of options) if (next.has(item.code) && !lines.includes(item.label)) lines.push(item.label);
@@ -45,8 +51,13 @@ function pharmacyChoiceField(key, title, input, data, choices) {
     message.textContent = notice;
   };
   input.addEventListener("input", () => {
-    for (const item of options) if (!input.value.split("\n").includes(item.label)) selected.delete(item.code);
+    const lines = input.value.split("\n");
     message.textContent = "";
+    for (const item of options) {
+      if (!selected.has(item.code) || uniqueLine(lines, item.label) >= 0) continue;
+      selected.delete(item.code);
+      if (lines.includes(item.label)) message.textContent = "同じ文が複数あるため、文を残して選択を外しました。";
+    }
     sync();
   });
   for (const {code, label} of options) {

@@ -19,7 +19,10 @@ async function withChecklist(test, {record = null, choiceData = null, extras = {
     hc.actor = 1;
     hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}};
     // ``ledger`` is what a read after a lost answer finds: undefined fails the read.
-    sandbox.api = async () => {
+    sandbox.api = async route => {
+      if (route === "hc/pharmacy/visit-choices" && h.ledger) {
+        return {patient_id: 4, visit_id: 3, visit_version: VISIT.version, record_version: h.ledger.version, choices: h.choices};
+      }
       if (h.ledger === undefined) throw new Error("合成の読取り失敗");
       return {records: h.ledger ? [h.ledger] : []};
     };
@@ -153,7 +156,7 @@ async function checkRefusedAndLostSaves() {
       h.type("support", "合成の支援", "change");
       await runTimers();
       assert.match(h.status(), text);
-      assert.ok(button(h.list, "画面を読み直す"));
+      assert.ok(button(h.list, "画面を更新する"));
       assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled), "the input stays to be read, not to be sent");
       assert.equal(h.field("support").value, "合成の支援");
       h.type("support", "合成の支援 2", "change");
@@ -343,6 +346,61 @@ async function checkLostAnswerIsReadBack() {
   });
 }
 
+// A matching record and taps cannot prove whose candidate decisions the audit recorded.
+async function checkLostCandidateProvenance() {
+  const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown"});};
+  const choiceData = {fields: {}, choices: {}, single: [], conflicts: {}};
+  const before = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2, leftover_none: 0};
+  for (const record of [null, before]) {
+    await withChecklist(async h => {
+      h.choices = {};
+      h.answer = lost;
+      h.decision = record ? {request: 3, fields: {guidance: "rejected"}} :
+        {request: 2, fields: {guidance: "accepted"}, inserted: true};
+      const guidance = record ? "" : "合成の候補";
+      h.ledger = {...before, version: record ? 6 : 1, guidance};
+      h.type("guidance", guidance);
+      await runTimers();
+      assert.deepEqual(h.posts[0][1].inference_request, [h.decision]);
+      assert.doesNotMatch(h.status(), /下書き保存済み/);
+      assert.match(h.status(), /出典と採否/);
+      assert.ok(button(h.list, "画面を更新する"));
+      assert.equal(h.field("guidance").value, guidance);
+      await h.list.saveNow();
+      assert.equal(h.posts.length, 1);
+      assert.ok(sandbox.hasEditors(h.host));
+      assert.equal(h.list.dataset.unsaved, "true");
+    }, {record, choiceData});
+  }
+  // A change back to the initial text while offline does not resolve the earlier send.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.decision = {request: 2, fields: {guidance: "accepted"}};
+    h.type("guidance", "合成の候補");
+    await runTimers();
+    h.decision = null;
+    h.type("guidance", "");
+    h.ledger = {...before, version: 6, guidance: "合成の候補"};
+    await h.list.saveNow();
+    assert.equal(h.posts.length, 1);
+    assert.match(h.status(), /出典と採否/);
+    assert.ok(sandbox.hasEditors(h.host));
+  }, {record: before});
+  // When the old version is still present, the guarded retry retains the decision.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.ledger = before;
+    h.decision = {request: 4, fields: {guidance: "edited"}};
+    h.type("guidance", "合成の修正");
+    await runTimers();
+    h.answer = null;
+    await button(h.list, "もう一度保存").onclick();
+    assert.deepEqual(h.posts[1], h.posts[0]);
+    assert.ok(!sandbox.hasEditors(h.host));
+    assert.match(h.status(), /下書き保存済み/);
+  }, {record: before, choiceData});
+}
+
 // Typing waits for a pause; a finished answer is saved at once. Another operator's hands never send this draft.
 async function checkWhenADraftIsSent() {
   await withChecklist(async h => {
@@ -384,4 +442,5 @@ module.exports = [
   whenPharmacy(collected("RC-6 checkCandidatesAreSavedWithTheirRequest", checkCandidatesAreSavedWithTheirRequest)),
   whenPharmacy(collected("RC-7 checkLostAnswerIsReadBack", checkLostAnswerIsReadBack)),
   whenPharmacy(collected("RC-8 checkWhenADraftIsSent", checkWhenADraftIsSent)),
+  whenPharmacy(collected("RC-9 checkLostCandidateProvenance", checkLostCandidateProvenance)),
 ];

@@ -117,7 +117,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     for (const set of sets) set.disabled = true;
     drafts.inert = true;
     say(text, true);
-    status.append(el("button", "画面を読み直す", "text-button", {type: "button",
+    status.append(el("button", "画面を更新する", "text-button", {type: "button",
       onclick: () => refreshAfterWrite(() => leaveEditors(root, reload), false)}));
     status.focus();
   }
@@ -136,9 +136,15 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first. Answers true
   // when it holds the write, null when the write never arrived, false when that is unknown or it holds something else.
   async function resolveDoubt() {
-    const {values, before, matches, kept, sentChoices} = doubt;
+    const {values, before, matches, kept, sentChoices, sentInference} = doubt;
     let found = await held();
     if (!root.isConnected) return false;
+    // A record read never includes the audit of candidate decisions. Identical text and choices on the next
+    // version may belong to another tablet. Keep the unresolved write marked even if the input was reverted.
+    if (sentInference && matches(found)) {
+      stop("候補の出典と採否を保存できたか確認できません。入力は残しています。再送せず、画面を更新してください。");
+      return false;
+    }
     // Another tablet may have saved identical prose without selecting the same answers.
     let sameChoices = true;
     if (sentChoices && found && matches(found)) {
@@ -161,7 +167,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
         [...fields.keys()].every(key => String(found[key] ?? "").trim() === values[key].trim())) return kept(found);
     // The version did not move, so the write never arrived; the ledger's version check guards the next attempt.
     if (before ? found?.record_id === before.record_id && found.version === before.version : found === null) return null;
-    stop("保存した内容が台帳の記録と一致しません。入力は残しています。画面を読み直して確かめてください。");
+    stop("保存した内容が台帳の記録と一致しません。入力は残しています。画面を更新して確かめてください。");
     return false;
   }
   // Answers whether the ledger now holds what the screen showed when the write began.
@@ -193,12 +199,12 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     } catch (error) {
       if (!root.isConnected) return false;
       if (error.code === "outcome_unknown") {
-        doubt = {values, before, matches, kept, sentChoices: body.choices};
+        doubt = {values, before, matches, kept, sentChoices: body.choices, sentInference: chosen.length > 0};
         const told = await resolveDoubt();
         if (told === null && root.isConnected) refused("保存できていません（応答がありませんでした）。入力は残しています。");
         return told === true;
       } else if (RECORD_WRITE_STALE.includes(error.code)) {
-        stop("記録がほかで変わったため保存していません。入力は残しています。画面を読み直してください。");
+        stop("記録がほかで変わったため保存していません。入力は残しています。画面を更新してください。");
       } else refused(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`);
       return false;
     }
@@ -215,7 +221,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     if (problem) {say("保存できていません。" + problem, true); return;}
     if (!hc.actor) {say(HC_ERRORS.actor_required, true); return;}
     if (hc.actor !== actor) {
-      stop("操作者が変わったため保存していません。入力は残しています。画面を読み直してください。");
+      stop("操作者が変わったため保存していません。入力は残しています。画面を更新してください。");
       return;
     }
     // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
