@@ -157,3 +157,39 @@ def test_unknown_day_stays_on_recording_day_outside_confirmed_count(db, events):
     data = _read(db, pid, recorded, recorded)
     assert data["summary"]["confirmed"] == 0 and data["summary"]["excluded"]["undated"] == 1
     assert not next(r for r in data["items"] if r["source"] == "outcome")["observed_at"]
+
+
+def test_comparison_uses_only_visible_courses_even_without_proposal_outcomes(db, monkeypatch):
+    import homecare_absences
+    import pharmacy_symptoms
+
+    actor, pid = kit.staff_and_patient(db)
+    homecare_links.link(db, pid, 11, actor=actor)
+    for day in ("2026-07-10", "2026-08-05"):
+        pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on=day, institution="合成の処方元",
+                                      lines=[line("合成の内服薬", days=14, started_on=day)]), actor=actor)
+    homecare_absences.create(db, dict(patient_id=pid, kind="hospital", started_on="2026-08-03",
+                                     ended_on="2026-08-05"), actor=actor)
+    monkeypatch.setattr(pharmacy_symptoms, "table_exists", lambda db, name: False)
+    data = _read(db, pid, "2026-08-01", "2026-08-07")
+    assert not data["uses_available"] and not data["items"]
+    plot = data["timeline"]
+    assert len(plot["prescriptions"]) == 1
+    assert plot["absences"][0]["kind"] == "hospital"
+    assert plot["rows"][0]["gaps"][0]["to"] == "2026-08-04"
+    assert plot["rows"][0]["items"][0]["start"] == "2026-08-05"
+    assert not ({"visits", "inquiries", "causes"} & set(plot))
+
+
+def test_two_routes_and_ambiguous_sources_never_merge_on_drug_name():
+    import pharmacy_symptoms
+
+    use = dict(kind="use", result="used", precision="day", day=DAY, source_kind="direct",
+               use_id=None, line_kind="prn", drug_name="合成薬")
+    rows = [use | detail for detail in (
+        dict(route="経口"), dict(route="舌下"), dict(line_kind="regular"), dict(drug_name=""),
+        dict(source_kind="unknown"), dict(precision="unknown"))]
+    for row in rows:
+        row["excluded"] = pharmacy_symptoms._exclude(row)
+    assert pharmacy_symptoms._aggregate(rows) == {
+        "confirmed": 2, "days": {DAY: 2}, "excluded": {"not_prn": 1, "unidentified": 1, "unknown": 1, "undated": 1}}

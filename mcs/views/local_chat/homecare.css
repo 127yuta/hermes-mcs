@@ -1483,6 +1483,13 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .problem-history.hc-table td { vertical-align: top; }
 [data-register-section="problems"] :is(button, input, select) { min-height: var(--size-44); }
 .problem-edit .record-actions { display: grid; gap: var(--space-12); }
+.symptom-comparison { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.symptom-comparison > header { position: sticky; top: var(--ledger-after-index, 0); z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); }
+.symptom-comparison > header p { margin-block: var(--space-4); }
+.symptom-comparison .period-fields { align-items: end; }
+.symptom-comparison .hc-table > tbody > tr > th { white-space: normal; vertical-align: top; width: 30%; }
+.symptom-comparison .hc-table > tbody > tr > td { vertical-align: top; }
+.symptom-comparison,
 .hc-section-body:has(> .visit-records),
 [data-register-section="problems"] > .hc-section-body,
 [data-register-section="cooperation"] > .hc-section-body { container: register-rows / inline-size; }
@@ -1492,6 +1499,9 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-10); padding: var(--space-8) var(--space-4); border-bottom: 1px solid var(--line); }
   .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
   .hc-table td.hc-none { display: none; }
+  .symptom-comparison .hc-table > tbody > tr > th { width: auto; padding: var(--space-6); border: 0; }
+  .symptom-comparison .hc-table > tbody > tr > th > div { display: flex; flex-wrap: wrap; gap: var(--space-6); }
+  .symptom-comparison .hc-table > tbody > tr,
   .problem-history.hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
   .problem-history .problem-heading { display: inline; font-weight: 600; margin-inline-end: var(--space-6); }
   .visit-records .hc-open > td:nth-child(n+3) { flex-basis: 100%; padding-block: 3px; }

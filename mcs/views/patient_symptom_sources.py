@@ -2,6 +2,7 @@
 from datetime import datetime
 
 from inference_dependency_loss import source_bindings
+from local_chat_vocabulary import ITEM_STATES, STATE_SOURCES
 import mcs_queries
 import patient_context_view
 import patient_post_matching
@@ -32,7 +33,8 @@ def _reports(db, project, evidence, start, end):
                          precision="day" if item["observed_day"] else "unknown", recorded_at=item["recorded_at"],
                          source="post", project_id=project, message_id=item["message_id"],
                          version=item["source_revision"], informant=item["profession"], text=item["text"],
-                         item=item["item"], values=item["values"], state=item["state"],
+                         item=item["item"], values=item["values"], state_label=ITEM_STATES.get(item["state"]),
+                         source_label=STATE_SOURCES.get(item["source_kind"]),
                          source_kind=item["source_kind"], observed_from=item["observed_from"],
                          certainty=item["certainty"], excluded=reason))
     return rows, state["outdated"] > 0 or not state["published"]

@@ -91,6 +91,19 @@ def _aggregate(rows):
             "excluded": dict(Counter(r["excluded"] for r in rows if r["excluded"]))}
 
 
+def _comparison(timeline, groups):
+    """Keep only the lines actually drawn, never the prior comparison or nearby visits."""
+    fields = ("position", "dose", "dosage", "total_quantity", "total_unit", "direction", "times")
+    courses = []
+    for course in timeline["prescriptions"]:
+        rid = course["prescription_id"]
+        lines = [{k: line.get(k) for k in fields} for line in course["lines"] if (rid, line["position"]) in groups]
+        if lines:
+            courses.append(dict(prescription_id=rid, institution=course.get("institution"),
+                                department=course.get("department"), lines=lines))
+    return {k: timeline[k] for k in ("rows", "absences", "today")} | {"prescriptions": courses}
+
+
 def read(db, params, ctx):
     """One scoped read. A detail request repeats that read and verifies the selected row before redisplay."""
     patient = record_id(params.get("patient"))
@@ -123,4 +136,4 @@ def read(db, params, ctx):
         row.pop("binding", None)
     rows.sort(key=lambda r: (r["day"], r["observed_at"] or "z", r["recorded_at"] or 0))
     return {"patient_id": patient, "from": start, "to": end, "items": rows, "coverage": posts,
-            "uses_available": available, "summary": _aggregate(rows)}
+            "uses_available": available, "summary": _aggregate(rows), "timeline": _comparison(timeline, groups)}
