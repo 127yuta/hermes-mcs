@@ -9,6 +9,20 @@ function visitPreparationPosts(patientId, patient, active) {
   const posts = el("details", null, "hc-details", summary, brief);
   let reading = false, unavailable = false, displayedGeneration = null;
   const sameRoom = () => currentProject() === project && scopeAllowsProject(project);
+  const different = (id, expected) => Number.isSafeInteger(id) && id > 0 && id !== expected;
+  const differentTarget = result => different(result?.patient_id, patientId) || different(result?.mcs?.project_id, project);
+  const validBrief = result => {
+    const link = result?.mcs, data = result?.data, generation = result?.snapshot?.generation_id;
+    return link?.project_id === project && ["patient_room", "facility_group"].includes(link.kind) &&
+      sheetBriefMatches(result, patientId, link) && Object.hasOwn(link, "since") && link.since === data.since &&
+      typeof generation === "string" && generation.trim() && data.snapshot?.generation_id === generation &&
+      Array.isArray(data.sections) && data.sections.every(item => item?.key);
+  };
+  const targetChanged = new Error("投稿の対象が変わりました。");
+  const checkSnapshot = result => {
+    if (!active() || !sameRoom() || differentTarget(result)) throw targetChanged;
+    if (!validBrief(result)) throw new Error("投稿の対象と更新時点を確認できませんでした。");
+  };
   const reopen = () => {
     unavailable = true;
     brief.replaceChildren(readProblem("投稿の対象を確認できません。訪問予定を更新し、訪問を開き直してください。"));
@@ -34,24 +48,20 @@ function visitPreparationPosts(patientId, patient, active) {
     reading = true;
     brief.replaceChildren(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const result = await readSheetBrief(patientId, project, undefined, undefined, error => ({
-        denied: patientScopeDenied(error),
+      const result = await readSheetBrief(patientId, project, {checkSnapshot, onError: error => ({
+        denied: error === targetChanged || patientScopeDenied(error),
         changed: error?.code === "cursor_scope_or_generation_changed" && error.status == null
-      }));
+      })});
       if (!active()) return;
       const link = result?.mcs, data = result?.data, generation = result?.snapshot?.generation_id;
-      const different = (id, expected) => Number.isSafeInteger(id) && id > 0 && id !== expected;
-      if (!sameRoom() || result?.denied || different(result?.patient_id, patientId) || different(link?.project_id, project)) return reopen();
+      if (!sameRoom() || result?.denied || differentTarget(result)) return reopen();
       // A late reply from an older screen can be retried locally once the newer generation is in use.
       if (result?.changed && requested && requested === state.generation) {
         displayedGeneration = requested;
         brief.replaceChildren(readProblem("表示内容が変わりました。画面上部の「更新」を押し、訪問を開き直してください。"));
         return;
       }
-      if (result?.patient_id !== patientId || link?.project_id !== project || !["patient_room", "facility_group"].includes(link.kind) ||
-          typeof generation !== "string" || !generation.trim() || generation !== state.generation ||
-          data?.snapshot?.generation_id !== generation || !Object.hasOwn(link, "since") ||
-          !Array.isArray(data.sections) || !data.sections.every(item => item?.key)) {
+      if (generation !== state.generation || !validBrief(result)) {
         brief.replaceChildren(problem()); return;
       }
       const sections = data.sections.filter(item => ["replies", "signals"].includes(item.key));

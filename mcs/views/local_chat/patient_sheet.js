@@ -395,20 +395,21 @@ function latestPost(row, open) {
   return el("button", null, "sheet-post", {type: "button", onclick: open},
     el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
 }
-function readSheetBrief(patient, project, section, page, onError = () => null) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(onError);
+function readSheetBrief(patient, project, {section, page, checkSnapshot, onError = () => null} = {}) {
+  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page}), null, checkSnapshot).catch(onError);
+}
+function sheetBriefMatches(result, patientId, link) {
+  if (!result?.data || !link) return false;
+  // The render names its rooms only for a paired channel; an absent key is the single room.
+  const rendered = {project_id: link.project_id};
+  if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
+  return result.patient_id === patientId && result.mcs &&
+    sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
+    sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.
-  const matches = result => {
-    if (!result?.data) return false;
-    // The render names its rooms only for a paired channel; an absent key is the single room.
-    const rendered = {project_id: link.project_id};
-    if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
-    return result.patient_id === patientId && result.mcs &&
-      sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
-      sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
-  };
+  const matches = result => sheetBriefMatches(result, patientId, link);
   const rooms = channelIds(link);
   const validPanel = panel => Array.isArray(panel?.items) &&
     panel.items.every(item => item && typeof item === "object" &&
@@ -447,7 +448,7 @@ async function sheetBrief(box, link, current, patientId, pending) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
       target.dataset.page = page;
-      const next = await readSheetBrief(patientId, link.project_id, section.key, page);
+      const next = await readSheetBrief(patientId, link.project_id, {section: section.key, page});
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||

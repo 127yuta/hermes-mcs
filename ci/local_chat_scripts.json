@@ -1864,7 +1864,8 @@
     ],
     "patient_sheet.js": [
      "readSheetBrief",
-     "sheetBrief"
+     "sheetBrief",
+     "sheetBriefMatches"
     ]
    },
    "needs_at_load": {}
@@ -3972,6 +3973,7 @@
     "restoreSheetDetails",
     "roomName",
     "sheetBrief",
+    "sheetBriefMatches",
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",

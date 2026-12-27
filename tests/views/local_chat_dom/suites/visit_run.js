@@ -666,11 +666,32 @@ async function checkPreparationPosts(host, open) {
       assert.match(content(stopped), /訪問を開き直し/);
       await button(host, "閉じる").onclick();
     }
-    const newer = await start(), fetch = sandbox.fetch, stub = sandbox.api;
+    const fetch = sandbox.fetch, stub = sandbox.api;
     try {
       // Go through the shared decoder: a bad first reply must not pin the whole screen to its generation.
+      const closed = await start();
       sandbox.api = realApi;
       state.generation = null;
+      let release;
+      sandbox.fetch = () => new Promise(resolve => {release = resolve;});
+      const pending = closed.ontoggle();
+      await settle();
+      await button(host, "閉じる").onclick();
+      release(reply(result)); await pending;
+      assert.equal(state.generation, null, "a closed visit cannot choose the next visit's snapshot");
+      for (const invalid of [{...result, patient_id: 8}, {...result, mcs: {...mcs, project_id: 18}},
+        {...result, data: {...data, project_ids: [17, 23]}}]) {
+        sandbox.api = stub;
+        const discarded = await start();
+        sandbox.api = realApi;
+        sandbox.fetch = async () => reply(invalid);
+        await discarded.ontoggle();
+        assert.equal(state.generation, null, "check the patient and the rendered rooms before adopting a snapshot");
+        await button(host, "閉じる").onclick();
+      }
+      sandbox.api = stub;
+      const newer = await start();
+      sandbox.api = realApi;
       for (const id of [3, " ", "different"]) {
         sandbox.fetch = async () => reply({...result, snapshot: {generation_id: id}});
         await newer.ontoggle();

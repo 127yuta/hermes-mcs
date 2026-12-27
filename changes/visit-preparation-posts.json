@@ -3,6 +3,6 @@
   "title": "訪問準備で読み込めなかった投稿をその場で再確認",
   "summary": "訪問準備で「対応・確認が要る投稿」を読み込めなかったときは、「投稿だけ読み直す」を押すか、欄を閉じて開き直すと再試行できます。通信が戻っても、開いている訪問はそのままです。",
   "upgrade": "追加操作は不要です。",
-  "details": ["患者や部屋が一致しないときや、投稿を読むために画面の更新が必要なときは、投稿を表示せずに更新と訪問の開き直しを案内します。読み込み中や、同じ時点の投稿を取得済みの場合は、欄を開き直しても重ねて読み込みません。"],
-  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/app.js"]
+  "details": ["患者や部屋が一致しないときや、投稿を読むために画面の更新が必要なときは、投稿を表示せずに更新と訪問の開き直しを案内します。読み込み中や、同じ時点の投稿を取得済みの場合は、欄を開き直しても重ねて読み込みません。", "閉じた訪問の投稿が遅れて届いても、次の訪問の表示には使いません。通信が途切れたときの案内も、再接続と画面の読み直しを区別しました。"],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/app.js", "mcs/views/local_chat/ui_kit.js", "docs/guides/LOCAL_CHAT.md"]
 }

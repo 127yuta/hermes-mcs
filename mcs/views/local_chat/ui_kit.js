@@ -852,8 +852,8 @@ function waitingBand() {
   const offline = globalThis.navigator?.onLine === false;
   const retry = el("button", "今すぐ再試行", "button", {type: "button"});
   retry.onclick = () => retryConnection(retry);
-  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。つながると自動で読み直します。"
-    : "接続を待っています。つながると自動で読み直します。", retry);
+  connectionBand(offline ? "この端末がオフラインです。電波やWi-Fiを確認してください。"
+    : "接続を待っています。自動で再接続を試みます。", retry);
 }
 async function retryConnection(button) {
   if (!connection.lost || closingSession || button.disabled) return;
