@@ -12,10 +12,10 @@ from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 
 
 
-# Full release leaves the original message IDs in place, but closes
-# their scheduled delivery permanently (notify_batch.release_immediate).
-RELEASED_BATCH_SQL = ("CASE WHEN kind='new_messages' AND state='accepted' THEN "
-                      "accepted_ref GLOB 'patient_batch_release:*' END")
+def released_batch_sql():
+    """Detect a closed batch whose original IDs remain after release_immediate."""
+    return ("CASE WHEN kind='new_messages' AND state='accepted' THEN "
+            "accepted_ref GLOB 'patient_batch_release:*' END")
 
 
 class DeferredSend(Exception):
@@ -761,7 +761,7 @@ def _source_event(db, project_id: int, event_id: int, *, read_progress=True):
         if not semantic_intake_unstored.rowid_primary_key(db, 'notify_outbox', 'event_id'):
             raise _SourceUnverified()
         row = db.execute(
-            f"SELECT state,attempts,{RELEASED_BATCH_SQL} AS released_batch,"
+            f"SELECT state,attempts,{released_batch_sql()} AS released_batch,"
             "typeof(payload) AS payload_type,typeof(progress) AS progress_type, "
             "CASE WHEN typeof(progress) IN ('integer','real') THEN progress END AS progress_scalar "
             "FROM main.notify_outbox WHERE event_id=? AND kind='new_messages' AND project_id=?",
@@ -846,7 +846,7 @@ def _marker_source_gate(db, project_id, payload, in_progress, cfg):
     if type(src) is not int or src <= 0:
         raise ValueError('payload_invalid')
     row = db.execute(
-        f"SELECT state,{RELEASED_BATCH_SQL} AS released_batch FROM main.notify_outbox "
+        f"SELECT state,{released_batch_sql()} AS released_batch FROM main.notify_outbox "
         "WHERE event_id=? AND kind='new_messages' AND project_id=?", (src, project_id)).fetchone()
     if row is None or row['state'] == 'suppressed' or row['released_batch']:
         _stale('src_event_ineligible', in_progress)

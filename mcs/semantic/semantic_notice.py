@@ -17,7 +17,7 @@ import semantic_render
 import semantic_store
 import semantic_transport
 from semantic_policy import KIND_PLAN, POLICY_VERSION
-from semantic_send_gate import RELEASED_BATCH_SQL, enforce_block_reason, held_receipt_matches, initial_history_ids
+from semantic_send_gate import enforce_block_reason, held_receipt_matches, initial_history_ids, released_batch_sql
 
 
 def outbox_has_delivery(db, delivery_key: str) -> bool:
@@ -168,7 +168,7 @@ def _origin_fields():
             "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
             "kind='new_messages' AND state='failed' AND next_try IS NULL AS held_arrival,"
             "route='interactive' AS interactive,"
-            f"{RELEASED_BATCH_SQL} AS released_batch,"
+            f"{released_batch_sql()} AS released_batch,"
             "typeof(progress)='text' AS progress_text,"
             "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
 
