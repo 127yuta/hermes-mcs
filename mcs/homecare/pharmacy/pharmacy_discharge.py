@@ -5,6 +5,7 @@ import time
 from homecare_records import (InvalidFields, calendar_date, get, optional_positive_id, record_id,
                               require_actor, require_reviewed_staff, require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit, transaction
+import pharmacy_home_observations as observations
 import pharmacy_problem_sources as sources
 from pharmacy_staff import require_pharmacist
 
@@ -30,6 +31,18 @@ _JOINS = """
    AND m.patient_id=e.patient_id AND m.version=json_extract(h.details,'$.meeting_version')
 """
 _STALE = """((json_extract(h.details,'$.meeting_id') IS NOT NULL AND m.meeting_id IS NULL)
+ OR (json_extract(e.details,'$.observation_id') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pharmacy_home_observations o JOIN visits v USING(visit_id,patient_id)
+    WHERE o.observation_id=json_extract(e.details,'$.observation_id') AND o.patient_id=e.patient_id
+      AND o.version=json_extract(e.details,'$.observation_version') AND v.status!='cancelled' AND o.cancelled=0
+      AND NOT EXISTS(SELECT 1 FROM pharmacy_home_observations n WHERE n.supersedes=o.observation_id)
+      AND NOT EXISTS(SELECT 1 FROM json_each(o.targets) t
+        LEFT JOIN pharmacy_prescriptions rx ON rx.prescription_id=json_extract(t.value,'$.prescription_id')
+          AND rx.patient_id=o.patient_id AND rx.voided_at IS NULL
+        LEFT JOIN pharmacy_residual_items res ON res.item_key=json_extract(t.value,'$.item_key')
+          AND res.patient_id=o.patient_id AND res.removed=0
+        WHERE rx.version IS NOT json_extract(t.value,'$.prescription_version')
+           OR res.version IS NOT json_extract(t.value,'$.item_version'))))
  OR (e.transition_id IS NOT NULL AND (
     EXISTS (SELECT 1 FROM pharmacy_discharge_entries newer WHERE newer.patient_id=e.patient_id
             AND newer.original_id=e.transition_id AND newer.version>e.transition_version)
@@ -37,19 +50,27 @@ _STALE = """((json_extract(h.details,'$.meeting_id') IS NOT NULL AND m.meeting_i
     OR (e.inquiry_id IS NOT NULL AND (i.version IS NOT e.inquiry_version OR i.status='withdrawn')))))"""
 
 
-def counts(db, patient_id):
-    """Count unresolved medicine rows across all admissions, without reading the free text."""
-    result = dict(db.execute(f"""
+def counts_many(db, patients):
+    """Count unresolved lines for already scoped patients, without sending medicine names or free text."""
+    result = {record_id(p): {"pending": 0, "unassigned": 0} for p in patients}
+    if not result:
+        return result
+    for row in db.execute(f"""
         WITH lines AS (
-            SELECT (e.state NOT IN ('confirmed','excluded') OR {_STALE}) AS pending,
+            SELECT e.patient_id,(e.state NOT IN ('confirmed','excluded') OR {_STALE}) AS pending,
                    s.active AS active,json_type(h.details,'$.post')='object' AS linked
-            {_JOINS} WHERE e.patient_id=? AND e.transition_id IS NOT NULL AND {_CURRENT})
-        SELECT count(*) FILTER(WHERE pending) AS pending,
+            {_JOINS} WHERE e.patient_id IN (SELECT value FROM json_each(?))
+            AND e.transition_id IS NOT NULL AND {_CURRENT})
+        SELECT patient_id,count(*) FILTER(WHERE pending) AS pending,
                count(*) FILTER(WHERE pending AND active IS NOT 1) AS unassigned,
-               count(*) FILTER(WHERE NOT pending AND linked) AS verify_posts FROM lines""", (patient_id,)).fetchone())
-    if not result["verify_posts"]:
-        result.pop("verify_posts")
+               count(*) FILTER(WHERE NOT pending AND linked) AS verify_posts FROM lines GROUP BY patient_id""",
+                          (json.dumps(list(result)),)):
+        result[row["patient_id"]] = {k: row[k] for k in ("pending", "unassigned", "verify_posts") if k != "verify_posts" or row[k]}
     return result
+
+
+def counts(db, patient_id):
+    return counts_many(db, [patient_id])[record_id(patient_id)]
 
 
 def _rows(db, patient_id, *, history=None):
@@ -88,6 +109,18 @@ def read(db, params, ctx):
     """Read the current transition rows or a single row's revision history for this patient."""
     patient = record_id(params.get("patient"))
     get(db, "patient", patient)
+    if "observations" in params:
+        root = record_id(params["observations"])
+        header = _head(db, patient, root, record_id(params.get("version")))
+        if header["transition_id"] is not None:
+            raise InvalidFields(["observations"])
+        taken = {r[0] for r in db.execute("""WITH RECURSIVE linked(id) AS (
+            SELECT json_extract(details,'$.observation_id') FROM pharmacy_discharge_entries
+            WHERE patient_id=? AND transition_id<>? AND json_extract(details,'$.observation_id') IS NOT NULL
+            UNION SELECT o.observation_id FROM pharmacy_home_observations o JOIN linked ON o.supersedes=linked.id
+            WHERE o.patient_id=?) SELECT id FROM linked""", (patient, root, patient))}
+        return {"patient_id": patient, "items": [r for r in observations.history(db, patient)
+                if not r["stale"] and r["observation_id"] not in taken]}
     if params.get("sources") == "1":
         meetings = [dict(r) for r in db.execute("""
             SELECT meeting_id,version,meeting_date,discharge_planned_on FROM patient_meetings
@@ -104,6 +137,15 @@ def read(db, params, ctx):
     history = record_id(params["history"]) if "history" in params else None
     rows = _rows(db, patient, history=history)
     _verify_posts(db, patient, ctx.care_events, rows)
+    linked = [r for r in rows if r["details"].get("observation_id")]
+    if linked:
+        by_id = {o["observation_id"]: o for o in observations.history(db, patient, include_old=True)}
+        for row in linked:
+            observation = by_id.get(row["details"]["observation_id"])
+            if observation and observation["version"] == row["details"]["observation_version"]:
+                row["observation"] = observation
+            if not observation or not observation["current"] or observation["stale"]:
+                row["stale"] = True
     if history:
         return {"patient_id": patient, "history": rows}
     pending = [r for r in rows if r["transition_id"] and (r["state"] not in ("confirmed", "excluded") or r["stale"])]
@@ -169,6 +211,30 @@ def _schedule(values, previous, bad):
     return data
 
 
+def _observation(db, patient, values, links, data, transition, bad):
+    ident = optional_positive_id(values, bad, "observation_id")
+    version = optional_positive_id(values, bad, "observation_version")
+    if not ident and not version:
+        return False
+    if not ident or not version or data["observed"] or data["observed_source"]:
+        raise InvalidFields(["observation_id"])
+    row = observations.current(db, patient, ident, version)
+    # A correction and the observation it replaces belong to one admission, even if its link was later edited away.
+    used = db.execute("""WITH RECURSIVE chain(id) AS (
+        SELECT ? UNION ALL SELECT o.supersedes FROM pharmacy_home_observations o JOIN chain ON o.observation_id=chain.id
+        WHERE o.patient_id=? AND o.supersedes IS NOT NULL)
+        SELECT 1 FROM pharmacy_discharge_entries d WHERE d.patient_id=? AND d.transition_id<>?
+        AND json_extract(d.details,'$.observation_id') IN (SELECT id FROM chain) LIMIT 1""",
+                      (ident, patient, patient, transition)).fetchone()
+    if used:
+        raise Conflict("version_conflict")
+    if links["prescription_id"] and not any(
+            all(t[k] == links[k] for k in ("prescription_id", "prescription_version", "position")) for t in row["targets"]):
+        raise Conflict("version_conflict")
+    data.update(observation_id=ident, observation_version=version)
+    return row["witnessed"] and (bool(links["prescription_id"]) or len(row["targets"]) == 1)
+
+
 def _line(db, patient, values, links, previous, actor, registry, bad):
     state = values.get("state")
     if state not in ("unchecked", "different", "inquiring", "confirmed", "excluded"):
@@ -206,10 +272,13 @@ def _line(db, patient, values, links, previous, actor, registry, bad):
         bad.append("inquiry_id")
     if state == "inquiring" and not (data["contact"] or inquiry):
         bad.append("contact")
+    witnessed = _observation(db, patient, values, links, data, values["transition_id"], bad)
     if state == "confirmed":
         if not data["evidence"] or not (data["instruction"] or links["prescription_id"]):
             bad.append("evidence")
         for key, source in (("observed", "observed_source"), ("used", "use_source")):
+            if key == "observed" and witnessed:
+                continue
             if data[key] in ("", "不明", "未確認", "確認できず") or not data[source]:
                 bad.append(source)
         if (inquiry and not inquiry["answered_at"]) or (data["contact"] and not data["answer"]):
@@ -240,7 +309,7 @@ def write(db, body, op, ctx):
         transition = optional_positive_id(values, bad, "transition_id")
         if previous and previous["transition_id"] != transition:
             raise Conflict("version_conflict")
-        fields = (*_LINE, *_LINKS, "transition_id", "transition_version", "state") if transition else (*_SCHEDULE, *_REFERENCES)
+        fields = (*_LINE, *_LINKS, "observation_id", "observation_version", "transition_id", "transition_version", "state") if transition else (*_SCHEDULE, *_REFERENCES)
         bad += unknown_fields(values, ("patient_id", "owner_id", "due_on", *fields))
         owner = optional_positive_id(values, bad, "owner_id")
         if owner:

@@ -104,12 +104,19 @@ def current(db, patient, observation_id, version):
     return rows[0]
 
 
-def pending_counts(db, patients):
+def pending_counts(db, patients, *, day=None):
     """呼出元が閲覧範囲を確認した患者だけを一括照会。申告や旧版は現認に繰り上げない。"""
     ids = [records.record_id(p) for p in patients]
     if not ids:
         return {}
-    rows = _rows(db, "o.patient_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))
+    where = "o.patient_id IN (SELECT value FROM json_each(?)) AND v.status!='cancelled'"
+    args = [json.dumps(ids)]
+    if day is not None:
+        if not records.calendar_date(day):
+            raise records.InvalidFields(["day"])
+        where += " AND v.visit_date<=? AND o.starts_on<=?"
+        args.extend((day, day))
+    rows = _rows(db, where, args)
     return dict(Counter(r["patient_id"] for r in rows if not r["witnessed"]))
 
 
@@ -259,5 +266,8 @@ def write(db, body, op, ctx):
                 raise Conflict("version_conflict")
             if previous[0] != ctx.actor:
                 require_pharmacist(db, ctx.actor, ctx.registry)
-        return homecare_write_requests.once(db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, patient, visit),
-                                            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)
+        answer = homecare_write_requests.once(
+            db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, patient, visit),
+            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)
+        # The UI checks the patient; the stored replay receipt itself needs only the observation ID and version.
+        return {"record": dict(answer["record"], patient_id=patient)}

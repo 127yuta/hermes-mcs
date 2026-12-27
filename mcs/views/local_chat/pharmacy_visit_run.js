@@ -255,7 +255,7 @@ async function pharmacyVisitRun(row, current, stop) {
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
     stage(slot, go) {
       navigate = go;
-      if (slot === "onsite") return el("div", null, "", arrival, joining.box);
+      if (slot === "onsite") return el("div", null, "", arrival, joining.box, pharmacyHomeObservations(row.patient_id, current, {visit: row}));
       if (slot === "followup") return el("div", null, "", follow, gaps);
       return null;
     },

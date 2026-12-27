@@ -277,7 +277,8 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 }
 function previsitDetails(patientId, current, sheet) {
   return el("div", null, "previsit-lines", rxMentionReview(patientId),
-    pharmacyDischarge(patientId, current, sheet.discharge), pharmacySymptoms(patientId, current));
+    pharmacyHomeObservations(patientId, current), pharmacyDischarge(patientId, current, sheet.discharge),
+    pharmacySymptoms(patientId, current));
 }
 function previsitChange(patientId, diff, reload) {
   const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -308,6 +309,11 @@ function previsitChange(patientId, diff, reload) {
     const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
       .filter(Boolean).join(" ・ ");
     change.append(pharmacyEvidence(label, evidenceRead(source), reload));
+    if (!index && source.version) {
+      change.append(rxChangeImpact(patientId, source.prescription_id, source.version));
+      change.append(pharmacyHomeObservations(patientId, () => change.isConnected,
+        {target: {prescription_id: source.prescription_id, version: source.version}}));
+    }
   });
   // The declined prescription of another source stays readable, plainly marked as not compared.
   if (diff.unchosen) {

@@ -70,7 +70,9 @@ def test_home_once_append_and_conflicting_corrections(db):
     patient = request["values"]["patient_id"]
     saved = _write(db, request)
     assert _write(db, request) == saved
-    assert set(saved) == {"observation_id", "version"}
+    assert set(saved) == {"observation_id", "version", "patient_id"}
+    assert "patient_id" not in db.execute("SELECT answer_json FROM write_requests WHERE request_key=?",
+                                          (request["request_key"],)).fetchone()[0]
     with pytest.raises(ValueError):
         _write(db, dict(request, values={**request["values"], "place": "別室"}))
     correction = dict(request, request_key=_key(), supersedes=saved["observation_id"], expected_version=1,
@@ -130,3 +132,34 @@ def test_home_display_groups_only_adjacent_identical_places(db):
         stamp = f"2026-12-{day}"
         _write(db, {**request, "request_key": _key(), "values": {**values, "starts_on": stamp, "ends_on": stamp}})
     assert [len(g["ids"]) for g in _read(db, values["patient_id"])["groups"]] == [1, 2]
+
+
+def test_discharges_reference_only_the_selected_version_and_never_another_admission(db):
+    import pharmacy_discharge
+    from test_pharmacy_discharge import _save as save_discharge
+
+    request = _case(db)
+    actor = request["actor"]
+    pid = request["values"]["patient_id"]
+    assert home.pending_counts(db, [pid], day="2026-12-22") == {}
+    first = save_discharge(db, actor, pid, hospital="合成病院")
+    second = save_discharge(db, actor, pid, hospital="合成病院")
+    observed = _write(db, request)
+    target = request["values"]["targets"][0]
+    record = dict(state="confirmed", drug="合成錠", evidence="合成の原本", used="使用を確認", use_source="本人",
+                  observation_id=observed["observation_id"], observation_version=1,
+                  **{k: target[k] for k in ("prescription_id", "prescription_version", "position")})
+    save_discharge(db, actor, pid, header=first, **record)
+    assert pharmacy_discharge.counts_many(db, [pid])[pid]["pending"] == 0
+    with pytest.raises(ValueError):
+        save_discharge(db, actor, pid, header=first, **dict(record, used=""))
+    with pytest.raises(Conflict):
+        save_discharge(db, actor, pid, header=second, **record)
+    new = _write(db, dict(request, expected_version=1, request_key=_key(), reason="場所訂正",
+                          supersedes=observed["observation_id"], values=dict(request["values"], place="合成別室")))
+    assert pharmacy_discharge.counts(db, pid)["pending"] == 1
+    with pytest.raises(Conflict):
+        save_discharge(db, actor, pid, header=second, **dict(record, observation_id=new["observation_id"], observation_version=2))
+    choices = pharmacy_api.read(db, "discharge", {"patient": pid, "observations": second["root_id"], "version": 1},
+                                registry=kit.REGISTRY)
+    assert not choices["items"]

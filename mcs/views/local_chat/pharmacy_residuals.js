@@ -245,6 +245,8 @@ function residualDescription(row) {
 function residualEntry(row, reload) {
   const patient = row.patient_id, node = residualDescription(row), base = residualBase(row);
   const context = [rxPatient(patient), ["薬剤", row.drug_name]];
+  if (!row.visit_cancelled && !row.removed) node.append(pharmacyHomeObservations(patient, () => node.isConnected,
+    {visit: row.visit_id, target: {item_key: row.item_key, version: row.version}}));
   node.append(...removalHistory(row));
   node.append(rxPaperList("変更履歴", "residual.history", patient, () => true, residualDescription, null, {item_key: row.item_key}));
   const uses = row.uses || [];
@@ -436,7 +438,7 @@ function residualDrugRows(visit, rx, items) {
   for (const [index, line] of (rx?.lines || []).entries()) {
     const id = key(line);
     if (rows.has(id)) continue;
-    rows.set(id, saved.get(id) || {visit_id: visit.visit_id, drug_name: line.drug_name,
+    rows.set(id, saved.get(id) || {visit_id: visit.visit_id, drug_name: line.drug_name, rx_position: line.position || index + 1,
       drug_code: line.drug_code, code_system: line.code_system, quantity: null,
       unit: rx.product_units?.[index + 1] || line.total_unit || line.quantity_unit || ""});
   }
@@ -503,10 +505,17 @@ function visitResiduals(visit, current, inDraft = false) {
         if (!page.items.length) throw new Error();
       }
       const counter = {visit, refresh: status.refresh};
-      const forms = await Promise.all(residualDrugRows(visit, rx, items).map((row, index) => row.taken_at ? residualDescription(row) :
+      const rows = residualDrugRows(visit, rx, items);
+      const editors = await Promise.all(rows.map((row, index) => row.taken_at ? residualDescription(row) :
         inDraft ? residualCount(patient, visit, row, current, status.refresh) :
           residualForm(patient, () => leaveEditors(counts, part.refresh), row, {...counter,
             source: row.item_key ? null : [rx.prescription_id, rx.version, index]})));
+      const forms = editors.flatMap((editor, index) => {
+        const row = rows[index];
+        const target = row.item_key ? {item_key: row.item_key, version: row.version} :
+          {prescription_id: rx.prescription_id, version: rx.version, position: row.rx_position};
+        return [editor, pharmacyHomeObservations(patient, current, {visit, target})];
+      });
       return {rx, forms};
     }, ({rx, forms}) => el("div", null, "",
       el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),
