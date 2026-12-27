@@ -21,8 +21,8 @@ function calendarGroups(marks) {
   const groups = new Map();
   for (const mark of marks) {
     const key = [mark.kind, mark.sign, mark.label].join("\n");
-    if (groups.has(key)) ++groups.get(key).count;
-    else groups.set(key, {...mark, count: 1});
+    if (groups.has(key)) groups.get(key).count += mark.count ?? 1;
+    else groups.set(key, {...mark, count: mark.count ?? 1});
   }
   return [...groups.values()];
 }

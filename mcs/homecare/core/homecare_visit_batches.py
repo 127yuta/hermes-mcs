@@ -179,6 +179,11 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
         return _replay(db, found, kind, operations, actor, source)
     if recheck is not None and not recheck(db):
         raise homecare_store.Conflict("batch_stale")
+    # A period can move many appointments. Resolve progress once, after the replay and source checks.
+    moving = [op["visit_id"] for op in operations if isinstance(op, dict) and op.get("op") == "update"
+              and type(op.get("visit_id")) is int and isinstance(op.get("values"), dict)
+              and op["values"].keys() & {"start_time", "visit_date", "staff_id"}]
+    holds = visits.under_way_ids(db, registry, moving)
     source_json = None if source is None else json.dumps(source, ensure_ascii=False, separators=(",", ":"))
     batch_id = db.execute("INSERT INTO visit_batches(kind,actor_staff_id,at,source_json,request_key) VALUES(?,?,?,?,?)",
                           (kind, actor, time.time(), source_json, request_key)).lastrowid
@@ -199,7 +204,7 @@ def apply_tx(db, registry, kind, operations, *, actor, source=None, request_key=
                     raise records.InvalidFields(["operations"])
                 before = visits.visit(db, operation.get("visit_id"))
                 row = visits.update_tx(db, registry, operation.get("visit_id"), values,
-                                       expected_version=operation.get("expected_version"), actor=actor)
+                                       expected_version=operation.get("expected_version"), actor=actor, progress_holds=holds)
             else:
                 raise records.InvalidFields(["operations"])
             db.execute("INSERT INTO visit_batch_items(batch_id,visit_id,operation,before_json,after_version,item_order) "
@@ -306,8 +311,9 @@ def revert(db, registry, batch_id, *, actor, expected_digest=None):
             else:
                 values = _values_before(json.loads(item["before_json"]))
             before = visits.visit(db, item["visit_id"])
+            # revert_plan excluded every visit under way in this same transaction.
             row = visits.update_tx(db, registry, item["visit_id"], values,
-                                   expected_version=item["after_version"], actor=actor)
+                                   expected_version=item["after_version"], actor=actor, progress_holds=frozenset())
             db.execute("INSERT INTO visit_batch_items(batch_id,visit_id,operation,before_json,after_version,item_order) "
                        "VALUES(?,?,?,?,?,?)",
                        (reverse_id, row["visit_id"], "update",

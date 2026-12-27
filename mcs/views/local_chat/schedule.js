@@ -1,5 +1,5 @@
 "use strict";
-// Day and week schedules, staff events, visit rounds and daily output.
+// Day, week and month schedules, staff events, visit rounds and daily output.
 // The shared home-care shell owns session, permissions, scope and printing.
 
 // ---------- 訪問予定 ----------
@@ -48,11 +48,138 @@ function scheduleDayRows(rows, type, date) {
   return rows;
 }
 
+// Only public display choices travel in the address. A named colleague stays in this tab.
+function readVisitPeriod(params) {
+  const mode = params.get("period"), owner = params.get("owner"), kind = params.get("kind");
+  const from = params.get("from");
+  return {mode: mode === "month" || mode === "week" ? mode : "day",
+    owner: ["mine", "none", "all"].includes(owner) ? owner : "",
+    kind: /^[a-z][a-z0-9_.]*$/.test(kind || "") ? kind : "",
+    hideCancelled: params.get("cancelled") === "hide",
+    from: mode === "week" && /^\d{4}-\d{2}-\d{2}$/.test(from || "") && from >= "0001-01-01" && Number.isFinite(dayOf(from).valueOf()) &&
+      shiftDay(from, 0) === from ? from : ""};
+}
+function writeVisitPeriod(params) {
+  const period = hc.visitPeriod;
+  if (!period || period.date !== hc.day) return;
+  if (period.mode !== "day") params.set("period", period.mode);
+  if (period.mode === "week" && period.from && period.from !== hc.day) params.set("from", period.from);
+  if (period.kind) params.set("kind", period.kind);
+  if (period.hideCancelled) params.set("cancelled", "hide");
+  if (period.owner) params.set("owner", period.owner);
+}
+function visitOwnerKey(key) {
+  return key === "all" || key === "none" ? key : key === hc.actor ? "mine" : "";
+}
+function chooseVisitOwner(period, key) {
+  hc.dayStaff = {actor: hc.actor, key};
+  period.owner = visitOwnerKey(key);
+  if (hc.mode === "visits") writeScreenHash();
+}
+function visitPeriodFilters(period, change) {
+  const kind = pickList([["", "すべての種類"], ...Object.entries(hc.meta.visit_kinds || {})]);
+  const cancelled = pickList([["show", "中止を含む"], ["hide", "中止を除く"]]);
+  const sync = () => {kind.value = period.kind; cancelled.value = period.hideCancelled ? "hide" : "show";};
+  sync();
+  const choices = [period.kind && kindLabel(period.kind), period.hideCancelled && "中止を除く"].filter(Boolean);
+  const filters = boardTools(choices.join("・") || "絞り込み",
+    el("label", "訪問の種類", "hc-field", kind), el("label", "中止の表示", "hc-field", cancelled));
+  kind.onchange = cancelled.onchange = async () => {
+    if (await change({...period, kind: kind.value, hideCancelled: cancelled.value === "hide"}) === false) sync();
+  };
+  return filters;
+}
+function periodVisitDays(days, period) {
+  if (!period.hideCancelled) return days;
+  return days.map(day => {
+    if (!day.by_staff) return {...day, cancelled: 0};
+    const visible = Object.entries(day.by_staff).filter(([, counts]) => counts.planned || counts.done);
+    return {...day, cancelled: 0, by_staff: Object.fromEntries(visible.map(([key, counts]) => [key, {...counts, cancelled: 0}]))};
+  });
+}
+function offerScheduleReturn(nav, current, checkReturn) {
+  if (!checkReturn?.current()) return;
+  // Only this visit screen carries the filters. Never put the query in the URL or persistent settings.
+  hc.page.checkReturn = checkReturn;
+  nav.append(el("button", "予定チェックに戻る", "text-button", {type: "button", onclick: () =>
+    current() && checkReturn.current() && setScreen("office", {section: "checks", checkReturn})}));
+}
+async function showVisitMonth(date, period, current, focus, change, checkReturn) {
+  const month = calendarMonthOf(date), from = calendarStart(month);
+  const days = Array.from({length: Number(calendarEnd(month).slice(-2))}, (_, i) => ({date: shiftDay(from, i)}));
+  shell.heading("訪問予定", "", [], [], calendarTitle(month));
+  const open = (next, key) => change(next, {...period, mode: "day", from: next}, key);
+  const move = (next, key) => change(next, period, key);
+  const step = (label, offset) => {
+    const next = sameDayOfMonth(date, offset);
+    return el("button", label, "button", {type: "button", disabled: !CALENDAR_MONTH.test(calendarMonthOf(next)),
+      onclick: () => move(next, "month-day")});
+  };
+  const owner = pickList([["all", "全員"], ...hc.staff.filter(row => row.active).map(row => [row.staff_id, staffOptionLabel(row)]),
+    ["none", "担当未定"]]);
+  owner.setAttribute("aria-label", "月の訪問件数を担当で絞る");
+  const nav = el("div", null, "calendar-moves", step("前の月", -1),
+    el("button", "今月", "button", {type: "button", onclick: () => move(siteToday(), "month-day")}), step("次の月", 1),
+    el("button", dayLabel(date) + "の予定", "button", {type: "button", onclick: () => open(date, "day-date")}),
+    visitPeriodFilters(period, next => change(date, next, "period-filter")));
+  const status = el("p", "月の件数を読み込んでいます。", "hc-quiet", {role: "status"});
+  const body = el("div");
+  owner.disabled = true;
+  nav.append(el("div", null, "day-staff", owner));
+  hcMain(nav, status, body);
+  offerScheduleReturn(nav, current, checkReturn);
+  if (focus === "period-filter") nav.querySelector("summary").focus();
+  const params = scopeParams({from, view: "month"});
+  if (period.kind) params.kind = period.kind;
+  const answer = await api("hc/days", params, {signal: current.signal}).catch(() => null);
+  if (!current()) return;
+  if (!validVisitWeek(answer?.days, days) || !answer.days[0].by_staff) {
+    status.textContent = "";
+    body.append(readProblem("この月の訪問件数を取得できませんでした。", null, () => move(date, "month-day")));
+    return;
+  }
+  const rows = periodVisitDays(answer.days, period);
+  const keys = new Set(hc.staff.filter(row => row.active).map(row => String(row.staff_id)));
+  for (const key of new Set(rows.flatMap(day => Object.keys(day.by_staff)))) {
+    if (key === "none" || keys.has(key)) continue;
+    keys.add(key);
+    owner.append(new Option(assignedName(Number(key)), key));
+  }
+  const held = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key :
+    globalThis.matchMedia?.("(max-width: 699px)").matches ? hc.actor : undefined;
+  owner.value = held === "none" || keys.has(String(held)) ? String(held) : "all";
+  owner.disabled = false;
+  const draw = keep => {
+    const marks = [], sums = {planned: 0, done: 0, cancelled: 0};
+    for (const row of rows) {
+      const counts = owner.value === "all" ? row : row.by_staff[owner.value] || {};
+      for (const [key, label] of Object.entries(VISIT_STATUS)) {
+        if (!counts[key]) continue;
+        sums[key] += counts[key];
+        marks.push({date: row.date, kind: "core.visit." + key, sign: label[0], label, count: counts[key]});
+      }
+    }
+    const grid = monthCalendar({month, months: 1, today: siteToday(), marks, selected: date,
+      pick: next => open(next, "day-date"), show: (_, next) => move(next, "month-day")});
+    status.textContent = Object.entries(sums).filter(([key]) => !period.hideCancelled || key !== "cancelled")
+      .map(([key, n]) => VISIT_STATUS[key] + " " + n + "件").join("・") + "。日付を選ぶと予定を開きます。";
+    body.replaceChildren(grid);
+    if (keep) grid.focusDay(date);
+  };
+  owner.onchange = () => {
+    if (!current()) return;
+    chooseVisitOwner(period, keys.has(owner.value) ? Number(owner.value) : owner.value);
+    draw(false);
+  };
+  draw(focus === "month-day" && document.activeElement === document.body);
+}
+
 // Replacing the day or refreshing a saved visit must protect unrelated event and round drafts.
 function changeScheduleDay(date, options) {
   const checkReturn = hc.page?.checkReturn;
-  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, {...options, checkReturn}),
-    {current: options?.savedTarget?.current});
+  const period = options?.period || (hc.visitPeriod?.current?.() ? hc.visitPeriod : null);
+  return leaveEditors(hc.page, () => showDay(typeof date === "function" ? date() : date, {...options, period, checkReturn}),
+    {current: options?.savedTarget?.current || period?.current});
 }
 // Keep only the fields used to recheck identity, never the patient card or its editor.
 function dayVisitRef({visit_id, patient_id, start_time, created_at, version}) {
@@ -68,7 +195,7 @@ function savedScheduleAction(record) {
   return {label: visit_id ? "変更した訪問を見る" : "保存した予定を見る", current,
     run: () => changeScheduleDay(date, {savedTarget})};
 }
-async function showDay(date, {from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
+async function showDay(date, {period = null, from = date, focus = "", weekOpen = false, range = null, searchTarget = null,
   visitTarget: shortcut = null, availability = null, savedTarget = null, checkReturn = null, chartTarget = null} = {}) {
   const current = hcScreen();
   const {signal} = current;
@@ -82,37 +209,60 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   }
   hc.day = date;
   if (savedTarget && hc.notice) hc.notice.action = null;
-  if (hc.mode === "visits") writeScreenHash();
+  if (chartTarget?.current() && chartTarget.date === date) period = chartTarget.period;
+  if (searchTarget || shortcut) period = null;
+  // A direct jump to a saved appointment may need a different filter, but keep the comparison week.
+  if (savedTarget) period = {mode: period?.mode === "week" ? "week" : "day", from: period?.from};
+  const change = (next, choice, key) => current() && changeScheduleDay(next, {period: choice, focus: key});
+  if (period?.owner === "mine" && hc.actor) hc.dayStaff = {actor: hc.actor, key: hc.actor};
+  else if (["none", "all"].includes(period?.owner)) hc.dayStaff = {actor: hc.actor, key: period.owner};
+  if (period?.mode === "week") weekOpen = true;
+  if (period?.from && from === date) from = period.from;
+  const monthly = period?.mode === "month" && CALENDAR_MONTH.test(calendarMonthOf(date));
+  period = hc.visitPeriod = {date, current, mode: monthly ? "month" : weekOpen ? "week" : "day",
+    owner: period?.owner || "", kind: Object.hasOwn(hc.meta.visit_kinds || {}, period?.kind) ? period.kind : "",
+    hideCancelled: Boolean(period?.hideCancelled)};
+  if (monthly) {
+    if (hc.mode === "visits") writeScreenHash();
+    return showVisitMonth(date, period, current, focus, change, checkReturn);
+  }
   shell.heading("訪問予定", "", [], [], longDay(date) + (date === siteToday() ? "・今日" : ""));
   // Keep all seven targets in place while comparing dates inside the same strip.
   if (from > "9999-12-25" || date < from || date > shiftDay(from, 6)) from = date > "9999-12-25" ? "9999-12-25" : date;
+  period.from = from;
+  if (hc.mode === "visits") writeScreenHash();
   // A sequence of date selections may share an unfinished count, never a settled result.
   // Opening a new screen, changing scope or reloading after a write starts a new range.
   const comparing = focus === "week-day" && range?.from === from;
-  const weekRange = shareBadge => ({from, canShare: boardReadScope(), pending: null, hasCancelled: false, shareBadge});
-  if (range?.from !== from || !range.canShare()) range = weekRange(true);
+  const weekRange = shareBadge => ({from, kind: period.kind, canShare: boardReadScope(), pending: null, hasCancelled: false, shareBadge});
+  if (range?.from !== from || range.kind !== period.kind || !range.canShare()) range = weekRange(true);
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
   const expanded = () => toggle.getAttribute("aria-expanded") === "true";
-  toggle.onclick = () => toggle.setAttribute("aria-expanded", String(!expanded()));
+  toggle.onclick = () => {
+    toggle.setAttribute("aria-expanded", String(!expanded()));
+    period.mode = expanded() ? "week" : "day";
+    if (hc.mode === "visits") writeScreenHash();
+  };
   const navigate = (next, key) => current() && changeScheduleDay(next, {from, range, focus: key,
     weekOpen: key === "week-day" || expanded()});
   // Keep the dates the reader is comparing, but start a fresh count on a retry.
   const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded(), range: weekRange(false)});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
+  if (CALENDAR_MONTH.test(calendarMonthOf(date))) nav.querySelector(".day-date").before(el("button", "月表示", "button day-month",
+    {type: "button", onclick: () => {
+      const key = board?.querySelector(".day-visits")?.selectedStaff?.();
+      return change(date, {...period, mode: "month", owner: visitOwnerKey(key) || period.owner}, "month-day");
+    }}));
+  nav.append(visitPeriodFilters(period, next => change(date, next, "period-filter")));
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty is-loading", {role: "status"});
   body.append(loading);
   const dates = Array.from({length: 7}, (_, i) => ({date: shiftDay(from, i)}));
   const strip = weekStrip(date, dates, navigate, {loading: true, hasCancelled: range.hasCancelled});
   week.append(strip);
   hcMain(nav, week, body);
-  if (checkReturn?.current()) {
-    // Only this visit screen carries the filters. Never put the query in the URL or persistent settings.
-    hc.page.checkReturn = checkReturn;
-    nav.append(el("button", "予定チェックに戻る", "text-button", {type: "button", onclick: () =>
-      current() && checkReturn.current() && setScreen("office", {section: "checks", checkReturn})}));
-  }
-  const target = focus ? nav.querySelector(`.${focus}`) : null;
+  offerScheduleReturn(nav, current, checkReturn);
+  const target = focus === "period-filter" ? nav.querySelector("summary") : focus ? nav.querySelector(`.${focus}`) : null;
   if (target && !target.disabled) target.focus();
   if (focus === "week-day" || (target && target.disabled)) {
     toggle.setAttribute("aria-expanded", "true");
@@ -129,10 +279,11 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const selected = strip.querySelector(".week-selected");
     const reader = trackEarlierPage(scroller(), retry || (comparing ? selected : week), body);
     // A badge already sent for one day is never used as a whole week.
-    const shared = !retry && range.shareBadge && !range.pending && pendingBadges?.canShare() && from === pendingBadges.from &&
+    const shared = !period.kind && !retry && range.shareBadge && !range.pending && pendingBadges?.canShare() && from === pendingBadges.from &&
       pendingBadges.visitView !== "badge" && pendingBadges.visits;
     if (shared) pendingBadges.visitView = "staff";
-    const pending = range.pending ||= shared || sharedBoardRead(signal => readVisitCounts(from, "staff", signal));
+    const pending = range.pending ||= shared || sharedBoardRead(signal => period.kind ?
+      api("hc/days", scopeParams({from, view: "staff", kind: period.kind}), {signal}) : readVisitCounts(from, "staff", signal));
     const result = await pending(signal).catch(() => null);
     if (!current()) return;
     if (range.pending === pending) range.pending = null;
@@ -141,9 +292,10 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const restore = !reading && week.contains(document.activeElement);
     if (!ok || restore) toggle.setAttribute("aria-expanded", "true");
     if (ok) {
-      range.hasCancelled = result.days.some(day => day.cancelled);
-      strip.showCounts(result.days);
-      unassignedThisWeek = result.days.some(day => day.by_staff?.none);
+      const shown = periodVisitDays(result.days, period);
+      range.hasCancelled = shown.some(day => day.cancelled);
+      strip.showCounts(shown);
+      unassignedThisWeek = shown.some(day => day.by_staff?.none);
       placeUnassigned();
       problem?.remove();
     } else if (!problem) {
@@ -194,7 +346,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const visitTarget = saved?.visit ? {next: saved.visit, source: saved.source || "saved"} : fromList;
     if (chartTarget && (chartTarget.date !== date || !awaitingChartReturn(chartTarget))) chartTarget = null;
     board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget,
-      returnStaff: chartTarget?.staff, signal, week: strip, retry: retryDay});
+      returnStaff: chartTarget?.staff, signal, week: strip, retry: retryDay, period});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
     placeMeetings();
@@ -270,6 +422,20 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   const summary = el("div", null, "week-summary", {role: "status", "aria-atomic": "true"});
   const labels = el("span", null, "week-key", {"aria-hidden": "true"});
   strip.append(summary, labels);
+  // Only a drag started on this board can suggest a new date. Never put any visit data on the clipboard.
+  let moving = null;
+  strip.bindMove = (handle, open) => {
+    handle.draggable = true;
+    handle.title = "押して日時・担当を変更、または7日分の日付にドラッグして変更内容を確認";
+    handle.ondragstart = event => {
+      if (!handle.isConnected || handle.disabled) return event.preventDefault();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-visit-day", "move");
+      moving = {handle, open, current: careScopeGuard()};
+    };
+    handle.ondragend = () => {moving = null;};
+  };
+  const canMove = () => moving?.handle.isConnected && !moving.handle.disabled && moving.current();
   const buttons = days.map(day => {
     const selected = day.date === date, when = dayOf(day.date), month = when.getUTCMonth() + 1;
     const button = el("button", null, "week-day" + (day.date === today ? " today" : "") + (selected ? " week-selected" : ""),
@@ -279,6 +445,20 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
     compact.append(el("span", null, "week-md", prefix, String(when.getUTCDate())), el("span", WEEKDAYS[when.getUTCDay()], "week-wd"));
     button.append(el("span", dayLabel(day.date), "week-date"), compact);
     button.onclick = () => {if (!selected) return navigate(day.date, "week-day");};
+    if (!selected) {
+      button.ondragover = event => {
+        if (!canMove()) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "move";
+      };
+      button.ondrop = event => {
+        if (!canMove()) return;
+        event.preventDefault();
+        const {open} = moving;
+        moving = null;
+        return open(day.date);
+      };
+    }
     return button;
   });
   bindWeekDayKeys(buttons);
@@ -373,6 +553,10 @@ function sameDayRecord(record, target) {
 // Keep only the selected appointment's context for this trip. Returning reads the current schedule.
 function dayChartTarget(button, day) {
   const back = {screen: "visits", ...button.dayRecord, date: hc.day, staff: day.selectedStaff?.(), gridKey: button.gridKey};
+  if (hc.visitPeriod?.current?.()) {
+    const {mode, from, kind, hideCancelled} = hc.visitPeriod;
+    back.period = {mode, from, kind, hideCancelled, owner: visitOwnerKey(back.staff)};
+  }
   const saved = day.returnWork;
   if (back.workVisit && saved?.current() && saved.date === back.date && sameDayRecord(back, saved)) back.work = saved.work;
   if (button.gridKey) back.compact = day.querySelector(".time-grid-filter").querySelector("input").checked;
@@ -1027,18 +1211,29 @@ const assignedName = id => id ? staffLabel(id) : "未定";
 const moveWhen = data => `${longDay(data.visit_date)} ${data.start_time || "時刻未定"}`;
 const moveSummary = data => `${moveWhen(data)}\n担当 ${scheduledStaffName(data)}`;
 
-function moveEditor(visit) {
+function moveEditor(visit, suggestedDate) {
   const box = el("div", null, "visit-move");
   for (const spec of moveFields) box.append(field(spec, visit[spec[0]], `move-${visit.visit_id}`));
   const date = box.querySelector('[name="visit_date"]'), time = box.querySelector('[name="start_time"]');
   const staff = box.querySelector("select");
   box.append(field(visitTimeSpec, visit.time_confirmed, `move-${visit.visit_id}`));
   const resetContact = bindVisitTime(box);
+  if (suggestedDate && suggestedDate !== visit.visit_date) {
+    date.value = suggestedDate;
+    resetContact();
+  }
   date.required = true;
   const feedback = el("p", null, "visit-move-feedback", {role: "status", tabIndex: -1});
   box.prepend(feedback);
   box.addEventListener("input", () => {feedback.textContent = "";});
-  const clearSlots = visitSlotPicker(visit, box, date, time, staff, feedback, resetContact);
+  const underWay = Boolean(visitProgress(visit));
+  if (underWay) {
+    date.readOnly = true;
+    time.readOnly = Boolean(visit.start_time);
+    staff.disabled = Boolean(visit.staff_id);
+    box.prepend(el("p", "進行の記録があります。開始時刻と担当のうち、未定の項目を補記できます。", "state-note"));
+  }
+  const clearSlots = underWay ? () => {} : visitSlotPicker(visit, box, date, time, staff, feedback, resetContact);
   return {box, clearSlots, feedback, collect() {
     const values = moveValues(box);
     if (companionIds(visit).includes(values.staff_id)) {
@@ -1113,14 +1308,14 @@ function visitReview(visit, values, plan) {
 
 Object.assign(visitContactPlan, {preview: visitPreview, tokens: visitReviewTokens, checks: visitChecks});
 
-async function changeVisit(visit, button, status, reload) {
+async function changeVisit(visit, button, status, reload, suggestedDate) {
   if (button.disabled) return;
   if (!hc.actor) {
     status.textContent = HC_ERRORS.actor_required;
     focusOperator();
     return;
   }
-  const {box, collect, clearSlots, feedback} = moveEditor(visit);
+  const {box, collect, clearSlots, feedback} = moveEditor(visit, suggestedDate);
   const actor = hc.actor, turn = hc.view, inScope = careScopeGuard();
   const onDay = () => hc.view === turn && inScope();
   const current = () => button.isConnected && onDay();
@@ -1210,10 +1405,11 @@ function appendVisitShortcuts(parent, visit, link, start = null) {
   if (chat) tools.append(chatOpenButton(visit.patient_id, visit.patient_name, parent));
   if (flow) {
     link.dayFlow = flow;
+    if (flow.preparation) tools.append(flow.preparation);
     tools.append(flow);
   }
 }
-function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
+function visitMoveWrap(visit, reload, {allowMove = true, week} = {}) {
   const link = visitCard(visit);
   const wrap = el("div", null, "visit-wrap", link);
   // The visit was recorded as done while its editor stays open. The card and its links stay mounted, and so do drafts nearby.
@@ -1223,16 +1419,20 @@ function visitMoveWrap(visit, reload, {allowMove = true} = {}) {
     delete link.dataset.visitId;
     link.replaceChildren(...card.children);
     wrap.querySelector(".visit-move-toggle")?.remove();
+    link.dayFlow?.preparation?.remove();
   };
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
-  const movable = allowMove && visit.status === "planned" && !hc.readOnly;
+  const underWay = Boolean(visitProgress(visit));
+  const movable = allowMove && visit.status === "planned" && !hc.readOnly && (!underWay || !visit.start_time || !visit.staff_id);
   if (movable) {
-    const button = el("button", "変更", "button visit-move-toggle", {type: "button"});
-    button.setAttribute("aria-label", `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
+    const button = el("button", underWay ? "補記" : "変更", "button visit-move-toggle", {type: "button"});
+    button.setAttribute("aria-label", underWay ? `未定の項目を補記　${visitIdentity(visit)}` :
+      `変更　${visitIdentity(visit)}　${visit.start_time || "時刻未定"}の訪問日時・担当`);
     button.setAttribute("aria-haspopup", "dialog");
     const status = el("div", null, "visit-result", {role: "status"});
     button.onclick = () => changeVisit(visit, button, status, reload);
+    if (!underWay) week?.bindMove?.(button, day => changeVisit(visit, button, status, reload, day));
     wrap.append(button, status);
   }
   // The same row stays in place when only its recorded progress changed.
@@ -1642,7 +1842,7 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
   return {people, owner, shortcuts, sync, reveal};
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week,
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week, period,
   retry = () => changeScheduleDay(date)} = {}) {
   // Never present a batch action as applying only to the visible part of a round: a split one is listed visit by visit.
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(round => !round.split)};
@@ -1670,7 +1870,14 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     return board;
   }
   const route = routeCard(date), output = dayOutputForm(date, () => selectStaff("all"));
-  route.card.append(output.box);
+  const filtered = period?.kind || period?.hideCancelled;
+  if (filtered) {
+    const matches = row => (!period.kind || row.kind === period.kind) && (!period.hideCancelled || row.status !== "cancelled");
+    data = {...data, items: data.items.filter(matches)};
+    if (roundsData) roundsData = {...roundsData, items: roundsData.items.filter(round =>
+      round.visits.length && round.visits.every(row => row.visit_date === date && matches(row)))};
+    route.card.append(el("p", "種類と中止の絞り込みは地図・ルートには反映されません。訪問一覧を出力するには絞り込みを解除してください。", "state-note"));
+  } else route.card.append(output.box);
   const outstanding = visitWork()?.outstanding(date);
   if (outstanding) route.card.append(outstanding.box);
   if (route.panel) board.append(route.panel);
@@ -1710,7 +1917,8 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
     if (!current()) return false;
     const remember = () => {
       searchedEvent = visitTarget = returnStaff = null;
-      hc.dayStaff = {actor: hc.actor, key};
+      if (period) chooseVisitOwner(period, key);
+      else hc.dayStaff = {actor: hc.actor, key};
     };
     if (who === key) {remember(); return;}
     return leaveEditors(entriesBox, () => {
@@ -1812,8 +2020,9 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
       ...rounds.map(round => ({time: round.start_time, source: round, card: roundCard({...round, visits: round.visits.map(visit =>
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress,
           companions: byId.get(visit.visit_id)?.companions,
+          preparation: byId.get(visit.visit_id)?.preparation,
           contact: byId.get(visit.visit_id)?.contact}))}, date)})),
-      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial)})})),
+      ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial), week})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,
         card: eventCard(event, date, event === searchedEvent)})),
       ...meetingEntries()];
@@ -1843,5 +2052,6 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
 function dayStaffStart(staff, booked, returnStaff) {
   const chosen = returnStaff ?? (hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined);
   if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
-  return hc.actor != null && booked.has(hc.actor) ? hc.actor : "all";
+  return hc.actor != null && (booked.has(hc.actor) || (staff.has(hc.actor) && globalThis.matchMedia?.("(max-width: 699px)").matches))
+    ? hc.actor : "all";
 }

@@ -3001,6 +3001,91 @@ async function checkMoveWhileSwitchingStaff(visit) {
   }
 }
 
+// Month reads have counts only. Details follow a day click, with no names or numeric staff IDs in the address.
+async function checkVisitPeriods(visit) {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), page = () => home.page;
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, writeHashParams: sandbox.writeHashParams};
+  const restore = {dayStaff: home.dayStaff, visitPeriod: home.visitPeriod, day: home.day, meta: home.meta};
+  const requests = [], hashes = [], day = "2028-02-29", kind = "pharmacy.home_visit";
+  const cell = () => page().querySelectorAll(".calendar-day").find(node => node.dataset.date === day);
+  const last = () => hashes.at(-1);
+  const days = Array.from({length: 29}, (_, i) => ({date: run("shiftDay")("2028-02-01", i),
+    planned: 0, done: 0, cancelled: 0, by_staff: {}}));
+  Object.assign(days[28], {planned: 3, cancelled: 1, by_staff: {1: {planned: 2}, 2: {planned: 1}, none: {cancelled: 1}}});
+  try {
+    home.meta = {...home.meta, visit_kinds: {[kind]: "合成 訪問"}};
+    sandbox.writeHashParams = params => hashes.push(params);
+    const period = run("readVisitPeriod")(new URLSearchParams("period=month&owner=mine&cancelled=hide&kind=" + kind));
+    sandbox.api = async (path, params) => {
+      requests.push([path, params]);
+      if (path === "hc/days") {
+        if (params.view === "month") return {days};
+        return {days: Array.from({length: 7}, (_, i) => ({...days[0], date: run("shiftDay")(params.from, i)}))};
+      }
+      if (path === "hc/schedule") return {events: [], visits: [
+        {...visit(1, "09:00", null, day), staff_id: 2, time_confirmed: true},
+        {...visit(2, "11:00", null, day), staff_id: 2, kind: "core.other"},
+        {...visit(3, "15:00", null, day), staff_id: 2, status: "cancelled"}]};
+      return {items: []};
+    };
+    await run("showDay")(day, {period});
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0][0], "hc/days");
+    assert.equal(requests[0][1].from, "2028-02-01");
+    assert.equal(requests[0][1].kind, kind);
+    assert.equal(last().get("owner"), "mine");
+    assert.match(cell().getAttribute("aria-label"), /予定 2件/);
+    assert.doesNotMatch(content(page()), /中止 1件/);
+    const owner = page().querySelector(".day-staff").querySelector("select");
+    owner.value = "2"; owner.onchange();
+    assert.equal(last().has("owner"), false);
+    assert.match(cell().getAttribute("aria-label"), /予定 1件/);
+    assert.equal(requests.length, 1);
+    await cell().onclick();
+    assert.equal(home.day, day);
+    assert.equal(last().get("cancelled"), "hide");
+    assert.equal(last().get("kind"), kind);
+    assert.equal(last().has("period"), false);
+    assert.equal(page().querySelectorAll(".visit-card").length, 1);
+    assert.equal(requests.filter(([path]) => path === "hc/schedule").length, 1);
+    assert.equal(requests.filter(([path, params]) => path === "hc/days" && params.view === "staff" && params.kind === kind).length, 1);
+    const dates = page().querySelectorAll(".week-day"), handle = page().querySelector(".visit-move-toggle");
+    const payload = [], drag = {dataTransfer: {setData: (...args) => payload.push(args)}, preventDefault() {}};
+    let suggested;
+    sandbox.reviewAction = async ({controls}) => {
+      suggested = controls[0].querySelector('[name="visit_date"]').value;
+      assert.equal(controls[0].querySelector('[name="time_confirmed"]').checked, false);
+      return false;
+    };
+    handle.ondragstart(drag);
+    assert.deepEqual(payload, [["application/x-visit-day", "move"]]);
+    await dates[1].ondrop(drag);
+    assert.equal(suggested, "2028-03-01");
+    assert.equal(home.day, day);
+    const before = requests.length;
+    handle.ondragstart(drag);
+    home.actor = 2;
+    suggested = null;
+    await dates[1].ondrop(drag);
+    home.actor = 1;
+    assert.equal(suggested, null);
+    assert.equal(requests.length, before);
+    await dates[1].onclick();
+    assert.equal(last().get("from"), day);
+    assert.equal(last().get("period"), "week");
+    const back = run("dayChartTarget")({dayRecord: {visitId: 1}}, {selectedStaff: () => 2});
+    assert.equal(back.period.from, day);
+    assert.equal(back.period.kind, kind);
+    sandbox.api = async () => ({days: days.slice(0, 28)});
+    await run("showDay")(day, {period});
+    assert.match(content(page()), /この月の訪問件数を取得できませんでした/);
+    assert.equal(cell(), undefined);
+  } finally {
+    Object.assign(sandbox, saved);
+    Object.assign(home, restore, {actor: 1});
+  }
+}
+
 async function checkDayScheduleAndOutput() {
   const run = code => vm.runInContext(code, sandbox), page = () => document.getElementById("panel-view");
   run('hc.enabled = true; hc.routes = false; hc.actor = 1; hc.csrf = "synthetic"; hc.notice = null; hc.mode = "visits"; hc.staff = [{staff_id:1,name:"合成 一",active:true},{staff_id:2,name:"合成 二",active:true}]; hc.meta = {qualifications:{},roles:{},visit_kinds:{},event_kinds:{"core.meeting":"会議","core.leave":"休み"}}');
@@ -3017,6 +3102,7 @@ async function checkDayScheduleAndOutput() {
   // A disabled retry loses focus in browsers. Keep the day open, ignore a
   // second activation and restore the selected day only if the user waited.
   const scheduleApi = sandbox.api;
+  await checkVisitPeriods(visit);
   await checkIncompleteDay(visit(1, "10:00", null), events[0], scheduleApi);
   await checkDayFollowsServerScope(visit(1, "10:00", null), scheduleApi);
   await checkMoveWhileSwitchingStaff(visit(1, "09:00", null));

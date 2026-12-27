@@ -192,8 +192,7 @@ def under_way(record):
 
 
 def under_way_ids(db, registry, visit_ids):
-    """The planned visits among ``visit_ids`` that a change made to many visits at once leaves as they are, in one read.
-    A person can still change each of them on its own."""
+    """Resolve progress once for the visits affected by a scheduling change."""
     return {vid for vid, record in progress(db, registry, visit_ids).items() if under_way(record)}
 
 
@@ -402,7 +401,8 @@ def leaves_round(db, before, after):
     return not homecare_rounds.can_rejoin(db, before["visit_id"], after)
 
 
-def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None, check_post=None):
+def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_round=False, expected_leaves_round=None,
+              check_post=None, progress_holds=None):
     """The checked visit edit inside a caller's transaction."""
     require_write_target(db, actor, "visit", visit_id)
     if not isinstance(values, dict) or type(expected_version) is not int or "patient_id" in values or "round_id" in values:
@@ -421,6 +421,16 @@ def update_tx(db, registry, visit_id, values, *, expected_version, actor, in_rou
             homecare_states.VISIT, before["status"], row["status"]):
         raise InvalidFields(["status"])
     _require_clinical(db, registry, row, companions, actor, before)
+    # Starting a visit advances its episode, not necessarily the visit version. Check inside the write lock.
+    # An operator can still supply a missing time or assignee. Rounds checked moving members together.
+    # On completion, staff_id records who actually visited. The scheduled date/time still belong to the plan.
+    fixed = ("visit_date", "start_time") if row["status"] == "done" else ("visit_date", "start_time", "staff_id")
+    if not in_round and before["status"] == "planned" and any(
+            before[key] != row[key] and (before[key] is not None or progress_holds is not None) for key in fixed):
+        if progress_holds is None:
+            progress_holds = under_way_ids(db, registry, [visit_id])
+        if visit_id in progress_holds:
+            raise Conflict("version_conflict")
     # A payment already on file remains bound to its visit even if the editor was disabled.
     for module in registry.bundled:
         tasks = getattr(module.api, "visit_tasks", None)
@@ -614,7 +624,7 @@ def day_board(db, registry, visit_date, *, patients):
     return rows
 
 
-def week(db, first_day, *, days=7, patients_on=None, by_staff=False):
+def week(db, first_day, *, days=7, patients_on=None, by_staff=False, kind=None, scope_sql=("", "", ())):
     """Visit counts by day and status, optionally split by staff. ``patients_on(day)`` is that day's patient set, None for all."""
     start = date.fromisoformat(_day(first_day))
     if (date.max - start).days < days - 1:
@@ -630,16 +640,22 @@ def week(db, first_day, *, days=7, patients_on=None, by_staff=False):
                      and all(positive(pid) for pid in shared)
                      and all(type(patients) is type(shared) and patients == shared for patients in inside.values()))
     clause, ids = homecare_links.patients_clause(shared if filter_in_sql else None, "patient_id")
+    # The ledger can supply its scope directly in SQL, before crossing into Python. Other callers
+    # may still provide arbitrary per-day Python membership predicates.
+    join, where, params = scope_sql
+    if kind is not None:
+        clause += " AND v.kind=?"
+        ids = (*ids, kind)
     group_by_patient = scoped and not filter_in_sql
-    columns = "visit_date, status"
+    columns = "v.visit_date, v.status"
     if group_by_patient:
-        columns += ", patient_id"
+        columns += ", v.patient_id"
     if by_staff:
-        columns += ", staff_id"
+        columns += ", v.staff_id"
         for day in counts.values():
             day["by_staff"] = {}
-    for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits WHERE visit_date BETWEEN ? AND ?"
-                          f"{clause} GROUP BY {columns}", (dates[0], dates[-1], *ids)):
+    for row in db.execute(f"SELECT {columns}, COUNT(*) AS n FROM visits v{join} WHERE v.visit_date BETWEEN ? AND ?"
+                          f"{where}{clause} GROUP BY {columns}", (dates[0], dates[-1], *params, *ids)):
         if group_by_patient and inside[row["visit_date"]] is not None and row["patient_id"] not in inside[row["visit_date"]]:
             continue
         day = counts[row["visit_date"]]
