@@ -249,6 +249,13 @@ async function api(kind, values = {}, {ifNoneMatch = "", onEtag = null, signal =
     if (data.snapshot_ready === false && !state.generation) state.awaitingFirstSnapshot = true;
     if (typeof hc !== "undefined") hc.snapshotReady = data.snapshot_ready;
   }
+  // A sheet brief echoes its rendered snapshot. Reject a broken pair before it pins the whole screen.
+  if (kind === "hc/sheet-brief") {
+    const generation = data.snapshot?.generation_id;
+    if (typeof generation !== "string" || !generation.trim() || data.data?.snapshot?.generation_id !== generation) {
+      throw new Error("投稿の更新時点を確認できませんでした。");
+    }
+  }
   if (!data.snapshot) return data;
   if (state.generation && data.snapshot.generation_id !== state.generation) {
     throw Object.assign(new Error(errorTexts.cursor_scope_or_generation_changed), {code: "cursor_scope_or_generation_changed"});

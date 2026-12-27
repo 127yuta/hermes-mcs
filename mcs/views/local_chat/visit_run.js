@@ -7,7 +7,7 @@ function visitPreparationPosts(patientId, patient, active) {
   if (!project || !scopeAllowsProject(project)) return null;
   const brief = el("div", null, "sheet-brief"), summary = el("summary", "対応・確認が要る投稿");
   const posts = el("details", null, "hc-details", summary, brief);
-  let reading = false, unavailable = false, loaded = null;
+  let reading = false, unavailable = false, displayedGeneration = null;
   const sameRoom = () => currentProject() === project && scopeAllowsProject(project);
   const reopen = () => {
     unavailable = true;
@@ -16,7 +16,7 @@ function visitPreparationPosts(patientId, patient, active) {
   const problem = () => {
     const notice = readProblem("投稿を確認できませんでした。");
     // A retained busy button would block departure as an unsaved edit. Replace it synchronously.
-    const retry = el("button", "もう一度読み込む", "text-button", {type: "button", onclick: () => {
+    const retry = el("button", "投稿だけ読み直す", "text-button", {type: "button", onclick: () => {
       if (document.activeElement === retry) summary.focus({preventScroll: true});
       return load();
     }});
@@ -28,16 +28,26 @@ function visitPreparationPosts(patientId, patient, active) {
   const load = async () => {
     if (!posts.open || !active() || reading || unavailable) return;
     if (!sameRoom()) return reopen();
-    if (loaded && loaded === state.generation) return;
-    loaded = null;
+    const requested = state.generation;
+    if (requested && displayedGeneration === requested) return;
+    displayedGeneration = null;
     reading = true;
     brief.replaceChildren(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const result = await readSheetBrief(patientId, project, undefined, undefined, error => ({denied: patientScopeDenied(error)}));
+      const result = await readSheetBrief(patientId, project, undefined, undefined, error => ({
+        denied: patientScopeDenied(error),
+        changed: error?.code === "cursor_scope_or_generation_changed" && error.status == null
+      }));
       if (!active()) return;
       const link = result?.mcs, data = result?.data, generation = result?.snapshot?.generation_id;
       const different = (id, expected) => Number.isSafeInteger(id) && id > 0 && id !== expected;
       if (!sameRoom() || result?.denied || different(result?.patient_id, patientId) || different(link?.project_id, project)) return reopen();
+      // A late reply from an older screen can be retried locally once the newer generation is in use.
+      if (result?.changed && requested && requested === state.generation) {
+        displayedGeneration = requested;
+        brief.replaceChildren(readProblem("表示内容が変わりました。画面上部の「更新」を押し、訪問を開き直してください。"));
+        return;
+      }
       if (result?.patient_id !== patientId || link?.project_id !== project || !["patient_room", "facility_group"].includes(link.kind) ||
           typeof generation !== "string" || !generation.trim() || generation !== state.generation ||
           data?.snapshot?.generation_id !== generation || !Object.hasOwn(link, "since") ||
@@ -51,7 +61,7 @@ function visitPreparationPosts(patientId, patient, active) {
       if (!sameRoom()) return reopen();
       if (!current()) {brief.replaceChildren(problem()); return;}
       if (!shown) return;
-      loaded = generation;
+      displayedGeneration = generation;
       if (link.kind === "facility_group") brief.prepend(el("p", "施設で共有する部屋です。ほかの入居者の投稿も含まれます。", "state-note"));
     } catch {
       if (active()) brief.replaceChildren(problem());
@@ -76,6 +86,7 @@ function visitRunButton(visit, reload, patient = null) {
     const valid = careScopeGuard(), view = hc.view, patientId = hc.patient;
     const row = {...visit, patient_name: visit.patient_name || person.name};
     const root = el("section", null, "visit-run", {"aria-label": "訪問の実施"});
+    root.dataset.keepSnapshot = "1";
     const sameVisit = () => hc.view === view && valid() && patientId === hc.patient &&
       visit.visit_id === row.visit_id && visit.patient_id === row.patient_id;
     const current = () => root.isConnected && sameVisit();

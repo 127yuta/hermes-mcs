@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle} = require("../runtime");
+const {document, sandbox, content, button, settle, realApi, reply} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -579,6 +579,7 @@ async function checkPreparationPosts(host, open) {
   const start = async () => {
     await open();
     const posts = host.querySelector(".sheet-brief").closest("details");
+    assert.equal(posts.closest(".visit-run").dataset.keepSnapshot, "1", "reconnection must preserve the open visit");
     posts.open = true;
     return posts;
   };
@@ -597,7 +598,7 @@ async function checkPreparationPosts(host, open) {
     await posts.ontoggle();
     assert.equal(briefs, 1);
     assert.match(content(posts), /投稿を確認できません/);
-    const retry = button(posts, "もう一度読み込む");
+    const retry = button(posts, "投稿だけ読み直す");
     assert.ok(retry, "a failed preparation read must offer a local retry");
     retry.focus();
     let resume;
@@ -626,14 +627,14 @@ async function checkPreparationPosts(host, open) {
       response = () => broken;
       await posts.ontoggle();
       assert.doesNotMatch(content(posts), /合成の返信待ち|施設で共有する/);
-      assert.ok(button(posts, "もう一度読み込む"));
+      assert.ok(button(posts, "投稿だけ読み直す"));
     }
     state.generation = snapshot.generation_id;
     response = () => ({...result, data: {...data, since: 1}});
     await posts.ontoggle();
     assert.doesNotMatch(content(posts), /合成の返信待ち/);
     response = () => result;
-    await button(posts, "もう一度読み込む").onclick();
+    await button(posts, "投稿だけ読み直す").onclick();
     assert.equal(document.activeElement, other);
     assert.match(content(posts), /合成の返信待ち/);
     assert.equal(content(posts).split("施設で共有する").length, 2);
@@ -645,10 +646,37 @@ async function checkPreparationPosts(host, open) {
       await stopped.ontoggle();
       await stopped.ontoggle();
       assert.equal(briefs, before + 1);
-      assert.doesNotMatch(content(stopped), /合成の返信待ち|もう一度読み込む/);
+      assert.doesNotMatch(content(stopped), /合成の返信待ち|投稿だけ読み直す/);
       assert.match(content(stopped), /訪問を開き直し/);
       await button(host, "閉じる").onclick();
     }
+    const newer = await start(), fetch = sandbox.fetch, stub = sandbox.api;
+    try {
+      // Go through the shared decoder: a bad first reply must not pin the whole screen to its generation.
+      sandbox.api = realApi;
+      state.generation = null;
+      for (const id of [3, " ", "different"]) {
+        sandbox.fetch = async () => reply({...result, snapshot: {generation_id: id}});
+        await newer.ontoggle();
+        assert.equal(state.generation, null);
+        assert.ok(button(newer, "投稿だけ読み直す"));
+      }
+      state.generation = "visit-2";
+      sandbox.fetch = async () => reply({error: "cursor_scope_or_generation_changed"}, false, 409);
+      await newer.ontoggle();
+      assert.ok(button(newer, "投稿だけ読み直す"));
+      let reads = 0;
+      sandbox.fetch = async () => {reads++; return reply(result);};
+      await newer.ontoggle(); await newer.ontoggle();
+      assert.equal(reads, 1);
+      assert.match(content(newer), /「更新」/);
+      assert.doesNotMatch(content(newer), /合成の返信待ち|投稿だけ読み直す/);
+      state.generation = snapshot.generation_id;
+      await newer.ontoggle();
+      assert.equal(reads, 2);
+      assert.match(content(newer), /合成の返信待ち/);
+    } finally {sandbox.api = stub; sandbox.fetch = fetch;}
+    await button(host, "閉じる").onclick();
     const reopened = await start(), before = briefs;
     response = () => null;
     await reopened.ontoggle();
