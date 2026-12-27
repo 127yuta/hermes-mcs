@@ -672,6 +672,10 @@ class JevClient:
         except (bounded_http.NotSentTimeout, bounded_http.ReservationDayChanged):
             self.observed_requests -= 1
             raise
+        except OSError as error:
+            if bounded_http.take_worker_start_failure(error):
+                self.observed_requests -= 1
+            raise
         except JevError as error:
             if error.detail == "jev_key_changed":
                 self.observed_requests -= 1

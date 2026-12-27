@@ -168,3 +168,52 @@ def test_oversized_rate_limit_response_keeps_protocol_error(metrics, extra):
     assert row["jev_requests"] == 1
     assert row["jev_error"]["kind"] == ("protocol_error" if extra else "rate_limited")
     assert row["jev_error"]["detail"] == ("response_too_large" if extra else "http_429")
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("stage", ["spawn", "communicate", "refused"])
+def test_only_worker_start_failure_proves_no_send(metrics, monkeypatch, stage, late):
+    client = jev.JevClient("synthetic", max_attempts=2)
+    reserved = []
+    failure = FileNotFoundError("synthetic")
+
+    class Worker:
+        returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+        def communicate(self, **kwargs):
+            if len(reserved) == 1:
+                return b'{"ok":true,"status":429,"headers":{},"body":""}', b""
+            if stage == "communicate":
+                raise failure
+            return b'{"ok":false,"error":"connection_refused"}', b""
+
+    def start(*args, **kwargs):
+        if len(reserved) == 2 and stage == "spawn":
+            raise failure
+        return Worker()
+
+    def transport(call, *args, **kwargs):
+        try:
+            return call(*args, **kwargs)
+        except OSError as error:
+            if stage == "refused":
+                assert type(error) is ConnectionRefusedError
+                assert str(error) == "http worker connection refused"
+            else:
+                assert error is failure and str(error) == "synthetic"
+            if late:
+                raise semantic_drain._LateLockRetake("jev") from None
+            raise
+
+    monkeypatch.setattr(bounded_http, "time", jev.time)
+    monkeypatch.setattr(bounded_http.subprocess, "Popen", start)
+    finish = metrics(client, "deferred" if late else "done")
+    with pytest.raises(semantic_drain._LateLockRetake if late else jev.JevError):
+        client.evaluate({}, {}, 60, reserve_fn=lambda *_: reserved.append(1), transport=transport)
+    row = finish()
+    assert client.requests_made == len(reserved) == 2
+    assert row["jev_requests"] == row["usage"]["unreported_requests"] == (1 if stage == "spawn" else 2)
+    assert (row["jev_error"] or {}).get("status") == (429 if stage == "spawn" else None)
