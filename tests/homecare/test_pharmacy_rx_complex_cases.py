@@ -74,21 +74,23 @@ def _read(rows, source):
     assert answer["patient"] == "match" and not answer["blocked"]
     item, = answer["drafts"]
     rx, = parsed["prescriptions"]
-    return rx, item["record"]
+    return rx, item
 
 
 def _notes(rx, source):
-    """同じ文字列でも、処方・RP・薬の対象を変えたり重複を消したりしない。"""
+    """紙はRPの後に薬、手帳は薬の後に用法が来る。同じ対象の中でも順序を保つ。"""
     found = [("all", value) for value in rx.get("instructions", [])]
     position = 0
     for i, rp in enumerate(rx["rps"], 1):
-        notes = rp["instructions"] if source == "paper" else rp["usage"]["supplements"]
-        found.extend((f"rp{i}", value) for value in notes)
+        if source == "paper":
+            found.extend((f"rp{i}", value) for value in rp["instructions"])
         for drug in rp["drugs"]:
             position += 1
             found.extend((f"line{position}", value) for value in
                          drug["instructions" if source == "paper" else "supplements"])
-    return sorted(found)
+        if source == "book":
+            found.extend((f"rp{i}", value) for value in rp["usage"]["supplements"])
+    return found
 
 
 def _assert_lines(lines, expected):
@@ -104,39 +106,117 @@ def _assert_lines(lines, expected):
             assert row["dosage"]["single"] == "" and not row["dosage"]["portions"]
 
 
+def _assert_draft(case, source, item, *, omit=None, changed=False):
+    """人が直す前の値を、パーサーの出力にも手入力の正解にも依存せず照合する。"""
+    profile = TABLE["profiles"][case["profile"]]
+    record = item["record"]
+    lines = record["lines"]
+    expected = deepcopy(profile["expected"])
+    if "unresolved" in profile:
+        expected[0][1] = ""
+    if changed:
+        expected[0][1] = profile["change"][1]
+        assert expected != profile["expected"]
+    _assert_lines(lines, expected)
+
+    # paper_groups の先頭は根拠となる紙の指示番号（1始まり）。別包・混合の文字は印ではない。
+    groups = case.get("paper_groups", []) if source == "paper" else []
+    assert [(group["kind"], group["positions"]) for group in record.get("prep_groups", [])] == [
+        (kind, positions) for number, kind, positions in groups if number - 1 != omit]
+    assert not record.get("mixes")
+    by_target = {}
+    for index, (target, _, text) in enumerate(case[source]):
+        if index != omit:
+            by_target.setdefault(target, []).append(text)
+    instructions = [c for c in item["checks"] if c["kind"] == "instruction"]
+    if source == "paper":
+        actual = [(f"line{c['line']}" if "line" in c else f"rp{c['rp']}" if "rp" in c else "all", c["read"])
+                  for c in instructions]
+        assert actual == [(target, "、".join(texts)) for target, texts in by_target.items()]
+    else:
+        assert not instructions
+    for i, row in enumerate(lines, 1):
+        # 手帳281は該当薬、311は該当RPの先頭行だけに補足。紙の注意を混ぜない。
+        comments = []
+        if source == "book":
+            comments.extend(by_target.get(f"line{i}", []))
+            if i == 1 or lines[i - 2]["rp_no"] != row["rp_no"]:
+                comments.extend(by_target.get(f"rp{row['rp_no']}", []))
+        assert row["comment"] == "、".join(comments)
+        # X01 時点では該当する紙の181・221は注意として照合する。構造化はR04等で対応する。
+        assert not row["direction"]["supplements"] and not row["dosage"]["portions"]
+        assert not any(row.get(k) for k in ("route", "started_on", "interval_days", "mix_no", "pack_exclusion"))
+
+
 @pytest.mark.parametrize("name", CASES)
 def test_three_origins(name):
     case = CASES[name]
     profile = TABLE["profiles"][case["profile"]]
-    _assert_lines(_manual(case, 1)["lines"], profile["expected"])
+    manual = _manual(case, 1)
+    _assert_lines(manual["lines"], profile["expected"])
+    _assert_supplements(case, manual["lines"])
     assert case["check"] and all(reason and state in {"unknown", "unrecorded", "explicit_none", "not_applicable"}
                                  for state, reason in case["check"].values())
     for source in ("paper", "book"):
         rows = _rows(case, source)
-        rx, record = _read(rows, source)
-        expected = deepcopy(profile["expected"])
+        rx, item = _read(rows, source)
+        expected = profile["expected"]
         drugs = [drug for rp in rx["rps"] for drug in rp["drugs"]]
         raw_codes = [row[1] for row in expected]
         if "unresolved" in profile:
             raw_codes[0] = profile["unresolved"][source][0]
-            expected[0][1] = ""
         assert [drug["code"] or "" for drug in drugs] == raw_codes
         amounts = [row[3] for row in expected]
         if source == "paper":
             amounts = profile.get("paper_amounts", amounts)
-        else:
-            assert not record.get("prep_groups") and not record.get("mixes")
         assert [drug["amount"] for drug in drugs] == amounts
-        _assert_lines(record["lines"], expected)
-        assert all(not row.get("route") and not row.get("started_on") for row in record["lines"])
+        _assert_draft(case, source, item)
 
         # 元の文字が残っていても対象の行が消えれば差。補足を消しても他の明細の値は動かない。
         notes = [(target, value) for target, _, value in case[source]]
-        assert _notes(rx, source) == sorted(notes)
+        assert _notes(rx, source) == notes
         for index in range(len(notes)):
             missing, reduced = _read(_rows(case, source, omit=index), source)
-            assert _notes(missing, source) == sorted(notes[:index] + notes[index + 1:])
-            _assert_lines(reduced["lines"], expected)
+            assert _notes(missing, source) == notes[:index] + notes[index + 1:]
+            _assert_draft(case, source, reduced, omit=index)
+
+
+def test_group_loss_and_retargeting_are_visible_before_manual_correction():
+    case = CASES["crush_mix_pack"]
+    _, item = _read(_rows(case, "paper"), "paper")
+    _assert_draft(case, "paper", item)
+    missing = deepcopy(item)
+    missing["record"]["prep_groups"] = []
+    moved = deepcopy(item)
+    moved["record"]["prep_groups"][0]["positions"] = [4]
+    for broken in (missing, moved):
+        with pytest.raises(AssertionError):
+            _assert_draft(case, "paper", broken)
+
+
+def test_taper_order_is_visible_in_the_original_and_draft():
+    case = CASES["increase_then_taper"]
+    rows = _rows(case, "paper")
+    index = rows.index("181,1,1,5,漸増,,")
+    rx, _ = _read(rows, "paper")
+    assert _notes(rx, "paper") == [("rp1", "用法の続き：漸増"), ("rp1", "漸減")]
+    rows[index:index + 2] = ["181,1,1,1,漸減,,", "181,1,2,5,漸増,,"]
+    reversed_rx, item = _read(rows, "paper")
+    assert _notes(reversed_rx, "paper") == [("rp1", "漸減"), ("rp1", "用法の続き：漸増")]
+    with pytest.raises(AssertionError):
+        _assert_draft(case, "paper", item)
+
+
+@pytest.mark.parametrize("name", [name for name, case in CASES.items() if "review_supplements" in case])
+def test_omitting_a_human_choice_changes_the_reviewed_direction(name):
+    case = CASES[name]
+    omitted = deepcopy(case)
+    selected = omitted["manual"]
+    del selected["sites" if "sites" in selected else "selection"]
+    rows = _manual(omitted, 1)["lines"]
+    assert rows != _manual(case, 1)["lines"]
+    with pytest.raises(AssertionError):
+        _assert_supplements(case, rows)
 
 
 def test_same_text_has_four_distinct_origins(counter, monkeypatch):
@@ -165,9 +245,16 @@ def _manual(case, pid):
     for rp, form, code, amount, count_value in profile["manual"]:
         name, unit, _ = TABLE["master"][code]
         route = chosen["routes"][rp - 1] if "routes" in chosen else ""
+        # 人が確認した用法の続き・部位。日程、投与量、調製の可否には変換しない。
+        supplements = []
+        if "selection" in chosen:
+            supplements.append({"kind": "5", "text": chosen["selection"]})
+        if "sites" in chosen:
+            supplements.append({"kind": "6", "text": chosen["sites"][rp - 1]})
         lines.append(line(name, rp, form=form, drug_code=code, amount=amount, unit=unit,
                           days=count_value if form == "1" else None, times=count_value if form == "2" else None,
-                          route=route, interval_days=chosen.get("interval_days"), portions=chosen.get("portions", [])))
+                          route=route, interval_days=chosen.get("interval_days"), portions=chosen.get("portions", []),
+                          supplements=supplements))
     for i, (rp, positions, ratio) in enumerate(chosen.get("mixes", []), 1):
         mixes.append({"mix_no": i, "rp_no": rp, "ratio_text": ratio})
         for pos in positions:
@@ -181,9 +268,17 @@ def _manual(case, pid):
             "lines": lines, "prep_groups": groups, "mixes": mixes}
 
 
+def _assert_supplements(case, lines):
+    expected = case.get("review_supplements", [])
+    for row in lines:
+        assert row["direction"]["supplements"] == [{"kind": kind, "text": text}
+                                                   for rp, kind, text in expected if rp == row["rp_no"]]
+
+
 def _assert_review(case, result):
     chosen, lines = case["manual"], result["lines"]
     _assert_lines(lines, TABLE["profiles"][case["profile"]]["expected"])
+    _assert_supplements(case, lines)
     assert [[g["kind"], g["positions"]] for g in result["prep_groups"]] == chosen.get("groups", [])
     assert [[m["rp_no"], [i for i, row in enumerate(lines, 1) if row["mix_no"] == m["mix_no"]], m["ratio_text"]]
             for m in result["mixes"]] == chosen.get("mixes", [])
@@ -226,6 +321,7 @@ def test_review_and_history(counter, monkeypatch, name, source):
         rows = _rows(case, source)
         data = raw(rows) if source == "paper" else encode(rows)
         item = _scan(counter, [(data, None)])
+        _assert_draft(case, source, item)
         lines = values["lines"]
         for row, original in zip(lines, item["record"]["lines"], strict=True):
             code = row["drug_code"]
@@ -276,12 +372,8 @@ def test_review_and_history(counter, monkeypatch, name, source):
         assert again["blocked"] == "already_registered" and again["duplicate"]["prescription_id"] == rx_id
         _assert_delta(counter, before, "reprint")
         if source == "book":
-            profile = TABLE["profiles"][case["profile"]]
             changed = _scan(counter, [(encode(_rows(case, source, changed=True)), None)])
-            expected = deepcopy(profile["expected"])
-            expected[0][1] = profile["change"][1]
-            assert expected != profile["expected"]
-            _assert_lines(changed["record"]["lines"], expected)
+            _assert_draft(case, source, changed, changed=True)
             _assert_review(case, prescriptions.prescription(db, rx_id))
             _assert_delta(counter, before, "dispensed_change")
 
