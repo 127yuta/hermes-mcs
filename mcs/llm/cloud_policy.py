@@ -577,6 +577,21 @@ def set_failover_judge(judge):
     _failover_judge = judge
 
 
+def _pricing_records_unverified(ledger, model):
+    """Whether a stop, circuit or usage record behind ``model``'s sends cannot be verified.
+
+    Reads the latest stop of the model's provider, the provider-neutral and the provider's own
+    circuit, and the month's tally. An unreadable circuit counts even after the cooldown that
+    reopens sends: that cooldown never proves the accounting. A failed read raises."""
+    from cloud_circuit import _circuit_state, provider_stop_reason
+    provider = model_provider(model)
+    if provider is not None and provider_stop_reason(ledger, provider) == "pricing_unverified":
+        return True
+    return (any(_circuit_state(ledger, kind="cloud_circuit", provider=name)["failure_class"] == "pricing_unverified"
+                for name in dict.fromkeys((None, provider)))
+            or cloud_usage_tally._tally(ledger).invalid)
+
+
 def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, project_id=None, ledger=None):
     """Name a send-block code the way the stop-reason classifier tells definitive from transient.
 
@@ -585,6 +600,8 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
     An expired price table, an aged period, an explicit mode off and a provider the facility
     review has not approved are definitive. An unverifiable price or period history, a
     computed off (the key problem, else ``unknown``) and an unreadable review record are not.
+    With ``ledger``, an expired price table is named only while the stop, circuit and usage records
+    can be verified; otherwise the stop stays ``pricing_unverified``, as damage is not an expiry.
     With ``route`` and ``project_id``, a scope stop that a second reading finds open and in
     scope was a key or review read that has since recovered: ``env_file_unreadable``.
     With ``route`` and ``ledger``, an account stop or provider spending cap of ``model``'s provider
@@ -603,7 +620,9 @@ def refusal_code(cfg, code, *, model, root=None, settings=None, route=None, proj
                 cfg, model_provider(model), route=route, purpose=purpose, root=root, ledger=ledger)
             return PROVIDER_FAILOVER if moved else code
         if code == "pricing_unverified":
-            return "price_expired" if not pricing_valid(model=model) else code
+            if pricing_valid(model=model) or (ledger is not None and _pricing_records_unverified(ledger, model)):
+                return code
+            return "price_expired"
         if code == "window_history_unverified":
             aged = setting_block_reason(_cfg(cfg) if settings is None else settings) == code
             return "window_history_aged" if aged else "window_history_pruned"

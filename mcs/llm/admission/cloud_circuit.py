@@ -210,12 +210,16 @@ def _provider_stop_state(ledger, provider):
         return "pricing_unverified", 1e30, 0
     if type(open_until) is not float or type(trips) is not int or trips < 0:
         return "pricing_unverified", 1e30, 0
-    if failure_class is None and open_until == 0.0:
+    # Only a suspected stop carries evidence; on any other row it is damage, not a stop or a release.
+    evidence, has_evidence = state.get("evidence"), "evidence" in state
+    if failure_class is None and open_until == 0.0 and not has_evidence:
         return None, 0.0, 0
-    if failure_class in PROVIDER_STOP_CLASSES and open_until == 1e30:
+    if not isinstance(failure_class, str):
+        return "pricing_unverified", 1e30, 0
+    if failure_class in PROVIDER_STOP_CLASSES and open_until == 1e30 and not has_evidence:
         return failure_class, open_until, trips
     if (failure_class == SUSPECT_CLASS and math.isfinite(open_until) and 0 < open_until < 1e30
-            and state.get("evidence") in SUSPECT_EVIDENCE and trips >= 1):
+            and isinstance(evidence, str) and evidence in SUSPECT_EVIDENCE and trips >= 1):
         return failure_class, open_until, trips
     return "pricing_unverified", 1e30, 0
 

@@ -1,5 +1,6 @@
 """Synthetic provider failures: the retry decision, the recorded facts and the scope of each HTTP answer."""
 from contextlib import closing
+from decimal import Decimal
 import json
 import time
 
@@ -189,7 +190,7 @@ def test_failure_fields_survive_storage_accounting_and_the_usage_log(tmp_path, n
 
 @pytest.mark.parametrize("changes", [
     {"failure_status": 429}, {"failure_code": "Has Text"}, {"failure_scope": "everything"},
-    {"failure_cause": None}, {"failure_type": 3},
+    {"failure_cause": None}, {"failure_type": 3}, {"failure_scope": []}, {"failure_scope": {}},
 ])
 def test_malformed_failure_fields_are_held_not_saved(tmp_path, now, monkeypatch, changes):
     for module in (cloud_policy, cloud_usage_accounting):
@@ -362,6 +363,53 @@ def test_an_account_refusal_named_by_type_or_code_settles_at_zero(tmp_path, now,
         assert not report["pricing_unverified"]
         assert report["unresolved_requests"] == (0 if free else 1)
         assert cloud_usage_accounting._confirmed_account_rejection(stored, reservation["model"])
+
+
+@pytest.mark.parametrize("scope", [[], ["account"], {}, {"account": 1}, None, 3])
+def test_a_named_refusal_with_a_malformed_scope_is_held_at_its_maximum(tmp_path, now, monkeypatch, scope):
+    """A payment refusal that would settle at zero is neither saved nor freed when its scope is damaged."""
+    _priced(monkeypatch)
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        reservation = _reserve(ledger)
+        meta = {**_account_failure(reservation, 402, "billing_error", None, "billing"), "failure_scope": scope}
+        assert failure_scope.record_error(meta) == "failure_scope_invalid"
+        assert not failure_scope.unbilled_refusal("anthropic", meta)
+        with pytest.raises(AnthropicError, match="pricing_unverified"):
+            cloud_usage_record.record_result(ledger, reservation, meta)
+        assert ledger.artifacts("cloud_usage_result") == ledger.artifacts("cloud_provider_stop") == []
+        assert cloud_usage_tally._tally(ledger).total == Decimal(str(reservation["max_cost_usd"]))
+        assert cloud_policy.global_block_reason(ledger, model=MODEL) == "pricing_unverified"
+
+
+_LATCHED = {"open_until": 1e30, "trips": 0}
+_SUSPECT = {"failure_class": "account_suspected", "open_until": 5000.0, "trips": 1}
+
+
+@pytest.mark.parametrize("state,expected", [
+    ({"failure_class": "auth_error", **_LATCHED}, "auth_error"),
+    ({"failure_class": "payment_required", "open_until": 1e30}, "payment_required"),
+    ({"failure_class": None, "open_until": 0.0}, None),
+    ({**_SUSPECT, "evidence": "distinct_units"}, "account_suspected"),
+    ({**_SUSPECT, "evidence": "same_request_after_200"}, "account_suspected"),
+    ({**_SUSPECT, "evidence": "distinct_units", "open_until": 4000.0}, None),
+    *((damaged, "pricing_unverified") for damaged in [
+        "not json", [], {"failure_class": "synthetic_unknown", **_LATCHED},
+        *({"failure_class": value, **_LATCHED} for value in ([], {}, ["auth_error"], 3, True)),
+        *({**_SUSPECT, "evidence": value} for value in ([], {}, "synthetic_unknown", None)), _SUSPECT,
+        *({"failure_class": "auth_error", **_LATCHED, "evidence": value} for value in ([], {}, "distinct_units")),
+        *({"failure_class": None, "open_until": 0.0, "evidence": value} for value in ([], {}, "distinct_units")),
+    ]),
+])
+def test_a_provider_stop_row_is_read_by_its_exact_shape(tmp_path, state, expected):
+    """A damaged latest row is unverified, never an older row's stop or release."""
+    with closing(Ledger(str(tmp_path / "l.db"))) as ledger:
+        for older in ({"failure_class": "payment_required", **_LATCHED}, {"failure_class": None, "open_until": 0.0}):
+            ledger.artifact_add("cloud_provider_stop", json.dumps(older), model="anthropic")
+        ledger.artifact_add("cloud_provider_stop", state if isinstance(state, str) else json.dumps(state),
+                            model="anthropic")
+        assert cloud_circuit.provider_stop_reason(ledger, "anthropic", now=4500.0) == expected
+        stop = None if expected == "pricing_unverified" else expected
+        assert cloud_circuit.account_stop(ledger, "anthropic", now=4500.0) == stop
 
 
 def test_an_older_failure_row_without_fields_keeps_its_maximum(tmp_path, now, monkeypatch):

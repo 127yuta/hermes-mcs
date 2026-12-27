@@ -169,7 +169,8 @@ def record_error(meta):
     if any(meta[key] is not None and identifier(meta[key]) != meta[key]
            for key in ("failure_type", "failure_code")):
         return "failure_fact_invalid"
-    if meta["failure_scope"] not in SCOPES or identifier(meta["failure_cause"]) != meta["failure_cause"] \
-            or meta["failure_cause"] is None:
+    # A damaged row may hold a list or an object here, which no set lookup accepts.
+    if not isinstance(meta["failure_scope"], str) or meta["failure_scope"] not in SCOPES \
+            or identifier(meta["failure_cause"]) != meta["failure_cause"] or meta["failure_cause"] is None:
         return "failure_scope_invalid"
     return None

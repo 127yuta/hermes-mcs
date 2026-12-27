@@ -1,7 +1,10 @@
 """Synthetic checks that a cloud unit names why its last call stopped, without changing what it raises."""
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import nullcontext
 import json
+import queue
 import sqlite3
+import threading
 import time
 from types import SimpleNamespace
 
@@ -187,6 +190,80 @@ def test_expired_prices_are_told_apart_from_an_unverified_price_table(cloud, mon
     unit = _unit(ledger, cfg)
     _refused(unit, cloud_inference.CloudFallback, "cloud_send_blocked")
     assert unit.refusal == ("pre_send", "price_expired") and not calls
+
+
+def _damage(ledger, record):
+    """Damage one record the accounting depends on, as a synthetic row."""
+    if record == "tally":
+        ledger.artifact_add("cloud_usage_result", "{}", project_id=1, model=anthropic_client.MODEL,
+                            meta={"reservation_id": "synthetic-orphan"})
+    elif record == "provider_stop":
+        ledger.artifact_add("cloud_provider_stop", '{"failure_class":[],"open_until":1e30}', model="anthropic")
+    else:
+        artifact_id = ledger.artifact_add("cloud_circuit", "not json",
+                                          model="anthropic" if record.startswith("provider") else "")
+        if record.endswith("cooled"):
+            with ledger.db:
+                ledger.db.execute("UPDATE artifacts SET created_at=? WHERE artifact_id=?",
+                                  (time.time() - 301, artifact_id))
+
+
+@pytest.mark.parametrize("record", ["provider_stop", "circuit", "circuit_cooled", "provider_circuit",
+                                    "provider_circuit_cooled", "tally"])
+def test_an_expired_price_never_hides_a_damaged_record(cloud, monkeypatch, record):
+    ledger, cfg, _, _ = cloud
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
+
+    def named():
+        return policy.refusal_code(cfg, "pricing_unverified", model=anthropic_client.MODEL,
+                                   route="patient_context", project_id=1, ledger=ledger)
+    assert named() == "price_expired"
+    _damage(ledger, record)
+    assert named() == "pricing_unverified"
+
+
+def test_a_record_read_that_fails_keeps_the_price_unverified(cloud, monkeypatch):
+    ledger, cfg, _, _ = cloud
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
+
+    def unreadable(*args, **kwargs):
+        raise sqlite3.OperationalError("synthetic read failure")
+    monkeypatch.setattr(policy.cloud_usage_tally, "_tally", unreadable)
+    assert policy.refusal_code(cfg, "pricing_unverified", model=anthropic_client.MODEL,
+                               ledger=ledger) == "pricing_unverified"
+
+
+@pytest.mark.parametrize("damaged,expected", [(False, "price_expired"), (True, "pricing_unverified")])
+def test_an_expired_price_is_named_on_the_ledgers_owner_thread(cloud, monkeypatch, damaged, expected):
+    """A unit called on a worker thread reaches the ledger only through its dispatch."""
+    ledger, cfg, _, calls = cloud
+    monkeypatch.setattr(policy, "pricing_valid", lambda *args, **kwargs: False)
+    if damaged:
+        _damage(ledger, "provider_stop")
+    owner, waiting = threading.get_ident(), queue.Queue()
+
+    def dispatch(call, **_kwargs):
+        if threading.get_ident() == owner:
+            return call()
+        answer = Future()
+        waiting.put((call, answer))
+        return answer.result(timeout=30)
+
+    unit = cloud_inference.CloudInferenceUnit(ledger, cfg, route="patient_context", project_id=1,
+        unit_key="synthetic", deadline=time.monotonic() + 60, current=lambda: True, dispatch=dispatch)
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(_ask, unit)
+        while not asked.done():
+            try:
+                call, answer = waiting.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            try:
+                answer.set_result(call())
+            except BaseException as error:
+                answer.set_exception(error)
+        assert type(asked.exception()) is cloud_inference.CloudFallback
+    assert unit.refusal == ("pre_send", expected) and not calls
 
 
 def test_a_latched_pricing_circuit_stays_unverified(priced):
