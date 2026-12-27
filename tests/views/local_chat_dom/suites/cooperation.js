@@ -261,11 +261,11 @@ async function checkModuleCheckRules() {
   const run = code => vm.runInContext(code, sandbox);
   const saved = run("hc.meta");
   try {
-    run('hc.meta = {...(hc.meta || {}), check_rules: {nursing_visit_frequency: "合成の回数の確認", pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）", pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の週の回数を確認"}}');
+    run('hc.meta = {...(hc.meta || {}), check_rules: {nursing_visit_frequency: "合成の回数の確認", pharmacy_weekly_limit: "週の訪問回数が目安を超過", pharmacy_no_coverage: "保険の別が未登録", pharmacy_spacing_medical_weekly: "訪問の間隔を確認（医療）", pharmacy_spacing_care_six_days: "訪問の間隔を確認（介護）", pharmacy_spacing_six_days: "訪問の間隔を確認", pharmacy_spacing_exception: "例外対象者の訪問を確認"}}');
     assert.equal(run('checkLabel({rule: "nursing_visit_frequency", detail: {}})'), "合成の回数の確認", "a module's finding kind takes the declared label");
     assert.deepEqual([...Object.keys(run("CHECK_RULES"))].filter(rule => rule.startsWith("pharmacy_")), [], "the shared script names no pharmacy finding kind");
     const labels = [...run('["pharmacy_weekly_limit", "pharmacy_no_coverage", "pharmacy_spacing_medical_weekly", "pharmacy_spacing_care_six_days", "pharmacy_spacing_six_days", "pharmacy_spacing_exception"].map(rule => checkLabel({rule, detail: {}}))')];
-    assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の週の回数を確認"]);
+    assert.deepEqual(labels, ["週の訪問回数が目安を超過", "保険の別が未登録", "訪問の間隔を確認（医療）", "訪問の間隔を確認（介護）", "訪問の間隔を確認", "例外対象者の訪問を確認"]);
     // The filter of the results names a module's kinds the same way, not "その他" (objects from the vm realm compare as JSON).
     const choices = JSON.parse(run('JSON.stringify(checkRuleChoices([{rule: "pharmacy_weekly_limit"}, {rule: "pharmacy_no_coverage"}, {rule: "pharmacy_weekly_limit"}, {rule: "synthetic_unknown_kind"}]))'));
     assert.deepEqual(choices, [["pharmacy_weekly_limit", "週の訪問回数が目安を超過（2）"], ["pharmacy_no_coverage", "保険の別が未登録（1）"], ["synthetic_unknown_kind", "その他（1）"]], "the filter names a module's finding kinds by their declared labels");
@@ -298,6 +298,18 @@ async function checkModuleCheckRules() {
     assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /医療保険の患者の週の回数は日曜〜土曜[\s\S]*期間内の訪問だけを数えます/);
     assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /訪問日ごとの保険の別や回数の例外/);
     assert.equal(explain("pharmacy_no_coverage"), "訪問日の保険の別を確認してください。登録がないため、訪問間隔を判定できません。");
+    const medical = {unit: "week", value: 1}, care = {unit: "gap", value: 6};
+    const missing = options => run(`checkExplanation({rule: "pharmacy_no_coverage",
+      detail: {coverage_options: ${JSON.stringify(options)}}}, {})`);
+    assert.match(missing([{medical, care}]), /医療保険なら週1回まで、介護保険なら6日以上の間隔/);
+    assert.equal(missing([{medical}]), explain("pharmacy_no_coverage"), "never show just one possible insurance");
+    assert.equal(missing([{medical, care}, {medical, care}]), explain("pharmacy_no_coverage"), "missing dates are not guessed");
+    const dates = missing([{first: "2026-01-04", last: "2026-01-08", medical, care},
+      {first: "2026-01-11", last: "2026-01-11", medical, care: medical}]);
+    assert.match(dates, /1\/4.*1\/8.*介護保険なら6日以上.*1\/11.*介護保険なら週1回まで/);
+    assert.equal(run('checkRuleChoices([{rule: "pharmacy_spacing_exception"}])[0][1]'), "例外対象者の訪問を確認（1）");
+    assert.equal(run('checkExplanation({rule:"pharmacy_spacing_exception", detail:{criterion:{unit:"gap", value:8}}}, {})'),
+      "8日以上の間隔が目安です。");
     const revised = (unit, value) => run(`checkExplanation({rule: "pharmacy_spacing_care_six_days",
       detail: {criterion: ${JSON.stringify({name: "care_six_days", unit, value, since: "2026-01-11", source: "合成"})}}}, {})`);
     assert.equal(revised("week", 1), "週1回までが目安です。");

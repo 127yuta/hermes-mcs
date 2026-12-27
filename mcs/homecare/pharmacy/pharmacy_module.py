@@ -106,7 +106,7 @@ MODULE = Module(
                  "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
                  "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
-                 "pharmacy_spacing_exception": "例外対象者の週の回数を確認"},
+                 "pharmacy_spacing_exception": "例外対象者の訪問を確認"},
     audit_kinds={
         "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
         "pharmacy.residual.balance": "残薬の残数更新",

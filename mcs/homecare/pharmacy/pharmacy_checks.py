@@ -31,7 +31,7 @@ def _spacing(rows, six_for_all):
             weeks.setdefault((start, week), []).append(row["visit_id"])
         scope = "" if exception else "office" if six_for_all else coverage
         if scope is None:
-            missing.append(row["visit_id"])
+            missing.append(row)
         else:
             rule = limits.applicable("spacing", row["visit_date"], coverage=scope, exception=exception)
             if rule.unit == "gap":
@@ -45,6 +45,20 @@ def _spacing(rows, six_for_all):
                     violations.setdefault(rule, {})[week] = tuple(ids)
         previous = day, row["visit_id"]
     return missing, violations
+
+
+def _coverage_options(missing):
+    """Keep both possibilities together, grouped by the rule pair on the affected visits."""
+    options = []
+    previous = None
+    for day in dict.fromkeys(row["visit_date"] for row in missing):
+        pair = (limits.applicable("spacing", day, coverage="medical"),
+                limits.applicable("spacing", day, coverage="care"))
+        if pair != previous:
+            options.append({"first": day, "medical": pair[0].evidence(), "care": pair[1].evidence()})
+            previous = pair
+        options[-1]["last"] = day
+    return options
 
 
 def run(db, registry, start, end):
@@ -98,7 +112,9 @@ def run(db, registry, start, end):
         missing, violations = _spacing(rows, six_for_all)
         if missing:
             findings.append({"rule": "pharmacy_no_coverage", "target_key": f"coverage:{patient_id}",
-                             "visits": missing, "detail": {"patient_id": patient_id, "note": "保険の別が未登録"}})
+                             "visits": [row["visit_id"] for row in missing],
+                             "detail": {"patient_id": patient_id, "note": "保険の別が未登録",
+                                        "coverage_options": _coverage_options(missing)}})
         for rule, bad in violations.items():
             groups = bad.values() if rule.unit == "week" else bad
             involved = sorted({visit for group in groups for visit in group})

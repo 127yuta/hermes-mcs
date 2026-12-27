@@ -423,26 +423,45 @@ hc.modules.pharmacy = {
   // The wording of this module's schedule-check findings; their labels come from the declaration (meta.check_rules).
   checkExplanation(item) {
     const d = item.detail;
+    const spacing = rule => {
+      if (!Number.isSafeInteger(rule?.value) || rule.value <= 0) return "";
+      if (rule.unit === "week") return `週${rule.value}回まで`;
+      if (rule.unit === "gap") return `${rule.value}日以上の間隔`;
+      return "";
+    };
+    if (item.rule === "pharmacy_no_coverage") {
+      const notice = "訪問日の保険の別を確認してください。登録がないため、訪問間隔を判定できません。";
+      const options = d.coverage_options;
+      if (!Array.isArray(options) || !options.length) return notice;
+      const lines = [];
+      for (const option of options) {
+        const medical = spacing(option?.medical), care = spacing(option?.care);
+        if (!medical || !care) return notice;
+        let dates = "訪問間隔";
+        if (options.length > 1) {
+          if (!isDayValue(option.first) || !isDayValue(option.last) || option.first > option.last) return notice;
+          dates = dayLabel(option.first);
+          if (option.first !== option.last) dates += `〜${dayLabel(option.last)}`;
+        }
+        lines.push(`${dates}の目安は医療保険なら${medical}、介護保険なら${care}です。`);
+      }
+      return "訪問日の保険の別を確認してください。" + lines.join("");
+    }
     // A revision may change both the unit and the value without renaming the finding.
     if (item.rule.startsWith("pharmacy_spacing_") && d.criterion != null) {
-      const {unit, value} = d.criterion;
-      if (Number.isSafeInteger(value) && value > 0) {
-        if (unit === "week") return `週${value}回までが目安です。`;
-        if (unit === "gap") return `${value}日以上の間隔が目安です。`;
-      }
-      return "訪問の間隔と回数の目安を確認できません。";
+      const text = spacing(d.criterion);
+      return text ? `${text}が目安です。` : "訪問の間隔と回数の目安を確認できません。";
     }
     // Older responses only identify the original spacing rules by name.
     switch (item.rule) {
       case "pharmacy_weekly_limit": return `${dayLabel(d.week)}からの週に期間内で${d.count}件 ・ 目安 ${d.limit}件`;
-      case "pharmacy_no_coverage": return "訪問日の保険の別を確認してください。登録がないため、訪問間隔を判定できません。";
       case "pharmacy_spacing_medical_weekly": return "週1回までが目安です。";
       case "pharmacy_spacing_exception": return "週2回までが目安です。";
       case "pharmacy_spacing_care_six_days": case "pharmacy_spacing_six_days": return "6日以上の間隔が目安です。";
       default: return "";
     }
   },
-  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定と実施を対象に、訪問日ごとの保険の別や回数の例外に基づいて確認します。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の「回数の例外」の患者は、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
+  checkHelp(module) {return `${module.label}の回数と間隔は、期間内の予定と実施を対象に、訪問日ごとの保険の別や回数の例外に基づいて確認します。職員の週の回数と、医療保険の患者の週の回数は日曜〜土曜で数えます。保険が医療以外か未登録の患者に週ごとの目安を使うときは、月曜〜日曜で数えます。期間の端にかかる週は、期間内の訪問だけを数えます。月をまたぐ週は、期間を広げて確かめてください。`;},
   // The register section: prescriptions as rows that open to their edit form, newest first.
   registerProfile: true,
   showsCoverages: true,

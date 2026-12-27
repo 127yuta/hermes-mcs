@@ -550,7 +550,7 @@ def test_schedule_check_labels_are_declared_per_module_and_reach_the_meta(tmp_pa
         "pharmacy_weekly_limit": "週の訪問回数が目安を超過", "pharmacy_no_coverage": "保険の別が未登録",
         "pharmacy_spacing_medical_weekly": "訪問の間隔を確認（医療）",
         "pharmacy_spacing_care_six_days": "訪問の間隔を確認（介護）",
-        "pharmacy_spacing_six_days": "訪問の間隔を確認", "pharmacy_spacing_exception": "例外対象者の週の回数を確認"}
+        "pharmacy_spacing_six_days": "訪問の間隔を確認", "pharmacy_spacing_exception": "例外対象者の訪問を確認"}
 
 
 def test_a_schedule_check_label_outside_the_modules_prefix_is_refused():

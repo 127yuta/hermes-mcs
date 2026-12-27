@@ -58,6 +58,27 @@ class VisitLimits(unittest.TestCase):
         self.assertEqual(result[1]["detail"]["criterion"], future.evidence())
         self.assertNotEqual(result[0]["target_key"], result[1]["target_key"])
 
+    def test_missing_coverage_shows_both_options_across_revisions(self):
+        self.coverage("medical", "2026-01-01", "2026-01-02")
+        self.visits(2, 4, 8, 11, 12)
+        with homecare_store.transaction(self.db):
+            exceptions.create_tx(self.db, self.pid, {"started_on": "2026-01-12"}, actor=self.actor)
+        future = limits.Rule("care_six_days", "week", 1, "care", since="2026-01-11", source="合成")
+        with patch.object(limits, "RULES", (*limits.RULES, future)):
+            result = self.check()
+            with patch("homecare_settings.value", return_value=True):
+                office = self.check()
+        item, = [r for r in result if r["rule"] == "pharmacy_no_coverage"]
+        self.assertEqual(len(item["visits"]), 3)
+        options = item["detail"]["coverage_options"]
+        self.assertEqual([(o["first"], o["last"]) for o in options],
+                         [("2026-01-04", "2026-01-08"), ("2026-01-11", "2026-01-11")])
+        self.assertEqual([o["medical"]["unit"] for o in options], ["week", "week"])
+        self.assertEqual(options[0]["care"]["unit"], "gap")
+        self.assertEqual(options[1]["care"], future.evidence())
+        self.assertNotIn("pharmacy_no_coverage", [r["rule"] for r in office])
+        self.assertIn("pharmacy_spacing_six_days", [r["rule"] for r in office])
+
     def test_midmonth_exception(self):
         self.visits(1, 5, 10, 15, 20)
         with homecare_store.transaction(self.db):
