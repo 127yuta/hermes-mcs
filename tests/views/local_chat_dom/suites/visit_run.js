@@ -1068,6 +1068,14 @@ async function checkRunResidualDelay() {
     assert.deepEqual(writes.map(body => [body.values.quantity, body.expected_version]), [[0, undefined], [3, 1]]);
     assert.ok(!sandbox.hasEditors(host));
     assert.match(content(row), /保存しました/);
+    // Clearing a new count before its timer fires sends neither a zero nor an empty row.
+    const quantity = other.querySelector('[name="quantity"]');
+    button(other, "＋").click();
+    quantity.value = "";
+    quantity.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await runTimers();
+    assert.equal(writes.length, 2);
+    assert.equal(other.needsSave(), false);
     sandbox.hcPost = async () => {writes.push(null); throw Object.assign(new Error("合成の通信断"), {code: "outcome_unknown"});};
     sandbox.api = async () => ({check: visit, items: [{...visit, visit_id: 6, drug_name: "合成薬B錠 5mg"}]});
     button(other, "＋").click();
@@ -1075,6 +1083,28 @@ async function checkRunResidualDelay() {
     await other.saveNow();
     assert.equal(writes.length, 3, "a response containing another visit is not evidence of an absent save");
     assert.match(content(other), /保存できたか確認できていません/);
+    let reply;
+    sandbox.api = () => new Promise(resolve => {reply = resolve;});
+    const otherUnit = other.querySelector('[name="unit"]');
+    button(other, "＋").click();
+    await runTimers();
+    otherUnit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    otherUnit.value = "ほ";
+    otherUnit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    reply({check: visit, items: []});
+    await settle();
+    assert.equal(writes.length, 3, "rechecking a lost save must not send a unit still being composed");
+    assert.ok(other.needsSave());
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      return {record: {...body.values, item_key: 12, version: 1}};
+    };
+    otherUnit.value = "包";
+    otherUnit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    await sandbox.settleDrafts(host, () => {});
+    assert.deepEqual([writes.length, writes.at(-1).values.quantity, writes.at(-1).values.unit], [4, 2, "包"]);
+    assert.ok(!sandbox.hasEditors(host));
   } finally {
     finishRun(host, () => {hc.actor = actor; Object.assign(sandbox, old);});
   }
@@ -1235,6 +1265,21 @@ async function checkRunResidualsInDraft() {
     assert.match(content(third), /保存しました/);
     assert.doesNotMatch(content(third), /確認できていません/);
     assert.ok(!third.needsSave());
+    box.remove();
+    // Reopening uses the ledger's versions. Only a newly changed medicine has anything to send.
+    ledger = [{...visit, item_key: 9, version: 9, drug_name: "合成薬A", quantity: 0, unit: "錠"},
+      {...visit, item_key: 10, version: 2, drug_name: "合成薬B", quantity: 1, unit: "包"}];
+    box = await open();
+    const resumed = box.querySelectorAll(".residual-counter");
+    assert.deepEqual(resumed.map(row => String(row.querySelector('[name="quantity"]').value)), ["0", "1"]);
+    await sandbox.settleDrafts(box, () => {});
+    assert.equal(writes.length, sentBefore);
+    button(resumed[0], "＋").click();
+    await sandbox.settleDrafts(box, () => {});
+    await runTimers();
+    assert.deepEqual(writes.slice(sentBefore).map(({body}) =>
+      [body.item_key, body.expected_version, body.values.quantity]), [[9, 9, 1]]);
+    assert.ok(!sandbox.hasEditors(box));
     box.remove();
     // A result recorded apart from the draft keeps its own control.
     version = 2;

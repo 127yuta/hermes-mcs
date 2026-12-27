@@ -292,6 +292,30 @@ async function checkCandidatesAreSavedWithTheirRequest() {
 // After a lost answer the ledger is read before anything is sent again.
 async function checkLostAnswerIsReadBack() {
   const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown", fields: []});};
+  // A timer may start a read before conversion begins. Its reply cannot commit a partial sentence.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の支援");
+    await h.list.saveNow();
+    h.answer = null;
+    let reply;
+    sandbox.api = () => new Promise(resolve => {reply = resolve;});
+    h.type("support", "合成の支援を");
+    await runTimers();
+    const area = h.field("support");
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("support", "合成の支援をへん");
+    reply({records: []});
+    await settle();
+    assert.equal(h.posts.length, 1, "the read did not authorize sending text under conversion");
+    assert.ok(sandbox.hasEditors(h.host));
+    area.value = "合成の支援を変更";
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual(h.posts.map(([, body]) => body.values.support), ["合成の支援", "合成の支援を変更"]);
+    assert.ok(!sandbox.hasEditors(h.host));
+  });
   // The first read failed. A new operator or assignment arrives while checking whether the write reached the ledger.
   for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
     const hc = vm.runInContext("hc", sandbox), initial = hc[key];

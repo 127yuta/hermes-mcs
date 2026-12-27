@@ -193,6 +193,8 @@ function residualCount(patient, visit, row, current, counted) {
     root.setAttribute("aria-busy", "true");
     // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
     const settled = () => {
+      if (!active()) return false;
+      if (composing && unsent()) {say("変更した残薬の数や単位は未保存です。"); return false;}
       const problem = unsent() ? refusal() : "";
       if (problem) {say(problem); return false;}
       if (unsent()) return write();

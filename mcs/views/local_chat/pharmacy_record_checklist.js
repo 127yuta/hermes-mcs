@@ -259,11 +259,17 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     if (problem) {say("保存できていません。" + problem, true); return;}
     if (!hc.actor) {say(HC_ERRORS.actor_required, true); return;}
     // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
-    const unchanged = () => {
-      say(record ? "下書き保存済み" : "");
-      return true;
+    const resume = told => {
+      if (told !== null) return told === true;
+      if (!active()) return false;
+      if (!unsent()) {say(record ? "下書き保存済み" : ""); return true;}
+      // Conversion or an inconsistent edit can start while the ledger is being read.
+      if (composing) {say("追加入力は未保存です。"); return false;}
+      const problem = refusal();
+      if (problem) {say("保存できていません。" + problem, true); return false;}
+      return write();
     };
-    sending = doubt ? resolveDoubt().then(told => told === null ? (unsent() ? write() : unchanged()) : told === true) : write();
+    sending = doubt ? resolveDoubt().then(resume) : write();
     // The screen's own question about leaving already knows a write under way by this mark.
     root.setAttribute("aria-busy", "true");
     let stored = false;
