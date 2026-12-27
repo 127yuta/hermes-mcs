@@ -763,12 +763,10 @@ def _admitted_probe_format(client_route: str, endpoint: str, model: str,
     """``probe_format`` through the admission boundary — the probe's
     ladder sends real inference POSTs, so it acquires one class permit
     for the whole bounded probe (≤2 sequential sends, same class) and
-    injects the token into each. Returns the probe mode, ``"plain"``
-    when probing proved every constraint unusable, or ``None`` when
-    nothing was sent — a denied/held admission or a deadline spent
-    before the first send is an unobserved probe, never a plain
-    verdict (callers defer instead of caching; the verdict itself is
-    visible in the permit ledger)."""
+    injects the token into each. Returns the mode from ``probe_format``
+    or ``None`` to defer. A deferral can precede a send or follow a
+    partial probe, including a 408, 429 or 503 reply. Use the probe's
+    send evidence and the permit ledger to distinguish them."""
     broker = _broker(broker_path)
     cls = broker.routes.get(client_route)
     if cls is None:
@@ -1468,6 +1466,9 @@ def probe_format(endpoint: str, model: str, schema: dict | None,
             if acceptance_error(response) is None:
                 error_out["answered"] = True
             else:
+                # A usable answer at the next rung proves the endpoint
+                # alive, but cannot confirm that this format failed.
+                error_out["incomplete"] = True
                 continue
             content = response["text"]
             if (isinstance(content, str) and verify(content)
@@ -1566,8 +1567,8 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
     ``memory`` is keyed by ``(endpoint, model)`` and holds ``(mode, monotonic_ts)``.
     The probe returns ``None`` when it is unobserved or its plain answer is
     unconfirmed by transport, so a stale verdict cannot wave a body through.
-    A fallback reached past a server error or malformed response is returned
-    for this call but stored already expired: the next call probes again.
+    A fallback after a server error or a malformed or incomplete answer
+    applies only to this call. It expires immediately so the next call probes again.
     A durable plain rejection short-circuits probing until its cooldown ends."""
     if durable_path is not None and format_key(endpoint, model) in format_rejection_marks(durable_path, retry_s):
         return "plain"
@@ -1605,7 +1606,7 @@ def probe_format_cached(endpoint: str, model: str, schema: dict | None, *,
         return None
     if mode is None or (mode == "plain" and err_out.get("kind") == "transport"):
         return None
-    unproven = err_out.get("kind") == "protocol" or any(
+    unproven = err_out.get("incomplete") or err_out.get("kind") == "protocol" or any(
         type(status) is int and status >= 500 for status in err_out.get("statuses", ()))
     memory[(endpoint, model)] = (mode, -math.inf if unproven else (clock or time.monotonic)())
     return mode

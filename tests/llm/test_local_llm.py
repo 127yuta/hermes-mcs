@@ -458,6 +458,40 @@ def test_probe_statuses_keep_mixed_rejection_and_unusable_200():
     assert "answered" not in err
 
 
+@pytest.mark.parametrize("content,finish,object_status,first,retry", [
+    ("", "stop", 200, "object", True),
+    ("", "stop", 422, "plain", True),
+    ('{"probe":"schema"}', "length", 200, "object", True),
+    ('{"ok":true}', "stop", 200, "object", False),  # completed but ignored schema
+])
+def test_incomplete_probe_does_not_pin_a_weaker_format(
+        tmp_path, monkeypatch, content, finish, object_status, first, retry):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    posts, memory = [], {}
+    path = str(tmp_path / "formats.json")
+
+    def send(endpoint, method, body, timeout, deadline=None):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            return 200, {}, json.dumps(_response(content, finish)).encode()
+        if posts[-1] == "json_object":
+            return object_status, {}, json.dumps(_response('{"ok":true}')).encode()
+        return 200, {}, json.dumps(_response('{"probe":"schema"}')).encode()
+
+    def probe():
+        return local_llm.probe_format_cached(
+            local_llm.ENDPOINT, "synthetic", {}, memory=memory, client_route="mcs.extract",
+            durable_path=path, request_fn=send, clock=lambda: 100.0)
+
+    assert probe() == first
+    assert posts == ["json_schema", "json_object"]
+    assert not local_llm.format_rejection_marks(path)
+    assert probe() == ("schema" if retry else first)
+    assert posts == ["json_schema", "json_object"] + (["json_schema"] if retry else [])
+
+
 def test_extract_llm_call_pins_background_slot(monkeypatch):
     """The legacy extract path pins the same background slot."""
     monkeypatch.delenv("MCS_LLM_SLOT", raising=False)
