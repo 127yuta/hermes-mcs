@@ -91,14 +91,24 @@ function visitAccessLost(error) {
 
 // A visit has three parts for every profession: before leaving, at the patient's, and after.
 const VISIT_RUN_STEPS = [["prepare", "行く前"], ["onsite", "訪問中"], ["followup", "終えたら"]];
+// No editor or DOM node survives the trip to the post. The day board will verify the visit again.
+function visitRunReturn(place, current) {
+  const {date, next} = place.run;
+  return restrictToActor(el("button", "訪問の実施へ戻る", "button", {type: "button",
+    onclick: () => current() && setScreen("visits", {date, chatVisitTarget: {
+      source: "run", date, next, current: place.valid, place,
+    }})}), current);
+}
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 // ``recorded(record)`` redraws the row behind the editor once the visit is saved as done; the rows are read when it closes.
 function visitRunButton(visit, reload, patient = null, recorded = null) {
   if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
   const reviewCurrent = visit.member_review ? careScopeGuard() : null;
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
-  start.onclick = async () => {
+  const open = async back => {
     const previous = document.body.querySelector(".visit-run");
+    if (back && (previous || !start.isConnected || !back.valid() || back.patient !== visit.patient_id ||
+        back.run.staff !== visit.staff_id || !matchDayVisit([visit], back.run.date, back.run.next))) return;
     let outdated = false;
     if (previous) {
       await previous.closeRun();
@@ -280,7 +290,13 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const handoff = hc.modules.pharmacy?.handoff?.(person, row, active);
           if (handoff) section.append(handoff);
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
-          section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active));
+          const resumable = hc.mode === "visits" && Number.isSafeInteger(row.version) && row.version > 0 &&
+            Number.isFinite(row.created_at);
+          const run = resumable ? {back, target: () => ({
+            date: row.visit_date, next: dayVisitRef(row), staff: row.staff_id, slot, button: visitRunReturn,
+          })} : null;
+          section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active,
+            "訪問前の確認", run));
         }
         const onsite = slot === "onsite";
         const side = onsite ? el("div", null, "visit-run-side") : section;
@@ -361,9 +377,11 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       body.scrollTop = 0;
       heading.focus();
     };
-    go(flow?.initial || "prepare");
+    go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
   };
+  start.onclick = () => open(null);
+  start.resumeRun = open;
   return start;
 }
 

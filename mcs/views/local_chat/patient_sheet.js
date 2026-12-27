@@ -733,10 +733,10 @@ function previsitCarryovers(patientId, visit, current, onError) {
 // What to check before a visit, in one order: open questions, changes, each module's own part, what was carried over.
 // The MCS snapshot and the ledger are read side by side, so a failed one leaves the other on screen. Read on opening.
 // ``project`` is the linked room, null for none, undefined when the caller does not know.
-function previsitCheck(patient, visit, project, current, label = "訪問前の確認") {
+function previsitCheck(patient, visit, project, current, label = "訪問前の確認", run = null) {
   // Where the reader left the check to open a post. Only the place is kept: coming back reads the contents again.
-  const id = patient.patient_id, place = hc.previsitPlace;
-  let resume = place?.patient === id && place.valid() ? place : null;
+  const id = patient.patient_id, place = run?.back || hc.previsitPlace;
+  let resume = place?.patient === id && place.valid() && (!place.run || run?.back === place) ? place : null;
   hc.previsitPlace = null;
   const box = el("details", null, "hc-details previsit-check", el("summary", label));
   const mcsReads = panelReads();
@@ -826,7 +826,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         sheetBriefMatches(result, id, back.link));
       // Settling a draft can outlive the operator, comparison or room that opened it.
       const leave = (position, follow) => leaveEditors(hc.page, () => {
-        hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id, ...position};
+        hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id, ...position,
+          run: run?.target()};
         return follow().catch(fail);
       }, {current: () => live() && matches(result)});
       const shown = await sheetBrief(status, link || {project_id: project}, live, id,

@@ -1863,6 +1863,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
     visitTarget?.source === "chat" ? "チャットで選んだ訪問" :
+    visitTarget?.source === "run" ? "元の訪問" :
     visitTarget?.source === "progress" ? "閉じた訪問" :
     visitTarget?.source === "contact" ? "連絡を記録した訪問" :
     visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" :
@@ -1913,13 +1914,18 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
-    const visit = next && (["saved", "checks", "chat", "progress", "contact"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
+    const explicitDate = ["saved", "checks", "chat", "progress", "contact", "run"].includes(source);
+    const visit = next && (explicitDate || date === siteToday()) && matchDayVisit(data.items, date, next);
     // Closing a visit is no request to see another list, so a row that is gone leaves the filter alone.
     if (who !== "all" && (visit || source !== "progress")) {
       who = !visit || allStaff ? "all" : visitIncludes(visit, who) ? who : visit.staff_id ?? "none";
     }
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
+      if (source === "run" && row && visitTarget.current() && scopeAllowsPatient(visit.patient_id)) {
+        const start = row.closest(".visit-wrap")?.querySelector(".visit-run-start");
+        if (start?.resumeRun && !start.disabled) return start.resumeRun(visitTarget.place).catch(fail);
+      }
       focusScheduleEntry(entriesBox, row, targetLabel);
     };
   }

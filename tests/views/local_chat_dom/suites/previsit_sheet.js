@@ -628,7 +628,82 @@ const checkBriefDigest = () => withCheck(async ({hc, answers, show, calls}) => {
   assert.ok(!content(await show()).includes("10錠"));
 });
 
+// The chart's first appointment is not a substitute for the afternoon visit the operator had open.
+const checkScheduleRunReturn = () => withCheck(async ({run, hc, calls, answers}) => {
+  const prior = {...hc}, host = document.createElement("div");
+  const old = {visitWork: sandbox.visitWork, setScreen: sandbox.setScreen, visitVoiceBorrow: sandbox.visitVoiceBorrow};
+  const date = "2026-01-20", visits = [1, 2].map(n => ({
+    visit_date: date, visit_id: n, patient_id: 7, patient_name: "合成 花子", created_at: 100 + n,
+    start_time: n === 1 ? "09:00" : "15:00", version: 1, kind: "care", status: "planned", staff_id: 1,
+  }));
+  const draw = (target, changed = {}) => {
+    const board = sandbox.dayBoard(date, {items: [visits[0], {...visits[1], ...changed}], events: []},
+      {items: []}, null, {visitTarget: target});
+    host.replaceChildren(board);
+    board.showSelectedStaff?.();
+    return board.focusVisit?.();
+  };
+  document.body.append(host);
+  try {
+    Object.assign(hc, {day: date, mode: "visits", page: host, patient: null, readOnly: false,
+      staff: [{staff_id: 1, name: "合成 薬剤師", active: true}], people: [], patients: []});
+    Object.assign(hc.meta, {qualifications: {}, roles: {}, event_kinds: {}, write_level: "clinical_confirm"});
+    sandbox.visitWork = () => null;
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: LINK});
+    answers["hc/patient-tags"] = () => ({patient_id: 7, tags: [], tag_ids: [], choices: [], limit: 5, revision: "0:"});
+    draw(null);
+    await host.querySelectorAll(".visit-run-start")[1].onclick();
+    const check = host.querySelector(".previsit-check");
+    check.open = true;
+    await check.ontoggle();
+    await check.querySelector('[data-post="31"]').onclick();
+    const place = hc.previsitPlace;
+    assert.deepEqual([place.run.next.visit_id, place.run.slot, place.run.date], [2, "prepare", date]);
+    hc.mode = "patients";
+    hc.patient = 7;
+    let target;
+    sandbox.setScreen = (screen, options) => {
+      assert.equal(screen, "visits");
+      assert.equal(options.date, date);
+      target = options.chatVisitTarget;
+    };
+    const back = sandbox.patientRoomReturn(sandbox.linkedRoom(7, LINK));
+    host.replaceChildren(back);
+    assert.equal(content(back), "訪問の実施へ戻る");
+    assert.doesNotMatch(content(sandbox.patientRoomReturn(sandbox.linkedRoom(7, {...LINK, project_id: 12}))), /実施/);
+    hc.actor = 9;
+    back.refreshActor();
+    back.onclick();
+    assert.equal(target, undefined);
+    assert.equal(back.hidden, true);
+    hc.actor = 1;
+    back.refreshActor();
+    back.onclick();
+    hc.previsitPlace = null;
+    hc.mode = "visits";
+    hc.patient = null;
+    for (const stale of [{patient_id: 8}, {version: 2}, {staff_id: 2}, {created_at: 200}, {status: "done"},
+      {start_time: "09:00"}, {visit_date: "2026-01-21"}]) {
+      await draw(target, stale);
+      assert.equal(host.querySelector(".visit-run"), null);
+    }
+    await draw(target);
+    assert.match(content(host.querySelector(".visit-run-head")), /15:00/);
+    const reopened = host.querySelector(".previsit-check");
+    assert.ok(reopened.open);
+    await reopened.ontoggle();
+    assert.equal(document.activeElement, reopened.querySelector('[data-post="31"]'));
+    assert.deepEqual(calls.filter(([kind]) => kind === "hc/sheet-brief").map(([, p]) => p.visit), [2, 2]);
+  } finally {
+    host.remove();
+    Object.assign(sandbox, old);
+    Object.assign(hc, prior);
+  }
+});
+
 module.exports = [
+  collected("schedule visit return to second appointment", checkScheduleRunReturn),
   whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),
   collected("previsit guidance comparison", checkPrevisitGuidance),
   collected("previsit check order and counts", checkPrevisitOrder),
