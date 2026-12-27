@@ -96,3 +96,42 @@ def test_assessment_revisions_are_chosen_at_cutoff_even_if_backdated(db):
     verify("2026-12-12", "assessed", first)
     verify("2026-12-13", "assessed", third)
     verify("2026-12-14", "assessed", third)
+
+
+def test_assessment_and_round_revisions_are_independent_and_scoped(db):
+    import pharmacy_prescriptions as rx
+    from rx_testkit import line
+
+    w = Rounds(db)
+    day = "2026-12-10"
+
+    def snapshot():
+        # Day and symptom windows can legitimately contain different events.
+        daily = w.read("life-timeline", day=day)
+        symptoms = w.read("symptoms", **{"from": "2026-12-11", "to": "2026-12-12"})
+        assert daily["outcome_revision"] == symptoms["outcome_revision"]
+        return daily["outcome_revision"]
+
+    empty = snapshot()
+    rid = rx.create(db, {"patient_id": w.patient, "issued_on": day,
+                         "lines": [line("合成薬A", days=7)]}, actor=w.actor)["prescription_id"]
+    ident = w.proposal(rid=rid)
+    use = w.outcome(ident, prescription=rid, position=1)
+    observed = snapshot()
+    assert observed != empty
+    first = w.record(ident, [use], review_on="2026-12-12")
+    original, = w.read("outcomes", id=ident)["items"]
+    assert original["round_revision"] == w.materials(ident)["round_revision"]
+    w.record(ident, [use], old=first, review_on="2026-12-16")
+    current = w.materials(ident)
+    assert original["version"] == current["history_version"]
+    assert original["round_revision"] != current["round_revision"]
+    assert snapshot() == observed
+    clerk = kit.staff(db, w.actor, codes=("core.clerk",))["staff_id"]
+    assert "round_revision" not in w.read("outcomes", who=clerk, id=ident)["items"][0]
+    w.evaluate(ident, use, 1)
+    assert snapshot() != observed
+    assert current["round_revision"] == w.materials(ident)["round_revision"]
+    rx.void(db, rid, "duplicate", "", expected_version=1, actor=w.actor)
+    assert snapshot() == empty
+    assert "round_revision" not in w.read("outcomes", id=ident)["items"][0]

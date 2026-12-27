@@ -132,7 +132,7 @@ def _attach(db, result):
                 found.add(key)
         if not found or len(found) < len(observation["targets"]):
             unmatched.append(dict(kind="observation", record=observation))
-    history = pharmacy_outcomes.live_history(db, patient, day, day, by_use=True, include_stale=True)
+    history = pharmacy_outcomes.live_history(db, patient, day, day, by_use=True, include_stale=True, snapshot=result)
     uses = {u["outcome_id"]: u for u in history if u["kind"] == "use" and not u["stale"]}
     events = [dict(e) for e in db.execute("""SELECT e.*,s.name AS actor_name,n.event_id AS replaced_by
         FROM pharmacy_life_events e JOIN staff s ON e.actor_staff_id=s.staff_id

@@ -8,6 +8,7 @@ import time
 import homecare_records as records
 from homecare_store import Conflict, audit, read_snapshot, transaction
 from homecare_visits import site_today
+from mcs_util import payload_hash
 import pharmacy_outcomes
 import pharmacy_wishes
 from pharmacy_staff import require_pharmacist
@@ -37,8 +38,9 @@ def _material(db, patient, params, ctx):
         "SELECT r.*,n.round_id AS replaced_by FROM pharmacy_intervention_rounds r "
         "LEFT JOIN pharmacy_intervention_rounds n ON n.supersedes=r.round_id "
         "WHERE r.patient_id=? AND r.inquiry_id=? ORDER BY r.round_id DESC", (patient, inquiry))]
+    revision = rows[0]["round_id"] if rows else 0
     return dict(patient_id=patient, inquiry_id=inquiry, inquiry_version=proposal["inquiry_version"],
-                history_version=proposal["version"], revision=rows[0]["round_id"] if rows else 0,
+                history_version=proposal["version"], revision=revision, round_revision=payload_hash([patient, inquiry, revision]),
                 uses=uses, assessments=assessments, items=rows)
 
 

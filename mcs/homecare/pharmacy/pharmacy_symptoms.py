@@ -50,10 +50,10 @@ def _exclude(row):
     return None
 
 
-def _interventions(db, patient, start, end):
+def _interventions(db, patient, start, end, snapshot):
     import pharmacy_outcomes
 
-    for row in pharmacy_outcomes.live_history(db, patient, start, end, include_stale=True):
+    for row in pharmacy_outcomes.live_history(db, patient, start, end, include_stale=True, snapshot=snapshot):
         yield {key: row[key] for key in (
             "kind", "result", "source_kind", "observed_at", "precision", "day", "version", "outcome_id",
             "patient_id", "inquiry_id", "inquiry_version", "informant", "item", "scale", "value", "unit", "drug_name", "route", "line_kind", "prescription_id",
@@ -126,7 +126,8 @@ def read(db, params, ctx):
     timeline = pharmacy_drug_timeline.timeline(db, patient, start=start, end=end)
     posts = _posts(ctx, patient, start, end)
     available = table_exists(db, "pharmacy_intervention_outcomes")
-    outcomes = _interventions(db, patient, start, end) if available else ()
+    snapshot = {}
+    outcomes = _interventions(db, patient, start, end, snapshot) if available else ()
     rows = [*_visit_rows(db, patient, start, end), *_instructions(timeline),
             *outcomes, *posts.pop("items")]
     groups = {(item["prescription_id"], item["position"]): course["key"] for course in timeline["rows"]
@@ -154,5 +155,5 @@ def read(db, params, ctx):
     for row in rows:
         row.pop("binding", None)
     rows.sort(key=lambda r: (r["day"], r["observed_at"] or "z", r["recorded_at"] or 0))
-    return {"patient_id": patient, "from": start, "to": end, "items": rows, "coverage": posts,
+    return {**snapshot, "patient_id": patient, "from": start, "to": end, "items": rows, "coverage": posts,
             "uses_available": available, "summary": _aggregate(rows), "timeline": _comparison(timeline, groups)}
