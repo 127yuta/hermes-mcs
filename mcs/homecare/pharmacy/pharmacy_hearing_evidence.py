@@ -132,6 +132,12 @@ def shareable(db, key, patient, relation, values, *, generating=False):
     return not any(_exposed(source, restricted, uses, values))
 
 
+def permitted_ranges(confirmed, portions, purpose, key):
+    """A citation must fit both the confirmed text and its recipient's current permission."""
+    return [[max(a, c), min(b, d)] for a, b in confirmed for c, d in portions.get((purpose, key), ())
+            if max(a, c) < min(b, d)]
+
+
 def confirmed_ranges(db, fact, record, *, uses=None, permits=None):
     """A memo can supply only the unchanged portion a pharmacist confirmed in the visit record."""
     if not record or record["status"] != "confirmed":
@@ -192,7 +198,9 @@ class HearingEvidence(EvidenceReader):
         facts = {f["fact_id"]: f for f in hearings.adopted_facts(db, patient, {u["fact_id"] for u in uses})}
         if not facts:
             return HearingEvidence({})
-        permits = {p: wishes.permissions(db, patient, p, facts.values()) for p in {u["purpose"] for u in uses}}
+        portions = {}
+        permits = {p: wishes.permissions(db, patient, p, facts.values(), portions=portions)
+                   for p in {u["purpose"] for u in uses}}
         internal_permits = wishes.permissions(db, patient, "record", facts.values())
         visits = json.dumps(sorted({f["visit_id"] for f in facts.values()}))
         records = {r["visit_id"]: r for r in db.execute(
@@ -213,6 +221,7 @@ class HearingEvidence(EvidenceReader):
                 continue
             ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]],
                                       permits=internal_permits)
+            ranges = permitted_ranges(ranges, portions, use["purpose"], use["fact_id"])
             if any(a <= use["start"] < use["end"] <= b for a, b in ranges):
                 observations[use["use_id"]] = Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
         return HearingEvidence(observations)

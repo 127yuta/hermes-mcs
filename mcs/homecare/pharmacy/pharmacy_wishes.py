@@ -43,7 +43,7 @@ def _active(fact, today):
     return not (fact["starts_on"] and fact["starts_on"] > today or fact["ends_on"] and fact["ends_on"] < today)
 
 
-def permissions(db, patient, purpose, facts):
+def _grants(db, patient, purpose, facts):
     """Further narrow U1's checked candidates. A replaced statement needs a fresh decision, even after reimport."""
     from pharmacy_hearings import same_fact_sql
 
@@ -81,6 +81,45 @@ def permissions(db, patient, purpose, facts):
         else:
             result[key] = row["wish_id"]
     return result
+
+
+def _remaining(fact, blocked):
+    offset, end = fact["start"], fact["end"]
+    cursor = offset
+    for first, last in blocked:
+        if first > cursor:
+            yield [cursor - offset, first - offset]
+        cursor = max(cursor, last)
+    if cursor < end:
+        yield [cursor - offset, end - offset]
+
+
+def permissions(db, patient, purpose, facts, *, portions=None):
+    """Whole-quote permission by default. U3 also accepts demonstrably disjoint subranges."""
+    from pharmacy_hearings import overlapping_facts
+
+    if purpose not in _EXTERNAL:
+        return _grants(db, patient, purpose, facts)
+    selected = {f["fact_id"]: f for f in facts if f["patient_id"] == patient and purpose in f["purposes"]}
+    if not selected:
+        return {}
+    overlaps = list(overlapping_facts(db, patient, selected))
+    grants = _grants(db, patient, purpose, [*overlaps, *selected.values()])
+    blocked = {}
+    for other in overlaps:
+        if other["withdrawn"] or other["fact_id"] not in grants or not _active(other, other["visit_date"]):
+            blocked.setdefault(other["original"], []).append((other["start"], other["end"]))
+    allowed = {}
+    for key, fact in selected.items():
+        if key not in grants or (key in blocked and portions is None):
+            continue
+        if portions is not None:
+            ranges = list(_remaining(fact, blocked.get(key, ())))
+            if not ranges:
+                continue
+            portions[purpose, key] = ranges
+        allowed[key] = grants[key]
+    return allowed
 
 
 def allowed_facts(db, patient, purpose, facts):
@@ -140,6 +179,9 @@ def applicable(db, patient, purpose, *, on_day=None):
     facts = _hearing_rows(db, patient, [row["fact_id"] for row in rows]) if rows else {}
     if purpose != "profile":
         facts = {k: f for k, f in facts.items() if purpose in f["purposes"]}
+    if purpose in _EXTERNAL:
+        permitted = permissions(db, patient, purpose, facts.values())
+        facts = {k: f for k, f in facts.items() if k in permitted}
     day = site_today() if on_day is None else on_day
     active = []
     for row in rows:

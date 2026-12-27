@@ -18,7 +18,7 @@ from homecare_auth import require_level
 from homecare_store import Conflict, read_snapshot, transaction
 from homecare_visits import site_today
 from mcs_util import payload_hash
-from pharmacy_hearing_evidence import RELATIONS, applicable, confirmed_ranges
+from pharmacy_hearing_evidence import RELATIONS, applicable, confirmed_ranges, permitted_ranges
 from pharmacy_staff import PHARMACIST
 
 _RECIPIENT = ("recipient_organization_id", "recipient_contact_id", "recipient_relation")
@@ -69,9 +69,10 @@ def _documents(db, ctx, patient, visit, actor):
 
 def _targets(db, ctx, fact, actor, clinical, purpose=None):
     patient, visit = fact["patient_id"], fact["visit_id"]
+    portions = {}
     uses = {p: wish for p in fact["purposes"] if (not purpose or p == purpose) and p != "organize"
             and (clinical or p not in (*RELATIONS.values(), "plan"))
-            for wish in wishes.permissions(db, patient, p, [fact]).values()}
+            for wish in wishes.permissions(db, patient, p, [fact], portions=portions).values()}
     whole = [[0, len(fact["quote"])]]
 
     def targets(p, key, version, labels, values, *, day=None, ranges=None, **extra):
@@ -109,8 +110,11 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
         return
     for doc in _documents(db, ctx, patient, visit, actor):
         p = RELATIONS[doc["recipient_relation"]]
+        permitted = permitted_ranges(ranges, portions, p, fact["fact_id"])
+        if not permitted:
+            continue
         for item in targets(p, doc["document_id"], doc["version"], {"key_message": report.LABELS["key_message"]},
-                            documents.draft_values(doc), ranges=ranges, office=doc["office"], contact=doc["contact"],
+                            documents.draft_values(doc), ranges=permitted, office=doc["office"], contact=doc["contact"],
                             record_version=record["version"]):
             yield item | {k: doc[k] for k in _RECIPIENT}
 

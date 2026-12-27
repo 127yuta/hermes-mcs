@@ -28,10 +28,14 @@ _TABLE = "pharmacy_hearing_facts"
 FACT_IDENTITY = ("patient_id", "visit_id", "visit_date", *ORIGIN, *_SPAN, *(k for k in CLASSIFICATION if k != "purposes"))
 
 
-def same_fact_sql(left, right=None):
+def same_fact_sql(left, right=None, *, overlapping=False):
     """The patient has one identity. For other speakers and subjects the name can distinguish people."""
     clauses = []
+    if overlapping:
+        clauses.extend((f"{left}.start<{right}.end", f"{left}.end>{right}.start"))
     for key in FACT_IDENTITY:
+        if overlapping and key in (*_SPAN, "kind", "certainty", "starts_on", "ends_on"):
+            continue
         value = f"{right}.{key}" if right else "?"
         match = f"{left}.{key}={value}"
         if key in ("speaker_name", "subject_name"):
@@ -39,6 +43,19 @@ def same_fact_sql(left, right=None):
             match = f"({left}.{role}='patient' OR {match})"
         clauses.append(match)
     return " AND ".join(clauses)
+
+
+def overlapping_facts(db, patient, ids):
+    """Same source, person and observation date. A correction replaces the old classification, not a withdrawal."""
+    match = same_fact_sql("f", "o", overlapping=True)
+    for row in db.execute(f"""
+        SELECT f.fact_id AS original,o.fact_id,o.patient_id,o.version,o.start,o.end,o.starts_on,o.ends_on,
+               o.visit_date,o.purposes,o.withdrawn FROM json_each(?) picked
+        JOIN pharmacy_hearing_facts f ON f.fact_id=picked.value AND f.patient_id=?
+        JOIN pharmacy_hearing_facts o ON o.fact_id<>f.fact_id AND {match}
+        WHERE NOT EXISTS (SELECT 1 FROM pharmacy_hearing_facts n WHERE n.supersedes=o.fact_id)
+        ORDER BY f.fact_id,o.start,o.end""", (json.dumps(list(ids)), patient)):
+        yield dict(row) | {"purposes": json.loads(row["purposes"])}
 
 
 def _digest(data):
