@@ -71,4 +71,68 @@ async function historyRead() {
   }
 }
 
-module.exports = [planRecheck, historyRead].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));
+// The history tab unmounts the original reader. Only the original operator may reconcile that edition.
+async function receiptAfterHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const host = sandbox.el("div");
+  document.body.append(host);
+  const plan = {patient_id: 1, plan_id: 11, version: 7, status: "draft", updated_at: 1796000000};
+  const digest = "c".repeat(64), issue_key = "f".repeat(32);
+  const preview = {...plan, confirmed: false, digest, issue_key, watermark: "下書き", title: "合成の計画書",
+    fields: [["患者", "合成 花子"]], review: {digest, notices: [], issues: []}};
+  const mount = () => {
+    const entry = sandbox.planEntry({...plan}, false, {}, () => {}, () => true);
+    host.replaceChildren(entry);
+    entry.open = true;
+    entry.ontoggle();
+  };
+  const issue = () => button(host, "下書きの書面を確認");
+  const check = () => button(host, "発行記録を確認");
+  let release, answer = () => ({receipt: null});
+  h.answers["hc/pharmacy/care-plan-revisions"] = {revisions: []};
+  h.answers["hc/pharmacy/care-plan-document"] = query => query.issue_key ? answer() : {document: preview};
+  h.writes["pharmacy/care-plan-document.issue"] = () => new Promise(done => {release = done;});
+  try {
+    mount();
+    const pending = issue().onclick();
+    await settle();
+    assert.equal(h.posts.length, 1);
+    await button(host, "確定履歴").onclick();
+    await button(host, "計画の内容").onclick();
+    await check().onclick();
+    assert.match(content(host), /発行処理が続いています/);
+    await issue().onclick();
+    assert.equal(h.posts.length, 1);
+    release({unknown: true});
+    await pending;
+    h.model.actor = 2;
+    mount();
+    assert.equal(check(), null);
+    h.model.actor = 1;
+    plan.version++;
+    mount();
+    answer = () => {throw Error("offline");};
+    await check().onclick();
+    assert.match(content(host), /もう一度確認/);
+    answer = () => ({receipt: {output_id: 31, digest: "e".repeat(64)}});
+    await check().onclick();
+    assert.doesNotMatch(content(host), /発行済み|記録 31/);
+    answer = () => new Promise(done => {release = done;});
+    const lookup = check().onclick();
+    await settle();
+    h.model.meta.write_level = "read_only";
+    release({receipt: {output_id: 31, digest}});
+    await lookup;
+    assert.doesNotMatch(content(host), /発行済み|記録 31/);
+    h.model.meta.write_level = "clinical_confirm";
+    mount();
+    answer = () => ({receipt: {output_id: 31, digest}});
+    await check().onclick();
+    assert.deepEqual(h.reads.at(-1)[1], {patient_id: 1, plan_id: 11, version: 7, actor: 1, issue_key});
+    assert.match(content(host), /第7版は発行済み.*記録 31/);
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.reviews.length, 1);
+  } finally {host.remove(); h.restore();}
+}
+
+module.exports = [planRecheck, historyRead, receiptAfterHistory].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));

@@ -1174,13 +1174,14 @@ async function checkElementAttributes() {
     const overrides = {reviewAction: sandbox.reviewAction, api: sandbox.api, hcPost: sandbox.hcPost,
       showPrintPreview: sandbox.showPrintPreview};
     const issued = [], printed = [];
+    const previous = run("({enabled: hc.enabled, meta: hc.meta, patient: hc.patient, scope: hc.scope, readOnly: hc.readOnly})");
     let shownId = 2, legacy = false;
     const proof = "c".repeat(64), issueKey = proof.slice(0, 32);
     const documentFor = id => ({patient_id: 1, plan_id: id, version: 4, confirmed: false, watermark: "下書き",
       title: "合成の計画書", fields: [["管理", "<合成>"]], digest: proof,
       ...(!legacy && {issue_key: issueKey, review: {issues: [], notices: [], digest: proof}})});
     try {
-      run("hc.actor = 1");
+      run('Object.assign(hc, {enabled: true, actor: 1, patient: 1, scope: "all", readOnly: false, meta: {...hc.meta, write_level: "clinical_confirm"}})');
       sandbox.api = async (path, query) => {
         assert.equal(path, "hc/pharmacy/care-plan-document");
         assert.equal(query.plan_id, 1);
@@ -1237,6 +1238,16 @@ async function checkElementAttributes() {
         run("hc.actor = 1");
         sandbox.showNotice(priorNotice?.text, priorNotice?.tone);
       }
+      // A late response after an operator change is checked by the original operator.
+      sandbox.api = async (path, query) => {
+        assert.equal(query.actor, 1);
+        assert.equal(query.issue_key, issueKey);
+        return {receipt: {output_id: 6, digest: proof}};
+      };
+      const returned = preview();
+      await button(returned, "発行記録を確認").onclick();
+      assert.match(content(returned), /第4版.*発行済み.*記録 6/);
+      assert.equal(printed.length, 1);
       // A negative lookup after a lost response unlocks a fresh review, even if the insurance changed.
       const again = preview(), attempts = [], questions = [];
       let digest = "a".repeat(64), lookups = 0;
@@ -1255,7 +1266,7 @@ async function checkElementAttributes() {
         return {document: {...checkedDoc(), output_id: 7}};
       };
       await button(again, "下書きの書面を確認").onclick();
-      await button(again, "画面を更新する").onclick();
+      await button(again, "発行記録を確認").onclick();
       assert.equal(lookups, 1);
       assert.equal(attempts.length, 1);
       digest = "b".repeat(64);
@@ -1265,7 +1276,7 @@ async function checkElementAttributes() {
       assert.equal(attempts[1].expected_digest, digest);
       assert.equal(attempts[1].expected_check, digest);
       assert.match(questions[1], /前回の確認後に資料が変わりました/);
-    } finally {Object.assign(sandbox, overrides);}
+    } finally {Object.assign(sandbox, overrides); Object.assign(run("hc"), previous);}
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
     assert.match(sandbox.reportState({...report, provided_on: "2026-11-15"}), /記録済み/);

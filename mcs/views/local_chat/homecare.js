@@ -391,7 +391,7 @@ function recordActions(label, reload, refreshScope = null) {
           error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
           failure ? failure(error) : error.message;
-        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : undefined);
+        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : request.unknownAction);
         else {
           refused = {key, notes, reason: asked.reason && typeof choice === "string" ? choice : ""};
           controls.disabled = false;

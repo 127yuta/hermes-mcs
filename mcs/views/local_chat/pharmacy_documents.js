@@ -1168,14 +1168,23 @@ function pharmacyDocument(doc, trigger) {
   const head = [{text: doc.watermark || "確定済み", className: doc.watermark ? "draft-label" : ""}];
   if (doc.plan_id && doc.as_of) {
     const patient = doc.fields.find(([key]) => key === "患者")?.[1];
-    head.push({text: [patient, "患者ID " + doc.patient_id, "計画 " + doc.plan_id, "第" + doc.version + "版",
-      "資料の基準日 " + doc.as_of].join(" ・ ")});
+    const context = [patient, "患者ID " + doc.patient_id, "計画 " + doc.plan_id, "第" + doc.version + "版"];
+    if (!doc.fields.some(([key]) => key === "書面の作成方法")) context.push("資料の基準日 " + doc.as_of);
+    head.push({text: context.join(" ・ ")});
   }
   return showPrintPreview(doc.title, trigger, carePaper({title: doc.title, head, rows: doc.fields, watermark: doc.watermark,
     className: doc.plan_id ? "pharmacy-document care-paper" : "pharmacy-document"}));
 }
 function planRef(plan) {
   return `計画 ${plan.plan_id} ・ 第${plan.version}版 ・ ${plan.status === "confirmed" ? "確定済み" : "下書き"}`;
+}
+// The history tab replaces the reader. Keep only receipt identifiers and digests until the outcome is known.
+// Do not retain the paper, the patient name, the DOM, or a copy of the review in this map.
+const planIssuesInFlight = new Map();
+function planIssueGuard(patientId) {
+  const owns = patientWriteGuard(patientId), {csrf, resident, view, mode} = hc, level = hc.meta?.write_level;
+  return () => owns() && hc.enabled && hc.csrf === csrf && hc.resident === resident && hc.view === view &&
+    hc.mode === mode && hc.meta?.write_level === level && canWriteNonclinical();
 }
 function planDocumentAction(patientId, plan, reload) {
   const draft = plan.status === "draft";
@@ -1201,55 +1210,90 @@ function planDocumentAction(patientId, plan, reload) {
         return doc && el("div", null, "pharmacy-record-text", el("p", source, "hc-quiet"), kv(doc.fields));
       }, reload));
   }
-  let pending = null, checking = false;
-  const action = recordActions(`${planRef(plan)}の書面`, async () => {
-    if (!pending) return reload();
-    if (checking || !pending.current()) return;
+  const current = planIssueGuard(patientId), actor = hc.actor;
+  const ticket = JSON.stringify([actor, patientId, plan.plan_id]);
+  const pending = () => planIssuesInFlight.get(ticket);
+  const print = el("button", label, "text-button", {type: "button"});
+  const closed = () => print.closest("details")?.open === false;
+  const live = () => print.isConnected && !closed() && current();
+  const lookup = "発行記録を確認";
+  const stale = "計画か台帳の内容が変わりました。書面は発行していません。画面を更新して内容を確認してください。";
+  let checking = false, retry = null, outdated = false;
+  const waitForReceipt = (text, focus = false) => {
+    action.controls.disabled = true;
+    action.message.replaceChildren(el("span", text), el("button", lookup, "text-button", {type: "button", onclick: check}));
+    if (focus) action.message.focus();
+  };
+  const check = async () => {
+    if (checking || !live()) return;
+    const saved = pending();
+    if (!saved) return reload();
     checking = true;
+    action.message.textContent = "発行記録を確認しています…";
+    action.message.focus();
     try {
       const {receipt} = await api("hc/pharmacy/care-plan-document", {patient_id: patientId, plan_id: plan.plan_id,
-        version: plan.version, issue_key: pending.key, actor: pending.actor});
-      if (!action.box.isConnected || !pending.current()) return;
+        version: saved.version, issue_key: saved.key, actor});
+      if (!print.isConnected || !current()) return;
+      if (closed() || pending() !== saved) return waitForReceipt("もう一度、発行記録を確認してください。");
+      const version = `第${saved.version}版`;
       if (receipt === null) {
-        // A delayed first write may still arrive. The next decision reuses its key.
-        if (pending.reload) return reload();
-        action.message.textContent = "発行記録はまだありません。現在の資料で書面を確認できます。";
+        if (saved.sending) return waitForReceipt("発行処理が続いています。少し待ってから確認してください。");
+        // A delayed first write may still arrive. Reuse its key only for the same edition.
+        if (saved.version === plan.version) {
+          if (outdated) return reload();
+          retry = saved;
+        } else planIssuesInFlight.delete(ticket);
+        action.message.textContent = `${version}の発行記録はまだありません。現在の資料で第${plan.version}版を確認できます。`;
         action.controls.disabled = false;
         print.focus();
-      } else if (receipt?.output_id && pending.attempts.has(receipt.digest)) {
-        const prior = receipt.digest !== pending.digest ? "資料が変わる前の内容で" : "";
-        action.message.textContent = `${prior}発行済みです（記録 ${receipt.output_id}）。印刷や提供の結果は確認できません。`;
-        action.message.focus();
+      } else if (receipt?.output_id && saved.attempts.has(receipt.digest)) {
+        planIssuesInFlight.delete(ticket);
+        const prior = receipt.digest !== saved.digest ? "資料が変わる前の内容で" : "";
+        action.message.textContent = `${version}は${prior}発行済みです（記録 ${receipt.output_id}）。印刷や提供の結果は確認できません。`;
+        action.controls.disabled = saved.version === plan.version;
       } else throw new Error("receipt");
     } catch {
-      if (action.box.isConnected && pending.current()) showNotice("発行結果を確認できません。もう一度、画面を更新してください。");
+      if (print.isConnected && current() && pending() === saved) waitForReceipt("発行結果を確認できませんでした。もう一度確認してください。");
     } finally {checking = false;}
-  });
-  const print = el("button", label, "text-button", {type: "button"});
-  const stale = "計画か台帳の内容が変わりました。書面は発行していません。表示を更新して内容を確認してください。";
-  // Closing a plan keeps its controls mounted. Do not open a dialog over a different plan.
-  const closed = () => print.closest("details")?.open === false;
+  };
+  const action = recordActions(`${planRef(plan)}の書面`, check);
+  action.controls.append(print);
+  action.box.classList.add("actor-restricted");
+  action.box.refreshActor = action.box.refreshActorRead = () => {
+    if (hc.actor !== actor) action.box.replaceWith(planDocumentAction(patientId, plan, reload));
+  };
+  const previous = pending();
+  if (previous && current()) waitForReceipt(`第${previous.version}版の発行結果が不明です。先に発行記録を確認してください。`);
   print.onclick = () => action.submit(async () => {
-    const current = careScopeGuard();
-    if (pending && !pending.current()) return {notice: "操作する職員か範囲が変わりました。発行履歴を確認してください。"};
+    const saved = pending();
+    if (saved && saved !== retry) return {notice: "発行結果を確認してから操作してください。", stale: true};
     const doc = await read();
     if (closed()) return {notice: "計画を閉じたため、発行していません。"};
     if (!doc?.review || !doc.issue_key || doc.review.digest !== doc.digest) {
-      if (pending) pending.reload = true;
+      outdated = true;
       return {notice: stale, stale: true};
     }
     // Only a negative receipt lookup unlocks this retry. Bind a fresh decision to the same key.
-    const changed = pending && pending.digest !== doc.digest;
-    const key = pending?.key || doc.issue_key, actor = hc.actor;
+    const changed = saved && saved.digest !== doc.digest;
+    const key = saved?.key || doc.issue_key;
     const request = {
       op: "pharmacy/care-plan-document.issue",
-      body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest},
-      blocked: () => closed() || !current() || !canWriteNonclinical() ? "対象が変わったため、発行していません。" : "",
+      body: {patient: patientId, plan_id: plan.plan_id, expected_version: plan.version, draft, expected_digest: doc.digest,
+        expected_actor: actor, issue_key: key},
+      blocked: () => !live() || pending() !== saved ? "対象か発行状況が変わったため、発行していません。" : "",
+      hold: () => {
+        const attempts = new Set(saved?.attempts);
+        const sending = {key, version: plan.version, digest: doc.digest, attempts: attempts.add(doc.digest), sending: true};
+        planIssuesInFlight.set(ticket, sending);
+        return () => {sending.sending = false;};
+      },
+      unknownAction: lookup,
       failure: error => {
-        if (!key || error.code !== "outcome_unknown") return error.message;
-        const attempts = pending?.attempts || new Set();
-        pending = {key, actor, current, digest: doc.digest, attempts: attempts.add(doc.digest)};
-        return "発行したか確認できません。画面を更新して先に発行記録を確認してください。";
+        if (error.code === "outcome_unknown") return "発行結果が不明です。先に発行記録を確認してください。";
+        if (saved) planIssuesInFlight.set(ticket, saved);
+        else planIssuesInFlight.delete(ticket);
+        return error.message;
       },
       review: {controls: [], title: draft ? "下書きの書面を確認" : "計画書の内容を確認",
         fields: [rxPatient(patientId), ["対象", planRef(plan)], ...doc.fields.map(([k, v]) => [k === "患者" ? "書面の氏名" : k, v])],
@@ -1258,26 +1302,26 @@ function planDocumentAction(patientId, plan, reload) {
         accept: "発行して印刷画面へ"},
       staleNotice: stale, progress: "書面を確認して発行しています…",
       onResult: ({document: issued}) => {
-        pending = null;
-        if (!matches(issued) || issued.digest !== doc.digest) {
-          action.message.textContent = "発行結果を確認できません。再発行せず、画面を更新してください。";
-          action.controls.disabled = true;
+        if (!matches(issued) || issued.digest !== doc.digest || !issued.output_id) {
+          waitForReceipt("発行結果を確認できません。再発行の前に発行記録を確認してください。", true);
           return;
         }
+        planIssuesInFlight.delete(ticket);
         if (closed()) {
           action.message.textContent = "発行済みです。再発行すると別の記録が残ります。";
           showNotice("計画書の発行を記録しました。計画を閉じたため、印刷画面は開いていません。");
           return;
         }
         action.message.textContent = "発行を記録しました。";
-        pharmacyDocument(issued, print);
+        pharmacyDocument(issued, print)?.requirePrintCheck?.(async () => {
+          if (!live()) return false;
+          const fresh = await read();
+          return live() && fresh?.digest === issued.digest && fresh.review?.digest === issued.digest;
+        }, "印刷を中止しました。計画と現在の資料、発行できる範囲を確認してください。発行記録は残ります。");
       }
     };
-    request.body.issue_key = key;
-    request.body.expected_actor = actor;
     request.verify = data => matches(data?.document) && data.document.digest === doc.digest && !!data.document.output_id;
     return documentReview.withChecks({values: plan}, doc.review, request);
-  }, {guard: careScopeGuard()});
-  action.controls.append(print);
+  }, {guard: current});
   return action.box;
 }

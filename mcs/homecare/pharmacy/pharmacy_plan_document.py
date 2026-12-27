@@ -130,6 +130,8 @@ def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expe
               ("指示した医師", plan.get("instructed_by")), ("薬剤の管理方法", plan.get("management")),
               ("指導の内容", plan.get("guidance")), ("訪問頻度", plan.get("frequency")),
               ("直近の処方\n（最大5件）", "\n".join(meds)), ("担当の薬剤師", pharmacists)]
+    if plan.get("plan_id"):
+        fields.insert(1, ("書面の作成方法", f"現在の資料で再作成（資料の基準日 {materials['as_of']}）"))
     rendered = document("薬学的管理指導計画書", fields, draft=use_draft or plan.get("status") != "confirmed")
     identity = {"patient_id": patient_id, "plan_id": plan.get("plan_id"), "version": plan.get("version")}
     inspection = _inspection(db, patient, plan, materials, allowed)
