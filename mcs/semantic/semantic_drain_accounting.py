@@ -104,6 +104,7 @@ class _JobAccounting:
         if hasattr(client, "last_error"):
             client.last_error = None
         self._requests = client.requests_made if client is not None else 0
+        self._observed = getattr(client, "observed_requests", self._requests)
         self._usage = dict(getattr(client, "usage_totals", {}))
         self._started = time.perf_counter()
         self._age = max(0.0, time.time() - job["created_at"])
@@ -133,11 +134,19 @@ class _JobAccounting:
         after = getattr(client, "usage_totals", {})
         usage = {key: after.get(key, 0) - self._usage.get(key, 0)
                  for key in ("input_tokens", "output_tokens", "reported_requests")}
-        usage["unreported_requests"] = used - usage["reported_requests"]
+        # Keep used unchanged for the circuit, fallback ledger and scheduling.
+        observed = getattr(client, "observed_requests", self._observed + used)
+        requests = observed - self._observed
+        usage["unreported_requests"] = requests - usage["reported_requests"]
         metric = _job_metric(
             job, token, cohort, status, self._age, self._elapsed,
-            self.llm_timing["s"], self.jev_timing["s"], used, usage,
+            self.llm_timing["s"], self.jev_timing["s"], requests, usage,
             client, diagnostics=self.diagnostics)
+        # A guard or a QC skip can hide a 429. Only this job's last possible
+        # send qualifies, never an earlier job or a superseded response.
+        if requests > 0 and getattr(client, "last_429_at", None) == observed:
+            metric["jev_error"] = _jev_error_brief(
+                jev.JevError("rate_limited", "http_429", retryable=True, status=429))
         if status == "done":
             metric["completed_at"] = time.time()
             counts = self.out["done_by_kind"]

@@ -44,6 +44,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing, contextmanager
+from functools import partial
 from pathlib import Path
 
 # flat-import bootstrap: put mcs/ root on sys.path, then _mcs_path
@@ -637,6 +638,10 @@ class JevClient:
         # per-process usage counters — durable rollup lives on the
         # assessment artifacts' meta.usage
         self.requests_made = 0
+        # Diagnostics only. Attempt limits and reservation settlement use
+        # requests_made even when the HTTP worker proves it did not send.
+        self._unsent_timeouts = 0
+        self.last_429_at: int | None = None
         self.usage_totals = {"input_tokens": 0, "output_tokens": 0,
                              "reported_requests": 0}
 
@@ -656,6 +661,22 @@ class JevClient:
     def counts_dispatch(self):
         """evaluate() counts a request right before its POST and uncounts only pre-send refusals."""
         return True
+
+    @property
+    def observed_requests(self) -> int:
+        """Count possible sends, including those with an unknown outcome."""
+        return self.requests_made - self._unsent_timeouts
+
+    def _observe_post(self, send, *args, **kwargs):
+        """Observe inside the transport window, before a late lock retake discards the result."""
+        try:
+            status, headers, raw = send(*args, **kwargs)
+        except bounded_http.NotSentTimeout:
+            self._unsent_timeouts += 1
+            raise
+        if status == 429 and len(raw) <= MAX_RESPONSE_BYTES:
+            self.last_429_at = self.observed_requests
+        return status, headers, raw
 
     def _check_key_current(self):
         if self._key_current is None:
@@ -740,12 +761,13 @@ class JevClient:
             try:
                 if post_fn is not None:
                     # Original isolated post_fn contract is still body+timeout.
-                    status, headers, raw = post_fn(body, timeout)
+                    status, headers, raw = self._observe_post(post_fn, body, timeout)
                 elif transport is None:
-                    status, headers, raw = request("POST", body, timeout, deadline=deadline,
+                    status, headers, raw = self._observe_post(request, "POST", body, timeout, deadline=deadline,
                         **({"reservation_day": reservation_day} if reservation_day is not None else {}))
                 else:
-                    status, headers, raw = transport(request, "POST", body, timeout, deadline=deadline,
+                    status, headers, raw = transport(
+                        partial(self._observe_post, request), "POST", body, timeout, deadline=deadline,
                         **({"reservation_day": reservation_day} if reservation_day is not None else {}))
             except bounded_http.ReservationDayChanged:
                 self.requests_made -= 1
