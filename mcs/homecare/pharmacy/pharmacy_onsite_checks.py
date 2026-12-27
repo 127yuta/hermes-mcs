@@ -104,6 +104,13 @@ def _previous_scopes(db, visit, questions):
     return prior
 
 
+def _covers_plan(plan, old, visit):
+    """Earlier evidence can satisfy a matching plan, but never a later instruction or an unresolved answer."""
+    return (plan["action"] == "plan" and plan["current_visit"] and plan["actor"] == visit["staff_id"]
+            and old["action"] == "checked" and plan["check_id"] < old["check_id"]
+            and plan["methods"] == old["completed"] and plan["reason"] == old["reason"])
+
+
 def _material(db, visit, ctx):
     proofs = {}
     patient = visit["patient_id"]
@@ -126,7 +133,8 @@ def _material(db, visit, ctx):
         if not previous and not row.get("reviews") and prior and prior["action"] in ("missed", "other"):
             previous = prior
         old = earlier.get(key)
-        if not previous and old and old["action"] in ("checked", "missed", "other"):
+        if old and (not previous and old["action"] in ("checked", "missed", "other")
+                    or previous and _covers_plan(previous, old, visit)):
             row["previous_day"] = old["visit_date"]
             previous = old
         if previous:
