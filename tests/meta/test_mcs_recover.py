@@ -513,7 +513,7 @@ def test_done_bookkeeping_restarts_gateway(rec, tmp_path, gateway_restarts):
     _make_repo(tmp_path)
     state = {"v": 1, "applying": None,
              "stages": [{"stage": "done", "at": time.time() - 4000}],
-             "applied": [{"plugin_changed": True, "command_id": "cid-done"}]}
+             "applied": [{"plugin_changed": True, "command_id": "cid-done", "sha": rec.mcs_recovery_core._head()}]}
     rec.mcs_recovery_core._save_state(state)
     assert rec.recover() == 0
     after = rec.mcs_recovery_core._load_state()
@@ -527,7 +527,7 @@ def test_gateway_restart_oserror_keeps_bookkeeping(rec, tmp_path,
     _make_repo(tmp_path)
     state = {"v": 1, "applying": None,
              "stages": [{"stage": "done", "at": time.time() - 4000}],
-             "applied": [{"plugin_changed": True, "command_id": "cid-done"}]}
+             "applied": [{"plugin_changed": True, "command_id": "cid-done", "sha": rec.mcs_recovery_core._head()}]}
     rec.mcs_recovery_core._save_state(state)
 
     notices = []

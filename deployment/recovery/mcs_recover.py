@@ -20,9 +20,10 @@ SQLite が必要で、このツール自身は版を確かめないため、標�
 復旧を保留した場合は理由を表示し、同じ保留は復旧結果の記録に一度だけ残します。
 定期監視で更新記録が新しい間の提供元設定と導入設定の移行による保留と、
 導入先フォルダーを確認できない場合の保留は記録しません。
-在宅台帳に対応する版の確認だけで復旧を止めた場合も、理由は端末にだけ表示します。
+更新の完了や在宅台帳に対応する版を確認できない場合も、理由は端末にだけ表示します。
 問題を調べるときは、まず --status と復旧結果の記録を確認してください。
 """
+from copy import deepcopy
 import ast as ast
 import errno as errno
 import fcntl as fcntl
@@ -70,8 +71,7 @@ class _PinnedSourceLoader(importlib.abc.SourceLoader):
         return importlib.util.decode_source(self.raw)
 
 
-def _load_support():
-    root = os.path.dirname(os.path.abspath(__file__))
+def _verified_support(root):
     generation = hashlib.sha256(json.dumps(SUPPORT_FILES, sort_keys=True,
         separators=(",", ":")).encode("ascii")).hexdigest()
     bundled = os.path.join(root, "runtime-" + generation)
@@ -99,6 +99,11 @@ def _load_support():
         if len(raw) > 262144 or hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError("recovery_support_generation_mismatch")
         verified[filename] = (path, raw)
+    return bundled, folder, order, verified
+
+
+def _load_support():
+    bundled, folder, order, verified = _verified_support(os.path.dirname(os.path.abspath(__file__)))
     namespace = "_mcs_recovery_" + uuid.uuid4().hex
     while namespace in sys.modules:
         namespace = "_mcs_recovery_" + uuid.uuid4().hex
@@ -405,8 +410,16 @@ def recover(if_stale=False):
             root.close()
 
 
+def _completion_pending():
+    return _root_receipt_pending('.update-completion.pending')
+
+
 def _settings_migration_pending():
-    """The independent watchdog must retain an uncertain settings receipt."""
+    return _root_receipt_pending('.install-options-migration.pending')
+
+
+def _root_receipt_pending(name):
+    """The independent watchdog must retain an uncertain private receipt."""
     root = os.path.dirname(os.path.abspath(mcs_recovery_core.DATA))
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -420,7 +433,7 @@ def _settings_migration_pending():
                 or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
             return True
         try:
-            os.stat('.install-options-migration.pending', dir_fd=fd, follow_symlinks=False)
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             found = False
         else:
@@ -653,7 +666,40 @@ def _provider_snapshot(root_fd, data_fd):
     return (*snapshot, _file_identity(held), tuple(files), update)
 
 
-def _provider_settings_state(*, developers=None):
+def _install_options_base(root_fd, data_fd, single):
+    """Mirror install_options.inspect without importing the interrupted checkout."""
+    def selection(obj):
+        options = obj["install_args"]
+        allowed = {"--no-brew", "--no-llm", "--no-plugin", "--no-recovery", "--with-tailscale", "--with-yomitoku"}
+        if not isinstance(options, list) or any(value not in allowed for value in options):
+            raise ValueError("install_options_invalid")
+        return sorted(set(options))
+
+    config = _strict_json(_private_bytes(root_fd, "config.json", private=False)[0])
+    if not isinstance(config, dict) or ("provider_settings" in config) != single:
+        raise ValueError("install_options_unverified")
+    central = selection(config) if "install_args" in config else None
+    legacy = digest = None
+    if not single:
+        try:
+            raw, _ = _private_bytes(data_fd, "install_options.json", private=False)
+        except FileNotFoundError:
+            pass
+        else:
+            obj = _strict_json(raw)
+            if (len(raw) > 65536 or not isinstance(obj, dict) or type(obj.get("v", 1)) is not int
+                    or obj.get("v", 1) != 1):
+                raise ValueError("install_options_invalid")
+            legacy = selection(obj)
+            if central is not None and central != legacy:
+                raise ValueError("install_options_conflict")
+            digest = hashlib.sha256(raw).hexdigest()
+    if central is None and legacy is None:
+        return "empty"
+    return hashlib.sha256(json.dumps([central, legacy, digest], separators=(",", ":")).encode()).hexdigest()
+
+
+def _provider_settings_state(*, developers=None, operation=None):
     """'legacy', verified 'split' or 'single', or the reason to hold recovery.
 
     Pending, bootstrap, incomplete, unprovable and changed-during-scan states
@@ -666,7 +712,7 @@ def _provider_settings_state(*, developers=None):
         mcs_recovery_core._check_recovery_root()
         root_fd = os.dup(mcs_recovery_core._RECOVERY_ROOT.fd) if mcs_recovery_core._RECOVERY_ROOT is not None else os.open(root, flags)
     except FileNotFoundError:
-        return unverified if os.path.lexists(root) else "legacy"
+        return unverified if operation is not None or os.path.lexists(root) else "legacy"
     except OSError:
         return unverified
     try:
@@ -678,7 +724,7 @@ def _provider_settings_state(*, developers=None):
         try:
             data_fd = os.open(os.path.basename(mcs_recovery_core.DATA), flags, dir_fd=root_fd)
         except FileNotFoundError:
-            return unverified if os.path.lexists(mcs_recovery_core.DATA) else _without_authority(root_fd)
+            return unverified if operation is not None or os.path.lexists(mcs_recovery_core.DATA) else _without_authority(root_fd)
         try:
             before = os.fstat(data_fd)
             current = os.stat(mcs_recovery_core.DATA, follow_symlinks=False)
@@ -686,8 +732,16 @@ def _provider_settings_state(*, developers=None):
                     or (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino)):
                 return unverified
             try:
-                first = _provider_snapshot(root_fd, data_fd)
-                second = _provider_snapshot(root_fd, data_fd)
+                def snapshot():
+                    value = _provider_snapshot(root_fd, data_fd)
+                    if operation is not None:
+                        if (isinstance(value, str) or _install_options_base(
+                                root_fd, data_fd, value[0] == "single") != operation["install_options_base"]):
+                            raise ValueError("install_options_changed")
+                    return value
+
+                first = snapshot()
+                second = snapshot()
                 if first != second:
                     return "provider_settings_unverified"
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -810,6 +864,8 @@ _HOLD_TEXT = {
     "rollback_direction_unverified": ("更新記録の操作名と巻戻しの指定が一致しないため、復旧を保留しました。"
                                       "data/ の中は変えずに、管理担当者に確認してください。",
                                       "journal tag and rollback flag disagree or are invalid"),
+    "update_completion_hold": ("更新の後処理を確認できません。記録を削除せず、--status で状態を確認し、管理者に連絡してください。",
+                               "update completion is unverified"),
     "release_entry_hold": ("リリース管理の記録があるか、その管理フォルダーを確認できないため、独立復旧監視は復旧を保留します。"
                            "記録を削除せず、mcs_update.py status で確認してください。",
                            "release owner state is present or its control directory is unverified"),
@@ -922,6 +978,11 @@ def _lock_provider_editor():
         os.close(root_fd)
 
 
+def _unspent(state, cid):
+    """Manual operations have no command. A recorded outcome belongs to its original command."""
+    return cid is None or (isinstance(cid, str) and cid not in state.get("executed", {}))
+
+
 def _direction_clear(applying):
     """= update_journal.direction_clear, without importing the checkout during recovery."""
     tag, rollback = applying.get("tag"), applying.get("rollback", False)
@@ -1025,9 +1086,85 @@ class StandaloneRestart:
                 and cls._receipt(state, pending.get("sha"), pending.get("rollback_tag")) == pending["at"])
 
     @classmethod
-    def resume(cls, state, marker, head, status, save):
-        """Under both updater locks, finish only the request, never the saved operation again."""
-        if not cls.committed(state):
+    def save_verified(cls, before, after, data, locks, load, save):
+        """Fence both legacy completion and restart cleanup, including retry attempts."""
+        try:
+            cls._save_transition(before, after, data, locks, load, save)
+            return True
+        except (_RecoveryRootChanged, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            return False
+
+    @staticmethod
+    def _save_transition(before, after, data, locks, load, save):
+        def encode(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+        with ExitStack() as stack:
+            root = _RecoveryRoot(data.parent)
+            stack.callback(root.close)
+            directory = os.open(data.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root.fd)
+            stack.callback(os.close, directory)
+            info = os.fstat(directory)
+
+            def check_owner():
+                root.check()
+                if (info.st_uid != os.getuid() or info.st_mode & 0o022
+                        or _root_identity(info) != _root_identity(data.stat(follow_symlinks=False))):
+                    raise ValueError("restart_directory_changed")
+                for name, lock in zip(("update.lock", "run.lock"), locks, strict=True):
+                    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, os.fstat(lock)):
+                        raise ValueError("restart_lock_changed")
+
+            check_owner()
+            original = encode(before)
+            receipt = ".update-completion.pending"
+            phase = "restart" if "standalone_restart" in before else "applying" if before.get("applying") else "done"
+            body = encode({"v": 1, "kind": "update-completion", "phase": phase,
+                           "operation": uuid.uuid4().hex, "start_digest": hashlib.sha256(original).hexdigest(),
+                           "root": list(root.target[:2]), "data": [info.st_dev, info.st_ino]}) + b"\n"
+            fd = os.open(receipt, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root.fd)
+            stack.callback(os.close, fd)
+            if os.write(fd, body) != len(body):
+                raise OSError("restart_receipt_incomplete")
+            os.fsync(fd)
+            os.fsync(root.fd)
+
+            def verify():
+                check_owner()
+                current = os.stat(receipt, dir_fd=root.fd, follow_symlinks=False)
+                if (not os.path.samestat(current, os.fstat(fd)) or current.st_nlink != 1
+                        or current.st_uid != os.getuid() or stat.S_IMODE(current.st_mode) != 0o600
+                        or os.pread(fd, len(body) + 1, 0) != body):
+                    raise ValueError("restart_receipt_changed")
+
+            def finish():
+                verify()
+                os.unlink(receipt, dir_fd=root.fd)
+                os.fsync(root.fd)
+
+            if encode(load()) != original:
+                raise ValueError("restart_journal_changed")
+            verify()
+            expected = encode(after)
+            try:
+                # A failed request keeps its reservation. Recheck it without rewriting the journal.
+                if original != expected:
+                    save(after)
+            except KeyboardInterrupt:
+                # A still-intact reservation can resume without republishing its request.
+                if encode(load()) == original:
+                    finish()
+                raise
+            # Compare the published fields without filling absent keys with defaults.
+            if encode(_strict_json(_read_regular_bytes(data / "update_state.json"))) != expected:
+                raise ValueError("restart_journal_unconfirmed")
+            finish()
+
+    @classmethod
+    def resume(cls, state, marker, head, status, save, *, locks=None, load=None):
+        """An older launcher cannot prove its locks. Leave the reservation for a compatible recovery."""
+        if locks is None or load is None or not cls.committed(state):
             return False
         pending = state["standalone_restart"]
         live = status()
@@ -1050,9 +1187,9 @@ class StandaloneRestart:
                         or live["update_marker"] is not None or live["restart_reservation"] is not None
                         or os.path.lexists(marker) or not cls._publish(Path(marker).parent, expected)):
                     return False
-            save({k: v for k, v in state.items() if k != "standalone_restart"})
-            return True
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+            cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+            return cls.save_verified(state, cleaned, Path(marker).parent, locks, load, save)
+        except (_RecoveryRootChanged, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             return False
 
     @staticmethod
@@ -1111,13 +1248,15 @@ def _pending_restart(state, sha, rollback_tag=None):
                                   mcs_recovery_core.MARKER_PATH)
 
 
-def _finish_restart(state, result, plugin_changed):
+def _finish_restart(state, result, plugin_changed, *, publish):
     pending = "standalone_restart" in state
     extra = {"restart_key": StandaloneRestart.key(state)} if pending else {}
     code = mcs_recovery_services._restart_services(
         result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed), **extra)
     if not code and pending:
-        mcs_recovery_core._save_state({k: v for k, v in state.items() if k != "standalone_restart"})
+        cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+        if not publish(state, cleaned):
+            return _hold("update_completion_hold", 2, record=False)
     return code
 
 
@@ -1136,6 +1275,8 @@ def _record_reverted(state, applied, now):
 
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
+    if _completion_pending():
+        return _hold("update_completion_hold", 2, record=False)
     state = mcs_recovery_core._load_state()
     # Without the locks a running apply looks like a hold: the periodic run
     # prints it but leaves the record to a stale journal or the locked check.
@@ -1179,6 +1320,9 @@ def _recover_legacy(if_stale=False):
         if editor_fd is None:
             return 2                        # an editor is publishing — retry
         mcs_recovery_core._check_recovery_root()
+        if _completion_pending():
+            record = False
+            return _hold("update_completion_hold", 2, record=False)
         state = mcs_recovery_core._load_state()               # fresh view under the locks
         record = not (if_stale and _journal_fresh(state))
         provider_state = _provider_settings_state()
@@ -1194,6 +1338,14 @@ def _recover_legacy(if_stale=False):
             return 1
         applying = state.get("applying")
         stages = [s.get("stage") for s in state.get("stages", [])]
+        if not applying and "done" in stages:
+            # Match the main recovery tool: never spend or replace an earlier receipt.
+            cid = (state.get("applied") or [{}])[-1].get("command_id")
+            if not _unspent(state, cid):
+                if not record:
+                    return 0
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
         if applying and not _direction_clear(applying):
             if not record:
                 return 0  # A fresh journal stays untouched even if it ages during this pass.
@@ -1273,8 +1425,10 @@ def _recover_legacy(if_stale=False):
                 success = (mcs_recovery_core._runtime_mode() == "standalone"
                            and mcs_recovery_core._awaiting_consent() is None
                            and mcs_recovery_core._unreconciled_restore() is None
-                           and StandaloneRestart.resume(state, mcs_recovery_core.MARKER_PATH, mcs_recovery_core._head(),
-                                                        mcs_recovery_services._standalone_status, mcs_recovery_core._save_state))
+                           and StandaloneRestart.resume(
+                               state, mcs_recovery_core.MARKER_PATH, mcs_recovery_core._head(),
+                               mcs_recovery_services._standalone_status, mcs_recovery_core._save_state,
+                               locks=(upd_fd, run_fd), load=mcs_recovery_core._load_state))
                 StandaloneRestart.report(state, success, mcs_recovery_core._report, mcs_recovery_core._last_report())
                 return 0 if success else 1
             mcs_recovery_core._remove_marker()                # orphan — writer is dead
@@ -1420,22 +1574,75 @@ def _recover_legacy(if_stale=False):
             if blocked is not None:
                 return blocked
             return _finish(state, "merge_aborted", removed)
-        if "done" in stages and not applying:
-            applied = state.get("applied") or []
-            cid = (applied[-1] or {}).get("command_id") \
-                if applied else None
+
+        def complete(previous, operation):
+            nonlocal record
+            applied = previous.get("applied") or []
+            entry = operation if operation is not None else (applied[-1] if applied else {})
+            target, cid = entry.get("sha"), entry.get("command_id")
+            if ("standalone_restart" in previous or previous.get("applying") != operation
+                    or not _unspent(previous, cid)
+                    or not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
+                    or mcs_recovery_core._head() != target):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
+
+            if (operation and not operation.get("rollback") and "install_options_base" in operation
+                    and _provider_settings_state(operation=operation) != provider_state):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
+
+            def publish(before, after):
+                return StandaloneRestart.save_verified(
+                    before, after, Path(mcs_recovery_core.DATA), (upd_fd, run_fd),
+                    mcs_recovery_core._load_state, mcs_recovery_core._save_state)
+
+            final = deepcopy(previous)
+            result, rollback_tag = "applied", None
+            if operation is not None:
+                if operation.get("rollback"):
+                    rollback_tag = ""  # Never fall back to an earlier apply.
+                    if applied and applied[-1].get("sha") == operation.get("prev_sha"):
+                        rollback_tag = applied[-1].get("tag") or "?"
+                        _record_reverted(final, final["applied"], time.time())
+                    result = "rolled_back"
+                else:
+                    final.setdefault("applied", []).append(operation)
+                final["applying"] = None
+                final.pop("restore_consent", None)
             if cid:
-                state.setdefault("executed", {})[cid] = {
-                    "result": "applied", "at": time.time(),
-                    # verified later by the main tree's daily check (the
-                    # recovery tool itself stays verification-free on purpose)
-                    "postcheck": "pending"}
-            _pending_restart(state, applied[-1].get("sha") if applied else None)
-            mcs_recovery_core._save_state(state)
+                claim = {"result": result, "at": time.time()}
+                if operation is None:
+                    claim["postcheck"] = "pending"  # only a completed child's postcheck can be verified later
+                final.setdefault("executed", {})[cid] = claim
+            _pending_restart(final, target, rollback_tag)
+            if not publish(previous, final):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
             mcs_recovery_core._remove_marker()
-            mcs_recovery_core._report("resumed_done", "completed bookkeeping after crash")
-            mcs_recovery_services._notify("[MCS] 中断された更新の後処理を完了しました")
-            return _finish_restart(state, "resumed_done", applied and applied[-1].get("plugin_changed"))
+            outcome = "resumed_done" if operation is None else "resumed"
+            plugin = entry.get("plugin_changed")
+            pending = "standalone_restart" in final
+            code = _finish_restart(final, outcome, plugin, publish=publish) if pending else 0
+            if code:
+                if code == 2:
+                    record = False
+                    return code
+                if code != 1 or operation is None:
+                    return code
+                if not publish(final, final):
+                    record = False
+                    return _hold("update_completion_hold", 2, record=False)
+            else:
+                detail = "completed bookkeeping after crash" if operation is None else "post-merge converged after crash"
+                mcs_recovery_core._report(outcome, detail)
+            text = ("[MCS] 中断された更新の後処理を完了しました" if operation is None else
+                    "[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました")
+            mcs_recovery_services._notify(text)
+            return code if pending else _finish_restart(final, outcome, plugin, publish=publish)
+
+        if "done" in stages and not applying:
+            return complete(state, None)
         if not applying:
             # pre-'applying' remnant: nothing was ever mutated
             return _finish(state, "interrupted_pre_merge", removed)
@@ -1457,6 +1664,9 @@ def _recover_legacy(if_stale=False):
                             "target — refusing to classify")
         if not head:
             return git_failed("rev-parse HEAD")
+        if head == target and not _unspent(state, applying.get("command_id")):
+            record = False
+            return _hold("update_completion_hold", 2, record=False)
         clean = mcs_recovery_core._clean()
         if clean is None:
             return git_failed("status")
@@ -1594,29 +1804,7 @@ def _recover_legacy(if_stale=False):
             if problems:
                 return escalate("resume incomplete: "
                                 + ",".join(problems))
-            rollback_tag = None
-            if applying.get("rollback"):
-                rollback_tag = ""  # no matched rollback receipt must not fall back to an earlier apply
-                applied = state.get("applied") or []
-                if applied and applied[-1].get("sha") == applying.get("prev_sha"):
-                    rollback_tag = applied[-1].get("tag") or "?"
-                    _record_reverted(state, applied, time.time())
-                result = "rolled_back"
-            else:
-                state.setdefault("applied", []).append(applying)
-                result = "applied"
-            state["applying"] = None
-            _pending_restart(state, applying.get("sha"), rollback_tag)
-            state.pop("restore_consent", None)
-            cid = applying.get("command_id")
-            if cid:
-                state.setdefault("executed", {})[cid] = {
-                    "result": result, "at": time.time()}
-            mcs_recovery_core._save_state(state)
-            mcs_recovery_core._remove_marker()
-            mcs_recovery_core._report("resumed", "post-merge converged after crash")
-            mcs_recovery_services._notify("[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました")
-            return _finish_restart(state, "resumed", applying.get("plugin_changed"))
+            return complete(state, applying)
         if prev and head == prev:
             if held():
                 # a held restore resolves ONLY through the head==target
@@ -1714,6 +1902,8 @@ def interactive_recovery():
         return 2
     print("MCS 復旧のご案内 — 中断した更新の状態を確認します。")
     print("手順 1/3: 状態を確認しています（この確認では変更しません）。")
+    if _completion_pending():
+        return _hold("update_completion_hold", 2, record=False)
     if _settings_migration_pending():
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return 2
@@ -1795,6 +1985,7 @@ def main():
     if "--status" in args:
         state = mcs_recovery_core._load_state()
         print(json.dumps({"state": state, "head": mcs_recovery_core._head(),
+                          "update_completion_pending": _completion_pending(),
                           "clean": mcs_recovery_core._clean(), "settings_migration_pending": _settings_migration_pending()},
                          ensure_ascii=False, indent=2, default=str))
         return 0

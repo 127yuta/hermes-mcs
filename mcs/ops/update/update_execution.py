@@ -12,6 +12,7 @@ import mcs_runtime  # noqa: E402
 import service_management  # noqa: E402
 import service_contract  # noqa: E402
 import mcs_util  # noqa: E402
+import settings_migration_receipt  # noqa: E402
 import update_journal as journal_store  # noqa: E402
 import update_developers  # noqa: E402
 import update_policy  # noqa: E402
@@ -371,6 +372,10 @@ def _run_post_merge(sha: str, *, run_lock_fd: int | None, _release_entry=None) -
     cleanly or proves it already wrote 'done' (H5)."""
     env = update_launch.launch_environment(os.environ, detached=False)
     env.pop('MCS_INSTALL_UPDATE_LOCK_FD', None)
+    env.pop(settings_migration_receipt.NOTICE_ENV, None)
+    notice_owner = settings_migration_receipt.NOTICE_OPERATION.get()
+    if notice_owner is not None:
+        env[settings_migration_receipt.NOTICE_ENV] = notice_owner
     if _release_entry is not None:
         import release_apply_owner
         if (type(_release_entry) is not release_apply_owner._StartedEffect
@@ -506,15 +511,34 @@ def _read_manifest_snapshot(*, deadline=None):
     return snap
 
 
-def _apply_record_success(tag: str, command_id: str | None) -> dict:
-    """Durably record a successful apply in a fresh state view and return it."""
-    state = journal_store.load_state(STATE_PATH)
-    state.setdefault("executed", {})
+def _apply_record_success(tag: str, sha: str, command_id: str | None, started: dict | None,
+                          completion=None) -> dict:
+    """Settle only the matching child's done record, never a missing or stale journal."""
+    state = journal_store.load_state(STATE_PATH, retry_eio=True)
+    if (state.get("_corrupt") or state.get("applying") is not None
+            or state.get("restore_consent") or "standalone_restart" in state
+            or not state.get("stages") or state["stages"][-1]["stage"] != "done"
+            or not state.get("applied") or (command_id and command_id in state["executed"])):
+        raise UpdateError("apply_completion_unverified")
+    latest = state["applied"][-1]
+    if (latest.get("rollback", False) is not False
+            or (latest.get("tag"), latest.get("sha"), latest.get("command_id")) != (tag, sha, command_id)):
+        raise UpdateError("apply_completion_mismatch")
+    if started is not None:
+        # The child appends one entry and may add migration details. It cannot
+        # change earlier history, spend another approval or switch release owners.
+        operation = started["applying"]
+        expected = completion.start_digest if completion is not None else journal_store.completion_digest(started)
+        if (state.get("release_ref") != operation.get("release_ref")
+                or journal_store.completion_digest(state, done=True, stage_count=len(started["stages"]))
+                != expected):
+            raise UpdateError("apply_completion_mismatch")
     if command_id:
         state["executed"][command_id] = {"result": "applied",
                                          "at": time.time()}
     _record_attempt(state, tag, "applied")
-    latest = (state.get("applied") or [{}])[-1]
-    pending_restart(state, latest.get("sha"))
+    pending_restart(state, sha)
+    if completion is not None:
+        completion.check()
     journal_store.save_state(STATE_PATH, state)
     return state

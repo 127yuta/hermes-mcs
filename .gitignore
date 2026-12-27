@@ -7,6 +7,7 @@ config.json.*
 external_transfer.json
 external_transfer.required
 .install-options-migration.pending
+.update-completion.pending
 .install-options-migration.reconcile.*
 .install-claim.json
 .install-claim.json.tmp
