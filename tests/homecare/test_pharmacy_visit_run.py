@@ -511,6 +511,44 @@ def test_cancelling_the_last_waiting_receipt_completes_the_entry_only_when_anoth
     assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == [expected]
 
 
+@pytest.mark.parametrize("declared", ["unknown", "no"])
+def test_cancelling_both_receipts_keeps_only_an_explicit_no_and_the_entry_history(desk, declared):
+    w = desk
+    run = write(w, start(w), "progress", to="departed")["run"]
+    if declared == "no":
+        run = write(w, run, "save", receipt="no")["run"]
+    vid = run["visit"]["visit_id"]
+    rid = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                      "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+
+    def check(state, ids, waiting, entry):
+        current = read(w, vid)
+        assert current["receipt"] == {"state": state, "count": len(ids), "waiting": waiting}
+        assert ("receipt" in current["missing"]) == (state == "unknown")
+        assert current["followup"][0] == {"kind": "entry", "state": entry, "ids": ids}
+
+    def cancel(row):
+        w.write("receipt.cancel", {"id": row["receipt_id"], "expected_version": row["version"],
+                                   "reason": "合成の重複受取"}, actor=w.clerk)
+
+    first, second = [w.write("receipt.record", {"values": {"patient_id": w.patient, "visit_id": vid,
+                             "channel": channel, "received_at": "2026-11-24T10:20"}}, actor=w.clerk)
+                     for channel in ("visit_physician", "visit_family")]
+    ids = [first["receipt_id"], second["receipt_id"]]
+    check("yes", ids, 2, "open")
+    linked = w.write("receipt.link", {"id": ids[0], "expected_version": 1, "prescription": rid}, actor=w.clerk)
+    check("yes", ids, 1, "open")
+    cancel(second)
+    check("yes", ids[:1], 0, "done")
+    assert prescriptions.prescription(w.db, rid)["received_at"] == first["received_at"]
+    cancel(linked)
+    check(declared, [], 0, "none")
+    assert prescriptions.prescription(w.db, rid)["received_at"] is None
+    assert [row["status"] for row in episodes.work_items(w.db) if row["kind"] == "entry"] == ["done"]
+    history = w.db.execute("SELECT channel,cancelled_at FROM pharmacy_rx_receipts WHERE visit_id=? ORDER BY receipt_id", (vid,))
+    assert [(channel, bool(at)) for channel, at in history] == [("visit_physician", True), ("visit_family", True)]
+
+
 @pytest.mark.parametrize("state", ["no_episode", "blocked_entry", "cancelled_visit"])
 def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state):
     w = desk
