@@ -1,0 +1,132 @@
+"""患者宅での現物確認。合成の同名薬、訂正、再送、患者境界を実際のルートで検証する。"""
+import sqlite3
+import time
+import uuid
+
+import pytest
+
+import homecare_auth
+import homecare_links
+from homecare_store import Conflict
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_api
+import pharmacy_home_observations as home
+import pharmacy_prescriptions
+from rx_testkit import line
+
+
+def _read(db, patient, **kwargs):
+    return pharmacy_api.read(db, "home-observations", {"patient": str(patient)}, registry=kit.REGISTRY, **kwargs)
+
+
+def _write(db, request, **kwargs):
+    return pharmacy_api.write(db, "home-observation.save", request, actor=request["actor"], staff_id=request["actor"],
+                              registry=kit.REGISTRY, **kwargs)["record"]
+
+
+def _key():
+    return f"{int(time.time() * 1000)}-{uuid.uuid4().hex}"
+
+
+def _case(db):
+    actor, patient = kit.staff_and_patient(db)
+    visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": actor,
+                                  "kind": "pharmacy.home_visit", "visit_date": "2026-12-23"}, actor=actor)
+    for i in range(2):
+        pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-12-21",
+            "institution": f"合成医院{i}", "lines": [line("合成錠", days=7, amount=str(i + 1))]}, actor=actor)
+    targets = [{k: t[k] for k in (*home._IDS, "digest")} for t in _read(db, patient)["targets"]]
+    values = dict(patient_id=patient, visit_id=visit["visit_id"], visit_version=visit["version"], place_kind="calendar",
+                  place="居間", timing="morning", starts_on="2026-12-21", ends_on="2026-12-23", result="set",
+                  source="direct", precision="minute", observed_at="2026-12-23T10:00", targets=targets)
+    return dict(actor=actor, request_key=_key(), values=values, expected_version=0)
+
+
+def test_home_range_gap_reports_and_unidentified_are_distinct(db):
+    request = _case(db)
+    values = request["values"]
+    patient = values["patient_id"]
+    before = db.total_changes
+    _read(db, patient)
+    assert db.total_changes == before
+    first = _write(db, request)
+    for fields in [dict(timing="evening", starts_on="2026-12-25", ends_on="2026-12-26"),
+                   dict(source="family", result="empty"), dict(place="別室", place_kind="bag", targets=[]),
+                   dict(starts_on="", ends_on="", timing="unknown", source="unknown", result="unclear")]:
+        _write(db, {**request, "request_key": _key(), "values": {**values, **fields}})
+    assert home.history(db, patient, start="2026-12-24", end="2026-12-24") == []
+    day = home.history(db, patient, start="2026-12-23", end="2026-12-23")
+    assert len(day) == 3 and [r["observation_id"] for r in day if r["witnessed"]] == [first["observation_id"]]
+    assert home.pending_counts(db, [patient]) == {patient: 3}
+    assert len(_read(db, patient)["groups"]) == 5
+    assert len(home.history(db, patient, prescription=values["targets"][0]["prescription_id"])) == 4
+    for other in ("pharmacy_residual_items", "pharmacy_intervention_outcomes", "pharmacy_rx_receipts", "pharmacy_visit_records"):
+        assert not db.execute(f"SELECT 1 FROM {other}").fetchone()
+
+
+def test_home_once_append_and_conflicting_corrections(db):
+    request = _case(db)
+    patient = request["values"]["patient_id"]
+    saved = _write(db, request)
+    assert _write(db, request) == saved
+    assert set(saved) == {"observation_id", "version"}
+    with pytest.raises(ValueError):
+        _write(db, dict(request, values={**request["values"], "place": "別室"}))
+    correction = dict(request, request_key=_key(), supersedes=saved["observation_id"], expected_version=1,
+                      reason="日付を訂正", values={**request["values"], "observed_at": "2026-12-24T00:05"})
+    changed = _write(db, correction)
+    with pytest.raises(Conflict):
+        _write(db, dict(correction, request_key=_key()))
+    with pytest.raises(Conflict):
+        home.current(db, patient, saved["observation_id"], 1)
+    assert home.current(db, patient, changed["observation_id"], 2)["observed_at"] == "2026-12-24T00:05"
+    with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+        db.execute("DELETE FROM pharmacy_home_observations")
+    cancel = {k: request["values"][k] for k in ("patient_id", "visit_id", "visit_version")}
+    _write(db, dict(request, request_key=_key(), supersedes=changed["observation_id"], expected_version=2,
+                    cancelled=True, values=cancel, reason="対象を取り違えた"))
+    assert not home.history(db, patient)
+    assert len(home.history(db, patient, include_old=True)) == 3
+
+
+def test_home_other_patient_visit_scope_and_edited_line(db):
+    request = _case(db)
+    actor, v = request["actor"], request["values"]
+    pid = v["patient_id"]
+    other = kit.patient(db, actor)["patient_id"]
+    homecare_links.link(db, pid, 11, actor=actor)
+    homecare_links.link(db, other, 12, actor=actor)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, pid, allowed={12})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _write(db, request, allowed={12})
+    with pytest.raises(Conflict):
+        _write(db, dict(request, values={**v, "patient_id": other}))
+    with homecare_auth.bounded("read_only"), pytest.raises(ValueError, match="auth_required"):
+        _write(db, request)
+    forged = {**v["targets"][0], "digest": v["targets"][1]["digest"]}
+    with pytest.raises(Conflict):
+        _write(db, dict(request, values={**v, "targets": [forged]}))
+    _write(db, request, allowed={11})
+    db.execute("UPDATE pharmacy_prescriptions SET version=version+1 WHERE prescription_id=?",
+               (v["targets"][0]["prescription_id"],))
+    row, = home.history(db, pid)
+    assert row["stale"] and not row["witnessed"] and [t["stale"] for t in row["targets"]] == [True, False]
+    with pytest.raises(Conflict):
+        _write(db, dict(request, request_key=_key()))
+    db.execute("UPDATE visits SET staff_id=?,version=version+1", (kit.staff(db, actor)["staff_id"],))
+    with pytest.raises(Conflict):
+        _write(db, request, allowed={11})
+    db.execute("UPDATE visits SET status='cancelled',staff_id=?", (actor,))
+    with pytest.raises(Conflict):
+        _write(db, dict(request, values={**v, "visit_version": 2}))
+
+
+def test_home_display_groups_only_adjacent_identical_places(db):
+    request = _case(db)
+    values = request["values"]
+    for day in (21, 22, 24):
+        stamp = f"2026-12-{day}"
+        _write(db, {**request, "request_key": _key(), "values": {**values, "starts_on": stamp, "ends_on": stamp}})
+    assert [len(g["ids"]) for g in _read(db, values["patient_id"])["groups"]] == [1, 2]

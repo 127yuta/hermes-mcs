@@ -1,0 +1,263 @@
+"""訪問先で確認した現物の範囲と出所。受領・残薬・服用・評価を更新しない。"""
+from collections import Counter
+from datetime import date
+import hashlib
+import json
+import time
+
+import homecare_auth
+import homecare_links
+import homecare_records as records
+from homecare_store import Conflict, audit, transaction
+import homecare_write_requests
+from pharmacy_episodes import EPISODE_KINDS
+from pharmacy_receipts import local_minute
+from pharmacy_staff import require_pharmacist
+from pharmacy_usage import TIMING_WORDS
+
+_CHOICES = {"source": ("direct", "self", "family", "facility", "unknown"),
+            "place_kind": ("calendar", "bag", "box", "other"),
+            "timing": (*TIMING_WORDS, "prn", "unknown"),
+            "result": ("set", "empty", "unclear")}
+_IDS = ("prescription_id", "prescription_version", "position", "item_key", "item_version")
+_LIVE = "NOT EXISTS(SELECT 1 FROM pharmacy_home_observations n WHERE n.supersedes=o.observation_id)"
+
+
+def _identity(target):
+    return tuple(target.get(k) for k in _IDS)
+
+
+def _catalog(db, patients, refs=None):
+    """Bind the actual displayed line, not only the drug name or position. Limit history reads to referenced IDs."""
+    scope = json.dumps(list(patients))
+    catalog = {}
+    for key, query in (
+            ("prescription_id", """SELECT p.patient_id,p.version AS prescription_version,p.institution,p.issued_on,l.*
+               FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id)
+               WHERE p.patient_id IN (SELECT value FROM json_each(?)) AND p.voided_at IS NULL"""),
+            ("item_key", """SELECT patient_id,item_key,version AS item_version,drug_name,code_system,drug_code,
+               storage,quantity,unit FROM pharmacy_residual_items
+               WHERE patient_id IN (SELECT value FROM json_each(?)) AND removed=0""")):
+        args = [scope]
+        if refs is not None:
+            ids = {t[key] for t in refs if t.get(key)}
+            if not ids:
+                continue
+            query += f" AND {'p.' if key == 'prescription_id' else ''}{key} IN (SELECT value FROM json_each(?))"
+            args.append(json.dumps(sorted(ids)))
+        for result in db.execute(query, args):
+            row = dict(result)
+            digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+            target = {k: row.get(k) for k in (*_IDS, "drug_name", "dose", "usage", "institution", "issued_on", "storage")}
+            catalog[(row["patient_id"], _identity(target))] = {**target, "digest": digest}
+    return catalog
+
+
+def _rows(db, where, args, *, include_old=False):
+    condition = "" if include_old else f" AND o.cancelled=0 AND {_LIVE}"
+    rows = [dict(r) for r in db.execute(f"""
+        SELECT o.*,s.name AS actor_name,v.visit_date,v.status='cancelled' AS visit_cancelled,
+               ({_LIVE} AND o.cancelled=0) AS current
+        FROM pharmacy_home_observations o JOIN visits v USING(patient_id,visit_id)
+        JOIN staff s ON s.staff_id=o.actor_staff_id
+        WHERE {where}{condition} ORDER BY o.observation_id DESC""", args)]
+    for row in rows:
+        row["targets"] = json.loads(row["targets"])
+    catalog = _catalog(db, {r["patient_id"] for r in rows}, [t for r in rows for t in r["targets"]])
+    for row in rows:
+        row["current"] = bool(row["current"])
+        for target in row["targets"]:
+            actual = catalog.get((row["patient_id"], _identity(target)))
+            target["stale"] = not actual or actual["digest"] != target["digest"]
+        row["stale"] = bool(row["visit_cancelled"]) or any(t["stale"] for t in row["targets"])
+        row["witnessed"] = bool(row["current"] and not row["stale"] and row["targets"] and row["starts_on"]
+                                and row["timing"] in TIMING_WORDS and row["source"] == "direct"
+                                and row["result"] != "unclear")
+    return rows
+
+
+def history(db, patient, *, start=None, end=None, visit=None, prescription=None, include_old=False):
+    """範囲内の患者に限る。期間は両端を含む。時点・日不詳を任意の日へ割り当てない。"""
+    clauses, args = ["o.patient_id=?"], [records.record_id(patient)]
+    if start or end:
+        clauses.append("o.starts_on!=''")
+        for bound, column in ((start, "o.ends_on>="), (end, "o.starts_on<=")):
+            if bound is not None:
+                if not records.calendar_date(bound):
+                    raise ValueError("bad_request")
+                clauses.append(column + "?")
+                args.append(bound)
+    if visit is not None:
+        clauses.append("o.visit_id=?")
+        args.append(records.record_id(visit))
+    if prescription is not None:
+        clauses.append("EXISTS(SELECT 1 FROM json_each(o.targets) WHERE json_extract(value,'$.prescription_id')=?)")
+        args.append(records.record_id(prescription))
+    return _rows(db, " AND ".join(clauses), args, include_old=include_old)
+
+
+def current(db, patient, observation_id, version):
+    rows = _rows(db, "o.patient_id=? AND o.observation_id=?", (records.record_id(patient), records.record_id(observation_id)))
+    if not rows or rows[0]["stale"]:
+        raise Conflict("version_conflict")
+    records.require_same_version(rows[0], version)
+    return rows[0]
+
+
+def pending_counts(db, patients):
+    """呼出元が閲覧範囲を確認した患者だけを一括照会。申告や旧版は現認に繰り上げない。"""
+    ids = [records.record_id(p) for p in patients]
+    if not ids:
+        return {}
+    rows = _rows(db, "o.patient_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))
+    return dict(Counter(r["patient_id"] for r in rows if not r["witnessed"]))
+
+
+def groups(rows):
+    """表示のみ。同一訪問で同じ人が同じ対象・出所・結果を確認した連続日のみを束ねる。"""
+    buckets = {}
+    for row in rows:
+        key = tuple(row[k] for k in ("patient_id", "visit_id", "actor_staff_id", "place_kind", "place", "timing",
+                                     "result", "source"))
+        if not row["current"] or row["stale"] or not row["starts_on"] or not row["targets"] or row["timing"] not in TIMING_WORDS:
+            key += (row["observation_id"],)
+        key += (tuple(sorted(t["digest"] for t in row["targets"])),)
+        buckets.setdefault(key, []).append(row)
+    result = []
+    for bucket in buckets.values():
+        group = None
+        for row in sorted(bucket, key=lambda r: r["starts_on"]):
+            if group and (date.fromisoformat(row["starts_on"]) - date.fromisoformat(group["ends_on"])).days == 1:
+                group["ends_on"] = row["ends_on"]
+                group["ids"].append(row["observation_id"])
+            else:
+                group = {"ids": [row["observation_id"]], "starts_on": row["starts_on"], "ends_on": row["ends_on"]}
+                result.append(group)
+    return sorted(result, key=lambda g: max(g["ids"]), reverse=True)
+
+
+def read(db, params, ctx):
+    patient = records.record_id(params.get("patient"))
+    records.get(db, "patient", patient)
+    rows = history(db, patient, include_old=True)
+    visits = [dict(v) for v in db.execute("""SELECT visit_id,version,staff_id,visit_date,start_time,kind FROM visits
+              WHERE patient_id=? AND status!='cancelled' ORDER BY visit_date DESC,start_time DESC,visit_id DESC""",
+                                         (patient,)) if v["kind"] in EPISODE_KINDS]
+    return {"patient_id": patient, "visits": visits, "items": rows, "groups": groups(rows),
+            "targets": list(_catalog(db, [patient]).values())}
+
+
+def _targets(db, patient, selected):
+    if not isinstance(selected, list) or len(selected) > 60:
+        raise records.InvalidFields(["targets"])
+    seen = set()
+    for target in selected:
+        if not isinstance(target, dict) or records.unknown_fields(target, (*_IDS, "digest")):
+            raise records.InvalidFields(["targets"])
+        for key in _IDS:
+            if target.get(key) is not None and type(target[key]) is not int:
+                raise records.InvalidFields(["targets"])
+        if _identity(target) in seen:
+            raise records.InvalidFields(["targets"])
+        seen.add(_identity(target))
+    catalog = _catalog(db, [patient], selected)
+    saved = []
+    for target in selected:
+        exact = catalog.get((patient, _identity(target)))
+        if not exact or exact["digest"] != target.get("digest"):
+            raise Conflict("version_conflict")
+        saved.append(exact)
+    return json.dumps(saved, ensure_ascii=False)
+
+
+def _fields(db, patient, values):
+    bad = records.unknown_fields(values, ("patient_id", "visit_id", "visit_version", "targets", "place", "note",
+                                          "observed_at", "precision", "starts_on", "ends_on", *_CHOICES))
+    data = {k: values.get(k) for k in _CHOICES}
+    bad += [k for k in _CHOICES if data[k] not in _CHOICES[k]]
+    if data["source"] == "unknown" and data["result"] != "unclear":
+        bad.append("result")
+    data["place"] = records.text_field(values, bad, "place", 80, required=True)
+    data["note"] = records.text_field(values, bad, "note", 300)
+    observed, precision = values.get("observed_at", ""), values.get("precision")
+    if not ((precision == "minute" and local_minute(observed)) or (precision == "day" and records.calendar_date(observed))
+            or (precision == "unknown" and observed == "")):
+        bad.append("observed_at")
+    start, end = values.get("starts_on", ""), values.get("ends_on", "")
+    if not (start == end == "" or records.calendar_date(start) and records.calendar_date(end) and start <= end):
+        bad.append("starts_on")
+    if bad:
+        raise records.InvalidFields(bad)
+    return dict(data, starts_on=start, ends_on=end, observed_at=observed, precision=precision,
+                targets=_targets(db, patient, values.get("targets")))
+
+
+def _append(db, body, ctx, patient, visit):
+    previous = body.get("supersedes")
+    cancelled = body.get("cancelled", False)
+    if type(cancelled) is not bool or cancelled and previous is None:
+        raise records.InvalidFields(["cancelled"])
+    bad = []
+    reason = records.text_field(body, bad, "reason", 200, required=previous is not None)
+    if bad or previous is None and reason:
+        raise records.InvalidFields(["reason"])
+    old = None
+    if previous is not None:
+        rows = _rows(db, "o.patient_id=? AND o.visit_id=? AND o.observation_id=?",
+                     (patient, visit, records.record_id(previous)))
+        if not rows:
+            raise Conflict("version_conflict")
+        old = rows[0]
+    records.require_same_version(old or {"version": 0}, body.get("expected_version"))
+    values = body["values"]
+    if cancelled:
+        if records.unknown_fields(values, ("patient_id", "visit_id", "visit_version")):
+            raise records.InvalidFields(["values"])
+        fields = {k: old[k] for k in (*_CHOICES, "starts_on", "ends_on", "observed_at", "precision", "place", "note")}
+        fields["targets"] = json.dumps([{k: v for k, v in t.items() if k != "stale"} for t in old["targets"]], ensure_ascii=False)
+    else:
+        fields = _fields(db, patient, values)
+    row = dict(patient_id=patient, visit_id=visit, visit_version=values["visit_version"], actor_staff_id=ctx.actor,
+               supersedes=previous, version=body["expected_version"] + 1, cancelled=int(cancelled), reason=reason,
+               created_at=time.time(), **fields)
+    ident = db.execute(f"INSERT INTO pharmacy_home_observations({','.join(row)}) VALUES({','.join('?' for _ in row)})",
+                       tuple(row.values())).lastrowid
+    record = {"observation_id": ident, "version": row["version"]}
+    audit(db, ctx.actor, "pharmacy.home-observation.save", ident, None,
+          {**record, "patient_id": patient, "visit_id": visit, "supersedes": previous, "cancelled": cancelled})
+    return {"record": record}
+
+
+def write(db, body, op, ctx):
+    """権限・対象訪問を再送時にも照合。職員は事実を記録でき、他の人の訂正は薬剤師に限る。"""
+    with transaction(db):
+        homecare_auth.require_level("nonclinical_write")
+        if (type(body.get("actor")) is not int or body["actor"] != ctx.actor
+                or ctx.staff_id is not None and ctx.staff_id != ctx.actor):
+            raise ValueError("actor_required")
+        records.require_actor(db, ctx.actor)
+        if not records.qualifications(db, ctx.actor):
+            raise ValueError("not_qualified")
+        values = body.get("values")
+        if not isinstance(values, dict) or records.unknown_fields(
+                body, ("actor", "values", "supersedes", "expected_version", "reason", "cancelled", "request_key")):
+            raise records.InvalidFields(["values"])
+        patient, visit = records.record_id(values.get("patient_id")), records.record_id(values.get("visit_id"))
+        homecare_links.require_patient_scope(db, patient, ctx.allowed)
+        row = db.execute("""SELECT version,staff_id,kind,status FROM visits WHERE patient_id=? AND visit_id=?""",
+                         (patient, visit)).fetchone()
+        if not row or row["status"] == "cancelled" or row["kind"] not in EPISODE_KINDS:
+            raise Conflict("version_conflict")
+        records.require_same_version(row, values.get("visit_version"))
+        if row["staff_id"] != ctx.actor:
+            raise Conflict("version_conflict")
+        if body.get("supersedes") is not None:
+            previous = db.execute("""SELECT actor_staff_id FROM pharmacy_home_observations
+                WHERE patient_id=? AND visit_id=? AND observation_id=?""",
+                                  (patient, visit, records.record_id(body["supersedes"]))).fetchone()
+            if not previous:
+                raise Conflict("version_conflict")
+            if previous[0] != ctx.actor:
+                require_pharmacist(db, ctx.actor, ctx.registry)
+        return homecare_write_requests.once(db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, patient, visit),
+                                            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)
