@@ -1,4 +1,4 @@
-"""Patient-scoped MCS professional choices, using synthetic snapshots only."""
+"""MCS professional directory and patient-scoped choices, using synthetic snapshots only."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -71,6 +71,109 @@ class ProfessionalTest(unittest.TestCase):
     def end(self, key, patient=None):
         return chat.answer(self.server, "POST", "patient-professional.end",
                            body={"patient": patient or self.patient, "id": key, "actor": self.actor})
+
+    def directory(self, query=""):
+        return chat.answer(self.server, "GET", "professional-directory", query=query)
+
+    def test_directory_uses_one_observation_per_sender_and_type_before_expanding_affiliations(self):
+        self.post(1, org="合成 旧", name="合成 旧名")
+        self.post(2, 22, org="合成 甲, 合成 乙, 合成 甲", job=None)
+        self.post(3, 33, org="合成 日時なし")
+        self.post(4, org="合成 削除", state="deleted")
+        self.post(5, org="　")
+        self.post(6, sender=2**61 + 1, org="合成 甲")
+        self.post(7, sender=2**61 + 1, org="合成 乙")
+        self.post(8, kind="user", org="合成 乙")
+        self.post(9, sender=52, name=None)
+        self.post(10, sender=None)
+        self.post(11, sender=53, kind="user", job=None)
+        for mid, kind in enumerate(("family", "patient", "system", "bot", "unknown", None), 12):
+            self.post(mid, sender=mid, kind=kind)
+        with self.source:
+            self.source.execute("UPDATE messages SET posted_at_ts=1700000001 WHERE message_id=2")
+            self.source.execute("UPDATE messages SET posted_at_ts=NULL WHERE message_id IN (3,6,7)")
+        self.publish()
+        rows = self.directory()["items"]
+        self.assertEqual([(r["sender_id"], r["sender_type"], r["organization"], r["profession"], r["observed_at"])
+                          for r in rows],
+                         [(str(2**61 + 1), "staff", "合成 乙", "看護師", None),
+                          ("51", "staff", "合成 乙", "", 1700000001),
+                          ("51", "user", "合成 乙", "看護師", 1700000008),
+                          ("51", "staff", "合成 甲", "", 1700000001)])
+        for row in rows:
+            self.assertEqual(row["name"], "合成 みず")
+            self.assertEqual(set(row), {"sender_id", "sender_type", "organization", "profession", "name", "observed_at"})
+
+    def test_directory_scopes_before_ranking_and_includes_only_identified_unlinked_rooms_on_all(self):
+        with self.source:
+            self.source.executemany("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived) "
+                                    "VALUES(?,?,'medical','合成 未連携',?)",
+                                    [(55, 75, 0), (66, None, 0), (77, 77, 0), (88, 77, 0), (99, 79, 1)])
+        self.post(1, org="合成 先")
+        self.post(2, 33, org="合成 後")
+        for mid, room in enumerate((44, 55, 66, 77, 88, 99), 3):
+            self.post(mid, room, sender=room)
+        self.publish()
+        self.save(self.read()["items"][0])
+        self.assertEqual(self.read()["items"], [])
+        result = self.directory()
+        self.assertEqual(result["projects"], [11, 22, 33, 55])
+        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 後", "合成 訪問室"})
+        person = self.directory(f"scope=person:{self.patient}")
+        self.assertEqual(person["projects"], [11, 22])
+        self.assertEqual([r["organization"] for r in person["items"]], ["合成 先"])
+        self.server.allowed = {11, 44}
+        self.assertEqual(self.directory(), {"projects": [11], "items": person["items"]})
+        self.assertEqual(self.directory(f"scope=person:{self.other}"), {"projects": [], "items": []})
+        self.server.allowed = set()
+        self.assertEqual(self.directory(), {"projects": [], "items": []})
+        for query in ("scope=unknown", "scope=mine", "project=11", "actor=x", "scope=all&scope=mine"):
+            with self.subTest(query=query), self.assertRaises(ValueError):
+                self.directory(query)
+
+    def test_directory_merges_batches_but_never_rereads_a_held_room_as_unlinked(self):
+        with self.source:
+            self.source.executemany("INSERT INTO patients(project_id,karte_id,project_type,patient_name,is_archived) "
+                                    "VALUES(?,?,'medical','合成 未連携',0)", [(pid, pid) for pid in range(100, 500)])
+        with self.db:
+            self.db.execute("UPDATE mcs_patient_channels SET hold_reason='inactive' WHERE project_id=33")
+        self.post(1, 11, org="合成 旧")
+        self.post(2, 499, org="合成 新")
+        self.post(3, 33, org="合成 保留")
+        self.post(4, 11, org="合成 別", sender=52)
+        self.post(5, 499, org="合成 同時", sender=52)
+        with self.source:
+            self.source.execute("UPDATE messages SET posted_at_ts=1700000004 WHERE message_id=5")
+        self.publish()
+        result = self.directory()
+        self.assertEqual(result["projects"], [11, 22, *range(100, 500)])
+        self.assertEqual({r["organization"] for r in result["items"]}, {"合成 新", "合成 同時"})
+        self.assertEqual(links.holds(self.db), {33: "inactive"})
+
+    def test_directory_resident_audits_empty_observations_and_strips_rooms_after_success(self):
+        self.post(1, sender=52, kind="family")
+        self.post(2, 33, sender=53)
+        self.publish()
+        with self.db:
+            self.db.execute("INSERT INTO care_team(patient_id,staff_id,role,started_at,started_by) "
+                            "VALUES(?,?,'pharmacy.lead',0,?)", (self.patient, self.actor, self.actor))
+        self.server.tailnet_host = "synthetic.invalid"
+        logs, replies, errors = [], [], []
+        handler = SimpleNamespace(server=self.server, user={"staff_id": self.actor}, _cookie_header=lambda: "",
+                                  _audit=lambda *args, **kwargs: logs.append((args, kwargs)) or True,
+                                  _json=lambda *args: replies.append(args), _error=lambda *args: errors.append(args))
+        chat.handle(handler, "GET", "professional-directory", "scope=mine&actor=9999")
+        self.assertEqual(replies, [(200, {"items": []})])
+        self.assertEqual(logs, [(("view", "homecare.professional_directory"),
+                                 {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
+        chat.handle(handler, "GET", "professional-directory", f"scope=person:{self.other}")
+        self.assertEqual(logs[-1][1]["patients"], [33])
+        self.assertEqual(set(replies[-1][1]), {"items"})
+        self.assertEqual(replies[-1][1]["items"][0]["sender_id"], "53")
+        handler._audit = lambda *args, **kwargs: False
+        chat.handle(handler, "GET", "professional-directory", "")
+        self.assertEqual(errors, [(503, "access_log_unavailable")])
+        self.assertEqual(len(replies), 2)
 
     def test_recent_activity_counts_each_post_once_even_with_missing_and_multiple_professions(self):
         for mid, job in enumerate(("看護師", "看護師", "看護師, 介護支援専門員", "", None), 1):
@@ -187,6 +290,7 @@ class ProfessionalTest(unittest.TestCase):
         homecare_identities.create(self.db, self.actor, "mcs_sender", "53", actor=self.actor)
         self.publish()
         self.assertEqual([row["sender_id"] for row in self.read()["items"]], ["54"])
+        self.assertEqual([row["sender_id"] for row in self.directory()["items"]], ["54"])
         shared = records.create(self.db, "patient", {"name": "合成 入居者", "phone": "000"},
                                 actor=self.actor, registry=REGISTRY)["patient_id"]
         links.link(self.db, shared, 44, actor=self.actor, kind="facility_group")
@@ -215,6 +319,8 @@ class ProfessionalTest(unittest.TestCase):
         self.assertEqual(read(self.other, "2023-11-15", "2023-11-15"), {"state": "missing", "posts": []})
         participation = chat.answer(self.server, "GET", "participation", "")
         self.assertEqual(participation["projects"], [])
+        self.assertEqual(self.directory(), {"projects": [], "items": []})
+        self.assertEqual(self.directory(f"scope=person:{self.patient}"), {"projects": [], "items": []})
         self.assertEqual(participation["unmeasured"]["incomplete"], 2)
         self.server.allowed = {11, 22}
         self.assertEqual(self.read()["projects"], [11, 22])

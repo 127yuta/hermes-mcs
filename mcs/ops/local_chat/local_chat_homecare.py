@@ -20,7 +20,7 @@ import homecare_audio_retention
 import homecare_links
 import homecare_mcs_import
 import patient_channels
-from patient_context_view import participant_posts
+from patient_context_view import participant_posts, professional_posts
 import homecare_notifications
 import homecare_outputs
 import homecare_devices
@@ -374,23 +374,36 @@ def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
     return read
 
 
+def _directory_projects(db, view, allowed, projects):
+    # Check all visible siblings before narrowing to the selected ledger patients.
+    rooms = patient_channels.rooms(view.db, allowed)
+    identified, _ = patient_channels.charts(rooms)
+    held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=allowed, identified=identified)
+    eligible = {room["project_id"] for chart in identified.values() for room in chart} - held
+    return sorted(eligible if projects is None else eligible.intersection(projects))
+
+
 def professional_reader(db, snapshot, allowed, *, record_access=None):
-    """Open a single publication for the patient's visible rooms, without reading message bodies."""
+    """Open a single publication for the visible rooms, without reading message bodies."""
     @contextmanager
-    def read(projects):
-        requested = set(projects) if allowed is None else set(projects).intersection(allowed)
+    def read(projects, *, directory=False):
         with closing(View(snapshot)) as view:
-            rooms = _related_rooms(view, allowed, requested)
-            eligible = {room["project_id"] for room in rooms
-                        if room["project_id"] in requested and patient_channels.eligible(room)}
-            held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
-            visible = [pid for pid in projects if pid in eligible and pid not in held]
+            if directory:
+                visible = _directory_projects(db, view, allowed, projects)
+                posts = professional_posts(view.db, visible)
+            else:
+                requested = set(projects) if allowed is None else set(projects).intersection(allowed)
+                rooms = _related_rooms(view, allowed, requested)
+                eligible = {room["project_id"] for room in rooms
+                            if room["project_id"] in requested and patient_channels.eligible(room)}
+                held = homecare_links.unavailable_sources(db, rooms=rooms, allowed=requested)
+                visible = [pid for pid in projects if pid in eligible and pid not in held]
+                posts = ({**row, "project_id": project} for project in visible
+                         for row in participant_posts(view.db, project, source_details=True))
             for project in visible:
                 if record_access and not record_access(project):
                     raise AccessLogError("access_log_unavailable")
             own_id, colleagues = view._identity()
-            posts = ({**row, "project_id": project} for project in visible
-                     for row in participant_posts(view.db, project, source_details=True))
             yield visible, posts, colleagues.union((own_id,))
     return read
 
@@ -991,7 +1004,7 @@ def mcs_subject(method, route, query, body, result):
     if method == "GET" and route == "patients":
         ids = list(dict.fromkeys(_ids(result.get("items"))))
         return (None, ids) if ids else None
-    if method == "GET" and route in ("participation", "professional-candidates"):
+    if method == "GET" and route in ("participation", "professional-candidates", "professional-directory"):
         ids = [project for project in result.get("projects") or () if _homecare_id(project) is not None]
         return (None, ids) if ids else None
     if method == "GET" and route == "patient-organizations":
@@ -1078,6 +1091,7 @@ _READ_FIELDS = {
     "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
+    "professional-directory": frozenset({"scope", "actor"}),
     "professional-candidates": frozenset({"patient"}),
     "recipient-schedule": frozenset({"recipient_type", "recipient_id", "month", "preview", "scope", "actor"}),
     "notifications": frozenset({
@@ -1257,7 +1271,7 @@ def clear_session_headers():
 _MCS_IMPORT_ROUTES = frozenset({
     "patients", "patient", "sheet", "patient-workspace", "sheet-brief", "sheet-timeline", "sheet-post",
     "linked", "link-candidates", "link", "unlink", "link.bulk",
-    "scope", "mcs-context", "participation", "professional-candidates",
+    "scope", "mcs-context", "participation", "professional-candidates", "professional-directory",
     "patient-organizations", "suggestions", "pharmacy/cooperation/events/unlinked",
     "patient.create", "patient.update", "output",
 })
@@ -1406,6 +1420,8 @@ def handle(handler, method, route, query=None, body=None):
                                     query):
             if isinstance(result, homecare_outputs.OutputPayload):
                 handler._send(200, result.data, result.mime, result.headers)
+            elif method == "GET" and route == "professional-directory":
+                handler._json(200, {"items": result["items"]})
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([
                     result.get("latest_id"), result.get("has_more_new"), result.get("dismissal_revision"),

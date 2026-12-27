@@ -1,4 +1,4 @@
-"""Staff-selected external professionals from each patient's own MCS conversations."""
+"""Observed MCS professionals and the contacts explicitly selected for each patient."""
 import time
 
 import homecare_links as links
@@ -37,6 +37,33 @@ def _latest_senders(posts, excluded):
     return latest
 
 
+def _staff_ids(db):
+    return {normalize_sender_id(row[0]) for row in db.execute(
+        "SELECT external_id FROM staff_identities WHERE kind='mcs_sender' AND ended_at IS NULL")}
+
+
+def _organizations(row):
+    # mcs_payload.organization joins stations with a comma and a space.
+    return dict.fromkeys(filter(None, (_text(value) for value in row["organization"].split(", "))))
+
+
+def directory(db, patients, *, allowed, observe):
+    """Read observed affiliations independently of staff selections. None includes unlinked personal rooms."""
+    if observe is None:
+        raise ValueError("not_available")
+    projects = None
+    if patients is not None:
+        channels = links.personal_channels(links.current_rows(db), allowed=allowed)
+        projects = {pid for patient in patients for pid in channels.get(patient, ())}
+    with observe(projects, directory=True) as (visible, posts, own):
+        latest = _latest_senders(posts, _staff_ids(db).union(own))
+    items = [{"name": _text(row["sender_name"]), "profession": _text(row["profession"]),
+              "organization": org, "sender_id": str(sender), "sender_type": kind, "observed_at": row["posted_at_ts"]}
+             for (sender, kind), row in latest.items() for org in _organizations(row)]
+    items.sort(key=lambda item: (item["organization"], item["name"], item["sender_id"], item["sender_type"]))
+    return {"projects": visible, "items": items}
+
+
 def candidates(db, patient_id, *, allowed, observe):
     """Offer one choice per observed sender and station within the patient's visible rooms."""
     patient = records.get(db, "patient", patient_id)
@@ -44,8 +71,7 @@ def candidates(db, patient_id, *, allowed, observe):
     projects = links.personal_channels(current, allowed=allowed).get(patient_id, [])
     if not projects or observe is None:
         return {"projects": [], "items": []}
-    staff = {normalize_sender_id(row[0]) for row in db.execute(
-        "SELECT external_id FROM staff_identities WHERE kind='mcs_sender' AND ended_at IS NULL")}
+    staff = _staff_ids(db)
     with observe(projects) as (visible, posts, own):
         latest = _latest_senders(posts, staff.union(own))
     existing = {tuple(row) for row in db.execute(
@@ -61,9 +87,8 @@ def candidates(db, patient_id, *, allowed, observe):
         name = _text(row["sender_name"])
         if row["project_id"] not in visible:
             continue
-        # mcs_payload.organization joins stations with a comma and a space.
-        for org in dict.fromkeys(_text(value) for value in (row["organization"] or "").split(", ")):
-            if not org or (sender, kind, org) in existing:
+        for org in _organizations(row):
+            if (sender, kind, org) in existing:
                 continue
             item = {"name": name, "profession": _text(row["profession"]), "organization": org,
                     "sender_id": str(sender), "project_id": row["project_id"], "observed_at": row["posted_at_ts"]}

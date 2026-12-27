@@ -20,7 +20,7 @@ import generation_store
 import mcs_queries
 from patient_context import LABELS, extract_context
 from patient_read_scope import read_snapshot
-from mcs_util import locate_quote_span, valid_hash
+from mcs_util import locate_quote_span, sql_trim_whitespace, valid_hash
 from read_model import _records_coverage
 from snapshot_access import snapshot_meta
 from patient_allergy_view import allergy_posted_records as allergy_posted_records
@@ -377,6 +377,40 @@ def participant_posts(db, project_id, *, source_details=False):
         f"SELECT sender_id,sender_name,profession,organization,posted_at,message_id{extra} FROM messages "
         "WHERE project_id=? AND sender_name IS NOT NULL AND sender_name != '' "
         f"AND body_state IS NOT 'deleted' ORDER BY {order} DESC,message_id DESC", (project_id,))
+
+
+def professional_posts(db, projects):
+    """Yield one usable affiliation per sender and batch, never the message body.
+
+    Prefer dated posts, then the larger message ID for ties or two undated posts.
+    The directory applies this same order across batches. A generic user must have
+    an explicit profession, whereas a staff account need not have a job title.
+    """
+    whitespace = sql_trim_whitespace()
+    for start in range(0, len(projects), 400):
+        batch = projects[start:start + 400]
+        marks = ",".join("?" for _ in batch)
+        yield from db.execute(f"""
+            WITH observed AS (
+                SELECT sender_id,trim(sender_type) AS sender_type,sender_name,profession,organization,message_id,
+                       CASE WHEN typeof(posted_at_ts)='integer' AND posted_at_ts BETWEEN 1 AND 253402300799
+                            THEN posted_at_ts END AS observed_at
+                FROM messages
+                WHERE project_id IN ({marks}) AND body_state IS NOT 'deleted'
+                  AND typeof(sender_id)='integer' AND sender_id>0
+                  AND typeof(sender_name)='text' AND trim(sender_name,?)!='' AND instr(sender_name,char(0))=0
+                  AND typeof(organization)='text' AND trim(organization,?)!='' AND instr(organization,char(0))=0
+                  AND (lower(trim(sender_type))='staff' OR
+                       (lower(trim(sender_type))='user' AND typeof(profession)='text'
+                        AND trim(profession,?)!='' AND instr(profession,char(0))=0))
+            ), ranked AS (
+                SELECT *,row_number() OVER (PARTITION BY sender_id,sender_type
+                                            ORDER BY observed_at DESC,message_id DESC) AS position
+                FROM observed
+            )
+            SELECT sender_id,sender_type,sender_name,profession,organization,message_id,observed_at AS posted_at_ts
+            FROM ranked WHERE position=1
+        """, (*batch, whitespace, whitespace + ",", whitespace))
 
 
 def participants(db, project_id) -> dict:
