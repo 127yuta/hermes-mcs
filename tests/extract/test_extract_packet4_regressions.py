@@ -1,4 +1,5 @@
 """Synthetic regressions for extraction snapshots, evidence and input budgets."""
+import extract_llm_errors
 import extract_llm_resident
 import extract_llm_runner
 import extract_validation
@@ -75,6 +76,82 @@ def test_revive_counts_only_unchanged_error_snapshots(db, change):
     second = json.loads(db.db.execute(
         "SELECT meta FROM artifacts WHERE message_id=2").fetchone()[0])
     assert second["attempts"] == 4 and second["auto_retry"] == 1
+
+
+def _revival_seed(db, mid, *, copies=1, **overrides):
+    meta = {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+            "extract_version": extract_llm.EXTRACT_VERSION, "hash": _hash(db, mid),
+            "attempts": 5, "error": True, **overrides}
+    with db.db:
+        db.db.executemany(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "VALUES ('extract_llm',1,?,'{}',?,0)", [(mid, json.dumps(meta))] * copies)
+
+
+def _worker_retries(db, now):
+    sql = extract_llm._selection_sql(db.db, "DESC", "")
+    return {r["message_id"]: r["attempts"] for r in db.db.execute(sql, (None, 1, 0, now, now, 30))}
+
+
+@pytest.mark.parametrize("fault", ["meta", "content", "model", "poison", "cap", "deferred", "overflow"])
+def test_revival_does_not_count_a_blocked_body_or_stop_its_sibling(db, fault):
+    db.save_messages([_message(mid=1), _message(mid=2)])
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    _revival_seed(db, 1, copies=extract_llm_errors._REVIVE_HISTORY_ROWS + 1 if fault == "overflow" else 1)
+    with db.db:
+        if fault == "meta":
+            db.db.execute("UPDATE artifacts SET meta=CAST(substr(meta,1,length(meta)-1) "
+                          """|| ',"unused":"' || x'ff' || '"}' AS TEXT)""")
+            assert db.db.execute("SELECT json_valid(meta) FROM artifacts").fetchone()[0]
+        elif fault in {"content", "model"}:
+            db.db.execute(f"UPDATE artifacts SET {fault}=CAST(x'ff' AS TEXT)")
+        elif fault == "poison":
+            db.db.execute("UPDATE artifacts SET meta=substr(meta,1,length(meta)-1) || ?",
+                          (',"unused":' + '9' * 5000 + '}',))
+        elif fault == "cap":
+            db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.auto_retry',?)",
+                          (extract_llm.REVIVE_PER_INPUT,))
+        elif fault == "deferred":
+            db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.attempts',2,'$.next_try',?)", (now + 1,))
+    _revival_seed(db, 1)
+    _revival_seed(db, 2)
+    snapshot = ("SELECT artifact_id,CAST(meta AS BLOB),CAST(content AS BLOB),CAST(model AS BLOB) "
+                "FROM artifacts WHERE message_id=1 ORDER BY artifact_id")
+    before = db.db.execute(snapshot).fetchall()
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    assert _worker_retries(db, now) == {2: 4}
+    assert db.db.execute(snapshot).fetchall() == before
+    assert not db.db.in_transaction
+
+
+def test_revival_uses_highest_body_count_and_preserves_room_for_other_posts(db):
+    db.save_messages([_message(mid=1), _message(mid=2)])
+    _revival_seed(db, 1, copies=extract_llm.REVIVE_MAX - 1)
+    _revival_seed(db, 1, auto_retry=extract_llm.REVIVE_PER_INPUT - 1)
+    _revival_seed(db, 2)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    assert _worker_retries(db, now) == {2: 4}
+    assert extract_llm.revive_failed(db, now)["revived"] == extract_llm.REVIVE_MAX
+    assert _worker_retries(db, now) == {1: 4, 2: 4}
+    assert {json.loads(r[0])["auto_retry"] for r in db.db.execute(
+        "SELECT meta FROM artifacts WHERE message_id=1")} == {extract_llm.REVIVE_PER_INPUT}
+
+
+def test_revival_resumes_after_a_full_clean_page_without_chasing_arrivals(db, monkeypatch):
+    monkeypatch.setattr(extract_llm_errors, "_REVIVE_SCAN_ROWS", 4)
+    db.save_messages([_message(mid=i) for i in (1, 2, 3)])
+    _revival_seed(db, 1, copies=4, attempts=0, error=False)
+    _revival_seed(db, 2)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now)["revived"] == 0
+    _revival_seed(db, 3)
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    selected = _worker_retries(db, now)
+    assert selected.get(2) == 4 and 3 not in selected
+    assert extract_llm.revive_failed(db, now)["revived"] == 0
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    assert _worker_retries(db, now).get(3) == 4
 
 
 @pytest.mark.parametrize("updated,posted,expected", [

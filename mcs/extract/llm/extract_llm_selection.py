@@ -236,6 +236,11 @@ def upgrade_status(db, *, model: str | None) -> dict:
     return {"target_version": EXTRACT_VERSION, **out, "total": sum(out.values())}
 
 
+def _retry_due_sql():
+    """Use the latest delay on this body both at revival and at worker selection."""
+    return f"COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?"
+
+
 def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                    archived: bool | None = None, rehold: bool | None = None,
                    prioritize_patients: bool = False, bounded: bool = True,
@@ -319,8 +324,7 @@ def _selection_sql(db, order: str, adm_sql: str, fresh: bool | None = None,
                               ELSE 1 END)
         AND ({_retry_budget_sql()})
         AND ({pending})
-        AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try'))
-                      {_ERROR_ROWS_SQL}), 0) <= ?
+        AND {_retry_due_sql()}
       {ordering}{'LIMIT ?' if bounded else ''}
     """
 
@@ -445,29 +449,29 @@ def _stale_gc_scan_candidate(row) -> bool:
     return _sqlite_is_not(meta.get('hash'), row['source_hash'])
 
 
-def _stale_gc_write_cursor(db, state_exists: bool, old_payload, next_payload: str) -> None:
+def _write_artifact_cursor(db, kind, state_exists: bool, old_payload, next_payload: str) -> None:
     """Write the durable scan cursor in the caller's transaction."""
     now = time.time()
     if not state_exists:
         cur = db.execute(
             "INSERT OR IGNORE INTO fetch_jobs(kind,project_id,message_id,payload,state,next_try,created_at,updated_at) "
-            "VALUES(?,0,0,?,'done',0,?,?)", (_STALE_GC_KIND, next_payload, now, now))
+            "VALUES(?,0,0,?,'done',0,?,?)", (kind, next_payload, now, now))
     else:
         cur = db.execute('UPDATE fetch_jobs SET payload=?,updated_at=? '
                          'WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-                         (next_payload, now, _STALE_GC_KIND, old_payload))
+                         (next_payload, now, kind, old_payload))
     if cur.rowcount != 1 or db.execute(
             'SELECT 1 FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0 AND payload=?',
-            (_STALE_GC_KIND, next_payload)).fetchone() is None:
+            (kind, next_payload)).fetchone() is None:
         raise RuntimeError('extract_gc_cursor_unverified')
 
 
-def _stale_gc_read_cursor(db):
+def _read_artifact_cursor(db, kind):
     """(row exists, stored payload, cursor, highwater) of the durable scan cursor; a malformed one raises."""
     state_row = db.execute(
         "SELECT CASE WHEN typeof(payload)='text' AND length(payload)<=1024 "
         "AND instr(payload,char(0))=0 THEN payload END FROM fetch_jobs "
-        "WHERE kind=? AND project_id=0 AND message_id=0", (_STALE_GC_KIND,)).fetchone()
+        "WHERE kind=? AND project_id=0 AND message_id=0", (kind,)).fetchone()
     state_exists = state_row is not None
     old_payload = state_row[0] if state_exists else None
     if not state_exists:
@@ -566,13 +570,13 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
             with _stale_gc_transaction(ledger.db, deadline):
                 if not _writer_current() or time.monotonic() >= deadline:
                     raise _StaleGCDeadline()
-                state_exists, old_payload, after, highwater = _stale_gc_read_cursor(ledger.db)
+                state_exists, old_payload, after, highwater = _read_artifact_cursor(ledger.db, _STALE_GC_KIND)
                 if highwater == 0:
                     highwater = ledger.db.execute("SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind=?",
                                                   (KIND,)).fetchone()[0]
                 if highwater == 0 or after >= highwater:
                     next_payload = json.dumps({'version': 1, 'cursor': 0, 'highwater': 0}, separators=(',', ':'))
-                    _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
+                    _write_artifact_cursor(ledger.db, _STALE_GC_KIND, state_exists, old_payload, next_payload)
                     return
 
                 span_end = min(after + _STALE_GC_PAGE, highwater)
@@ -607,7 +611,7 @@ def _gc_stale_artifacts(ledger, lock, per_write_lock: bool, *, deadline=None) ->
                                            'highwater': 0 if completed else highwater}, separators=(',', ':'))
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
-                _stale_gc_write_cursor(ledger.db, state_exists, old_payload, next_payload)
+                _write_artifact_cursor(ledger.db, _STALE_GC_KIND, state_exists, old_payload, next_payload)
                 if time.monotonic() >= deadline or not _writer_current():
                     raise _StaleGCDeadline()
     except _StaleGCDeadline:
@@ -636,7 +640,7 @@ def _focus_patients(ledger, scope_sql: str = "") -> list:
             " AND NOT EXISTS (SELECT 1 FROM patients p WHERE p.project_id=m.project_id"
             " AND COALESCE(p.is_archived,0)!=0)"
             f" AND {pending_pred(ledger.db)} AND ({_retry_budget_sql()}){scope_sql}"
-            f" AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?"
+            f" AND {_retry_due_sql()}"
             # focus selects re-extraction only, and never an update-released
             # hold, so a patient whose rest is all new arrivals or released
             # holds would hold a place it cannot use
@@ -662,7 +666,7 @@ def patient_progress_counts(db) -> dict:
     remaining, focus = db.execute(
         f"SELECT COUNT(*), COALESCE(SUM(EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id "
         f"AND {pending} AND NOT {_FRESH_SQL} AND NOT {_rehold_sql()} AND ({_retry_budget_sql()}) "
-        f"AND COALESCE((SELECT MAX(json_extract(e.meta,'$.next_try')) {_ERROR_ROWS_SQL}), 0) <= ?)), 0) "
+        f"AND {_retry_due_sql()})), 0) "
         "FROM patients p WHERE COALESCE(p.is_archived,0)=0 "
         f"AND EXISTS(SELECT 1 FROM messages m WHERE m.project_id=p.project_id AND {pending})",
         (time.time(),)).fetchone()

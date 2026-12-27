@@ -41,10 +41,13 @@ from extract_llm_provider import (
     _resolved_llm,
 )
 from extract_llm_qc import (
-    _AUTO_RETRY_SQL,
+    _retry_budget_sql,
     _prior_extract,
 )
 from extract_llm_selection import (
+    _read_artifact_cursor,
+    _retry_due_sql,
+    _write_artifact_cursor,
     _selection_sql,
     cloud_lane_sql,
 )
@@ -185,52 +188,187 @@ def _revival_source_sql() -> str:
     # Preserve old records without a body hash. A recorded hash must still match.
     safe = json_or_null("artifacts.meta")
     return ("EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-            "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id) "
+            "AND (artifacts.project_id IS NULL OR "
+            "(typeof(artifacts.project_id)='integer' AND artifacts.project_id=m.project_id)) "
             "AND m.body_state IS NOT 'deleted' "
             f"AND (json_type({safe},'$.hash') IS NULL OR json_extract({safe},'$.hash')=m.content_hash))")
 
 
-def _exhausted_error_rows() -> str:
-    """FROM/WHERE of revive_failed: exhausted current-version error rows past the cooldown.
-
-    The caller appends its comparison against the per-input revival cap."""
-    # Reject ordinary successes before reading their content or probing the source.
-    return ("FROM artifacts WHERE kind=? "
-            f"AND json_extract({json_or_null('meta')},'$.error')=1 "
-            "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " "
-            "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
-            "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
-            "AND json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
-            "AND created_at<=? "
-            "AND typeof(content)='text' AND length(content)<=262144 "
-            "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
-            "AND " + _revival_source_sql() + " AND " + _AUTO_RETRY_SQL)
+# Scan at most one bounded span of the kind/artifact_id index per six-hour turn.
+# The high-water mark prevents new arrivals from keeping a sweep open forever.
+_REVIVE_SCAN_ROWS = 32768
+_REVIVE_CURSOR = "extract_retry_scan"
+_REVIVE_HISTORY_ROWS = 256
 
 
-def _revival_candidates(db, now):
-    """Bound the snapshot after validation so unreadable rows cannot block the queue."""
-    rows = []
-    # The (kind, created_at) index lets us stop as soon as the snapshot is full.
-    # Close the read cursor before any write so a concurrent change can be detected.
+def _revival_window(db, now, after, highwater):
+    """Collect only integer IDs. Unreadable history counts against the scan, not retry slots."""
+    if not highwater:
+        highwater = db.execute(
+            f"SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind='{KIND}'").fetchone()[0]
+    # Keep the error predicate inside CASE: even a run of clean rows must advance
+    # the cursor and stop at the same raw read limit, independent of history size.
+    ids = {}
     with contextlib.closing(db.execute(
-            "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model "
-            + _exhausted_error_rows() + "<? ORDER BY created_at,artifact_id",
-            (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT))) as cursor:
-        for row in cursor:
-            try:
-                meta = mcs_util.strict_json(row["meta"])
-                n = meta.get("auto_retry", 0)
-                if type(n) is not int or not 0 <= n < REVIVE_PER_INPUT:
-                    continue
-                meta.update(attempts=4, next_try=now, auto_retry=n + 1)
-                updated = json.dumps(meta, ensure_ascii=False)
-                updated.encode("utf-8")  # Escaped lone surrogates cannot be bound as SQLite TEXT.
-            except (ValueError, TypeError, RecursionError):
+            "SELECT artifact_id, CASE WHEN created_at<=? AND typeof(message_id)='integer' "
+            "AND typeof(meta)='text' AND length(CAST(meta AS BLOB))<=131072 "
+            f"AND json_extract({json_or_null('meta')},'$.error')=1 "
+            "AND json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
+            "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
+            f"AND json_extract(meta,'$.extract_version')={EXTRACT_VERSION} "
+            f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
+            f"AND {_revival_source_sql()} THEN message_id END FROM artifacts WHERE kind='{KIND}' "
+            "AND artifact_id>? AND artifact_id<=? ORDER BY artifact_id LIMIT ?",
+            (now - REVIVE_COOLDOWN_S, after, highwater, _REVIVE_SCAN_ROWS))) as cursor:
+        for after, mid in cursor:
+            if mid is not None:
+                ids.setdefault(mid, after)
+                if len(ids) >= REVIVE_MAX * 4:
+                    break
+    # The captured high-water row might have been removed since the previous visit.
+    if after < highwater and not db.execute(
+            f"SELECT 1 FROM artifacts WHERE kind='{KIND}' AND artifact_id>? AND artifact_id<=? LIMIT 1",
+            (after, highwater)).fetchone():
+        after = highwater
+    return ids, after, highwater
+
+
+def _revival_snapshot(db, mid):
+    """Read matching failure siblings as bytes. Never let sqlite3 decode damaged TEXT."""
+    rows = db.execute(
+        "SELECT artifact_id,project_id,CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, "
+        "CASE WHEN typeof(content)='text' AND length(CAST(content AS BLOB))<=1048576 "
+        "THEN CAST(content AS BLOB) END, "
+        "CASE WHEN typeof(model)='text' AND length(CAST(model AS BLOB))<=131072 THEN CAST(model AS BLOB) END, "
+        "CASE WHEN typeof(meta)='text' AND length(CAST(meta AS BLOB))<=131072 "
+        "AND (model IS NULL OR (typeof(model)='text' AND length(CAST(model AS BLOB))<=131072)) "
+        "THEN CAST(meta AS BLOB) END "
+        "FROM artifacts WHERE kind=? AND message_id=? "
+        f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
+        "AND json_extract(meta,'$.error')=1 AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
+        "AND json_extract(meta,'$.extract_version')=? AND " + _revival_source_sql()
+        + " ORDER BY artifact_id LIMIT ?", (KIND, mid, EXTRACT_VERSION, REVIVE_MAX + 1))
+    snapshot = []
+    try:
+        for aid, pid, created, content, model, raw in rows:
+            if created is None or content is None or raw is None:
+                return []
+            snapshot.append((aid, pid, created, content.decode(),
+                             None if model is None else model.decode(), raw.decode()))
+    except UnicodeDecodeError:
+        return []
+    return snapshot
+
+
+def _plan_revival(rows, now):
+    """One body shares the highest spent count. Reject partial or ambiguous histories."""
+    exhausted, spent = {}, 0
+    if len(rows) > REVIVE_MAX:
+        return {}, 0
+    try:
+        for aid, _pid, created, content, model, raw in rows:
+            if len(content) > 262144 or (model is not None and len(model) > 32768):
+                return {}, 0
+            meta = mcs_util.strict_json(raw)
+            count, attempts = meta.get("auto_retry", 0), meta.get("attempts", 0)
+            if type(count) is not int or count < 0 or type(attempts) is not int or attempts < 0:
+                return {}, 0
+            spent = max(spent, count)
+            if attempts >= 5:
+                if created > now - REVIVE_COOLDOWN_S:
+                    return {}, 0
+                exhausted[aid] = meta
+        if spent >= REVIVE_PER_INPUT:
+            return {}, len(exhausted)
+        updates = {}
+        for aid, meta in exhausted.items():
+            meta.update(attempts=4, next_try=now, auto_retry=spent + 1)
+            updates[aid] = json.dumps(meta, ensure_ascii=False)
+            updates[aid].encode("utf-8")  # Reject an escaped lone surrogate before opening the transaction.
+        return updates, 0
+    except (ValueError, TypeError, RecursionError):
+        return {}, 0
+
+
+def _revive_body(db, mid, rows, updates, now):
+    """Atomically re-open every blocking row, or none when the worker would still be blocked."""
+    with db:
+        if not _writer_current(full=True):
+            return 0
+        witness = ("artifact_id=? AND kind=? AND message_id=? AND project_id IS ? "
+                   "AND created_at IS ? AND content IS ? AND model IS ? AND meta IS ? AND " + _revival_source_sql())
+        expected = []
+        for aid, pid, created, content, model, raw in rows:
+            updated = updates.get(aid, raw)
+            expected.append((aid, pid, created, content, model, updated))
+            if aid not in updates:
                 continue
-            rows.append((row, updated))
-            if len(rows) >= REVIVE_MAX * 4:
-                break
-    return rows
+            cur = db.execute("UPDATE artifacts SET meta=? WHERE " + witness,
+                             (updated, aid, KIND, mid, pid, created, content, model, raw))
+            if cur.rowcount != 1:
+                db.rollback()
+                return 0
+        # Recheck even non-exhausted siblings: an inserted/capped row must
+        # neither consume this body's last revival nor count as progress.
+        if _revival_snapshot(db, mid) != expected:
+            # A race on an untouched sibling is a no-op. A write that failed
+            # its own postcondition is still a hard integrity failure.
+            for aid, pid, created, content, model, updated in expected:
+                if aid in updates and not db.execute(
+                        "SELECT 1 FROM artifacts WHERE " + witness,
+                        (aid, KIND, mid, pid, created, content, model, updated)).fetchone():
+                    raise RuntimeError("extract_revive_unverified")
+            db.rollback()
+            return 0
+        if not db.execute(
+                f"SELECT 1 FROM messages m WHERE m.message_id=? AND ({_retry_budget_sql()}) "
+                f"AND {_retry_due_sql()}", (mid, now)).fetchone() or not _writer_current(full=True):
+            db.rollback()
+            return 0
+    return len(updates)
+
+
+def revive_failed(ledger, now: float | None = None) -> dict:
+    """Re-open exhausted current-version error rows for one more try."""
+    now = time.time() if now is None else now
+    out = {"revived": 0, "skipped_cap": 0}
+    db = ledger.db
+    if not _writer_current() or db.in_transaction:
+        return out
+    exists, old, after, highwater = _read_artifact_cursor(db, _REVIVE_CURSOR)
+    ids, after, highwater = _revival_window(db, now, after, highwater)
+    # Prefer single records over duplicate sets. Bound each sibling probe before
+    # applying source filters, including a history made up of superseded rows.
+    groups = []
+    for mid, first in ids.items():
+        count = db.execute(
+            "SELECT COUNT(*) FROM artifacts WHERE artifact_id IN "
+            "(SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? LIMIT ?)",
+            (KIND, mid, _REVIVE_HISTORY_ROWS + 1)).fetchone()[0]
+        if count <= _REVIVE_HISTORY_ROWS:
+            groups.append((count, first, mid))
+    for _count, first, mid in sorted(groups):
+        if not _writer_current(full=True):
+            return out
+        rows = _revival_snapshot(db, mid)
+        updates, capped = _plan_revival(rows, now)
+        out["skipped_cap"] += capped
+        if not updates:
+            continue
+        if out["revived"] + len(updates) > REVIVE_MAX:
+            after = min(after, first - 1)
+            continue
+        out["revived"] += _revive_body(db, mid, rows, updates, now)
+    if after >= highwater:
+        after = highwater = 0
+    if exists or highwater:
+        with db:
+            if _writer_current(full=True):
+                payload = json.dumps({"version": 1, "cursor": after, "highwater": highwater})
+                _write_artifact_cursor(db, _REVIVE_CURSOR, exists, old, payload)
+                if not _writer_current(full=True):
+                    db.rollback()
+    return out
 
 
 def _current_error_rows(safe: str) -> str:
@@ -241,45 +379,6 @@ def _current_error_rows(safe: str) -> str:
             + f" AND json_extract({safe},'$.error')=1 "
             f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
             f"AND json_extract({safe},'$.hash')=?")
-
-
-def revive_failed(ledger, now: float | None = None) -> dict:
-    """Re-open exhausted current-version error rows for one more try."""
-    now = time.time() if now is None else now
-    out = {"revived": 0, "skipped_cap": 0}
-    if not _writer_current():
-        return out
-    rows = _revival_candidates(ledger.db, now)
-    out["skipped_cap"] = ledger.db.execute(
-        "SELECT COUNT(*) " + _exhausted_error_rows() + ">=?",
-        (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
-         REVIVE_PER_INPUT)).fetchone()[0]
-    for row, updated_meta in rows:
-        if out["revived"] >= REVIVE_MAX:
-            break
-        with ledger.db:
-            if not _writer_current(full=True):
-                ledger.db.rollback()
-                return out
-            cur = ledger.db.execute(
-                "UPDATE artifacts SET meta=? WHERE artifact_id=? AND meta=? AND kind IS ? "
-                "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND " + _revival_source_sql(),
-                (updated_meta, row["artifact_id"], row["meta"], row["kind"], row["project_id"],
-                 row["message_id"], row["created_at"], row["content"], row["model"]))
-            if cur.rowcount and ledger.db.execute(
-                "SELECT 1 FROM artifacts WHERE artifact_id=? AND meta IS ? AND kind IS ? "
-                "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND " + _revival_source_sql(),
-                (row["artifact_id"], updated_meta, row["kind"], row["project_id"],
-                 row["message_id"], row["created_at"], row["content"], row["model"])).fetchone() is None:
-                raise RuntimeError("extract_revive_unverified")
-            if not _writer_current(full=True):
-                ledger.db.rollback()
-                return out
-        # Another drainer/revival may have changed or removed the snapshot.
-        out["revived"] += cur.rowcount
-    return out
 
 
 def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:
