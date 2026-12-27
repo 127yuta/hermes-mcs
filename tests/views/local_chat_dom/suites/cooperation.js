@@ -1,7 +1,7 @@
 "use strict";
 // Cooperation and pharmacy office screens, group links, module rules, professionals and the stale-snapshot band.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, find, button, settle, reply, runTimers} = require("../runtime");
+const {document, sandbox, content, find, button, settle, reply, timers} = require("../runtime");
 const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
 const {direct} = require("../registry");
 
@@ -1068,6 +1068,12 @@ async function checkProfessionalDirectory() {
   const fixture = linkFixture(run, true), home = run("hc");
   const {mode, officeSection, readOnly} = home;
   const main = document.getElementById("panel-view");
+  // Only advance this directory's search and expiry timers. A previous screen may still have a reconnect queued.
+  const offset = timers.length;
+  const runTimers = async () => {
+    for (const step of timers.splice(offset)) step();
+    await settle();
+  };
   try {
     Object.assign(home, {mode: "office", readOnly: false, scope: "mine", actor: 1});
     const row = {name: "合成 あお", profession: "看護師", sender_id: "2305843009213693953",
@@ -1153,6 +1159,7 @@ async function checkProfessionalDirectory() {
     finish({items}); await pending;
     assert.doesNotMatch(content(main), /合成事業所/);
   } finally {
+    timers.splice(offset);
     Object.assign(home, {mode, officeSection, readOnly});
     fixture.restore();
   }
