@@ -37,9 +37,11 @@ def test_an_undecodable_newest_summary_reads_as_unconfirmed(led, bad, monkeypatc
 
         monkeypatch.setattr(json, "loads", decode)
     led.artifact_add("karte_summary", content, project_id=1)
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    body = status["line"]
     if bad == "deep":
         assert failures
+    assert status["state"] == "unknown" and status["comment"] is None
     assert "連携サマリー（MCS）: 未確認" in body and "連携サマリー（MCS）: 未取得" not in body
     assert "合成の旧サマリー" not in body and "連携サマリー（MCS）: 空" not in body
     assert led.db.execute("SELECT COUNT(*) FROM artifacts "

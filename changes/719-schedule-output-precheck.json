@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "訪問一覧と相手別予定表の出力前照合を出力種別別の宣言へ接続",
+  "summary": "その日の訪問一覧（印刷・CSV）と相手別の訪問予定表でも、報告書・計画書と同じ出力前照合（homecare_precheck）が働き、同姓同名の患者や前回発行・受け渡し後の変更がある場合は差異と根拠を確認して印を付けなければ出力できません。確認中に予定や照合結果が変わった場合は確認が失効し、出力を中止します。",
+  "upgrade": "更新後はブラウザー画面を再読込してください。設定の変更やデータ移行は不要で、既定で有効になります。自動送信は行いません。",
+  "details": [
+    "homecare_precheck に出力種別別宣言（daily-visits・schedule-patient・schedule-facility・schedule-organization）を追加し、homecare_outputs と homecare_recipient_schedules の両方から照合と確認digest・receipt 検証を行うようにしました。",
+    "出力履歴の監査記録には照合結果の種別・版・件数・操作者のみを残し、患者氏名や文面は重複保存しません。閲覧範囲外の他者情報は照合結果に含めません。",
+    "予定表の画面（recipient_output.js）と日別訪問一覧（schedule.js）で、差異と根拠の表示、確認印の必須化、確認失効時の出力保護を配線しました。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_precheck.py",
+    "mcs/homecare/core/homecare_outputs.py",
+    "mcs/homecare/core/homecare_recipient_schedules.py",
+    "mcs/homecare/core/homecare_api.py",
+    "mcs/views/local_chat/recipient_output.js",
+    "mcs/views/local_chat/schedule.js"
+  ]
+}

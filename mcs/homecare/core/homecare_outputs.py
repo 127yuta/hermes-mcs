@@ -2,23 +2,30 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import date
+import hashlib
 import io
 import json
 import re
 import time
 
+import homecare_document_review as document_review
 import homecare_facilities
 import homecare_keypersons
 import homecare_links
 import homecare_output_chain
+import homecare_precheck as precheck
 import homecare_records as records
 from homecare_report_contract import Report
 import homecare_scope
 import homecare_states
 import homecare_store
 import homecare_visits
-from mcs_util import positive
+from mcs_util import canonical, fold_map, positive
+
+_HEX64 = re.compile(r"[a-f0-9]{64}")
+_WEEK = "月火水木金土日"
 
 FIELDSETS = {
     "standard": ("時刻", "患者", "種類", "状態", "担当", "施設・部屋"),
@@ -87,7 +94,7 @@ def _clean(reports, body):
     spec = reports.get(report) if isinstance(report, str) else None
     if spec is None:
         raise ValueError("output_unknown")
-    fields = ("report", "format", "fieldset", "scope", "encoding", "actor")
+    fields = ("report", "format", "fieldset", "scope", "encoding", "actor", "expected_check", "checked", "preview")
     bad = records.unknown_fields(body, (*fields, "expected_visits") if spec.expects_visits else fields)
     fmt = body.get("format")
     if fmt not in spec.formats:
@@ -114,9 +121,18 @@ def _clean(reports, body):
         encoding = "utf-8-sig"
     if encoding not in ("utf-8-sig", "cp932"):
         bad.append("encoding")
+    expected_check = body.get("expected_check")
+    if expected_check is not None and (not isinstance(expected_check, str) or not _HEX64.fullmatch(expected_check)):
+        bad.append("expected_check")
+    checked = body.get("checked")
+    if checked is not None and not isinstance(checked, dict):
+        bad.append("checked")
+    preview = body.get("preview", False)
+    if type(preview) is not bool:
+        bad.append("preview")
     if bad:
         raise records.InvalidFields(bad)
-    return report, spec, fmt, fieldset, scope, encoding, _expected_visits(body)
+    return report, spec, fmt, fieldset, scope, encoding, _expected_visits(body), expected_check, checked, preview
 
 
 def scoped_patients(db, scope, *, actor, allowed):
@@ -127,7 +143,7 @@ def scoped_patients(db, scope, *, actor, allowed):
                                                                     day=scope["date"]))
 
 
-def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=None):
+def _daily_found(db, scope, *, actor, expected_visits=None, allowed=None):
     # A restricted launch prints only the patients inside its scope, as its day list shows them (#1206).
     patients = scoped_patients(db, scope, actor=actor, allowed=allowed)
     params = [scope["date"]]
@@ -147,6 +163,55 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
     # Compare the filtered rows we will actually print, including completed and cancelled visits.
     if expected_visits is not None and expected_visits != {row["visit_id"]: row["version"] for row in found}:
         raise homecare_store.Conflict("version_conflict")
+    return found
+
+
+def _daily_review(scope, found):
+    """その日の訪問一覧の出力種別宣言に沿って日付・同姓同名・件数を照合し、確認digestを結ぶ。"""
+    spec = precheck.declaration("daily-visits")
+    texts = []
+    issues = []
+    for index, row in enumerate(found):
+        day = row.get("visit_date") or ""
+        if records.calendar_date(day):
+            weekday = _WEEK[date.fromisoformat(day).weekday()]
+            texts.append(precheck.Text(f"visit.{row['visit_id']}", f"{index + 1}行目",
+                                       f"訪問 {day}（{weekday}）", spec.kinds))
+        else:
+            issues.append(precheck.Issue("date", f"visit.{row['visit_id']}", 0, len(day), day,
+                                         f"対象日 {scope['date']} を確かめる"))
+    result = precheck.compare_output("daily-visits", texts,
+                                     precheck.Material(dates=(("訪問日", scope["date"]),)))
+    issues.extend(result.issues)
+    by_name = {}
+    for row in found:
+        key = fold_map(row["patient_name"])[0]
+        by_name.setdefault(key, {}).setdefault(row["patient_id"], row["patient_name"])
+    for people in by_name.values():
+        if len(people) > 1:
+            name = next(iter(people.values()))
+            issues.append(precheck.Issue(
+                "party", "patient", 0, len(name), name,
+                "同じ氏名の患者が複数います（印刷・CSVに患者IDは入りません）",
+            ))
+    notices = list(result.notices)
+    cancelled = sum(1 for row in found if row.get("status") == "cancelled")
+    if cancelled:
+        notices.append(f"中止の訪問 {cancelled}件を含みます。")
+    untimed = sum(1 for row in found if row.get("status") != "cancelled" and not row.get("start_time"))
+    if untimed:
+        notices.append(f"時刻未定の訪問 {untimed}件を含みます。")
+    issue_dicts = [asdict(issue) for issue in issues]
+    bound = [(row["visit_id"], row["version"], row["patient_id"], row["visit_date"],
+              row["start_time"], row["status"], row["staff_id"]) for row in found]
+    digest = hashlib.sha256(canonical((
+        document_review.VERSION, "daily-visits", scope, bound, issue_dicts, notices, result.unread_dates,
+    ))).hexdigest()
+    return {"output_kind": "daily-visits", "issues": issue_dicts, "unread_dates": result.unread_dates,
+            "notices": notices, "table": 0, "v": document_review.VERSION, "digest": digest}
+
+
+def _build_daily_rows(db, registry, scope, found):
     known = [row["patient_id"] for row in found if row["kind"] not in registry.manual_destinations]
     residencies = homecare_facilities.residencies_on(db, known, scope["date"])
     keypersons = homecare_keypersons.first_of(db, known)
@@ -166,6 +231,11 @@ def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=Non
                      "contact": [*base, row["phone"], CONTACTS.get(row["preferred_contact"], row["preferred_contact"]),
                                  row["contact_phone"], " ".join(part for part in (keyperson.get("name", ""), keyperson.get("phone", "")) if part)]})
     return rows
+
+
+def _daily_rows(db, registry, scope, *, actor, expected_visits=None, allowed=None):
+    found = _daily_found(db, scope, actor=actor, expected_visits=expected_visits, allowed=allowed)
+    return _build_daily_rows(db, registry, scope, found)
 
 
 REPORTS = {"daily-visits": Report("その日の訪問の一覧", ("print", "csv"), FIELDSETS, day_scope, _daily_rows,
@@ -208,17 +278,51 @@ def record_output(db, actor, report, scope, fmt, fieldset, row_count, *, reissue
     return output_id
 
 
+def _report_review(db, registry, report, spec, scope, *, actor, expected_visits=None, allowed=None):
+    if report == "daily-visits":
+        found = _daily_found(db, scope, actor=actor, expected_visits=expected_visits, allowed=allowed)
+        return _daily_review(scope, found), len(found)
+    expected = {"expected_visits": expected_visits} if spec.expects_visits else {}
+    rows = spec.rows(db, registry, scope, actor=actor, allowed=allowed, **expected)
+    digest = hashlib.sha256(canonical((document_review.VERSION, report, scope, len(rows)))).hexdigest()
+    return {"output_kind": report, "issues": [], "unread_dates": 0, "notices": [],
+            "table": 0, "v": document_review.VERSION, "digest": digest}, len(rows)
+
+
+def precheck_output(db, registry, body, *, actor, allowed=None):
+    """出力前照合だけを読み取り専用で実行し、確認digestと指摘一覧を返す。出力記録は作らない。"""
+    report, spec, _fmt, _fieldset, scope, _encoding, expected_visits, _check, _checked, _preview = _clean(
+        {**REPORTS, **registry.reports}, body)
+    records.require_actor(db, actor)
+    review, count = _report_review(db, registry, report, spec, scope, actor=actor,
+                                   expected_visits=expected_visits, allowed=allowed)
+    return {"report": report, "date": scope["date"], "count": count, "review": review}
+
+
 def output(db, registry, body, *, actor, allowed=None):
     """One registered report, the core's or an enabled module's, after writing its output record: CSV bytes, or the
     rows the screen prints.
 
     ``allowed`` is the launch scope; a restricted launch outputs only its own patients' rows."""
-    report, spec, fmt, fieldset, scope, encoding, expected_visits = _clean({**REPORTS, **registry.reports}, body)
+    report, spec, fmt, fieldset, scope, encoding, expected_visits, expected_check, checked, preview = _clean(
+        {**REPORTS, **registry.reports}, body)
+    if preview:
+        return precheck_output(db, registry, body, actor=actor, allowed=allowed)
     columns = spec.fieldsets[fieldset]
     expected = {"expected_visits": expected_visits} if spec.expects_visits else {}
     with homecare_store.transaction(db):
         records.require_actor(db, actor)
-        rows = spec.rows(db, registry, scope, actor=actor, allowed=allowed, **expected)
+        if report == "daily-visits":
+            found = _daily_found(db, scope, actor=actor, expected_visits=expected_visits, allowed=allowed)
+            review = _daily_review(scope, found)
+            receipt = document_review.receipt(review, expected_check, checked)
+            rows = _build_daily_rows(db, registry, scope, found)
+        else:
+            rows = spec.rows(db, registry, scope, actor=actor, allowed=allowed, **expected)
+            digest = hashlib.sha256(canonical((document_review.VERSION, report, scope, len(rows)))).hexdigest()
+            review = {"output_kind": report, "issues": [], "unread_dates": 0, "notices": [],
+                      "table": 0, "v": document_review.VERSION, "digest": digest}
+            receipt = document_review.receipt(review, expected_check, checked)
         if any(len(row[fieldset]) != len(columns) for row in rows):
             raise RuntimeError(f"{report} returned a row that does not match its columns")
         if fmt == "csv":
@@ -229,5 +333,6 @@ def output(db, registry, body, *, actor, allowed=None):
             answer = {"title": spec.label, "date": scope["date"], "columns": list(columns),
                       "rows": [["" if value is None else str(value) for value in row[fieldset]] for row in rows],
                       "count": len(rows)}
-        record_output(db, actor, report, scope, fmt, fieldset, len(rows))
+        audit_scope = {**scope, **({"review": receipt} if expected_check is not None or receipt["n"] else {})}
+        record_output(db, actor, report, audit_scope, fmt, fieldset, len(rows))
     return answer

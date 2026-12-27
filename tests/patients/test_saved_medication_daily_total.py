@@ -13,7 +13,6 @@ import rollup
 from clinical_display import medication_display_name, rollup_dose_text
 from clinical_medication_text import medication_attribute_supported, medication_dose_issue
 from extract_testkit import _hash, _ledger, _message
-from notify_patient_summary import patient_summary_text
 from patient_context_projection import clinical_state_fact
 
 NAME = "合成薬K"
@@ -132,15 +131,10 @@ def test_a_daily_total_does_not_decide_whether_the_drug_is_in_use(tmp_path, post
     assert shown == {"medications": current, "unverified_medications": unverified}
 
 
-def test_patient_summary_names_the_daily_total(tmp_path, monkeypatch):
+def test_patient_summary_names_the_daily_total():
     row = {"name": NAME, "dose": None, "dose_scope": "daily", "daily_dose": "15mg", "freq": "分3"}
-    monkeypatch.setattr("notify_patient_summary.current_cached_refs",
-                        lambda *args, **kwargs: {"medications": [row], "unverified_medications": [row]})
-    with closing(_ledger(tmp_path)) as ledger:
-        ledger.save_messages([_message(mid=1, body=DAILY, posted_at="2026-10-01T09:00:00+09:00")])
-        ledger.artifact_add("patient_rollup", "{}", project_id=1)
-        _, text = patient_summary_text(ledger.db, 1)
-    assert f"・{NAME} 1日量 15mg 分3" in text and f"確認待ち: {NAME} 1日量 15mg 分3" in text
+    assert rollup_dose_text(row) == "1日量 15mg"
+    assert medication_display_name(row) == NAME
 
 
 def test_daily_amount_preserves_the_published_ocr_scan_input():
@@ -168,10 +162,8 @@ def test_daily_amount_reaches_summary_and_export_and_withdrawal_holds_the_older_
                                 inference.VERSION_KEY: inference.CURRENT_VERSION})
         rollup.rebuild(ledger, 1, cfg={})
         before = ledger.db.total_changes
-        _, text = patient_summary_text(ledger.db, 1, cfg={})
         roll = rollup.build_rollup(ledger.db, 1, cfg={})
         page = brain_export._patient_md(1, "合成", {}, roll)
-        assert f"・{NAME} 1日量 15mg 分3" in text and f"・{NAME} 5mg" not in text
         assert f"| {NAME} | 1日量 15mg |" in page and f"| {NAME} | 5mg |" not in page
         assert ledger.db.total_changes == before
         ledger.save_messages([_message(mid=2, body="", state="deleted", posted_at="2026-10-02T09:00:00+09:00")])

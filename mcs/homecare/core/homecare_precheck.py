@@ -63,6 +63,43 @@ class Result:
     notices: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class OutputDeclaration:
+    """出力種別ごとの照合契約。計画・報告・予定表は種別別の宣言で接続する。"""
+    output_kind: str
+    label: str
+    kinds: tuple[str, ...]
+    tracks_source_change: bool = False
+
+
+OUTPUT_DECLARATIONS = {
+    "document": OutputDeclaration("document", "書面", ("drug", "amount", "date", "party"), tracks_source_change=True),
+    "daily-visits": OutputDeclaration("daily-visits", "その日の訪問の一覧", ("date", "party", "amount")),
+    "schedule-patient": OutputDeclaration("schedule-patient", "患者・家族向け予定表", ("date", "party"),
+                                          tracks_source_change=True),
+    "schedule-facility": OutputDeclaration("schedule-facility", "施設向け予定表", ("date", "party"),
+                                           tracks_source_change=True),
+    "schedule-organization": OutputDeclaration("schedule-organization", "関係事業所向け予定表", ("date", "party"),
+                                               tracks_source_change=True),
+}
+
+
+def declaration(output_kind: str) -> OutputDeclaration:
+    """登録済みの出力種別宣言を返す。未登録の種別は拒否する。"""
+    spec = OUTPUT_DECLARATIONS.get(output_kind)
+    if spec is None:
+        raise ValueError("unknown_output_kind")
+    return spec
+
+
+def compare_output(output_kind: str, texts, material: Material) -> Result:
+    """出力種別宣言に定められた照合群だけを適用して照合する。"""
+    spec = declaration(output_kind)
+    allowed = frozenset(spec.kinds)
+    scoped = tuple(replace(text, kinds=tuple(kind for kind in text.kinds if kind in allowed)) for text in texts)
+    return compare(scoped, material)
+
+
 _SENTENCE = re.compile(r"[^。！？!?\r\n]+")
 _DOSE_UNIT = r"ミリグラム|㎎|mg|mcg|μg|g|ml|%|錠|包|枚|カプセル"
 _AMOUNT_UNIT = rf"{_DOSE_UNIT}|回|日分|日間|日"

@@ -14,13 +14,14 @@ def test_a_summary_of_the_previous_karte_is_not_shown_for_the_relinked_patient(l
     _patient(led, 1)
     led.db.execute("UPDATE patients SET karte_id=100 WHERE project_id=1")
     led.karte_summary_store(1, 100, SUMMARY)
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-    assert "合成の旧カルテ記載" in body  # control: the same karte is shown
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    assert status["state"] == "present" and "合成の旧カルテ記載" in status["line"]  # control: the same karte is shown
     led.db.execute("UPDATE patients SET karte_id=200 WHERE project_id=1")
-    body = notify_patient_summary.patient_summary_text(led.db, 1)[1]
-    assert "合成の旧カルテ記載" not in body
+    status = notify_patient_summary.karte_summary_status(led.db, 1)
+    assert status["state"] == "unknown" and status["comment"] is None
+    assert "合成の旧カルテ記載" not in status["line"]
     # stored, but another karte's: not this patient's summary, and not 未取得 either
-    assert "連携サマリー（MCS）: 未確認" in body and "連携サマリー（MCS）: 未取得" not in body
+    assert "連携サマリー（MCS）: 未確認" in status["line"] and "連携サマリー（MCS）: 未取得" not in status["line"]
 
 
 def test_a_category_search_counts_unanalysed_text_matches(led):

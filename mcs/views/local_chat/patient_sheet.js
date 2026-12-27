@@ -408,7 +408,18 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
   if (contactsEnabled()) related.append(patientContactsCard(patient, current));
   const tools = el("div", null, "sheet-tools",
     filesCard(patient, data.files, data.file_rules, current), historyCard(patient.patient_id, current));
-  if (documentsEnabled()) tools.append(patientDocumentsCard(patient.patient_id));
+  const documentTarget = current.workTarget?.patient === patient.patient_id && current.workTarget.current?.()
+    ? current.workTarget : null;
+  if (documentsEnabled()) {
+    const docsCard = patientDocumentsCard(patient.patient_id, {period: documentTarget?.period || null});
+    tools.append(docsCard);
+    if (documentTarget?.section === "documents") {
+      docsCard.ready?.then?.(() => {
+        if (!current() || hc.patient !== patient.patient_id || !docsCard.isConnected) return;
+        focusRegisterSection(docsCard);
+      });
+    }
+  }
   tools.append(audioConsentCard(patient, current));
   if (hc.meta?.record_retention) tools.append(recordRetentionCard(patient.patient_id, current));
   related.append(tools);

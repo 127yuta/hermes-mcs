@@ -2310,7 +2310,8 @@ def _write_recipient_schedule_issue(db, body, op, ctx):
             db, ctx.registry, recipient_type, body.get("recipient_id"), month, ctx.allowed)
         return {"issued": homecare_recipient_schedules.issue(
             db, ctx.registry, recipient_type, _id(body.get("recipient_id")), month, actor=actor,
-            expected=body.get("expected_preview"), scope=body.get("scope", "all"))}
+            expected=body.get("expected_preview"), scope=body.get("scope", "all"),
+            expected_check=body.get("expected_check"), checked=body.get("checked"))}
 
 
 def _write_check_decision(db, body, op, ctx):

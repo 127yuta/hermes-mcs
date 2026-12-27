@@ -408,3 +408,50 @@ def test_output_answers_carry_the_page_policy_headers(server, fmt):
         assert headers["Content-Type"] == "application/json" and json.loads(data)["count"] == 1
     else:
         assert headers["Content-Type"].startswith("text/csv") and "Content-Disposition" in headers
+
+
+def test_daily_visits_output_precheck_protects_same_name_and_stale_digest(db):
+    from homecare_document_contract import ContractError
+
+    actor = _staff(db)
+    first = _patient(db, actor, name="合成 花子")
+    second = _patient(db, actor, name="合成　花子")
+    v1 = _visit(db, actor, first, "09:00")
+    _visit(db, actor, second, "10:00")
+
+    # Preview runs precheck without writing an output_events record.
+    preview = _write(db, "output", {
+        "actor": actor, "report": "daily-visits", "format": "print",
+        "scope": {"date": DAY}, "preview": True,
+    })
+    assert preview["review"]["output_kind"] == "daily-visits"
+    assert [issue["kind"] for issue in preview["review"]["issues"]] == ["party"]
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 0
+
+    # Issuing without confirmation or with incomplete checked kinds is refused.
+    with pytest.raises(ContractError, match="check_required"):
+        _write(db, "output", {"actor": actor, "report": "daily-visits", "format": "print", "scope": {"date": DAY}})
+    with pytest.raises(ContractError, match="check_required"):
+        _write(db, "output", {
+            "actor": actor, "report": "daily-visits", "format": "print", "scope": {"date": DAY},
+            "expected_check": preview["review"]["digest"], "checked": {"kinds": [], "rows": {}},
+        })
+    assert db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0] == 0
+
+    # Confirming the party issue succeeds and logs only structured counts/kinds, never patient names.
+    printed = _write(db, "output", {
+        "actor": actor, "report": "daily-visits", "format": "print", "scope": {"date": DAY},
+        "expected_check": preview["review"]["digest"], "checked": {"kinds": ["party"], "rows": {}},
+    })
+    assert printed["count"] == 2
+    logged_scope = json.loads(db.execute("SELECT scope_json FROM output_events").fetchone()[0])
+    assert logged_scope["review"]["n"] == {"party": 1} and logged_scope["review"]["ok"] == ["party"]
+    assert "合成 花子" not in json.dumps(logged_scope, ensure_ascii=False)
+
+    # A schedule change after preview invalidates the previous digest even if the issue disappears or remains.
+    visits.update(db, REGISTRY, v1["visit_id"], {"start_time": "11:00"}, expected_version=v1["version"], actor=actor)
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        _write(db, "output", {
+            "actor": actor, "report": "daily-visits", "format": "print", "scope": {"date": DAY},
+            "expected_check": preview["review"]["digest"], "checked": {"kinds": ["party"], "rows": {}},
+        })

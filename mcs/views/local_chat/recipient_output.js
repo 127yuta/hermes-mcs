@@ -5,6 +5,16 @@ const recipientIdLabel = type => ({patient: "患者ID", facility: "施設ID", or
 function recipientTitle(target) {
   return `${target.name}（${recipientIdLabel(target.recipient_type)} ${target.recipient_id}）`;
 }
+function recipientMonthPeriod(month) {
+  const match = /^(\d{4})-(\d{2})$/.exec(month || "");
+  if (!match) return null;
+  const year = Number(match[1]), m = Number(match[2]);
+  if (m < 1 || m > 12) return null;
+  const lastDay = new Date(Date.UTC(year, m, 0)).getUTCDate();
+  return [`${month}-01`, `${month}-${String(lastDay).padStart(2, "0")}`];
+}
+const hasPeriodDocument = () => Object.values(hc.meta?.document_subjects || {})
+  .some(subjects => Array.isArray(subjects) && subjects.includes("period"));
 async function recipientChoices(kind) {
   const route = {patient: "hc/patients", facility: "hc/facilities", organization: "hc/organizations"}[kind];
   const {items} = await api(route, kind === "patient" ? scopeParams() : {});
@@ -127,6 +137,18 @@ function buildRecipientOutput(view, target, data, reopen) {
     summary.append(el("p", `前回の記録　${handoverLabel(last)}`, "hc-quiet"));
     if (!last.same_schedule) summary.append(el("p", "渡した記録の後に予定が変わりました。", "hc-caution"));
   } else summary.append(el("p", "この月に渡した記録は見つかりません。", "hc-quiet"));
+  const monthPeriod = recipient_type === "patient" ? recipientMonthPeriod(month) : null;
+  if (monthPeriod && hasPeriodDocument() && scopeAllowsPatient(recipient_id)) {
+    const openDocs = el("button", "この月の文書を開く", "text-button", {type: "button"});
+    openDocs.onclick = () => {
+      const guard = careScopeGuard();
+      if (!openDocs.isConnected || !scopeAllowsPatient(recipient_id)) return;
+      return openPatient(recipient_id, {tab: "sheet", workTarget: {
+        patient: recipient_id, section: "documents", period: monthPeriod, current: guard,
+      }});
+    };
+    summary.append(openDocs);
+  }
   view.replaceChildren(summary);
   if (schedule.length) view.append(recipientTable(recipient_type, schedule, data.fields));
   else view.append(el("p", "この月の予定はありません。", "state-note"));
@@ -144,25 +166,47 @@ function buildRecipientOutput(view, target, data, reopen) {
       const issue = el("button", "印刷内容を確認", "button button-primary", {type: "button"});
       printButton = issue;
       const checks = el("div", null, "document-checks", {"aria-live": "polite"});
+      const hasValidReview = value => Boolean(value && typeof value.digest === "string" && /^[a-f0-9]{64}$/.test(value.digest) &&
+        Array.isArray(value.issues) && Array.isArray(value.notices));
+      if (hasValidReview(data.review) && (data.review.issues.length || data.review.notices.length)) {
+        checks.replaceChildren(...documentReview.details({}, data.review));
+      }
       action.box.append(checks);
-      issue.onclick = () => action.submit(() => documentReview.schedule(data, checks, {
-        op: "recipient-schedule.issue", body: {month, recipient_type, recipient_id, ...locked},
-        review: {title: "この予定表を発行しますか", fields, description: "発行を記録して印刷画面を開きます。印刷を取り消しても発行記録は残ります。相手への送信や受け渡しの記録は行いません。",
-          accept: "発行して印刷へ"},
-        onResult: ({issued}) => {
-          if (!issued || issued.month !== month || issued.rows?.length !== schedule.length) {
-            action.message.textContent = "発行結果を確認できません。再発行せず画面を更新してください。";
-            action.controls.disabled = true; return;
-          }
-          showNotice("発行を記録しました。渡した後に、別途記録を残せます。", "done");
-          const sheet = recipientTable(recipient_type, issued.rows, issued.fields);
-          const print = showPrintPreview("渡す訪問予定表", issue, el("h1", `${monthText}　訪問予定表`), sheet);
-          action.controls.disabled = true;
-          if (print) {
-            print.addEventListener("close", reset, {once: true});
-            window.print();
-          } else reset();
-        }}), {guard: careScopeGuard()});
+      issue.onclick = () => action.submit(async () => {
+        let freshData = null;
+        const prepared = await documentReview.schedule(data, checks, {
+          op: "recipient-schedule.issue", body: {month, recipient_type, recipient_id, ...locked},
+          review: {title: "この予定表を発行しますか", fields, controls: [],
+            description: "発行を記録して印刷画面を開きます。印刷を取り消しても発行記録は残ります。相手への送信や受け渡しの記録は行いません。",
+            accept: "発行して印刷へ"},
+          onReviewChanged: () => "確認中に予定表の内容が変わりました。発行していません。画面を更新してください。",
+          onResult: ({issued}) => {
+            if (!issued || issued.month !== month || issued.rows?.length !== schedule.length) {
+              action.message.textContent = "発行結果を確認できません。再発行せず画面を更新してください。";
+              action.controls.disabled = true; return;
+            }
+            showNotice("発行を記録しました。渡した後に、別途記録を残せます。", "done");
+            const sheet = recipientTable(recipient_type, issued.rows, issued.fields);
+            const print = showPrintPreview("渡す訪問予定表", issue, el("h1", `${monthText}　訪問予定表`), sheet);
+            action.controls.disabled = true;
+            if (print) {
+              print.addEventListener("close", reset, {once: true});
+              window.print();
+            } else reset();
+          }}, async (path, params) => {
+            freshData = await api(path, params);
+            return freshData;
+          });
+        if (prepared.stale || prepared.notice) return prepared;
+        const shownDigest = hasValidReview(data.review) ? data.review.digest : null;
+        const freshReview = hasValidReview(freshData?.review) ? freshData.review : null;
+        if (shownDigest && freshReview?.digest !== shownDigest) {
+          if (freshReview) checks.replaceChildren(...documentReview.details({}, freshReview));
+          return {notice: "予定表の照合結果が変わりました。発行していません。画面を更新してください。", stale: true};
+        }
+        const activeReview = freshReview || (hasValidReview(data.review) ? data.review : null);
+        return activeReview ? documentReview.withChecks({}, activeReview, prepared) : prepared;
+      }, {guard: careScopeGuard()});
       action.controls.append(issue);
       view.append(action.box);
     }

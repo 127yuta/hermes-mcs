@@ -1415,8 +1415,8 @@ def _panel(view, project, section, page, role, message_id, since, cfg, now, *, r
         view._require_message(project, message_id)
         result = notify_views.meds_view(view.db, project, message_id, page=page, cfg=cfg)
     elif section == "summary":
-        title, body = notify_views.patient_summary_text(view.db, project, cfg=cfg, now=now)
-        result = {"title": title, "body": body}
+        result = patient_brief.section(view.db, project, "background", cfg=cfg, now=now, since=None,
+                                       role=role, page=page, since_label=since_label)
     elif section == "signals":
         result = _signals(view, project)
     elif section == "measurements":
