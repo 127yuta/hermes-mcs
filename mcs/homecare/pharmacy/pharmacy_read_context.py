@@ -39,6 +39,7 @@ class SourceLine:
     quantity: int | None
     quantity_unit: str | None
     unknown_reasons: tuple[str, ...]
+    has_usage_supplement: bool = False  # 311 の有無。編集中の照合だけに使い、調剤資料には不明理由を残す。
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -125,6 +126,7 @@ def source_lines(parsed, rx, draft):
     lines = []
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
+        supplemented = block.get("has_usage_supplement", False)
         original = blocks[number - 1] if blocks else usage
         basis = _basis({**usage, "quantity": original.get("quantity")})
         for drug in block["drugs"]:
@@ -132,6 +134,9 @@ def source_lines(parsed, rx, draft):
             problems = [check["kind"] for check in draft["checks"]
                         if (check.get("line") == position or check.get("rp") == number)
                         and check["kind"] != "instruction" and not (check["kind"] == "usage" and check.get("source"))]
+            if supplemented:
+                # 311 は紙の 181 と異なり種別がない。先頭行のコメントだけでは RP の用法を比較できない。
+                problems.append("usage")
             if basis == "unknown":
                 problems.append("amount_basis")
             amount = drug.get("amount")
@@ -145,7 +150,7 @@ def source_lines(parsed, rx, draft):
                 unit=drug["unit"] or None, potency=drug.get("potency"), usage=usage.get("name") or None,
                 usage_code_type=original.get("code_type"), usage_code=original.get("code"),
                 quantity=original.get("quantity"), quantity_unit=usage.get("unit") or None,
-                unknown_reasons=tuple(dict.fromkeys(problems))))
+                unknown_reasons=tuple(dict.fromkeys(problems)), has_usage_supplement=supplemented))
     return tuple(lines)
 
 

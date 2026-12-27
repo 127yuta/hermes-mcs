@@ -100,19 +100,88 @@ def test_split_and_combined_lines_are_reproducible_across_review_and_storage(wor
         _compare(w, rx, read_source_id=key, expected_version=2, pairs=data.PAIRS)
 
 
-def test_unique_morning_and_evening_are_proposed_by_direction_and_not_by_position(world):
+_DIRECTIONS = (("１日１回朝食後　服用", "1011000400000000"), ("１日１回夕食後　服用", "1011040000000000"))
+
+
+def _morning_and_evening():
+    return [line("合成薬A錠５ｍｇ", n, usage=text, code=code, per_day=1, days=7)
+            for n, (text, code) in enumerate(_DIRECTIONS, 1)]
+
+
+@pytest.mark.parametrize("coded", [True, False])
+def test_unique_morning_and_evening_are_proposed_by_direction_and_not_by_position(world, coded):
     w = world
-    times = [("１日１回朝食後　服用", "1011000400000000"), ("１日１回夕食後　服用", "1011040000000000")]
-    rx = _prescribe(w, *(line("合成薬A錠５ｍｇ", n, usage=text, code=code, per_day=1, days=7)
-                         for n, (text, code) in enumerate(times, 1)))
+    rx = _prescribe(w, *_morning_and_evening())
     rows = data._book()[:7]
-    for number, (text, code) in enumerate(reversed(times), 1):
+    for number, (text, code) in enumerate(reversed(_DIRECTIONS), 1):
         drug, usage = oral_rp(number, usage=text, days=7)
-        rows.extend((drug, usage.replace(",1,,1", f",2,{code},1")))
+        rows.extend((drug, usage.replace(",1,,1", f",2,{code},1") if coded else usage))
     result = _compare(w, rx, read_id=data._scan(w, rows))
     assert [(item["prescription_position"], item["source_position"]) for item in result["proposals"]] == [(1, 2), (2, 1)]
     assert not result["pairs"] and not result["unmatched"]
-    assert all(change["fields"]["usage"]["status"] == "same" for change in result["comparisons"])
+    assert all(change["fields"]["usage"]["status"] == ("same" if coded else "unknown")
+               for change in result["comparisons"])
+    if not coded:
+        assert all(item["usage_code"] is None for item in result["source"]["lines"])
+
+
+def test_repeated_official_name_cannot_resolve_the_same_product_twice(world):
+    rx = _prescribe(world, *_morning_and_evening())
+    rows = data._book()[:7]
+    for rp in (1, 2):
+        rows.extend(oral_rp(rp, usage=_DIRECTIONS[0][0], days=7))
+    result = _compare(world, rx, read_id=data._scan(world, rows))
+    assert not result["pairs"] and not result["proposals"] and len(result["unmatched"]) == 4
+    assert all(item["unmatched_reason"] == "ambiguous" for item in result["unmatched"])
+
+
+@pytest.mark.parametrize("change", [
+    {"unknown_reasons": ["usage"]}, {"unknown_reasons": ["form"]}, {"form": "3"},
+    {"usage": "1日1回朝食後 服用"}, {"usage_code_type": "2", "usage_code": "1011040000000000"},
+])
+def test_unverified_or_inconsistent_usage_cannot_rank_two_rows(change):
+    written = _morning_and_evening()
+    source = {"drug_name": "合成薬A錠５ｍｇ", "code_type": "receipt", "drug_code": "690000001", "form": "1",
+              "usage": _DIRECTIONS[0][0], "usage_code_type": "1", "usage_code": None, "unknown_reasons": [],
+              "amount": "1", "unit": "錠", "potency": None, "quantity": 7, "quantity_unit": "日分",
+              "amount_basis": "daily", **change}
+    known = origin.lookup(["690000001"])
+    facts = comparison.matching._facts(written, include_schedule=False)
+    rx = {n: comparison._facts(comparison._prescribed(row, n, n), *values, known)
+          for n, (row, *values) in enumerate(zip(written, *facts, strict=True), 1)}
+    source_facts = comparison.matching._facts([source], include_schedule=False)
+    right = comparison._facts(source, *(v[0] for v in source_facts), known)
+    proposed, unmatched = comparison._proposals(rx, {1: right})
+    assert not proposed and len(unmatched) == 3
+    assert all(item["unmatched_reason"] == "ambiguous" for item in unmatched)
+
+
+@pytest.mark.parametrize("written,reference,status", [
+    ("．５ｍｇ", "5mg", "unknown"), (".5mg", "0.5mg", "unknown"), ("．５％", "5%", "unknown"),
+    ("５ｍｇ", "5 mg", "same"), ("０．５ｍｇ", "500μg", "same"), ("0.5mg", "5mg", "different"),
+    ("０．５％", "5%", "different"), ("5%", "5mg", "unknown"), ("5mg", "5mL", "unknown"),
+    ("5mg/mL", "5mg", "unknown"), ("5mg/10mL", "10mL", "unknown"), ("5mg+10mg", "10mg", "unknown"),
+    ("１　５ｍｇ", "15mg", "unknown"), ("1. 5mg", "1.5mg", "unknown"), ("5錠", "5錠", "unknown"),
+    ("5mg「合成」", "5mg", "same"), ("5ｍｇ／錠", "5mg", "unknown"), ("－５ｍｇ", "5mg", "unknown"),
+])
+def test_only_one_complete_strength_can_support_an_ingredient_proposal(written, reference, status):
+    def facts(name, code):
+        row = comparison._prescribed(line(name, drug_code=code), 1, 1)
+        known = {code: {"name": name, "generic_name": "合成成分"}}
+        return comparison._facts(row, ("mhlw_medicine", code), None, 7, known)
+
+    left = facts("合成先発錠" + written, "690000011")
+    right = facts("合成後発錠" + reference, "690000012")
+    strength = comparison._differences(left, right)["strength"]
+    assert strength["status"] == status
+    if status == "unknown":
+        assert strength["reason"] == "incomparable_strength"
+    assert comparison._evidence(left, right) == ("ingredient_strength_form" if status == "same" else None)
+
+
+@pytest.mark.parametrize("text", ["．５ｍｇ", "5錠", "５本", "5mg/mL", "0.5mg/10mL"])
+def test_structured_strength_cannot_be_a_count_or_partial_number(text):
+    assert comparison._measure(text) is None
 
 
 def test_invalid_pairs_and_attempts_to_submit_a_document_field_are_rejected(world):

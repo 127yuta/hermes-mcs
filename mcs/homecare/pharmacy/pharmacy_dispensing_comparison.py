@@ -7,7 +7,6 @@ from fractions import Fraction
 import re
 import unicodedata
 
-import drug_map
 from homecare_records import InvalidFields, get, require_same_version
 from homecare_store import Conflict, read_snapshot
 import pharmacy_dispensing as dispensing
@@ -97,18 +96,19 @@ def _unit(text):
 def _strength(line):
     if line.get("strength"):
         return line["strength"]
-    # The strength written in the name is not the dose. Do not pick one part of a compound product.
-    name = line.get("drug_name") or ""
-    if len(drafts._strengths(name)) == 1:
-        return drug_map.split_surface(name)["strength"]
-    return None
+    # Require a letter before the entire strength, with no earlier number in the name.
+    # Searching just the end can turn .5mg into 5mg or take the last quantity of a compound.
+    name = unicodedata.normalize("NFKC", line.get("drug_name") or "").strip().casefold()
+    found = re.fullmatch(r"\D*[^\W\d_]\s*([0-9]+(?:\.[0-9]+)?)\s*(mg|μg|mcg|g|ml|%)"
+                         r"(?:\s*[「『][^「」『』\d]*[」』])?", name)
+    return found[1] + found[2] if found else None
 
 
 def _measure(text):
     """A single explicit strength, keeping dimensions separate (including concentrations)."""
     found = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*([^\d\s]+)", unicodedata.normalize("NFKC", text or ""))
     if found and dosage._number(found[1]):
-        unit = ("percent", 1) if found[2] == "%" else _unit(found[2])
+        unit = ("percent", 1) if found[2] == "%" else _UNITS.get(found[2])
         if unit:
             return unit[0], Fraction(found[1]) * unit[1]
     return None
@@ -131,12 +131,17 @@ def _drug(line, identity, known):
 def _facts(line, drug, usage, days, known):
     """Keep quantities in their own dimension. Legacy display floats and free-text doses are not evidence."""
     identity, ingredient = _drug(line, drug, known)
+    usage_hint = None
     if "code_type" in line:
         unknown = line["unknown_reasons"]
         form = drafts.FORMS.get(line["form"]) if "form" not in unknown else None
         entry = master.official_name(line["usage"]) if usage else None
-        count = (entry["per_day"] if entry and not drafts.usage_conflict(
-            entry, form, None, line["usage_code"]) else None)
+        if entry and drafts.usage_conflict(entry, form, None, line["usage_code"]):
+            entry = None
+        count = entry["per_day"] if entry else None
+        # A unique official title can break a tie, but it is not a code printed in the notebook.
+        if entry and line["usage_code_type"] == "1" and line["usage_code"] is None:
+            usage_hint = (entry["name"], (), entry["code"])
         times = line["quantity"] if line["quantity_unit"] == "回分" and "quantity" not in unknown else None
         basis = line["amount_basis"]
         unit, amount = line["unit"], line["amount"]
@@ -157,7 +162,8 @@ def _facts(line, drug, usage, days, known):
     return {"identity": identity, "ingredient": ingredient, "brand": line["drug_name"],
             "strength": strength, "measure": _measure(strength), "form": form if form != "9" else None,
             "route": line.get("route") or None,
-            "usage_key": usage, "usage": line["usage"], "per_day": count, "days": days, "times": times,
+            "usage_key": usage, "usage_hint": usage_hint, "usage": line["usage"],
+            "per_day": count, "days": days, "times": times,
             "unit": unit, "potency": potency, "amount_basis": basis, "single": single,
             "daily": amount if basis == "daily" else None, "total": amount if basis == "total" else None}
 
@@ -226,6 +232,13 @@ def _evidence(left, right):
     return None
 
 
+def _usage_evidence(left, right):
+    key = left["usage_key"]
+    if right["usage_hint"]:
+        return left["form"] is not None and left["form"] == right["form"] and key == right["usage_hint"]
+    return bool(key and key == right["usage_key"])
+
+
 def _proposals(prescribed, dispensed):
     # Keep ties on both sides. A unique row on just one side cannot disambiguate a 1:N dispensing.
     by_rx, by_source = defaultdict(list), defaultdict(list)
@@ -234,7 +247,7 @@ def _proposals(prescribed, dispensed):
         for j, right in dispensed.items():
             reason = _evidence(left, right)
             if reason:
-                score = (reason == "product", bool(left["usage_key"] and left["usage_key"] == right["usage_key"]))
+                score = (reason == "product", _usage_evidence(left, right))
                 candidates.append((i, j, score, reason))
                 by_rx[i].append(score)
                 by_source[j].append(score)

@@ -536,6 +536,9 @@ def _parse(document, where):
                 if rp["usage"] is None:
                     raise TechoError("malformed", rule="usage_supplement_before_usage")
                 _supplement(rp["usage"], fields, creator, section, number)
+                if number == "311":
+                    # 転記できない作成者の文も、この RP に用法補足があった事実だけは区別する。
+                    rp["has_usage_supplement"] = True
         else:
             _notice(number, fields)
             group["omitted"][number] += 1  # 服用注意・医療機関等提供情報・残薬確認・備考・患者等記入

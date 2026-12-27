@@ -125,6 +125,14 @@ def from_read(record, origin, *, checks=()):
     """Only the unedited name and department can use the source's original institution code."""
     source = (origin.get("source_institution") or "", origin.get("source_department") or "")
     verified = origin.get("source_institution_code") if source == _spelling(record) else None
+    # During editing follow the original row even if it moved. A choice of the base usage cannot verify 311.
+    supplemented = {row.position for row in origin.get("source_lines", ()) if row.has_usage_supplement}
+    if supplemented:
+        lines = record["lines"]
+        positions = origin.get("terms", {}).get("row_ids", range(1, len(lines) + 1))
+        record = {**record, "lines": [
+            {**line, "unknown_reasons": (*line.get("unknown_reasons", ()), "usage")} if pos in supplemented else line
+            for line, pos in zip(lines, positions, strict=True)]}
     return {**record, "dispensed_on": origin.get("dispensed_on"), "source_institution_code": verified, "checks": checks}
 
 

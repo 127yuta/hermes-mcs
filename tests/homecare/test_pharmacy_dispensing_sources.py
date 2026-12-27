@@ -51,12 +51,25 @@ def _book(date="R081218"):
             *oral_rp(3, name="合成未収載", code_type="1", code=""), "501,Q13MEMO,1"]
 
 
-def _prescription(w, patient_id=None):
+def _prescription(w, patient_id=None, *, before_upgrade=False):
     lines = [line("合成先発錠５ｍｇ", no, drug_code="690000011", days=14, usage=text)
              for no, text in enumerate(("合成朝", "合成夕"), 1)]
     lines.append(line("合成薬A錠５ｍｇ", 3, days=7))
-    return prescriptions.create(w["db"], {"patient_id": patient_id or w["patient"],
-                                          "issued_on": origin.ISSUED, "lines": lines}, actor=w["actor"])
+    values = {"patient_id": patient_id or w["patient"], "issued_on": origin.ISSUED, "lines": lines}
+    db = w["db"]
+    if not before_upgrade:
+        return prescriptions.create(db, values, actor=w["actor"])
+    # Seed 0076 without running the current duplicate check, which joins the 0077 tables.
+    with store.transaction(db):
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='pharmacy_dispensing_sources'").fetchone()
+        row, normalized, prep = prescriptions._clean(db, values)
+        key = db.execute(
+            "INSERT INTO pharmacy_prescriptions(patient_id,issued_on,entry_method,issued_on_basis,created_at,updated_at) "
+            "VALUES(?,?,'manual','manual',1,1)", (row["patient_id"], row["issued_on"])).lastrowid
+        prescriptions._write_lines(db, key, normalized, prep)
+        saved = prescriptions.prescription(db, key)
+        store.audit(db, w["actor"], "pharmacy.prescription.create", key, None, saved)
+        return saved
 
 
 @contextmanager
@@ -152,7 +165,7 @@ def test_original_sections_and_versioned_edges_survive_replacement_and_void(tmp_
     with ExitStack() as stack:
         db = stack.enter_context(closing(store.connect(path, (core, pharmacy))))
         w = stack.enter_context(synthetic_ledger(db, monkeypatch))
-        rx = _prescription(w)
+        rx = _prescription(w, before_upgrade=upgrade)
         before = _counts(db, _BUSINESS)
         if upgrade:
             db.close()
