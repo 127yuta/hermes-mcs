@@ -569,10 +569,102 @@ async function checkRunResiduals() {
   }
 }
 
+async function checkPreparationPosts(host, open) {
+  const state = vm.runInContext("state", sandbox), generation = state.generation, api = sandbox.api;
+  const snapshot = {generation_id: "visit-1"};
+  const mcs = {project_id: 17, since: null, kind: "facility_group"};
+  const data = {snapshot, since: null, sections: [{key: "replies", title: "合成の返信待ち", items: []},
+    {key: "background", title: "合成の別の欄", items: []}]};
+  const result = {patient_id: 7, snapshot, mcs, data};
+  const start = async () => {
+    await open();
+    const posts = host.querySelector(".sheet-brief").closest("details");
+    posts.open = true;
+    return posts;
+  };
+  let briefs = 0, response;
+  sandbox.api = async (route, params) => {
+    if (route !== "hc/sheet-brief") return api(route, params);
+    briefs++;
+    assert.deepEqual([params.patient, params.project], [7, 17]);
+    return response();
+  };
+  try {
+    state.generation = snapshot.generation_id;
+    const posts = await start(), summary = posts.querySelector("summary");
+    assert.equal(briefs, 0);
+    response = () => {throw new TypeError("offline");};
+    await posts.ontoggle();
+    assert.equal(briefs, 1);
+    assert.match(content(posts), /投稿を確認できません/);
+    const retry = button(posts, "もう一度読み込む");
+    assert.ok(retry, "a failed preparation read must offer a local retry");
+    retry.focus();
+    let resume;
+    response = () => new Promise(resolve => {resume = resolve;});
+    const reading = retry.onclick();
+    assert.equal(document.activeElement, summary);
+    assert.equal(posts.querySelector("[aria-busy]"), null);
+    let prevented = false;
+    summary.onkeydown({key: "Enter", repeat: true, preventDefault() {prevented = true;}});
+    assert.ok(prevented);
+    posts.open = false; await posts.ontoggle();
+    posts.open = true; await posts.ontoggle();
+    assert.equal(briefs, 2);
+    resume(result); await reading;
+    await posts.ontoggle();
+    assert.equal(briefs, 2);
+    assert.match(content(posts), /合成の返信待ち/);
+    assert.doesNotMatch(content(posts), /合成の別の欄/);
+    assert.equal(content(posts).split("施設で共有する").length, 2);
+    const other = button(host, "閉じる");
+    other.focus();
+    state.generation = "visit-2";
+    for (const broken of [result, {}, {...result, patient_id: "7"}, {...result, snapshot: null},
+      {...result, snapshot: {generation_id: "visit-2"}}, {...result, snapshot: {generation_id: "visit-2"},
+        data: {...data, snapshot: {generation_id: "visit-2"}, sections: [null]}}]) {
+      response = () => broken;
+      await posts.ontoggle();
+      assert.doesNotMatch(content(posts), /合成の返信待ち|施設で共有する/);
+      assert.ok(button(posts, "もう一度読み込む"));
+    }
+    state.generation = snapshot.generation_id;
+    response = () => ({...result, data: {...data, since: 1}});
+    await posts.ontoggle();
+    assert.doesNotMatch(content(posts), /合成の返信待ち/);
+    response = () => result;
+    await button(posts, "もう一度読み込む").onclick();
+    assert.equal(document.activeElement, other);
+    assert.match(content(posts), /合成の返信待ち/);
+    assert.equal(content(posts).split("施設で共有する").length, 2);
+    await other.onclick();
+    for (const refused of [() => ({...result, patient_id: 8}), () => ({...result, mcs: {...mcs, project_id: 18}}),
+      () => {throw Object.assign(new Error(), {code: "project_not_allowed"});}]) {
+      const stopped = await start(), before = briefs;
+      response = refused;
+      await stopped.ontoggle();
+      await stopped.ontoggle();
+      assert.equal(briefs, before + 1);
+      assert.doesNotMatch(content(stopped), /合成の返信待ち|もう一度読み込む/);
+      assert.match(content(stopped), /訪問を開き直し/);
+      await button(host, "閉じる").onclick();
+    }
+    const reopened = await start(), before = briefs;
+    response = () => null;
+    await reopened.ontoggle();
+    reopened.open = false; await reopened.ontoggle();
+    response = () => result;
+    reopened.open = true; await reopened.ontoggle();
+    await reopened.ontoggle();
+    assert.equal(briefs, before + 2);
+    assert.match(content(reopened), /合成の返信待ち/);
+  } finally {sandbox.api = api; state.generation = generation;}
+}
+
 async function checkPharmacyRun() {
   const sample = require("../../../fixtures/visit_run_reply.json");
   const hc = vm.runInContext("hc", sandbox), before = {...hc};
-  const keys = ["api", "readSheetBrief", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
+  const keys = ["api", "hcPost", "reviewAction", "visitWork", "visitVoiceBorrow", "visitProposals", "visitReceipts",
     "documentOpener", "openRegisterSearchHit", "setScreen", "indexedDB", "caches"];
   const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(sandbox, key)]));
   const uses = require("../runtime").storageUses, count = uses.length;
@@ -720,22 +812,7 @@ async function checkPharmacyRun() {
     assert.equal(host.querySelector(".visit-run"), null);
     run = {...sample, episode: null, missing: ["accompany", "receipt"], accompany: {state: "unknown"}};
     const priorWrites = writes.length;
-    let briefs = 0;
-    sandbox.readSheetBrief = async (patient, project) => {
-      briefs++;
-      return {patient_id: patient, mcs: {project_id: project, since: null, kind: "individual"},
-        data: {since: null, sections: [{key: "replies", title: "合成の返信待ち", items: []},
-          {key: "background", title: "合成の別の欄", items: []}]}};
-    };
-    await open();
-    assert.equal(briefs, 0);
-    const posts = host.querySelector(".sheet-brief").closest("details");
-    posts.open = true;
-    await posts.ontoggle();
-    await posts.ontoggle();
-    assert.equal(briefs, 1);
-    assert.match(content(posts), /合成の返信待ち/);
-    assert.doesNotMatch(content(posts), /合成の別の欄/);
+    await checkPreparationPosts(host, open);
     await tap("記録せずに次へ");
     await tap("現地へ");
     assert.ok(button(host, "到着を記録"));

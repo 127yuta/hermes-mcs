@@ -1,4 +1,66 @@
 "use strict";
+// A closed preparation panel costs no read. Only reuse a result for this visit and snapshot.
+function visitPreparationPosts(patientId, patient, active) {
+  const currentProject = () => (patient || ledgerPatient(patientId))?.project_id ||
+    ledgerPatients().find(item => item.patient_id === patientId)?.project_id;
+  const project = currentProject();
+  if (!project || !scopeAllowsProject(project)) return null;
+  const brief = el("div", null, "sheet-brief"), summary = el("summary", "対応・確認が要る投稿");
+  const posts = el("details", null, "hc-details", summary, brief);
+  let reading = false, unavailable = false, loaded = null;
+  const sameRoom = () => currentProject() === project && scopeAllowsProject(project);
+  const reopen = () => {
+    unavailable = true;
+    brief.replaceChildren(readProblem("投稿の対象を確認できません。訪問予定を更新し、訪問を開き直してください。"));
+  };
+  const problem = () => {
+    const notice = readProblem("投稿を確認できませんでした。");
+    // A retained busy button would block departure as an unsaved edit. Replace it synchronously.
+    const retry = el("button", "もう一度読み込む", "text-button", {type: "button", onclick: () => {
+      if (document.activeElement === retry) summary.focus({preventScroll: true});
+      return load();
+    }});
+    notice.append(retry);
+    return notice;
+  };
+  // A held Enter key can follow focus from the retry button to the disclosure.
+  summary.onkeydown = event => {if (event.repeat && event.key === "Enter") event.preventDefault();};
+  const load = async () => {
+    if (!posts.open || !active() || reading || unavailable) return;
+    if (!sameRoom()) return reopen();
+    if (loaded && loaded === state.generation) return;
+    loaded = null;
+    reading = true;
+    brief.replaceChildren(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
+    try {
+      const result = await readSheetBrief(patientId, project, undefined, undefined, error => ({denied: patientScopeDenied(error)}));
+      if (!active()) return;
+      const link = result?.mcs, data = result?.data, generation = result?.snapshot?.generation_id;
+      const different = (id, expected) => Number.isSafeInteger(id) && id > 0 && id !== expected;
+      if (!sameRoom() || result?.denied || different(result?.patient_id, patientId) || different(link?.project_id, project)) return reopen();
+      if (result?.patient_id !== patientId || link?.project_id !== project || !["patient_room", "facility_group"].includes(link.kind) ||
+          typeof generation !== "string" || !generation.trim() || generation !== state.generation ||
+          data?.snapshot?.generation_id !== generation || !Object.hasOwn(link, "since") ||
+          !Array.isArray(data.sections) || !data.sections.every(item => item?.key)) {
+        brief.replaceChildren(problem()); return;
+      }
+      const sections = data.sections.filter(item => ["replies", "signals"].includes(item.key));
+      const current = () => active() && sameRoom() && generation === state.generation;
+      const shown = await sheetBrief(brief, link, current, patientId, {project, result: {...result, data: {...data, sections}}, problem});
+      if (!active()) return;
+      if (!sameRoom()) return reopen();
+      if (!current()) {brief.replaceChildren(problem()); return;}
+      if (!shown) return;
+      loaded = generation;
+      if (link.kind === "facility_group") brief.prepend(el("p", "施設で共有する部屋です。ほかの入居者の投稿も含まれます。", "state-note"));
+    } catch {
+      if (active()) brief.replaceChildren(problem());
+    } finally {reading = false;}
+  };
+  posts.ontoggle = load;
+  return posts;
+}
+
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 function visitRunButton(visit, reload, patient = null) {
   if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
@@ -112,26 +174,8 @@ function visitRunButton(visit, reload, patient = null) {
           section.append(kv([...contacts, ["予定のメモ", row.note]]));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
           if (allergy) section.append(allergy);
-          const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
-          if (project && scopeAllowsProject(project)) {
-            const brief = el("div", null, "sheet-brief");
-            const posts = el("details", null, "hc-details", el("summary", "対応・確認が要る投稿"), brief);
-            posts.ontoggle = async () => {
-              if (!posts.open || !active() || brief.children.length) return;
-              brief.append(el("p", "投稿を読み込んでいます…", "hc-quiet", {role: "status"}));
-              const result = await readSheetBrief(row.patient_id, project);
-              if (!active()) return;
-              if (result?.patient_id !== row.patient_id || result.mcs?.project_id !== project ||
-                  !Array.isArray(result.data?.sections)) {
-                brief.replaceChildren(el("p", "投稿を確認できませんでした。", "state-note")); return;
-              }
-              const sections = result.data.sections.filter(item => ["replies", "signals"].includes(item.key));
-              const link = result.mcs;
-              if (link.kind === "facility_group") brief.before(el("p", "施設で共有する部屋です。ほかの入居者の投稿も含まれます。", "state-note"));
-              await sheetBrief(brief, link, active, row.patient_id, {project, result: {...result, data: {...result.data, sections}}});
-            };
-            section.append(posts);
-          }
+          const posts = visitPreparationPosts(row.patient_id, patient, active);
+          if (posts) section.append(posts);
         }
         const part = flow?.stage(slot, go);
         if (part) section.append(part);

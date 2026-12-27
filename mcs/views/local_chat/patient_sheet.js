@@ -395,8 +395,8 @@ function latestPost(row, open) {
   return el("button", null, "sheet-post", {type: "button", onclick: open},
     el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
 }
-function readSheetBrief(patient, project, section, page) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
+function readSheetBrief(patient, project, section, page, onError = () => null) {
+  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(onError);
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.
@@ -419,9 +419,9 @@ async function sheetBrief(box, link, current, patientId, pending) {
   const data = matches(result) ? result.data : null;
   if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
       !data.sections.every(section => section?.key && validPanel(section))) {
-    box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null,
+    box.replaceChildren(pending?.problem?.() || readProblem("MCS の記録を確認できませんでした。", null,
       () => current() && openPatientTab(patientId, "sheet")));
-    return;
+    return false;
   }
   const grid = el("div", null, "brief-grid");
   // The panels come from one read and repeat its caveats (not fetched, not analysed). Say each once above them, and
@@ -461,4 +461,5 @@ async function sheetBrief(box, link, current, patientId, pending) {
     }));
     const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
   }
+  return true;
 }

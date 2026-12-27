@@ -1797,6 +1797,7 @@
   {
    "name": "visit_run.js",
    "provides": [
+    "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
     "visitRunCompletion"
@@ -1809,7 +1810,8 @@
      "readProblem"
     ],
     "app.js": [
-     "api"
+     "api",
+     "state"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
@@ -1854,6 +1856,7 @@
      "kindLabel",
      "ledgerPatient",
      "ledgerPatients",
+     "patientScopeDenied",
      "recordActions",
      "refreshAfterWrite",
      "scopeAllowsProject",
