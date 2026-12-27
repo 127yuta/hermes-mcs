@@ -9,7 +9,8 @@ async function observations() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
     const visit = {patient_id: 1, visit_id: 3, version: 4, staff_id: 1, visit_date: "2026-12-24"};
-    const t = {digest: "a".repeat(64), prescription_id: 4, prescription_version: 2, position: 1, drug_name: "合成錠"};
+    const t = {digest: "a".repeat(64), prescription_id: 4, prescription_version: 2, position: 1, drug_name: "合成錠",
+      drug_code: "690000001", direction: {form: "1"}, dosage: {amount: "2", unit: "錠"}};
     const row = {patient_id: 1, visit_id: 2, current: true, observation_id: 7, version: 1, starts_on: "2026-12-21",
       ends_on: "2026-12-23", timing: "morning", place_kind: "bag", place: "合成別室", source: "family",
       observed_at: "2026-12-21", targets: [t], result: "set", actor_name: "合成職員", created_at: 1700000000};
@@ -19,6 +20,7 @@ async function observations() {
     const panel = run("pharmacyHomeObservations")(1, () => true, {visit, target: {prescription_id: 4, version: 2, position: 1}});
     assert.equal(h.reads.length, 0);
     panel.open = true; await panel.ontoggle();
+    assert.match(content(panel), /合成錠.*薬品コード 690000001.*1日量 2錠/);
     assert.match(content(panel), /合成別室.*ほかの訪問.*家族の申告.*今回の訪問.*確認記録なし/s);
     find(panel, n => n.tagName === "button" && n.textContent === "新しい観察を記録").onclick();
     await settle();

@@ -11,6 +11,7 @@ import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 import homecare_write_requests
 from pharmacy_episodes import EPISODE_KINDS
+import pharmacy_prescriptions
 from pharmacy_receipts import local_minute
 from pharmacy_staff import require_pharmacist
 from pharmacy_usage import TIMING_WORDS
@@ -49,6 +50,11 @@ def _catalog(db, patients, refs=None):
             row = dict(result)
             digest = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
             target = {k: row.get(k) for k in (*_IDS, "drug_name", "dose", "usage", "institution", "issued_on", "storage")}
+            target.update(drug_code=row["drug_code"], code_system=row["code_system"])
+            if key == "prescription_id" and row["dosage"]:
+                line = pharmacy_prescriptions._line(row, for_review=True)
+                if line["direction"]:
+                    target.update(dosage=line["dosage"], direction={"form": line["direction"]["form"]})
             catalog[(row["patient_id"], _identity(target))] = {**target, "digest": digest}
     return catalog
 

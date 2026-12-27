@@ -57,6 +57,7 @@ def test_home_range_gap_reports_and_unidentified_are_distinct(db):
         _write(db, {**request, "request_key": _key(), "values": {**values, **fields}})
     assert home.history(db, patient, start="2026-12-24", end="2026-12-24") == []
     day = home.history(db, patient, start="2026-12-23", end="2026-12-23")
+    assert {t["dosage"]["amount"] for t in day[-1]["targets"]} == {"1", "2"}
     assert len(day) == 3 and [r["observation_id"] for r in day if r["witnessed"]] == [first["observation_id"]]
     assert home.pending_counts(db, [patient]) == {patient: 3}
     assert len(_read(db, patient)["groups"]) == 5

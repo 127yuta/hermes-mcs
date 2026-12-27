@@ -5,7 +5,7 @@ const HOME_RESULT = {set: "セットあり", empty: "空", unclear: "区別で�
 const HOME_PLACE = {calendar: "カレンダー", bag: "袋", box: "薬箱", other: "その他"};
 const homeTiming = key => RX_TIMINGS[key] || (key === "prn" ? "頓用" : "時点不明");
 function homeTargetText(t) {
-  return [t.drug_name, t.dose, t.usage, t.institution, t.issued_on, t.storage,
+  return [t.drug_name, t.drug_code && "薬品コード " + t.drug_code, rxDose(t), t.usage, t.institution, t.issued_on, t.storage,
     t.item_key ? "残薬 " + t.item_key + " ・ 第" + t.item_version + "版" :
       "処方 " + t.prescription_id + " ・ 第" + t.prescription_version + "版 ・ " + t.position + "行目",
     t.stale && "変更前の記録"].filter(Boolean).join(" ・ ");
