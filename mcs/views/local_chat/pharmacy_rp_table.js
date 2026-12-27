@@ -241,6 +241,8 @@ function rxGrid(record, options = {}) {
   grid.changed = notify;
   // A row operation by the staff is an edit, as typing is (a read laid over the form waits for it).
   const edited = () => {options.edited?.(); notify();};
+  grid.edited = edited;
+  grid.history = {order() {}, remember() {}, clear() {}};
 
   // A period end depends only on the start and the number of days. Share in-flight reads
   // within this prescription, but let each rp change its mind independently.
@@ -289,6 +291,7 @@ function rxGrid(record, options = {}) {
   grid.prepEdited = () => {
     // A removed row still carries its original instructions and local mix number.
     dropUndo();
+    grid.history?.clear();
     edited();
   };
   RX_PREP.init?.(grid, options.unmark);
@@ -640,14 +643,24 @@ function rxGrid(record, options = {}) {
     rp.carry = () => ({startFromBand: rp.startFromBand, endDerived: derived, endCleared,
       calculating: Boolean(periodRequest && !ended.value), warning: rp.periodWarning.textContent,
       direction: directions.save(), review: rp.reviewState()});
-    rp.adopt = state => {
+    rp.adopt = (state, {keepDirection = false} = {}) => {
       rp.startFromBand = state.startFromBand;
       endCleared = state.endCleared;
       derived = Boolean(state.endDerived && ended.value);
       periodNote.textContent = derived ? "開始日から計算" : "";
       rp.periodWarning.textContent = state.warning;
-      if (state.direction.selected?.name === usage.value) directions.restore(state.direction);
+      if (!keepDirection && state.direction.selected?.name === usage.value) directions.restore(state.direction);
       rp.restoreReview(state.review);
+    };
+    rp.restorePeriod = original => {
+      rp.cancelPeriod();
+      started.value = original.start;
+      ended.value = original.end;
+      days.value = original.days;
+      rp.adopt(original.state, {keepDirection: true});
+      periodText.textContent = rxPeriodText(started.value, ended.value);
+      showCounts();
+      if (original.state.calculating && !ended.value) rp.refreshPeriod(true);
     };
     // Equal dates can have different origins. An explicit choice on either
     // course must survive a later change of the common start or day count.
@@ -717,6 +730,7 @@ function rxGrid(record, options = {}) {
   // Reuse the source nodes: read evidence, review controls and identity belong to the row, never its position.
   grid.restoreRows = (parts, prepare) => {
     dropUndo();
+    grid.history?.clear();
     for (const rp of rps()) removeRp(rp);
     for (const part of parts) {
       const rp = part.source || rpBody([]);
@@ -736,6 +750,7 @@ function rxGrid(record, options = {}) {
   // ---- Building, adding and removing.
   grid.load = (lines, groups = [], mixes = [], rpNumbers = null) => {
     dropUndo();
+    grid.history?.clear();
     grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     const numbers = rpNumbers?.length === lines.length ? rpNumbers : rxRpNumbers(lines);
@@ -756,6 +771,7 @@ function rxGrid(record, options = {}) {
   };
   grid.reset = () => {
     dropUndo();
+    grid.history?.clear();
     grid.clearPrepEditor?.();
     for (const rp of rps()) removeRp(rp);
     fresh.before(rpBody([]));
@@ -802,6 +818,13 @@ function rxGrid(record, options = {}) {
     else rp.insertBefore(row, rp.usageRow);
     rp.applyKind();
     edited();
+    const focus = (after || before || rowsOf(rp)[0])?.inputs.drug_name || rp.inputs.usage;
+    grid.history?.order(`${rp.getAttribute("aria-label")}に薬剤を追加しました。`, [rp], focus, () => {
+      row.closeDrugPicker?.();
+      options.unmark?.(row.inputs.drug_name);
+      row.remove();
+      rp.applyKind();
+    });
     return row;
   };
   function reviewRemainingInstructions(rp, departed) {
@@ -824,9 +847,24 @@ function rxGrid(record, options = {}) {
     if (undo) {
       lastRemoved = {row, rp, index, rpIndex, placeholder, shared, state};
       const name = row.inputs.drug_name.value.trim() || "空欄の薬剤";
+      const notes = [];
+      const remainingKeys = new Set(allRows().map(item => item.dataset.key));
+      for (const group of prep.groups) {
+        if (group.keys.includes(row.dataset.key) && !group.keys.some(key => remainingKeys.has(key))) {
+          notes.push(`${group.label || (RX_PREP_KINDS[group.kind] || "グループ") + group.group_no}の対象なし`);
+        }
+      }
+      if (Number.isInteger(row.line.mix_no)) {
+        const changed = grid.mixPlan().changes.get(row.line.mix_no);
+        if (changed) notes.push(`混合${row.line.mix_no} ${changed.reason}`);
+      }
+      if (row.line.pack_exclusion) {
+        notes.push(`包外（${RX_PACK_EXCLUSIONS[row.line.pack_exclusion] || "その他"}）`);
+      }
+      const text = [`${name}を外しました。`, ...notes, notes.length ? "調剤欄で確認してください。" : ""].filter(Boolean).join("　");
       const restore = el("button", "元に戻す", "text-button rx-undo", {type: "button"});
       restore.onclick = () => grid.undo();
-      undoBar.replaceChildren(el("span", `${name}を外しました。`), restore);
+      undoBar.replaceChildren(el("span", text), restore);
       undoBar.hidden = false;
     }
     if (!rpRemoved) rp.applyKind();
@@ -902,9 +940,11 @@ function rxGrid(record, options = {}) {
     return true;
   }
   // Into an existing rp, or a new one with the same usage that ``place`` puts in the table.
-  const moveRows = (rows, target, place) => {
+  const moveRows = (rows, target, place, label) => {
     const rp = grid.rpOf(rows[0]);
     if (!prepareMove(rp, target, rows)) return false;
+    const fromRows = rowsOf(rp), fromIndex = rps().indexOf(rp), fromState = rp.carry();
+    const targetRows = target ? rowsOf(target) : null, targetState = target ? target.carry() : null;
     const to = target || rpBody([{...rp.values()}]);
     if (!target) rowsOf(to).forEach(blank => blank.remove());
     for (const row of rows) to.insertBefore(row, to.usageRow);
@@ -921,18 +961,34 @@ function rxGrid(record, options = {}) {
     }
     to.applyKind();
     edited();
+    const groups = rp.isConnected ? [to, rp] : [to];
+    grid.history?.order(label, groups, rows[0].inputs.drug_name, () => {
+      if (!rp.isConnected) (rps()[fromIndex] || fresh).before(rp);
+      for (const row of fromRows) rp.insertBefore(row, rp.usageRow);
+      rp.adopt(fromState, {keepDirection: true});
+      if (fromState.calculating && !rp.inputs.ended_on.value) rp.refreshPeriod(true);
+      rp.applyKind();
+      if (!target) removeRp(to);
+      else {
+        for (const row of targetRows) target.insertBefore(row, target.usageRow);
+        target.adopt(targetState, {keepDirection: true});
+        target.applyKind();
+      }
+    });
     return true;
   };
   grid.joinPrevious = rp => {
     const list = rps(), at = list.indexOf(rp);
-    return at >= 1 && moveRows(rowsOf(rp), list[at - 1]);
+    return at >= 1 && moveRows(rowsOf(rp), list[at - 1], null, "前の剤とまとめました。");
   };
   // Rows from this one down become a new rp with the same usage.
   grid.split = row => {
     const rp = grid.rpOf(row), rows = rowsOf(rp), at = rows.indexOf(row);
-    if (at >= 1) moveRows(rows.slice(at), null, next => rp.after(next));
+    if (at >= 1) moveRows(rows.slice(at), null, next => rp.after(next), `剤${rp.number}から新しい剤に分けました。`);
   };
-  grid.moveRow = (row, target) => {moveRows([row], target, next => fresh.before(next));};
+  grid.moveRow = (row, target) => {
+    moveRows([row], target, next => fresh.before(next), target ? `剤${target.number}へ移しました。` : "新しい剤へ移しました。");
+  };
 
   // ---- Saving: lines with their rp numbers, and the groups and mixes resolved to positions.
   grid.collect = ({changes, numbers} = grid.mixPlan()) => {

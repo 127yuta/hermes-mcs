@@ -222,3 +222,33 @@ def test_backfill_links_old_prescriptions_and_reads_do_not_change(db):
         sources.backfill_tx(db, actor=actor)
     with pytest.raises(RuntimeError):
         sources.link_or_create_tx(db, "合成病院")
+
+
+def test_previous_for_patient_includes_merged_names_and_course_counts(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    target = _rx(db, patient, actor, "合成甲医院", "内科", "2026-10-01")
+    merged = prescriptions.create(db, {
+        "patient_id": patient, "issued_on": "2026-11-19", "institution": "合成旧館", "department": "旧内科",
+        "prescription_kind": "regular",
+        "lines": [
+            rx_line("合成錠A", days=7, rp_no=1),
+            rx_line("合成錠B", days=7, rp_no=1, drug_code="690000002"),
+            rx_line("合成錠C", days=14, rp_no=2, drug_code="690000003"),
+        ],
+    }, actor=actor)
+    sources.merge(db, merged["source_id"], target["source_id"], "統合を確認", expected_version=1, actor=actor)
+    items = sources.previous_for_patient(db, patient)
+    assert len(items) == 1
+    row = items[0]
+    assert row["prescription_id"] == merged["prescription_id"]
+    assert row["effective_source_id"] == target["source_id"]
+    assert row["merged_institution"] == "合成甲医院"
+    assert row["merged_department"] == "内科"
+    assert row["rp_count"] == 2 and row["drug_count"] == 3
+    assert row["dispensed_on"] is None
+
+    # Legacy rows without stored rp_no still compute rp_count via rp.rp_numbers.
+    db.execute("UPDATE pharmacy_prescription_lines SET rp_no=NULL WHERE prescription_id=?", (merged["prescription_id"],))
+    legacy = sources.previous_for_patient(db, patient)[0]
+    assert legacy["rp_count"] == 2 and legacy["drug_count"] == 3
