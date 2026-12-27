@@ -1,0 +1,126 @@
+"""#651: compare synthetic recorded intervals without using planned duration or changing the route."""
+from datetime import datetime
+import json
+import sqlite3
+from unittest.mock import patch
+
+import homecare_api
+import homecare_modules
+import homecare_testkit as kit
+import homecare_visits
+import pharmacy_preparation
+import pharmacy_visit_effort as effort
+from site_time import JST
+
+DAY = "2026-09-30"
+KIND = "pharmacy.home_visit"
+
+
+def _at(day, time):
+    return datetime.fromisoformat(day + "T" + time).replace(tzinfo=JST).timestamp()
+
+
+def _appointment(db, staff, patient, **kwargs):
+    return homecare_visits.create(db, kit.REGISTRY, {"patient_id": patient, "staff_id": staff, "kind": KIND,
+        "visit_date": DAY, "start_time": "10:00", "planned_minutes": 15, **kwargs}, actor=staff)
+
+
+def _past(db, target, day, start=None, end=None, *, next_day=0, kind=KIND, status="done", episode=None, **kwargs):
+    patient = target["patient_id"]
+    vid = kit.old_row(db, "visits", patient_id=patient, staff_id=target["staff_id"], kind=kind,
+                      visit_date=day, status=status, start_time="11:00", planned_minutes=37,
+                      actual_start_time=start, actual_end_time=end, actual_end_next_day=next_day if end else None,
+                      **kwargs)
+    if episode:
+        kit.old_row(db, "pharmacy_visit_episodes", patient_id=patient, visit_id=vid, phase="visit_finished",
+                    onsite_at=episode[0], visit_finished_at=episode[1])
+    return vid
+
+
+def _summary(db, target, minimum=3):
+    return effort.reference(db, [target], as_of=_at(DAY, "23:00"), minimum=minimum)[target["visit_id"]]
+
+
+def test_episode_is_a_separate_series_and_each_visit_counts_once(db):
+    staff, patient = kit.staff_and_patient(db)
+    target = _appointment(db, staff, patient)
+    _past(db, target, "2026-09-01", "11:00", "11:12", episode=(_at("2026-09-01", "11:00"), _at("2026-09-01", "11:54")))
+    _past(db, target, "2026-09-02", "10:00", "10:24")
+    sparse = _summary(db, target)
+    assert sparse["count"] == 2 and sparse["status"] == "insufficient" and "median" not in sparse
+    _past(db, target, "2026-09-03", "09:00", "09:18")
+    _past(db, target, "2026-09-04", episode=(_at("2026-09-04", "10:00"), _at("2026-09-04", "10:42")))
+    _past(db, target, "2026-09-05", "10:00", episode=(None, _at("2026-09-05", "10:45")))
+    result = _summary(db, target)
+    assert [result[k] for k in ("source", "count", "median", "low", "high")] == ["actual", 3, 18, 12, 24]
+    assert result["excluded"] == {"other_series": 1, "missing": 1}
+    assert result["from"] == "2025-09-30" and result["before"] == "2026-09-30T10:00:00+09:00"
+    assert "forecast" not in result
+    assert homecare_visits.visit(db, target["visit_id"])["planned_minutes"] == 15
+
+
+def test_dates_and_scopes_never_fall_back_to_planned_time(db):
+    staff, patient = kit.staff_and_patient(db)
+    target = _appointment(db, staff, patient)
+    _past(db, target, "2026-09-01", "23:55", "00:10", next_day=1)
+    _past(db, target, "2026-09-02", "23:55", "00:10")
+    _past(db, target, "2026-09-03", "09:30", "09:45", kind="pharmacy.delivery")
+    _past(db, target, "2026-09-04", "09:30", "09:45", kind="pharmacy.transition_initial")
+    _past(db, target, "2026-09-05", status="cancelled")
+    _past(db, target, "2026-09-06", status="planned")
+    _past(db, target, "2026-09-07")
+    _past(db, target, "2026-09-08", episode=(_at(DAY, "09:00"), _at(DAY, "09:35")))
+    _past(db, target, DAY, "10:00", "10:01")
+    _past(db, target, "2026-10-01", "09:00", "09:33")
+    _past(db, target, "2025-09-29", "09:00", "09:33")
+    companion = kit.staff(db, staff)["staff_id"]
+    joined = _past(db, target, "2026-09-09", "09:00", "11:00")
+    db.execute("INSERT INTO visit_staff(visit_id,staff_id) VALUES (?,?)", (joined, companion))
+    facility = kit.old_row(db, "facilities", name="合成施設")
+    db.execute("INSERT INTO patient_residencies(patient_id,facility_id,started_on,ended_on) VALUES(?,?,?,?)",
+               (patient, facility, "2026-09-10", "2026-09-11"))
+    rid = kit.old_row(db, "visit_rounds", facility_id=facility, round_date="2026-09-10")
+    _past(db, target, "2026-09-10", "09:00", "09:40", round_id=rid)
+    _past(db, target, "2026-09-11", "09:00", "09:31")
+    result = _summary(db, target, minimum=None)
+    assert result["count"] == 1 and result["median"] == 15
+    assert result["excluded"] == {"invalid": 1, "kind": 2, "cancelled": 1, "planned": 1, "missing": 1,
+                                 "date": 1, "later": 1, "joined": 1, "round": 1, "facility": 1}
+    _past(db, target, "2026-09-14", "00:01", "23:59")
+    assert _summary(db, target, minimum=None)["high"] == 1438
+
+
+def test_only_finished_onsite_intervals_and_valid_target_versions(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = _appointment(db, actor, patient)
+    _past(db, target, "2026-09-13", episode=(_at("2026-09-13", "23:55"), _at("2026-09-14", "00:10")))
+    row = _summary(db, target, minimum=None)
+    assert row["source"] == "onsite" and row["count"] == 1 and row["median"] == 15
+    assert effort.reference(db, [{**target, "version": 99}]) == {}
+    assert effort.reference(db, [{**target, "patient_id": 7}]) == {}
+    assert effort.reference(db, []) == {}
+
+
+def test_schedule_read_is_batched_and_failure_does_not_hide_appointments(db):
+    actor, patient = kit.staff_and_patient(db)
+    items, sizes, queries = [], [], []
+    for size in (1, 40, 200):
+        while len(items) < size:
+            items.append(_appointment(db, actor, patient, staff_id=None, start_time=None))
+        trace = []
+        db.set_trace_callback(trace.append)
+        try:
+            pharmacy_preparation.attach_preparation(db, items)
+        finally:
+            db.set_trace_callback(None)
+        queries.append(len(trace))
+        sizes.append(len(json.dumps(items).encode()))
+        assert all(row["visit_history"]["status"] == "empty" for row in items)
+        assert all(sql.lstrip().startswith(("SELECT", "WITH")) for sql in trace)
+    assert queries[0] == queries[1] == queries[2] > 0
+    assert sizes[0] < sizes[1] < sizes[2]
+    disabled = homecare_modules.Registry([], bundled=kit.REGISTRY.modules)
+    assert all("visit_history" not in row for row in homecare_api.read(db, "schedule", {"date": DAY}, registry=disabled)["visits"])
+    with patch.object(effort, "reference", side_effect=sqlite3.OperationalError):
+        rows = homecare_api.read(db, "schedule", {"date": DAY}, registry=kit.REGISTRY)["visits"]
+    assert len(rows) == 200 and all(r["visit_history"]["status"] == "unavailable" for r in rows)

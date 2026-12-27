@@ -5,6 +5,7 @@ import sqlite3
 
 from homecare_store import in_values
 import pharmacy_dispensing as dispensing
+import pharmacy_visit_effort
 from pharmacy_episodes import EPISODE_KINDS, progress_index
 
 
@@ -105,6 +106,11 @@ def attach_preparation(db, items):
         result = _read(db, rows, progress, episodes)
     except sqlite3.OperationalError:
         result = {}
+    try:
+        durations = pharmacy_visit_effort.reference(db, rows.values())
+    except sqlite3.OperationalError:
+        durations = {}
     for key, row in rows.items():
+        row["visit_history"] = durations.get(key, {"status": "unavailable"})
         row["preparation"] = result.get(key, {"stage": "unavailable"})
     return progress
