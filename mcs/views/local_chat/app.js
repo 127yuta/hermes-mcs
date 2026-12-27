@@ -2227,6 +2227,22 @@ function replySection({source, project, current, render, read = api, selected = 
   thread.append(older, feedback, list);
   // Inline replies already have this warning on the parent, even with its secondary actions closed.
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
+  // A late attachment can expand above or below the active reply. Only discount the scroll
+  // adjustment made by that render, not a move the reader made before or after it.
+  let heldReply = null, adjustment = 0;
+  const position = () => scrollPanel().scrollTop - adjustment;
+  function holdReply() {
+    const active = document.activeElement;
+    if (!heldReply || active !== heldReply || readerMoved(active)) return;
+    const panel = scrollPanel(), anchor = visibleListAnchor(panel, [active], node => node);
+    if (!anchor) return;
+    const before = panel.scrollTop;
+    return () => {
+      if (active !== document.activeElement) return;
+      anchor.restore(active, panel);
+      adjustment += panel.scrollTop - before;
+    };
+  }
   // The detail's Tab loop must include a heading while it holds focus, but not add permanent stops.
   function focusReplyHeading(heading, block) {
     heading.tabIndex = 0;
@@ -2241,12 +2257,12 @@ function replySection({source, project, current, render, read = api, selected = 
     const trigger = feedback.querySelector("button") || older;
     const retry = detail && !cursor && trigger !== older && document.activeElement === trigger;
     const heading = thread.firstElementChild;
+    heldReply = retry ? heading : null;
     if (retry) focusReplyHeading(heading, "nearest");
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
     const follow = retry && watchActionFocus(heading, {reading: true, owner: thread});
-    const start = retry && scrollPanel().scrollTop;
-    // Measure before replacing the short loading note: scroll anchoring can move the panel during the render.
-    const stayed = () => retry && scrollPanel().scrollTop === start;
+    const start = retry && position();
+    const stayed = () => retry && Math.abs(position() - start) < 2;
     let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
@@ -2295,12 +2311,13 @@ function replySection({source, project, current, render, read = api, selected = 
     } finally {
       older.disabled = false;
       if (follow && follow() && arrival && current() && document.activeElement === heading && !readerMoved(heading)) {
+        heldReply = arrival;
         if (arrival === older || feedback.contains(arrival)) arrival.focus();
         else focusReplyHeading(arrival, "start");
       }
     }
   };
-  return {thread, readReplies};
+  return {thread, readReplies, holdReply};
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
@@ -2358,6 +2375,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
     const replies = noReplies ? null : replySection({source, project, current, read, selected, selectedId: selected ? row.message_id : null,
       detail: true, render: reply => detailReply(reply, access, info, false)});
     if (replies) {
+      access.holdReply = replies.holdReply;
       content.replaceChildren(original, replies.thread);
       const jump = $("detail-replies");
       jump.hidden = false;
@@ -2441,10 +2459,12 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     // A slow attachment must not pull the reader back after they have moved on.
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => (hit || fromCard || continuing) && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
+    let restoreReply;
     try {
       const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
       const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       const move = follow();
       const start = list.children.length;
       feedback.replaceChildren();
@@ -2487,6 +2507,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       }
     } catch (error) {
       if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
       const move = follow();
       more.hidden = true;
       feedback.replaceChildren(readProblem(`${label}の${cursor ? "残りの" : ""}添付を取得できませんでした。`, error, () => readFiles(cursor)));
@@ -2495,7 +2516,10 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
         if (retry) retry.focus();
         else focusSearchTarget(feedback);
       }
-    } finally {more.disabled = false;}
+    } finally {
+      more.disabled = false;
+      restoreReply?.();
+    }
   };
   // The timeline, thread and evidence normally include the same scoped context.
   const readContext = async () => {
@@ -2505,13 +2529,19 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       return;
     }
     const target = el("div"); info.append(target);
+    let restoreReply;
     try {
       const original = await readEvidence(source, row.message_id, read);
       if (!current()) return;
+      restoreReply = access?.holdReply?.();
       if (Array.isArray(original.patient_context) && !original.patient_context.length) target.remove();
       else target.append(contextSection(original, {foldEvidence: true}));
     } catch (error) {
-      if (current()) target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+      if (!current()) return;
+      restoreReply ??= access?.holdReply?.();
+      target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
+    } finally {
+      restoreReply?.();
     }
   };
   const jump = access?.focusAttachments && !hit && document.activeElement === $("close-detail") && detail.scrollTop < 2;
