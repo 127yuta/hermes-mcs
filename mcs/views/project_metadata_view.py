@@ -465,7 +465,7 @@ def _directory_attempt(record, room, now):
         rows = normalize_rows("care_team", _roster_input(stored))
         if rows != stored or len({row["id"] for row in rows}) != len(rows):
             return "failed", None, ()
-        if now - fetched > 86400:
+        if now - fetched >= 86400:
             return "stale", None, ()
         return "complete" if rows else "empty", fetched, rows
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, SchemaError):

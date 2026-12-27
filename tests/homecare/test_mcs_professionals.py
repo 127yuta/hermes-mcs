@@ -24,7 +24,7 @@ import patient_channels
 import patient_context_view
 import self_identity
 import mcs_local_chat
-from member_observations import account_generation
+from member_observations import account_generation, read_team
 import project_metadata
 from project_metadata_contract import ARTIFACT_KIND, CARE_TEAM_DIRECTORY_KIND
 from project_metadata_view import directory_rosters, get_project_metadata
@@ -293,8 +293,13 @@ class ProfessionalTest(unittest.TestCase):
         rooms = {11: {"project_id": 11, "karte_id": 71, "project_type": "medical"}}
         now = 1700000000
         self.acquire(11, [_member(1)], attempted_at=now - 86400)
-        self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now)), [("complete", now - 86400, [_member(1)])])
-        self.assertEqual(list(directory_rosters(self.source, rooms, generation=account_generation(50), now=now + 1)), [("stale", None, ())])
+        for offset in (-1, 0, 1):
+            with self.subTest(seconds_from_expiry=offset):
+                options = dict(generation=account_generation(50), now=now + offset)
+                expected = ("complete", now - 86400, [_member(1)]) if offset < 0 else ("stale", None, ())
+                self.assertEqual(list(directory_rosters(self.source, rooms, **options)), [expected])
+                self.assertEqual(read_team(self.source, rooms, **options)[11]["state"],
+                                 "baseline" if offset < 0 else "stale")
         for change in ({"complete": False, "pages": 0, "reason": "fetch_error", "rows": []},
                        {"reason": "snapshot_missing"}, {"http_status": 500}, {"raw": "{"},
                        {"karte_id": 72}, {"project_type": "patient"}, {"entity_id": 33}, {"scheduled": 1},
