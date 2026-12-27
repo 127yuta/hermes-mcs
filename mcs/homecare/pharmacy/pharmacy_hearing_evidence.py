@@ -7,6 +7,7 @@ import homecare_links
 import pharmacy_hearings as hearings
 import pharmacy_wishes as wishes
 from homecare_document_context import EvidenceReader, Observation
+from homecare_store import Conflict
 from snapshot_access import table_exists
 
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
@@ -27,6 +28,23 @@ def record_uses(db, key):
         return []
     return db.execute("SELECT * FROM pharmacy_hearing_uses WHERE purpose='record' AND target_id=? AND status='saved' "
                       "ORDER BY offset DESC", (key,)).fetchall()
+
+
+def require_record_current(db, record):
+    """Recheck at the write boundary, even if the screen was opened before a withdrawal."""
+    uses = record_uses(db, record["record_id"])
+    if not uses:
+        return
+    patient = record["patient_id"]
+    facts = {f["fact_id"]: f for f in hearings.adopted_facts(db, patient, {u["fact_id"] for u in uses})}
+    permits = wishes.permissions(db, patient, "record", facts.values())
+    for use in uses:
+        fact = facts.get(use["fact_id"])
+        if (not fact or use["patient_id"] != patient or use["visit_id"] != record["visit_id"]
+                or fact["visit_id"] != record["visit_id"] or fact["version"] != use["fact_version"]
+                or not applicable(fact, fact["visit_date"]) or permits.get(use["fact_id"]) != use["wish_id"]
+                or not adopted(use, record[use["field"]] or "")):
+            raise Conflict("version_conflict")
 
 
 def report_fields(db, key, source):

@@ -13,7 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
-from pharmacy_hearing_evidence import report_fields
+from pharmacy_hearing_evidence import report_fields, require_record_current
 import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
@@ -208,6 +208,7 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
+    require_record_current(db, row)
     if row["leftover_none"]:
         pharmacy_residuals.require_empty(db, row["patient_id"], row["visit_id"])
     if not (row["patient_specific"] or "").strip():
