@@ -79,11 +79,14 @@ def _notice_targets(payload):
     return [mid] if positive(mid) and "target_message_ids" not in payload else None
 
 
-def _card_dispatch_unsent(db, event_id):
+def _card_dispatch_unsent(db, event_id, targets=None):
     """Outbox progress alone cannot prove that a card worker never sent."""
     from notify_card_state import _restore_hold_active, unsettled_attempt
+    wanted = set(targets) if targets is not None else None
+    matched = set()
     for row in db.execute(
             """SELECT ic.card_id,ic.delivery_id,ic.state AS intent_state,r.state AS render_state,
+                      CASE WHEN octet_length(ic.coverage)<=1048576 THEN ic.coverage END AS coverage,
                       r.card_id AS render_card,
                       EXISTS(SELECT 1 FROM notification_delivery_attempts a
                              WHERE a.delivery_id=ic.delivery_id AND a.state='delivered') AS delivered,
@@ -91,13 +94,23 @@ def _card_dispatch_unsent(db, event_id):
                              WHERE p.delivery_id=ic.delivery_id AND p.state NOT IN ('pending','not_sent')) AS started
                FROM notification_intent_cards ic LEFT JOIN notification_renders r USING(delivery_id)
                WHERE ic.event_id=?""", (event_id,)):
+        if wanted is not None:
+            try:
+                covered = strict_json(row["coverage"])
+            except (ValueError, TypeError, RecursionError):
+                return False
+            if not isinstance(covered, list) or not covered or not all(positive(mid) for mid in covered):
+                return False
+            matched.update(covered)
+            if wanted.isdisjoint(covered):
+                continue
         if (row["intent_state"] == "delivered" or row["delivered"] or row["started"]
                 or row["render_state"] in ("sending", "unknown", "delivered", "held")
                 or (row["delivery_id"] is not None and row["render_card"] != row["card_id"])
                 or unsettled_attempt(db, row["card_id"])
                 or _restore_hold_active(db, card_id=row["card_id"], delivery_id=row["delivery_id"])):
             return False
-    return True
+    return not matched or wanted.issubset(matched)
 
 
 def _origin_progress(db, row, for_revival, codec, *, rescued=False):
@@ -165,7 +178,7 @@ def _arrival_row(db, project_id, event_id):
         "WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
 
 
-def _merged_batch(db, project_id, event_id, ids, payload):
+def _merged_batch(project_id, ids, payload):
     """The migration backfills a snapshot key, then merge_messages can extend this batch."""
     from notify_batch import MARKER, payload_groups
     if (payload.get(MARKER) is not True or "source" in payload or "rescue_of" in payload
@@ -175,9 +188,7 @@ def _merged_batch(db, project_id, event_id, ids, payload):
     groups = payload_groups(payload, project_id)
     return (project_id in groups and payload["groups"] == {str(k): v for k, v in groups.items()}
             and all(type(mid) is int for group in payload["groups"].values() for mid in group)
-            and sorted(mid for group in groups.values() for mid in group) == ids
-            and db.execute("SELECT 1 FROM notify_outbox WHERE event_id=? AND route='interactive'",
-                           (event_id,)).fetchone() is not None)
+            and sorted(mid for group in groups.values() for mid in group) == ids)
 
 
 def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
@@ -188,7 +199,7 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
         (new_messages_key(project_id, ids, rescue), event_id)).fetchall()
     if not keys:
         return rescue is None
-    return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(db, project_id, event_id, ids, payload))
+    return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(project_id, ids, payload))
 
 
 def _arrival_identity(db, project_id, event_id, targets, payload=None):
@@ -327,6 +338,8 @@ def _active_rescue(db, project_id, event_id, payload, targets, codec, degraded):
         return False
     if degraded:
         from semantic_send_gate import DeferredSend, FreezeSend, StaleSend, _degraded_source_gate
+        if not _card_dispatch_unsent(db, found[0], targets):
+            return False
         try:
             _degraded_source_gate(rescue, False)
         except (DeferredSend, FreezeSend, StaleSend):
@@ -354,6 +367,8 @@ def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False, re
             if (registering or identity != event_id or not row["held_arrival"]
                     or not _active_rescue(db, project_id, event_id, payload, targets, codec, degraded)):
                 return False
+        if degraded and not _card_dispatch_unsent(db, event_id, targets):
+            return False
         blocked = _unavailable_pairs(db, project_id, set(targets), codec, held_only=True)
     except sqlite3.OperationalError as error:
         if unreadable_text(error):
@@ -505,7 +520,8 @@ def emit_degraded(ledger, scfg: dict) -> int:
                 current_ids = set(current_ids) - initial_history_ids(ledger.db, pid, current_ids)
                 member_ids = {m["message_id"] for m in current_bundle["members"]}
                 if (set(arrivals) != current_ids.intersection(member_ids)
-                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals, registering=True)
+                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals,
+                                                   degraded=True, registering=True)
                         or _degraded_summaries_ready(ledger.db, pid, current_bundle, arrivals, scfg)):
                     continue
                 from inference_version import CURRENT_VERSION, VERSION_KEY
