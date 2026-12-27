@@ -10,7 +10,7 @@ import json
 import sqlite3
 import time
 
-from mcs_util import loads_dict, payload_hash, positive, strict_json
+from mcs_util import loads_dict, payload_hash, positive, strict_json, valid_hash
 import artifact_content
 import semantic_policy
 import semantic_render
@@ -128,6 +128,43 @@ def _origin_fields():
             "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
 
 
+def _separate_legacy_hold(db, project_id, notice_id, payload, ids, want):
+    """Exclude only an intact pre-receipt shape on a separate arrival and thread."""
+    from semantic_intake_hold import _arrival_targets
+    root, event = payload.get("root_id"), payload.get("src_event_id")
+    if (not positive(root) or not positive(event) or event >= notice_id or not want.isdisjoint(ids)
+            or not all(valid_hash(payload.get(k)) for k in ("fingerprint", "policy_fingerprint"))
+            or not all(isinstance(payload.get(k), str) and payload[k] for k in ("policy_version", "text"))):
+        return False
+    fields = {"root_id", "src_event_id", "delivery_key", "fingerprint", "policy_fingerprint", "policy_version", "text"}
+    key = {"kind": "semantic_notice", "root": root, "fp": payload["fingerprint"]}
+    if payload.get("degraded"):
+        fields.update(("degraded", "target_message_ids"))
+        key["degraded"] = 1
+    else:
+        if not valid_hash(payload.get("target_revision")):
+            return False
+        fields.update(("target_message_id", "target_revision"))
+        key.update(mid=ids[0], policy=payload["policy_fingerprint"])
+    if payload.keys() != fields or payload["delivery_key"] != payload_hash(key):
+        return False
+    try:
+        original = _arrival_targets(db, project_id, event, strict=True)
+    except ValueError:
+        return False
+    if not original.issuperset(ids) or not original.isdisjoint(want):
+        return False
+    # An old key never authenticated the arrival or the whole target list.
+    # Require independent ownership evidence, including the stored root.
+    held = set(ids) | {root}
+    roots = dict(db.execute(
+        "SELECT message_id,COALESCE(parent_id,message_id) FROM messages "
+        "WHERE project_id=? AND message_id IN (SELECT value FROM json_each(?))",
+        (project_id, json.dumps(list(held | want)))))
+    return (all(roots.get(mid) == root for mid in held)
+            and all(positive(roots.get(mid)) and roots[mid] != root for mid in want))
+
+
 def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_only=False):
     """Return blocked source/target pairs, or None for an unverifiable history."""
     from semantic_intake_hold import _arrival_targets
@@ -141,15 +178,16 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
     # for the same message. A correction can have a separately recorded origin.
     unavailable = set()
     for row in db.execute(
-            f"SELECT {_origin_fields()} FROM notify_outbox "
+            f"SELECT event_id,{_origin_fields()} FROM notify_outbox "
             f"WHERE project_id=? AND {restriction}", (project_id,)):
         payload = _origin_payload(row)
         ids = _notice_targets(payload)
         if not ids:
             return None
-        # A held payload may have lost a target. Only its matching receipt
-        # can establish that this notice belongs to another message.
+        # A held payload may have lost a target. Never trust its IDs alone.
         if row["held_notice"] and not held_receipt_matches(db, project_id, payload):
+            if _separate_legacy_hold(db, project_id, row["event_id"], payload, ids, want):
+                continue
             return None
         if want.isdisjoint(ids):
             continue

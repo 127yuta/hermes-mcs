@@ -812,6 +812,48 @@ class SemanticRevival(unittest.TestCase):
                 self.db.execute("UPDATE notify_outbox SET state='pending',next_try=1 WHERE event_id=?", (notice,))
                 self.assertTrue(clear(first, [3, 1]))
 
+    def test_legacy_hold_requires_independent_arrival_and_thread_before_exclusion(self):
+        def arrival(*ids):
+            return self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": list(ids)})
+
+        with self.db:
+            self.db.executemany("INSERT INTO messages(message_id,project_id,parent_id) VALUES(?,1,?)",
+                                [(1, None), (2, 1), (3, None), (4, 1)])
+        old, mixed, sibling, other = arrival(1, 2), arrival(1, 2, 3), arrival(4), arrival(3)
+        for degraded in (False, True):
+            with self.subTest(degraded=degraded), self.db:
+                notice = self.add_bound_notice(old, degraded)
+                self.ledger.outbox_hold(notice, "policy_changed")
+                raw = self.db.execute("SELECT payload FROM notify_outbox WHERE event_id=?", (notice,)).fetchone()[0]
+                legacy = json.loads(raw)
+                del legacy["notice_text_hash"]
+                if degraded:
+                    del legacy["degraded_receipt_id"]
+                else:
+                    for key in ("notice_receipt_id", "summary_artifact_id", "summary_hash", "degraded"):
+                        del legacy[key]
+                    legacy.update(target_revision="c" * 64, policy_version="synthetic")
+
+                def check(edit, target, expected):
+                    self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?",
+                                    (json.dumps({**legacy, **edit}), notice))
+                    for strict in (False, True):
+                        self.assertEqual(semantic_notice.origin_event_id(
+                            self.db, 1, [target], for_revival=strict), expected)
+                    self.assertEqual(semantic_notice.delivery_hold_clear(
+                        self.db, 1, {1: old, 3: other, 4: sibling}[target], [target]), expected is not None)
+
+                for edit in ({"delivery_key": "0" * 64}, {"notice_text_hash": "e" * 64},
+                             {"src_event_id": mixed}, {"src_event_id": other}, {"src_event_id": notice}):
+                    check(edit, 3, None)
+                check({}, 1, None)
+                check({}, 4, None)
+                check({}, 3, other)
+                self.db.execute("UPDATE messages SET parent_id=3 WHERE message_id=1")
+                check({}, 3, None)
+                self.db.execute("UPDATE messages SET parent_id=NULL WHERE message_id=1")
+                check({}, 3, other)
+
     def test_held_receipt_database_errors_propagate(self):
         event = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
         notice = self.add_bound_notice(event)
