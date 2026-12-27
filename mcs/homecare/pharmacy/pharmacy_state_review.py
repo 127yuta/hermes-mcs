@@ -97,11 +97,13 @@ def _confirmation(row, values, method):
     return dict(scope, precision="minute" if "T" in when else "day" if when else "unknown")
 
 
-def _identify(row, patient, link):
+def _identify(row, patient, link, *, indexed):
     source = row["source"]
     # No text, observation or judgement survives a change of the patient's room association.
-    source["link"] = link
-    row["key"] = payload_hash([patient, source])
+    # The publication index already binds its key to this patient, source and link.
+    if not indexed or source.get("link") != link:
+        source["link"] = link
+        row["key"] = payload_hash([patient, source])
     row["version"] = 1
     row["confirmation"] = None
     row["needs_review"] = False
@@ -126,7 +128,8 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
         data["total"] += len(physical)
     data["items"].extend(physical)
     for row in data["items"]:
-        _identify(row, patient, links.get(row["source"]["row_key"], 0))
+        project = row["source"]["row_key"]
+        _identify(row, patient, links.get(project, 0), indexed=project in editions and "witness" not in row)
     # Include all currently accessible citations, even when the first page omits some. Changes to
     # another source, the care period or the effective day must invalidate the open comparison.
     periods = baselines.periods(db, patient) if head and data["items"] else []
@@ -233,6 +236,7 @@ def read(db, params, ctx):
     result.update(identity)
     if "archive" not in params and len(result["items"]) > 20:
         _first(result)
+    patient_state_sources.expand(result["items"])
     return result
 
 
@@ -297,6 +301,7 @@ def _brief(data):
         group["candidates"] = []
     data["pairs"] = [pair for pair in data["pairs"] if pair["pending"]]
     data["items"] = [row for row in data["items"] if row["key"] in used]
+    patient_state_sources.expand(data["items"])
     return data
 
 

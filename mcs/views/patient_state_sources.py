@@ -79,6 +79,24 @@ def _room(view, project, cfg):
             or len(result) != len(states["rows"]) or bool(evidence["unanalysed_posts"])}
 
 
+_COMPARISON = ("key", "item", "label", "subject", "state", "source_kind", "observed_day", "observed_from", "recorded_at")
+
+
+def _project(row):
+    # Only scalar comparison fields and source identifiers are shared. Quoted text and
+    # structured values stay encoded until the screen has selected the actual citations.
+    fields = {name: row[name] for name in _COMPARISON}
+    display = {k: v for k, v in row.items() if k not in fields and k != "source"}
+    return MappingProxyType(fields), MappingProxyType(row["source"].copy()), json.dumps(display, ensure_ascii=False)
+
+
+def expand(items):
+    """Restore display fields only for observations included in the authorized response."""
+    for row in items:
+        if (display := row.pop("_display", None)) is not None:
+            row.update(json.loads(display))
+
+
 @dataclass(frozen=True, slots=True)
 class _Index:
     """Immutable publication facts only. No confirmation, visibility decision or decoded record is shared."""
@@ -90,7 +108,7 @@ class _Index:
     edition: str
 
     def __deepcopy__(self, memo):
-        # reuse_projection copies the room. All nested index entries are strings, numbers or tuples.
+        # reuse_projection copies the room. Nested maps are read-only and contain only scalar values.
         return self
 
 
@@ -110,7 +128,7 @@ def _indexed_room(view, project, cfg, patient, link):
         key = row["key"] = payload_hash([patient, source])
         item, day = row["item"], row["observed_day"] or ""
         duplicate = key in rows
-        rows[key] = json.dumps(row, ensure_ascii=False)
+        rows[key] = _project(row)
         if duplicate:
             continue
         newest.append((day, row["recorded_at"] or 0, key))
@@ -189,10 +207,13 @@ def reports(view, projects, *, cfg, ledger_patient=None, link_heads=None, limit=
         elif limit and total > limit:
             selected, out["adjacent"] = _page(indexes, links, limit, references, confirmed)
         for index in indexes.values():
-            if selected is None:
-                items.extend(map(json.loads, index.rows.values()))
-            else:
-                items.extend(json.loads(index.rows[key]) for key in selected if key in index.rows)
+            rows = index.rows.values() if selected is None else (index.rows[k] for k in selected if k in index.rows)
+            for fields, source, display in rows:
+                row = fields.copy()
+                row.update(source=source.copy(), _display=display)
+                items.append(row)
+        if detail is not None:
+            expand(items)
     return out
 
 

@@ -167,12 +167,7 @@ def test_first_page_preserves_old_basis_unchecked_dates_and_changed_evidence(db,
     assert not _same_page(world, rooms)["changes"]
 
 
-def test_first_page_does_not_decode_every_post_for_one_check_or_witness(db, monkeypatch):
-    world = World(db)
-    _indexed(world, monkeypatch)
-    world.confirm(1, "2026-01-03T10:00", "3")
-    home_save(world, home_case(world))
-    world.posts.extend(observation(i, "2026-01-04") for i in range(2, 1001))
+def _count_decodes(monkeypatch):
     calls = []
     loads = sources.json.loads
 
@@ -181,9 +176,42 @@ def test_first_page_does_not_decode_every_post_for_one_check_or_witness(db, monk
         return loads(value)
 
     monkeypatch.setattr(sources, "json", SimpleNamespace(loads=decode, dumps=sources.json.dumps))
+    return calls
+
+
+def test_first_page_does_not_decode_every_post_for_one_check_or_witness(db, monkeypatch):
+    world = World(db)
+    _indexed(world, monkeypatch)
+    world.confirm(1, "2026-01-03T10:00", "3")
+    home_save(world, home_case(world))
+    world.posts.extend(observation(i, "2026-01-04") for i in range(2, 1001))
+    calls = _count_decodes(monkeypatch)
     for _ in range(2):
         calls.clear()
         data = world.read()
-        assert data["total"] == 1001 and 20 <= len(calls) <= 22
+        assert data["total"] == 1001 and len(data["items"]) == 21
+        assert len(calls) == sum("witness" not in row for row in data["items"]) == 20
     calls.clear()
     assert len(world.read(archive="1")["items"]) == 1001 and len(calls) == 1000
+
+
+def test_confirmed_archive_only_decodes_displayed_posts_and_old_disagreement(db, monkeypatch):
+    world = World(db)
+    _indexed(world, monkeypatch)
+    world.posts = [observation(i, f"2026-01-{max(1, i - 1):02}", text=f"合成の食事 {i}") for i in range(1, 32)]
+    for row in world.read(archive="1")["items"]:
+        value = "8" if row["source"]["message_id"] == 1 else "3"
+        world.write(row, "confirm", "self", conditions(row["observed_day"] + "T08:00", value))
+    expected = _same_page(world, [11])
+    assert len(expected["items"]) == 22 and sum(p["pending"] for p in expected["pairs"]) == 1
+    calls = _count_decodes(monkeypatch)
+    for _ in range(2):
+        calls.clear()
+        assert world.read() == expected and len(calls) == 22
+    calls.clear()
+    assert len(world.read(history="nutrition")["history"]) == 31 and not calls
+    ctx = SimpleNamespace(allowed=world.allowed, care_events=world.reader)
+    brief = dict(snapshot=world.snapshot)
+    review.supplement(db, ctx, world.patient, {"project_id": 11}, brief)
+    assert len(calls) == len(brief["state_comparison"]["items"]) == 3
+    assert "_display" not in str(brief) and "_display" not in str(expected)
