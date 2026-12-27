@@ -4,8 +4,8 @@ import stat
 import uuid
 
 from member_observations import disable_team
-from notify_card_state import mark_snapshot_dirty
 from safe_io import atomic_write
+from snapshot_generation import mark_snapshot_dirty
 
 
 def _marker(path):
