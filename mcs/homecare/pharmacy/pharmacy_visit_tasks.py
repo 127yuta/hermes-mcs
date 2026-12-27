@@ -165,8 +165,13 @@ def _save_tx(db, visit, values, *, actor, creating=False, expected_review=None):
         f"INSERT INTO pharmacy_visit_tasks(visit_id,{','.join(FIELDS)},actor_staff_id,at) "
         f"VALUES(?,{','.join('?' * len(FIELDS))},?,?)",
         (vid, *(tasks[k] for k in FIELDS), actor, now)).lastrowid
-    store.audit(db, actor, "pharmacy.visit-tasks.save", vid, {"revision": previous.get("task_revision")},
-                {"revision": revision, "patient_id": visit["patient_id"]})
+    # Only a real touch can bridge two visit versions. Initial tasks at creation never advance the visit.
+    before = {"revision": previous.get("task_revision")}
+    after = {"revision": revision, "patient_id": visit["patient_id"]}
+    if not creating:
+        before["version"] = visit["version"]
+        after["version"] = visit["version"] + 1
+    store.audit(db, actor, "pharmacy.visit-tasks.save", vid, before, after)
     return current
 
 

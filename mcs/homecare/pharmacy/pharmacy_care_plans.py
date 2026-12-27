@@ -10,6 +10,7 @@ import time
 import homecare_records as records
 import homecare_states
 import homecare_visits
+import pharmacy_plan_hearings as hearing
 from homecare_store import Conflict, audit
 from pharmacy_staff import require_pharmacist
 from mcs_util import positive
@@ -43,8 +44,13 @@ def _clean(values):
 
 
 def of_patient(db, patient_id):
-    return [dict(row) for row in db.execute(
+    rows = [dict(row) for row in db.execute(
         "SELECT * FROM pharmacy_care_plans WHERE patient_id=? ORDER BY created_at DESC", (patient_id,))]
+    review = hearing.checks(db, patient_id, rows)
+    for row in rows:
+        if row["plan_id"] in review:
+            row["hearing_review"] = review[row["plan_id"]]
+    return rows
 
 
 def current(db, patient_id):
@@ -134,10 +140,15 @@ def _save_draft(db, plan_id, values, expected_version, actor, *, revising, revie
     assignments = ",".join(f"{field}=?" for field in changed)
     db.execute(f"UPDATE pharmacy_care_plans SET {assignments},status='draft',version=version+1,updated_at=? "
                "WHERE plan_id=?", (*[cleaned[field] for field in changed], time.time(), plan_id))
+    after = {"status": "draft"} if revising else cleaned
+    if reviewed_fields:
+        removed = hearing.reviewed_removals(db, row, cleaned, changed)
+        if removed:
+            after["removed_hearing_uses"] = removed
     if revising:
-        audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, {"status": "draft"})
+        audit(db, actor, "care_plan.revise", plan_id, {"status": row["status"]}, after)
     else:
-        audit(db, actor, "care_plan.update", plan_id, None, cleaned)
+        audit(db, actor, "care_plan.update", plan_id, None, after)
     return get(db, plan_id)
 
 
@@ -154,6 +165,7 @@ def confirm_tx(db, registry, plan_id, *, expected_version, actor):
     row = versioned(db, plan_id, expected_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
+    hearing.require_current(db, row)
     now = time.time()
     db.execute("UPDATE pharmacy_care_plans SET status='confirmed',confirmed_by=?,confirmed_at=?,version=version+1,"
                "updated_at=? WHERE plan_id=?", (actor, now, now, plan_id))

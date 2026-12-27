@@ -5,6 +5,7 @@ let recordControlId = 0;
 // Drafts live only on the editing controls. A different tab, patient or screen must not silently lose them.
 const changedEditors = new Map(), changedField = new WeakMap();
 const editorLeaveDecisions = new WeakMap();
+const editorChanges = new WeakMap();
 // A dialog can be visually closed before its close event resolves the choice. A batch must not
 // send its next write during either part of the decision, even if the first receipt already arrived.
 async function editorCanContinue(control) {
@@ -38,6 +39,7 @@ function trackPageDraft(draft, dirty, label) {
 function trackEditor(control, dirty, label) {
   if (dirty) {
     if (!changedEditors.size) closedEditors?.observe(document.body, {childList: true, subtree: true});
+    editorChanges.set(control, (editorChanges.get(control) || 0) + 1);
     changedEditors.set(control, label);
   }
   else changedEditors.delete(control);
@@ -62,45 +64,81 @@ function focusChangedEditor(controls) {
   if (row?.hidden) row.previousElementSibling.querySelector(".hc-toggle").click();
   target.focus();
 }
-async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
+function discardEditorDrafts(controls) {
+  // Keep the owner, the unload guard and the form intact until every deletion has been acknowledged.
+  const discarded = new Set(controls);
+  for (const control of controls) {
+    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
+    for (const nested of control.detachedDrafts?.() || []) discarded.add(nested);
+  }
+  const pending = [];
+  for (const editor of discarded) {
+    const clearing = clearEditorDraft(editor, {leaving: true});
+    if (clearing !== undefined) pending.push(clearing);
+  }
+  return pending.length ? Promise.allSettled(pending).then(results =>
+    results.every(result => result.status === "fulfilled" && result.value === true)) : null;
+}
+async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true,
+  also = null, rechecksEditors = false, locking = false} = {}) {
   // A draft that saves by itself is in the ledger before anything is called unsaved.
   const settling = settleDrafts(root, () => null);
   if (settling) await settling;
+  if (!current()) return false;
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
   // Refreshing one record keeps drafts owned by other screens.
-  const drafts = reloading && root === document.body ? [...pageDrafts] : [];
+  const drafts = (reloading || locking) && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
+  // The choice covers these edits only. Typing and undoing a change is still a new edit.
+  const before = new Map(controls.map(control => [control, editorChanges.get(control)]));
+  const sameInput = () => root.isConnected && current() &&
+    controls.every(control => editorChanges.get(control) === before.get(control)) &&
+    (!also || editingControls(also).every(control => before.has(control)));
+  const added = () => editingControls(root).some(control => !before.has(control));
+  // Keep the current operator and patient until every late editor
+  // has been reviewed. A canceled second decision must not retire the original owner.
+  const reviewAdded = () => rechecksEditors &&
+    leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
   const review = reviewAction({
-    title: active ? "保存結果を確認しています" : "未保存の入力があります",
+    title: locking ? "職員を切り替えますか" : active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
-    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
-      reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
-        "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
-    accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+    description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
+      active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+      reloading ? "更新すると、ここでの入力は失われます。入力を残すには「戻る」を押してください。" :
+        "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
+    accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
+      reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);
-  let decision;
-  try {decision = await review;}
-  finally {
+  const earlier = controls.map(control => [control, changedEditors.get(control)]);
+  try {
+    if (!await review) {
+      focusChangedEditor(controls);
+      return false;
+    }
+    // The unlock belongs to this session. End it immediately, even when the draft store is offline.
+    if (locking) return current() && proceed();
+    if (!sameInput()) return false;
+    if (added()) return reviewAdded();
+    const pending = discardEditorDrafts(controls);
+    if (pending) {
+      const cleared = await pending;
+      if (!sameInput()) return false;
+      if (!cleared) {
+        focusChangedEditor(controls);
+        fail(new Error("一時保存の破棄を確認できませんでした。入力を残したまま移動を止めました。"));
+        return false;
+      }
+      if (added()) return reviewAdded();
+    }
+  } finally {
     for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);
   }
-  if (!decision) {
-    focusChangedEditor(controls);
-    return false;
-  }
-  if (!root.isConnected || !current()) return false;
-  const earlier = controls.map(control => [control, changedEditors.get(control)]);
-  // A single discard decision can cover separately keyed fields, such as the contact text.
-  const discarded = new Set(controls);
-  for (const control of controls) {
-    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
-    trackEditor(control, false);
-  }
-  for (const editor of discarded) clearEditorDraft(editor);
+  for (const control of controls) trackEditor(control, false);
   for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
   catch (error) {
@@ -135,7 +173,8 @@ function settleDrafts(root, proceed) {
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 
 function guardForm(form, label, onChange = null) {
-  const inputs = () => [...form.querySelectorAll("input, select, textarea")];
+  const inputs = () => [form, ...(form.detachedDrafts?.() || [])]
+    .flatMap(part => [...part.querySelectorAll("input, select, textarea")]);
   const value = input => input.type === "checkbox" || input.type === "radio" ? input.checked : input.value;
   const initial = new WeakMap();
   const reset = () => {
@@ -149,7 +188,8 @@ function guardForm(form, label, onChange = null) {
     // Partial numbers and dates can have visible input while the DOM still reports an empty value.
     const changed = inputs().filter(input => input.validity?.badInput ||
       (initial.has(input) ? initial.get(input) !== value(input) : value(input)));
-    const first = changed.find(input => !input.disabled && !input.closest("[hidden]")) || changed[0];
+    const first = changed.find(input => form.contains(input) && !input.disabled && !input.closest("[hidden]")) ||
+      (changed.length ? changed.find(input => form.contains(input)) || form.detachedFocus || form : null);
     trackEditor(form, Boolean(first), label);
     onChange?.(Boolean(first));
     if (first) {
@@ -325,6 +365,11 @@ function requiredField(input, required) {
   input.setAttribute("aria-required", String(Boolean(required)));
 }
 
+function carePeriodNeedsReview(patient) {
+  return !patient.care_started_on && Boolean(patient.first_visit_on && patient.care_ended_on &&
+    patient.first_visit_on > patient.care_ended_on);
+}
+
 function setFormRequirements(form, kind, keypersons, current = () => null) {
   const input = key => form.querySelector(`[name="${key}"]`);
   if (kind === "patient") {
@@ -341,8 +386,19 @@ function setFormRequirements(form, kind, keypersons, current = () => null) {
       birth.addEventListener("input", refreshAge);
       refreshAge();
     }
-    const first = current()?.first_visit_on;
-    if (first) input("care_started_on")?.parentNode.firstChild.append(el("span", `（空欄なら初回の訪問日 ${longDay(first)}）`, "field-age"));
+    const first = current()?.first_visit_on, start = input("care_started_on"), end = input("care_ended_on");
+    if (first && start) {
+      const hint = el("span", "", "field-age", {role: "status"});
+      start.parentNode.firstChild.append(hint);
+      const explain = () => {
+        const period = {first_visit_on: first, care_started_on: start.value, care_ended_on: end?.value};
+        hint.textContent = carePeriodNeedsReview(period) ? `（要確認　初回の訪問日 ${longDay(first)} は終了日より後です）` :
+          `（空欄なら初回の訪問日 ${longDay(first)}）`;
+      };
+      start.addEventListener("input", explain);
+      end?.addEventListener("input", explain);
+      explain();
+    }
     const sync = () => {
       requiredField(input("phone"), contact.value === "patient" && !current()?.awaiting_phone);
       requiredField(input("contact_phone"), ["facility", "other"].includes(contact.value));
@@ -549,10 +605,11 @@ function formProblems(form, jump = null) {
       }
     }
   });
-  function show(problems) {
+  function show(problems, {focus = true, jump: open} = {}) {
     clear();
     if (!problems.length) return false;
-    for (const {input, text, prefix = "", focusWhenDisabled} of problems) {
+    for (const problem of problems) {
+      const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
       // one target so fixing it leaves neither a stale link nor an orphaned hint.
       const existing = marked.get(input);
@@ -573,6 +630,7 @@ function formProblems(form, jump = null) {
       const section = tab && document.getElementById(tab)?.textContent;
       const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
+        if (open) return open(problem, link);
         const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
         revealEditorField(target);
         target.focus({preventScroll: true});
@@ -582,7 +640,7 @@ function formProblems(form, jump = null) {
       list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
-    summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
+    if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
   return {summary, clear, unmark, show};

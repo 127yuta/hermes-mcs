@@ -1,4 +1,5 @@
 """合成の薬の言及を照合し、根拠の版と人の判断を別々に検証する。"""
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -223,3 +224,207 @@ def test_a_missing_strength_is_not_a_confirmed_match_or_a_different_strength(act
     refs = drug_reconciliation.medicine_references(None, [line])
     pair = drug_reconciliation.compare_medicine(None, "合成薬A錠", refs)
     assert source._reason({"action": action}, pair, "2026-01-02") == "strength_unknown"
+
+
+def test_unknown_date_does_not_select_the_course_on_the_posting_day(monkeypatch):
+    medicine = dict(name="合成薬Ａ錠5mg", mark="period", route="", dose="", drug_code="",
+                    start="2026-01-01", end="2026-01-07")
+    earlier = dict(medicine, start="2025-12-01", end="2025-12-07")
+    posts = [dict(mention(**args), message_id=mid, posted_at_ts=1767337200, source_artifact_id=mid + 50)
+             for mid, args in enumerate([dict(action="stop"), dict(action="start", event_time="先週")], 1)]
+    monkeypatch.setattr(drug_map, "active_dictionary", lambda *_: (None, "inactive"))
+    monkeypatch.setattr(source, "source_bindings", lambda db, pairs: ["bound"] * len(pairs))
+    monkeypatch.setattr(drug_timeline, "timeline", lambda *a, **kw: {
+        "items": posts, "next_cursor": None, "coverage": {"history_complete": True}})
+    data = source.mentions(SimpleNamespace(db=None), [11], cfg={}, since_day="2026-01-01", lines=[earlier, medicine])
+    assert not data["items"]
+    unknown, relative = data["held"]
+    for item in (unknown, relative):
+        assert item["reason"] == "time_unknown" and item["event_day"] is None
+        assert item["matches"] == [earlier, medicine]
+
+
+def _publish_mentions(store, patient, quotes, action):
+    import semantic_testkit as sk
+
+    visit = "訪問しました。"
+
+    def answer(prompt):
+        text = sk.wire_prompt_text(prompt)
+        if "要約器" in text:
+            return sk._summary_from_facts(text)
+        facts = [dict(sk._med_fact(name, quote, action), epistemic="reported", valid_time="current",
+                      event_time="2026-01-02", patient_context=dict(category="medication_management", text=quote,
+                      details=[dict(key="drug_name", value=name, evidence=quote)])) for name, quote in quotes]
+        facts.append(dict(statement=visit, kind="care_event", subject_role="patient", polarity="affirmed",
+                          workflow_status="performed", epistemic="reported", importance="T1", evidence_quote=visit))
+        return sk.facts_llm(facts, {"medication": "multiple", "care_event": "one"})(prompt)
+
+    class WithVisit(sk._PassJev):
+        def evaluate(self, state, questions, deadline):
+            result = super().evaluate(state, questions, deadline)
+            if "has_care_event" in result["answers"]:
+                result["answers"]["has_care_event"]["choice"] = "present"
+            return result
+
+    body = "".join(text for _, text in quotes) + visit
+    patient.messages = [sk._message(1, body=body, posted_at="2026-01-03T12:00:00+09:00")]
+    store.save_patient(patient, notify={"source": "unread"}, semantic=True)
+    assert sk._drain(store, llm=answer, jev=WithVisit())["done"] == 1
+    return body
+
+
+def test_route_review_uses_the_published_facts_own_quote_before_strength(tmp_path):
+    import semantic_testkit as sk
+    from test_drug_timeline import view_of
+
+    first, second = "合成薬Ａ錠10mg", "合成薬Ｂ錠10mg"
+    quotes = [(first, first + "の内服に変更。"), (second, second + "に変更。")]
+    with closing(sk._ledger(tmp_path)) as store:
+        _publish_mentions(store, sk._patient(store), quotes, "change")
+        cfg, view = sk._canonical_cfg(), view_of(store)
+        before = store.db.total_changes
+        page = drug_timeline.timeline(view, 1, cfg=cfg)
+        assert len(page["items"]) == 2
+        assert all(item["change"]["implementation"] == "performed_report" and "route" not in item["mention"]
+                   for item in page["items"])
+        lines = [dict(name=name.replace("10mg", "5mg"), mark="period", route="", dose="", drug_code="",
+                      start="2026-01-01", end="2026-01-07") for name, _ in quotes]
+        data = source.mentions(view, [1], cfg=cfg, since_day="2026-01-01", lines=lines)
+        assert [(r["name"], r["reason"]) for r in data["held"]] == [(first, "route_unknown")]
+        assert [(r["name"], r["reason"]) for r in data["items"]] == [(second, "surface")]
+        assert store.db.total_changes == before
+
+
+def test_route_on_a_regular_extraction_does_not_establish_performance(tmp_path):
+    import extract_validation
+    from common_testkit import make_ledger
+    from test_drug_timeline import current, view_of
+
+    body = "本人はキラナを開始し服用しています。"
+    med = dict(name="キラナ", evidence=body, route="oral", status="current", subject="patient", negated=False, action="start")
+    with closing(make_ledger(tmp_path)) as store:
+        store.ensure_patient(1)
+        current(store, 1, extract_validation.validate({"meds": [med]}, body)["meds"])
+        view = view_of(store)
+        item, = drug_timeline.timeline(view, 1)["items"]
+        assert item["mention"]["route"] == "oral" and item["change"]["implementation"] == "not_established"
+        data = source.mentions(view, [1], cfg={}, since_day="2026-01-01", lines=[])
+        assert data["items"] == data["held"] == []
+
+
+def test_route_review_does_not_borrow_or_infer_an_administration():
+    name = "合成薬Ａ注射液"
+    fact = dict(name=name, validation_status="verified", name_state="grounded")
+    for text in (name + "を変更。", name + "は内服ではありません。", name + "を変更、合成薬Ｂを内服。"):
+        assert not source._route_mentioned(dict(fact, evidence_quotes=[text]))
+    assert source._route_mentioned(dict(fact, evidence_quotes=[name + "を皮下注射。"]))
+    assert not source._route_mentioned(dict(fact, evidence_quotes=[name + "を皮下注射。"], validation_status="unverified"))
+
+
+def test_explicit_route_comparison_does_not_override_missing_prescription_route():
+    med = dict(name="合成薬Ａ錠10mg", route="intravenous", action="start")
+    for strength, route, expected in (("5mg", "", "route_unknown"), ("10mg", "", "route_unknown"),
+                                      ("10mg", "intravenous", None), ("10mg", "intramuscular", "route")):
+        medicine = dict(name="合成薬Ａ錠" + strength, route=route, dose="", mark="period",
+                        start="2026-01-01", end="2026-01-07")
+        refs = drug_reconciliation.medicine_references(None, [medicine])
+        matches = drug_reconciliation.compare_medicine(None, med["name"], refs)
+        assert source._reason(med, matches, "2026-01-02") == expected
+
+
+def test_verified_started_course_reaches_review_without_turning_into_a_prescription(tmp_path):
+    import ledger
+    import mcs_view
+    import semantic_testkit as sk
+
+    first, second = "合成薬Ａ錠5mg", "合成薬Ｂ錠5mg"
+    cfg = sk._canonical_cfg()
+    with closing(sk._ledger(tmp_path)) as store, closing(kit.connect(tmp_path / "home.db")) as db:
+        person = sk._patient(store)
+        actor, patient = kit.staff_and_patient(db)
+        homecare_links.link(db, patient, 1, actor=actor)
+        lines = [dict(line(name, rp_no=i, days=7, single="1"), drug_code=f"69000000{i}")
+                 for i, name in enumerate((first, second), 1)]
+        ident = rx.create(db, dict(patient_id=patient, issued_on="2026-01-01", lines=lines), actor=actor)["prescription_id"]
+        original = rx.prescription(db, ident)
+
+        def read(selected, reader, **options):
+            assert selected == patient
+            return reader(view, [1], cfg=cfg, **options)
+
+        context = dict(registry=kit.REGISTRY, allowed={1}, care_events=SimpleNamespace(patient_read=read),
+                       actor_context=dict(auth_method="session", staff_id=actor, resident=True))
+
+        def fetch(**params):
+            return homecare_api.read(db, "pharmacy/matching", dict(patient=patient, **params), **context)
+
+        def save(key):
+            body = dict(actor=actor, patient_id=patient, key=key, outcome="ledger")
+            homecare_api.write(db, "pharmacy/matching.review", body, **context)
+
+        for i, (days, dose) in enumerate([("２日分", "2錠"), ("３日分", "1錠"), ("７日分", "1錠")]):
+            quotes = [(first, first + "を" + days + "で開始しました。"), (second, second + "を1回" + dose + "で開始しました。")]
+            text = _publish_mentions(store, person, quotes, "start")
+            snapshot = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / f"snapshot-{i}"))
+            with closing(mcs_view.View(snapshot)) as view:
+                page = drug_timeline.timeline(view, 1, cfg=cfg)
+                assert len(page["items"]) == 2
+                assert all(item["mention"]["validation_status"] == "verified" for item in page["items"])
+                before = db.total_changes
+                result = fetch()
+                assert not result["held"] and before == db.total_changes
+                if not i:
+                    by_reason = {row["reason"]: row for row in result["items"]}
+                    assert set(by_reason) == {"dose", "days"}
+                    day, amount = by_reason["days"], by_reason["dose"]
+                    assert (day["name"], day["days"], day["matches"][0]["days"]) == (first, "２日分", 7)
+                    assert (amount["name"], amount["dose"], amount["matches"][0]["dose"]) == (second, "2錠", "1錠")
+                    key = day["key"]
+                    assert text in fetch(key=key)["original"]["body_text"]
+                    context["allowed"] = {2}
+                    with pytest.raises(ValueError, match="project_not_allowed"):
+                        fetch(key=key)
+                    with pytest.raises(ValueError, match="project_not_allowed"):
+                        save(key)
+                    context["allowed"] = {1}
+                    save(key)
+                    assert next(r for r in fetch()["items"] if r["key"] == key)["decision"] == "ledger"
+                else:
+                    with pytest.raises(ValueError, match="version_conflict"):
+                        fetch(key=key)
+                    with pytest.raises(ValueError, match="version_conflict"):
+                        save(key)
+                    if i == 1:
+                        changed, = result["items"]
+                        assert (changed["days"], changed["decision"], changed["recheck"]) == ("３日分", None, "source")
+                    else:
+                        assert result["items"] == []
+                assert rx.prescription(db, ident) == original
+
+
+@pytest.mark.parametrize("tail", [
+    "を1日2錠で開始", "を2錠で開始", "は2日分残っています", "を2日分ではなく7日分で開始",
+    "を7日分から2日分に変更", "を１回０錠で開始", "を2日分程度で開始",
+])
+def test_uncertain_amount_cannot_be_assumed_to_be_a_single_dose_or_prescribed_days(tail):
+    name = "合成薬Ａ錠5mg"
+    med = dict(name=name, action="start", validation_status="verified", name_state="grounded", evidence_quotes=[name + tail])
+    line = dict(name=name, dose="1錠", days=7, mark="period", route="", start="2026-01-01", end="2026-01-07")
+    matches = drug_reconciliation.compare_medicine(None, name, drug_reconciliation.medicine_references(None, [line]))
+    found = source._course_mention(med)
+    assert not found.get("dose") and not found.get("days")
+    assert source._reason(found, matches, "2026-01-02") == "details_unknown"
+
+
+def test_verified_quantity_stays_with_one_drug_and_does_not_override_an_existing_field():
+    name = "合成薬Ａ錠5mg"
+    fact = dict(name=name, action="start", validation_status="verified", name_state="grounded", quantity="３日分")
+    other = name + "を開始。合成薬Ｂ錠5mgを３日分で開始。"
+    own = name + "を１回２錠を３日分で開始。"
+    for med in (dict(fact, evidence_quotes=[other]), dict(fact, evidence_quotes=[own], validation_status="unverified"),
+                dict(fact, evidence_quotes=[own], dose="１錠"), dict(fact, evidence_quotes=[own], name_state="ambiguous")):
+        assert source._course_mention(med) == med
+    assert source._course_mention(dict(fact, evidence_quotes=[own, name + "を４日分で開始。"]))["course_unknown"]
+    found = source._course_mention(dict(fact, evidence_quotes=[own]))
+    assert (found["dose"], found["days"]) == ("２錠", "３日分")

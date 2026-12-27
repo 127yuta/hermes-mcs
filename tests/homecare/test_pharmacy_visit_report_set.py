@@ -12,6 +12,7 @@ import pharmacy_copy as copying
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report_set as report_set
 from homecare_document_context import ContextError
+from homecare_document_contract import ContractError
 from homecare_store import Conflict
 from test_pharmacy_visit_report import REGISTRY, TODAY, World
 
@@ -37,6 +38,10 @@ def contact_of(world, organization_id):
 def both(world):
     return [{"organization_id": world.physician, "contact_id": None, "relation": "physician"},
             {"organization_id": world.manager, "contact_id": contact_of(world, world.manager), "relation": "caremanager"}]
+
+
+def transfer(recipient, shown):
+    return dict(recipient, retarget={key: shown[key] for key in ("document_id", "version")})
 
 
 def done_record(world, **visit):
@@ -202,7 +207,8 @@ def test_a_successor_in_the_same_office_takes_over_the_draft(world):
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
     manager = next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
     assert manager["document"]["retarget"] and not manager["former"]
-    again = prepare(world, record)  # both() は今の結びつきの後任を宛先にする
+    doctor, successor = both(world)
+    again = prepare(world, record, [doctor, transfer(successor, manager["document"])])
     assert states(again)["caremanager"] == "regenerated" and count(world) == 2
     assert document_of(again, "caremanager") == document_of(first, "caremanager")
     assert documents.row(world.db, document_of(again, "caremanager"))["recipient_contact_id"] == newer
@@ -496,6 +502,47 @@ def write(world, op, body, *, allowed=None, context=None):
                               allowed=allowed, actor_context=context)["record"]
 
 
+def test_retarget_requires_the_displayed_draft_even_when_a_second_writer_edits_it(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    record = done_record(world)
+    prepare(world, record, recipients=both(world)[1:])
+    former = contact_of(world, world.manager)
+    successor = succeed(world, world.manager)
+    op = "pharmacy/visit-report.prepare"
+    request = request_for(world, record)
+    doctor, manager = request["recipients"]
+
+    def displayed():
+        data = homecare_api.read(world.db, "pharmacy/visit-report-materials",
+                                 {"record_id": record["record_id"]}, registry=REGISTRY)
+        return next(e["document"] for e in data["recipients"] if e["relation"] == "caremanager")
+
+    old = displayed()
+    did = old["document_id"]
+    second = homecare_records.create(world.db, "staff", {"name": "合成 交代", "qualifications": ["pharmacy.pharmacist"]},
+                                     actor=world.pharmacist, registry=REGISTRY)["staff_id"]
+    with homecare_store.transaction(world.db):
+        documents.save_draft_tx(world.db, REGISTRY, did, {"key_message": "合成の変更後の文"},
+                                expected_version=old["version"], actor=second)
+    latest = displayed()
+    assert latest["version"] > old["version"] and latest["key_message"] == "合成の変更後の文"
+    before = versions(world)
+    for selected in (manager, transfer(manager, old), transfer(manager, dict(latest, document_id=did + 1))):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(world, op, dict(request, recipients=[doctor, selected]))
+        assert count(world) == 1 and versions(world) == before
+        assert documents.row(world.db, did)["recipient_contact_id"] == former
+    invalid = transfer(manager, dict(latest, version=True))
+    with pytest.raises(homecare_records.InvalidFields):
+        write(world, op, dict(request, recipients=[invalid]))
+    reviewed = dict(request, recipients=[doctor, transfer(manager, latest)])
+    assert states(write(world, op, reviewed)) == {"physician": "created", "caremanager": "regenerated"}
+    assert documents.row(world.db, did)["recipient_contact_id"] == successor
+    assert displayed()["key_message"] == "合成の変更後の文"
+    with pytest.raises(Conflict, match="version_conflict"):
+        write(world, op, reviewed)
+
+
 def test_switch_only_controls_new_drafts(world, monkeypatch):
     monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
     setting = "pharmacy.report.document_form"
@@ -616,3 +663,78 @@ def test_materials_list_preparation_changes_since_the_previous_visit_only_for_re
     # 書面には入らない: 作った下書きの値に調剤方法の変更の欄は無い。
     document = documents.get(world.db, REGISTRY, prepare(world, later)["results"][0]["document_id"], today=TODAY)
     assert not any("prep" in item for item in document["values"])
+
+
+def test_each_recipient_confirms_the_current_period_and_exclusions_before_the_report_is_frozen(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    world.record(world.visit("2026-12-01"))
+    earlier = world.record(world.visit("2026-12-07"), confirm=False)
+    first = str(world.rx("2026-12-02")["prescription_id"])
+    world.rx("2026-12-09")
+    record = done_record(world)
+    period = report_set.materials(world.db, REGISTRY, record["record_id"])["prescriptions"]
+    assert period["previous_visit_on"] == "2026-12-01" and period["previous_done_on"] == "2026-12-07"
+    assert [row["issued_on"] for row in period["items"]] == ["2026-12-02", "2026-12-09"]
+    made = prepare(world, record)
+    doctor, manager = [world.get({"document_id": document_of(made, key)}) for key in ("physician", "caremanager")]
+
+    def confirm(doc, notice=None):
+        return write(world, "document.confirm", {"id": doc["document_id"], "expected_version": doc["version"],
+                                                 "expected_digest": doc["digest"], "expected_notice": notice})
+
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(doctor)
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(manager, doctor["digest"])
+    world.save(doctor, {"prescription_excluded": [first]})
+    edited = world.get(doctor)
+    with pytest.raises(ContextError, match="selection_changed"):
+        confirm(edited, edited["digest"])
+    fresh = world.generate(edited)
+    with pytest.raises(ContractError, match="check_required"):
+        confirm(fresh, doctor["digest"])
+    approved = confirm(fresh, fresh["digest"])
+    assert confirm(fresh, fresh["digest"]) == approved
+    assert approved["values"]["prescription_excluded"] == [first]
+    assert not world.get(manager)["values"].get("prescription_excluded")
+    with homecare_store.transaction(world.db):
+        records_reports.confirm_tx(world.db, REGISTRY, earlier["record_id"], expected_version=earlier["version"],
+                                   actor=world.pharmacist)
+    with pytest.raises(Conflict, match="version_conflict"):
+        confirm(manager, manager["digest"])
+    assert "evidence_corrected" in world.get(manager)["problems"]
+    assert world.confirm(world.generate(manager))["status"] == "confirmed"
+    assert world.get(approved)["header"] == approved["header"]
+    assert "evidence_corrected" in world.get(approved)["problems"]
+
+
+def test_a_quote_for_a_former_contact_must_be_removed_before_retargeting(db, monkeypatch):
+    from test_pharmacy_reuse import choice, reports, save
+
+    world, args, drafts = reports(db, monkeypatch)
+    actor, _, visit, _ = args
+    record = db.execute("SELECT record_id,visit_id FROM pharmacy_visit_records WHERE visit_id=?", (visit,)).fetchone()
+    selected = save(db, choice(db, args, "care_manager"))
+    current = world.get(drafts[1])
+    key = current["document_id"]
+    successor = succeed(world, world.manager)
+
+    def manager():
+        shown = report_set.materials(db, REGISTRY, record["record_id"], today=TODAY)
+        return next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
+
+    old = manager()
+    assert old["document"]["remove_references_first"] and not old["selected"]
+    assert not old["document"].get("retarget") and not old["document"]["key_message"]
+    with pytest.raises(Conflict, match="version_conflict"):
+        prepare(world, record, recipients=[transfer(both(world)[1], old["document"])])
+    assert documents.row(db, key)["recipient_contact_id"] != successor
+    assert states(prepare(world, record, recipients=both(world)[:1])) == {"physician": "kept"}
+    with homecare_store.transaction(db):
+        documents.save_draft_tx(db, REGISTRY, key, {"key_message": ""}, expected_version=current["version"],
+                                actor=actor, removed_hearing_uses=[selected["use_id"]])
+    assert manager()["document"]["retarget"]
+    updated = transfer(both(world)[1], manager()["document"])
+    assert states(prepare(world, record, recipients=[updated])) == {"caremanager": "regenerated"}
+    assert documents.row(db, key)["recipient_contact_id"] == successor
+    assert not world.get(current)["values"].get("key_message")

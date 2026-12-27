@@ -36,8 +36,8 @@ function checkElectronicHistory() {
   const other = (form, dosage) => ({drug_name: "合成薬丙", direction: {form}, dosage});
   const prn = {...other("2", {amount: "0.25", unit: "g"}), times: 3, total_quantity: 0.75, total_unit: "g"};
   assert.match(label(prn, 0), /1回量 0\.25g.*総量 0\.75g.*頓服.*3回分/);
-  assert.match(label(other("4", {amount: "3", unit: "mL"}), 0), /総量 3mL.*内服滴剤/);
-  assert.match(label(other("6", {amount: "2", unit: "本"}), 0), /総量 2本.*医療材料/);
+  assert.match(label(other("4", {amount: "3", unit: "mL"}), 0), /全量 3mL.*内服滴剤/);
+  assert.match(label(other("6", {amount: "2", unit: "本"}), 0), /全量 2本.*医療材料/);
   assert.doesNotMatch(content(table([other("1", {}), other("2", null)])), /undefined|NaN|null/);
 }
 
@@ -504,6 +504,10 @@ async function checkPrescriptionCarryInstructions() {
       h.type(form, entry.code, rp.inputs.usage);
       h.press(form, "Enter");
       await settle();
+      if (!rp.inputs.form.value) {
+        assert.equal(rp.values().direction.code, "");
+        h.press(form, "ArrowDown"); h.press(form, "Enter");
+      }
       assert.equal(rp.values().direction.code, entry.code);
     };
     const blocked = (form, rp) => {
@@ -735,7 +739,7 @@ async function checkPrescriptionKindDecision() {
       assert.equal(group.kind, kind);
       assert.equal(group.values().direction.form, key);
       assert.equal(group.values().kind_source, "manual");
-      const label = key === "1" ? "1日量" : key === "2" ? "1回量" : "総量";
+      const label = key === "1" ? "1日量" : key === "2" ? "1回量" : "全量";
       assert.ok(basis.getAttribute("aria-label").endsWith(label), key);
     }
     // The medicine master has a billing form. It never sets the prescribed form.

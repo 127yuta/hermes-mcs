@@ -123,13 +123,29 @@ function contactForm(patient, data, {thread = null, notice = null, reload, curre
   const contactIdentity = [id, patient.version, last ? "continue" : "new",
     thread?.thread_id, last?.contact_id, notice?.notice_id, notice?.visit_id];
   input("contacted_at").setAttribute("data-draft-clock", "");
+  // Each recipient and purpose owns a different draft. Keep a single editor per key until the
+  // containing form is closed, so discarding the form can also clear its off-screen text.
+  const messages = new Map();
+  const messageOwner = () => {
+    const allowed = careScopeGuard(), {patient, mode, csrf} = hc, level = hc.meta?.write_level;
+    return () => allowed() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf && level === hc.meta?.write_level;
+  };
+  let owner = messageOwner();
+  form.detachedDrafts = () => [...messages.values()].filter(box => box !== text.firstElementChild)
+    .map(box => box.querySelector(".work-fields"));
+  form.detachedFocus = input("recipient");
   const reset = guardForm(form, label);
   bindEditorDraft(form, ["patientContact", ...contactIdentity]);
   for (const key of ["recipient", "purpose", "direction", "result"]) input(key)?.setAttribute("data-draft-change", "");
   const showRecipient = () => {
-    const person = recipient(), box = person && contactText(id, person, purpose());
-    if (box) bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
-      purpose(), person.kind, person.id]);
+    if (!owner()) {messages.clear(); owner = messageOwner();}
+    const person = recipient(), key = person && JSON.stringify([purpose(), person.kind, person.id]);
+    const box = person && (messages.get(key) || contactText(id, person, purpose()));
+    if (box && !messages.has(key)) {
+      messages.set(key, box);
+      bindEditorDraft(box.querySelector(".work-fields"), ["contactMessage", ...contactIdentity,
+        purpose(), person.kind, person.id]);
+    }
     phone.replaceChildren(...(person ? [withPhone(person.name, person.phone), ...(person.hours ? [el("p", person.hours, "hc-quiet")] : [])] : []));
     text.replaceChildren(...(box ? [box] : []));
     reset.compare();
@@ -198,12 +214,20 @@ function contactReader(label, build, {current, saved}) {
   return add;
 }
 
-function contactAdder(label, patient, {threadId = null, notice = null, current, saved}) {
+function currentFollowup(thread, threadId, contactId) {
+  return Number.isSafeInteger(contactId) && thread?.open && thread.thread_id === threadId && thread.last_id === contactId &&
+    thread.rows.some(row => row.contact_id === contactId && row.thread_id === threadId && !row.reversed);
+}
+function changedFollowup() {
+  return el("p", "折返しの記録が変わりました。作業を読み直してください。", "state-note", {role: "alert"});
+}
+function contactAdder(label, patient, {threadId = null, expectedLastId = null, notice = null, current, saved}) {
   return contactReader(label, async reload => {
     const data = await readContacts(patient.patient_id);
     // The matter already begun for this notice goes on, instead of a second one beside it.
     const thread = data.items.find(item => item.last_id && (threadId ? item.thread_id === threadId :
       notice && item.open && item.rows[0].notice_key === notice.notice_id)) || null;
+    if (expectedLastId !== null && !currentFollowup(thread, threadId, expectedLastId)) return changedFollowup();
     return contactForm(patient, data, {thread, notice, current, reload});
   }, {current, saved});
 }
@@ -340,6 +364,11 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
       visit && api("hc/visits", {patient: visit.patient_id, visit: visit.visit_id})]);
     const row = visit && read?.items?.find(item => item.visit_id === visit.visit_id);
     if (visit && !row || fixed && row.version !== visit.version) throw new Error(HC_ERRORS.version_conflict);
+    if (visit?.thread_id && visit.contact_id) {
+      const thread = data.items.find(item => item.thread_id === visit.thread_id);
+      if (!currentFollowup(thread, visit.thread_id, visit.contact_id) ||
+          visitContactRows(row, data).find(item => !item.reversed)?.contact_id !== visit.contact_id) return changedFollowup();
+    }
     if (round || writable && row.status === "planned") {
       return visitContactForm({visit: row && {...row, patient_name: visit.patient_name}, round}, data, {fixed, onSaved, reload, current});
     }
@@ -504,7 +533,7 @@ function contactFollowups(screenSignal, read = api) {
     } else if (canWriteNonclinical()) {
       const current = () => line.isConnected;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
-        contactAdder("続きを記録", patient, {threadId: row.thread_id, current, saved: async () => {
+        contactAdder("続きを記録", patient, {threadId: row.thread_id, expectedLastId: row.contact_id, current, saved: async () => {
           await box.reread();
           const keep = box.querySelector(".draft-refresh");
           if (keep && document.activeElement === add.button) focusReadingStart(keep.querySelector("button"), keep);
@@ -557,66 +586,4 @@ function contactHistory(rows, open = false) {
       `記録　${row.actor_name}`, row.reversed && `取消し（${row.reversed.reason}）`].filter(Boolean).join("　"))));
   }
   return el("details", null, "hc-expand", {open}, el("summary", `履歴（${rows.length}件）`), list);
-}
-
-// The patient's page: every matter with its records, the ones without a reply first.
-function patientContactsCard(patient, sheetCurrent) {
-  const id = patient.patient_id, body = el("div"), current = () => sheetCurrent() && hc.patient === id;
-  let turn = 0;
-  async function load() {
-    const seq = ++turn;
-    if (!body.childElementCount) body.append(el("p", "連絡の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
-    let data = null, problem = null;
-    try {data = await readContacts(id);} catch (error) {problem = error;}
-    if (seq !== turn || !current()) return;
-    if (patientScopeDenied(problem)) return invalidatePatient();
-    if (problem) {
-      redrawContacts(body, ".ledger-entry", [readProblem("連絡の記録を読み込めませんでした。", problem, load)], () => body.querySelector("button"));
-      return;
-    }
-    const nodes = data.items.map(entry);
-    if (canWriteNonclinical()) {
-      const add = contactAdder("連絡を記録", patient, {current, saved: load});
-      nodes.unshift(add.button, add.area);
-    }
-    if (!data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
-    if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
-    redrawContacts(body, ".ledger-entry", nodes, () => body.querySelector("button"));
-  }
-  function entry(item) {
-    const last = item.rows.find(row => row.contact_id === item.last_id), shown = last || item.rows[0];
-    const node = el("article", null, "ledger-entry", el("h4", null, "", el("span", contactMatter(shown)),
-      item.open ? chip("返事の記録なし", "warn") : null, last ? null : chip("取消し")));
-    if (last) {
-      node.append(kv([["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`], ["決まったこと", last.decision_label],
-        ["次の担当", item.open || last.next_staff_id ? contactStaff(last) : ""], ["期限", contactDue(last)], ["メモ", last.memo]]));
-      if (item.settled) node.append(el("p", last.inquiry_id && !last.notice_key ? "提案・照会を取り下げたため、終わりました。" :
-        "元のお知らせが台帳の変更で消えたため、終わりました。", "hc-quiet"));
-      if (item.visit_over) node.append(el("p", "訪問の予定が終わりました。", "hc-quiet"));
-      if (canWriteNonclinical()) {
-        const add = item.of_visit && !item.visit_over ?
-          visitContactAdder({visit: {visit_id: last.visit_id, patient_id: id, patient_name: patient.name, status: "planned"}}, {label: "続きを記録", current, saved: load}) :
-          contactAdder("続きを記録", patient, {threadId: item.thread_id, current, saved: load});
-        // The pressed button is off while it saves, so focus waits on the result until the matter is drawn again.
-        // A reader who has moved on is left alone.
-        const actions = recordActions(`${shown.purpose_label}の操作`, () => {
-          if (document.activeElement === document.body || actions.box.contains(document.activeElement)) actions.message.focus({preventScroll: true});
-          return load();
-        });
-        actions.controls.append(add.button, el("button", "最後の記録を取り消す", "text-button", {type: "button", onclick: () => actions.submit({
-          op: "contact.reverse", body: reason => ({id: last.contact_id, reason}),
-          review: {title: "最後の記録を取り消しますか", accept: "取り消す", ...(last.about ? {description:
-            `${last.about.call_size > 1 ? `同じ連絡の${last.about.call_size}人分をまとめて取り消します。` : ""}連絡済みの印も直します。動かした日時や中止した予定は元に戻りません。`} : {}), reason: {label: "理由（必須・200文字まで）", limit: 200},
-            fields: [patientRef(patient), ["用件", last.purpose_label], ["相手", last.recipient_name], ["結果", `${last.result_label}　${contactWhen(last)}`]]},
-          verify: ({record}) => record?.reverses_id === last.contact_id && record.patient_id === id,
-          saved: "記録を取り消しました。"}, {guard: contactGuard(id, current)})}));
-        node.append(actions.box, add.area);
-        Object.assign(node, {threadId: item.thread_id, resume: add.button});
-      }
-    }
-    node.append(contactHistory(item.rows));
-    return node;
-  }
-  void load();
-  return card("連絡の記録", [body]);
 }

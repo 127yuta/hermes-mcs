@@ -1,0 +1,15 @@
+{
+  "category": "changed",
+  "title": "小さなQRを必要な分だけ撮り足せます",
+  "summary": "処方の読み取りで、今回の写真に写った数と、これまでに読み取れた数を分けて表示します。撮り足す位置が分かり、カメラを使えないときは同じ画面で写真を選べます。",
+  "upgrade": "QRの読み取りは初期設定で無効です。カメラは「コードを撮る」を選んだときに起動します。",
+  "details": [
+    "入力を開始できたか分からないときは、対象の処方を保ったまま開始結果を確認できます。",
+    "患者・職員・閲覧範囲が変わった場合は、後から届いた結果を新しい画面に表示しません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/homecare.css"
+  ]
+}

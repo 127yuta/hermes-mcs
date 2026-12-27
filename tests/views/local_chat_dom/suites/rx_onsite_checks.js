@@ -1,0 +1,387 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {sandbox, document, content, settle, button} = require("../runtime");
+const {whenPharmacy, collected} = require("../registry");
+const {visitParts} = require("./visit_parts");
+
+async function withVisit(check) {
+  const hc = vm.runInContext("hc", sandbox), previous = {...hc}, api = sandbox.api;
+  const patient = {patient_id: 5, name: "合成 患者"};
+  const visit = {patient_id: 5, staff_id: 3, visit_id: 4, visit_date: "2026-12-01", kind: "pharmacy.home_visit",
+    status: "planned", version: 1};
+  const item = {source: "observation", day: "2026-11-05", title: "寝室の予備袋", methods: ["physical"],
+    physical: true, key: "a", version: 0, revision: "a", reason: "場所の確認"};
+  const data = {visit, items: [item, {...item, key: "b", physical: false, title: "同席できる日", methods: ["undecided"]},
+    {...item, key: "c", physical: false, title: "電話で聞く", methods: ["remote"]}], missing: ["state"]};
+  Object.assign(hc, {user: {staff_id: 3}, actor: 3, patient: 5, enabled: true, scope: "all", resident: true,
+    readOnly: false, staff: [{staff_id: 3, active: true, qualifications: ["pharmacy.pharmacist"]}],
+    meta: {write_level: "clinical_confirm"}});
+  const calls = [];
+  sandbox.api = async (route, args) => {calls.push([route, args]); return data;};
+  const node = sandbox.pharmacyOnsiteChecks(patient, visit, () => true);
+  document.body.append(node);
+  try {await settle(); await check({hc, patient, visit, node, data, calls});}
+  finally {node.remove(); sandbox.api = api; Object.assign(hc, previous);}
+}
+
+async function group() {
+  await withVisit(async ({node, calls}) => {
+    assert.equal(calls.length, 1);
+    assert.match(content(node), /支援状況を取得できません/);
+    assert.match(content(node), /現地で確認.*寝室の予備袋.*方法未定.*同席できる日.*電話・薬局で可/s);
+    assert.equal(node.querySelector("form"), null);
+    const first = node.querySelector("details");
+    first.open = true;
+    first.ontoggle();
+    assert.match(content(first.querySelector("summary")), /寝室の予備袋.*現物.*場所の確認/s);
+    assert.match(content(first), /観察.*2026-11-05.*確認済みにはなりません/s);
+    const mode = first.querySelector('[name="action"]');
+    mode.value = "checked";
+    mode.onchange();
+    assert.match(content(first), /下書きは未登録/);
+    assert.equal(first.querySelector("input").disabled, true);
+    assert.equal(calls.length, 1);
+  });
+}
+
+async function late() {
+  await withVisit(async ({node, data, hc, patient, visit}) => {
+    let resolve;
+    sandbox.api = () => new Promise(done => {resolve = done;});
+    const pending = node.resumeChecks();
+    hc.actor = 6;
+    node.refreshActorRead();
+    resolve(data);
+    await pending;
+    assert.equal(content(node), "");
+    assert.equal(sandbox.pharmacyOnsiteChecks(patient, visit, () => true), null);
+  });
+}
+async function reverseOrder() {
+  await withVisit(async ({node, data}) => {
+    const waiting = [];
+    sandbox.api = () => new Promise(resolve => waiting.push(resolve));
+    const first = node.resumeChecks(), second = node.resumeChecks();
+    const row = {...data.items[0], title: "電話で聞けること", methods: ["remote"], physical: false,
+      phone: {valid: true, answer_kind: "direct", memo: "入替済み", recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
+    waiting[1]({...data, items: [{...row, revision: "c", phone: {valid: false}}]});
+    await second;
+    waiting[0]({...data, items: [{...row, revision: "b", answered: true}]});
+    await first;
+    assert.match(content(node), /失効しました/);
+    assert.doesNotMatch(content(node), /入替済み|電話で回答済み/);
+  });
+}
+
+async function partialReply() {
+  await withVisit(async ({node, data}) => {
+    const item = {...data.items[0], revision: "d", reply: {status: "sent", candidates: {state: "ok", count: 1}}, phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
+      recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
+    sandbox.api = async () => ({...data, items: [item]});
+    await node.resumeChecks();
+    assert.match(content(node), /一部の回答.*寝室だけ.*未確認/);
+    assert.match(content(node.querySelector("summary")), /照会の回答は未登録/);
+    assert.match(content(node), /未採用の回答候補 1件/);
+    const first = node.querySelector("details");
+    first.open = true;
+    first.ontoggle();
+    const note = first.querySelector('[name="note"]');
+    note.value = "手入力の残り";
+    const form = first.querySelector("form");
+    form.dispatchEvent(new sandbox.Event("input"));
+    sandbox.api = async () => ({...data, items: [{...item, revision: "e", phone: {valid: false},
+      reply: {status: "sent", answered_at: "2026-12-01", answer_source: "合成", answer: "返答あり"}}]});
+    await node.resumeChecks();
+    assert.equal(note.value, "手入力の残り");
+    assert.match(content(node), /失効しました/);
+    assert.doesNotMatch(content(node), /寝室だけ|照会の回答は未登録/);
+    assert.match(content(node), /返答あり.*今回の確認は別に記録/);
+    sandbox.trackEditor(form, false);
+  });
+}
+
+async function resumeVisitStage() {
+  await withVisit(async ({hc, patient, visit, data}) => {
+    hc.meta.modules = [];
+    hc.meta.visit_purposes = {};
+    hc.meta.visit_kinds = {};
+    const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);
+    const host = sandbox.el("div", null, "", start), parts = visitParts();
+    document.body.append(host);
+    const answers = [];
+    sandbox.api = async route => {
+      if (route !== "hc/pharmacy/onsite-checks") return {items: []};
+      answers.push(route);
+      return {...data, items: answers.length === 1 ? data.items : []};
+    };
+    try {
+      await start.onclick();
+      parts.keep(host.querySelector(".visit-voice"));
+      const tap = async label => {await button(host, label).onclick(); await settle();};
+      await tap("訪問中へ");
+      assert.match(content(host), /寝室の予備袋/);
+      await tap("訪問を終える");
+      await tap("戻る");
+      assert.equal(answers.length, 2, "returning from follow-up rechecks the open questions");
+      assert.doesNotMatch(content(host), /寝室の予備袋/);
+      assert.match(content(document.activeElement), /訪問中/);
+    } finally {
+      try {await button(host, "閉じる")?.onclick();}
+      finally {host.remove(); parts.close();}
+    }
+  });
+}
+
+async function fallbackRefresh() {
+  await withVisit(async ({patient, visit, data}) => {
+    const fallback = sandbox.el("div"), original = sandbox.el("div", "未確認の申し送り");
+    original.setAttribute("data-onsite-carryover", "12");
+    // The small DOM implements only a subset of CSS attribute selectors.
+    const matches = original.matches.bind(original);
+    original.matches = selector => selector === "[data-onsite-carryover]" ? original.dataset.onsiteCarryover != null : matches(selector);
+    fallback.append(original);
+    const item = {...data.items[0], source: "carryover", id: "12", revision: "v1"};
+    const empty = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {handoff: true, fallback});
+    document.body.append(empty, fallback);
+    sandbox.api = async () => ({...data, items: [], missing: []});
+    await settle();
+    assert.equal(original.hidden, true, "the initial list predates another device completing the check");
+    await empty.resumeChecks();
+    assert.equal(original.hidden, true);
+    empty.remove();
+    fallback.remove();
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {handoff: true, fallback});
+    const mount = sandbox.el("div", null, "", panel, sandbox.el("h4", "前回の申し送り"), fallback);
+    document.body.append(mount);
+    const good = {...data, items: [item], missing: []};
+    sandbox.api = async () => good;
+    try {
+      await settle();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => ({...good, items: [], missing: ["carryover"]});
+      await panel.resumeChecks();
+      assert.equal(original.hidden, false);
+      assert.equal(fallback.hidden, false);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => {throw new Error("synthetic");};
+      await panel.resumeChecks();
+      assert.equal(original.hidden, false);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true);
+      sandbox.api = async () => ({...good, items: []});
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true, "a completed item must not return as an open checkbox");
+      assert.equal(fallback.hidden, true);
+      sandbox.api = async () => {throw new Error("offline");};
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true, "a later failure cannot undo a known completion");
+      sandbox.api = async () => ({...good, items: [{...item, action: "checked", previous_day: "2026-11-30",
+        recorded_by: "合成 担当", recorded_at: 1796000000, revision: "v2", note: "朝だけ確認"}]});
+      await panel.resumeChecks();
+      assert.match(content(panel), /前の訪問で確認済み.*2026-11-30の訪問.*朝だけ確認/s);
+      assert.doesNotMatch(content(panel), /今回確認済み/);
+      const actions = sandbox.carryoverActions({separate_checks: true, from_visit_id: 1}, visit, () => {});
+      assert.doesNotMatch(content(actions), /確かめた/);
+      assert.match(content(actions), /範囲ごと/);
+      sandbox.api = async () => {throw Object.assign(new Error(), {status: 403, code: "project_not_allowed"});};
+      await panel.resumeChecks();
+      assert.doesNotMatch(content(mount), /未確認の申し送り|朝だけ確認|前の訪問で確認済み/);
+      assert.equal(fallback.hidden, true);
+      assert.equal(mount.querySelector("h4").hidden, true);
+      sandbox.api = async () => good;
+      await panel.resumeChecks();
+      assert.equal(fallback.hidden, true);
+      assert.doesNotMatch(content(mount), /未確認の申し送り/);
+    } finally {mount.remove();}
+  });
+}
+
+async function movedVisit() {
+  await withVisit(async ({node, data, calls}) => {
+    const row = {...data.items[0], origin: 12, origin_day: "2026-11-05", current_visit_day: "2026-12-03",
+      current_visit_version: 2, revision: "after-move", stale: true};
+    data.items = [row];
+    await node.resumeChecks();
+    const outer = node.querySelector("details");
+    outer.open = true;
+    outer.ontoggle();
+    assert.match(content(outer), /記録時の訪問日.*2026-11-05.*現在の訪問を確認.*2026-12-03/s);
+    const reference = outer.querySelector("details");
+    assert.equal(calls.length, 2);
+    const visit = {visit_id: 12, patient_id: 5, version: 2, visit_date: row.current_visit_day, status: "planned",
+      purpose_note: "合成の訪問目的"};
+    for (const mismatch of [{visit_id: 13}, {patient_id: 6}, {version: 3}, {visit_date: "2026-12-04"}, {status: "cancelled"}, null]) {
+      sandbox.api = async (route, args) => {
+        assert.equal(route, "hc/visits");
+        assert.deepEqual({...args}, {patient: 5, visit: 12});
+        return {items: [{...visit, ...mismatch}]};
+      };
+      reference.open = true;
+      await reference.ontoggle();
+      if (mismatch) {
+        assert.match(content(reference), /該当する訪問を確認できません/);
+        assert.doesNotMatch(content(reference), /合成の訪問目的/);
+      } else assert.match(content(reference), /合成の訪問目的/);
+      reference.open = false;
+      await reference.ontoggle();
+      assert.equal(outer.open, true);
+      assert.doesNotMatch(content(outer), /合成の訪問目的/);
+    }
+    sandbox.api = async () => {throw Object.assign(new Error(), {status: 403, code: "project_not_allowed"});};
+    reference.open = true;
+    await reference.ontoggle();
+    assert.doesNotMatch(content(node), /合成の訪問目的|寝室の予備袋|2026-12-03/);
+    assert.match(content(node), /担当や訪問の内容を確認できません/);
+  });
+}
+
+async function completeCarryover() {
+  await withVisit(async ({patient, visit, data}) => {
+    const saved = {csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey};
+    let current, writes = 0, accepted = 0, reviews = 0;
+    sandbox.api = async () => ({...data, items: current, missing: []});
+    const item = {...data.items[0], source: "carryover", title: "合成の申し送り", id: "12", order: "earlier",
+      action: "checked", previous_day: "2026-11-30", scope: {use_id: 31}, multiple: true, can_complete: true, check_id: 9,
+      recorded_at: 1796000000, recorded_by: "合成 担当", revision: "all-current"};
+    const second = {...item, key: "b", scope: {use_id: 32}, revision: "another", can_complete: false};
+    current = [item, second];
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {onSaved: () => accepted++});
+    document.body.append(panel);
+    try {
+      sandbox.newRequestKey = () => "synthetic";
+      sandbox.reviewAction = async ({fields}) => {
+        assert.match(JSON.stringify(fields), /使用回31.*使用回32/);
+        reviews++;
+        return true;
+      };
+      sandbox.csrfPost = async (route, body) => {
+        assert.equal(route, "api/hc/pharmacy/onsite.save");
+        assert.deepEqual({...body.values}, {action: "complete", note: "同日の訪問順と両方の確認内容を照合"});
+        writes++;
+        current = [];
+        return {ok: true, data: {record: {visit_id: visit.visit_id, patient_id: patient.patient_id,
+          version: item.version, action: "complete", carryover_id: 12, check_id: 9, mark_id: 14}}};
+      };
+      await settle();
+      assert.match(content(panel), /申し送り全体の確認待ち/);
+      const fields = panel.querySelectorAll(".onsite-line").map(line => {
+        const detail = line.querySelector("details");
+        detail.open = true;
+        detail.ontoggle();
+        return detail.querySelector("form");
+      });
+      const [form, other] = fields;
+      assert.equal(other.querySelector('[name="action"]').value, "reopen");
+      assert.doesNotMatch(content(other), /全体の確認を記録/);
+      const mode = form.querySelector('[name="action"]');
+      assert.equal(mode.value, "complete");
+      mode.value = "reopen"; mode.onchange();
+      assert.match(content(form), /未確認に戻す理由/);
+      mode.value = "complete"; mode.onchange();
+      const send = () => form.onsubmit({preventDefault() {}});
+      await send();
+      const note = form.querySelector('[name="note"]');
+      assert.equal(document.activeElement, note);
+      assert.equal(reviews, 0);
+      note.value = "同日の訪問順と両方の確認内容を照合";
+      current = [{...item, can_complete: false, revision: "changed"}, second];
+      await send();
+      await send();
+      assert.equal(writes, 0, "a changed contributor must block even repeated submissions");
+      current = [item, second];
+      await send();
+      assert.deepEqual([reviews, writes, accepted], [1, 1, 1]);
+      assert.doesNotMatch(content(panel), /申し送り全体の確認待ち/);
+    } finally {panel.remove(); Object.assign(sandbox, saved);}
+  });
+}
+
+async function accessAfterReview() {
+  await withVisit(async ({node, patient, visit, calls}) => {
+    const saved = {csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey};
+    const posts = [], receipts = [];
+    const second = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {onSaved: (item, record) =>
+      receipts.push([item.key, record.visit_id])});
+    document.body.append(second);
+    try {
+      await settle();
+      sandbox.newRequestKey = () => "synthetic";
+      sandbox.reviewAction = async () => true;
+      sandbox.csrfPost = async (route, body) => {
+        posts.push(route);
+        if (posts.length === 1) return {ok: false, status: 403, data: {error: "project_not_allowed"}};
+        return {ok: true, data: {record: {visit_id: visit.visit_id, patient_id: patient.patient_id,
+          version: 1, action: body.values.action}}};
+      };
+      const save = async panel => {
+        const first = panel.querySelector("details");
+        first.open = true;
+        first.ontoggle();
+        await first.querySelector("form").onsubmit({preventDefault() {}});
+      };
+      const before = calls.length;
+      await save(node);
+      assert.equal(calls.length, before + 1, "the last read before the POST succeeded");
+      assert.deepEqual(posts, ["api/hc/pharmacy/onsite.save"]);
+      assert.match(content(node), /この患者を見る権限がありません/);
+      assert.doesNotMatch(content(node), /寝室の予備袋|同席できる日/);
+      assert.equal(node.querySelector("form"), null);
+      assert.deepEqual(receipts, []);
+      await save(second);
+      assert.deepEqual(receipts, [["a", visit.visit_id]]);
+    } finally {second.remove(); Object.assign(sandbox, saved);}
+  });
+}
+async function previsitCount() {
+  await withVisit(async ({patient, visit, data}) => {
+    const source = {patient_id: 5, from_visit_id: 3, from_visit_date: "2026-11-30", body: "合成の元の用件",
+      target_id: 4, target_version: 1, order: "earlier", state: "open", carryover_id: 11};
+    const item = {...data.items[0], source: "carryover", id: "11", revision: "open"};
+    let reads = 0;
+    sandbox.api = async route => {
+      if (route === "hc/visit-carryovers") {reads++; return {items: [{...source}]};}
+      return {...data, items: source.state === "open" ? [item] : [], missing: []};
+    };
+    const {box, ready} = sandbox.previsitCarryovers(5, visit, () => true, error => {throw error;});
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {fallback: box});
+    document.body.append(panel, box);
+    try {
+      await ready;
+      await settle();
+      assert.match(content(box), /合成の元の用件/);
+      const sourceLink = panel.querySelectorAll("button").find(button => button.textContent === "元の申し送りと履歴");
+      sourceLink.onclick();
+      const back = box.querySelector(".onsite-return");
+      assert.equal(document.activeElement, back);
+      back.onclick();
+      assert.equal(document.activeElement, sourceLink);
+      assert.equal(box.querySelector(".onsite-return"), null);
+      await panel.resumeChecks();
+      assert.equal(reads, 1, "unchanged list does not trigger another request");
+      source.state = "checked";
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reads, 2);
+      assert.match(content(box), /未確認の申し送りはありません/);
+      assert.doesNotMatch(content(box), /合成の元の用件/);
+      assert.equal((await sandbox.readCarryovers(5, visit)).length, 0);
+      assert.equal((await sandbox.readCarryovers(5, visit, {includeClosed: true}))[0].state, "checked");
+    } finally {box.remove(); panel.remove();}
+  });
+}
+
+module.exports = [
+  whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
+  whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
+  whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
+  whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),
+  whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),
+  whenPharmacy(collected("onsite partial reads restore unresolved carryovers and protect split checks", fallbackRefresh)),
+  whenPharmacy(collected("onsite reply reversal wins over old response", reverseOrder)),
+  whenPharmacy(collected("onsite partial reply keeps evidence and typed residuals", partialReply)),
+  whenPharmacy(collected("onsite grouped questions and single scoped read", group)),
+  whenPharmacy(collected("onsite discards a reply after operator change", late)),
+];

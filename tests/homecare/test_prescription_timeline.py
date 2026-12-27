@@ -5,6 +5,7 @@ import homecare_store
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 
@@ -17,8 +18,8 @@ def test_effective_timeline_matches_detail_across_page_boundary(tmp_path):
         patient = records.create(db, "patient", {"name": "合成", "phone": "000"},
                                  actor=actor, registry=registry)["patient_id"]
 
-        def add(day, institution, kind="regular", *, copied_from=None):
-            return prescriptions.create(db, {
+        def add(day, institution, kind="regular", *, copied_from=None, create=prescriptions.create):
+            return create(db, {
                 "copied_from": copied_from, "prep_groups": [], "mixes": [],
                 "patient_id": patient, "issued_on": f"2026-11-{day:02}", "institution": institution,
                 "prescription_kind": kind, "lines": [line(f"合成薬{day}", days=7)]}, actor=actor)
@@ -28,7 +29,7 @@ def test_effective_timeline_matches_detail_across_page_boundary(tmp_path):
         prescriptions.void(db, cancelled["prescription_id"], "duplicate", "",
                            expected_version=cancelled["version"], actor=actor)
         second = add(3, "合成B院", copied_from=cancelled["prescription_id"])
-        add(3, "合成B院")
+        add(3, "合成B院", create=create_separate)
         add(4, "合成B院", "temporary")
         add(5, "合成C院")
         add(6, "")

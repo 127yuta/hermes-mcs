@@ -59,7 +59,8 @@ async function previsitPlan() {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
   try {
-    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10"};
+    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10",
+      target_id: 8, target_version: 1, order: "earlier"};
     h.answers["hc/visit-carryovers"] = {items: [item]};
     const use = {patient_id: 1, inquiry_id: 3, kind: "use", result: "unknown", outcome_id: 8, carryover_id: 7,
       observed_at: "2026-12-10", precision: "day", review_on: "2026-12-11", ...proposal.lines[0]};
@@ -76,7 +77,7 @@ async function previsitPlan() {
     assert.match(content(view.box), /確認予定日　2026-12-11/);
     assert.match(content(view.box), /未評価/);
     assert.doesNotMatch(content(view.box), /不変/);
-    h.answers["hc/visit-carryovers"] = {items: [{...item, from_visit_date: "2026-12-23"}]};
+    h.answers["hc/visit-carryovers"] = {items: [{...item, from_visit_date: "2026-12-23", order: "exclude"}]};
     h.answers[route] = {...sample, plans: [], items: [{...proposal, history: [
       {...use, carryover_id: null}, {...use, outcome_id: 9, review_on: "2026-12-16", carryover_id: null},
       {...use, outcome_id: 10, review_on: "2026-12-01", stale: true}]}]};
@@ -100,10 +101,12 @@ async function outcomeWrite() {
   document.body.append(host);
   try {
     h.answers[route] = sample;
-    const panel = sandbox.proposalOutcomes({...proposal, version: 4});
+    let saved = 0;
+    const panel = sandbox.proposalOutcomes({...proposal, version: 4}, null, () => true, () => {saved++;});
     host.append(panel);
     panel.open = true;
     await panel.ontoggle();
+    assert.equal(saved, 0);
     button(panel, "再評価を記録").click();
     await settle();
     const form = panel.querySelector("form");
@@ -114,6 +117,7 @@ async function outcomeWrite() {
       ...body.values, patient_id: 1, actor: 1, inquiry_id: 3, version: 1, inquiry_version: 4, outcome_id: 22}}});
     await form.onsubmit({preventDefault() {}});
     await settle();
+    assert.equal(saved, 1);
     assert.equal(h.posts.length, 1);
     const [path, body] = h.posts[0];
     assert.equal(path, "api/hc/pharmacy/outcome.record");
@@ -168,12 +172,18 @@ async function specificUse() {
     const use = {patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
       prescription_id: 6, position: 1, drug_name: "合成薬A", observed_at: "2026-12-10T23:55", source_kind: "direct",
       kind: "use", result: "used", evaluator: "合成職員", informant: "本人", evidence: "合成の根拠"};
-    const row = {...proposal, version: 1, history: [use]};
+    const scope = {...use, outcome_id: 19, kind: "scope", result: "included", evidence: "同じ行の反映"};
+    const other = {...scope, outcome_id: 20, position: 2, result: "excluded", evidence: "別の処方行"};
+    const row = {...proposal, version: 1, history: [scope, other, {...use, review_on: "2026-12-13", round_review_on: "2026-12-15"}]};
     h.answers[route] = {...sample, items: [row]};
     const panel = sandbox.proposalOutcomes({patient_id: 1, inquiry_id: 3, version: 4}, use);
     host.append(panel);
     panel.open = true;
     await panel.ontoggle();
+    assert.match(content(panel), /同じ行の反映/);
+    assert.doesNotMatch(content(panel), /別の処方行|反映範囲未確認/);
+    assert.match(content(panel), /確認予定日　2026-12-13/);
+    assert.match(content(panel), /介入回の確認予定日　2026-12-15/);
     button(panel, "この使用回を再評価").click();
     await settle();
     const form = panel.querySelector("form");
@@ -190,11 +200,11 @@ async function specificUse() {
   } finally {host.remove(); h.restore();}
 }
 
-async function repeatedPrnUses() {
+async function repeatedUses(kind) {
   const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
   document.body.append(host);
   try {
-    const line = {...proposal.lines[0], line_kind: "prn"};
+    const line = {...proposal.lines[0], line_kind: kind};
     const first = {...line, patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
       observed_at: "2026-12-10T23:55", source_kind: "direct", kind: "use", result: "used",
       evaluator: "合成薬剤師", informant: "本人", evidence: "合成の根拠"};
@@ -209,6 +219,7 @@ async function repeatedPrnUses() {
     panel.open = true;
     await panel.ontoggle();
     const title = panel.querySelector(".rx-headline");
+    assert.equal(!!button(panel, "訪問前の1枚で頓用の経過を確認"), kind === "prn");
     assert.equal(title.children.length, 4, "the last desktop column belongs to the disclosure arrow");
     assert.match(content(title), /未評価の使用記録 1件・再評価済み 1件・使用回未特定の再評価あり/);
     assert.doesNotMatch(content(title), /改善|不変/);
@@ -259,6 +270,7 @@ module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompl
   whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
   whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
   whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),
-  whenPharmacy(collected("1581 only linked assessments complete a PRN use", repeatedPrnUses)),
+  whenPharmacy(collected("1581 only linked assessments complete a PRN use", () => repeatedUses("prn"))),
+  whenPharmacy(collected("1581 repeated regular doses keep independent reviews", () => repeatedUses("regular"))),
   whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),
   whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite))];

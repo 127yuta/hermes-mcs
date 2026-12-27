@@ -358,7 +358,7 @@ async function checkLostAnswerIsReadBack() {
   });
   // The first read failed. A new operator or assignment arrives while checking whether the write reached the ledger.
   for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
-    const hc = vm.runInContext("hc", sandbox), initial = hc[key];
+    const hc = vm.runInContext("hc", sandbox), initial = hc[key], present = Object.hasOwn(hc, key);
     try {
       h.answer = lost;
       h.type("guidance", "合成の指導");
@@ -366,14 +366,17 @@ async function checkLostAnswerIsReadBack() {
       let release;
       sandbox.api = () => new Promise(resolve => {release = resolve;});
       const pending = button(h.list, "保存できたか確かめる").onclick();
-      hc[key] = 2;
+      hc[key] = (initial || 0) + 1;
       release({records: []});
       await pending;
       assert.equal(h.posts.length, 1);
       assert.match(content(h.list), /再送を止めました/);
       assert.equal(h.field("guidance"), null);
       assert.ok(!sandbox.hasEditors(h.host));
-    } finally {hc[key] = initial;}
+    } finally {
+      if (present) hc[key] = initial;
+      else delete hc[key];
+    }
   });
   // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
   await withChecklist(async h => {
@@ -591,7 +594,22 @@ async function checkLostDraftWriter() {
   }
 }
 
+async function checkHearingReceipt() {
+  await withChecklist(async h => {
+    const prior = {target_id: 0, target_version: 0, value: "", field: "support"};
+    const receipt = {target_id: 9, target_version: 1};
+    assert.equal(h.list.receiveHearing(4, VISIT, prior, receipt, "合成の支援"), true);
+    assert.equal(h.list.needsSave(), false);
+    h.type("support", "手書きの追記");
+    assert.equal(h.list.receiveHearing(4, VISIT, prior, receipt, "遅着"), false);
+    await h.list.saveNow();
+    assert.equal(h.posts[0][1].expected_version, 1);
+    assert.equal(h.posts[0][1].values.support, "手書きの追記");
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("RC-13 checkHearingReceipt", checkHearingReceipt)),
   whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
   whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
   whenPharmacy(collected("RC-3 checkRefusedAndLostSaves", checkRefusedAndLostSaves)),

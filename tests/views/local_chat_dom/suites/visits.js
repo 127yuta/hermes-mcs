@@ -97,11 +97,12 @@ async function checkRoomIntake() {
   sandbox.__intakeMeta = run("hc.meta"); sandbox.__intakeStaff = run("hc.staff");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []; hc.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications: ["synthetic.role"]}]; hc.meta = {roles: {"synthetic.lead": {label: "合成担当", requires: ["synthetic.role"], single: true}}}');
   const choices = [8, 9].map(patient_id => ({patient_id, name: "合成 花子", kana: "ゴウセイ ハナコ",
-    birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: []}));
-  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: choices,
+    birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: [],
+    team: patient_id === 8 ? [{assignment_id: 33, role: "synthetic.lead", staff_id: 4, staff_name: "合成 先任"}] : []}));
+  sandbox.api = async (kind, params) => kind === "hc/link-candidates" ? {patients: choices,
     rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", intake_revision: "cohort", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
     waiting: [{project_ids: [21, 22, 23], patient_name: "合成 太郎", reason: "duplicate_rooms", first_seen_at: null, notify_levels: {21: "reduced"}}],
-    quiet: null} : kind === "hc/patient" ? {team: []} : {items: [], next_cursor: null};
+    quiet: null} : kind === "hc/patient" ? {patient: {patient_id: params.patient, version: 3}, team: []} : {items: [], next_cursor: null};
   sandbox.reviewAction = async review => {reviews.push(review); return true;};
   const answers = {"patient.create": {linked_project: 11, record: {patient_id: 10, name: "合成 花子", version: 1}},
     "link.bulk": {results: [{patient: 9, project: 11, ok: true}], linked: 1}, "team.assign": null};
@@ -170,13 +171,15 @@ async function checkRoomIntake() {
         choose(patient, "8");
         const evidence = intake.querySelector(".difference-choices");
         assert.match(content(evidence), /MCS ID 11[\s\S]*患者ID 8[\s\S]*1968-01-02/);
+        assert.match(content(evidence), /合成担当.*合成 先任/);
         choose(target, "create");
         assert.equal(content(evidence), "");
         choose(target, "existing");
         await intake.onsubmit({preventDefault() {}});
         assert.deepEqual(posted, [], "switching back requires a new selection");
         choose(patient, "9");
-        assert.doesNotMatch(content(evidence), /1968-01-02/);
+        assert.doesNotMatch(content(evidence), /1968-01-02|合成 先任/);
+        assert.match(content(evidence), /担当の登録なし/);
       } else intake.querySelector('[name="phone"]').value = "000";
       const role = intake.querySelector('[name="role"]');
       role.value = "synthetic.lead"; role.dispatchEvent(new StubEvent("change"));
@@ -201,6 +204,31 @@ async function checkRoomIntake() {
       assert.equal(posted.length, expected.length, "returning and refreshing never replays settled writes");
     }
     sandbox.fetch = send;
+    for (const mismatch of ["patient", "version", "assignment", "actor", "restricted", "failure"]) {
+      run("hc.actor = 1");
+      posted.length = 0;
+      const before = reviews.length;
+      sandbox.api = async (kind, values) => {
+        if (kind !== "hc/patient") return answered(kind, values);
+        if (mismatch === "actor") run("hc.actor = 2");
+        if (mismatch === "failure") throw new Error("合成の失敗");
+        return {patient: {patient_id: mismatch === "patient" ? 9 : 8, version: mismatch === "version" ? 4 : 3},
+          team: mismatch === "assignment" ? [] : choices[0].team, clinical_restricted: mismatch === "restricted"};
+      };
+      await run("showLinkReview()");
+      button(view, "受け入れる").onclick();
+      const intake = view.querySelector(".notify-level-form");
+      for (const [key, value] of [["target", "existing"], ["patient", "8"], ["role", "synthetic.lead"], ["staff", "1"]]) {
+        const field = intake.querySelector(`[name="${key}"]`);
+        field.value = value; field.dispatchEvent(new StubEvent("change"));
+      }
+      await intake.onsubmit({preventDefault() {}});
+      assert.equal(reviews.length, before, mismatch);
+      assert.deepEqual(posted, []);
+      assert.equal(content(intake.querySelector(".difference-choices")), "");
+      assert.ok(button(intake, "候補を更新する"));
+    }
+    run("hc.actor = 1");
     // Another operator resolved this room while the confirmation was open.
     posted.length = 0;
     sandbox.api = async (kind, values) => kind === "hc/linked" ? {kind: "patient_room",
@@ -242,15 +270,17 @@ async function checkQuietRooms() {
   sandbox.__quietUser = run("hc.user"); sandbox.__quietResident = run("hc.resident"); sandbox.__quietReadOnly = run("hc.readOnly");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.user = {staff_id: 1}; hc.resident = true; hc.readOnly = false');
   const quiet = {days: 60, unfetched: 3, undated: 1, unpaired: 2, rooms: [
-    {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], latest_at: 1000, notify_levels: {}},
-    {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [], latest_at: 1000, notify_levels: {13: "reduced"}}]};
+    {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], quiet_check: "a".repeat(64), latest_at: 1000, notify_levels: {}},
+    {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [8], quiet_check: "b".repeat(64), latest_at: 1000, notify_levels: {13: "reduced"}}]};
+  let refuse = false;
   sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [], rooms: [], waiting: [], quiet}
-    : kind === "ops/receipt" ? {receipt: {...receipt, outcome: "applied"}} : {items: [], next_cursor: null};
+    : kind === "ops/receipt" ? {receipt: {...receipt, ...(refuse ? {outcome: "rejected", error: "quiet_room_changed"} : {outcome: "applied"})}} : {items: [], next_cursor: null};
   sandbox.opsPost = async (path, body) => {
     calls.push([path, body]);
     if (path.endsWith(".confirm")) return {receipt: {...receipt, outcome: "queued"}};
-    const {project_ids, ...rest} = body;
+    const {project_ids, quiet_checks, ...rest} = body;
     return {payload_hash: receipt.payload_hash, payload: {...rest, command_id: receipt.command_id,
+      ...(quiet_checks ? {quiet_guard: "c".repeat(64)} : {}),
       entries: project_ids.map(project_id => ({project_id, expected_change_id: 0}))},
       rooms: project_ids.map(project_id => ({project_id, patient_name: project_id === 13 ? "合成 太郎" : "合成 花子", notify_level: null}))};
   };
@@ -261,7 +291,14 @@ async function checkQuietRooms() {
     assert.match(content(view), /60日以上、投稿の記録がありません　2室/);
     assert.match(content(view), /対応が終わったとは限りません/);
     assert.match(content(view), /未取得 3室・投稿日時を確認できない部屋 1室・組の部屋を確認できない部屋 2室は、この一覧に含みません/);
-    assert.match(content(view), /合成 太郎[\s\S]*訪問予定は未確認/);
+    const old = run("quietCard")({...quiet, rooms: [
+      {...quiet.rooms[0], quiet_check: undefined}, {...quiet.rooms[1], patient_ids: []}]}, () => true);
+    assert.match(content(old), /訪問予定を確認できない部屋 2室/);
+    assert.match(content(old), /一覧を更新して/);
+    assert.doesNotMatch(content(old), /合成 太郎|合成 花子/);
+    assert.equal(old.querySelector("form"), null);
+    const apart = run("quietCard")({...quiet, unverified: 2, rooms: []}, () => true);
+    assert.match(content(apart), /訪問予定を確認できない部屋 2室/);
     assert.match(content(view), /緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知/);
     const form = view.querySelector("form"), submit = button(form, "変更する部屋を確認");
     assert.equal(submit.disabled, true, "nothing is chosen for the reader");
@@ -272,6 +309,8 @@ async function checkQuietRooms() {
     await form.onsubmit({preventDefault() {}});
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview", "api/ops/notify-level-batch.confirm"]);
     assert.deepEqual(calls[0][1].project_ids, [11, 12, 13]);
+    assert.deepEqual(calls[0][1].quiet_checks, ["a".repeat(64), "a".repeat(64), "b".repeat(64)]);
+    assert.equal(calls[1][1].payload.quiet_guard, "c".repeat(64));
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
     assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
@@ -283,13 +322,24 @@ async function checkQuietRooms() {
     stale.querySelector('[name="reason"]').value = "合成の理由";
     const original = sandbox.api;
     sandbox.api = async (kind, params) => {
-      assert.equal(kind, "hc/link-candidates"); assert.equal(params.quiet_only, "1");
+      assert.equal(kind, "hc/link-candidates"); assert.equal(params.quiet_only, "1"); assert.equal(params.guarded, "1");
       return {quiet: {...quiet, rooms: quiet.rooms.slice(1)}};
     };
     await stale.onsubmit({preventDefault() {}});
     sandbox.api = original;
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
     assert.match(content(stale), /通知レベルは変更していません/);
+    // A new plan after the final read is a terminal refusal. Never fall back to the ordinary batch.
+    calls.length = 0;
+    refuse = true;
+    await run("showLinkReview()");
+    const late = view.querySelector("form");
+    button(late, "すべて選ぶ").onclick();
+    late.querySelector('[name="reason"]').value = "合成の理由";
+    await late.onsubmit({preventDefault() {}});
+    assert.match(content(late), /通知レベルは変更していません。.*一覧を更新/);
+    assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview", "api/ops/notify-level-batch.confirm"]);
+    refuse = false;
     // Intake checks the reviewed operator again after the extra notification confirmation.
     const approved = run("careScopeGuard()");
     sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};
@@ -301,7 +351,7 @@ async function checkQuietRooms() {
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
     // Each half of a pair counts. The rooms of one change are taken from the top, and the count says so.
     const many = Array.from({length: 101}, (_, i) => ({project_id: 200 + i, change_ids: i ? [200 + i] : [200, 999], patient_name: `合成 ${i}`,
-      patient_ids: [7], latest_at: 1000, notify_levels: {}}));
+      patient_ids: [7], quiet_check: "a".repeat(64), latest_at: 1000, notify_levels: {}}));
     const large = run("quietCard")({...quiet, rooms: many}, () => true), boxes = large.querySelectorAll("input").filter(box => box.type === "checkbox").slice(0, 101);
     button(large, "すべて選ぶ").onclick();
     assert.match(content(large), /先頭の100室を選びました（全102室）/);
@@ -1385,7 +1435,8 @@ async function checkRowAfterVisitDone() {
     assert.ok(wrap.querySelector(".visit-run"), "what follows the visit stays open");
     assert.equal(wrap.querySelector(".visit-card"), card, "the card itself stays, with the links to it");
     assert.match(content(card), /実施[\s\S]*実際 10:05〜10:40/);
-    assert.doesNotMatch(content(card), /予定|連絡済み/);
+    assert.match(content(card.querySelector(".visit-time")), /予定\s*10:00/);
+    assert.doesNotMatch(content(card.querySelector(".visit-body")), /予定|連絡済み/);
     assert.match(card.className, /visit-done/);
     assert.equal(wrap.querySelector(".visit-move-toggle"), null, "a visit that is done is not moved from here");
     assert.ok(sandbox.hasEditors(host) && typing.isConnected);
@@ -1613,6 +1664,87 @@ async function checkVisitStateControls() {
     assert.equal(button(closed.suggestion, reject), null);
   } finally {home.scope = scope; restore();}
 }
+async function checkVisitSplitHistory() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), before = {...hc}, restore = visitTimesSetup(run);
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey,
+    csrfPost: sandbox.csrfPost, navBadgesStale: sandbox.navBadgesStale, visitVoice: sandbox.visitVoice};
+  const patient = {patient_id: 4, name: "合成 花子"};
+  const visit = {visit_id: 17, patient_id: 4, visit_date: "2026-12-17", kind: "pharmacy.home_visit", status: "done",
+    staff_id: 2, version: 3, actual_start_time: "14:00", actual_end_time: "14:30"};
+  const carry = {patient_id: 4, from_visit_id: 1, from_visit_date: visit.visit_date, from_visit_version: 2, target_id: 17,
+    target_version: 3, order: "earlier", state: "open", body: "使い方を確認", separate_checks: true, carryover_id: 9, carried: 0};
+  const rows = ["31", "32"].map(key => ({title: carry.body, source: "carryover", id: "9", key, revision: key,
+    scope: {use_id: Number(key)}, multiple: true, order: "earlier", methods: ["self"], reason: "", version: 1}));
+  const host = document.createElement("div"), writes = [], reads = [];
+  document.body.append(host);
+  try {
+    Object.assign(hc, {user: {staff_id: 2}, resident: true, readOnly: false, scope: "all", patient: 4, patients: [patient]});
+    Object.assign(hc.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲"}, write_level: "clinical_confirm"});
+    hc.staff[0].qualifications = ["pharmacy.pharmacist"];
+    sandbox.visitVoice = () => document.createElement("div");
+    sandbox.navBadgesStale = () => {};
+    sandbox.reviewAction = async () => true;
+    sandbox.newRequestKey = () => "synthetic-only";
+    sandbox.api = async (path, query) => {
+      reads.push(path);
+      if (path === "hc/visits") return {items: [visit, {...visit, visit_id: 1, carryovers: [{...carry}]}]};
+      if (path === "hc/visit-carryovers") return {items: [{...carry}]};
+      assert.equal(path, "hc/pharmacy/onsite-checks");
+      assert.deepEqual([query.patient, query.visit, query.actor, query.version], [4, 17, 2, 3]);
+      return {visit, items: carry.state === "open" ? rows.map(row => ({...row})) : [], missing: []};
+    };
+    sandbox.csrfPost = async (path, body) => {
+      writes.push([path, body.key, body.expected_visit_version, body.values.action]);
+      rows.find(r => r.key === body.key).action = "checked";
+      if (rows.every(r => r.action === "checked")) carry.state = "checked";
+      return {ok: true, data: {record: {patient_id: 4, visit_id: 17, action: "checked", version: 2, carryover_id: 9}}};
+    };
+    await sandbox.patientVisits(host, patient, () => {}, () => true, true, visit.visit_date, () => {});
+    const row = host.querySelector(".hc-open");
+    row.onclick({target: row});
+    await settle();
+    const form = find(host, n => n.classList?.contains("patient-visit-form")), open = "範囲ごとに確認する";
+    assert.equal(button(form, "確かめた"), null);
+    assert.deepEqual(reads, ["hc/visits", "hc/visit-carryovers"]);
+    const entry = button(form, open);
+    hc.actor = 3;
+    entry.onclick();
+    hc.actor = 2;
+    visit.version++;
+    entry.onclick();
+    visit.version--;
+    assert.equal(host.querySelector(".onsite-checks"), null);
+    entry.onclick();
+    await settle();
+    const checks = host.querySelector(".onsite-checks");
+    assert.equal(checks.closest("form"), null);
+    assert.equal(document.activeElement, checks);
+    for (const key of ["31", "32"]) {
+      const detail = find(checks, n => n.tagName === "summary" && content(n).includes("使用回" + key)).parentNode;
+      detail.open = true;
+      detail.ontoggle();
+      const mode = detail.querySelector('[name="action"]');
+      mode.value = "checked";
+      mode.onchange();
+      detail.querySelector('[name="note"]').value = "本人に確認 " + key;
+      await detail.querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(!!button(form, open), key === "31");
+      assert.equal(host.querySelectorAll(".onsite-checks").length, 1);
+      if (key === "31") {
+        const count = reads.length;
+        row.onclick({target: row});
+        row.onclick({target: row});
+        await settle();
+        assert.deepEqual(reads.slice(count), ["hc/pharmacy/onsite-checks"]);
+        assert.match(content(checks), /使用回32/);
+      }
+    }
+    assert.deepEqual(writes, ["31", "32"].map(key => ["api/hc/pharmacy/onsite.save", key, 3, "checked"]));
+    assert.match(content(host.querySelectorAll(".hc-open")[1]), /使い方を確認（確認済み）/);
+  } finally {host.remove(); restore(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
 async function checkVisitPurposeHistory() {
   const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
   const previous = sandbox.api, home = run("hc"), parts = visitParts();
@@ -1621,7 +1753,10 @@ async function checkVisitPurposeHistory() {
   try {
     Object.assign(home.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲", b: "合成乙", c: "合成丙", d: "合成丁"},
       urgent_kinds: [visit.kind], done_requires: {[visit.kind]: ["pharmacy.pharmacist"]}});
-    sandbox.api = async () => ({items: [{from_visit_id: 1, from_visit_date: "2026-12-16", state: "open", body: "合成候補", carried: 0}]});
+    sandbox.api = async () => ({items: [{patient_id: 4, from_visit_id: 1, from_visit_date: "2026-12-16",
+      from_visit_version: 2, target_id: 17, target_version: 1, order: "earlier", state: "open", body: "合成候補",
+      carried: 0, carryover_id: 71, version: 3, recheck: true,
+      marks: [{action: "carried", visit_id: 17, recheck: "corrected"}, {action: "checked", visit_id: 17, recheck: "corrected"}]}]});
     const form = run("patientVisitForm")({patient_id: 4, name: "合成 花子"}, visit, async () => {});
     await settle();
     const boxes = form.querySelectorAll('[name="visit_purpose"]');
@@ -1661,10 +1796,21 @@ async function checkVisitPurposeHistory() {
     assert.equal(actualField(form, "cause_ref").value, "");
     const handlers = {hcPost: sandbox.hcPost, fail: sandbox.fail, newRequestKey: sandbox.newRequestKey};
     try {
-      sandbox.hcPost = async (_, body) => ({mark: {action: body.action, visit_id: body.visit}});
+      sandbox.hcPost = async (op, body, options) => {
+        assert.equal(op, "visit_carryover.mark");
+        assert.deepEqual({...body}, {carryover: 71, action: "carried", expected_version: 3, expected_source_version: 2,
+          visit: 17, expected_visit_version: 1});
+        const mark = {action: body.action, visit_id: body.visit, mark_id: 3, actor: home.actor, carryover_id: 71,
+          source_version: 2, visit_version: 1};
+        assert.ok(options.verify({mark}));
+        assert.ok(!options.verify({mark: {...mark, source_version: 1}}));
+        return {mark};
+      };
+      assert.match(content(form), /実績を再確認/);
       await button(form, "持ち越す").onclick();
       assert.equal(button(form, "持ち越す"), null);
       assert.match(content(form), /持ち越し1回/);
+      assert.doesNotMatch(content(form), /実績を再確認/);
       const sends = [], saved = [];
       home.meta.request_key_ops = ["visit_carryover.add"];
       sandbox.newRequestKey = () => "synthetic-request-" + sends.length;
@@ -1748,6 +1894,11 @@ async function checkVisitActualTimesDisplay() {
     const box = run('el("div")');
     const items = [{...base, visit_id: 21, actual_start_time: "23:40", actual_end_time: "00:25", actual_end_next_day: 1},
       {...base, visit_id: 22, actual_start_time: null, actual_end_time: null, actual_end_next_day: null}];
+    assert.match(card(items[0]), /予定\s*23:30[\s\S]*実際 23:40〜翌 00:25/);
+    const grid = sandbox.timeGrid(base.visit_date, items, [], []);
+    const slots = grid.querySelectorAll(".time-grid-visit");
+    assert.match(content(slots[0]), /予定 23:30[\s\S]*実際 23:40〜翌 00:25/);
+    assert.doesNotMatch(content(slots[1]), /実際|予定 23:30/);
     assert.match(content(sandbox.visitItem(items[0])), /予定 23:30[\s\S]*実際 23:40〜翌 00:25/);
     assert.doesNotMatch(content(sandbox.visitItem(items[1])), /実際|予定 23:30/);
     const withoutPlan = content(sandbox.visitItem({...items[0], start_time: null}));
@@ -3034,7 +3185,7 @@ async function checkMoveWhileSwitchingStaff(visit) {
 async function checkVisitPeriods(visit) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), page = () => home.page;
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, writeHashParams: sandbox.writeHashParams};
-  const restore = {dayStaff: home.dayStaff, visitPeriod: home.visitPeriod, day: home.day, meta: home.meta};
+  const restore = {dayStaff: home.dayStaff, visitPeriod: home.visitPeriod, day: home.day, meta: home.meta, staff: home.staff};
   const requests = [], hashes = [], day = "2028-02-29", kind = "pharmacy.home_visit";
   const cell = () => page().querySelectorAll(".calendar-day").find(node => node.dataset.date === day);
   const last = () => hashes.at(-1);
@@ -3063,6 +3214,7 @@ async function checkVisitPeriods(visit) {
     assert.equal(requests[0][1].from, "2028-02-01");
     assert.equal(requests[0][1].kind, kind);
     assert.equal(last().get("owner"), "mine");
+    assert.match(content(page().querySelector(".week-summary")), /合成 一の月計[\s\S]*予定 2件/);
     assert.match(cell().getAttribute("aria-label"), /予定 2件/);
     assert.doesNotMatch(content(page()), /中止 1件/);
     const owner = page().querySelector(".day-staff").querySelector("select");
@@ -3105,6 +3257,40 @@ async function checkVisitPeriods(visit) {
     const back = run("dayChartTarget")({dayRecord: {visitId: 1}}, {selectedStaff: () => 2});
     assert.equal(back.period.from, day);
     assert.equal(back.period.kind, kind);
+    home.staff = [...home.staff, {staff_id: 3, active: false, name: "合成 旧担当"}];
+    Object.assign(days[26], {planned: 1, by_staff: {3: {planned: 1}}});
+    await run("showDay")(day, {period});
+    const former = page().querySelector(".day-staff").querySelector("select");
+    former.value = "3"; former.onchange();
+    assert.doesNotMatch(cell().getAttribute("aria-label"), /予定 1件/);
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), 3);
+    assert.equal(page().querySelectorAll(".visit-card").length, 0);
+    assert.match(content(page().querySelector(".day-staff")), /合成 旧担当（非稼働）/);
+    assert.equal(last().has("owner"), false);
+    assert.equal(hashes.some(params => [...params.values()].some(value => value.includes("旧担当"))), false);
+    home.actor = 2;
+    assert.equal(run("heldVisitStaff")(), undefined);
+    home.actor = 1;
+    home.staff = restore.staff;
+    Object.assign(days[26], {planned: 0, by_staff: {}});
+    await run("showDay")(day, {period: {mode: "month", kind, hideCancelled: true}});
+    assert.equal(page().querySelector(".day-staff").querySelector("select").value, "all");
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), "all");
+    assert.equal(page().querySelectorAll(".visit-card").length, 1);
+    // On desktop the default month includes staff other than the operator. A day must keep that selection.
+    home.dayStaff = null;
+    const regular = sandbox.api;
+    sandbox.api = async (path, params) => path === "hc/schedule" ? {events: [], visits: [
+      visit(1, "09:00", null, day), {...visit(2, "09:00", null, day), staff_id: 2, staff_name: "合成 二"}]} : regular(path, params);
+    await run("showDay")(day, {period: {mode: "month", kind, hideCancelled: true}});
+    assert.equal(page().querySelector(".day-staff").querySelector("select").value, "all");
+    await cell().onclick();
+    assert.equal(page().querySelector(".day-visits").selectedStaff(), "all");
+    assert.equal(page().querySelectorAll(".visit-card").length, 2);
+    assert.equal(last().get("kind"), kind);
+    assert.equal(last().get("cancelled"), "hide");
     sandbox.api = async () => ({days: days.slice(0, 28)});
     await run("showDay")(day, {period});
     assert.match(content(page()), /この月の訪問件数を取得できませんでした/);
@@ -3585,6 +3771,7 @@ async function checkDayScheduleAndOutput() {
     const tabs = page().querySelector(".day-staff").querySelectorAll("button");
     const selectTab = name => tabs.find(item => item.textContent === name).onclick();
     await selectTab("合成 二");
+    assert.match(dates[0].getAttribute("aria-label"), /合成 二 件数を読込中/);
     finish(); await shown;
     assert.match(content(summary), /合成 二の7日間.*予定 3件.*実施 1件.*中止 1件/s);
     assert.match(dates[0].getAttribute("aria-label"), /合成 二 予定0件 実施1件/);
@@ -4548,6 +4735,7 @@ module.exports = [
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),
   whenPharmacy(collected("調剤から新しい訪問を予定して同じ指図へ戻る", checkScheduleFromOrder)),
   collected("状態の表にない訪問の操作を出さない", checkVisitStateControls),
+  whenPharmacy(collected("同日の実績確定後に履歴から使用回ごとに確認", checkVisitSplitHistory)),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   direct(checkVisitTargetReads),

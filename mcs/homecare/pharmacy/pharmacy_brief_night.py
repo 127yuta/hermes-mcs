@@ -11,12 +11,13 @@ import homecare_inference_contract as contract
 import homecare_inference_runs as runs
 import homecare_links as links
 import homecare_store as store
+import pharmacy_inference_lease as lease
+from pharmacy_inference_lease import LEASE
 from homecare_visits import site_now
 from mcs_util import canonical, payload_hash
 import pharmacy_brief_digest as digest
 from pharmacy_brief_digest import CODE, PURPOSE
 
-LEASE = contract.LIMIT + 60
 # Leave time for cancellation, the final evidence check and its audit write.
 FINISH_SECONDS = 15
 READ_ERRORS = (KeyError, ValueError, TypeError, OSError, RuntimeError, sqlite3.Error)
@@ -63,7 +64,7 @@ def _claim(db, registry, visit, revision, target, now, previous):
                     db.execute("UPDATE pharmacy_brief_digests SET visit_id=? WHERE patient_id=?",
                                (visit["visit_id"], patient))
                 return None
-            if cached["attempt"] >= 2 or (now - cached["updated_at"] < LEASE
+            if cached["attempt"] >= lease.MAX_ATTEMPTS or (now - cached["updated_at"] < LEASE
                                           and (cached["state"] == "running" or cached["visit_id"] == visit["visit_id"])):
                 return None
             attempt += cached["attempt"]
@@ -93,8 +94,7 @@ def _one(db, registry, cfg, root, visit, target, material, previous):
         if (day < site_now().date().isoformat()
                 or digest.targets(db, day, day, patient=patient).get(patient) != visit
                 or contract.readiness(db, registry, CODE, cfg, root=root, target=target) != "ready"
-                or not db.execute("SELECT 1 FROM pharmacy_brief_digests WHERE patient_id=? AND request=? "
-                                  "AND state='running'", (patient, request)).fetchone()):
+                or not lease.active(db, CODE, visit["visit_id"], request)):
             return False
         try:
             refreshed = _read(db, registry, root, visit, target)
@@ -109,7 +109,8 @@ def _one(db, registry, cfg, root, visit, target, material, previous):
         if not current():
             raise inference.StaleRequest
         with store.transaction(db):
-            if signature != _fence(db, root) or time.monotonic() >= latest:
+            if (signature != _fence(db, root) or time.monotonic() >= latest
+                    or not lease.active(db, CODE, visit["visit_id"], request)):
                 raise inference.StaleRequest
             yield
 
@@ -127,13 +128,13 @@ def _one(db, registry, cfg, root, visit, target, material, previous):
         if state == "done" and signature != _fence(db, root):
             state = "stale"
         groups = result["groups"] if state == "done" else []
+        now = time.time()
         changed = db.execute("UPDATE pharmacy_brief_digests SET state=?,groups_json=?,updated_at=? "
-                             "WHERE patient_id=? AND request=? AND state='running'",
-                             ("done" if state == "done" else "failed", canonical(groups).decode(), time.time(),
-                              patient, request)).rowcount
-        store.system_audit(db, registry, CODE, "inference.result", visit["visit_id"], None,
-                           {"request": request, "state": state if changed else "stale",
-                            "seconds": round(time.monotonic() - started, 3)})
+                             "WHERE patient_id=? AND request=? AND state='running' AND updated_at>?",
+                             ("done" if state == "done" else "failed", canonical(groups).decode(), now,
+                              patient, request, now - LEASE)).rowcount
+        lease.result(db, registry, CODE, visit["visit_id"], request, state if changed else "stale",
+                     seconds=round(time.monotonic() - started, 3))
     return True
 
 
@@ -144,6 +145,7 @@ def prepare(db, registry, cfg, root, deadline):
     minimum = inference.call_budget(PURPOSE, "") + FINISH_SECONDS
     if time.monotonic() + minimum >= deadline:
         return
+    lease.recover(db, registry, CODE)
     target = contract.resolve(db, registry, CODE, cfg, root)
     now = site_now()
     today = now.date()

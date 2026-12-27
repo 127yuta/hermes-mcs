@@ -13,6 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
+from pharmacy_hearing_evidence import report_fields, require_record_current, review_record, shareable
 import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
@@ -184,7 +185,8 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None,
+              removed_hearing_uses=()):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -192,9 +194,10 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean_record(db, values, row)
+    review = review_record(db, row, cleaned, removed_hearing_uses)
     reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
+    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference, **review})
     return dict(_record(db, record_id))
 
 
@@ -207,6 +210,7 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
+    require_record_current(db, row)
     if row["leftover_none"]:
         pharmacy_residuals.require_empty(db, row["patient_id"], row["visit_id"])
     if not (row["patient_specific"] or "").strip():
@@ -228,7 +232,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     return dict(_record(db, record_id))
 
 
-def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
+def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None,
+               removed_hearing_uses=()):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
@@ -240,6 +245,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_record(db, values, row)
+    review = review_record(db, row, cleaned, removed_hearing_uses)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = _snapshot(row)
@@ -248,14 +254,18 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
     _write_record(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
+    audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason, **review})
     return dict(_record(db, record_id))
+
+
+# Keep the same clock as homecare_visits.done() without changing the separate guidance criterion.
+_VISIT_ORDER = "ORDER BY v.visit_date DESC, COALESCE(v.actual_start_time,v.start_time) DESC,v.visit_id DESC"
 
 
 def _patient_rows(db, patient_id, *, visit_id=None, record_id=None):
     """Use the visit chronology, independent of the order in which staff entered the records."""
     query = (
-        "SELECT r.*,v.visit_date,v.start_time,v.kind AS visit_kind,v.status AS visit_status,"
+        "SELECT r.*,v.visit_date,v.start_time,v.actual_start_time,v.kind AS visit_kind,v.status AS visit_status,"
         "v.version AS visit_version,v.created_at AS visit_created_at,v.staff_id,s.name AS staff_name "
         "FROM pharmacy_visit_records r JOIN visits v ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
         "LEFT JOIN staff s ON v.staff_id=s.staff_id WHERE r.patient_id=? ")
@@ -263,8 +273,7 @@ def _patient_rows(db, patient_id, *, visit_id=None, record_id=None):
         return db.execute(query + "AND r.record_id=?", (patient_id, record_id))
     if visit_id is not None:
         return db.execute(query + "AND r.visit_id=?", (patient_id, visit_id))
-    return db.execute(query + "ORDER BY v.visit_date DESC,v.start_time IS NULL,v.start_time DESC,v.visit_id DESC",
-                      (patient_id,))
+    return db.execute(query + _VISIT_ORDER, (patient_id,))
 
 
 def of_patient(db, patient_id, *, visit_id=None, record_id=None):
@@ -287,8 +296,33 @@ def draft_saved_by(db, row, actor):
     return [event[0] for event in authors] == [actor]
 
 
-def latest_confirmed_of_patient(db, patient_id):
+def _primary_record(db, patient_id, before):
+    # Walk the patient's visit-date index backwards. Probe the unique visit record by visit_id
+    # before fetching any narrative. Sorting is limited to ties on the latest qualifying day.
+    boundary = "AND v.status='done' " + homecare_visits.BEFORE_VISIT if before else ""
+    latest = db.execute(
+        "SELECT v.visit_id,v.visit_date,v.actual_start_time FROM visits v INDEXED BY visits_patient "
+        "CROSS JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "WHERE v.patient_id=? AND r.status='confirmed' " + boundary + _VISIT_ORDER + " LIMIT 1",
+        (patient_id, *(before or ()))).fetchone()
+    if latest is None:
+        return None
+    row = next(_patient_rows(db, patient_id, visit_id=latest["visit_id"]))
+    # A schedule is only a fallback. Do not present the stable ID tie-breaker as observed order.
+    uncertain = db.execute(
+        "SELECT 1 FROM visits v INDEXED BY visits_patient "
+        "CROSS JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id AND r.patient_id=v.patient_id "
+        "WHERE v.patient_id=? AND v.visit_date=? AND v.visit_id<>? AND r.status='confirmed' "
+        + boundary + "AND (? IS NULL OR v.actual_start_time IS NULL OR v.actual_start_time=?) LIMIT 1",
+        (patient_id, latest["visit_date"], latest["visit_id"], *(before or ()), latest["actual_start_time"],
+         latest["actual_start_time"])).fetchone()
+    return dict(row, order_uncertain=uncertain is not None)
+
+
+def latest_confirmed_of_patient(db, patient_id, *, primary=False, before=None):
     """The latest confirmed record by visit, regardless of when it was confirmed."""
+    if primary:
+        return _primary_record(db, patient_id, before)
     selected = None
     # Read to the end so SQLite still reports unreadable text in older rows.
     for row in _patient_rows(db, patient_id):
@@ -357,7 +391,7 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
                            (record_id, recipient_kind)).fetchone()[0]
         if type(expected_report_count) is not int or count != expected_report_count:
             raise Conflict("version_conflict")
-    snapshot = _report_snapshot(row)
+    snapshot = _report_snapshot(report_fields(db, record_id, row))
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_reports(record_id,patient_id,recipient_kind,recipient,snapshot_json,created_by,created_at,"
@@ -367,6 +401,13 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
     audit(db, actor, "report.draft", cursor.lastrowid, None, {"recipient_kind": recipient_kind})
     return {"report_id": cursor.lastrowid, "record_id": record_id, "recipient_kind": recipient_kind,
             "status": "draft", "version": 1}
+
+
+def _shareable_snapshot(db, row):
+    values = json.loads(row["snapshot_json"])
+    if not shareable(db, row["record_id"], row["patient_id"], row["recipient_kind"], values):
+        raise Conflict("evidence_missing")
+    return values
 
 
 def _for_write(db, report_id, expected_version):
@@ -384,6 +425,7 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
     _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
+    _shareable_snapshot(db, row)
     # Name and footer come from the live ledger and can change without a new report version.
     if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
         raise Conflict("version_conflict")
@@ -402,6 +444,7 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
         raise Conflict("not_confirmed")
     if row["provided_on"]:
         raise Conflict("already_provided")
+    _shareable_snapshot(db, row)
     if expected_visit_version is not None:
         _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version)
     if not isinstance(values, dict):
@@ -440,7 +483,7 @@ def reports_of_patient(db, patient_id, *, summary=False):
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
     """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
     row = _report(db, report_id, expected_version, patient_id)
-    snapshot = json.loads(row["snapshot_json"])
+    snapshot = _shareable_snapshot(db, row)
     patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
     if patient is None:
         raise ValueError("not_found")
@@ -457,7 +500,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         fields.append(("事業所からの連絡・注記", footer_note.strip()))
     rendered = document(title, fields, draft=row["status"] != "confirmed", missing="—")
     identity = {key: row[key] for key in ("report_id", "patient_id", "record_id", "version", "status")}
-    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(source).items())
+    changed = any(snapshot.get(key) != value for key, value in _report_snapshot(report_fields(db, row["record_id"], source)).items())
     result = {**rendered, **identity, "source_changed": changed, "source_version": source["version"],
               "digest": review_digest(identity, rendered)}
     # The live visit is review context only for a selected patient and report version.

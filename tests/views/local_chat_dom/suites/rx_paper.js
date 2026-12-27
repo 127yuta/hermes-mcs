@@ -172,7 +172,8 @@ async function inquiryComparison() {
   document.body.append(detail);
   try {
     const panels = detail.querySelector(".rx-inquiry-sources").querySelectorAll("details");
-    assert.equal(panels.length, 1, "the same target and reflected prescription needs only one panel");
+    assert.equal(panels.length, 1, "a legacy inquiry has only the reflected prescription when the original is unknown");
+    assert.match(content(detail), /伝達時の版は未確認/);
     assert.match(content(detail), /疑義照会日時　2026-12-10 09:00[\s\S]*回答日時　2026-12-10 09:30[\s\S]*結果確定（一部反映）　2026-12-10 10:30/);
     detail.open = true;
     detail.ontoggle();
@@ -180,6 +181,39 @@ async function inquiryComparison() {
     const panel = panels[0];
     const open = async () => {panel.open = true; await panel.ontoggle();};
     const rx = {patient_id: 1, prescription_id: 5, version: 3, issued_on: "2026-12-10", lines: [], institution: "合成医院"};
+    const pinned = {...row, sent_prescription_version: 1, target_current_version: 3};
+    const blocked = sandbox.inquiryEntry({...pinned, target_wrong_patient: 1, reflected_wrong_patient: 1,
+      target_voided_at: 1, reflected_voided_at: 1}, () => {});
+    assert.match(content(blocked), /患者の取り違え/);
+    assert.doesNotMatch(content(blocked), /伝達時は第|反映時は第|処方を開く/);
+    assert.equal(blocked.querySelector(".rx-inquiry-sources"), null);
+    const partial = sandbox.inquiryEntry({...pinned, reflected_prescription_id: 6, reflected_wrong_patient: 1,
+      reflected_voided_at: 1}, () => {});
+    assert.match(content(partial), /患者の取り違えで反映先の処方を取消済み/);
+    assert.equal(partial.querySelector(".rx-inquiry-sources").querySelectorAll("details").length, 1);
+    assert.match(content(partial), /伝達時の対象処方を開く/);
+    const pair = sandbox.inquiryEntry(pinned, () => {});
+    detail.append(pair);
+    pair.open = true;
+    const originals = pair.querySelector(".rx-inquiry-sources").querySelectorAll("details");
+    assert.equal(originals.length, 2);
+    const source = originals[0];
+    source.open = true;
+    const prior = {...rx, version: 1, institution: "伝達時の合成医院"};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{...pinned, sent_prescription: prior}]};
+    await source.ontoggle();
+    assert.match(content(source), /伝達時の合成医院/);
+    h.answers["hc/pharmacy/inquiries"] = {items: [{...pinned, target_wrong_patient: 1, sent_prescription: prior}]};
+    await source.ontoggle();
+    assert.match(content(source), /患者の取り違え/);
+    assert.doesNotMatch(content(source), /合成医院/);
+    for (const mismatch of [null, rx, {...prior, patient_id: 2}, {...prior, prescription_id: 7}]) {
+      h.answers["hc/pharmacy/inquiries"] = {items: [{...pinned, sent_prescription: mismatch}]};
+      await source.ontoggle();
+      assert.match(content(source), /照合できません/);
+      assert.doesNotMatch(content(source), /合成医院/);
+    }
+    pair.remove();
     h.answers["hc/pharmacy/inquiries"] = {items: [row]};
     h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
     await open();

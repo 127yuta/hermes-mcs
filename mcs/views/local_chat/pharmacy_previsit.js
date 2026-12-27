@@ -246,9 +246,19 @@ function supplyDayActions(patientId, day, current, changed) {
 }
 // The one-page review compares the newest non-temporary prescription with the one before it of the same
 // source only. A different source is never compared silently: the sheet says why and references it instead.
-async function previsitRead(patientId, readPart) {
-  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", {patient: patientId});
-  if (sheet?.patient_id !== patientId) throw new Error();
+async function previsitRead(patientId, readPart, visit) {
+  const params = {patient: patientId, part: "primary"};
+  if (visit) {
+    if (visit.patient_id !== patientId || ![visit.visit_id, visit.version].every(n => Number.isSafeInteger(n) && n > 0))
+      throw new Error("訪問を開き直してください。");
+    Object.assign(params, {visit: visit.visit_id, visit_version: visit.version});
+  }
+  const {sheet} = await readPart("hc/pharmacy/previsit-sheet", params);
+  const target = sheet?.comparison_visit;
+  if (sheet?.patient_id !== patientId || Boolean(target) !== Boolean(visit) || visit &&
+      (target.visit_id !== params.visit || target.version !== params.visit_version ||
+       ["visit_id", "version", "visit_date", "start_time", "actual_start_time"].some(key => (target[key] ?? null) !== (visit[key] ?? null))))
+    throw new Error("訪問を開き直してください。");
   return sheet;
 }
 // The forecast has its own lifetime and retry. The prescription comparison and record are usable while it is pending.
@@ -277,18 +287,32 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 }
 function previsitDetails(patientId, current, sheet) {
   return el("div", null, "previsit-lines", rxMentionReview(patientId),
-    pharmacyDischarge(patientId, current, sheet.discharge), pharmacySymptoms(patientId, current));
+    pharmacyHomeObservations(patientId, current), pharmacyLifeTimeline(patientId, current),
+    pharmacyDischarge(patientId, current, sheet.discharge),
+    pharmacySymptoms(patientId, current));
 }
-function previsitChange(patientId, diff, reload) {
-  const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
+async function previsitPrescription(patientId, source) {
+  if (!Number.isSafeInteger(source.prescription_id) || source.prescription_id < 1 ||
+      !Number.isSafeInteger(source.version) || source.version < 1) return null;
+  const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
+  const rx = items?.[0];
+  return items?.length === 1 && rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
+    rx.version === source.version && !rx.voided_at ? rx : null;
+}
+function previsitComparisonState(state) {
   const states = {none: "比較できる処方の記録がありません。", first: "前回の処方がないため、まだ比較できません。",
     no_same_source: "同じ処方元の前回の処方はありません。処方元の違う処方とは比べていません。",
     unlinked: "処方元が記録されていないため、同じ処方元の前回の処方を確かめられません。",
     no_change: "比較した項目に違いはありません。"};
+  return states[state];
+}
+function previsitChange(patientId, diff, reload) {
+  const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
   if (diff.evidence.length === 2) change.append(el("p", "同じ処方元の前回の処方と比べています。処方元の違う処方とは比べていません。", "hc-quiet"));
   const unreadable = diff.state === "unreadable_direction";
   if (unreadable) change.append(readProblem("用法を読み取れない処方があり、比較できませんでした。処方の原本を確認してください。", null, reload));
-  if (states[diff.state]) change.append(el("p", states[diff.state], "hc-quiet"));
+  const state = previsitComparisonState(diff.state);
+  if (state) change.append(el("p", state, "hc-quiet"));
   if (diff.items.length) {
     const list = el("ul");
     for (const item of diff.items) list.append(el("li", item));
@@ -299,15 +323,18 @@ function previsitChange(patientId, diff, reload) {
       el("p", `${RX_DIFF_EXCLUDED}は比較していません。`, "hc-quiet"));
   }
   const evidenceRead = source => async () => {
-    const {items} = await api("hc/pharmacy/prescriptions", {patient: patientId, id: source.prescription_id});
-    const rx = items?.[0];
-    return rx?.patient_id === patientId && rx.prescription_id === source.prescription_id &&
-      rx.version === source.version && !rx.voided_at ? rxSummary(rx) : null;
+    const rx = await previsitPrescription(patientId, source);
+    return rx && rxSummary(rx);
   };
   diff.evidence.forEach((source, index) => {
     const label = [index ? "前回" : "今回", source.issued_on, source.institution, source.department]
       .filter(Boolean).join(" ・ ");
     change.append(pharmacyEvidence(label, evidenceRead(source), reload));
+    if (!index && source.version) {
+      change.append(rxChangeImpact(patientId, source.prescription_id, source.version));
+      change.append(pharmacyHomeObservations(patientId, () => change.isConnected,
+        {target: {prescription_id: source.prescription_id, version: source.version}}));
+    }
   });
   // The declined prescription of another source stays readable, plainly marked as not compared.
   if (diff.unchosen) {
@@ -324,6 +351,10 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
   const next = el("div", null, "previsit-next", el("h4", "次回処方の見込み"));
   const expected = expectedNextNodes(expectedFailed ? null : expectedWidth,
     expectedWidth && !expectedFailed ? expectedWidth.expected : expectedDay);
+  if (expectedFailed && !expected.length) {
+    next.append(readProblem("傾向による目安を読み込めませんでした。見込み日と薬剤師の補正は未確認です。", expectedFailed, reload));
+    return next;
+  }
   next.append(...(expected.length ? expected : [el("strong", unreadable ? "見込み日を計算できません。" : "計算できる服用期間なし")]),
     el("p", "直近の処方の服用期間から計算します。予約日とは異なります。", "hc-quiet"));
   // The reading above speaks for the newest issue day; the supply of another source can be out before it.
@@ -335,10 +366,14 @@ function previsitNext({sheet: {expected_next: expectedDay, prescription_diff: di
 }
 function previsitCarry(patientId, sheet, reload) {
   const carry = sheet.carryover;
-  const follow = el("div", null, "previsit-carry", el("h4", "直近の確定記録から"));
   const [source] = carry.evidence;
+  const follow = el("div", null, "previsit-carry", el("h4", source?.order_uncertain ? "直近の訪問日の確定記録から" : "直近の確定記録から"));
   if (source) {
-    follow.append(el("p", `${visitWhen(source)} ・ ${VISIT_STATUS[source.visit_status]}`, "hc-quiet"));
+    const time = source.actual_start_time ? "実開始 " + source.actual_start_time :
+      source.start_time ? "予定 " + source.start_time : "時刻未登録";
+    follow.append(el("p", ["訪問日 " + dayLabel(source.visit_date), time, kindLabel(source.visit_kind), VISIT_STATUS[source.visit_status],
+      source.staff_name && "担当 " + source.staff_name].filter(Boolean).join(" ・ "), "hc-quiet"));
+    if (source.order_uncertain) follow.append(el("p", "同日の訪問が複数あり、実施順は未確認です。", "hc-caution"));
     if (carry.items.length) follow.append(kv(carry.items.map(item =>
       [item.field === "patient_specific" ? "患者個別の確認結果" : item.label, item.text])));
     else follow.append(el("p", "持ち越し項目の記入はありません。", "hc-quiet"));
@@ -351,16 +386,29 @@ function previsitCarry(patientId, sheet, reload) {
         record.visit_id === source.visit_id && record.status === "confirmed" && record.version === source.version &&
         record.visit_version === source.visit_version ? pharmacyRecordContents(record) : null;
     }, reload));
-  } else follow.append(el("p", "確定した訪問の記録がまだありません。", "hc-quiet"));
+  } else follow.append(el("p", sheet.comparison_visit ? "この訪問より前の確定記録は見つかりません。" :
+    "確定した訪問の記録がまだありません。", "hc-quiet"));
   return follow;
 }
-function previsitReader(read, onError) {
+// The two preparation panels receive the same visit object for this run. Share only its pending
+// primary request. Each panel validates the response and handles access loss independently.
+const previsitRequests = new WeakMap();
+function previsitReader(read, onError, visit) {
   return async (route, params) => {
-    try {return await read(route, params);}
+    try {
+      if (!visit || route !== "hc/pharmacy/previsit-sheet" || params.part !== "primary") return await read(route, params);
+      const pending = previsitRequests.get(visit);
+      if (pending && pending.read === read && pending.current() && pending.params.patient === params.patient &&
+          pending.params.visit === params.visit && pending.params.visit_version === params.visit_version) return await pending.result;
+      const request = {read, params, current: careScopeGuard(), result: read(route, params)};
+      previsitRequests.set(visit, request);
+      try {return await request.result;}
+      finally {if (previsitRequests.get(visit) === request) previsitRequests.delete(visit);}
+    }
     catch (error) {onError(error); throw error;}
   };
 }
-function previsitReview(patientId, current, readPart = api) {
+function previsitReview(patientId, current, readPart = api, visit = null) {
   const title = "訪問前の1枚", node = card(title, [], {wide: true});
   let expired = false;
   const active = () => !expired && current();
@@ -369,8 +417,8 @@ function previsitReview(patientId, current, readPart = api) {
       expired = true;
       node.replaceChildren(el("p", "閲覧範囲が変わりました。画面を更新してください。", "state-note"));
     }
-  });
-  const part = pharmacyPart(title, active, () => previsitRead(patientId, read), (sheet, reload) =>
+  }, visit);
+  const part = pharmacyPart(title, active, () => previsitRead(patientId, read, visit), (sheet, reload) =>
     el("div", null, "previsit-lines", el("div", null, "previsit-material", previsitChange(patientId, sheet.prescription_diff, reload),
       previsitForecast(patientId, sheet, active, read, reload), previsitCarry(patientId, sheet, reload)),
     previsitDetails(patientId, active, sheet)));
@@ -405,6 +453,25 @@ function previsitResiduals(patientId, current, readPart) {
     const list = el("div", null, "previsit-residuals", el("h4", "残薬の記録"), count, ...first.items.map(entry));
     if (!first.more) return list;
     const tail = el("div"), live = () => list.isConnected && current();
+    const moveTo = target => {
+      if (!live() || !list.contains(target)) return;
+      if (target.tagName !== "BUTTON") target.tabIndex = -1;
+      target.focus({preventScroll: true});
+      target.scrollIntoView({block: "nearest"});
+    };
+    const addRows = (rows, more) => {
+      const last = rows.at(-1);
+      if (rows.length > 1) {
+        // Resolve destinations on activation. The next group may already have replaced the load button.
+        const next = () => moveTo(last.nextElementSibling === tail ? tail.querySelector("button") : last.nextElementSibling);
+        rows[0].prepend(el("div", null, "card-actions",
+          el("span", `${shown + 1}〜${shown + rows.length}件目`, "hc-quiet"),
+          more ? el("button", "続きへ", "text-button", {type: "button", onclick: next}) : null,
+          el("button", "表示中の最後へ", "text-button", {type: "button", onclick: () => moveTo(tail.previousElementSibling)})));
+      }
+      tail.before(...rows);
+      shown += rows.length;
+    };
     const changed = () => {
       const waiting = tail.contains(document.activeElement);
       list.replaceChildren(readProblem("残薬の記録が変わりました。", null, reload));
@@ -427,14 +494,9 @@ function previsitResiduals(patientId, current, readPart) {
               page.items.length !== Math.min(rest, 50) || page.more !== (rest > 50)) return changed();
           const rows = page.items.map(entry), waiting = document.activeElement === more;
           before = page.items.at(-1).item_key;
-          shown += rows.length;
-          tail.before(...rows);
+          addRows(rows, page.more);
           showCount(total);
-          if (waiting) {
-            rows[0].tabIndex = -1;
-            rows[0].focus({preventScroll: true});
-            rows[0].scrollIntoView({block: "nearest"});
-          }
+          if (waiting) moveTo(rows[0]);
         } catch (error) {
           if (live()) notice.replaceChildren(readProblem("残薬の続きを読み込めませんでした。", error));
         }
@@ -459,10 +521,10 @@ function previsitResiduals(patientId, current, readPart) {
     return list;
   });
 }
-function pharmacyPrevisit(patientId, current, onError = () => {}) {
-  const readPart = previsitReader(api, onError);
+function pharmacyPrevisit(patientId, current, onError = () => {}, visit = null) {
+  const readPart = previsitReader(api, onError, visit);
   let pending = null;
-  const read = () => pending ||= previsitRead(patientId, readPart).finally(() => {pending = null;});
+  const read = () => pending ||= previsitRead(patientId, readPart, visit).finally(() => {pending = null;});
   const compared = diff => diff.evidence.length === 2;
   const check = pharmacyPart("処方の比較", current, read, sheet => compared(sheet.prescription_diff) ? el("div") :
     el("p", "処方を前回と比べられません。理由は「処方と残薬」にあります。", "hc-caution"));
@@ -478,47 +540,234 @@ function pharmacyPrevisit(patientId, current, onError = () => {}) {
     ready: Promise.all([check, medicines, residuals, carry].map(part => part.ready))};
 }
 
-function pharmacyRunDiff(visit, current, form) {
+function visitPrescriptionChanges(diff, current, form, reload) {
   const input = form?.querySelector('[name="guidance"]');
-  return pharmacyPart("処方の違い", current, () => api("hc/pharmacy/previsit-sheet", {patient: visit.patient_id, part: "prescription_diff"}),
-    ({sheet}, reload) => {
-      if (sheet.patient_id !== visit.patient_id) throw new Error();
-      const diff = sheet.prescription_diff;
-      if (diff.state === "unreadable_direction")
-        return readProblem("用法を読み取れません。処方の原本を確認してください。", null, reload);
-      if (!diff.items.length) return el("p", diff.state === "no_change" ? "処方の違いはありません。" :
-        "比較できる処方がそろっていません。", "hc-quiet");
-      if (!form) return el("ul", null, "note-group", diff.items.map(text => el("li", text)));
-      const box = el("fieldset", null, "note-group", el("legend", "処方の違い"),
-        el("p", "確かめた項目に印を付けると、下書きの「指導の内容」に入ります。", "hc-quiet"));
-      const message = el("p", "", "hc-quiet", {role: "status"});
-      for (const text of diff.items) {
-        const check = el("input", null, "", {type: "checkbox", checked: false});
-        const line = "処方の違いを確認　" + text;
-        let added = false;
-        check.onchange = () => {
-          if (!current() || !form.isConnected || input.closest("fieldset.record-actions")?.disabled ||
-              // A list that saves by itself takes a change made during its write; a form being submitted does not.
-              form.getAttribute("aria-busy") === "true" && !form.dataset.autosave) {check.checked = !check.checked; return;}
-          const lines = input.value ? input.value.split("\n") : [];
-          if (check.checked) {
-            added = !lines.includes(line);
-            if (added) lines.push(line);
-          } else if (added && lines.includes(line)) lines.splice(lines.lastIndexOf(line), 1);
-          const value = lines.join("\n");
-          if (value.length > input.maxLength) {
-            message.textContent = "「指導の内容」の字数を超えるため、追加できません。";
-            check.checked = false;
-            added = false;
-            return;
-          }
-          input.value = value;
-          input.dispatchEvent(new Event("input", {bubbles: true}));
-          message.textContent = check.checked ? "「指導の内容」に入れました。" : "印を外しました。編集した文は残ります。";
-        };
-        box.append(el("label", null, "hc-check", check, el("span", text)));
+  if (diff.state === "unreadable_direction")
+    return readProblem("用法を読み取れません。処方の原本を確認してください。", null, reload);
+  if (!diff.items.length) return el("p", diff.state === "no_change" ? "処方の違いはありません。" :
+    previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet");
+  if (!form) return el("ul", null, "note-group", diff.items.map(text => el("li", text)));
+  const box = el("fieldset", null, "note-group", el("legend", "処方の違い"),
+    el("p", "確かめた項目に印を付けると、下書きの「指導の内容」に入ります。", "hc-quiet"));
+  const message = el("p", "", "hc-quiet", {role: "status"});
+  for (const text of diff.items) {
+    const check = el("input", null, "", {type: "checkbox", checked: false});
+    const line = "処方の違いを確認　" + text;
+    let added = false;
+    check.onchange = () => {
+      if (box.disabled || !current() || !form.isConnected || !check.isConnected || form.closest("[inert]") ||
+          form.closest(".visit-run-stage")?.hidden || input.closest("fieldset.record-actions")?.disabled ||
+          // A list that saves by itself takes a change made during its write; a form being submitted does not.
+          form.getAttribute("aria-busy") === "true" && !form.dataset.autosave) {check.checked = !check.checked; return;}
+      const lines = input.value ? input.value.split("\n") : [];
+      if (check.checked) {
+        added = !lines.includes(line);
+        if (added) lines.push(line);
+      } else if (added && lines.includes(line)) lines.splice(lines.lastIndexOf(line), 1);
+      const value = lines.join("\n");
+      if (value.length > input.maxLength) {
+        message.textContent = "「指導の内容」の字数を超えるため、追加できません。";
+        check.checked = false;
+        added = false;
+        return;
       }
-      box.append(message);
-      return box;
-    }).box;
+      input.value = value;
+      input.dispatchEvent(new Event("input", {bubbles: true}));
+      message.textContent = check.checked ? "「指導の内容」に入れました。" : "印を外しました。編集した文は残ります。";
+    };
+    box.append(el("label", null, "hc-check", check, el("span", text)));
+  }
+  box.append(message);
+  return box;
+}
+
+// Measure complete rows of the same read-only table used for the original prescription.
+// Keep the first visible drug when changing width. A single long instruction can always grow.
+function visitPrescriptionSheet(rx) {
+  const sheet = rxSummary(rx);
+  if (rx.lines.length < 2 || !globalThis.ResizeObserver) return sheet;
+  const table = sheet.querySelector(".rx-table"), rows = [...table.querySelectorAll("tbody tr")];
+  // A page can begin in the middle of a group. Repeat its original number on each drug.
+  const numbers = rx.rp_numbers?.length === rows.length ? rx.rp_numbers : rxRpNumbers(rx.lines);
+  rows.forEach((row, i) => {
+    const cell = row.cells[0];
+    if (cell.classList.contains("hc-none")) {
+      cell.classList.remove("hc-none");
+      cell.textContent = "剤" + numbers[i];
+    }
+  });
+  const previous = el("button", "前の薬", "text-button", {type: "button"});
+  const next = el("button", "次の薬", "text-button", {type: "button"});
+  const count = el("span", "", "hc-quiet", {role: "status"});
+  const pager = el("div", null, "visit-rx-pages", previous, count, next);
+  table.after(pager);
+  let pages = [0], first = 0;
+  function show(index) {
+    const focused = document.activeElement;
+    first = pages[index];
+    const end = pages[index + 1] ?? rows.length;
+    rows.forEach((row, i) => {row.hidden = i < first || i >= end;});
+    pager.hidden = pages.length === 1;
+    previous.disabled = !first;
+    next.disabled = end === rows.length;
+    const label = (first + 1) + "〜" + end + " / " + rows.length + "品目";
+    if (count.textContent !== label) count.textContent = label;
+    if (focused !== previous && focused !== next) return;
+    if (pager.hidden) {
+      const heading = sheet.closest(".rx-record")?.querySelector("summary") ||
+        sheet.closest(".visit-run-rx")?.querySelector('[aria-selected="true"]');
+      heading?.focus({preventScroll: true});
+    } else if (focused.disabled) (focused === next ? previous : next).focus({preventScroll: true});
+  }
+  function move(step) {
+    const page = pages.indexOf(first) + step;
+    if (pages[page] == null) return;
+    show(page);
+    const button = step > 0 ? next : previous;
+    if (button.disabled) (step > 0 ? previous : next).focus({preventScroll: true});
+  }
+  previous.onclick = () => move(-1);
+  next.onclick = () => move(1);
+  const observer = new ResizeObserver(() => {
+    if (!sheet.isConnected) {observer.disconnect(); return;}
+    if (!sheet.offsetWidth) return;
+    const body = sheet.closest(".visit-run-body");
+    if (!body) return;
+    observer.observe(body);
+    rows.forEach(row => {row.hidden = false;});
+    // Page a history entry from its own heading. Neither the other entries above it nor
+    // the rest of the visit below the list need to fit on this page.
+    const history = sheet.closest(".rx-record");
+    const record = sheet.closest(".visit-run-record");
+    const stage = body.querySelector(".visit-run-split");
+    const after = !history && record && stage ? stage.getBoundingClientRect().bottom - record.getBoundingClientRect().bottom : 0;
+    const view = body.getBoundingClientRect(), style = getComputedStyle(body);
+    const top = history ? history.getBoundingClientRect().top - parseFloat(style.paddingTop) : view.top - body.scrollTop;
+    const space = view.bottom - view.top - (rows[0].getBoundingClientRect().top - top) - parseFloat(style.paddingBottom) - after;
+    const heights = rows.map(row => row.getBoundingClientRect().height);
+    pages = [0];
+    if (heights.reduce((sum, h) => sum + h, 0) > space) {
+      pager.hidden = false;
+      const available = Math.max(space - pager.offsetHeight, 0);
+      let used = 0;
+      heights.forEach((h, index) => {
+        if (used && used + h > available) {pages.push(index); used = 0;}
+        used += h;
+      });
+    }
+    show(pages.findLastIndex(start => start <= first));
+  });
+  observer.observe(sheet);
+  return sheet;
+}
+
+function visitPrescriptionHistory(current, page) {
+  return pharmacyPart("処方歴", current, () => page(0), (data, reload) => {
+    if (!data.items.length) return el("p", "処方の記録はまだありません。", "hc-quiet");
+    const list = el("div", null, "rx-history");
+    const entry = rx => {
+      const reason = rxVoidKinds()[rx.void_kind] || rx.void_kind;
+      const details = el("details", null, "rx-record", rxHeadline(rx, reason));
+      details.ontoggle = () => {
+        if (current() && details.open && details.children.length === 1) details.append(visitPrescriptionSheet(rx));
+      };
+      return details;
+    };
+    const more = historyPages(list, data, entry, page, "以前の処方を表示", current, reload);
+    return el("div", null, "", list, more);
+  }).box;
+}
+
+// The comparison defines the two source versions. It deliberately excludes temporary
+// prescriptions. The full history opens on request and may reveal a newer version.
+function pharmacyRunDiff(visit, current, form) {
+  const patient = visit.patient_id;
+  const valid = () => current() && scopeAllowsPatient(patient);
+  const part = pharmacyPart("処方の違い", valid, () => api("hc/pharmacy/previsit-sheet", {patient, part: "prescription_diff"}),
+    ({sheet}, reload) => {
+      if (sheet.patient_id !== patient) throw new Error();
+      const diff = sheet.prescription_diff;
+      const [now, before] = diff.evidence || [];
+      if (form && diff.items.length && (diff.state !== "ok" || diff.evidence?.length !== 2 ||
+          !now || !before || now.prescription_id === before.prescription_id)) {
+        return readProblem("比較した2件の処方を確認できません。画面を更新してください。", null, reload);
+      }
+      const latest = el("div"), previous = el("div"), history = el("div");
+      // A checked item immediately enters the auto-saving draft. Verify both originals
+      // and every requested history page even when the reader has switched tabs.
+      const pending = new Set(form && diff.items.length ? [latest, previous] : []);
+      const changes = visitPrescriptionChanges(diff, () => valid() && part.box.contains(changes), form, reload);
+      const status = el("p", "原本を照合中です。まだ印は付けられません。", "hc-quiet", {role: "status"});
+      const checking = pending.size ? el("div", null, "", status) : null;
+      if (checking) changes.disabled = true;
+      const active = target => valid() && target.isConnected && part.box.contains(target);
+      const verify = async (target, title, read) => {
+        if (checking) {
+          pending.add(target);
+          checking.hidden = false;
+          changes.disabled = true;
+        }
+        let data;
+        try {
+          data = await read();
+        } catch (error) {
+          if (checking && active(target))
+            checking.replaceChildren(readProblem(title + "を照合できません。原本の表示を更新してください。", null, reload));
+          throw error;
+        }
+        if (!active(target)) return data;
+        if (!data) {
+          const focused = part.box.contains(document.activeElement);
+          part.box.replaceChildren(readProblem("処方が変わりました。最新の処方を確認してください。", null, reload));
+          if (focused) part.box.querySelector("button")?.focus();
+        } else if (pending.delete(target) && !pending.size) {
+          checking.hidden = true;
+          checking.replaceChildren(status);
+          changes.disabled = false;
+        }
+        return data;
+      };
+      const open = (target, title, source) => {
+        if (target.children.length || !valid()) return;
+        if (!source) {
+          target.append(el("p", previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet"));
+          return;
+        }
+        target.append(pharmacyPart(title, () => active(target),
+          () => verify(target, title, () => previsitPrescription(patient, source)), visitPrescriptionSheet).box);
+      };
+      const page = offset => verify(history, "処方歴", async () => {
+        const data = await api("hc/pharmacy/prescriptions", {patient, offset});
+        if (data.items.some(rx => rx.patient_id !== patient)) throw new Error();
+        for (const rx of data.items) {
+          const source = diff.evidence?.find(item => item.prescription_id === rx.prescription_id);
+          if (source && (rx.version !== source.version || rx.voided_at)) return null;
+        }
+        return data;
+      });
+      const compare = before && el("div", null, "hc-quiet",
+        el("p", "同じ処方元の前回の処方と比べています。臨時の処方は「処方歴」で確認できます。"),
+        el("details", null, "hc-details", el("summary", "比較した項目"), el("p", RX_DIFF_FIELDS),
+          el("p", RX_DIFF_EXCLUDED + "は比較していません。")));
+      const items = [
+        ["current", "今回", [latest]],
+        ["previous", "前回", [previous]],
+        ["history", "処方歴", [history]],
+        ["changes", diff.items.length ? "変更点 " + diff.items.length + "件" : "変更点",
+          [checking, changes, compare].filter(Boolean)],
+      ];
+      const select = key => {
+        if (!valid()) return;
+        if (key === "current") open(latest, "今回の処方", now);
+        if (key === "previous" || (key === "changes" && pending.has(previous))) open(previous, "前回の処方", before);
+        if (key === "history" && !history.children.length)
+          history.append(visitPrescriptionHistory(() => active(history), page));
+      };
+      const initial = now ? "current" : "changes";
+      const panel = tabbedPanels(items, initial, {label: "処方の内容", onSelect: select});
+      select(initial);
+      return panel.node;
+    });
+  part.box.classList.add("visit-run-rx");
+  return part.box;
 }

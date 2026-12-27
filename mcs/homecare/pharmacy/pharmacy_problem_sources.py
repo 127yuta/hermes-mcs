@@ -29,10 +29,10 @@ _LOCAL = {
         "i.version", "i.sent_at", "i.rationale", "i.content", "i.answer"),
     "carryover": (
         "visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id AND v.patient_id=c.patient_id "
-        "LEFT JOIN visit_carryover_marks m ON m.mark_id=(SELECT MAX(mark_id) FROM visit_carryover_marks "
+        "LEFT JOIN visit_carryover_results m ON m.mark_id=(SELECT MAX(mark_id) FROM visit_carryover_marks "
         "WHERE carryover_id=c.carryover_id)",
         "c.carryover_id", "c", "v.status!='cancelled' AND COALESCE(m.action,'')!='withdrawn'",
-        "v.version||':'||COALESCE(m.mark_id,0)", "v.visit_date", "c.body", "COALESCE(m.note,'')",
+        "v.version||':'||COALESCE(m.mark_version,0)", "v.visit_date", "c.body", "COALESCE(m.note,'')",
         "CASE WHEN m.action='checked' THEN '確認済み' ELSE '未解決' END"),
 }
 KINDS = (*_LOCAL, "post")

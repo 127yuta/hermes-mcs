@@ -381,6 +381,23 @@ def room_history_heads(db, *, projects=None):
                            " GROUP BY project_id", args))
 
 
+def channel_history_heads(db, projects):
+    """For each visible room, include link decisions made on the other side of its chart."""
+    projects = tuple(projects)
+    if not projects:
+        return {}
+    peers = _channels(db, projects=projects) if _has_channels(db) else {}
+    rooms = set(projects).union(*peers.values())
+    heads = room_history_heads(db, projects=rooms)
+    # The action IDs increase across rooms. Never return a hidden peer's room ID.
+    result = {}
+    for project in projects:
+        latest = max((heads.get(room, 0) for room in peers.get(project, (project,))), default=0)
+        if latest:
+            result[project] = latest
+    return result
+
+
 def history_heads(db, *, patient_id=None):
     """Latest link or unlink (including initial imports) for each patient with a decision."""
     where = "" if patient_id is None else " WHERE patient_id=?"
@@ -442,6 +459,23 @@ def attach_reasons(rooms, scope, deferrals, taken):
         if ids and not free and not settled:
             waiting.append({**row, "patient_name": channel_name(scope, ids)})
     return waiting
+
+
+def intake_teams(db, patients):
+    """Read only the current assignments of selectable people in an unrestricted intake list."""
+    if not patients:
+        return
+    teams = {person["patient_id"]: [] for person in patients}
+    for row in db.execute(
+            "SELECT t.patient_id,t.assignment_id,t.role,t.staff_id,s.name AS staff_name "
+            "FROM care_team t JOIN staff s USING(staff_id) WHERE t.ended_at IS NULL "
+            "AND t.patient_id IN (SELECT value FROM json_each(?)) ORDER BY t.patient_id,t.role,t.started_at,t.assignment_id",
+            (json.dumps(list(teams)),)):
+        member = dict(row)
+        patient_id = member.pop("patient_id")
+        teams[patient_id].append(member)
+    for person in patients:
+        person["team"] = teams[person["patient_id"]]
 
 
 def candidate_index(rooms, taken):

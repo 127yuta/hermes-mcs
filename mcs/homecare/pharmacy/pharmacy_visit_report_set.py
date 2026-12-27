@@ -58,15 +58,21 @@ def _links(db, patient_id, today):
         "ORDER BY p.relation,p.link_id", (patient_id, today, today))]
 
 
-def _initial(registry, visit, coverage):
+def current_recipients(db, patient_id, today):
+    """担当者なしも含め、報告書の宛先は現在の事業所・担当者・関係の組と一致させる。"""
+    return {Recipient(link["organization_id"], link["contact_id"], link["relation"])
+            for link in _links(db, patient_id, today) if link["relation"] in RELATIONS}
+
+
+def initial_recipients(registry, visit_kind, coverage_kind):
     """初期に選ぶ宛先とその理由の符号。緊急の訪問と保険が未登録のときは選ばない。"""
-    if visit["kind"] in registry.urgent_kinds:
+    if visit_kind in registry.urgent_kinds:
         return (), "emergency_visit"
-    if visit["kind"] == TRANSITION_INITIAL:
+    if visit_kind == TRANSITION_INITIAL:
         return RELATIONS, "transition_initial"
-    if coverage is None:
+    if coverage_kind is None:
         return (), "no_coverage"
-    if coverage["kind"] == "care":
+    if coverage_kind == "care":
         return RELATIONS, "care_insurance"
     return ("physician",), "medical_insurance"
 
@@ -121,7 +127,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
     record, visit = _record_and_visit(db, record_id, allowed)
     today = today or visits.site_today()
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
-    selected, reason = _initial(registry, visit, coverage)
+    selected, reason = initial_recipients(registry, visit["kind"], coverage["kind"] if coverage else None)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
     prep = _prep_changes(db, record["patient_id"], chosen["previous_visit_on"], visit["visit_date"])
     office = documents.office(db)
@@ -139,19 +145,26 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
                                            link["contact_id"])
         held = current or draft
         document = _shown(db, registry, held["document_id"], allowed=allowed, today=today) if held else None
+        blocked = False
         if draft is not None:
-            document["retarget"] = True
+            binding = documents.row(db, draft["document_id"])["binding_json"]
+            blocked = bool(documents.manual_references(binding))
+            if blocked:
+                # Do not preview a quotation selected for the former contact under the successor's name.
+                document.update(remove_references_first=True, key_message=None)
+            else:
+                document["retarget"] = True
         # 前の担当あての確定版があるときは、初期には選ばない（選べば今の担当者あてに新しく作る）。
         candidates.append({**link, "contact": link["contact"] or "",
-                           "selected": link["relation"] in selected and not former, "former": former,
+                           "selected": link["relation"] in selected and not former and not blocked, "former": former,
                            "document": document,
                            "old_reports": _old_reports(db, record, (link["relation"],))})
+    chosen["items"] = _prescription_rows(db, chosen.pop("prescription_ids"))
     return {"record": record,
             "visit": {key: visit[key] for key in ("visit_id", "version", "visit_date", "status", "kind")}, "coverage": None if coverage is None else {
                 key: coverage[key] for key in ("coverage_id", "kind", "care_level")},
             "selection_reason": reason, "recipients": candidates, "unsupported": unsupported,
-            "prescriptions": {"state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
-                              "items": _prescription_rows(db, chosen["prescription_ids"])},
+            "prescriptions": chosen,
             "prep_changes": prep,
             "blockers": blockers, "office_missing": [key for key in ("name", "address", "phone", "fax") if not office[key]]}
 
@@ -168,23 +181,30 @@ def _prep_changes(db, patient_id, previous, visit_date):
 
 
 def _clean_recipients(recipients):
-    """[{organization_id, contact_id, relation}]。関係は主治医とケアマネジャーだけで、同じ関係は1件。"""
+    """同一の関係は1件。前任者の下書きを使うときは材料に表示した文書番号と版を受け取る。"""
     if not isinstance(recipients, list) or not recipients or len(recipients) > len(RELATIONS):
         raise records.InvalidFields(["recipients"])
-    cleaned = []
+    cleaned, transfers = [], {}
     for entry in recipients:
-        if (not isinstance(entry, dict) or set(entry) - {"organization_id", "contact_id", "relation"}
+        if (not isinstance(entry, dict) or set(entry) - {"organization_id", "contact_id", "relation", "retarget"}
                 or entry.get("relation") not in RELATIONS
                 or type(entry.get("organization_id")) is not int or entry["organization_id"] < 1
                 or entry.get("contact_id") is not None and (type(entry["contact_id"]) is not int or entry["contact_id"] < 1)):
             raise records.InvalidFields(["recipients"])
-        cleaned.append(Recipient(entry["organization_id"], entry.get("contact_id"), entry["relation"]))
+        recipient = Recipient(entry["organization_id"], entry.get("contact_id"), entry["relation"])
+        cleaned.append(recipient)
+        if "retarget" in entry:
+            expected = entry["retarget"]
+            if (not isinstance(expected, dict) or set(expected) != {"document_id", "version"}
+                    or any(type(n) is not int or not 0 < n < 2**63 for n in expected.values())):
+                raise records.InvalidFields(["recipients"])
+            transfers[recipient] = expected
     if len({recipient.relation for recipient in cleaned}) != len(cleaned):
         raise records.InvalidFields(["recipients"])
-    return cleaned
+    return cleaned, transfers
 
 
-def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expected_visit_version, seen_old_reports,
+def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_version, expected_visit_version, seen_old_reports,
              key_message, actor, allowed, today):
     """1つの transaction で範囲・版・状態を確かめ、宛先ごとの文書を見つけるか開く。どれか1つでも合わなければ、
     1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。
@@ -211,9 +231,8 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     # 宛先は、材料の読取りが見せる今の候補と、事業所・担当者・関係が完全に一致するものだけ。共通の基盤（上の検査。
     # 取り下げた事業所などはそこで断る）は担当者が未登録の結びつきに担当者つきの宛先を許すが、報告書では、担当者の
     # 無い結びつきに担当者を付けた宛先も、担当者のいる結びつきに担当者の無い宛先も断る（宛先違いの報告書を作らない）。
-    current = {(link["organization_id"], link["contact_id"], link["relation"])
-               for link in _links(db, record["patient_id"], today) if link["relation"] in RELATIONS}
-    if any((recipient.organization_id, recipient.contact_id, recipient.relation) not in current for recipient in wanted):
+    current = current_recipients(db, record["patient_id"], today)
+    if not current.issuperset(wanted):
         raise context.ContextError("unlinked_recipient")
     old = _old_reports(db, record, tuple(recipient.relation for recipient in wanted))
     if sorted(report["report_id"] for report in old) != sorted(seen_old_reports):
@@ -222,11 +241,16 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     for recipient, request in zip(wanted, requests):
         current, draft, _former_rows = _existing(db, record, visit["visit_id"], recipient.organization_id,
                                                  recipient.relation, recipient.contact_id)
+        expected = transfers.get(recipient)
+        if (draft is None) != (expected is None):
+            raise Conflict("version_conflict")
         if current is not None:
             opened.append((recipient, current["document_id"], False))
         elif draft is not None:  # 前の担当あての下書きは、宛先を今の担当者に替えて使う
+            if draft["document_id"] != expected["document_id"]:
+                raise Conflict("version_conflict")
             lifecycle.retarget_draft_tx(db, registry, draft["document_id"], recipient.contact_id,
-                                        expected_version=draft["version"], actor=actor, allowed=allowed, today=today)
+                                        expected_version=expected["version"], actor=actor, allowed=allowed, today=today)
             opened.append((recipient, draft["document_id"], False))
         else:
             made = documents.open_draft_tx(db, registry, request, actor=actor, allowed=allowed, today=today)
@@ -259,14 +283,15 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     宛先ごとに created・regenerated・kept・failed（符号つき）を返し、1件の失敗でほかを取り消さない。
     記録の変更で着手しなかった宛先には attempted=False を付ける。再試行は失敗・未着手の分だけが続く。生成は transaction の中では動かないので、呼出し側は transaction を
     開かずに呼ぶ。"""
-    wanted = _clean_recipients(recipients)
+    wanted, transfers = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
         raise records.InvalidFields(["seen_old_reports"])
     if not isinstance(key_message, str) or len(key_message) > visit_report.KEY_MESSAGE_LIMIT:
         raise records.InvalidFields(["key_message"])
     today = today or visits.site_today()
     with homecare_store.transaction(db):
-        old, opened = _open_tx(db, registry, record_id, wanted, expected_record_version=expected_record_version,
+        old, opened = _open_tx(db, registry, record_id, wanted, transfers,
+                               expected_record_version=expected_record_version,
                                expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
                                key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
     results, stale = [], False

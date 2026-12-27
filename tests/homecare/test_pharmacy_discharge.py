@@ -231,3 +231,23 @@ def test_late_reply_and_cancelled_schedule_do_not_resolve_next_transition(db):
     assert [(r["details"]["planned_on"], r["details"]["cancelled_on"]) for r in history] == [
         ("2026-12-23", "2026-12-22"), ("2026-12-23", ""), ("2026-12-21", "")]
     assert _read(db, pid, history=first["root_id"])["history"][0]["inquiry_target"] == "合成の第一病棟"
+    confirm = dict(drug="合成錠A", instruction="合成指示", evidence="合成資料", observed="旧規格", observed_source="職員",
+                   used="未使用", use_source="家族", reflection="元の記録", state="confirmed",
+                   inquiry_id=asked["inquiry_id"], inquiry_version=asked["version"] + 1)
+    with pytest.raises(homecare_store.Conflict):
+        _save(db, actor, pid, second, header=later, **confirm)
+    assert current()[second["root_id"]] == new
+    owners = _read(db, pid, observations=later["root_id"], version=1)["inquiry_owners"]
+    assert owners == [dict(inquiry_id=asked["inquiry_id"], transition_id=initial["root_id"], root_id=first["root_id"])]
+    # A superseded link still belongs to the original row. It cannot be transferred by detaching it.
+    _save(db, actor, pid, first, header=cancelled, state="different", drug="合成錠A", difference="退院を延期")
+    with pytest.raises(homecare_store.Conflict):
+        _save(db, actor, pid, second, header=later, **confirm)
+    # A duplicate saved by an earlier build remains in history, without borrowing the other row's answer.
+    db.execute("""INSERT INTO pharmacy_discharge_entries(patient_id,original_id,previous_id,version,transition_id,
+        transition_version,state,inquiry_id,inquiry_version,details,actor_staff_id,created_at)
+        VALUES(?,?,?,2,?,1,'confirmed',?,?,'{}',?,1)""",
+        (pid, second["root_id"], second["entry_id"], later["root_id"], asked["inquiry_id"], confirm["inquiry_version"], actor))
+    wrong = current()[second["root_id"]]
+    assert wrong["inquiry_mismatch"] and wrong["stale"] and not wrong["inquiry_answer"]
+    assert discharge.counts(db, pid)["pending"] == 2

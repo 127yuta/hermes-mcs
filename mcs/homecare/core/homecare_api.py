@@ -60,6 +60,7 @@ import homecare_availability
 import homecare_check_results
 import homecare_checks
 import homecare_contacts
+import homecare_contact_topics
 import homecare_devices
 import homecare_audio
 import homecare_audio_routes as audio_routes
@@ -671,7 +672,7 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
         for row in items:
             row["memo"] = memos.get(row["visit_id"])
     progress = visits.progress(db, ctx.registry, [row["visit_id"] for row in items],
-                               schedule_items=items if schedule else None)
+                               schedule_items=items if schedule else None, schedule_context=ctx if schedule else None)
     tags = homecare_tags.for_patients(db, ids, "list")
     for row in items:
         pid = row["patient_id"]
@@ -690,9 +691,12 @@ def _day_cards(db, items, day, ctx, *, patients, schedule, params):
 
 def _read_carryovers(db, params, ctx):
     visit_id = _id(params["visit"]) if "visit" in params else None
-    if visit_id is not None:
-        links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
-    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id)}
+    target_id = _id(params["target"]) if "target" in params else None
+    for key in (visit_id, target_id):
+        if key is not None:
+            links.require_row_patient_scope(db, "visits", "visit_id", key, ctx.allowed)
+    return {"items": carryovers.for_patient(db, _id(params.get("patient")), visit_id=visit_id, target_id=target_id,
+                                            modules=ctx.registry.bundled)}
 
 
 def _read_visits(db, params, ctx):
@@ -980,6 +984,11 @@ def _read_sheet_brief(db, params, ctx):
     if project not in projects or ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
     compare = params.get("compare")
+    digest = params.get("digest")
+    scope = params.get("scope", "all")
+    if "digest" in params and (digest not in ("fixed", "only") or not compare or "page" in params
+                               or digest == "only" and scope != "all"):
+        raise ValueError("bad_request")
     target = None
     if "visit" in params:
         if not compare or "patient" not in params:
@@ -1003,11 +1012,15 @@ def _read_sheet_brief(db, params, ctx):
             _brief_comparison(db, ctx, patient_id, channel, compare, before=before)
         page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
-        # Background indexes were prepared under the full patient filter. A narrower view keeps only its fixed rows.
-        if page is None and compare and params.get("scope", "all") == "all":
+        # The patient filter was verified by _sheet_sources. Pass it on so an extension can
+        # omit indexes prepared for a different scope while still comparing this patient's records.
+        if page is None and compare:
             for module in ctx.registry.modules:
                 if (supplement := getattr(module.api, "brief_supplement", None)) is not None:
-                    supplement(db, ctx, patient_id, channel, data)
+                    supplement(db, ctx, patient_id, channel, data, scope=scope, digest=digest)
+        if digest == "only":
+            data = {key: data[key] for key in ("snapshot", "project_ids", "digest", "digest_state", "digest_at")
+                    if key in data}
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
 
@@ -1347,7 +1360,10 @@ def _read_link_candidates(db, params, ctx):
         # build the unrelated intake list for the final notification check.
         return {"patients": [], "rooms": [], "waiting": []}
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    return _link_candidates(db, scope, ctx.allowed)
+    result = _link_candidates(db, scope, ctx.allowed)
+    if ctx.allowed is None and result["rooms"]:
+        links.intake_teams(db, result["patients"])
+    return result
 
 
 def _link_candidates(db, scope, allowed):
@@ -1802,21 +1818,25 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
             return spec["handler"](db, clean, op, ctx)
 
         def run():
-            if body.get("request_key") is not None and op in homecare_write_requests.OPS:
+            if homecare_write_requests.uses_key(op, body):
                 return homecare_write_requests.once(db, op, body, handle,
                                                     staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
             return handle(body)
 
         with homecare_auth.bounded(level):
             homecare_auth.require_level(spec["level"])
-            if not scoped or not spec["transactional"]:
+            # A saved call receipt bypasses the write handler. Recheck its operator inside the
+            # same transaction even when this launch has access to all rooms.
+            if not spec["transactional"] or (not scoped and op != "contact.topics"):
                 return run()
             # A restricted launch checks the scope in the write's own transaction; the handler's transaction
             # joins it, so an unlink committed between the check and the write cannot let the write reach that
             # patient. The saved record's own patients are checked last, in the same transaction.
             with transaction(db):
+                if op == "contact.topics":
+                    homecare_contact_topics.require_operator(db, actor_context, body.get("actor"), registry)
                 answer = run()
-                if op not in _NEW_PATIENT_WRITES:
+                if scoped and op not in _NEW_PATIENT_WRITES:
                     _require_answer_scope(db, answer, allowed)
                 return answer
     entry = _write_declaration(registry, op)
@@ -2594,7 +2614,8 @@ def _write_carryover_add(db, body, op, ctx):
 
 def _write_carryover_mark(db, body, op, ctx):
     visit_id = _id(body["visit"]) if body.get("visit") is not None else None
-    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"))}
+    return {"mark": carryovers.mark(db, _id(body.get("carryover")), visit_id, body, actor=body.get("actor"),
+                                    modules=ctx.registry.bundled)}
 
 
 def _write_visit_memo_add(db, body, op, ctx):

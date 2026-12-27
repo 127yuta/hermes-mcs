@@ -409,6 +409,7 @@ PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "
                    "residual_duplicate", "residual_recounted", "residual_conflict",
                    "office_profile_missing", "report_form_disabled", "report_form_replaced",
                    "scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
+                   "scan_timeout", "scan_too_many", "scan_too_large",
                    "read_rows", "read_registered")
 
 

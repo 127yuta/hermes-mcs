@@ -463,15 +463,20 @@ def _source_readings(prescriptions, adjustments, *, for_arrivals=False):
         reading = _with_width(rows, by_source.get(key, ()), split=False)
         if not reading:
             continue
-        # A corrected runout names the source only where nothing else does: the notices are keyed by this prescription.
+        # Arrival and runout can have different owners on the same issue day.
         correction = reading.get("human_adjustment") or (
             None if reading["basis"] else reading["first_runout"]["human_adjustment"])
         owner = by_id[correction["basis_prescription_id"] if correction else reading["basis"]["prescription_id"]]
         reading["source"] = {field: owner[field] for field in
                              ("prescription_id", "version", "issued_on", "institution", "department")}
         reading["source"]["effective_source_id"] = owner["_source_key"]
-        if for_arrivals and owner["entry_method"] == "import":
-            reading["source"]["imported"] = True
+        if for_arrivals:
+            if owner["entry_method"] == "import":
+                reading["source"]["imported"] = True
+            if first := reading["first_runout"]:
+                adjusted = first.get("human_adjustment")
+                basis = by_id[adjusted["basis_prescription_id"] if adjusted else first["prescription_id"]]
+                reading["runout_source"] = {field: basis[field] for field in ("prescription_id", "version", "institution")}
         readings.append(reading)
     return readings
 

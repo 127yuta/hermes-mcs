@@ -16,7 +16,7 @@ import pharmacy_visit_report_set as report_set
 from homecare_document_context import ContextError
 from homecare_store import Conflict
 from test_pharmacy_visit_report import REGISTRY, TODAY, VISIT_DAY, corrected_guidance
-from test_pharmacy_visit_report_set import both, document_of, prepare, states, succeed, world as world
+from test_pharmacy_visit_report_set import both, document_of, prepare, states, succeed, transfer, world as world
 
 
 def _entry(world, doc):
@@ -140,7 +140,11 @@ def test_recipient_change_before_generation_does_not_transfer_a_suggestion(world
     with pytest.raises(ContextError, match="unlinked_recipient"):
         prepare(world, record, recipients)
     assert world.get(doc)["version"] == version
-    assert states(prepare(world, record)) == {"physician": "kept", "caremanager": "regenerated"}
+    doctor, successor = both(world)
+    shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
+    previous = next(r["document"] for r in shown["recipients"] if r["relation"] == "caremanager")
+    assert states(prepare(world, record, [doctor, transfer(successor, previous)])) == {
+        "physician": "kept", "caremanager": "regenerated"}
     with pytest.raises(Conflict, match="version_conflict"), homecare_store.transaction(world.db):
         report_set.documents.save_draft_tx(world.db, REGISTRY, did, proposed["candidates"], actor=world.pharmacist,
                                            expected_version=version)

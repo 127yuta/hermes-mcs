@@ -59,6 +59,15 @@ def append(db, case, version, values, **extra):
         "expected_version": version, "values": dict(values, prescription_id=rid), **extra})
 
 
+def test_explicit_prescription_and_patient_only(db, case):
+    _, pid, rid, ident = case
+    append(db, case, 0, USE)
+    row, = pharmacy_outcomes.for_prescription(db, pid, rid)
+    assert row["inquiry_id"] == ident and row["history"][0]["result"] == "used"
+    assert not pharmacy_outcomes.for_prescription(db, pid + 1, rid)
+    assert not pharmacy_outcomes.for_prescription(db, pid, rid + 1)
+
+
 def test_partial_reflection_and_answers_do_not_create_use_or_assessments(db, case):
     actor, pid, rid, ident = case
     assert read(db, pid)["items"][0]["history"] == []
@@ -172,6 +181,10 @@ def test_review_date_is_independent_of_postponement_and_completion(db, case):
     upcoming = kit.visits.create(db, kit.REGISTRY, dict(fields, visit_date="2026-12-11"), actor=actor)
     append(db, case, 0, dict(USE, result="unknown", review_on="2026-12-11"), carryover_id=carry)
     assert not read(db, pid, filter="undated")["items"]
+    assert not pharmacy_outcomes.pending_reviews(db, set())
+    due, = pharmacy_outcomes.pending_reviews(db, {pid})
+    assert due["patient_id"] == pid and due["review_on"] == "2026-12-11"
+    assert pharmacy_outcomes.pending_reviews(db, None) == [due]
     kit.visits.update(db, kit.REGISTRY, upcoming["visit_id"], {"visit_date": "2026-12-22"},
                       expected_version=upcoming["version"], actor=actor)
     for _ in range(2):
@@ -180,6 +193,7 @@ def test_review_date_is_independent_of_postponement_and_completion(db, case):
         assert (event["result"], event["review_on"], event["observed_at"]) == ("unknown", "2026-12-11", USE["observed_at"])
     assert not db.execute("SELECT 1 FROM visit_carryover_marks WHERE carryover_id=?", (carry,)).fetchone()
     append(db, case, 1, dict(REVIEW, review_on="2026-12-29"))
+    assert not pharmacy_outcomes.pending_reviews(db, {pid})
     rows = read(db, pid, planned="1")["items"][0]["history"]
     assert [r["review_on"] for r in rows] == ["2026-12-11", "2026-12-29"]
     assert rows[-1]["observed_at"] == REVIEW["observed_at"] and not rows[-1]["carryover_id"]
@@ -311,3 +325,21 @@ def test_migration_failure_rolls_back_then_reopens_twice(tmp_path, step):
             else:
                 assert row["history"] == []
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_regular_prescription_keeps_each_direct_use_until_its_own_review(db, case):
+    actor, pid, _, _ = case
+    first = append(db, case, 0, dict(USE, review_on="2026-12-11"))
+    later = append(db, case, 1, dict(USE, observed_at="2026-12-11T11:00", review_on="2026-12-12"))
+    append(db, case, 2, dict(REVIEW, use_id=first["outcome_id"]))
+    append(db, case, 3, dict(REVIEW, observed_at="2026-12-11T12:00"))
+    assert read(db, pid, filter="pending")["count"] == 1
+    due, = pharmacy_outcomes.pending_reviews(db, {pid})
+    assert due["outcome_id"] == later["outcome_id"] and due["review_on"] == "2026-12-12"
+    page = homecare_api.read(db, "pharmacy/change-worklist", {"date": due["review_on"], "actor": actor},
+                             registry=kit.REGISTRY, allowed={11},
+                             actor_context={"staff_id": actor, "auth_method": "session", "resident": True})
+    task, = page["items"]
+    assert task["kind"] == "assessment" and task["id"] == later["outcome_id"] and task["direct_use"]
+    append(db, case, 4, dict(REVIEW, observed_at="2026-12-11T13:00", use_id=later["outcome_id"]))
+    assert not read(db, pid, filter="pending")["count"] and not pharmacy_outcomes.pending_reviews(db, {pid})

@@ -32,14 +32,12 @@ import homecare_sessions
 import homecare_settings
 import homecare_store
 import homecare_write_requests
-import homecare_visits
 from homecare_visits import SITE_TIME
 import followup_items
 import followup_queue
 import local_chat_access
 import local_chat_view
-import notify_levels
-from snapshot_access import table_exists
+from homecare_quiet_rooms import notify_changes, quiet_rooms
 
 # The __Host- prefix makes browsers refuse this name from any other host of the tailnet (ts.net names are
 # same-site), so a sibling device cannot plant a value that shadows the real session.
@@ -336,74 +334,15 @@ def _first_seen(view, projects):
         "GROUP BY project_id", (json.dumps(projects),)).fetchall())
 
 
-def _notify_changes(view, projects):
-    """Recorded levels by room; a snapshot from before the levels existed has none."""
-    return notify_levels.current_changes(view.db, projects) if table_exists(view.db, "patient_notify_levels") else {}
-
-
-def quiet_rooms(db, view, allowed, *, days, today=None):
-    """Personal rooms whose last post is at least ``days`` old, with no planned visit and not yet digest-only.
-
-    Both rooms of one patient's channel must be quiet. A room that is not fully fetched, that has a post without a
-    date, or whose sibling is outside the launch scope proves nothing: it is counted apart and never listed. Rooms that
-    staff linked on their own are no one's sibling. The age is measured from this snapshot."""
-    rooms = {row["project_id"]: row for row in patient_channels.rooms(view.db, allowed)
-             if patient_channels.eligible(row)}
-    pairs = homecare_links.snapshot_pairs(db, list(rooms.values()), allowed=allowed)[2]
-    # Only that a chart has a room out of sight is used here. Its number and name are never answered.
-    alone = homecare_links.standalone_rooms(db)
-    hidden = set() if allowed is None else set(patient_channels.chart_index(
-        row for row in patient_channels.rooms(view.db, None)
-        if row["project_id"] not in allowed and row["project_id"] not in alone and patient_channels.eligible(row)))
-    source = ("SELECT project_id,latest_at FROM patient_message_stats" if table_exists(view.db, "patient_message_stats")
-              else "SELECT project_id,max(posted_at_ts) FROM messages GROUP BY project_id")
-    latest = dict(view.db.execute(source).fetchall())
-    undated = {row[0] for row in view.db.execute("SELECT DISTINCT project_id FROM messages WHERE posted_at_ts IS NULL")}
-    levels = _notify_changes(view, sorted(rooms))
-    people = {}
-    for row in homecare_links.reserved_rows(db):
-        people.setdefault(row["project_id"], set()).add(row["patient_id"])
-    cutoff = view.meta["generated_at"] - days * 86400
-    result = {"days": days, "rooms": [], "unfetched": 0, "undated": 0, "unpaired": 0}
-    found = []
-    for project in rooms:
-        ids = list(pairs.get(project, (project,)))
-        if ids[0] != project:
-            continue
-        if any(rooms[pid].get("fetch_state") != "complete" or rooms[pid].get("fetch_reason") for pid in ids):
-            result["unfetched"] += 1
-        elif any(latest.get(pid) is None or pid in undated for pid in ids):
-            result["undated"] += 1
-        elif max(latest[pid] for pid in ids) <= cutoff:
-            change = [pid for pid in ids if pid not in levels or levels[pid][1] != "digest_only"]
-            if change:
-                found.append((ids, change, sorted(set().union(*(people.get(pid, ()) for pid in ids)))))
-    planned = homecare_visits.next_planned_dates(db, today or homecare_visits.site_today(),
-                                                sorted({patient for _, _, patients in found for patient in patients}))
-    for ids, change, patients in found:
-        if not planned.keys().isdisjoint(patients):
-            continue
-        if any(pid not in alone and rooms[pid].get("karte_id") in hidden for pid in ids):
-            result["unpaired"] += 1
-        else:
-            result["rooms"].append({
-                "project_id": ids[0], **({"project_ids": ids} if len(ids) > 1 else {}), "change_ids": change,
-                "patient_name": homecare_links.channel_name(rooms, ids), "patient_ids": patients,
-                "latest_at": max(latest[pid] for pid in ids),
-                "notify_levels": {str(pid): levels[pid][1] for pid in change if pid in levels}})
-    result["rooms"].sort(key=lambda row: (row["latest_at"], row["project_id"]))
-    return result
-
-
 def with_room_facts(db, registry, snapshot, allowed, result):
     """Add what only the snapshot knows to the linking screen: first stored posts, notification levels, quiet rooms."""
     if snapshot_unpublished(snapshot):
         return {**result, "quiet": None}
-    days = homecare_settings.value(db, registry, "core.patients.quiet_days")
-    with closing(View(snapshot)) as view:
+    with closing(View(snapshot)) as view, homecare_store.read_snapshot(db):
+        days = homecare_settings.value(db, registry, "core.patients.quiet_days")
         listed = [*result["rooms"], *result["waiting"]]
         ids = sorted({pid for row in listed for pid in row.get("project_ids") or [row["project_id"]]})
-        seen, levels = _first_seen(view, ids), _notify_changes(view, ids)
+        seen, levels = _first_seen(view, ids), notify_changes(view, ids)
         for row in listed:
             own = row.get("project_ids") or [row["project_id"]]
             row["first_seen_at"] = min((seen[pid] for pid in own if seen.get(pid) is not None), default=None)
@@ -1373,7 +1312,7 @@ _READ_FIELDS = {
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
-    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit"}),
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit", "digest"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-directory": frozenset({"scope", "actor"}),
@@ -1388,6 +1327,26 @@ _READ_FIELDS = {
     "notifications.poll": frozenset({"actor", "after_id", "initial", "bg"}),
     "notification-prefs": frozenset({"actor"}),
     "handover": frozenset({"actor", "hours", "overview"}),
+    "contact-topics": frozenset({"patient", "recipient_kind", "recipient_id", "offset", "actor", "after",
+                                  "thread", "carryover", "selected"}),
+    "pharmacy/change-impact": frozenset({"patient", "prescription", "version", "actor", "revision", "offset",
+                                         "detail", "id"}),
+    "pharmacy/change-reasons": frozenset({"patient", "prescription", "version", "position", "inquiry",
+                                          "choices", "actor", "scope"}),
+    "pharmacy/change-worklist": frozenset({"date", "scope", "actor", "owner", "offset", "visits"}),
+    "pharmacy/my-interventions": frozenset({"actor", "scope", "from", "to", "as_of", "aggregate", "revision",
+                                            "filter", "closure", "offset", "patient", "detail"}),
+    "pharmacy/hearing-organization": frozenset({"patient", "visit", "version", "scope", "actor"}),
+    "pharmacy/hearing-reuse": frozenset({
+        "patient", "visit", "id", "operation_id", "impact", "document", "version", "confirmed_version", "actor", "scope",
+    }),
+    "pharmacy/hearings": frozenset({"patient", "visit", "id", "purpose", "sources", "actor", "scope"}),
+    "pharmacy/onsite-checks": frozenset({"patient", "visit", "version", "scope", "actor", "handoff"}),
+    "pharmacy/problem-candidates": frozenset({"patient", "problem", "version", "kind", "key", "scope", "actor", "offset"}),
+    "pharmacy/state-review": frozenset({"patient", "detail", "history", "archive", "scope", "actor"}),
+    "pharmacy/wishes": frozenset({"patient", "select", "revision", "id", "offset", "scope", "actor"}),
+    "pharmacy/wish-goals": frozenset({"patient", "problem", "revision", "use", "version", "select",
+                                      "scope", "actor"}),
     "patient-collab": frozenset({"actor", "patient"}),
     "messages": frozenset({"actor", "channel", "patient", "project", "mentions", "unacked", "unresolved", "bookmarked", "q", "limit", "before"}),
     "message": frozenset({"actor", "id"}),
@@ -1439,7 +1398,8 @@ def _team_publication(server, db, route, *, intake=False):
     professional = route in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}
     if not intake and not professional and route not in {
             "pharmacy/matching.review", "pharmacy/matching.link", "pharmacy/inquiry.answer",
-            "pharmacy/problem.link", "pharmacy/discharge.save"}:
+            "pharmacy/problem.link", "pharmacy/problem.decide", "pharmacy/discharge.save",
+            "pharmacy/state.confirm", "pharmacy/state.baseline", "pharmacy/state.review", "pharmacy/state.resolve"}:
         yield None
         return
 
@@ -1512,6 +1472,9 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context,
                                      care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
+            # Older screens cannot bind a queue entry to the plan and link they checked.
+            if route == "link-candidates" and params.get("quiet_only") == "1" and params.get("guarded") != "1":
+                return {**result, "quiet": None}
             return (with_room_facts(db, registry, server.snapshot, server.allowed, result)
                     if route == "link-candidates" else result)
         if resident and route == "patient-professional.review":

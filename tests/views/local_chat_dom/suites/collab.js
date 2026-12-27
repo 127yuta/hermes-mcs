@@ -5,6 +5,143 @@ const {Element, StubEvent, listeners, document, timers, sandbox, content, button
 } = require("../runtime");
 const {direct} = require("../registry");
 
+// Keep the real conditional draft transport. The synthetic ledger can hold a response until the user edits again.
+async function checkComposerDiscard(run) {
+  const hc = run("hc"), state = run("collabState");
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, clearEditorDraft: sandbox.clearEditorDraft};
+  const original = {actor: hc.actor, staff: hc.staff, meta: hc.meta, readOnly: hc.readOnly, patient: hc.patient};
+  const dialogs = {showModal: Element.prototype.showModal, close: Element.prototype.close};
+  const maps = {msgDraftsByActor: state.msgDraftsByActor, taskDraftsByActor: state.taskDraftsByActor};
+  const field = (node, name) => node.querySelector('[name="' + name + '"]');
+  const edit = (node, value) => {node.value = value; node.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+  const version = "a".repeat(64), value = "合成の下書き";
+  const cases = ["success", "409", "offline", "unselected", "empty", "automatic", "unavailable", "manual",
+    "manualAgain", "editBack", "recipient", "actor", "permission", "directory", "reviewEdit", "reviewRecipient",
+    "reviewPermission", "reviewPatient", "reviewCancel", "suggestionFailed", "suggestionLoaded"];
+  try {
+    Object.assign(state, {msgDraftsByActor: new Map(), taskDraftsByActor: new Map()});
+    Element.prototype.showModal = function() {this.open = true;};
+    Element.prototype.close = function() {this.open = false; this.onclose?.();};
+    for (const test of cases) {
+      const message = ["recipient", "reviewRecipient"].includes(test), quick = test.startsWith("suggestion");
+      const calls = [], home = {write_level: "nonclinical_write"};
+      Object.assign(hc, original, {meta: home});
+      let finish, approve, complete, lookup;
+      const stream = sandbox.editorDraftTransport({audience: true, live: () => true, status() {}, restored() {},
+        request: async body => {
+          calls.push(body.op);
+          if (body.op === "drop") return new Promise((resolve, reject) => {
+            complete = () => {
+              if (test === "409") reject({status: 409});
+              else if (test === "offline") reject(Error("合成の通信断"));
+              else resolve({version, value: null});
+            };
+          });
+          return {version, value: body.op === "save" ? body.value : test === "unselected" ? "以前の原稿" : null};
+        }});
+      sandbox.api = async kind => {
+        if (kind === "hc/patients") return new Promise(resolve => {lookup = () => resolve({items: test === "suggestionLoaded"
+          ? [{patient_id: 7, name: "合成 患者", kana: "", status: "active"}] : []});});
+        assert.equal(kind, "hc/settings");
+        return new Promise(resolve => {finish = () => resolve(test === "unavailable" ? {} :
+          {settings: {"core.tasks.default_due_days": {version: 1, value: 4}}});});
+      };
+      sandbox.reviewAction = () => new Promise(resolve => {approve = () => resolve(test !== "reviewCancel");});
+      sandbox.clearEditorDraft = (_form, options) => stream.clear(options);
+      const node = run("buildComposer")(message ? "message" : "task", quick ? {preset: {suggestedPatientId: 7}} : {});
+      const drafts = message ? state.msgDraftsByActor : state.taskDraftsByActor;
+      try {
+        if (!quick) {
+          document.body.append(node);
+          node.open = true;
+          node.dispatchEvent(new StubEvent("toggle"));
+        }
+        const text = field(node, message ? "body" : "title"), date = field(node, "due_date");
+        await stream.start();
+        edit(text, value);
+        if (test === "manualAgain") edit(date, "2030-05-01");
+        if (!["empty", "unselected"].includes(test)) {stream.change(value); await stream.flush();}
+        const changeRecipient = () => {
+          const recipient = field(node, "mentions");
+          recipient.checked = true; recipient.onchange();
+          recipient.checked = false; recipient.onchange();
+        };
+        const editBack = () => {edit(text, "別の入力"); edit(text, value);};
+        const pending = button(node, quick ? "キャンセル" : "下書きを破棄").onclick();
+        if (test === "reviewEdit") editBack();
+        if (test === "reviewRecipient") changeRecipient();
+        if (test === "reviewPermission") hc.readOnly = true;
+        if (test === "reviewPatient") hc.patient = 98;
+        approve(); await settle();
+        if (["automatic", "unavailable"].includes(test)) {finish(); await settle();}
+        if (quick) {lookup(); await settle();}
+        if (test === "manual" || test === "manualAgain") edit(date, date.value);
+        if (test === "editBack") editBack();
+        if (test === "recipient") changeRecipient();
+        if (test === "actor") hc.actor = 2;
+        if (test === "permission") home.write_level = "read_only";
+        if (test === "directory") hc.staff = hc.staff.map(row => ({...row, name: row.name + "変更"}));
+        complete?.();
+        await pending;
+        if (quick) assert.equal(node.open, false, test);
+        else assert.equal(text.value, ["success", "empty", "automatic", "unavailable"].includes(test) ? "" : value, test);
+        assert.equal(calls.filter(op => op === "drop").length,
+          test.startsWith("review") || ["empty", "unselected"].includes(test) ? 0 : 1, test);
+      } finally {
+        stream.stop();
+        node.remove();
+        for (const draft of drafts.values()) run("pageDrafts").delete(draft);
+        drafts.clear();
+      }
+    }
+    for (const kind of ["message", "task"]) {
+      for (const editFirst of [false, true]) {
+        for (const escape of [false, true]) {
+          const calls = [];
+          let reviews = 0, accept = false;
+          const stream = sandbox.editorDraftTransport({audience: true, live: () => true, status() {}, restored() {},
+            request: async body => {
+              calls.push(body.op);
+              return {version, value: "以前の原稿"};
+            }});
+          Object.assign(hc, original, {meta: {write_level: "nonclinical_write"}});
+          sandbox.clearEditorDraft = (_form, options) => stream.clear(options);
+          sandbox.reviewAction = async () => {reviews++; return accept;};
+          sandbox.api = async () => ({settings: {"core.tasks.default_due_days": {version: 1, value: 4}}});
+          const node = run("buildComposer")(kind, {preset: {}});
+          const cancel = async () => {
+            if (escape) node.oncancel(new StubEvent("cancel"));
+            else await button(node, "キャンセル").onclick();
+            await settle();
+          };
+          try {
+            await stream.start();
+            if (editFirst) {
+              edit(field(node, kind === "message" ? "body" : "title"), value);
+              stream.change(value);
+              await cancel();
+              assert.equal(node.open, true, "declining discard keeps this input");
+            }
+            accept = true;
+            await cancel();
+            assert.equal(node.open, false, "cancel leaves the unselected draft intact");
+            assert.equal(reviews, editFirst ? 2 : 0);
+            assert.deepEqual(calls, ["read"]);
+          } finally {
+            stream.stop();
+            node.remove();
+          }
+        }
+      }
+    }
+  } finally {
+    Object.assign(hc, original);
+    Object.assign(state, maps);
+    Object.assign(sandbox, saved);
+    Object.assign(Element.prototype, dialogs);
+  }
+}
+
 async function checkTaskDueSettings(run) {
   const home = run("hc"), state = run("collabState"), build = run("buildComposer");
   const saved = {page: home.page, mode: home.mode, resident: home.resident, staff: home.staff, view: home.view};
@@ -2248,6 +2385,7 @@ async function checkTenantCollabAndNotifications() {
       collabState.taskDraftsByActor = new Map();`);
 
     await checkTaskDueSettings(run);
+    await checkComposerDiscard(run);
     await checkVisitTaskNotices(run);
     await checkCollabComposer(run);
     checkComposerRecipients(run);

@@ -549,7 +549,7 @@ def skip_tx(db, visit_id, reason, *, actor):
 
 # ---- 元のお知らせ ----
 
-def _settled_by_ledger(db, registry, rows, today):
+def _settled_by_ledger(db, registry, rows, today, *, unavailable=None):
     """The matters among ``rows`` whose notice is gone because the ledger changed.
 
     A notice may also stop showing because a rule only speaks for some days, or because the office changed a setting
@@ -567,7 +567,10 @@ def _settled_by_ledger(db, registry, rows, today):
     def keys(day):
         failed = []
         found = homecare_notices.standing_ids(db, registry, day, {row["notice_key"] for row in rows}, unavailable=failed)
-        return found, {problem["module"] for problem in failed}
+        failures = {problem["module"] for problem in failed}
+        if unavailable is not None:
+            unavailable.update(failures)
+        return found, failures
 
     unreadable, switched_off = set(), set()
     for module in registry.modules:
@@ -579,6 +582,10 @@ def _settled_by_ledger(db, registry, rows, today):
             switched_off.update(off)
     live, failed = keys(today)
     readable = {module.name for module in registry.modules} - unreadable - failed
+    if unavailable is not None:
+        unavailable.update(unreadable)
+        unavailable.update(row["notice_key"].split(":", 1)[0] for row in rows
+                           if row["notice_key"].split(":", 1)[0] not in readable)
     missing = []
     for row in rows:
         module, rule, _key = row["notice_key"].split(":", 2)
@@ -713,12 +720,8 @@ def for_patient(db, registry, patient_id, *, today=None):
             "choices": {**CHOICES, "visit_purpose": _VISIT_PURPOSE}}
 
 
-def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
-    """The matters without a recorded reply, the earliest deadline first and those without one last.
-
-    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206). ``by_staff`` adds how many
-    each next staff member (None without one) has, counting the matters beyond the shown ones too."""
-    today = today or visits.site_today()
+def followup_rows(db, registry, today, patients):
+    """Resolve ledger replies and round calls before any consumer applies its page limit."""
     rows = _waiting(db, patients)
     settled = _settled_by_ledger(db, registry, rows, today)
     rows = [row for row in rows if row["thread_id"] not in settled]
@@ -731,7 +734,16 @@ def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
     for row in rows:
         linked = about.get(row["contact_id"])
         grouped.setdefault(linked["call_id"] if linked else row["contact_id"], row)
-    rows = list(grouped.values())
+    return list(grouped.values()), about, sizes
+
+
+def open_followups(db, registry, *, today=None, patients=None, by_staff=False):
+    """The matters without a recorded reply, the earliest deadline first and those without one last.
+
+    ``patients`` limits the rows to those patients (None includes all, empty none) (#1206). ``by_staff`` adds how many
+    each next staff member (None without one) has, counting the matters beyond the shown ones too."""
+    today = today or visits.site_today()
+    rows, about, sizes = followup_rows(db, registry, today, patients)
     names = _staff_names(db)
     people = {row["patient_id"]: row["name"] for row in db.execute(
         "SELECT patient_id,name FROM patients WHERE patient_id IN (SELECT value FROM json_each(?))",

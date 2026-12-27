@@ -32,7 +32,7 @@ def room(tmp_path, monkeypatch):
         message(10, "合成薬Aの照会です。", parent=None, own=True, stamp="10:00"),
         message(11, "承知しました。"), message(12, "合成薬Aを減量します。"),
         message(13, "別件です。", parent=99), message(14, "同じ事業所で確認しました。", own=True),
-        message(15, "時刻が同じです。", stamp="10:00"), message(16, "同報です。", parent=None),
+        message(15, "承知しました。", stamp="10:00"), message(16, "同報です。", parent=None),
         message(17, "別の部屋です。", project=12), message(18, "確認します。"),
         message(19, "未解析の投稿です。"), message(20, "合成薬Aを変更しました。", parent=None),
     ])
@@ -102,8 +102,8 @@ def test_no_implicit_link_or_save_and_nonanswer_does_not_prefill(case):
     assert found["state"] == "partial" and found["answer_count"] == 2
     by_id = {item["post_id"]: item for item in found["items"]}
     assert {mid: row["kind"] for mid, row in by_id.items()} == {
-        11: "receipt", 12: "answer", 18: "receipt", 19: "unknown", 20: "answer"}
-    assert all("answered_at" not in by_id[mid] and "answer_source" not in by_id[mid] for mid in (11, 18, 19))
+        11: "receipt", 12: "answer", 15: "receipt", 18: "receipt", 19: "unknown", 20: "answer"}
+    assert all("answered_at" not in by_id[mid] and "answer_source" not in by_id[mid] for mid in (11, 15, 18, 19))
     assert signal_detectors._inquiry_replied(store.db, 11, 10, 0, ["合成薬局"])
     before = db.total_changes
     item = fetch(key=by_id[12]["key"])["item"]
@@ -228,3 +228,25 @@ def test_two_inquiries_one_room_receipt_then_phone_and_late_threaded_reply(case)
     corrected = write("inquiry.answer", **correction, reason="合成の訂正理由")
     assert corrected["status"] == "sent" and corrected["reason"] == "合成の訂正理由"
     assert db.execute("SELECT count(*) FROM contact_logs WHERE result='replied'").fetchone()[0] == 1
+
+
+def test_same_second_order_requires_the_selected_parent_and_does_not_change_signals(case):
+    db, store, _, _, _, _, fetch, link = case
+    store.save_messages([
+        message(9, "合成薬Aを変更します。", stamp="10:00"),
+        message(21, "合成薬Aの別件です。", stamp="10:00", parent=None),
+        message(22, "合成薬Aの別件です。", stamp="10:00", parent=99),
+        message(23, "合成薬Aの変更です。", stamp="09:59"),
+        message(24, "合成薬Aの変更です。", stamp="10:00", own=True),
+        message(25, "合成薬Aの変更です。", stamp="10:00", project=12),
+    ])
+    result = link()
+    before = db.total_changes
+    rows = {r["post_id"]: r for r in result["items"] if r["at"] <= "2026-02-03T10:00"}
+    assert {mid: row["kind"] for mid, row in rows.items()} == {9: "answer", 15: "receipt"}
+    assert fetch(key=rows[9]["key"])["item"]["answered_at"] == "2026-02-03T10:00"
+    assert db.total_changes == before
+    stamp = store.db.execute("SELECT posted_at_ts FROM messages WHERE message_id=10").fetchone()[0]
+    where, params = signal_detectors.inquiry_reply_filter(11, 10, stamp, ["合成薬局"])
+    assert not store.db.execute("SELECT 1 FROM messages reply, messages m WHERE " + where +
+                                " AND reply.posted_at_ts=?", (*params, stamp)).fetchone()

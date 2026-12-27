@@ -111,6 +111,7 @@ def test_the_launch_level_never_reaches_confirmation_without_a_session(world):
 # The permission table (#457): every write not named here is non-clinical. A new or moved op changes this pin.
 CLINICAL_DRAFT = {"pharmacy/visit-report.prepare", "pharmacy/visit-record.create", "pharmacy/visit-record.update", "pharmacy/report.draft",
                   "pharmacy/care-plan.create", "pharmacy/care-plan.update",
+                  "pharmacy/hearing.save", "pharmacy/hearing.withdraw", "pharmacy/hearing-reuse.save",
                   "audio.start", "audio.piece", "inference.start", "inference.cancel",
                   "document.save", "document.generate", "document.suggest", "document.discard"}
 CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "pharmacy/visit-record.confirm", "pharmacy/visit-record.correct", "pharmacy/report.confirm",
@@ -123,6 +124,10 @@ CLINICAL_CONFIRM = {"pharmacy/visit-run.finish", "pharmacy/checklist.decide", "p
                     "pharmacy/supply.adjust", "pharmacy/supply.clear",
                     "pharmacy/drug-link.create", "pharmacy/drug-link.remove",
                     "pharmacy/change-cause.create", "pharmacy/change-cause.remove",
+                    "pharmacy/change-reason.create", "pharmacy/change-reason.remove",
+                    "pharmacy/goal.record", "pharmacy/goal.report", "pharmacy/onsite.save",
+                    "pharmacy/problem.decide", "pharmacy/round.record", "pharmacy/wish.record",
+                    "pharmacy/state.baseline", "pharmacy/state.confirm", "pharmacy/state.resolve", "pharmacy/state.review",
                     "document.confirm", "document.correct", "document.correct-cancel"}
 
 
@@ -136,6 +141,10 @@ def test_every_write_declares_the_level_in_the_permission_table():
     assert table["pharmacy/prep-default.save"] == "nonclinical_write"
     assert table["pharmacy/dispensing.schedule"] == "nonclinical_write"
     assert table["visit_carryover.add"] == table["visit_carryover.mark"] == table["visit.update"]
+    for op in ("contact.topics", "pharmacy/home-observation.save", "pharmacy/life-rule.save",
+               "pharmacy/life-event.save", "pharmacy/life-exception.save",
+               "pharmacy/report-copy.mark", "pharmacy/report-copy.reverse"):
+        assert table[op] == "nonclinical_write"
     assert {op for op, value in table.items() if value == "clinical_draft"} == CLINICAL_DRAFT
     assert {op for op, value in table.items() if value == "clinical_confirm"} == CLINICAL_CONFIRM
     assert {value for op, value in table.items()

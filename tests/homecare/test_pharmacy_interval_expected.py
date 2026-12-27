@@ -15,6 +15,7 @@ import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as rx
 import pharmacy_previsit as previsit
 import pharmacy_supply as supply
+from rx_separate_testkit import create_separate
 from rx_testkit import historical, line
 
 
@@ -89,7 +90,7 @@ def test_unreadable_directions_are_not_daily_courses(desk, stored):
     listing = prep.overdue(db, "2026-12-05")
     assert [item["patient_id"] for item in listing["patients"]] == [other]
     assert [item["patient_id"] for item in listing["uncomputable"]] == [pid]
-    rx.create(db, _values(pid, line("合成短期", days=1)), actor=actor)
+    create_separate(db, _values(pid, line("合成短期", days=1)), actor=actor)
     assert expected.expected_next(db, pid) is None  # Do not fall back to a shorter course on that day.
     db.execute("UPDATE pharmacy_prescription_lines SET ended_on='2026-12-05' WHERE prescription_id=?", (rid,))
     assert previsit.sheet(db, pid)["expected_next"] == "2026-12-06"

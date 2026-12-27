@@ -261,7 +261,9 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   try {
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
     if (!current()) return;
-    if (hit?.source_revision && (source.source_hash !== hit.content_hash || source.body_state === "deleted")) {
+    if (stateRow && (!Number.isSafeInteger(hit.source_revision) || hit.source_revision < 1 ||
+        hit.source_revision !== source.source_revision || !hit.content_hash ||
+        source.source_hash !== hit.content_hash || source.body_state !== "full")) {
       const message = "投稿が変わりました。画面を更新してください。";
       if (state.panel === "states") {
         $("panel-view").replaceChildren(readProblem(message, null, () => loadPanel(true)));

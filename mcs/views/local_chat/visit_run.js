@@ -91,14 +91,101 @@ function visitAccessLost(error) {
 
 // A visit has three parts for every profession: before leaving, at the patient's, and after.
 const VISIT_RUN_STEPS = [["prepare", "行く前"], ["onsite", "訪問中"], ["followup", "終えたら"]];
+
+// Only adjacent steps are reachable. Switching tabs is navigation, never a recorded departure.
+// Use the foot's handlers so pending saves and unsaved fields block the same transitions.
+function visitRunSteps(steps, stages, body, foot) {
+  let index, actions;
+  const strip = tabs(steps, steps[0][0], slot => {
+    if (!strip.isConnected) return;
+    const target = stages.findIndex(stage => stage.slot === slot);
+    return actions[target - index]?.();
+  }, {label: "訪問の工程"});
+  strip.classList.add("visit-run-steps");
+  stages.forEach(({section, heading, slot}, i) => {
+    const tab = strip.children[i];
+    section.id = "visit-run-" + slot;
+    tab.id = section.id + "-tab";
+    tab.setAttribute("aria-controls", section.id);
+    section.setAttribute("role", "tabpanel");
+    section.setAttribute("aria-labelledby", tab.id);
+    heading.classList.add("sr-only");
+  });
+  body.prepend(strip);
+  const lock = pending => {
+    [...strip.children].forEach((tab, i) => {
+      tab.setAttribute("aria-disabled", String(i !== index && (pending || Math.abs(i - index) > 1)));
+    });
+    for (const button of foot.querySelectorAll("button")) button.disabled = pending;
+  };
+  return {
+    strip, lock,
+    show(selected, back, next, skipping) {
+      index = selected;
+      actions = {"-1": back, 1: next};
+      lock(false);
+      [...strip.children].forEach((tab, i) => {
+        tab.tabIndex = i === index ? 0 : -1;
+        tab.setAttribute("aria-selected", String(i === index));
+        if (skipping && i === index + 1) tab.setAttribute("aria-label", stages[i].label + "（出発を記録せずに移動）");
+        else tab.removeAttribute("aria-label");
+      });
+      return strip.contains(document.activeElement) ? strip.children[index] : stages[index].heading;
+    },
+    finish({section, heading}) {
+      strip.remove();
+      section.removeAttribute("role");
+      section.removeAttribute("aria-labelledby");
+      heading.classList.remove("sr-only");
+    },
+  };
+}
+// Multiple views of a single mounted visit. The full layout needs no additional navigation.
+function visitRunPane(target) {
+  if (target?.closest(".visit-run-side")) return "events";
+  if (target?.closest(".visit-run-main")) return target.closest(".visit-run-rx") ? "rx" : "notes";
+}
+function visitRunViews(section, resetPosition, proceed) {
+  const views = [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]];
+  const group = el("div", null, "visit-run-views", {role: "group", "aria-label": "訪問中の表示"});
+  const select = key => {
+    section.dataset.visitPane = key;
+    [...group.children].forEach((button, index) => button.setAttribute("aria-pressed", String(views[index][0] === key)));
+  };
+  for (const [key, label] of views) group.append(el("button", label, "tab", {
+    type: "button", "aria-controls": section.id, onclick: () => key !== section.dataset.visitPane && proceed(() => {
+      if (!group.isConnected) return;
+      select(key);
+      resetPosition();
+    }),
+  }));
+  // Shrinking the desktop layout keeps the panel containing the field in focus.
+  if (!section.selectPane) section.addEventListener("focusin", event => {
+    const key = visitRunPane(event.target);
+    if (key && section.dataset.visitPane !== key) section.selectPane(key);
+  });
+  section.selectPane = select;
+  select(section.dataset.visitPane || "rx");
+  return group;
+}
+// No editor or DOM node survives the trip to the post. The day board will verify the visit again.
+function visitRunReturn(place, current) {
+  const {date, next} = place.run;
+  return restrictToActor(el("button", "訪問の実施へ戻る", "button", {type: "button",
+    onclick: () => current() && setScreen("visits", {date, chatVisitTarget: {
+      source: "run", date, next, current: place.valid, place,
+    }})}), current);
+}
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 // ``recorded(record)`` redraws the row behind the editor once the visit is saved as done; the rows are read when it closes.
 function visitRunButton(visit, reload, patient = null, recorded = null) {
   if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
   const reviewCurrent = visit.member_review ? careScopeGuard() : null;
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
-  start.onclick = async () => {
+  const open = async back => {
     const previous = document.body.querySelector(".visit-run");
+    if (back && (previous || !start.isConnected || !back.valid() || back.patient !== visit.patient_id ||
+        back.run.staff !== visit.staff_id || !matchDayVisit([visit], back.run.date, back.run.next))) return;
     let outdated = false;
     if (previous) {
       await previous.closeRun();
@@ -135,6 +222,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       needsReadBack = locked;
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
       if (!pending && root.hidden) return readBack();
+      if (active() && !completed) navigation.lock(pending || locked);
     };
     const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
@@ -207,6 +295,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     const stop = text => {
       expired = true;
       settling?.disconnect();
+      body.querySelector(".visit-run-steps")?.remove();
       for (const part of body.querySelectorAll(".visit-run-stage")) part.inert = true;
       foot.replaceChildren(status);
       status.textContent = text + " 訪問予定を更新して開き直してください。";
@@ -239,6 +328,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       else if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
+    if (flow && row.kind.startsWith("pharmacy.")) root.classList.add("visit-run-pharmacy");
     const steps = flow?.steps || VISIT_RUN_STEPS;
     const stages = steps.map(([slot, label], i) => {
       const heading = el("h3", `${i+1} / ${steps.length}　${label}`, "", {tabIndex: -1});
@@ -247,7 +337,16 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       body.append(section);
       return {section, heading, label, slot};
     });
-    const go = slot => show(stages.findIndex(stage => stage.slot === slot));
+    // Large text can move the scroll area from the fields to the whole visit.
+    const resetPosition = () => {
+      body.scrollTop = 0;
+      if (root.scrollTop) {
+        root.scrollTop = 0;
+        root.scrollIntoView({block: "nearest"});
+      }
+    };
+    const navigation = visitRunSteps(steps, stages, body, foot);
+    const go = (slot, pane) => show(stages.findIndex(stage => stage.slot === slot), pane);
     let completion = null;
     const handovers = hc.meta.visit_purposes ? el("div") : null;
     const unsaved = "保存できていません。入力した内容を先に保存してください。";
@@ -264,9 +363,13 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       observer.observe(section, {childList: true, subtree: true, attributes: true, attributeFilter: ["aria-busy", "data-unsaved"]});
     };
 
-    const show = index => {
-      if (!active() || flow?.saving() || body.querySelector('form[aria-busy="true"]')) return;
+    const canMove = () => active() && !completing && !needsReadBack && !completed &&
+      !flow?.saving() && !body.querySelector('form[aria-busy="true"]');
+    const show = (index, pane) => {
+      if (!canMove()) return;
       const {section, heading, slot} = stages[index];
+      if (slot === "onsite" && pane) section.dataset.visitPane = pane;
+      if (slot !== "followup") completion?.leave?.();
       stages.forEach(stage => {stage.section.hidden = stage.section !== section;});
       if (!section.dataset.ready) {
         section.dataset.ready = "true";
@@ -277,15 +380,30 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           if (review) section.append(review);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
+          const handoff = hc.modules.pharmacy?.handoff?.(person, row, active);
+          if (handoff) section.append(handoff);
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
-          section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active));
+          const resumable = hc.mode === "visits" && Number.isSafeInteger(row.version) && row.version > 0 &&
+            Number.isFinite(row.created_at);
+          const run = resumable ? {back, target: () => ({
+            date: row.visit_date, next: dayVisitRef(row), staff: row.staff_id, slot, button: visitRunReturn,
+          })} : null;
+          section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active,
+            "訪問前の確認", run));
         }
         const onsite = slot === "onsite";
         const side = onsite ? el("div", null, "visit-run-side") : section;
         const main = onsite ? el("div", null, "visit-run-main") : section;
-        const part = flow?.stage(slot, go);
+        // Missing arrival or receipt details lead to their own field, even on the first visit to this stage.
+        const part = flow?.stage(slot, target => go(target, "events"));
         if (part) side.append(part);
-        if (onsite && hc.meta.visit_purposes) side.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
+        if (onsite && hc.meta.visit_purposes) {
+          const previous = visitRunCarryovers(row, active);
+          const checks = hc.modules.pharmacy?.onsiteChecks?.(
+            {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
+          if (checks) side.append(checks);
+          side.append(el("h4", "今日確かめること"), previous);
+        }
         for (const module of modules) {
           const part = module[slot]?.(row, active, reload, voice.node);
           if (part) main.append(part);
@@ -311,6 +429,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const finished = ({record, run}) => {
             row.version = record.version;
             completed = true;
+            navigation.finish(stages[index]);
             for (const other of stages) if (other.section !== section) other.section.remove();
             section.hidden = false;
             state.textContent = headingText + "実施済み";
@@ -323,39 +442,59 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           completion = visitRunCompletion(row, root, reload, flow, active, finished, setCompleting);
           section.append(completion);
         }
-      }
+      } else if (slot === "onsite") section.querySelector(".onsite-checks")?.resumeChecks?.();
       if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
-      section.revealField = () => show(index);
+      section.revealField = () => show(index, visitRunPane(editingControls(section)[0]));
       foot.replaceChildren(status);
       settling?.disconnect();
       status.textContent = "";
       flow?.shown(slot, section);
-      if (index) foot.append(el("button", "戻る", "button", {type: "button", onclick: () => show(index-1)}));
-      if (index === 0 && flow?.depart()) {
-        foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: () => show(1)}));
-      }
+      const backStep = index ? () => show(index-1) : null;
+      if (backStep) foot.append(el("button", "戻る", "button", {type: "button", onclick: backStep}));
+      const proceed = move => settleDrafts(section, () => {
+        if (!active() || section.hidden) return;
+        if (held(section)) {
+          // Showing the stage again also redraws the foot, so explain the reason after locating the field.
+          focusChangedEditor(editingControls(section));
+          status.textContent = unsaved;
+          clearWhenSaved(section);
+          return;
+        }
+        if (canMove()) return move();
+      });
+      if (slot === "onsite" && root.classList.contains("visit-run-pharmacy"))
+        foot.append(visitRunViews(section, resetPosition, proceed));
+      const advance = recordDeparture => proceed(() => {
+        if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
+        show(index+1);
+      });
+      const skip = index === 0 && flow?.depart() ? () => advance(false) : null;
+      if (skip) foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: skip}));
       const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
+      const forward = () => advance(true);
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
-        type: "button", onclick: () => settleDrafts(section, () => {
-          if (held(section)) {
-            // The input may sit inside a folded part of the stage. Showing it draws the stage again, so the reason comes after.
-            focusChangedEditor(editingControls(section));
-            status.textContent = unsaved;
-            clearWhenSaved(section);
-            return;
-          }
-          if (!active() || section.hidden) return;
-          if (!index && flow?.depart()) return flow.departNow(() => show(index+1));
-          show(index+1);
-        })}));
-      body.scrollTop = 0;
-      heading.focus();
+        type: "button", onclick: forward}));
+      resetPosition();
+      navigation.show(index, backStep, skip || forward, !!skip).focus({preventScroll: true});
     };
-    go(flow?.initial || "prepare");
+    go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
+    // A narrow screen scrolls the document. A wide screen scrolls the visit list instead.
+    if (globalThis.ResizeObserver && root.classList.contains("visit-run-pharmacy")) {
+      const strip = navigation.strip;
+      const size = new ResizeObserver(() => {
+        if (!root.isConnected || !strip.isConnected) {size.disconnect(); return;}
+        body.style.setProperty("--visit-step-height", strip.offsetHeight + "px");
+        if (active() && root.contains(document.activeElement)) root.scrollIntoView({block: "nearest"});
+      });
+      size.observe(root);
+      size.observe(strip);
+    }
   };
+  start.onclick = () => open(null);
+  start.resumeRun = open;
   return start;
 }
 
@@ -451,37 +590,50 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     reset();
   };
   input("actual_start_time").addEventListener("input", () => {fromArrival.textContent = "";});
-  const record = () => {
-    if (!active() || !allowed() || actions.controls.disabled) return;
+  // Leaving the final step cancels an unanswered review, even if the operator returns before the read finishes.
+  let step = 0;
+  area.leave = () => {step++;};
+  const read = () => ({...visitActualRead(form), staff_id: Number(input("staff_id").value),
+    contact_skip: contact?.reason.isConnected ? input("contact_skip").value : ""});
+  const record = started => {
+    if (started !== step || !active() || !allowed() || actions.controls.disabled) return;
     if (flow?.incomplete()) {
       actions.message.textContent = "足りない記録を確かめてください。";
       flow.focusMissing();
       return;
     }
-    const actual = visitActualRead(form), staffId = Number(input("staff_id").value);
+    const before = read(), {staff_id: staffId, contact_skip: skip, ...actual} = before;
     const needed = hc.meta.done_requires?.[row.kind];
     const person = hc.staff.find(item => item.staff_id === staffId);
     const problems = [];
     if (!person || needed?.length && !person.qualifications?.some(code => needed.includes(code)))
       problems.push({input: input("staff_id"), text: person ? "この訪問に必要な資格を持つ職員を選んでください。" : "実施した職員を選んでください。"});
     else if (companionIds(row).includes(staffId)) problems.push({input: input("staff_id"), text: COMPANION_BUSY});
-    const skip = contact?.reason.isConnected ? input("contact_skip").value : "";
     if (contact?.reason.isConnected && !skip) problems.push({input: input("contact_skip"), text: "連絡を記録するか、このまま実施する理由を選んでください。"});
     for (const key of visitActualProblems(actual, form))
       problems.push({input: input(key), text: visitActualIssue(key, actual, input(key))});
     if (issues.show(problems)) return;
-    if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form)) {
-      actions.message.textContent = "ほかの入力を先に保存してください。"; return;
-    }
+    const blocked = () => {
+      if (started !== step) return "工程を移動したため、実施の記録を中止しました。もう一度内容を確認してください。";
+      if (root.querySelector('[aria-busy="true"]') || editingControls(root).some(editor => editor !== form))
+        return "ほかの入力を先に保存してください。";
+      const now = read();
+      if (Object.keys(before).some(key => before[key] !== now[key]) || visitActualProblems(actual, form).length)
+        return "実施内容が変わりました。もう一度内容を確認してください。";
+    };
+    const reason = blocked();
+    if (reason) {actions.message.textContent = reason; return;}
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
     const version = row.version;
     let sent = false, checkResult;
     return actions.submit(async () => {
       const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
+      const changed = blocked();
+      if (changed) return {notice: changed};
       const finish = flow?.finish(values);
       const clearDraft = reset.captureSubmitted();
-      return {op: finish?.op || "visit.update",
+      return {op: finish?.op || "visit.update", blocked,
         body: () => {
           // recordActions calls this only after approval, with aria-busy already set.
           sent = true;
@@ -494,9 +646,9 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
             ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
           description: changedRound ? "担当が変わるため、施設の巡回から外れます。" : "訪問記録の下書きは確定しません。"},
         failure: error => {
-          if (finish?.recorded && error.code === "outcome_unknown") {
-            checkResult = finish.recorded;
-            return "保存結果を確認しています…";
+          if (error.code === "outcome_unknown") {
+            checkResult = finish?.recorded;
+            return checkResult ? "保存結果を確認しています…" : "保存結果を確認できません。画面を更新して訪問予定を確かめてください。";
           }
           if (error.code === "invalid_fields" && !flow?.missing(error.fields)) issues.show(recordProblems(form, [staffSpec, ...VISIT_ACTUAL_SPEC], error));
           return `保存できていません。${error.message}`;
@@ -509,16 +661,19 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
       if (!sent) return;
       if (checkResult && active()) {
         // A different terminal may have finished the visit. Report the ledger state, never claim our write succeeded.
+        const retry = actions.message.querySelector("button");
+        if (retry) retry.disabled = true;
         const done = await checkResult().catch(error => {
           if (active() && visitAccessLost(error)) root.expireVisit();
           return false;
         });
         if (active() && form.isConnected) {
-          const retry = actions.message.querySelector("button");
-          if (retry) retry.textContent = "画面を更新する";
+          if (retry) retry.disabled = false;
           const text = done ? "台帳ではこの訪問は実施済みです。画面を更新して記録を確認してください。" :
             "保存結果を確認できません。画面を更新して訪問予定を確かめてください。";
           actions.message.replaceChildren(el("p", text), ...[retry].filter(Boolean));
+          // A longer answer can push the refresh button below the foot on a narrow screen.
+          if (document.activeElement === actions.message) actions.message.scrollIntoView({block: "nearest"});
         }
       }
       if (form.dataset.unsaved !== "true") trackEditor(form, false);
@@ -529,7 +684,9 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   // A draft that saves by itself is in the ledger before this asks whether other input is unsaved.
   form.onsubmit = event => {
     event.preventDefault();
-    return settleDrafts(root, record);
+    if (form.closest(".visit-run-stage")?.hidden || actions.controls.disabled) return;
+    const started = step;
+    return settleDrafts(root, () => record(started));
   };
   return area;
 }
@@ -537,45 +694,54 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
 // A checked handover is its own write. It must never ride a draft save or dirty the clinical form.
 function visitRunCarryovers(visit, current, preview = false) {
   const box = el("div", null, "visit-carryovers");
+  const allowed = careScopeGuard(), selected = hc.patient, version = visit.version, level = hc.meta?.write_level;
+  const valid = () => current() && box.isConnected && allowed() && selected === hc.patient &&
+    version === visit.version && level === hc.meta?.write_level;
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   const load = async () => {
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
       const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
-      if (!current() || !box.isConnected) return;
+      if (!valid()) return;
       const unresolved = unknown.length ? el("div", null, "hc-quiet",
-        el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
-        ...unknown.map(item => el("p", item.body, "", carryoverSource(visit.patient_id, item, current)))) : null;
-      if (preview) {
+        el("h4", carryoverOrderHeading(unknown, visit)),
+        ...unknown.map(item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+          el("p", item.body), carryoverReview(item), carryoverReason(item), carryoverSource(visit.patient_id, item, valid)))) : null;
+      if (preview || hc.readOnly) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),
-          ...open.map(item => el("p", item.from_visit_date + "　" + item.body)));
+          ...open.map(item => el("p", item.from_visit_date + "　" + item.body, "", carryoverReview(item))));
         if (unresolved) box.append(unresolved);
         return;
       }
-      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" :
+      status.textContent = open.some(item => !item.separate_checks) ?
+        "申し送りに印を付けると、その場で「確かめた」と記録します。" : open.length ? "" :
         unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
+        if (item.separate_checks) {
+          box.append(el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+            el("p", item.from_visit_date + "　" + item.body), carryoverReview(item),
+            el("p", "「訪問で確かめること」で範囲ごとに確認してください。", "hc-quiet")));
+          continue;
+        }
         const input = el("input", null, "", {type: "checkbox", checked: false});
-        const label = el("label", null, "hc-check", input, el("span", item.from_visit_date + "　" + item.body));
+        const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
+          input, el("span", item.from_visit_date + "　" + item.body), carryoverReview(item));
         input.onchange = async () => {
-          if (!input.checked || input.disabled || !current() || !label.isConnected) return;
+          if (!input.checked || input.disabled || !valid() || !label.isConnected || hc.readOnly) return;
           input.disabled = true;
           label.setAttribute("aria-busy", "true");
           try {
-            await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action: "checked",
-              expected_version: item.carried + 1, expected_source_version: item.from_visit_version, visit: visit.visit_id, expected_visit_version: visit.version},
-              {quiet: true, verify: data => data.mark?.carryover_id === item.carryover_id &&
-                data.mark.visit_id === visit.visit_id && data.mark.action === "checked"});
-            if (!current() || !label.isConnected) return;
+            await markCarryover(item, visit, "checked", true);
+            if (!valid() || !label.isConnected) return;
             const checks = [...box.querySelectorAll("input")];
             const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
             (next || status).focus();
           } catch (error) {
-            if (!current() || !label.isConnected) return;
+            if (!valid() || !label.isConnected) return;
             input.checked = false;
             if (["outcome_unknown", "version_conflict"].includes(error.code)) {
               status.textContent = "保存結果を確認できません。「申し送りの表示を更新する」を押して確かめてください。";
@@ -590,7 +756,7 @@ function visitRunCarryovers(visit, current, preview = false) {
       }
       if (unresolved) box.append(unresolved);
     } catch (error) {
-      if (current() && box.isConnected) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
+      if (valid()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
   };
   load();

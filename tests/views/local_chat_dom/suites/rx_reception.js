@@ -77,7 +77,7 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(choices.children.length, 3, "only the candidates sit in the listbox");
     assert.ok(choices.children.every(option => option.getAttribute("role") === "option"));
     const first = content(choices.children[0]), second = content(choices.children[1]), third = content(choices.children[2]);
-    assert.match(first, /見本錠J 5mg/);
+    assert.equal(content(choices.children[0].querySelector(".rx-choice-name")).replaceAll("\n", ""), "見本錠J 5mg");
     assert.match(first, /採用/);
     assert.match(first, /後発/);
     assert.match(first, /見本ジピン・内用/);
@@ -194,9 +194,11 @@ async function checkPrescriptionDrugSearch() {
     assert.equal(row.dataset.code, "");
     fire();
     const beforeEnter = prevented;
+    name.focus();
     key(name, "Enter");
-    assert.equal(document.activeElement.textContent, "候補にない薬");
-    document.activeElement.onclick();
+    assert.equal(document.activeElement, name, "Enter waits for the result in the drug name field");
+    assert.match(row.querySelector(".rx-code").textContent, /検索しています/);
+    button(row, "候補にない薬").onclick();
     assert.equal(document.activeElement, row.inputs.code_system);
     assert.equal(prevented, beforeEnter + 1, "a pending search must not submit the prescription");
     const oldReply = reads.at(-1)[2];
@@ -278,10 +280,12 @@ async function checkPrescriptionDrugSearch() {
     key(otherName, "ArrowDown");
     assert.equal(reads.at(-1)[1], items[1].name);
     key(otherName, "Enter");
-    assert.equal(other.querySelector('[name="drug_code"]'), null, "cancel a slow search without exposing the stored number");
+    assert.equal(other.querySelector('[name="drug_code"]'), null, "waiting for a search must not expose the stored number");
     reads.at(-1)[2]({status: "active", items});
     await settle();
     assert.equal(other.dataset.code, items[1].code);
+    assert.equal(other.querySelector(".rx-choices").children.length, items.length);
+    key(otherName, "Escape");
     assert.equal(other.querySelector(".rx-choices").children.length, 0);
     for (const system of ["mhlw_medicine", "mhlw_material"]) {
       const source = rxElectronicLine("合成薬", {code_system: system, drug_code: "690000001"});
@@ -597,6 +601,179 @@ async function checkPrescriptionDoDuringRetry() {
   }
 }
 
+async function checkPrescriptionEntryMethods() {
+  const h = rxWorkspaceHarness(), scan = sandbox.openScan;
+  const history = () => h.run("rxHistory")(1, () => true);
+  const path = "hc/pharmacy/prescriptions";
+  const a = rxPreviousRecord({effective_source_id: 5});
+  const b = rxPreviousRecord({prescription_id: 8, effective_source_id: 6, institution: "合成乙病院"});
+  try {
+    for (const settings of [{}, {"pharmacy.read.enabled": {value: false}}]) {
+      h.answers["hc/settings"] = {settings};
+      const card = history();
+      await settle();
+      assert.ok(button(card, "手入力").classList.contains("button-primary"));
+      assert.ok(button(card, "QRを読む").hidden && button(card, "前回Do").hidden);
+    }
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers[path] = ({id}) => ({items: id ? [a, b].filter(rx => rx.prescription_id === id) : [a, b],
+      previous: [a, b], more: false});
+    h.model.meta.modules = [];
+    const off = history();
+    await settle();
+    assert.equal(off.querySelector(".rx-create-entry"), null);
+    h.model.meta.modules = [{name: "pharmacy"}];
+    h.model.scope = "mine";
+    h.model.scopeResolved = {patients: [2]};
+    const count = h.reads.length, denied = history();
+    await settle();
+    assert.ok(!denied.querySelector(".rx-open-scan") && !denied.querySelector(".rx-create-entry"));
+    assert.ok(!h.reads.slice(count).some(([name]) => [path, "hc/settings"].includes(name)));
+    h.model.scopeResolved = {patients: [1]};
+    let close;
+    sandbox.openScan = (_patient, _draft, _active, onClose) => {
+      const panel = document.createElement("section");
+      panel.className = "rx-scan";
+      panel.append(document.createElement("button"));
+      close = method => {panel.remove(); onClose(true, method);};
+      return panel;
+    };
+    const card = history();
+    await settle();
+    const actions = card.querySelector(".card-actions"), [qr, manual, copy] = actions.querySelectorAll("button");
+    assert.deepEqual([qr, manual, copy].map(node => node.textContent), ["QRを読む", "手入力", "前回Do"]);
+    assert.ok(qr.classList.contains("button-primary") && !manual.classList.contains("button-primary"));
+    assert.equal(close, undefined, "rendering never starts the camera");
+    qr.click();
+    assert.ok(qr.hidden && manual.hidden && copy.hidden);
+    manual.click();
+    card.openPrevious(a);
+    assert.equal(card.querySelector(".rx-workspace"), null);
+    close("copy");
+    assert.ok(actions.querySelector(".rx-do-menu"));
+    h.press(actions, "ArrowDown");
+    h.press(actions, "Enter");
+    await settle();
+    const form = card.querySelector(".rx-workspace");
+    assert.equal(form.querySelector('[name="institution"]').value, "合成乙病院");
+    assert.equal(form.querySelector('[name="issued_on"]').value, "");
+    assert.ok(qr.hidden && copy.hidden && !manual.hidden);
+    const entry = card.querySelector(".rx-record");
+    entry.open = true; entry.ontoggle();
+    await button(entry, "直す").onclick();
+    card.openReceipt({receipt_id: 5, patient_id: 1});
+    assert.equal(card.querySelectorAll(".rx-workspace").length, 1);
+    assert.ok(card.querySelector(".rx-workspace") === form);
+    h.review(() => false);
+    await card.querySelector(".hc-adder").lastChild.onclick();
+    assert.ok(card.querySelector(".rx-workspace") === form);
+    h.review(() => true);
+    await card.querySelector(".hc-adder").lastChild.onclick();
+    await button(entry, "直す").onclick();
+    const correction = entry.querySelector(".rx-workspace");
+    assert.match(content(correction.querySelector(".rx-person")), /処方ID 7・第3版/);
+    assert.ok(qr.hidden && copy.hidden && manual.hidden);
+    entry.open = false;
+    const resume = actions.querySelector(".rx-open-current");
+    assert.ok(!resume.hidden);
+    resume.click();
+    assert.ok(entry.open && card.querySelector(".rx-workspace") === correction);
+    card.openPrevious(a);
+    assert.equal(card.querySelectorAll(".rx-workspace").length, 1);
+    await button(entry, "内容").onclick();
+    assert.ok(!qr.hidden && !manual.hidden && !copy.hidden);
+    assert.ok(resume.hidden);
+    qr.click();
+    close("manual");
+    assert.equal(card.querySelectorAll(".rx-workspace").length, 1);
+    assert.equal(card.querySelector(".rx-origin-note").textContent, "手入力");
+    assert.equal(h.posts.length, 0);
+  } finally {sandbox.openScan = scan; h.restore();}
+}
+
+async function checkPrescriptionEntryReads() {
+  const h = rxWorkspaceHarness();
+  try {
+    const patient = rxPreviousRecord(), path = "hc/pharmacy/prescriptions";
+    const page = {items: [patient], previous: [patient], more: false};
+    let history, sources, documentRead;
+    const read = (kind, query) => kind === path ? new Promise(resolve => {history = resolve;}) : sandbox.api(kind, query);
+    const card = h.run("rxHistory")(1, () => true, null, read);
+    h.answers["hc/pharmacy/sources"] = query => query.purpose ? new Promise(resolve => {sources = resolve;}) : {items: []};
+    button(card, "手入力").click();
+    const form = card.querySelector(".rx-form"), field = form.querySelector('[name="institution"]');
+    const picker = form.querySelector(".rx-source-picker");
+    assert.ok(field.closest(".rx-sheet").contains(picker));
+    field.focus();
+    const calls = () => h.reads.filter(([kind]) => kind === path).length, reads = calls();
+    for (const value of ["合", "合成", "合成入力"]) h.type(form, value, field);
+    history(page);
+    sources({items: [{source_id: 2, name: "合成候補"}]});
+    await settle();
+    assert.equal(calls(), reads);
+    assert.equal(field.value, "合成入力");
+    assert.ok(document.activeElement === field && !picker.hidden);
+    assert.ok(card.querySelector(".rx-open-do").hidden);
+    assert.equal(card.querySelectorAll(".rx-workspace").length, 1);
+    const choose = picker.querySelector("select");
+    choose.value = "2"; choose.onchange();
+    button(picker, "処方元を入力").click();
+    assert.equal(field.value, "合成候補");
+    h.answers["hc/files"] = () => new Promise(resolve => {documentRead = resolve;});
+    const open = form.querySelector(".rx-original-open"), loading = open.onclick();
+    h.model.actor = 8;
+    form.refreshActor();
+    const old = sources;
+    h.model.actor = 1;
+    form.refreshActor();
+    old({items: [{source_id: 3, name: "合成旧職員の候補"}]});
+    documentRead({items: [{patient_id: 1, kind: "document", title: "合成旧職員の書類"}]});
+    await loading;
+    await settle();
+    assert.doesNotMatch(content(form), /合成旧職員/);
+    assert.ok(form.querySelector(".rx-original").hidden && picker.hidden);
+    sources({items: [{source_id: 4, name: "合成新候補"}]});
+    await settle();
+    assert.match(content(picker), /合成新候補/);
+    assert.equal(field.value, "合成候補");
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+async function checkPrescriptionUnknownEntry() {
+  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  try {
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000001"};
+    const rx = rxPreviousRecord();
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx], previous: [rx], more: false};
+    const card = h.run("rxHistory")(1, () => true);
+    await settle();
+    const area = card.querySelector(".hc-adder"), manual = button(card, "手入力");
+    manual.click();
+    const form = area.firstChild;
+    await rxFillLine(h, form, rxElectronicLine("合成薬一"));
+    h.type(form, "2026-12-19", form.querySelector('[name="issued_on"]'));
+    h.writes["pharmacy/prescription.create"] = () => ({unknown: true});
+    await form.onsubmit({preventDefault() {}});
+    assert.ok(!form.querySelector(".rx-resend").hidden);
+    const decisions = h.reviews.length;
+    await area.lastChild.onclick();
+    card.openPrevious(rx);
+    manual.click();
+    card.querySelector(".rx-open-scan").click();
+    assert.ok(area.firstChild === form && !area.hidden && !card.querySelector(".rx-scan"));
+    assert.ok(document.activeElement === form.querySelector(".rx-next"));
+    assert.match(content(form.querySelector(".rx-person")), /登録結果が不明/);
+    assert.equal(h.reviews.length, decisions, "the outstanding receipt takes priority over a discard prompt");
+    assert.equal(h.created().length, 1);
+    delete h.writes["pharmacy/prescription.create"];
+    await form.querySelector(".rx-resend").onclick();
+    assert.equal(h.created().length, 2);
+    assert.deepEqual(h.created()[0][1], h.created()[1][1]);
+  } finally {sandbox.crypto = crypto; h.restore();}
+}
+
 async function checkPrescriptionCollapsedRegistration() {
   for (const change of ["collapsed", "patient", "actor", "scope", "detached"]) {
     const h = rxWorkspaceHarness();
@@ -606,7 +783,7 @@ async function checkPrescriptionCollapsedRegistration() {
         {items: stored ? [stored] : [], previous: [], more: false};
       const card = h.run("rxHistory")(1, () => true, () => {notifications++;}, read);
       await settle();
-      const toggle = button(card, "＋ 処方を受け付ける");
+      const toggle = button(card, "手入力");
       toggle.onclick();
       const form = card.querySelector(".rx-form");
       await rxFillLine(h, form, rxElectronicLine("合成薬一"));
@@ -620,7 +797,11 @@ async function checkPrescriptionCollapsedRegistration() {
       const saving = form.onsubmit({preventDefault() {}});
       await settle();
       toggle.onclick();
-      assert.equal(card.querySelector(".hc-adder").hidden, true);
+      const area = card.querySelector(".hc-adder");
+      assert.equal(area.hidden, false, "a write in progress keeps the receipt in view");
+      assert.ok(document.activeElement === form.querySelector(".rx-next"));
+      // Even when an ancestor folds elsewhere, only this chart may receive the write result.
+      area.hidden = true;
       if (change === "patient") h.model.patient = 2;
       if (change === "actor") h.model.actor = 9;
       if (change === "scope") h.model.scopeResolved = {};
@@ -655,7 +836,7 @@ async function checkPrescriptionPendingRegistration() {
       await settle();
       const area = card.querySelector(".hc-adder");
       const open = async drug => {
-        card.querySelectorAll("button").find(node => node.textContent.includes("処方を受け付ける")).onclick();
+        card.querySelectorAll("button").find(node => node.textContent === "手入力").onclick();
         const form = area.querySelector(".rx-form");
         await start(h, form, drug);
         return form;
@@ -669,8 +850,17 @@ async function checkPrescriptionPendingRegistration() {
       await settle();
       assert.equal(typeof (resolveWrite || resolveRead), "function");
       await area.lastChild.onclick();
+      if (pending === "write") {
+        assert.ok(area.firstChild === first, "discard cannot replace a pending write");
+        assert.ok(document.activeElement === first.querySelector(".rx-next"));
+        resolveWrite();
+        await saving; await settle();
+        assert.equal(area.childElementCount, 0);
+        assert.equal(h.created().length, 1);
+        continue;
+      }
       const second = await open("合成薬二");
-      (resolveWrite || resolveRead)();
+      resolveRead();
       await saving; await settle();
       assert.ok(area.querySelector(".rx-form") === second, "finishing an earlier registration never closes another draft");
       assert.equal(second.grid.rows()[0].inputs.drug_name.value, "合成薬二");
@@ -679,7 +869,7 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "patient", "value", "cancelled", "denied", "noKey",
+  for (const change of ["none", "actor", "patient", "range", "value", "cancelled", "denied", "noKey",
       "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
     try {
@@ -723,12 +913,18 @@ async function checkPrescriptionPendingRegistration() {
       if (change === "actor") h.model.actor = 9;
       if (change === "patient") h.model.patient = 2;
       if (change === "value") h.type(form, "2", form.grid.rows()[0].inputs.amount);
+      if (change === "range") Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [], projects: []}});
       let retrying = retry.onclick();
       await settle();
-      if (["actor", "patient", "value"].includes(change)) {
+      if (["actor", "patient", "range", "value"].includes(change)) {
         await retrying;
         assert.ok(retry.hidden && save.disabled);
         assert.equal(h.created().length, 1);
+        if (change === "range") {
+          Object.assign(h.model, {scope: "all", scopeResolved: null});
+          await retry.onclick();
+          assert.equal(h.created().length, 1, "regaining the viewing scope cannot rearm an expired retry");
+        }
         continue;
       }
       assert.deepEqual(h.created()[1][1], original, "same patient, allergy review, period choice, amounts and key");
@@ -778,7 +974,7 @@ async function checkPrescriptionPendingRegistration() {
 }
 
 // With the medicine master supplying the unit, count Enter/confirmation steps: three per drug
-// (medicine, quantity, potency), four per Rp (form, close, usage, days) plus the heading and acceptance.
+// (medicine, quantity, potency), three per Rp (form, usage, days) plus the heading and acceptance.
 async function checkPrescriptionKeyboardEntry() {
   const h = rxWorkspaceHarness();
   try {
@@ -789,7 +985,7 @@ async function checkPrescriptionKeyboardEntry() {
     assert.ok(form.querySelector(".rx-grid"), "a new prescription is entered in the rp table");
     assert.equal(typeof form.listeners?.keydown, "function", "the workspace handles its keys in one listener");
     let count = 0, skips = 0;
-    const op = value => {if (value !== undefined) h.type(form, value); h.press(form, "Enter"); count++;};
+    const op = (value, mods) => {if (value !== undefined) h.type(form, value); h.press(form, "Enter", mods); count++;};
     const skip = () => {h.press(form, "Enter"); skips++;};
     const at = () => document.activeElement;
     form.querySelector('[name="issued_on"]').focus(); count++;  // 処方を受け付ける opens the workspace on the issue date
@@ -799,26 +995,24 @@ async function checkPrescriptionKeyboardEntry() {
     skip(); skip(); skip();  // department, prescriber, 定期/臨時
     assert.equal(at().name, "drug_name", "after the heading comes the first drug name of rp 1");
     assert.equal(at().getAttribute("aria-label"), "剤1 薬剤1 薬剤名", "a field's name carries its place");
-    const drug = async (name, code, amount, unit, first) => {
+    const drug = async (name, code, amount, unit, more) => {
       assert.equal(at().name, "drug_name");
       h.answers["hc/pharmacy/drug-search"] = {status: "active", items: [{name, code, code_system: "mhlw_medicine", unit}]};
       h.type(form, name); h.flush(); await settle();
       h.press(form, "ArrowDown");
       op();
-      if (first) {
-        assert.equal(at().name, "form", "select the dosage basis before entering a quantity");
-        op("1");
-      }
       assert.equal(at().name, "amount");
-      assert.match(at().getAttribute("aria-label"), /1日量/);
+      assert.match(at().getAttribute("aria-label"), /分量/);
       op(amount);
       assert.equal(at().name, "potency", "a master unit is prefilled, Tab can still edit it");
-      op("1");
-      assert.equal(at().name, "drug_name");
+      op("1", {shiftKey: more});
+      assert.equal(at().name, more ? "drug_name" : "form");
       assert.equal(at().value, "");
     };
     const closeRp = async (entry, days) => {
-      op();
+      const rp = at().closest(".rx-rp");
+      op("1");
+      for (const drug of form.grid.rowsOf(rp)) assert.match(drug.inputs.amount.getAttribute("aria-label"), /1日量/);
       assert.equal(at().name, "usage");
       h.answers["hc/pharmacy/usage-candidates"] = rxOfficial([entry]);
       op(entry.code);
@@ -830,9 +1024,9 @@ async function checkPrescriptionKeyboardEntry() {
     await drug("見本錠A 5mg", "690000001", "1", "錠", true);
     await drug("見本錠B 10mg", "690000002", "1", "錠", false);
     await closeRp(RX_TEST_AM, 28);
-    assert.equal(rxRps(form)[0].querySelectorAll('[name="drug_name"]').length, 2, "closing drops the empty drug row");
+    assert.equal(rxRps(form)[0].querySelectorAll('[name="drug_name"]').length, 2, "the second drug goes straight to the dosage form");
     assert.equal(rxRps(form).length, 1);
-    await drug("見本カプセルC 20mg", "690000003", "2", "カプセル", true);
+    await drug("見本カプセルC 20mg", "690000003", "2", "カプセル", false);
     assert.equal(rxRps(form).length, 2, "typing in the empty row starts a new rp");
     const twice = {code: "1012040400000000", name: "１日２回朝夕食後　服用", forms: ["1", "4"], per_day: 2};
     await closeRp(twice, 14);
@@ -847,7 +1041,7 @@ async function checkPrescriptionKeyboardEntry() {
     assert.equal(values.issued_on, "2026-12-19");
     assert.equal(values.institution, "合成クリニック");
     assert.ok(Array.isArray(values.prep_groups) && Array.isArray(values.mixes), "an rp save carries its groups and mixes");
-    assert.equal(count, 3 * 3 + 4 * 2 + 5, "one extra potency per drug and form per Rp, no extra unit or code re-entry");
+    assert.equal(count, 3 * 3 + 3 * 2 + 5, "no closing Enter or extra unit or code re-entry");
     assert.equal(skips, 3, "only department, prescriber and 定期/臨時 are passed over with Enter");
     // Command+Enter does the same on a Mac.
     const other = h.run("rxForm")(1, null, () => {});
@@ -1310,6 +1504,9 @@ async function checkPrescriptionCopySafety() {
 module.exports = [
   collected("1084 checkPrescriptionDrugSearch", checkPrescriptionDrugSearch),
   whenPharmacy(collected("checkPrescriptionDoDuringRetry", checkPrescriptionDoDuringRetry)),
+  whenPharmacy(collected("checkPrescriptionEntryMethods", checkPrescriptionEntryMethods)),
+  whenPharmacy(collected("checkPrescriptionEntryReads", checkPrescriptionEntryReads)),
+  whenPharmacy(collected("checkPrescriptionUnknownEntry", checkPrescriptionUnknownEntry)),
   whenPharmacy(collected("checkPrescriptionCollapsedRegistration", checkPrescriptionCollapsedRegistration)),
   whenPharmacy(collected("1084-2 checkPrescriptionPendingRegistration", checkPrescriptionPendingRegistration)),
   whenPharmacy(collected("1084-2 checkPrescriptionKeyboardEntry", checkPrescriptionKeyboardEntry)),

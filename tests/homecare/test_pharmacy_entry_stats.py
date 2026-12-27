@@ -6,6 +6,7 @@ import pytest
 
 from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
 import pharmacy_api
+from rx_separate_testkit import separate_decision
 from rx_testkit import line
 
 
@@ -43,11 +44,14 @@ def test_only_aggregates_of_successful_registrations(ledger):
     assert "entry_stats" not in first
     assert read() == [{"label": "空から", "count": 1, "seconds": None, "keys": None}]
     body.pop("request_key")
+    def separate():
+        return separate_decision(pharmacy_api.prescriptions.draft(db, body["values"]))
+
     for bad in ({"seconds": True}, {"keys": -1}, {"patient": pid}, {"mode": "other"}, {"origin": []}):
-        register({**body, "entry_stats": {**sample, **bad}})
+        register({**body, **separate(), "entry_stats": {**sample, **bad}})
     assert read()[0]["count"] == 1
     for seconds, keys in [(2, 18), (2, 9), (72, 0), (24, 6), (28, 8)]:
-        register({**body, "entry_stats": {**sample, "seconds": seconds, "keys": keys}})
+        register({**body, **separate(), "entry_stats": {**sample, "seconds": seconds, "keys": keys}})
     assert read() == [{"label": "空から", "count": 6, "seconds": 26, "keys": 8}]
     columns = {row[1] for row in db.execute("PRAGMA table_info(pharmacy_rx_entry_stats)")}
     assert columns == {"origin", "mode", "metric", "amount", "frequency"}

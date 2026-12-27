@@ -27,6 +27,7 @@ function dischargeFacts(row) {
   const fields = row.transition_id ? DISCHARGE_LINE : DISCHARGE_SCHEDULE;
   const missing = row.transition_id ? {before: "未確認", observed: "未確認", used: "未確認", remaining: "未確認",
     instruction: row.prescription_id ? "処方行を参照" : "未確認"} : {document: "未受領"};
+  if (row.observation) missing.observed = homeObservationText(row.observation);
   const comparison = ["before", "instruction", "observed", "used"];
   const pairs = fields.filter(([key]) => !comparison.includes(key)).map(([key, name]) =>
     [name.replace("（必須）", ""), row.details[key] || missing[key]]);
@@ -37,13 +38,15 @@ function dischargeFacts(row) {
   if (row.post_stale) pairs.push(["根拠の投稿", "元の版を確認できません。選び直してください。"]);
   if (row.prescription_id) pairs.push(["処方の根拠", `処方 ${row.prescription_id} ・ ${row.position}行目 ・ 第${row.prescription_version}版`]);
   if (row.inquiry_id) pairs.push(["照会の根拠", `照会 ${row.inquiry_id} ・ 第${row.inquiry_version}版`],
-    ["照会先", row.inquiry_target], ["照会の回答", row.inquiry_version !== row.current_inquiry_version ? "照会の版が変わりました" : row.inquiry_answer || "回答の記録なし"]);
+    ["照会先", row.inquiry_target], ["照会の回答", row.inquiry_mismatch ? "別の退院記録や薬との対応を確認してください。" :
+      row.inquiry_version !== row.current_inquiry_version ? "照会の版が変わりました" : row.inquiry_answer || "回答の記録なし"]);
   pairs.push(["次の担当", staffLabel(row.owner_id)], ["再確認日", row.due_on],
     ["記録者", `${staffLabel(row.actor_staff_id)} ・ ${fmt(row.created_at)} ・ 第${row.version}版`]);
   if (!row.transition_id) return kv(pairs);
   const columns = fields.filter(([key]) => comparison.includes(key)).map(([key, name]) =>
     el("div", null, "previsit-lines", el("strong", name), el("p", row.details[key] || missing[key])));
-  return el("div", null, "previsit-lines", el("div", null, "period-fields", columns), kv(pairs));
+  return el("div", null, "previsit-lines", el("div", null, "period-fields", columns),
+    row.observation ? el("details", null, "hc-details", el("summary", "現物確認の根拠"), homeObservationBasis(row.observation)) : null, kv(pairs));
 }
 
 async function dischargeSources(patient, entry) {
@@ -75,16 +78,32 @@ async function dischargeSources(patient, entry) {
     defaults: {meeting: meetings.pending ? "pending" : saved, message: selected}, references};
 }
 
-async function dischargeChoices(patient, entry) {
-  const [rx, inquiries] = await Promise.all([
+async function dischargeChoices(patient, entry, header) {
+  const blocked = new Set();
+  const [rx, inquiries, observations] = await Promise.all([
     rxPaperChoices(patient, false, (choices, item) => {
       for (const line of item.lines) choices[[item.prescription_id, item.version, line.position].join(":")] =
         [pharmacyRxLabel(item, line.position), line.drug_name, line.route, line.usage, line.started_on, line.ended_on, "第" + item.version + "版"].filter(Boolean).join(" ・ ");
     }),
     rxPagedChoices(patient, "hc/pharmacy/inquiries", (choices, item) => {
-      if (item.status !== "withdrawn") inquiriesChoice(choices, item);
+      if (item.status !== "withdrawn" && !blocked.has(item.inquiry_id)) inquiriesChoice(choices, item);
     }),
+    api("hc/pharmacy/discharge", {patient, observations: header.root_id, version: header.version}),
   ]);
+  if (observations.patient_id !== patient || observations.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
+  // Filter the first page fetched in parallel as well as later pages loaded on demand.
+  for (const owner of observations.inquiry_owners) {
+    if (owner.transition_id !== header.root_id || owner.root_id !== entry?.root_id) blocked.add(owner.inquiry_id);
+  }
+  for (const key of Object.keys(inquiries)) if (blocked.has(Number(key.split(":")[0]))) delete inquiries[key];
+  const home = {"": "この退院記録で個別に入力"};
+  for (const r of observations.items) home[r.observation_id + ":" + r.version] = [homeObservationText(r),
+    r.targets.map(homeTargetText).join(" ／ "), "観察 " + r.observation_id].join(" ・ ");
+  let linked = entry?.details.observation_id ? entry.details.observation_id + ":" + entry.details.observation_version : "";
+  if (!Object.hasOwn(home, linked)) {
+    home.pending = "現物の記録が変更済みです。選び直してください";
+    linked = "pending";
+  }
   function inquiriesChoice(choices, item) {
     choices[[item.inquiry_id, item.version].join(":")] = [item.to_whom, item.target_drug, item.content,
       item.answer || "回答の記録なし", "第" + item.version + "版"].filter(Boolean).join(" ・ ");
@@ -97,8 +116,9 @@ async function dischargeChoices(patient, entry) {
   if (asked && !Object.hasOwn(inquiries, asked)) inquiries.pending = missing;
   rx[""] = "処方行との対応なし";
   inquiries[""] = "照会記録との対応なし";
-  return {spec: [["rx", "台帳の処方行", "select", rx], ["inquiry", "台帳の照会・提案", "select", inquiries]],
-    defaults: {rx: rx.pending ? "pending" : saved, inquiry: inquiries.pending ? "pending" : asked}};
+  return {spec: [["rx", "台帳の処方行", "select", rx], ["inquiry", "台帳の照会・提案", "select", inquiries],
+    ["home", "訪問先で確認した現物", "select", home]],
+    defaults: {home: linked, rx: rx.pending ? "pending" : saved, inquiry: inquiries.pending ? "pending" : asked}};
 }
 
 function dischargeEditor(patient, current, reload, header = null, entry = null) {
@@ -106,7 +126,7 @@ function dischargeEditor(patient, current, reload, header = null, entry = null) 
   return rxPaperAction(action, async () => {
     const guard = patientWriteGuard(patient), qualified = dischargeClinical();
     const valid = () => current() && guard() && canWriteNonclinical() && qualified === dischargeClinical();
-    const choices = header ? await dischargeChoices(patient, entry) : await dischargeSources(patient, entry);
+    const choices = header ? await dischargeChoices(patient, entry, header) : await dischargeSources(patient, entry);
     if (!valid()) throw new Error(WRITE_GUARD_MOVED);
     const spec = header ? [...choices.spec, ...DISCHARGE_LINE, ["state", "照合の状態", "select",
       qualified ? DISCHARGE_STATES : {unchecked: DISCHARGE_STATES.unchecked}]] : [...DISCHARGE_SCHEDULE, ...choices.spec];
@@ -114,9 +134,12 @@ function dischargeEditor(patient, current, reload, header = null, entry = null) 
     const defaults = {...entry?.details, owner_id: entry?.owner_id, due_on: entry?.due_on, ...choices.defaults,
       state: entry?.stale ? "unchecked" : entry?.state || "unchecked"};
     const form = rxPaperForm(action, "discharge.save", spec, defaults, reload, fields => {
-      const {rx, inquiry, meeting, message, ...values} = fields;
+      const {rx, inquiry, meeting, message, home, ...values} = fields;
       if (header) {
         if (rx === "pending" || inquiry === "pending") return "元の記録を選び直してください。";
+        if (home === "pending") return "現物の記録を選び直してください。";
+        if (home && (values.observed || values.observed_source)) return "訪問先の記録を選んだ場合、現物と確認者は元の記録を使います。個別入力を消してください。";
+        if (home) [values.observation_id, values.observation_version] = home.split(":").map(Number);
         values.transition_id = header.root_id;
         values.transition_version = header.version;
         if (rx) [values.prescription_id, values.prescription_version, values.position] = rx.split(":").map(Number);
@@ -124,8 +147,8 @@ function dischargeEditor(patient, current, reload, header = null, entry = null) 
         if (inquiry && (values.contact || values.answer)) return "台帳の照会を選んだ場合、照会先と回答は元の記録を使います。重複した入力を消してください。";
         if (values.remaining && !values.unit) return "残数の単位を入力してください。";
         if (values.state === "excluded" && !values.reason) return "対象外とする理由を入力してください。";
-        if (values.state === "confirmed" && !(values.evidence && (rx || values.instruction) && values.observed &&
-          values.observed_source && values.used && values.use_source)) return "退院時の指示、自宅の現物、実際の使い方と、それぞれの根拠を確かめてください。";
+        if (values.state === "confirmed" && !(values.evidence && (rx || values.instruction) && (home || values.observed &&
+          values.observed_source) && values.used && values.use_source)) return "退院時の指示、自宅の現物、実際の使い方と、それぞれの根拠を確かめてください。";
       } else {
         if (values.cancelled_on && values.discharged_on) return "予定の取消日と実際の退院日を同時に登録できません。";
         if (meeting === "pending" || message === "pending") return "根拠を選び直してください。";

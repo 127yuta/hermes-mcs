@@ -213,4 +213,11 @@ def record_allowed(db, record):
 def report(db, patient, target):
     if not record_allowed(db, target):
         raise ValueError("invalid_fields")
-    return read(db, patient, target, {k: ("pharmacy_visit_records", k) for k in ("guidance", "consultation", "points")})
+    from pharmacy_hearing_evidence import report_fields
+
+    fields = read(db, patient, target, {k: ("pharmacy_visit_records", k) for k in ("guidance", "consultation", "points")})
+    safe = report_fields(db, target, fields)
+    for field, value in safe.items():
+        if value != fields[field]:
+            _check_text(db, patient, value)
+    return safe

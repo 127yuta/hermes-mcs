@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問の用件を再取得できないときも未確認の申し送りを表示",
+  "summary": "現地で確かめる用件を更新したとき、元の申し送りが隠れたままになる問題を直しました。同じ申し送りに複数の確認範囲がある場合は、訪問の編集欄や訪問中の一覧からまとめて確認済みにはできません。",
+  "upgrade": "設定の変更は不要です。「訪問で確かめること」で範囲ごとに確認してください。",
+  "details": ["閲覧権限がなくなった場合は、前に取得した申し送りの内容や件数を表示しません。"],
+  "refs": ["#1595", "mcs/views/local_chat/pharmacy_onsite_checks.js", "mcs/views/local_chat/patient_visits.js", "mcs/views/local_chat/visit_run.js"]
+}

@@ -6,6 +6,7 @@ from functools import reduce
 import json
 from operator import xor
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -68,9 +69,13 @@ def world(db, tmp_path, monkeypatch):
 
 
 def _held(usages):
-    return read_session.Read(staff_id=1, patient_id=1, patient_version=1, allowed=None, scan_id="s", read_key="0" * 64,
-                             dispensed_on=None, edition="e", institution_code="",
-                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages), mapping_versions={},
+    return read_session.Read(staff_id=1, patient_id=1, allowed=None, scan_id="s", read_key="0" * 64,
+                             generation=read_session.context.Generation(1, 1, 1, OWN, "e"), patient_match="match",
+                             source_kind="techo", source_version="08", source_position=1, dispensing_no=1,
+                             source_issued_on=None, dispensed_on=None, source_institution=None, source_department=None,
+                             source_institution_code=None, source_lines=(), mapping_versions=MappingProxyType({}),
+                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages),
+                             usage_rules=(("1", None, None),) * len(usages),
                              expires=0.0)
 
 
@@ -85,7 +90,15 @@ def _held(usages):
 ])
 def test_only_one_official_choice_for_a_text_is_remembered(directions, remembered):
     held = _held(["【合成の用法】", "【合成の用法】"])
-    assert read_session._remembered(held, [{"direction": item} for item in directions], [1, 2]) == remembered
+    lines = []
+    for item in directions:
+        entry = master.get(item["code"]) if isinstance(item, dict) else None
+        lines.append({"direction": {**item, "edition": master.EDITION} if entry else item,
+                      "usage": entry["name"] if entry else ""})
+    assert read_session._remembered(held, lines, [1, 2], {1, 2}) == remembered
+    # 同じ文字を持つ別の元行に自動入力・移動が混じれば、登録する用法が同じでも覚えない。
+    assert read_session._remembered(held, lines, [1, 2], {1}) == []
+    assert read_session._remembered(held, lines, [1, 2], set()) == []
 
 
 def test_a_text_that_is_already_an_official_name_is_not_a_key_to_remember():
@@ -188,6 +201,63 @@ def test_scan_reads_mappings_once_and_keeps_versions_even_when_not_applied(world
     assert read_mappings.versions(db, [active, removed]) == {active: 1, removed: 2}
 
 
+def test_removing_a_mapping_requires_new_confirmation_on_another_scan(world, monkeypatch):
+    from test_pharmacy_read_register import READ_USAGE, TWICE, preview, register, reviewed
+
+    db = world["db"]
+    monkeypatch.setattr(read_session, "STORE", world["store"])
+    with homecare_store.transaction(db):
+        read_mappings.remember_tx(db, READ_USAGE, TWICE, actor=world["clerk"], expected_version=None)
+    old = reviewed(world, scan(world, [encode(example())])["drafts"][0])
+    confirmed = preview(world, *old)
+    assert confirmed["remember"] == []
+    saved = read_mappings.applicable(db, [READ_USAGE])[READ_USAGE]
+    read_mappings.remove(db, saved["mapping_id"], expected_version=saved["version"], actor=world["clerk"])
+    # 同じ撮影で他の人の変更を上書きしない条件は変わらない。
+    assert preview(world, *old)["digest"] == confirmed["digest"]
+    fresh = reviewed(world, scan(world, [encode(example())])["drafts"][0])
+    assert old[0] == fresh[0]
+    shown = preview(world, *fresh)
+    assert shown["remember"] == [{"read": READ_USAGE, "usage": master.get(TWICE)["name"]}]
+    assert shown["digest"] != confirmed["digest"]
+    with pytest.raises(InvalidFields) as caught:
+        register(world, *fresh, digest=confirmed["digest"])
+    assert caught.value.fields == ["expected_digest"] and not read_mappings.applicable(db, [READ_USAGE])
+    assert register(world, *fresh, digest=shown["digest"])["record"]["entry_method"] == "read"
+    assert read_mappings.applicable(db, [READ_USAGE])[READ_USAGE]["code"] == TWICE
+
+
+def test_direct_api_requires_at_least_one_original_row_and_accounts_for_every_position(world, monkeypatch):
+    from test_pharmacy_read_register import count, preview, register, reviewed
+
+    monkeypatch.setattr(read_session, "STORE", world["store"])
+    draft, = scan(world, [encode(example())])["drafts"]
+    values, read = reviewed(world, draft, selected_usage_rows=[])
+    first, = values["lines"]
+    for positions, excluded, error in (
+        ([], [1, 2, 3], "read_rows"), ([None], [1, 2, 3], "read_rows"),
+        ([1, 1], [2, 3], "read_rows"), ([1], [2], "read_rows"),
+        ([0], [2, 3], "read_rows"), ([4], [2, 3], "read_rows"),
+        ([True], [2, 3], "invalid_fields"), ([2], [True, 3], "invalid_fields"),
+    ):
+        edited = {**values, "lines": [first] * len(positions)}
+        submitted = {**read, "row_ids": positions, "excluded": excluded}
+        with pytest.raises(ValueError) as shown:
+            preview(world, edited, submitted)
+        with pytest.raises(ValueError) as saved:
+            register(world, edited, submitted, digest="0" * 64)
+        for failure in (shown.value, saved.value):
+            assert homecare_api.error_body(failure)["error"] == error
+            if error == "invalid_fields":
+                assert failure.fields == ["read"]
+        assert read["id"] in world["store"]._reads
+    assert count(world) == count(world, "write_requests") == 0
+    # 元行を一つ残せば、新しい行も同じ入力で追加できる。
+    edited = {**values, "lines": [first, {**first, "rp_no": 2}]}
+    record = register(world, edited, {**read, "row_ids": [1, None]})["record"]
+    assert record["entry_method"] == "read" and len(record["lines"]) == 2
+
+
 def test_parts_are_held_until_complete_and_then_dropped(world):
     first, second = split(example(), 4)
     waiting = scan(world, [first, b"https://example.invalid/"])
@@ -203,7 +273,7 @@ def test_parts_are_held_until_complete_and_then_dropped(world):
     assert draft["record"]["lines"][0]["drug_code"] == "690000001" and draft["dispensed_on"] == "2024-12-01"
     # 初期値にした後は片を持たない（同じ番号で撮り足しても、もう組み立てない）
     scan_state = world["store"]._scans[done["scan_id"]]
-    assert scan_state.parts == [] and scan_state.reads == [draft["read_id"]]
+    assert scan_state.pieces == [] and scan_state.reads == [draft["read_id"]]
     held = world["store"].read(draft["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
     assert held.dispensed_on == "2024-12-01" and held.institution_code == OWN and len(held.line_rps) == 3
     assert held.usages == ("【分２ 朝夕食後服用】", "【分３ 毎食後服用】")
@@ -222,6 +292,11 @@ def test_the_answer_has_the_shape_of_the_shared_fixture(world):
     assert set(done["drafts"][0]) == set(fixture["complete"]["drafts"][0])
     assert done["drafts"][0]["record"] == fixture["complete"]["drafts"][0]["record"]
     assert done["drafts"][0]["checks"] == fixture["complete"]["drafts"][0]["checks"]
+    draft, = done["drafts"]
+    assert draft["matches"] == fixture["complete"]["drafts"][0]["matches"] == []
+    assert draft["more_matches"] is fixture["complete"]["drafts"][0]["more_matches"] is False
+    assert (draft["source_kind"], draft["date_basis"]) == ("techo", "dispensed")
+    assert draft["dispensed_on"] == "2024-12-01" and draft["record"]["issued_on"] == ""
     waiting = scan(world, [split(example(), 4)[0], b"not a techo code"])
     assert {key: waiting[key] for key in waiting if key != "scan_id"} == {
         key: value for key, value in fixture["waiting"].items() if key != "scan_id"}
@@ -232,14 +307,16 @@ def test_unreadable_and_rejected_parts_are_counted_and_can_be_taken_again(world)
     broken = first[:-3] + b"\xff\xff\r\n"
     answer = scan(world, [broken], unreadable=2)
     assert answer["unreadable"] == 3 and answer["missing"] == []
-    # 同じ組の同じ連番に別の中身: その組は捨て、撮り直せる
+    assert answer["scan_id"] not in world["store"]._scans
+    # 同じ組の同じ連番に別の中身が来たら、撮影を破棄して新しく始める。
     changed = split([line.replace("15,合成 薬剤師", "15,合成 薬剤師二") for line in example()], 4)[0]
     assert changed != first
-    answer = scan(world, [first], scan_id=answer["scan_id"])
+    answer = scan(world, [first])
     answer = scan(world, [changed], scan_id=answer["scan_id"])
     assert answer["unreadable"] == 1 and answer["missing"] == [] and answer["drafts"] == []
-    assert world["store"]._scans[answer["scan_id"]].parts == []
-    answer = scan(world, [first, second], scan_id=answer["scan_id"])
+    assert answer["reason"] == "mixed" and answer["scan_id"] not in world["store"]._scans
+    assert code_of(lambda: scan(world, [second], scan_id=answer["scan_id"])) == "scan_expired"
+    answer = scan(world, [first, second])
     assert len(answer["drafts"]) == 1
 
 
@@ -275,7 +352,7 @@ def test_a_techo_split_by_qr_append_is_joined_in_order_and_never_read_in_part(wo
     # パリティの合わない組は読まずに数えて捨て、撮り直せる
     answer = scan(world, [head, tail], appends=[(0, 2, parity ^ 1), (1, 2, parity ^ 1)])
     assert answer["drafts"] == [] and answer["unreadable"] == 1
-    assert world["store"]._scans[answer["scan_id"]].pieces == []
+    assert answer["scan_id"] not in world["store"]._scans
 
 
 def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
@@ -284,9 +361,233 @@ def test_a_complete_code_that_cannot_be_read_is_not_counted_again(world):
     lines[usage], lines[extra] = lines[extra], lines[usage]
     answer = scan(world, [encode(lines)])
     assert answer["unreadable"] == 1 and answer["drafts"] == []
-    assert world["store"]._scans[answer["scan_id"]].parts == []
-    answer = scan(world, [b"not a techo code"], scan_id=answer["scan_id"])
-    assert answer["unreadable"] == 0
+    assert answer["reason"] == "malformed" and answer["scan_id"] not in world["store"]._scans
+    answer = scan(world, [b"not a techo code"])
+    assert answer["unreadable"] == 0 and answer["reason"] == "unrelated"
+
+
+@pytest.mark.parametrize("kind", ["911", "append"])
+def test_after_completion_same_number_is_idempotent_only_for_the_same_content(world, kind):
+    from rx_origin_cases import joined
+
+    def pair(date):
+        rows = example(date=date)
+        if kind == "911":
+            return split(rows, 4), [None, None]
+        return tuple(zip(*joined(encode(rows))))
+
+    data, positions = pair("R061201")
+    changed, same_positions = pair("R061210")  # 日付の最後の2桁を入れ替えるとパリティも同じ。
+    assert positions == same_positions
+    first = scan(world, data, appends=positions)
+    store, key = world["store"], first["scan_id"]
+    initial, = first["drafts"]
+    expires = store._reads[initial["read_id"]].expires
+    world["clock"].now += 590
+    again = scan(world, data[:1], appends=positions[:1], scan_id=key)
+    assert again["reason"] == "complete" and again["logical_count"] == 2 and not store._scans[key].pieces
+    new, = again["drafts"]
+    assert new["source_ref"] == initial["source_ref"] and initial["read_id"] not in store._reads
+    assert store._reads[new["read_id"]].expires == expires
+    rejected = scan(world, changed, appends=same_positions, scan_id=key)
+    assert rejected["reason"] == "mixed" and rejected["unreadable"] == 1 and not rejected["drafts"]
+    assert not store._scans and not store._reads
+
+
+def _papers_with_conflicting_codes():
+    from rx_origin_cases import cases
+
+    paper = cases(lambda rows: encode(rows, eof=True))["paper"].symbols[0][0]
+    return [paper.replace(b"111,1,1,,", b"111,1,2," + code + b",")
+            for code in (b"1012040400000000", b"1013044400000000")]
+
+
+@pytest.mark.parametrize("additional", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_papers_with_the_same_old_key_but_conflicting_codes_are_never_coalesced(world, additional, reverse):
+    papers = _papers_with_conflicting_codes()
+    if reverse:
+        papers.reverse()
+    key = scan(world, papers[:1])["scan_id"] if additional else None
+    result = scan(world, papers[1:] if additional else papers, scan_id=key)
+    assert result["reason"] == "mixed" and result["unreadable"] == 1 and not result["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
+def test_separate_papers_keep_the_old_registration_key_but_not_the_same_review_conditions(world, monkeypatch):
+    from rx_origin_cases import lookup
+
+    monkeypatch.setattr(products, "_lookup", lookup)
+    one, other = _papers_with_conflicting_codes()
+    # 旧キーにも原本の用法等にも影響しない住所の違いでは同じ候補を二つにしない。
+    first, = scan(world, [one, one.replace(b"Q01ADDR", b"Q01OTHER")])["drafts"]
+    second, = scan(world, [other])["drafts"]
+    values = {"patient_id": world["patient"], "lines": first["record"]["lines"]}
+    checked = [read_session.verify(world["db"], REGISTRY, {"id": item["read_id"], "row_ids": [1]}, values,
+                                   staff_id=world["clerk"], allowed=None, store=world["store"])
+               for item in (first, second)]
+    assert checked[0]["read_key"] == checked[1]["read_key"]
+    assert checked[0]["terms"] != checked[1]["terms"]
+
+
+@pytest.mark.parametrize("form", ["book_split", "eof"])
+def test_reencoded_completed_book_releases_all_its_parts_while_waiting_for_a_paper(world, form):
+    from rx_origin_cases import cases
+
+    originals = cases(lambda rows: encode(rows, eof=True))
+    book = originals["book"].symbols[0][0]
+    repeated = originals["book_split"].symbols if form == "book_split" else [(book + b"\x1a", None)]
+    head, tail = originals["paper_joined"].symbols
+    first = scan(world, [book])
+    key, source = first["scan_id"], first["drafts"][0]["source_ref"]
+    held = world["store"]._scans[key]
+    raws, appends = zip(*repeated, tail)
+    waiting = scan(world, raws, appends=appends, scan_id=key)
+    assert waiting["needs_head"] and not waiting["drafts"] and not world["store"]._reads
+    assert waiting["logical_count"] == 2 + len(repeated)
+    assert len(held.pieces) == 1 and held.pieces[0].raw == tail[0]
+    done = scan(world, [head[0]], appends=[head[1]], scan_id=key)
+    assert len(done["drafts"]) == 2 and done["drafts"][0]["source_ref"] == source and not held.pieces
+
+
+def test_a_completed_paper_is_never_held_again_while_waiting_for_a_book(world):
+    from rx_origin_cases import cases, joined
+
+    paper = cases(lambda rows: encode(rows, eof=True))["paper"].symbols[0][0]
+    first, last = split(example(), 4)
+    key = scan(world, [paper])["scan_id"]
+    held = world["store"]._scans[key]
+    for symbols in ([(paper, None)], joined(paper)):
+        world["clock"].now += 590
+        raws, appends = zip(*symbols, (first, None))
+        waiting = scan(world, raws, appends=appends, scan_id=key)
+        assert waiting["missing"] == [1] and not waiting["drafts"] and not world["store"]._reads
+        assert len(held.pieces) == 1 and held.pieces[0].raw == first
+    done = scan(world, [last], scan_id=key)
+    assert done["reason"] == "complete" and len(done["drafts"]) == 2 and not held.pieces
+    world["store"].discard(key, staff_id=world["clerk"])
+    assert not held.fingerprints and not held.book_parts and not held.assembled and not held.paper_sources
+
+
+@pytest.mark.parametrize("size", [8191, 8192, 8193])
+def test_unfinished_qr_fragment_is_size_checked_before_the_head_arrives(world, size):
+    answer = scan(world, [encode(example()), b"x" * size], appends=[None, (1, 2, 100)])
+    assert answer["reason"] == ("too_large" if size > 8192 else "needs_head")
+    assert not answer["drafts"] and not world["store"]._reads
+    assert bool(world["store"]._scans) == (size <= 8192)
+
+
+@pytest.mark.parametrize("count", [63, 64, 65])
+def test_maximum_number_of_held_fragments_counts_before_assembly(world, count):
+    size = min(count, 64)
+    parts = [encode([example()[0], *(example()[1:] if i == 1 else ["998,x"]),
+                     f"911,12345678901234,{size},{i}"]) for i in range(1, size + 1)]
+    if count > 64:
+        parts.append(encode(example(date="R061202")))
+    first = scan(world, parts[:24])
+    second = scan(world, parts[24:48], scan_id=first["scan_id"])
+    assert first["missing"] == [size - 24] and second["missing"] == [size - 48]
+    answer = scan(world, parts[48:], scan_id=first["scan_id"])
+    assert answer["logical_count"] == count
+    assert answer["reason"] == ("too_large" if count > 64 else "complete")
+    assert len(answer["drafts"]) == len(world["store"]._reads) == int(count <= 64)
+    if count == 64:
+        repeated = scan(world, [parts[-1]], scan_id=first["scan_id"])
+        assert repeated["logical_count"] == 64 and repeated["reason"] == "complete" and len(repeated["drafts"]) == 1
+    if count > 64:
+        assert not world["store"]._scans
+        assert scan(world, [encode(example())])["reason"] == "complete"
+
+
+def test_a_scan_is_refused_as_soon_as_its_minimum_size_exceeds_capacity(world):
+    first = encode([*example(), "911,12345678901234,64,1"])
+    waiting = scan(world, [first])
+    assert waiting["missing"] == [63]
+    impossible = scan(world, [encode(example(date="R061202"))], scan_id=waiting["scan_id"])
+    assert impossible["reason"] == "too_large" and impossible["missing"] == [] and not impossible["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
+@pytest.mark.parametrize("head", [b"JAHISTC02\r\n", b"JAHISTC07,1\r\n", b"JAHISTC08,2\r\n"])
+def test_a_different_version_or_output_class_cannot_supply_a_missing_911_part(world, head):
+    first = encode([*example(), "911,12345678901234,63,1"])
+    result = scan(world, [first, head], appends=[None, (0, 2, 17)])
+    assert result["reason"] == "too_large" and not result["missing_unknown"] and not result["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
+@pytest.mark.parametrize("control, possible", [
+    ("12345678901235,2,2", False), ("12345678901234,62,2", False), ("12345678901234,63,1", False),
+    ("12345678901234,63,2", True), (" 12345678901234　, 63,2 ", True)])
+def test_a_complete_911_tail_can_only_supply_its_own_missing_slot(world, control, possible):
+    from rx_origin_cases import joined
+
+    first = encode([*example(), "911,12345678901234,63,1"])
+    _, (tail, position) = joined(encode(["JAHISTC08,1", "998,合成", f"911,{control}"], eof=True))
+    result = scan(world, [first, tail], appends=[None, position])
+    assert result["reason"] == ("needs_head" if possible else "too_large")
+    assert result["missing_unknown"] is possible and not result["drafts"] and not world["store"]._reads
+    assert bool(world["store"]._scans) is possible
+
+
+def test_two_tails_for_one_known_slot_do_not_shrink_the_minimum_twice(world):
+    first = encode([*example(), "911,12345678901234,62,1"])
+    tail = encode(["911,12345678901234,62,2"])
+    result = scan(world, [first, tail, tail], appends=[None, (1, 2, 17), (1, 2, 18)])
+    assert result["reason"] == "too_large" and not world["store"]._scans
+
+
+def test_two_unfinished_appends_cannot_both_fill_one_matching_911_position(world):
+    first = encode([*example(), "911,12345678901234,60,1"])
+    second = encode(["JAHISTC08,2", "998,x", "911,12345678901235,2,1"])
+    heads = [b"JAHISTC08,2\r\n", b"JAHISTC08,2\r\n"]
+    appends = [None, None, (0, 2, 17), (0, 2, 18)]
+    result = scan(world, [first, second, *heads], appends=appends)
+    assert result["reason"] == "too_large" and not world["store"]._scans
+    # 一方の出力区分がまだ不明なら、64個で完成できる可能性が残る。
+    result = scan(world, [first, second, b"JAHISTC08,", heads[1]], appends=appends)
+    assert result["reason"] == "missing" and result["missing_unknown"] and not result["drafts"]
+
+
+@pytest.mark.parametrize("count", [59, 60, 61])
+@pytest.mark.parametrize("by_rp", [False, True])
+def test_rp_and_line_limits_are_per_prescription_and_never_crop_a_scan(world, count, by_rp):
+    if by_rp:
+        rows = [row for n in range(1, count + 1) for row in oral_rp(n)]
+    else:
+        drug, usage = oral_rp(1)
+        rows = [drug] * count + [usage]
+    answer = scan(world, [encode(example()), encode(example()[:7] + rows)])
+    if count > 60:
+        assert answer["reason"] == "too_many_lines" and answer["unreadable"] == 1
+        assert not answer["drafts"] and not world["store"]._scans and not world["store"]._reads
+    else:
+        assert len(answer["drafts"]) == answer["prescription_count"] == 2
+        assert answer["line_count"] == count + 3 and answer["rp_count"] == 2 + (count if by_rp else 1)
+
+
+def test_conclusive_non_target_and_failed_photos_release_their_slots(world):
+    for data, unreadable, reason in (([], 0, "no_codes"), ([], 1, "unreadable"),
+                                     ([b"https://example.invalid/"], 0, "unrelated")):
+        answer = scan(world, data, unreadable=unreadable)
+        assert answer["reason"] == reason and answer["logical_count"] == 0
+        assert not world["store"]._scans and not world["store"]._reads
+    first, last = split(example(), 4)
+    waiting = scan(world, [first])
+    again = scan(world, [b"https://example.invalid/"], scan_id=waiting["scan_id"])
+    assert again["reason"] == "missing" and again["ignored"] == 1
+    failed = scan(world, [last], unreadable=1, scan_id=again["scan_id"])
+    assert failed["reason"] == "mixed" and not world["store"]._scans and not world["store"]._reads
+
+
+def test_a_joined_url_is_ignored_only_for_the_physical_symbols_in_the_current_photo(world):
+    head, tail = b"https://example.invalid/", b"path"
+    parity = reduce(xor, head + tail, 0)
+    waiting = scan(world, [tail], appends=[(1, 2, parity)])
+    assert waiting["reason"] == "needs_head"
+    done = scan(world, [head, head], appends=[(0, 2, parity)] * 2, scan_id=waiting["scan_id"])
+    assert done["reason"] == "unrelated" and done["logical_count"] == 0
+    assert done["detected"] == done["ignored"] == 2 and not world["store"]._scans
 
 
 def test_expired_scans_and_reads_are_dropped_without_another_operation(world):
@@ -349,6 +650,155 @@ def test_discard_and_sign_out_drop_parts_and_reads(world):
                                       patient_id=world["patient"], allowed=None)) == "scan_expired"
 
 
+def test_ten_minutes_close_photography_but_not_registration_and_thirty_minutes_expire_the_read(world):
+    store, clock = world["store"], world["clock"]
+    raw = encode(example())
+    started = scan(world, [raw])
+    scan_id, read_id = started["scan_id"], started["drafts"][0]["read_id"]
+    scope = {"staff_id": world["clerk"], "patient_id": world["patient"], "allowed": None}
+    expires = store.read(read_id, **scope).expires
+    clock.now += 599
+    assert store._scans[scan_id].completed
+    clock.now += 1
+    assert code_of(lambda: scan(world, [raw], scan_id=scan_id)) == "scan_expired"
+    assert store.read(read_id, **scope).expires == expires
+    assert not store._scans[scan_id].completed
+    clock.now = expires - 0.001
+    assert store.read(read_id, **scope).expires == expires
+    clock.now = expires
+    assert code_of(lambda: store.read(read_id, **scope)) == "scan_expired"
+    assert not store._reads and not store._scans
+    waiting = scan(world, [split(example(), 4)[0]])
+    clock.now += 600
+    assert code_of(lambda: scan(world, [raw], scan_id=waiting["scan_id"])) == "scan_expired"
+    assert not store._scans
+
+
+def test_additional_photos_replace_all_ids_and_preserve_the_first_expiry_per_read(world):
+    store, clock = world["store"], world["clock"]
+    raw = encode(example())
+    started = scan(world, [raw])
+    initial, = started["drafts"]
+    scan_id = started["scan_id"]
+    first_expiry = store._reads[initial["read_id"]].expires
+    clock.now += 599
+    first, last = split(example(date="R061202"), 4)
+    pending = scan(world, [first], scan_id=scan_id)
+    assert not store._reads and not pending["drafts"] and pending["missing"] == [1]
+    clock.now += 599
+    result = scan(world, [last], scan_id=scan_id)
+    old, new = result["drafts"]
+    assert result["logical_count"] == 3 and result["prescription_count"] == 2
+    assert initial["read_id"] not in store._reads
+    assert old["source_ref"] == initial["source_ref"] != new["source_ref"]
+    assert old["restore_prescriber"] and not old["record"]["prescriber"] and not new["restore_prescriber"]
+    assert store._reads[old["read_id"]].expires == first_expiry
+    assert store._reads[new["read_id"]].expires == clock.now + 1800
+    again = scan(world, [raw], scan_id=scan_id)
+    assert again["logical_count"] == 3 and not {old["read_id"], new["read_id"]} & store._reads.keys()
+    old, new = again["drafts"]
+    assert store._reads[old["read_id"]].expires == first_expiry
+    clock.now = first_expiry
+    scope = {"staff_id": world["clerk"], "patient_id": world["patient"], "allowed": None}
+    assert code_of(lambda: store.read(old["read_id"], **scope)) == "scan_expired"
+    assert store.read(new["read_id"], **scope).dispensed_on == "2024-12-02"
+    assert code_of(lambda: scan(world, [raw], scan_id=scan_id)) == "scan_expired"
+
+
+def test_a_late_continuation_cannot_revive_expired_initial_values(world):
+    raw = encode(example())
+    scan_id = scan(world, [raw])["scan_id"]
+    for seconds in (590, 590, 590):
+        world["clock"].now += seconds
+        assert scan(world, [raw], scan_id=scan_id)["drafts"]
+    first, last = split(example(date="R061202"), 4)
+    scan(world, [first], scan_id=scan_id)
+    world["clock"].now += 30
+    assert code_of(lambda: scan(world, [last], scan_id=scan_id)) == "scan_expired"
+    assert not world["store"]._reads and not world["store"]._scans
+
+
+def _many_prescriptions(count):
+    rows = example()[:6]
+    for number in range(1, count + 1):
+        rows.extend([f"55,合成医{number},,1", *oral_rp(number, name="合成薬", usage="合成用法")])
+    data = encode(rows)
+    assert len(data) < 8192
+    return data
+
+
+@pytest.mark.parametrize("count", [63, 64, 65])
+def test_every_read_must_fit_in_the_shared_capacity_or_none_are_issued(world, count):
+    data = _many_prescriptions(count)
+    if count > 64:
+        assert code_of(lambda: scan(world, [data])) == "scan_limit"
+        assert not world["store"]._reads and not world["store"]._scans
+        assert scan(world, [encode(example())])["reason"] == "complete"
+    else:
+        answer = scan(world, [data])
+        assert len(answer["drafts"]) == len(world["store"]._reads) == count
+        if count == 64:
+            assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+            assert set(world["store"]._reads) == {d["read_id"] for d in answer["drafts"]}
+
+
+def test_a_registered_read_still_uses_one_slot_before_and_during_an_additional_photo(world, monkeypatch):
+    def registered(db, keys, *, patient_id):
+        if len(keys) == 1:
+            return {}, set()
+        return {keys[0]: {"patient_id": patient_id, "shown": None}}, set()
+
+    monkeypatch.setattr(read_session, "_registered", registered)
+    store = world["store"]
+    assert code_of(lambda: scan(world, [_many_prescriptions(65)])) == "scan_limit"
+    assert not store._scans and not store._reads
+    answer = scan(world, [_many_prescriptions(64)])
+    assert answer["drafts"][0]["blocked"] == "already_registered" and len(store._reads) == 63
+    assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+    waiting = scan(world, [split(example(), 4)[0]], scan_id=answer["scan_id"])
+    assert waiting["missing"] == [1] and not store._reads
+    assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+    assert set(store._scans) == {answer["scan_id"]}
+
+
+def test_a_hidden_registered_read_expires_without_extending_it_or_revoking_a_later_read(world, monkeypatch):
+    store, clock = world["store"], world["clock"]
+    initial = scan(world, [encode(example())])
+    key = initial["scan_id"]
+    entry = store._reads[initial["drafts"][0]["read_id"]]
+    registered = {entry.read_key: {"patient_id": world["patient"], "shown": None}}
+    monkeypatch.setattr(read_session, "_registered", lambda db, keys, *, patient_id: (registered, set()))
+    extra = encode(example(date="R061202"))
+    for _ in range(3):
+        clock.now += 590
+        old, new = scan(world, [extra], scan_id=key)["drafts"]
+        assert old["read_id"] is None and new["read_id"] in store._reads
+    clock.now = entry.expires
+    assert store.read(new["read_id"], staff_id=world["clerk"], patient_id=world["patient"], allowed=None)
+    assert not store._scans[key].completed and len(store._reads) == 1
+    assert code_of(lambda: scan(world, [extra], scan_id=key)) == "scan_expired"
+
+
+def test_all_32_reservations_and_the_three_per_operator_are_bounded_and_released(world):
+    from contextlib import ExitStack
+
+    store = world["store"]
+    _, generation = read_session.gate(world["db"], REGISTRY, actor=world["clerk"], patient_id=world["patient"],
+                                      allowed=None)
+
+    def reserve(staff):
+        return store.reserve(None, staff_id=staff, patient_id=world["patient"], allowed=None, generation=generation)
+
+    with ExitStack() as stack:
+        for index in range(32):
+            stack.enter_context(reserve(1 + index // 3))
+            if index == 2:
+                assert code_of(lambda: stack.enter_context(reserve(1))) == "scan_limit"
+        assert len(store._scans) == 32
+        assert code_of(lambda: stack.enter_context(reserve(99))) == "scan_limit"
+    assert not store._scans
+
+
 def test_limits_per_staff_and_overall(world, monkeypatch):
     first, _ = split(example(), 4)
     ids = [scan(world, [first])["scan_id"] for _ in range(read_session.MAX_SCANS_PER_STAFF + 1)]
@@ -382,7 +832,7 @@ def test_a_patient_mismatch_blocks_every_draft_and_keeps_nothing(world):
     answer = scan(world, [encode(example(patient=wrong)), encode(example(date="R061202"))])
     assert answer["blocked"] == "patient_mismatch" and answer["patient"] == "mismatch"
     assert answer["mismatch"] == ["birth_date"] and answer["drafts"] == []
-    assert world["store"]._reads == {} and world["store"]._scans[answer["scan_id"]].parts == []
+    assert world["store"]._reads == {} and world["store"]._scans == {}
 
 
 def test_disabled_setting_is_refused_before_anything_is_held(world):

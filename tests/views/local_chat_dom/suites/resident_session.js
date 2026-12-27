@@ -374,7 +374,27 @@ async function checkSharedWorkstation() {
   assert.equal(active.doc.documentElement.hidden, false, "a stale failure must not hide the verified session");
   assert.equal(active.doc.cookie, "__Host-mcs_unlocked=one.proof");
   assert.deepEqual(visited, []);
+  // The real leave guard must not wait for the deletion of a draft belonging to the departing session.
+  vm.runInContext(fs.readFileSync(process.argv.slice(2).find(path => path.endsWith("record_forms.js")), "utf8"), active.context);
+  const editing = new Element("textarea");
+  active.doc.body.append(editing);
+  active.context.shell = {openList() {}};
+  active.context.trackEditor(editing, true, "合成の入力");
+  let accept = false, drops = 0;
+  active.context.reviewAction = async options => {
+    assert.match(options.description, /各タブをロック/);
+    assert.match(options.description, /未保存の入力/);
+    return accept;
+  };
+  active.context.clearEditorDraft = async () => {drops++; return false;};
   await active.context.switchStaff();
+  assert.equal(active.doc.documentElement.hidden, false);
+  assert.equal(active.doc.cookie, "__Host-mcs_unlocked=one.proof");
+  assert.equal(active.context.hasEditors(active.doc.body), true);
+  assert.deepEqual(visited, []);
+  accept = true;
+  await active.context.switchStaff();
+  assert.equal(drops, 0, "a failed, delayed or conflicted drop cannot block the lock");
   assert.deepEqual(writes.at(-1), ["api/hc/session.signout", true, "renewed"]);
   assert.deepEqual(visited, ["./enroll#expired", "./enroll#signed-out"]);
   for (const view of [active, other]) {

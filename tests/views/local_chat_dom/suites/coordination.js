@@ -822,12 +822,17 @@ async function checkUrgentStaffingOrder() {
     reads[1].resolve(answer(reads[1], "13:00")); await tick();
     assert.match(shown(), /1人の最初の空き[\s\S]*13:00〜18:00/);
     assert.equal(find.disabled, false);
+    const previous = button(page, "予定案に選ぶ");
+    assert.match(previous.getAttribute("aria-label"), /合成 一.*13:00〜18:00/);
+    assert.match(shown(), /移動時間は含みません[\s\S]*予定案に選ぶ/);
     // The newer answer first, then the older one.
     const drawnBy = button(page, "今から"), next = button(page, "翌日");
     drawnBy.onclick(); next.onclick();
     reads[3].resolve(answer(reads[3], "14:00")); await tick();
     const drawn = shown();
     assert.match(drawn, /14:00〜18:00/);
+    previous.onclick();
+    assert.ok(!page.querySelector(".urgent-plan").open, "a replaced slot cannot select a member");
     reads[2].resolve(answer(reads[2], "15:00")); await tick();
     assert.equal(shown(), drawn);
     // Changed conditions drop the read under way without starting another.
@@ -838,12 +843,24 @@ async function checkUrgentStaffingOrder() {
     assert.equal(reads.length, 5);
     assert.match(shown(), /条件を変更しました/);
     assert.doesNotMatch(shown(), /16:00/);
+    // A manual search keeps a focus target while the submit button is disabled.
+    find.focus();
+    page.querySelector(".urgent-form").onsubmit({preventDefault() {}});
+    assert.equal(document.activeElement, page.querySelector(".urgent-summary"));
+    reads[5].resolve({...answer(reads[5], "13:00"), proposals: []}); await tick();
+    assert.match(shown(), /空きはありません/);
+    page.querySelector(".urgent-form").onsubmit({preventDefault() {}});
+    const mismatch = answer(reads[6], "13:00");
+    mismatch.proposals[0].date = reads[0].params.day;
+    reads[6].resolve(mismatch); await tick();
+    assert.match(shown(), /空き時間は未取得/);
+    assert.doesNotMatch(shown(), /空きはありません|予定案に選ぶ/);
     // A changed assignment keeps a screen with an unsaved form and only ends its reads.
     page.querySelector(".urgent-form").onsubmit({preventDefault() {}});
     assert.equal(find.disabled, true);
     run("hcViewReads.cancel()");
-    assert.equal(reads[5].signal.aborted, true);
-    reads[5].resolve(answer(reads[5], "17:00")); await tick();
+    assert.equal(reads[7].signal.aborted, true);
+    reads[7].resolve(answer(reads[7], "17:00")); await tick();
     assert.doesNotMatch(shown(), /17:00/);
     assert.equal(find.disabled, false, "a read ended with its screen does not leave the button waiting");
   } finally {
@@ -965,7 +982,7 @@ async function checkVisitPlanFromDirectory() {
     };
     sandbox.hcPost = async (op, body) => {asked.push([op, plain(body.patient_ids)]); return answer;};
     const {box} = run("visitPlanner")({day: input(proposal.day), time: input("09:00"), kind: input(proposal.kind),
-      minutes: input(String(proposal.visit_minutes)), save: {submit: decision => submitted.push(decision)}, form,
+      minutes: input(String(proposal.visit_minutes)), save: {submit: (decision, {guard}) => submitted.push({...decision, guard})}, form,
       current: () => true, reload() {}});
     const result = box.querySelector(".urgent-result"), plan = button(box, "予定案を表示");
     box.open = true; await box.ontoggle();
@@ -978,6 +995,19 @@ async function checkVisitPlanFromDirectory() {
     assert.doesNotMatch(content(result), /情報が変わりました/);
     button(result, "登録内容を確認").click();
     assert.deepEqual(submitted.map(({op, body}) => [op, plain(body.proposal)]), [["visit-proposal.confirm", proposal]]);
+    const [{verify, guard}] = submitted;
+    const batch = {batch_id: 7, kind: "core.proposal", status: "confirmed", actor_staff_id: home.actor};
+    const visit = {...target, visit_id: 4, staff_id: proposal.staff_id, status: "planned", visit_date: proposal.day,
+      kind: proposal.kind, planned_minutes: proposal.visit_minutes};
+    assert.equal(guard(), true);
+    assert.equal(verify({batch, visits: [visit]}), true);
+    for (const visits of [[], [null], [visit, visit], [{...visit, patient_id: 8}], [{...visit, start_time: "14:00"}]])
+      assert.equal(verify({batch, visits}), false);
+    assert.equal(verify({visits: [visit]}), false);
+    assert.equal(verify({batch: {...batch, actor_staff_id: 9}, visits: [visit]}), false);
+    // A change while the confirmation dialog is open withdraws the earlier decision too.
+    staff.onchange();
+    assert.equal(guard(), false);
     // Someone else changed the patient after the list was read.
     const patients = {...proposal.versions.patients, [target.patient_id]: proposal.versions.patients[target.patient_id] + 1};
     answer = {proposal: {...proposal, versions: {...proposal.versions, patients}}};

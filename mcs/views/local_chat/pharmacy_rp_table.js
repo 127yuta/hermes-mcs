@@ -16,6 +16,9 @@ function rxShown(node, root) {
   return !node.disabled;
 }
 const rxTag = node => String(node?.tagName || "").toLowerCase();
+// Some IMEs omit isComposing on the Enter that commits a conversion.
+const rxEditingKey = event => event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+  Boolean(event.target?.closest?.("form")?.rxComposing);
 function rxLabeled(text, control, cls = "rx-field") {return el("label", null, cls, el("span", text), control);}
 function rxSelect(name, choices, value) {
   const select = el("select", null, "", {name});
@@ -29,7 +32,7 @@ function rxSelect(name, choices, value) {
       Object.fromEntries(Object.keys(choices).filter(key => key).map(key => [key, key]));
     select.title = Object.entries(keys).map(([digit, key]) => digit + " " + choices[key]).join("　");
     select.addEventListener("keydown", event => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.ctrlKey ||
+      if (rxEditingKey(event) || event.ctrlKey ||
           event.metaKey || event.shiftKey || event.altKey || !Object.hasOwn(keys, event.key)) return;
       event.preventDefault();
       if (select.value === keys[event.key]) return;
@@ -78,6 +81,7 @@ function rxMenu(form) {
   // Keys while a menu is open; true when the key belonged to the menu.
   const key = event => {
     if (!open) return false;
+    if (rxEditingKey(event)) return true;
     const {entries} = open;
     const at = entries.findIndex(entry => entry.button === document.activeElement);
     if (at < 0 || event.target !== entries[at].button) {
@@ -86,7 +90,13 @@ function rxMenu(form) {
     }
     if (event.key === "Escape" || event.key === "Tab") {
       if (event.key === "Escape") event.preventDefault();
-      close(event.key === "Escape");
+      // Native Tab continues from the opener, not a removed menu item.
+      close();
+      return true;
+    }
+    if (event.ctrlKey || event.metaKey) return false;
+    if (event.altKey || event.key === "Enter" && event.shiftKey) {
+      if (event.key === "Enter") event.preventDefault();
       return true;
     }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -99,13 +109,13 @@ function rxMenu(form) {
       return true;
     }
     // Enter or Space on a focused item runs that item; a letter runs its shortcut.
-    if ((event.key === "Enter" || event.key === " ") && !event.altKey) {
+    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      entries[at].button.click();
+      if (!event.repeat) entries[at].button.click();
       return true;
     }
     const hit = entries.find(entry => entry.keys?.includes(event.key) && !entry.disabled);
-    if (hit) {event.preventDefault(); hit.button.click(); return true;}
+    if (hit) {event.preventDefault(); if (!event.repeat) hit.button.click(); return true;}
     return false;
   };
   form.addEventListener("focusout", event => {
@@ -333,7 +343,10 @@ function rxGrid(record, options = {}) {
     const pending = fresh.querySelector(".rx-drug");
     pending?.relabel("新しい剤", 1);
     grid.lineCount = lines;
-    for (const rp of rps()) rp.addDrug.disabled = lines >= RX_MAX_LINES;
+    for (const rp of list) {
+      rp.addDrug.disabled = lines >= RX_MAX_LINES;
+      if (rp.addDrug.disabled) for (const row of rowsOf(rp)) row.showKeyHint(false);
+    }
     count.textContent = lines > RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　${rxOverLimit(lines)}` :
       lines >= RX_MAX_LINES ? `薬剤 ${lines} / ${RX_MAX_LINES}　上限の${RX_MAX_LINES}行です。追加や復元には空きが必要です。` :
         `薬剤 ${lines} / ${RX_MAX_LINES}`;
@@ -365,13 +378,27 @@ function rxGrid(record, options = {}) {
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
       const rp = grid.rpOf(row);
-      row.showBasis(rp?.inputs.form.value, rp?.inputs.per_day.value);
+      row.showBasis(rp?.inputs.form.value, rp?.dailyCount());
       showName();
     };
     row.op.onclick = () => openRowMenu(row, row.inputs.drug_name);
+    const {amount, potency, drug_name: name} = row.inputs;
+    const hint = el("small", "Shift+Enter で同じ剤に追加", "rx-key-next hc-quiet", {hidden: true});
+    row.querySelector(".rx-c-name").append(hint);
+    row.showKeyHint = show => {
+      if (show === !hint.hidden) return;
+      hint.hidden = !show;
+      // Leave aria-describedby to the read evidence and validation messages.
+      if (show) potency.setAttribute("aria-description", hint.textContent);
+      else potency.removeAttribute("aria-description");
+    };
     row.amountTarget = () => {
-      const form = grid.rpOf(row)?.inputs.form;
-      return form && !form.value ? form : row.inputs.amount;
+      // Only move the hint after a choice. Removing it on blur shifts touch targets between down and up.
+      const full = grid.full();
+      for (const drug of allRows()) drug.showKeyHint(!full && drug === row);
+      // A changed product or a read line needs its original quantity in view even when it is filled.
+      if (row.amountCheck || row.closest("form")?.readOriginal?.(row)) return amount;
+      return doseTarget(row) || instructionTarget(grid.rpOf(row));
     };
     row.wasNamed = Boolean(row.inputs.drug_name.value.trim());
     row.drugChanged = () => {
@@ -379,7 +406,8 @@ function rxGrid(record, options = {}) {
       if (row.line.mix_no) drawPreparation();
       grid.rpOf(row)?.checkInstructions();
     };
-    row.inputs.drug_name.addEventListener("input", () => {
+    name.addEventListener("input", () => {
+      if (!row.dataset.code) row.showKeyHint(false);
       showName();
       row.drugChanged();
     });
@@ -421,6 +449,9 @@ function rxGrid(record, options = {}) {
     const route = rxSelect("route", {"": "選ぶ", ...RX_ROUTES}, first.route);
     const administration = input("administration", first.administration);
     const periodText = el("span", "", "rx-period-text");
+    const scheduleText = el("span", "", "rx-schedule-text");
+    const countWarning = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
+    const splitHint = el("p", "用法が異なる薬は、その薬の操作から「ここから下を新しい剤に分ける」を選んでください。", "hc-quiet");
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
     rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
@@ -429,14 +460,16 @@ function rxGrid(record, options = {}) {
     addDrug.onclick = () => grid.appendDrug(rp);
     rp.addDrug = addDrug;
     const toggle = el("button", "詳細", "text-button rx-rp-detail", {type: "button", "aria-expanded": "false"});
+    // A newly chosen usage still needs its day or dose count checked, even on a correction.
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
     const {usage, supplements} = directions;
     const usageRow = el("tr", null, "rx-usage",
       el("th", "用法", "rx-c-no", {scope: "row"}),
       el("td", null, "rx-c-usagefield", {colSpan: 4},
-        el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
-        el("div", null, "rx-instruction-meta", addDrug, supplements.panel, periodText), rp.periodWarning),
+        el("div", null, "rx-usage-layout",
+          el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
+          el("div", null, "rx-instruction-meta", addDrug, supplements.panel, scheduleText, periodText)), countWarning, rp.periodWarning),
       el("td", null, "rx-c-op", op));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) =>
       el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (schedule.timings || []).includes(key)}),
@@ -449,7 +482,7 @@ function rxGrid(record, options = {}) {
         el("fieldset", null, "rx-detail-group rx-timings", el("legend", "服用時点"), ...timings,
           el("div", null, "rx-frequency", rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)), directions.code),
         el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
-        routeBox)));
+        routeBox), splitHint));
     detail.hidden = true;
     detail.id = "rx-rp-details-" + serial;
     toggle.setAttribute("aria-controls", detail.id);
@@ -463,12 +496,25 @@ function rxGrid(record, options = {}) {
     usageRow.hidden = pending;
     rp.append(usageRow, detail);
     rp.usageRow = usageRow;
+    // Keep the editable combobox. Only repeat text that cannot fit on a single line.
+    const fullUsage = document.createTextNode("");
+    const continued = el("span", null, "rx-usage-full", {"aria-hidden": "true"});
+    continued.append(fullUsage);
+    usageRow.querySelector(".rx-usage-layout").after(continued);
+    rp.fitUsage = () => {
+      const text = usage.clientWidth && usage.scrollWidth > usage.clientWidth ? usage.value : "";
+      if (fullUsage.data !== text) fullUsage.data = text;
+    };
+    usage.addEventListener("input", rp.fitUsage);
     rp.detail = detail;
     rp.expand = expand;
     rp.directions = directions;
     rp.inputs = {form, form_name: formName, usage, days, times, per_day: perDay, interval_days: interval, started_on: started,
       ended_on: ended, route, administration};
     rp.timingBoxes = timingBoxes;
+    // A conflicting manual count remains editable. It cannot change a fixed
+    // official frequency or make the other drugs' correct amounts look wrong.
+    rp.dailyCount = () => directions.selected()?.per_day || perDay.value;
     rp.relabel = () => {
       const name = "剤" + rp.number;
       const labels = {usage: "用法", days: "日数", times: "回数", form: "剤形", form_name: "剤形名", per_day: "1日の回数",
@@ -480,12 +526,27 @@ function rxGrid(record, options = {}) {
       supplements.relabel(name);
       // A drug's optional fields travel with it through a split, move, join or undo.
       for (const panel of rp.querySelectorAll(".rx-amount-row")) if (panel.drug.parentNode !== rp) panel.remove();
-      rowsOf(rp).forEach((row, index) => {
+      const drugs = rowsOf(rp);
+      splitHint.hidden = drugs.length < 2;
+      drugs.forEach((row, index) => {
         row.relabel(name, index + 1);
         if (row.nextElementSibling !== row.amountRow) row.after(row.amountRow);
       });
     };
     op.onclick = () => openRpMenu(rp, usage);
+    const showSchedule = () => {
+      const times = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7));
+      const manual = !perDay.readOnly && perDay.value;
+      scheduleText.textContent = [rxTimings(times), manual && "1日" + manual + "回",
+        interval.value && "間隔 " + interval.value + "日"].filter(Boolean).join(" ／ ");
+    };
+    const showCounts = () => {
+      const prn = form.value === "2";
+      countWarning.textContent = prn && days.value ? "頓服です。「日分」を空にして「回分」を入力してください。" :
+        !prn && times.value ? "頓服の「回分」が残っています。回数を空にするか、剤形を確認してください。" : "";
+    };
+    for (const input of [...timingBoxes, interval]) input.addEventListener("input", showSchedule);
+    for (const input of [days, times]) input.addEventListener("input", showCounts);
     const applyKind = () => {
       const value = form.value;
       rp.kind = RX_EP_KINDS[value] || "";
@@ -497,7 +558,9 @@ function rxGrid(record, options = {}) {
       days.placeholder = value && value !== "1" && value !== "2" ? "任意" : "";
       routeBox.hidden = value !== "5" && !route.value && !administration.value.trim();
       formNameBox.hidden = value !== "9" && !formName.value.trim();
-      for (const row of rowsOf(rp)) row.showBasis(value, perDay.value);
+      showSchedule();
+      showCounts();
+      for (const row of rowsOf(rp)) row.showBasis(value, rp.dailyCount());
     };
     for (const input of [usage, perDay]) input.addEventListener("input", applyKind);
     form.addEventListener("input", () => {
@@ -719,6 +782,15 @@ function rxGrid(record, options = {}) {
     return rp;
   };
   grid.pendingRow = () => fresh.querySelector(".rx-drug");
+  // Settle neither a highlighted choice nor an in-flight re-selection by submitting the old value.
+  grid.pendingChoice = () => {
+    for (const rp of rps()) {
+      const drug = rowsOf(rp).find(row => row.choosingDrug());
+      if (drug) return drug.inputs.drug_name;
+      if (rp.directions.choosing()) return rp.inputs.usage;
+    }
+    return null;
+  };
   grid.appendDrug = rp => {
     if (rp.parentNode !== table || rp === fresh) return;
     const row = grid.insertRow(rp);
@@ -983,38 +1055,66 @@ function rxGrid(record, options = {}) {
   grid.openRowMenu = openRowMenu;
   grid.openRpMenu = openRpMenu;
 
-  // ---- Enter: the rules of design 3.4 that differ from reading order. True when it moved.
+  // ---- Enter follows incomplete fields. Tab still visits all controls in display order.
+  function doseTarget(row) {
+    const {amount, unit, potency} = row.inputs;
+    if (!rxDoseUnits(amount.value.trim())) return amount;
+    if (!unit.value.trim()) return unit;
+    if (!potency.value) return potency;
+    if (row.amountCheck) return row.amountCheck;
+    // A single amount may be waiting for its first explicit dosage form.
+    const issue = row.epForm && row.doseProblems()[0]?.[0];
+    if (issue) revealEditorField(issue);
+    return issue;
+  }
+  function countTarget(rp) {
+    const {form, days, times} = rp.inputs;
+    const [count, other] = form.value === "2" ? [times, days] : [days, times];
+    if (other.value || other.validity?.badInput) return other;
+    if (!count.value || count.validity?.valid === false) return count;
+    const list = rps(), next = list[list.indexOf(rp) + 1];
+    if (next) return rowsOf(next)[0].inputs.drug_name;
+    return grid.full() ? options.reviewTarget?.() || count : grid.pendingRow().inputs.drug_name;
+  }
+  function instructionTarget(rp) {
+    const {form, usage} = rp.inputs;
+    if (!form.value) return form;
+    const selected = rp.directions.selected();
+    if (!selected || selected.name !== usage.value || selected.forms?.length && !selected.forms.includes(form.value)) return usage;
+    return rp.checkInstructions() || countTarget(rp);
+  }
   grid.enter = target => {
     const row = target.closest?.(".rx-drug");
-    const rp = row && grid.rpOf(row);
+    const rp = target.closest?.(".rx-rp");
     if (row && !rp) {
       // The empty row at the end: nothing typed leaves the table.
       if (target.name === "drug_name" && !target.value.trim()) {options.leave?.(); return true;}
       return false;
     }
+    if (!rp) return false;
     if (row && target.name === "drug_name" && spare(row) && named(rp).length) {
+      // Only a row explicitly requested by the operator can now be cancelled here.
       grid.removeRow(row, {undo: false});
-      (rp.inputs.form.value ? rp.inputs.usage : rp.inputs.form).focus();
+      instructionTarget(rp).focus();
       return true;
     }
-    if (target.name === "form" && target.value) {
-      const first = named(target.closest(".rx-rp")).find(drug => !drug.inputs.amount.value.trim());
-      if (first) {first.inputs.amount.focus(); return true;}
-    }
-    if (row && target.name === "drug_code" && target.value.trim()) {
-      row.amountTarget().focus();
+    if (row && (target.name === "code_system" || target.name === "drug_name" && row.manualEntry())) return false;
+    if (row && target.name === "drug_code") {
+      if (target.value.trim()) row.amountTarget().focus();
       return true;
     }
-    if (row && target.name === "amount" && row.masterUnitFilled && row.inputs.unit.value) {
-      row.inputs.potency.focus();
-      return true;
-    }
-    if (row) {
-      const controls = [...row.querySelectorAll('[data-enter="1"]')].filter(control => rxShown(control, row));
-      if (controls.at(-1) === target && row === rowsOf(rp).at(-1)) {
-        const added = grid.insertRow(rp, row);
-        if (added) {added.inputs.drug_name.focus(); return true;}
+    if (row || target.name === "form" && target.value) {
+      const drugs = rowsOf(rp);
+      for (const drug of drugs.slice(row ? drugs.indexOf(row) : 0)) {
+        const next = drug.inputs.drug_name.value.trim() ? doseTarget(drug) : drug.inputs.drug_name;
+        if (next) {next.focus(); return true;}
       }
+      instructionTarget(rp).focus();
+      return true;
+    }
+    if (["usage", "days", "times"].includes(target.name)) {
+      instructionTarget(rp).focus();
+      return true;
     }
     return false;
   };
@@ -1025,6 +1125,179 @@ function rxGrid(record, options = {}) {
 }
 function rxOverLimit(count) {
   return `薬剤は${RX_MAX_LINES}行までです。${count - RX_MAX_LINES}行分の空きが足りません。内容を確認して行数を減らしてください。`;
+}
+
+// Keep each Rp together. If an Rp is taller than the viewport, leave the last
+// drug with its instructions whenever those rows fit. A split Rp gets its own
+// pages so a continuation can never look like another Rp's instructions.
+function rxTableBreaks(groups, room) {
+  const pages = [];
+  const fits = (first, last) => Math.ceil(last.bottom) - Math.floor(first.top) <= room;
+  let page = [];
+  for (const group of groups) {
+    if (fits(group[0], group.at(-1))) {
+      if (!page.length || !fits(page[0], group.at(-1))) pages.push(page = []);
+      page.push(...group);
+      continue;
+    }
+    page = [];
+    const tail = group.findLastIndex(item => item.row.matches(".rx-drug"));
+    for (const [i, item] of group.entries()) {
+      const end = i === tail && fits(item, group.at(-1)) ? group.at(-1) : item;
+      if (!page.length || !fits(page[0], end)) pages.push(page = []);
+      page.push(item);
+    }
+    page = [];
+  }
+  return pages;
+}
+
+// Leave the original rows, fields and tab order intact. Clipping changes only
+// presentation: Enter, validation and draft restore can still focus any row.
+function rxTablePages(form, grid, controls) {
+  const table = grid.table, port = table.parentElement;
+  const button = (key, label) => el("button", label, "text-button rx-page-" + key,
+    {type: "button", "aria-label": "処方の" + label + "のページ"});
+  const previous = button("prev", "前"), next = button("next", "次");
+  const range = el("span", "", "rx-page-range", {role: "status", "aria-atomic": "true"});
+  controls.append(previous, range, next);
+  let anchor = null, index = 0, lower = 0, upper = 0, closed = false;
+  // Browsers can also scroll on focus or scrollIntoView. Only an oversized
+  // row allows independent scrolling, and only within that row.
+  const align = () => {
+    const top = Math.min(upper, Math.max(lower, port.scrollTop));
+    if (Math.abs(port.scrollTop - top) >= 1) port.scrollTop = top;
+  };
+  function refresh(target = document.activeElement, step = 0) {
+    if (closed || !port.clientHeight) return;
+    const wanted = table.contains(target) ? target.closest("tr") : null;
+    const rows = [], groups = [];
+    let first, number = 0;
+    for (const rp of table.children) {
+      if (rxTag(rp) !== "tbody") continue;
+      rp.fitUsage();
+      const group = [];
+      for (const row of rp.children) {
+        const bounds = row.getBoundingClientRect();
+        if (!bounds.height) continue;
+        rows.push(row);
+        // The spare row is disabled when all 60 places have been taken.
+        if (!rp.number && grid.lineCount >= RX_MAX_LINES && row.inputs?.drug_name?.disabled) continue;
+        first ??= bounds.top;
+        const drug = rp.number && row.matches(".rx-drug") ? ++number : 0;
+        group.push({row, rp, drug, top: bounds.top - first, bottom: bounds.bottom - first});
+      }
+      if (group.length) groups.push(group);
+    }
+    if (!groups.length) return;
+    const head = first - table.getBoundingClientRect().top;
+    const room = Math.floor(port.clientHeight - head);
+    if (room <= 0) return;
+    const pages = rxTableBreaks(groups, room);
+    const found = pages.findIndex(page => page.some(item => item.row === (wanted || anchor)));
+    index = Math.max(0, Math.min(pages.length - 1, (found < 0 ? index : found) + step));
+    const page = pages[index], start = page[0], end = page.at(-1);
+    const showing = new Set(page.map(item => item.row));
+    anchor = showing.has(wanted) ? wanted : showing.has(anchor) ? anchor : start.row;
+    lower = Math.floor(start.top);
+    upper = Math.max(lower, Math.ceil(end.bottom) - room);
+    for (const row of rows) {
+      if (showing.has(row) && row.dataset.pageAway) delete row.dataset.pageAway;
+      else if (!showing.has(row) && !row.dataset.pageAway) row.dataset.pageAway = "1";
+    }
+    port.dataset.rxPages = upper > lower ? "scroll" : "fit";
+    // Let even a short final page align just below the sticky heading.
+    const tail = index + 1 === pages.length ? Math.max(0, lower + room - end.bottom + 1) : 0;
+    port.style.setProperty("--rx-page-tail", tail + "px");
+    if (step) port.scrollTop = lower;
+    align();
+    const menu = wanted && target.closest(".rx-menu");
+    if (menu) {
+      // The last row may touch the bottom edge. Place the menu inside the
+      // visible page, not on the following (clipped) row.
+      const top = port.getBoundingClientRect().top + port.clientTop + head;
+      const cell = menu.parentElement.getBoundingClientRect();
+      menu.style.setProperty("--rx-menu-room", room + "px");
+      const y = Math.max(top, Math.min(cell.bottom, top + room - menu.offsetHeight));
+      menu.style.setProperty("--rx-menu-top", y - cell.top - menu.parentElement.clientTop + "px");
+    } else if (wanted && upper > lower) {
+      const top = port.getBoundingClientRect().top + port.clientTop + head;
+      const box = target.getBoundingClientRect();
+      if (box.top < top) port.scrollTop -= top - box.top;
+      else if (box.bottom > top + room) port.scrollTop += box.bottom - top - room;
+      align();
+    }
+    const span = (a, b) => a === b ? a : a + "〜" + b;
+    const drugs = page.filter(item => item.drug);
+    const label = drugs.length ? "薬" + span(drugs[0].drug, drugs.at(-1).drug) + " / " + number :
+      start.row.drug ? "薬剤の詳細" : start.rp.number ? "用法・詳細" : "新しい剤";
+    const continued = pages[index - 1]?.at(-1).rp === start.rp;
+    const continues = pages[index + 1]?.[0].rp === end.rp;
+    const part = continued || continues ? "　剤" + start.rp.number + (continued ? "の続き" : "は次へ続く") : "";
+    const text = label + part + "　" + (index + 1) + "/" + pages.length + "頁";
+    if (range.textContent !== text) range.textContent = text;
+    previous.setAttribute("aria-disabled", String(!index));
+    next.setAttribute("aria-disabled", String(index + 1 === pages.length));
+  }
+  const focus = ({target}) => {
+    refresh(target);
+    // The validation summary centers its field immediately after focusing it.
+    // Keep the patient in view if the entire workspace still fits. At high
+    // zoom or with an on-screen keyboard the field itself takes priority.
+    if (form.fitWorkspace) Promise.resolve().then(() => {
+      if (closed || !form.isConnected || document.activeElement !== target) return;
+      const room = parseFloat(form.style.getPropertyValue("--rx-room"));
+      if (!room) return;
+      const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
+      if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
+      // When a long caution pushes the grid below the bottom bar, reveal
+      // only the obscured part of the field, including after Tab from Next.
+      if (form.scrollHeight > room + 1) {
+        const box = target.getBoundingClientRect();
+        if (box.top < edge) panel.scrollTop += Math.floor(box.top - edge);
+        else if (box.bottom > edge + room) panel.scrollTop += Math.ceil(box.bottom - edge - room);
+        return;
+      }
+      const moved = form.getBoundingClientRect().top - edge;
+      if (Math.abs(moved) >= 1) panel.scrollTop += moved;
+    });
+  };
+  // From the page controls, Tab should enter the page just selected. Once in
+  // the grid, ordinary Tab and Shift+Tab still follow every row in DOM order.
+  const enter = event => {
+    if (!index || event.key !== "Tab" || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || rxEditingKey(event)) return;
+    const field = [...table.querySelectorAll("input, select, button, textarea, summary")].find(node =>
+      !node.closest("tr")?.dataset.pageAway && node.tabIndex >= 0 && rxShown(node, table) && node.getClientRects().length);
+    if (field) {event.preventDefault(); field.focus({preventScroll: true});}
+  };
+  const resize = () => {
+    if (!form.isConnected) {disconnect(); return;}
+    refresh();
+  };
+  const layout = globalThis.ResizeObserver && new ResizeObserver(resize);
+  // A replacement or a different expanded row can keep exactly the same
+  // total height. Only observe changes that pagination itself never writes.
+  const changes = globalThis.MutationObserver && new MutationObserver(() => refresh());
+  function disconnect() {
+    if (closed) return;
+    closed = true;
+    layout?.disconnect();
+    changes?.disconnect();
+    table.removeEventListener("focusin", focus);
+    next.removeEventListener("keydown", enter);
+    port.removeEventListener("scroll", align);
+    previous.onclick = next.onclick = null;
+  }
+  layout?.observe(port);
+  layout?.observe(table);
+  changes?.observe(table, {childList: true, subtree: true, attributeFilter: ["hidden", "open"]});
+  table.addEventListener("focusin", focus);
+  next.addEventListener("keydown", enter);
+  port.addEventListener("scroll", align);
+  previous.onclick = () => {if (previous.getAttribute("aria-disabled") !== "true") refresh(null, -1);};
+  next.onclick = () => {if (next.getAttribute("aria-disabled") !== "true") refresh(null, 1);};
+  refresh();
+  return {refresh, disconnect};
 }
 
 // The draft retains incomplete rows. grid.collect() intentionally leaves unnamed drugs out of a prescription.

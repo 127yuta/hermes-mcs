@@ -68,6 +68,14 @@ function writeVisitPeriod(params) {
   if (period.hideCancelled) params.set("cancelled", "hide");
   if (period.owner) params.set("owner", period.owner);
 }
+function heldVisitStaff() {
+  return hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined;
+}
+function visitStaffOptions(held) {
+  // A remembered ID alone is not a roster entry. Each view adds its own recorded assignments below.
+  return hc.staff.filter(person => person.active || person.staff_id === held)
+    .map(person => [person.staff_id, staffOptionLabel(person)]);
+}
 function visitOwnerKey(key) {
   return key === "all" || key === "none" ? key : key === hc.actor ? "mine" : "";
 }
@@ -108,21 +116,24 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
   const month = calendarMonthOf(date), from = calendarStart(month);
   const days = Array.from({length: Number(calendarEnd(month).slice(-2))}, (_, i) => ({date: shiftDay(from, i)}));
   shell.heading("訪問予定", "", [], [], calendarTitle(month));
-  const open = (next, key) => change(next, {...period, mode: "day", from: next}, key);
+  const held = heldVisitStaff(), roster = visitStaffOptions(held);
+  const owner = pickList([["all", "全員"], ...roster, ["none", "担当未定"]]);
+  // The month can default to all staff while the day would otherwise open on the operator.
+  const selectedStaff = () => ["all", "none"].includes(owner.value) ? owner.value : Number(owner.value);
+  const open = (next, key) => change(next, {...period, mode: "day", from: next,
+    owner: owner.disabled ? period.owner : visitOwnerKey(selectedStaff())}, key);
   const move = (next, key) => change(next, period, key);
   const step = (label, offset) => {
     const next = sameDayOfMonth(date, offset);
     return el("button", label, "button", {type: "button", disabled: !CALENDAR_MONTH.test(calendarMonthOf(next)),
       onclick: () => move(next, "month-day")});
   };
-  const owner = pickList([["all", "全員"], ...hc.staff.filter(row => row.active).map(row => [row.staff_id, staffOptionLabel(row)]),
-    ["none", "担当未定"]]);
   owner.setAttribute("aria-label", "月の訪問件数を担当で絞る");
   const nav = el("div", null, "calendar-moves", step("前の月", -1),
     el("button", "今月", "button", {type: "button", onclick: () => move(siteToday(), "month-day")}), step("次の月", 1),
     el("button", dayLabel(date) + "の予定", "button", {type: "button", onclick: () => open(date, "day-date")}),
     visitPeriodFilters(period, next => change(date, next, "period-filter")));
-  const status = el("p", "月の件数を読み込んでいます。", "hc-quiet", {role: "status"});
+  const status = el("p", "月の件数を読み込んでいます。", "week-summary", {role: "status", "aria-atomic": "true"});
   const body = el("div");
   owner.disabled = true;
   nav.append(el("div", null, "day-staff", owner));
@@ -139,15 +150,15 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
     return;
   }
   const rows = periodVisitDays(answer.days, period);
-  const keys = new Set(hc.staff.filter(row => row.active).map(row => String(row.staff_id)));
-  for (const key of new Set(rows.flatMap(day => Object.keys(day.by_staff)))) {
+  const keys = new Set(roster.map(([id]) => String(id)));
+  const seen = new Set(rows.flatMap(day => Object.keys(day.by_staff)));
+  for (const key of seen) {
     if (key === "none" || keys.has(key)) continue;
     keys.add(key);
     owner.append(new Option(assignedName(Number(key)), key));
   }
-  const held = hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key :
-    globalThis.matchMedia?.("(max-width: 699px)").matches ? hc.actor : undefined;
-  owner.value = held === "none" || keys.has(String(held)) ? String(held) : "all";
+  const initial = held ?? (globalThis.matchMedia?.("(max-width: 699px)").matches ? hc.actor : undefined);
+  owner.value = initial === "none" || keys.has(String(initial)) ? String(initial) : "all";
   owner.disabled = false;
   const draw = keep => {
     const marks = [], sums = {planned: 0, done: 0, cancelled: 0};
@@ -161,14 +172,18 @@ async function showVisitMonth(date, period, current, focus, change, checkReturn)
     }
     const grid = monthCalendar({month, months: 1, today: siteToday(), marks, selected: date,
       pick: next => open(next, "day-date"), show: (_, next) => move(next, "month-day")});
-    status.textContent = Object.entries(sums).filter(([key]) => !period.hideCancelled || key !== "cancelled")
-      .map(([key, n]) => VISIT_STATUS[key] + " " + n + "件").join("・") + "。日付を選ぶと予定を開きます。";
+    const who = selectedStaff();
+    const label = who === "all" ? "全員" : who === "none" ? "担当未定" : staffLabel(who);
+    status.replaceChildren(el("strong", label + "の月計"),
+      ...Object.entries(sums).filter(([key]) => !period.hideCancelled || key !== "cancelled")
+        .map(([key, n]) => el("span", VISIT_STATUS[key] + " " + n + "件", "week-" + key)),
+      el("span", "日付を選ぶと予定を開きます。", "sr-only"));
     body.replaceChildren(grid);
     if (keep) grid.focusDay(date);
   };
   owner.onchange = () => {
     if (!current()) return;
-    chooseVisitOwner(period, keys.has(owner.value) ? Number(owner.value) : owner.value);
+    chooseVisitOwner(period, selectedStaff());
     draw(false);
   };
   draw(focus === "month-day" && document.activeElement === document.body);
@@ -469,12 +484,13 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   let rows = days, busy = loading, who = "all", name = "全員";
   const draw = () => {
     const detailed = who !== "all" && rows[0]?.by_staff != null;
-    const owner = detailed ? (who === "none" ? "担当未定" : name) : "全員";
+    const scoped = detailed || (who !== "all" && rows[0]?.planned == null);
+    const owner = scoped ? (who === "none" ? "担当未定" : name) : "全員";
     const caption = owner + "の訪問件数・7日間";
     strip.setAttribute("aria-label", caption);
     const counts = ["planned", "done"].map(status => [status, VISIT_STATUS[status]]);
     if (busy ? hasCancelled : rows.some(day => day.cancelled)) counts.push(["cancelled", VISIT_STATUS.cancelled]);
-    const keyLabel = detailed ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
+    const keyLabel = scoped ? (who === "none" ? "未定" : who === hc.actor ? "自分" : "担当") : "全員";
     labels.replaceChildren(el("span", keyLabel), ...counts.map(([, word]) => el("span", word)));
     const sums = counts.map(() => 0);
     rows.forEach((day, index) => {
@@ -492,7 +508,7 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
       button.setAttribute("aria-label", `${when} ${owner} ${busy ? "件数を読込中" : totals.join(" ")}`);
     });
     if (busy) summary.textContent = "7日分の件数を読み込んでいます。";
-    else if (!sums.every(Number.isSafeInteger)) summary.textContent = "7日分の件数は未取得です。";
+    else if (!sums.every(Number.isSafeInteger)) summary.textContent = owner + "の7日分の件数は未取得です。";
     else summary.replaceChildren(el("strong", owner + "の7日間"),
       ...counts.map(([key, word], i) => el("span", word + " " + sums[i] + "件", "week-" + key)));
     strip.setAttribute("aria-busy", String(busy));
@@ -500,7 +516,7 @@ function weekStrip(date, days, navigate, {loading = false, hasCancelled = false}
   strip.showCounts = records => {rows = records; busy = false; draw();};
   strip.pickStaff = (key, label) => {
     who = key; name = label;
-    if (!busy) draw();
+    draw();
   };
   draw();
   return strip;
@@ -664,7 +680,10 @@ function visitCard(visit) {
   if (visit.absence_kind) body.append(el("span", {hospital: "入院中", overnight: "外泊中", short_stay: "短期入所中", pause: "休止中"}[visit.absence_kind] || "不在期間", "visit-caution"));
   if (visit.caution_note) body.append(el("span", `⚠ ${visit.caution_note}`, "visit-caution"));
   if (visit.note) body.append(el("span", visit.note.split("\n")[0], "visit-note"));
-  box.append(el("span", visit.start_time || "時刻未定", visit.start_time ? "visit-time" : "visit-time visit-time-none"), body);
+  const clock = el("span", null, visit.start_time ? "visit-time" : "visit-time visit-time-none");
+  if (actual) clock.append(el("span", "予定", "visit-time-none"), el("br"));
+  clock.append(visit.start_time || "時刻未定");
+  box.append(clock, body);
   return box;
 }
 
@@ -1393,8 +1412,15 @@ function visitContactSaved(visit, row) {
   return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, source: "contact", visit: dayVisitRef({...visit, ...row})}} : {});
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
+  const back = () => dayChartTarget(link, link.closest(".day-visits"));
+  if (typeof appendScheduleWork === "function") appendScheduleWork(parent, visit, back);
+  const effort = visitWork()?.effort?.(visit);
+  if (effort) {
+    link.visitEffort = effort;
+    parent.append(effort);
+  }
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
-  const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
+  const flow = visitWork()?.dayFlow?.(visit, back);
   const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
     onSaved: row => {contact.close(); return visitContactSaved(visit, row);}});
   if (!start && !task && !chat && !flow && !contact) return;
@@ -1425,6 +1451,7 @@ function visitMoveWrap(visit, reload, {allowMove = true, week} = {}) {
     link.replaceChildren(...card.children);
     wrap.querySelector(".visit-move-toggle")?.remove();
     link.dayFlow?.preparation?.remove();
+    link.visitEffort?.remove();
   };
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
@@ -1498,7 +1525,7 @@ function revealTimeCell(button, block = "nearest") {
 function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map(), scheduleReady = true) {
   const entries = [
     ...visits.map(v => ({...v, gridKey: "visit:" + v.visit_id + (v.joined ? ":" + v.staff_id : ""),
-      gridTime: gridVisitTime(v), label: visitIdentity(v),
+      gridTime: gridVisitTime(v), actual: visitActualText(v), label: visitIdentity(v),
       gridState: [VISIT_STATUS[v.status] || v.status, v.joined && "同行", visitProgress(v)?.[0], confirmedTimeLabel(v)].filter(Boolean)})),
     ...rounds.map(r => ({...r, gridKey: "round:" + r.round_id, card: cards.get(r),
       label: `巡回 ${roundPlace(r)}（${VISIT_STATUS[r.status] || acquisitionLabel("not_fetched")}）`})),
@@ -1558,7 +1585,9 @@ function timeGrid(date, visits, rounds, events, meetings = [], cards = new Map()
         dayChartLink(link, item);
       } else link = el("span", null, "time-grid-event");
       link.gridKey = item.gridKey;
-      if (time) link.append(el("b", time, "time-grid-range"));
+      if (item.actual) link.append(el("b", "予定 " + (time || "時刻未定"), "time-grid-range"),
+        el("span", item.actual, "visit-actual-time"));
+      else if (time) link.append(el("b", time, "time-grid-range"));
       link.append(el("span", item.label));
       if (item.gridState?.length) link.append(el("span", null, "time-grid-state",
         item.gridState.map(text => el("span", text))));
@@ -1855,6 +1884,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
     visitTarget?.source === "chat" ? "チャットで選んだ訪問" :
+    visitTarget?.source === "run" ? "元の訪問" :
     visitTarget?.source === "progress" ? "閉じた訪問" :
     visitTarget?.source === "contact" ? "連絡を記録した訪問" :
     visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" :
@@ -1895,23 +1925,28 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
   const bar = el("div", null, "day-filters"), counts = el("span", null, "chips", {role: "status", "aria-atomic": "true"});
   const booked = new Map([...visitGridRows(data.items, data.items, "all"), ...(roundsData?.items || []), ...events]
     .map(item => [item.staff_id ?? "none", scheduledStaffName(item)]));
-  // Keep the roster in the same order on every date. Archived staff only appear on their own records.
-  const staff = new Map(hc.staff.filter(person => person.active).map(person => [person.staff_id, staffOptionLabel(person)]));
+  // Keep the roster in the same order on every date. Also retain a selected colleague on days with no bookings.
+  const held = returnStaff ?? heldVisitStaff();
+  const staff = new Map(visitStaffOptions(held));
   for (const [key, name] of booked) staff.set(key, name);
-  // An explicitly chosen filter must not revert to everyone when the last visit gets an assignee.
-  if (hc.dayStaff?.actor === hc.actor && hc.dayStaff?.key === "none") staff.set("none", assignedName(null));
+  if (held === "none") staff.set("none", assignedName(null));
   let who = dayStaffStart(staff, booked, returnStaff);
   list.selectedStaff = () => who;
   // Follow a shortcut for this day only. A count without a specific visit covers all staff.
   if (visitTarget) {
     const {source, next, allStaff} = visitTarget;
-    const visit = next && (["saved", "checks", "chat", "progress", "contact"].includes(source) || date === siteToday()) && matchDayVisit(data.items, date, next);
+    const explicitDate = ["saved", "checks", "chat", "progress", "contact", "run"].includes(source);
+    const visit = next && (explicitDate || date === siteToday()) && matchDayVisit(data.items, date, next);
     // Closing a visit is no request to see another list, so a row that is gone leaves the filter alone.
     if (who !== "all" && (visit || source !== "progress")) {
       who = !visit || allStaff ? "all" : visitIncludes(visit, who) ? who : visit.staff_id ?? "none";
     }
     if (visitTarget.next) board.focusVisit = () => {
       const row = visit && entriesBox.querySelector(`.day-planned-target[data-visit-id="${visit.visit_id}"]`);
+      if (source === "run" && row && visitTarget.current() && scopeAllowsPatient(visit.patient_id)) {
+        const start = row.closest(".visit-wrap")?.querySelector(".visit-run-start");
+        if (start?.resumeRun && !start.disabled) return start.resumeRun(visitTarget.place).catch(fail);
+      }
       focusScheduleEntry(entriesBox, row, targetLabel);
     };
   }
@@ -2026,6 +2061,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress,
           companions: byId.get(visit.visit_id)?.companions,
           preparation: byId.get(visit.visit_id)?.preparation,
+          visit_history: byId.get(visit.visit_id)?.visit_history,
           contact: byId.get(visit.visit_id)?.contact}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial), week})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,
@@ -2055,7 +2091,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
 }
 // Follow an explicit choice even on an empty day. Initially show one's own entries only when present.
 function dayStaffStart(staff, booked, returnStaff) {
-  const chosen = returnStaff ?? (hc.dayStaff?.actor === hc.actor ? hc.dayStaff.key : undefined);
+  const chosen = returnStaff ?? heldVisitStaff();
   if (chosen !== undefined) return chosen === "all" || staff.has(chosen) ? chosen : "all";
   return hc.actor != null && (booked.has(hc.actor) || (staff.has(hc.actor) && globalThis.matchMedia?.("(max-width: 699px)").matches))
     ? hc.actor : "all";

@@ -1,6 +1,7 @@
 """連絡の記録・文面と訪問前の連絡の経路（#655・#1205）。"""
 from datetime import date, timedelta
 
+import homecare_contact_topics as topics
 import homecare_contacts as contacts
 import homecare_links as links
 import homecare_registry
@@ -61,10 +62,12 @@ def write_text(db, body, op, ctx):
         return contacts.text_tx(db, ctx.registry, _id(body.get("patient")), body.get("values"), actor=body.get("actor"))
 
 
-READS = {"patient-contacts": homecare_registry.read(read_patient_contacts, subject="patient"),
+READS = {"contact-topics": homecare_registry.read(topics.read, subject="patient"),
+         "patient-contacts": homecare_registry.read(read_patient_contacts, subject="patient"),
          "contact-followups": homecare_registry.read(read_followups, subject="office"),
          "visit-contacts": homecare_registry.read(read_visit_contacts, subject="office")}
 WRITES = {
+    "contact.topics": homecare_registry.write(topics.write, level="nonclinical_write"),
     "contact.record": homecare_registry.write(write_record, level="nonclinical_write"),
     "contact.reverse": homecare_registry.write(write_reverse, level="nonclinical_write"),
     "visit-contact.record": homecare_registry.write(write_visit_record, level="nonclinical_write"),
@@ -72,5 +75,5 @@ WRITES = {
 }
 ROW_REFS = {"contact.reverse": (("id", "contact_logs", "contact_id", False),),
             "visit-contact.record": (("visit", "visits", "visit_id", False), ("round", "visits", "round_id", False))}
-DIRECT = frozenset({"contact.record", "contact.text"})
+DIRECT = frozenset({"contact.record", "contact.topics", "contact.text"})
 ERRORS = frozenset({"visit_not_planned"})

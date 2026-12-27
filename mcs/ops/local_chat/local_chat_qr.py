@@ -52,7 +52,8 @@ function main() {
   const image = $.CIImage.imageWithData(input);
   if (!image || image.isNil()) throw Error("image");
   const size = image.extent.size;
-  if (!(size.width > 0 && size.height > 0 && size.width * size.height <= %(pixels)d)) throw Error("image");
+  if (!(size.width > 0 && size.height > 0)) throw Error("image");
+  if (size.width * size.height > %(pixels)d) return "too_large\n";
   const request = $.VNDetectBarcodesRequest.alloc.init;
   const handler = $.VNImageRequestHandler.alloc.initWithCIImageOptions(image, $({}));
   if (!handler.performRequestsError($([request]), null)) throw Error("vision");
@@ -154,6 +155,8 @@ def _decode(output):
         raise QrError("qr_unavailable")
     if output == b"too_many\n":
         raise QrError("qr_too_many")
+    if output == b"too_large\n":
+        raise QrError("qr_too_large")
     try:
         lines = output.decode("ascii").split("\n")
     except UnicodeDecodeError:

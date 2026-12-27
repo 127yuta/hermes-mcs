@@ -1205,6 +1205,15 @@ async function openRoomTarget(project, {current, focused, linked, info} = {}) {
     fail(error);
   }
 }
+function patientRoomReturn(linked, info) {
+  const place = hc.previsitPlace, run = place?.run;
+  const current = () => hc.previsitPlace === place && place.valid() && hc.patient === place.patient &&
+    linked.patient === place.patient && sameChannel(linked, place.link) && linked.kind === place.link.kind &&
+    scopeAllowsPatient(place.patient) && visibleChannel(linked);
+  if (linked && run && current()) return run.button(place, current);
+  return el("button", "患者情報へ戻る", "button", {type: "button",
+    onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)});
+}
 function selectPatient(patient, {fresh = false, button = null, firstPage = null, linked = null, info = null} = {}) {
   startPatientReads();
   if (button) shell.openList(false);
@@ -1219,8 +1228,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
     hc.patient = linked?.patient ?? null;
     hc.infoProject = info?.project_id ?? null;
     markPatient(hc.patient);
-    if (linked || info) actions.push(el("button", "患者情報へ戻る", "button", {type: "button",
-      onclick: () => linked ? openPatient(linked.patient) : openRoomInfo(info)}));
+    if (linked || info) actions.push(patientRoomReturn(linked, info));
     if (linked?.kind === "facility_group") actions.push(chip("施設で共有する部屋", "warn"));
   }
   if (opsAvailable()) {

@@ -469,6 +469,26 @@ async function checkStateHistory() {
     await button(view, "患者の状態に戻る").onclick();
     assert.deepEqual(calls, [["panel", "overview"], ["panel", "pain"], ["panel", "overview"]]);
     assert.equal(document.activeElement, button(view, "痛みの経過を見る"));
+    const oldOpen = sandbox.openDetail, opened = [];
+    try {
+      sandbox.openDetail = row => opened.push(row.message_id);
+      const post = {project_id: 101, message_id: 21, body_state: "full", source_hash: "same", source_revision: 3};
+      sandbox.api = async kind => {assert.equal(kind, "evidence"); return {message: post};};
+      const open = run("openPost");
+      for (const revision of [1, undefined, 3]) {
+        await open(101, 21, {...reports[0], source_revision: revision, content_hash: "same"});
+        if (revision !== 3) {
+          assert.deepEqual(opened, []);
+          assert.match(content(view), /投稿が変わりました/);
+        }
+      }
+      assert.deepEqual(opened, [21]);
+      delete post.source_revision;
+      await open(101, 21, {...reports[0], source_revision: 3, content_hash: "same"});
+      assert.deepEqual(opened, [21]);
+    } finally {sandbox.openDetail = oldOpen;}
+    sandbox.api = async () => answer("overview");
+    await run("loadPanel()");
     let done;
     sandbox.api = () => new Promise(resolve => {done = resolve;});
     const delayed = button(view, "痛みの経過を見る").onclick();

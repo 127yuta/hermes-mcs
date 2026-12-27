@@ -160,23 +160,57 @@ def _review(db, body, op, ctx):
         return {"record": record}
 
 
-def _inquiry_links(db, patient, inquiry):
+def _origins(db, patient):
     """One current origin per inquiry. A phone answer must not redirect a later reply to a second inquiry."""
     rows = db.execute(
         "WITH latest AS (SELECT json_extract(evidence_json,'$.inquiry_id') AS id,max(suggestion_id) AS sid "
         "FROM suggestions WHERE patient_id=? AND kind='pharmacy.inquiry_link' AND status='adopted' "
         "AND mechanism='pharmacy.matching' GROUP BY id) "
-        "SELECT i.inquiry_id,i.sent_at,i.target_drug,i.to_whom,s.suggestion_id,"
+        "SELECT i.inquiry_id,i.version,i.sent_by,i.status,i.answered_at,i.sent_at,i.target_drug,i.to_whom,s.suggestion_id,"
         "json_extract(s.evidence_json,'$.origin') AS origin,json_extract(s.evidence_json,'$.project_id') AS project_id,"
         "json_extract(s.evidence_json,'$.post_id') AS post_id FROM latest "
         "JOIN suggestions s ON s.suggestion_id=latest.sid JOIN pharmacy_inquiries i ON i.inquiry_id=latest.id "
         "WHERE i.patient_id=? AND i.channel='ict' AND i.sent_at IS NOT NULL", (patient, patient))
-    links = {r["inquiry_id"]: dict(r) for r in rows}
+    return {r["inquiry_id"]: dict(r) for r in rows}
+
+
+def _inquiry_links(db, patient, inquiry):
+    links = _origins(db, patient)
     own = links.pop(inquiry, None)
     if not own:
         return None, None, []
     others = [r for r in links.values() if r["project_id"] == own["project_id"]]
     return own["suggestion_id"], own["origin"], others
+
+
+def _reply_counts(view, projects, *, cfg, eligible, origins, history):
+    counts = {}
+    for key in eligible:
+        row = origins[key]
+        others = [other for other in origins.values()
+                  if other["inquiry_id"] != key and other["project_id"] == row["project_id"]]
+        data = inquiry_reply_view.inquiry_posts(view, projects, cfg=cfg, inquiry={**row, "link_version": history},
+                                                link=row["origin"], others=others)
+        if data is not None:
+            answers = [item for item in data["items"] if item["kind"] == "answer"]
+            counts[key] = dict(state=data["state"], count=len(answers), revision=payload_hash(answers))
+    return counts
+
+
+def reply_counts(db, patient, actor, requested, ctx):
+    """One publication per patient. Inspect each explicitly linked, still unanswered inquiry only once."""
+    if not requested:
+        return {}
+    require_actor(db, actor)
+    team = db.execute("SELECT 1 FROM care_team WHERE patient_id=? AND staff_id=? AND ended_at IS NULL LIMIT 1",
+                      (patient, actor)).fetchone()
+    origins = _origins(db, patient)
+    eligible = [key for key, row in origins.items() if requested.get(key) == row["version"]
+                and row["status"] == "sent" and not row["answered_at"] and (row["sent_by"] == actor or team)]
+    if not eligible:
+        return {}
+    history = homecare_links.history_heads(db, patient_id=patient).get(patient)
+    return _publication(ctx, patient, _reply_counts, eligible=eligible, origins=origins, history=history) or {}
 
 
 def _saved_source(db, patient, inquiry):

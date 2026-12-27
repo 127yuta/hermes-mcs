@@ -1,0 +1,87 @@
+/* The section can be inside either column of the visit. Let its own reading width choose the layout. */
+.hearing-panel { container: hearing / inline-size; overflow-wrap: anywhere; }
+.hearing-panel :is(.hearing-compare, .hearing-originals, .hearing-selections, .hearing-source, .hearing-selection) {
+  min-inline-size: 0;
+}
+.hearing-panel :is(.hearing-compare, .hearing-selections) { display: grid; gap: var(--space-12); }
+.hearing-panel .hearing-selection { margin: 0; padding: var(--space-12); border: 1px solid var(--line); border-radius: var(--radius); }
+.hearing-panel :is(.hearing-source, .hearing-selection) .hc-memo-text { display: block; box-sizing: border-box; inline-size: 100%; }
+.hearing-panel .hearing-source .button { margin-block-start: var(--space-8); white-space: normal; text-align: start; max-inline-size: 100%; }
+.hearing-panel :is(summary, .button, .hc-checks label, select, input:not([type="checkbox"])) { min-block-size: var(--control); }
+.hearing-panel .hearing-selection .hc-checks { display: flex; flex-wrap: wrap; column-gap: var(--space-12); }
+.hearing-panel .hearing-selection .hc-checks label { display: inline-flex; align-items: center; gap: var(--space-6); }
+.hearing-panel .state-note:empty { display: none; }
+@container hearing (width > 38em) {
+  .hearing-reuse .hearing-compare { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); align-items: start; }
+  .hearing-panel fieldset.hearing-selection {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-16);
+    align-items: start;
+  }
+  .hearing-panel fieldset.hearing-selection > .hc-memo-old { grid-column: 1 / -1; }
+  .hearing-panel fieldset.hearing-selection > .hearing-uses { margin-block-start: 0; }
+  .hearing-panel fieldset.hearing-selection > .button { justify-self: start; }
+}
+.hearing-reuse select { inline-size: 100%; min-inline-size: 0; }
+.hearing-reuse .hc-memo-old { white-space: pre-wrap; }
+
+.hearing-panel :is(.hearing-fields, .hearing-uses, .hearing-work) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-12);
+}
+.hearing-panel .hearing-selection > legend { color: var(--accent-ink); font-weight: 700; }
+.hearing-panel .hearing-selection .work-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 9em), 1fr)); }
+.hearing-panel .hearing-selection .hc-memo-old {
+  margin: 0 0 var(--space-12);
+  padding: var(--space-10);
+  background: var(--bg-soft);
+  white-space: pre-wrap;
+}
+.hearing-panel .hearing-names { padding: 0; border: 0; }
+.hearing-panel .hearing-names > summary { color: var(--accent-ink); font-size: var(--fs-sm); }
+.hearing-panel .hearing-title, .hearing-panel .hearing-uses > legend {
+  font-weight: 700;
+  font-size: var(--fs);
+  color: var(--ink);
+}
+.hearing-panel .hearing-uses {
+  margin: var(--space-16) 0 var(--space-12);
+  padding: 0;
+  min-inline-size: 0;
+  border: 0;
+}
+.hearing-panel .hearing-uses .hc-checks { min-inline-size: 0; }
+.hearing-panel .hearing-uses .hc-checks legend { font-size: var(--fs-sm); color: var(--ink); font-weight: 600; }
+.hearing-panel .hearing-uses label:has(:checked), .hearing-panel .hearing-scope {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-radius: var(--radius-sm);
+}
+.hearing-panel .hearing-scope { padding: var(--space-10); }
+.hearing-panel .hearing-work > .button { justify-self: start; }
+.hearing-panel :is(.hc-quiet, .hc-caution):empty { display: none; }
+.hearing-panel .hearing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-8);
+}
+.hearing-panel .hearing-reuse-editor:not(:empty) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-12);
+  margin-block: var(--space-12);
+}
+.hearing-panel .hearing-destination { font-weight: 700; color: var(--accent-ink); }
+.hearing-panel .hearing-source > strong { display: block; }
+.hearing-panel [data-hearing-fact] > .button { margin: 0 var(--space-6) var(--space-8) 0; }
+
+.hearing-panel [data-hearing-fact] > summary .hc-caution:not(:empty) { display: block; color: var(--warn-ink); }
+.hearing-panel .hearing-reuse-editor .hc-field + strong { display: block; margin-block-start: var(--space-12); }
+.hearing-panel .hearing-actions .button { white-space: normal; max-inline-size: 100%; }
+.hearing-panel .hearing-work > .hearing-compare:not(:has(.hearing-selection)) { gap: 0; }
+.hearing-panel .hearing-originals > .hc-quiet:empty { margin: 0; }
+.hearing-panel .hearing-originals > details:not([open]) { padding-block: 0; }
+.hearing-panel .hearing-originals > details > summary { align-items: center; }
+.hearing-panel .hearing-originals > details > summary::before { flex-shrink: 0; }

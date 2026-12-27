@@ -278,6 +278,8 @@ function sheetOverview(data, current) {
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
+  if (hc.meta?.modules?.some(module => module.name === "pharmacy") && hc.modules.pharmacy?.stateReview)
+    grid.append(hc.modules.pharmacy.stateReview(patient.patient_id, patientReader(patient.patient_id, current)));
   const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
   const toolbar = el("div", null, "sheet-toolbar");
   if (flow) toolbar.append(flow);
@@ -474,10 +476,11 @@ function latestPost(row, open) {
     el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postFacilityMatch(row),
     el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
-function readSheetBrief(patient, project, {section, page, compare, visit, signal, checkSnapshot, onError = () => null} = {}) {
+function readSheetBrief(patient, project, {section, page, compare, visit, digest, signal, checkSnapshot, onError = () => null} = {}) {
   const params = {patient, project, section, page};
   if (compare !== undefined) params.compare = compare;
   if (visit !== undefined) params.visit = visit;
+  if (digest !== undefined) params.digest = digest;
   return patientApi("hc/sheet-brief", scopeParams(params), signal, checkSnapshot).catch(onError);
 }
 // Requests before and after the last visit stay apart; a post without a time is put in neither.
@@ -642,30 +645,58 @@ function previsitBaseline({since, since_visit: visit, guidance_missing: missing}
   return [longDay(visit.visit_date), time && ` ${time}`, visit.actual_start_time ? "" : time ? "（予定時刻を起点）" : "（時刻の記録なし・当日0時を起点）",
     ` ・ ${kindLabel(visit.kind)}`].filter(Boolean).join("");
 }
-// Same-day handovers are actionable only when the source was completed before this visit.
-// Keep this in sync with homecare_carryovers._before, which also checks at write time.
+// Keep the read and the mark on the same visit revision. Only the ledger can establish actual order.
+async function readCarryovers(patientId, visit, {includeClosed = false} = {}) {
+  const target = visit?.visit_id;
+  const {items} = await api("hc/visit-carryovers", {patient: patientId, ...target ? {target} : {}});
+  if (!Array.isArray(items) || items.some(item => item.patient_id !== patientId ||
+    target && (item.target_id !== target || visit.version != null && item.target_version !== visit.version ||
+      !["earlier", "unknown", "exclude"].includes(item.order)))) throw new Error("訪問が変わりました。画面を更新してください。");
+  return items.filter(item => (includeClosed || item.state === "open") && item.from_visit_id !== target);
+}
 function carryoverOrder(item, visit) {
-  if (!visit) return "earlier";
-  if (item.from_visit_id === visit.visit_id || item.from_visit_date > visit.visit_date) return "exclude";
-  if (item.from_visit_date < visit.visit_date) return "earlier";
-  const start = item.from_actual_start_time || item.from_start_time;
-  const cutoff = visit.actual_start_time || visit.start_time;
-  if (!start || !cutoff || start === cutoff) return "unknown";
-  if (start > cutoff) return "exclude";
-  return item.from_visit_status === "done" && !item.from_actual_end_next_day &&
-    (!item.from_actual_end_time || item.from_actual_end_time <= cutoff) ? "earlier" : "unknown";
+  if (!visit?.visit_date) return "earlier";
+  if (item.from_visit_date > visit.visit_date || item.from_visit_id === visit.visit_id) return "exclude";
+  if (visit.visit_id) return item.order;
+  // A new appointment has no reliable times and can only be used to prepare a purpose.
+  return item.from_visit_date === visit.visit_date || item.from_actual_end_next_day &&
+    shiftDay(item.from_visit_date, 1) === visit.visit_date ? "unknown" : "earlier";
 }
 async function openCarryovers(patientId, visit = null) {
-  const {items} = await api("hc/visit-carryovers", {patient: patientId});
-  if (items.some(item => item.patient_id !== patientId)) throw new Error();
+  const items = await readCarryovers(patientId, visit);
   const earlier = [], unknown = [];
   for (const item of items) {
-    if (item.state !== "open") continue;
     const order = carryoverOrder(item, visit);
     if (order === "earlier") earlier.push(item);
     else if (order === "unknown") unknown.push(item);
   }
   return {earlier, unknown};
+}
+function carryoverReview(item) {
+  return item.recheck ? chip("実績を再確認", "warn") : null;
+}
+function carryoverOrderHeading(items, visit) {
+  const label = items.every(row => row.from_visit_date === visit?.visit_date) ? "同日の訪問" : "日をまたぐ訪問を含む";
+  return `${label}・順序未確認（${items.length}件）`;
+}
+function carryoverReason(item) {
+  return el("p", item.order_reason || "両方の訪問の実績を確かめてください。", "hc-quiet");
+}
+async function markCarryover(item, visit, action, quiet = false) {
+  const actor = hc.actor, withdraw = action === "withdrawn";
+  const source = withdraw ? visit.version : item.from_visit_version;
+  const target = withdraw ? null : visit.visit_id, version = withdraw ? null : visit.version;
+  if (!withdraw && (item.order !== "earlier" || item.target_id !== target || item.target_version !== version) ||
+      !Number.isInteger(source) || !Number.isInteger(item.version)) throw new Error("訪問の実績を確認して画面を更新してください。");
+  return hcPost("visit_carryover.mark", {
+    carryover: item.carryover_id, action, expected_version: item.version, expected_source_version: source,
+    ...withdraw ? {} : {visit: target, expected_visit_version: version},
+  }, {quiet, verify: data => {
+    const mark = data?.mark;
+    return Number.isInteger(mark?.mark_id) && mark.mark_id > 0 && mark.carryover_id === item.carryover_id &&
+      mark.actor === actor && mark.action === action && mark.visit_id === target &&
+      mark.visit_version === version && mark.source_version === source;
+  }});
 }
 function carryoverSource(patientId, item, current) {
   const time = item.from_actual_start_time || (item.from_start_time && item.from_start_time + "予定");
@@ -675,37 +706,44 @@ function carryoverSource(patientId, item, current) {
 }
 function previsitCarryovers(patientId, visit, current, onError) {
   const box = el("div", null, "previsit-lines");
-  const row = item => el("div", null, "", el("p", item.body), carryoverSource(patientId, item, current),
+  const row = item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
+    el("p", item.body), carryoverReview(item), carryoverSource(patientId, item, current),
     item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
-    ...(item.marks || []).filter(mark => mark.action === "carried" && mark.note)
+    ...(item.marks || []).filter(mark => !mark.recheck && mark.action === "carried" && mark.note)
       .map(mark => el("p", `${postTime(mark.at)}　${mark.note}`, "hc-quiet")));
+  let turn = 0;
   const load = async () => {
+    const request = ++turn;
     box.replaceChildren(el("p", "申し送りを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {earlier, unknown} = await openCarryovers(patientId, visit);
-      if (!current()) return;
+      if (!current() || request !== turn) return;
       const items = [...earlier, ...unknown];
       box.replaceChildren(el("h4", "未確認の申し送り（比較期間より前も含む）"),
         el("p", items.length ? `申し送り　${shownCount(items.length, items.length)}` :
           "未確認の申し送りはありません。", "hc-quiet"), ...earlier.map(row));
-      if (unknown.length) box.append(el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
-        el("p", "元の訪問で時刻を確かめてください。", "hc-quiet"), ...unknown.map(row));
+      if (unknown.length) box.append(el("h4", carryoverOrderHeading(unknown, visit)),
+        ...unknown.map(item => el("div", null, "", row(item), carryoverReason(item))));
       if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
         box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
     } catch (error) {
+      if (request !== turn) return;
       onError(error);
       if (current()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
+  };
+  box.refreshCarryovers = () => {
+    if (current() && !preserveEditors(box, load, "申し送り")) return load();
   };
   return {box, ready: load()};
 }
 // What to check before a visit, in one order: open questions, changes, each module's own part, what was carried over.
 // The MCS snapshot and the ledger are read side by side, so a failed one leaves the other on screen. Read on opening.
 // ``project`` is the linked room, null for none, undefined when the caller does not know.
-function previsitCheck(patient, visit, project, current, label = "訪問前の確認") {
+function previsitCheck(patient, visit, project, current, label = "訪問前の確認", run = null) {
   // Where the reader left the check to open a post. Only the place is kept: coming back reads the contents again.
-  const id = patient.patient_id, place = hc.previsitPlace;
-  let resume = place?.patient === id && place.valid() ? place : null;
+  const id = patient.patient_id, place = run?.back || hc.previsitPlace;
+  let resume = place?.patient === id && place.valid() && (!place.run || run?.back === place) ? place : null;
   hc.previsitPlace = null;
   const box = el("details", null, "hc-details previsit-check", el("summary", label));
   const mcsReads = panelReads();
@@ -752,6 +790,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         previsitWaiting(place, "読み込んでいます…");
       }
       notices.replaceChildren();
+      box.querySelector(".brief-digest")?.remove();
       status.replaceChildren(el("p", "MCS の記録を読み込んでいます。", "state-note is-loading", {role: "status"}));
       // A room that was moved is looked up again, never asked for under its old number.
       const retry = () => {
@@ -782,7 +821,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
             (answer.mcs.comparison_key || answer.mcs.guidance_key) === compare) &&
         sheetBriefDataMatches(answer, id, answer.mcs);
       const rejected = error => live() && onError(error);
-      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, signal, onError: rejected, checkSnapshot: answer => {
+      const result = await readSheetBrief(id, project, {compare, visit: visit?.visit_id, digest: "fixed", signal, onError: rejected, checkSnapshot: answer => {
         if (!live() || !matches(answer)) throw new Error("投稿の対象が変わりました。");
       }});
       if (!live()) return;
@@ -794,7 +833,8 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
         sheetBriefMatches(result, id, back.link));
       // Settling a draft can outlive the operator, comparison or room that opened it.
       const leave = (position, follow) => leaveEditors(hc.page, () => {
-        hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id, ...position};
+        hc.previsitPlace = {patient: id, valid: careScopeGuard(), link, generation: data.snapshot?.generation_id, ...position,
+          run: run?.target()};
         return follow().catch(fail);
       }, {current: () => live() && matches(result)});
       const shown = await sheetBrief(status, link || {project_id: project}, live, id,
@@ -802,8 +842,10 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
           pages: same ? {[back.section]: back.page} : {},
           open: (row, view) => leave({section: view.key, page: view.page || 0, post: rowPost(row)},
             () => openLinkedMessage(row.project_id ?? link.project_id, row.message_id, {patient: id, room: link}))});
-      if (shown && live() && link && data?.digest?.length && !Object.values(places).some(place => Number(place.target.dataset.page)))
-        notices.append(briefDigest(data.digest, places, data.digest_at, sections));
+      if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief)
+        notices.append(hc.modules.pharmacy.stateBrief(id, data.state_comparison, live));
+      if (shown && live() && link && (data?.digest?.length || data?.digest_state))
+        hc.modules.pharmacy?.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
@@ -824,10 +866,12 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       return same;
     };
-    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError)).filter(Boolean);
+    const modules = (hc.meta?.modules || []).map(module => hc.modules[module.name]?.previsit?.(id, active, onError, visit)).filter(Boolean);
     const carryovers = hc.meta?.visit_purposes ? previsitCarryovers(id, visit, active, onError) : null;
+    const onsite = visit && hc.meta?.modules?.some(module => module.name === "pharmacy") &&
+      hc.modules.pharmacy?.onsiteChecks?.(patient, visit, active, {fallback: carryovers?.box});
     const carried = [carryovers?.box, ...modules.map(module => module.carry)].filter(Boolean);
-    box.append(el("div", null, "previsit-parts", head, notices, status,
+    box.append(el("div", null, "previsit-parts", head, notices, onsite || null, status,
       part("要確認・食い違い", el("div", null, "brief-grid", places.signals.target, places.replies.target), ...modules.map(module => module.check)),
       changeSection, ...modules.map(module => part(module.title, ...module.nodes)),
       carried.length ? part("前回の持越し", ...carried) : null));

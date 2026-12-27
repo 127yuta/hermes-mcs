@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "報告書を後任に引き継ぐ前に下書きの変更を確認できます",
+  "summary": "訪問報告書の作成画面を開いた後に、前の担当者宛ての下書きを別の職員が変更した場合は、宛先を替える前に作成を止めます。",
+  "upgrade": "画面を更新してください。変更があった場合は、最新の版と先頭の文を確認し、引き継ぐ宛先を選び直してください。",
+  "details": [
+    "引き継ぐ下書きの文書番号と版を画面に表示し、作成時に照合します。番号や版が異なる場合や、古い画面から版を指定せずに引き継ごうとした場合は、同時に選んだほかの宛先も含めて作成を始めません。",
+    "照合が済んだ後に一方の報告書だけ作成に失敗した場合は、これまでどおり成功した報告書を残し、失敗した分を再試行できます。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_visit_report_set.py",
+    "mcs/views/local_chat/pharmacy_documents.js",
+    "tests/homecare/test_pharmacy_visit_report_set.py",
+    "tests/homecare/test_pharmacy_report_handoff.py",
+    "tests/views/local_chat_dom/suites/documents.js"
+  ]
+}

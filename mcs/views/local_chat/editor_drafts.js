@@ -2,8 +2,8 @@
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
 function editorDraftTransport({request, status, live, restored, audience = false}) {
-  let opening, tail, stored, desired, idle, limit, last, version = "";
-  let revision = 0, stopped = false, held = false, retireOnly = false;
+  let opening, tail, stored, desired, idle, limit, last, uncertainSave, version = "";
+  let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
   function cancel() {
     clearTimeout(idle);
     clearTimeout(limit);
@@ -12,7 +12,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
   function stop() {
     cancel();
     stopped = true;
-    desired = stored = version = undefined;
+    desired = stored = version = uncertainSave = undefined;
   }
   function current() {
     if (!stopped && !live()) stop();
@@ -23,11 +23,11 @@ function editorDraftTransport({request, status, live, restored, audience = false
     last = code;
     status(code);
   }
-  async function send(op, value) {
+  async function send(op, value, token = version, checking) {
     if (!current()) return false;
     try {
-      const reply = await request(op === "save" ? {op, version, value} : {op, version});
-      if (!current()) return false;
+      const reply = await request(op === "save" ? {op, version: token, value} : {op, version: token});
+      if (!current() || checking !== undefined && revision !== checking) return false;
       if (typeof reply?.version !== "string" || !/^[a-f0-9]{64}$/.test(reply.version) ||
           !(reply.value === null || typeof reply.value === "string") ||
           (op !== "read" && reply.value !== null && reply.value !== value)) throw new Error();
@@ -39,19 +39,33 @@ function editorDraftTransport({request, status, live, restored, audience = false
         const conflict = error?.status === 409 || error?.code === "version_conflict";
         // An unrelated directory change can reject an in-flight save. Keep only the
         // revision for an explicit submit. The server must still retire that exact copy.
-        if (audience && op === "save" && conflict) {
+        if ([401, 403].includes(error?.status)) stop();
+        else if (audience && op === "save" && conflict) {
           cancel();
           retireOnly = true;
           stored = undefined;
           if (desired !== null) desired = undefined;
-        } else stop();
+        } else if (!audience && op === "drop" && !conflict) {
+          // The same operator may explicitly retry this exact revision after a lost reply.
+          // Never auto-save or retarget a deletion whose outcome is unknown.
+          cancel();
+          retireOnly = true;
+          desired = undefined;
+        } else {
+          // An explicit discard can check this key again, but a failed read or write
+          // never hands a new revision to an automatic save or a pending submission.
+          cancel();
+          if (op === "save" && !conflict) uncertainSave = token;
+          needsRead = true;
+          desired = undefined;
+        }
         show(conflict ? "conflict" : op === "read" ? "error" : "unknown");
       }
       return false;
     }
   }
   function choose(action) {
-    if (!current() || !held || !["restore", "replace"].includes(action)) return false;
+    if (!current() || needsRead || !held || !["restore", "replace"].includes(action)) return false;
     held = false;
     if (action === "replace") return desired === undefined ? clear() : flush();
     revision++;
@@ -78,11 +92,11 @@ function editorDraftTransport({request, status, live, restored, audience = false
   }
   function flush() {
     cancel();
-    if (!current() || held || (retireOnly && desired !== null)) return Promise.resolve(false);
+    if (!current() || needsRead || held || (retireOnly && desired !== null)) return Promise.resolve(false);
     start();
     const at = revision;
     tail = tail.then(async () => {
-      if (!current() || held || revision !== at || (retireOnly && desired !== null)) return false;
+      if (!current() || needsRead || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
       if (desired !== stored) {
         show("saving");
@@ -91,13 +105,15 @@ function editorDraftTransport({request, status, live, restored, audience = false
         if (!current() || revision !== at) return false;
       }
       desired = undefined;
+      if (!audience && stored === null) retireOnly = false;
       show(stored === null ? "cleared" : "saved");
       return true;
     });
     return tail;
   }
   function change(value) {
-    if (!current() || retireOnly || typeof value !== "string" || value === desired) return;
+    if (!current() || typeof value !== "string" || value === desired) return;
+    if (needsRead || retireOnly) {revision++; return;}
     start();
     desired = value;
     revision++;
@@ -107,39 +123,71 @@ function editorDraftTransport({request, status, live, restored, audience = false
     limit ??= setTimeout(flush, 3000);
     show("pending");
   }
-  function clear() {
+  async function checkDiscard(at) {
+    if (!current() || revision !== at || !needsRead) return false;
+    const token = version;
+    if (!await send("read", undefined, "", at) || !current() || revision !== at) return false;
+    opening = Promise.resolve(true);
+    if (stored !== null && (version !== token || held)) {
+      // The previous decision never covers another tab's copy or an unchosen draft.
+      uncertainSave = undefined;
+      held = true;
+      needsRead = retireOnly = false;
+      show("restore");
+      restored(stored, choose);
+      return false;
+    }
+    // An empty read can overtake a timed-out save. Retire that exact revision so
+    // the delayed request cannot recreate the draft after we report it discarded.
+    if ((stored !== null || version === uncertainSave) && !await send("drop", null)) return false;
+    uncertainSave = undefined;
+    if (!current() || revision !== at) return false;
+    needsRead = retireOnly = held = false;
+    show("cleared");
+    return true;
+  }
+  function clear({leaving = false, discard = false} = {}) {
     if (!current()) return Promise.resolve(false);
     cancel();
     revision++;
+    if (!audience && retireOnly && !leaving && !discard) return Promise.resolve(false);
+    if (needsRead) {
+      if (!leaving && !discard) return Promise.resolve(false);
+      const at = revision;
+      tail = tail.then(() => checkDiscard(at));
+      return tail;
+    }
     // Returning to the initial form forgets pending input, not an unchosen restored draft.
     desired = held || !version ? undefined : null;
-    return flush();
+    const clearing = flush();
+    // Leaving abandons the current input only. A prior draft still awaiting a choice belongs to neither action.
+    return leaving ? clearing.then(ok => ok || current() && held) : clearing;
   }
   function pause() {
     cancel();
     desired = undefined;
     revision++;
-    if (!held && !retireOnly && current()) show("invalid");
+    if (!held && !retireOnly && !needsRead && current()) show("invalid");
   }
   async function verify() {
-    if (!current() || !held) return false;
+    if (!current() || needsRead || !held) return false;
     const expected = stored, token = version;
     if (!await send("read")) return false;
     if (version !== token || stored !== expected) {
-      stop();
+      needsRead = true;
       show("conflict");
       return false;
     }
     return current() && held;
   }
   async function retire() {
-    if (!await start() || held || !current()) return false;
+    if (!await start() || needsRead || held || !current() || (!audience && retireOnly)) return false;
     cancel();
     const at = ++revision;
     desired = undefined;
     // Invalidate the version even if the last read was empty. Another tab may still hold it.
     tail = tail.then(async () => {
-      if (!current() || held || revision !== at || !await send("drop")) return false;
+      if (!current() || needsRead || held || (!audience && retireOnly) || revision !== at || !await send("drop")) return false;
       if (!current() || revision !== at) return false;
       stop();
       return true;
@@ -229,8 +277,8 @@ async function draftDigest(value) {
   const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(bytes)].map(n => n.toString(16).padStart(2, "0")).join("");
 }
-function clearEditorDraft(form) {
-  return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear();
+function clearEditorDraft(form, options) {
+  return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear(options);
 }
 async function retireEditorDraft(form) {
   const binding = editorDrafts.get(form);
@@ -260,8 +308,9 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     else form.prepend(note);
   }
   const display = (text, ...controls) => {
-    if (bound.signal.aborted || !form.isConnected) return;
-    if (!note.isConnected && text) placeNotice(document.activeElement);
+    if (bound.signal.aborted) return;
+    // A recipient's form can be temporarily detached. Keep its notice with that form.
+    if (!form.contains(note) && text) placeNotice(document.activeElement);
     note.hidden = !text;
     note.replaceChildren(text, ...controls);
   };
@@ -307,7 +356,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      const applicable = () => sameOwner() && form.isConnected && structure() && draftRestoreValues(form, fields, entries);
+      const applicable = () => sameOwner() && structure() && draftRestoreValues(form, fields, entries);
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "前の下書きを破棄", "text-button", {type: "button"});
       restore.onclick = async () => {
@@ -329,8 +378,10 @@ function bindEditorDraft(form, identity, permitted = () => true) {
         if (sameOwner()) fields[entries[0][0]].focus();
       };
       discard.onclick = () => {
-        if (sameOwner() && form.isConnected && !composing) {
+        if (sameOwner() && discard.isConnected && !composing && !applying) {
           display("");
+          // Include edits made while automatic saving was suspended.
+          active.edit();
           choose("replace");
         }
       };
@@ -382,9 +433,10 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       return false;
     }
     return retired;
-  }, clear() {
+  }, clear(options) {
+    if ((options?.leaving || options?.discard) && (composing || applying)) return Promise.resolve(false);
     if (!active) return;
-    clearing = active.stream.clear();
+    clearing = active.stream.clear(options);
     return clearing;
   }, stop() {
     bound.abort();

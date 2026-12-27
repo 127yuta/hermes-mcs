@@ -16,6 +16,7 @@ import homecare_outputs as outputs
 import homecare_records as records
 import homecare_visits
 import pharmacy_care_plans as care_plans
+import pharmacy_plan_hearings as hearing
 import pharmacy_coverages as coverages
 import pharmacy_prescriptions as prescriptions
 from homecare_store import Conflict, transaction
@@ -116,6 +117,7 @@ def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expe
     """Select the requested row; an unselected legacy preview defaults to the current plan."""
     materials = draft_materials(db, registry, patient_id) if plan_id is None else _materials(db, patient_id)
     plan = _select_plan(db, patient_id, use_draft, plan_id, expected_version, materials) or {}
+    hearing.require_current(db, plan, printing=True)
     patient = db.execute("SELECT name,version FROM patients WHERE patient_id=?", (patient_id,)).fetchone()
     if patient is None:
         raise ValueError("not_found")
@@ -128,6 +130,8 @@ def render_html(db, registry, patient_id, *, use_draft=False, plan_id=None, expe
               ("指示した医師", plan.get("instructed_by")), ("薬剤の管理方法", plan.get("management")),
               ("指導の内容", plan.get("guidance")), ("訪問頻度", plan.get("frequency")),
               ("直近の処方\n（最大5件）", "\n".join(meds)), ("担当の薬剤師", pharmacists)]
+    if plan.get("plan_id"):
+        fields.insert(1, ("書面の作成方法", f"現在の資料で再作成（資料の基準日 {materials['as_of']}）"))
     rendered = document("薬学的管理指導計画書", fields, draft=use_draft or plan.get("status") != "confirmed")
     identity = {"patient_id": patient_id, "plan_id": plan.get("plan_id"), "version": plan.get("version")}
     inspection = _inspection(db, patient, plan, materials, allowed)

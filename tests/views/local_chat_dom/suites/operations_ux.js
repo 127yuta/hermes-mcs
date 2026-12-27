@@ -714,6 +714,114 @@ function checkReviewViewport() {
 }
 
 // A delayed read or write belongs to the editor that issued it. Saving a temporary draft is not submission.
+async function checkEditorDiscardRecovery() {
+  const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
+  for (const audience of [false, true]) {
+    for (const delivery of ["after", "before", "alreadyCleared"]) {
+      let revision = first, value = null, deliver, prior;
+      const calls = [];
+      const stream = sandbox.editorDraftTransport({
+        audience, status() {}, live: () => true,
+        restored(text) {prior = text;},
+        async request(body) {
+          calls.push(body.op);
+          if (body.op === "read") return {version: revision, value};
+          if (body.op === "save") {
+            deliver = () => {
+              if (revision !== body.version) return false;
+              value = body.value;
+              revision = second;
+              return true;
+            };
+            throw new TypeError("合成の応答遅延");
+          }
+          assert.equal(body.version, first);
+          if (delivery === "before") deliver();
+          if (revision !== body.version) throw {status: 409};
+          revision = third;
+          return {version: revision, value: null};
+        },
+      });
+      await stream.start();
+      stream.change("送信した原稿");
+      assert.equal(await stream.flush(), false);
+      if (delivery === "alreadyCleared") revision = third;
+      const ok = await stream.clear({discard: true});
+      if (delivery === "before") {
+        assert.equal(ok, false);
+        assert.equal(await stream.clear({discard: true}), false);
+        assert.equal(prior, "送信した原稿", "the new revision requires a fresh decision");
+        assert.equal(await stream.retire(), false);
+        assert.equal(calls.filter(op => op === "drop").length, 1);
+      } else {
+        assert.equal(ok, true);
+        assert.equal(deliver(), false, "a delayed save cannot resurrect a discarded draft");
+        assert.equal(value, null);
+        assert.equal(calls.filter(op => op === "drop").length, delivery === "alreadyCleared" ? 0 : 1);
+      }
+      stream.stop();
+    }
+  }
+  for (const problem of ["read", "save", "conflict", "audience", "newer", "edited", "changed", "forbidden"]) {
+    const calls = [];
+    let prior, live = true, confirm;
+    const stream = sandbox.editorDraftTransport({
+      audience: problem === "audience", status() {}, live: () => live,
+      restored(value, choose) {prior = {value, choose};},
+      async request(body) {
+        calls.push({...body});
+        if (body.op === "read") {
+          if (calls.length === 1) {
+            if (problem === "read") throw new TypeError("初回の通信断");
+            if (problem === "forbidden") throw {status: 403};
+            return {version: first, value: null};
+          }
+          assert.equal(body.version, "");
+          if (["edited", "changed"].includes(problem)) return new Promise(resolve => {confirm = resolve;});
+          if (problem === "newer") return {version: third, value: "別の画面での入力"};
+          if (problem === "conflict") return {version: second, value: "元の下書き"};
+          return {version: third, value: null};
+        }
+        if (body.op === "save") {
+          if (problem === "save") throw new TypeError("保存時の通信断");
+          return {version: second, value: null};
+        }
+        assert.equal(body.version, second);
+        if (problem === "audience") throw new TypeError("破棄したが応答なし");
+        if (calls.filter(request => request.op === "drop").length === 1) throw {status: 409};
+        return {version: third, value: null};
+      },
+    });
+    await stream.start();
+    stream.change("元の下書き");
+    await stream.flush();
+    if (!["read", "forbidden", "save"].includes(problem)) {
+      assert.equal(await stream.clear({leaving: true}), false);
+    }
+    const stopped = calls.length;
+    stream.change("操作を続けた入力");
+    await runTimers();
+    assert.equal(await stream.clear(), false, "undo cannot retry a failed discard");
+    assert.equal(await stream.retire(), false, "a lost receipt cannot authorize a post");
+    assert.equal(calls.length, stopped);
+    const recovered = stream.clear(problem === "audience" ? {discard: true} : {leaving: true});
+    await settle();
+    if (problem === "changed") live = false;
+    if (problem === "edited") stream.change("確認中に変更");
+    confirm?.({version: second, value: "元の下書き"});
+    assert.equal(await recovered, !["newer", "edited", "changed", "forbidden"].includes(problem), problem);
+    assert.equal(calls.filter(r => r.op === "read").length, problem === "forbidden" ? 1 : 2);
+    if (problem === "newer") {
+      assert.equal(prior.value, "別の画面での入力");
+      assert.equal(await stream.retire(), false);
+      assert.equal(await stream.clear({leaving: true}), true);
+    }
+    assert.equal(calls.filter(r => r.op === "drop").length,
+      ["read", "forbidden", "save"].includes(problem) ? 0 : problem === "conflict" ? 2 : 1);
+    stream.stop();
+  }
+}
+
 async function checkEditorDraftTransport() {
   const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
   const calls = [], states = [], delays = [], previous = sandbox.setTimeout;
@@ -741,6 +849,7 @@ async function checkEditorDraftTransport() {
     assert.equal(await stream.flush(), false);
     stream.change("取り消す入力");
     assert.equal(await stream.clear(), false);
+    assert.equal(await stream.clear({leaving: true}), true, "leaving alone must not retire the unchosen prior draft");
     assert.equal(calls.length, 1);
     const dropping = choice.choose("replace");
     await settle();
@@ -777,6 +886,28 @@ async function checkEditorDraftTransport() {
       assert.equal(states.at(-1), expected);
       assert.deepEqual(calls.map(c => c.op), ["read", "save"]);
     }
+    calls.length = 0;
+    let receiptLost = true;
+    respond = ({op}) => {
+      if (op === "read") return {version: first, value: null};
+      if (op === "save") return {version: second, value: null};
+      if (receiptLost) throw new TypeError("合成の通信断");
+      return {version: third, value: null};
+    };
+    stream = open();
+    await stream.start();
+    stream.change("合成の一時保存");
+    await stream.flush();
+    assert.equal(await stream.clear({leaving: true}), false);
+    receiptLost = false;
+    stream.change("確認前の編集");
+    await runTimers();
+    assert.equal(await stream.clear(), false, "editing back to the original value must not retry a lost deletion");
+    assert.equal(await stream.retire(), false, "a failed discard needs an explicit decision before leaving");
+    assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
+    assert.equal(await stream.clear({leaving: true}), true);
+    assert.deepEqual(calls.slice(-2), [{op: "drop", version: second}, {op: "drop", version: second}]);
+    stream.stop();
     calls.length = 0;
     stream = open();
     await stream.start();
@@ -859,9 +990,10 @@ async function checkEditorDraftTransport() {
 
 async function checkEditorDraftComposition() {
   for (const inPanel of [false, true]) await draftCompositionInTabs(inPanel);
+  await draftCompositionInTabs(false, true);
 }
 
-async function draftCompositionInTabs(inPanel) {
+async function draftCompositionInTabs(inPanel, parked = false) {
   const hc = vm.runInContext("hc", sandbox), before = {...hc}, focus = document.activeElement;
   const initialConnect = globalThis.connectByParent;
   const previous = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
@@ -901,8 +1033,18 @@ async function draftCompositionInTabs(inPanel) {
     strip.append(tab);
     form.append(strip);
     document.activeElement = inPanel ? field : tab;
-    emit("compositionstart");
+    if (parked) form.remove(); // Recipient A is kept for reuse while recipient B is shown.
+    else emit("compositionstart");
     await settle();
+    if (parked) {
+      assert.ok(button(form, "前の下書きを破棄"));
+      button(form, "下書きを復元").click();
+      button(form, "前の下書きを破棄").click();
+      await settle();
+      assert.equal(calls.length, 1, "a detached form cannot restore or erase its draft");
+      document.body.append(form);
+      emit("compositionstart");
+    }
     assert.equal(strip.children.length, 1, "a delayed recovery notice must not become a tab");
     const restore = button(form, "下書きを復元");
     assert.ok(!panel.contains(restore), "the notice stays outside panels when focus changes");
@@ -1032,11 +1174,14 @@ async function checkElementAttributes() {
     const overrides = {reviewAction: sandbox.reviewAction, api: sandbox.api, hcPost: sandbox.hcPost,
       showPrintPreview: sandbox.showPrintPreview};
     const issued = [], printed = [];
-    let shownId = 2;
+    const previous = run("({enabled: hc.enabled, meta: hc.meta, patient: hc.patient, scope: hc.scope, readOnly: hc.readOnly})");
+    let shownId = 2, legacy = false;
+    const proof = "c".repeat(64), issueKey = proof.slice(0, 32);
     const documentFor = id => ({patient_id: 1, plan_id: id, version: 4, confirmed: false, watermark: "下書き",
-      title: "合成の計画書", fields: [["管理", "<合成>"]], digest: "合成の照合値"});
+      title: "合成の計画書", fields: [["管理", "<合成>"]], digest: proof,
+      ...(!legacy && {issue_key: issueKey, review: {issues: [], notices: [], digest: proof}})});
     try {
-      run("hc.actor = 1");
+      run('Object.assign(hc, {enabled: true, actor: 1, patient: 1, scope: "all", readOnly: false, meta: {...hc.meta, write_level: "clinical_confirm"}})');
       sandbox.api = async (path, query) => {
         assert.equal(path, "hc/pharmacy/care-plan-document");
         assert.equal(query.plan_id, 1);
@@ -1044,15 +1189,22 @@ async function checkElementAttributes() {
         return {document: documentFor(shownId)};
       };
       sandbox.reviewAction = async review => {assert.match(review.fields[1][1], /計画 1 .*第4版.*下書き/); return true;};
-      sandbox.hcPost = async (path, body) => {issued.push([path, body]); return {document: documentFor(1)};};
+      sandbox.hcPost = async (path, body) => {issued.push([path, body]); return {document: {...documentFor(1), output_id: 6}};};
       sandbox.showPrintPreview = (title, trigger, paper) => printed.push(content(paper));
       const preview = () => run('planDocumentAction(1, {plan_id: 1, version: 4, status: "draft"}, () => {})');
       await button(preview(), "下書きの書面を確認").onclick();
       assert.equal(issued.length, 0, "a different plan must not be issued");
       shownId = 1;
+      legacy = true;
+      const old = preview();
+      await button(old, "下書きの書面を確認").onclick();
+      assert.match(content(old), /発行していません/);
+      assert.equal(issued.length, 0, "a preview without a receipt key must not be issued");
+      legacy = false;
       await button(preview(), "下書きの書面を確認").onclick();
       assert.deepEqual(JSON.parse(JSON.stringify(issued)), [["pharmacy/care-plan-document.issue",
-        {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
+        {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: proof,
+          expected_check: proof, expected_actor: 1, issue_key: issueKey}]]);
       assert.match(printed[0], /下書き[\s\S]*<合成>/);
       // A closed plan stays mounted, unlike a patient change. Do not reopen it on a late answer.
       const priorNotice = run("hc.notice");
@@ -1065,7 +1217,7 @@ async function checkElementAttributes() {
           const wait = new Promise(resolve => {resume = resolve;});
           sandbox.api = async () => {if (stage === "read") await wait; return {document: documentFor(1)};};
           sandbox.reviewAction = async () => {reviews++; return true;};
-          sandbox.hcPost = async () => {issues++; await wait; return {document: documentFor(1)};};
+          sandbox.hcPost = async () => {issues++; await wait; return {document: {...documentFor(1), output_id: 6}};};
           const pending = button(card, "下書きの書面を確認").onclick();
           await settle();
           if (stage === "actor") run("hc.actor = 2");
@@ -1086,6 +1238,16 @@ async function checkElementAttributes() {
         run("hc.actor = 1");
         sandbox.showNotice(priorNotice?.text, priorNotice?.tone);
       }
+      // A late response after an operator change is checked by the original operator.
+      sandbox.api = async (path, query) => {
+        assert.equal(query.actor, 1);
+        assert.equal(query.issue_key, issueKey);
+        return {receipt: {output_id: 6, digest: proof}};
+      };
+      const returned = preview();
+      await button(returned, "発行記録を確認").onclick();
+      assert.match(content(returned), /第4版.*発行済み.*記録 6/);
+      assert.equal(printed.length, 1);
       // A negative lookup after a lost response unlocks a fresh review, even if the insurance changed.
       const again = preview(), attempts = [], questions = [];
       let digest = "a".repeat(64), lookups = 0;
@@ -1104,7 +1266,7 @@ async function checkElementAttributes() {
         return {document: {...checkedDoc(), output_id: 7}};
       };
       await button(again, "下書きの書面を確認").onclick();
-      await button(again, "画面を更新する").onclick();
+      await button(again, "発行記録を確認").onclick();
       assert.equal(lookups, 1);
       assert.equal(attempts.length, 1);
       digest = "b".repeat(64);
@@ -1114,7 +1276,7 @@ async function checkElementAttributes() {
       assert.equal(attempts[1].expected_digest, digest);
       assert.equal(attempts[1].expected_check, digest);
       assert.match(questions[1], /前回の確認後に資料が変わりました/);
-    } finally {Object.assign(sandbox, overrides);}
+    } finally {Object.assign(sandbox, overrides); Object.assign(run("hc"), previous);}
     const report = {report_id: 3, record_id: 4, patient_id: 1, version: 2, status: "confirmed", provided_on: ""};
     assert.match(sandbox.reportState(report), /提供の記録なし/);
     assert.match(sandbox.reportState({...report, provided_on: "2026-11-15"}), /記録済み/);
@@ -2427,6 +2589,7 @@ module.exports = [
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
   direct(checkEditorDraftTransport),
+  direct(checkEditorDiscardRecovery),
   direct(checkEditorDraftComposition),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),

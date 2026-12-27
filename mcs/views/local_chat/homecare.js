@@ -391,7 +391,7 @@ function recordActions(label, reload, refreshScope = null) {
           error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
           failure ? failure(error) : error.message;
-        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : undefined);
+        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : request.unknownAction);
         else {
           refused = {key, notes, reason: asked.reason && typeof choice === "string" ? choice : ""};
           controls.disabled = false;
@@ -1436,8 +1436,34 @@ function showPrintPreview(label, trigger, ...parts) {
   sheet.dataset.keepSnapshot = "1";
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
+  // A recorded output can outlive the permission to print it. Never reuse a successful check.
+  sheet.requirePrintCheck = (check, failure = "この版の出力条件を確認できないため、印刷を中止しました。元の記録と共有範囲を確認してください。出力の記録は残ります。") => {
+    sheet.dataset.printAllowed = "no";
+    again.onclick = async () => {
+      if (again.disabled || hc.printSheet !== sheet) return;
+      again.disabled = true;
+      let verified = false;
+      try {verified = await check();} catch { /* A failed read cannot authorize printing. */ }
+      if (hc.printSheet !== sheet || !sheet.isConnected) return;
+      if (verified !== true) {
+        sheet.shut();
+        showNotice(failure);
+        return;
+      }
+      sheet.dataset.printAllowed = "yes";
+      try {window.print();} finally {
+        sheet.dataset.printAllowed = "no";
+        again.disabled = false;
+      }
+    };
+  };
   const restore = () => close.focus();
   const escape = event => {
+    if (sheet.dataset.printAllowed && (event.ctrlKey || event.metaKey) && event.key?.toLowerCase() === "p") {
+      event.preventDefault();
+      if (!event.repeat) again.click();
+      return;
+    }
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
@@ -3123,7 +3149,9 @@ async function initHomecare() {
     watchScreenLinks();
     $("hc-tools").hidden = false;
     installAccountMenu();
+    let actorChoice = 0;
     $("hc-actor").onchange = () => {
+      const choice = ++actorChoice;
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
       // The patient sheet includes operator-specific messages even when no form is dirty.
@@ -3144,7 +3172,7 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadForActor) {
-          // A second discard prompt can leave this page in place. Expire pending reads without reloading other controls.
+          // Only a confirmed switch may expire operator-specific reads.
           for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActorRead?.();
           return reloadForActor();
         }
@@ -3157,9 +3185,13 @@ async function initHomecare() {
       const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
       if (reloadForActor || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
-        const current = todayReloadGuard(hc.mode);
+        const allowed = careScopeGuard(), canLeave = todayReloadGuard(hc.mode);
+        const {page, patient, mode, csrf} = hc, level = hc.meta?.write_level;
+        const current = () => choice === actorChoice && allowed() && canLeave() && page === hc.page &&
+          patient === hc.patient && mode === hc.mode && csrf === hc.csrf && level === hc.meta?.write_level &&
+          (!next || hc.staff.some(row => row.active && String(row.staff_id) === next));
         if (!current()) return;
-        return leaveEditors(hc.page, change, {current});
+        return leaveEditors(hc.page, change, {current, rechecksEditors: Boolean(reloadForActor && hc.mode === "patients")});
       }
       change();
     };

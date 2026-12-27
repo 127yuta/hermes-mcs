@@ -78,7 +78,7 @@ def _records(lines, where):
         prev = n
 
 
-def _header(rows):
+def _header(rows, source):
     seen, notes = set(), set()
     note_divided = False
     patient = {}
@@ -110,6 +110,7 @@ def _header(rows):
             _require(f[0] in ("", "1", "3", "6") and re.fullmatch(r"[A-Za-z0-9.-]{7}", f[1])
                      and re.fullmatch(r"[0-9]{2}", f[2]) and 1 <= int(f[2]) <= 47)
             rx["institution"] = {"name": f[3]}
+            source["institution_code"] = f[2] + f[0] + f[1] if f[0] else None
         elif n == 4:
             _require((f[0] in ("", "1") and not f[1] and f[2]) or (f[0] == "2" and f[1]))
             rx["department"] = f[2]
@@ -199,13 +200,15 @@ def _mark(marks, kind):
         marks.append(kind)
 
 
-def _rp(first, rows, number, divided, note_divided=False):
+def _rp(first, rows, number, divided, note_divided, source):
     _require(_count(first[0]) == number and first[1] in _FORMS)
     form, quantity = first[1], _count(first[3])
     _require(form == "9" or not first[2])
     # 手帳の形（1調剤）で渡し、元の調剤数量は下書きで各薬の総量に反映する。
     # 剤形を決められない 9 は、読んだ数のまま渡して注意に出させる。
     unit = {"1": "日分", "2": "回分", "9": ""}.get(form, "調剤")
+    original = {"form": form, "quantity": quantity}
+    source["rps"].append(original)
     effective = quantity
     usage = {"form": _FORMS[form], "quantity": 1 if unit == "調剤" else quantity, "unit": unit,
              **({"form_name": first[2]} if first[2] else {})}
@@ -230,6 +233,7 @@ def _rp(first, rows, number, divided, note_divided=False):
             _require(not f[4] or _count(f[4], 2))
             usage["name"] = f[3]
             usage["frequency"] = f[4]
+            original.update(code_type=f[1], code=f[2] or None)
         elif n == 181:
             _require("name" in usage)
             kind = _supplement(f[1:], _USAGE_NOTES, notes, block["instructions"])
@@ -292,18 +296,30 @@ def _rp(first, rows, number, divided, note_divided=False):
 def parse_rx(parts):
     """1処方を読む。保険欄や連結方法を含めず、照合に使う値だけで同一性を判定する。"""
     raw = assemble([parts] if isinstance(parts, (bytes, bytearray)) else parts)
+    return parse_lines(read_lines(raw))
+
+
+def read_lines(raw):
+    """連接を復元した 1 処方の形式・版・終端・行の上限を、ほかの組の続き待ちでも検査する。"""
     if jahis.identify(raw) != "rx":
         raise JahisError("not_rx", rule="prefix")
-    if raw.partition(b"\r\n")[0] != b"JAHIS11":
+    version = raw.partition(b"\r\n")[0]
+    _require(re.fullmatch(rb"JAHIS[0-9]{2}", version), "version_head")
+    if version != b"JAHIS11":
         raise JahisError("unsupported_version", rule="version")
-    lines = jahis.text_lines(raw, jahis.MAX_TEXT_BYTES)
+    return jahis.text_lines(raw, jahis.MAX_TEXT_BYTES)
+
+
+def parse_lines(lines):
+    """read_lines で形式を確認した行を読む。"""
     where = {"record": None}
+    source = {"rps": []}
     try:
         rows = _records(lines[1:], where)
-        patient, rx, divided, note_divided, first = _header(rows)
+        patient, rx, divided, note_divided, first = _header(rows, source)
         covered = 0
         while first:
-            block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided, note_divided)
+            block, first, count = _rp(first, rows, len(rx["rps"]) + 1, divided, note_divided, source)
             rx["rps"].append(block)
             covered += count
         where["record"] = None
@@ -312,6 +328,8 @@ def parse_rx(parts):
         raise error.at(where["record"]) from None
     result = {"format": "rx", "version": "11", "patient": patient, "prescriptions": [rx]}
     result["digest"] = hashlib.sha256(json.dumps(result, sort_keys=True).encode()).hexdigest()
+    # 0047 の既存キーに元の剤形・数量や処方元コードを混ぜない。
+    result["source"] = source
     return result
 
 
@@ -385,7 +403,8 @@ def build(parsed, patient, known, mappings, excluded=frozenset(), candidates=Non
 
     # 薬名・規格の照合は手帳と同じ（pharmacy_read_draft._drug）。
     record, checks = draft._draft({**rx, "dispensed_on": None}, known, excluded, mappings,
-                                  [{"kind": "patient"}] if match == "unknown" else [], candidates)
+                                  [{"kind": "patient"}] if match == "unknown" else [], candidates,
+                                  source_rps=parsed["source"]["rps"])
     record["issued_on"] = rx["issued_on"]
     groups = _prep_groups(rx)
     if groups:

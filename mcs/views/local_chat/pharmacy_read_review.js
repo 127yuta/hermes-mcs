@@ -4,115 +4,221 @@
 // empty, and the fields required of a typed prescription are what stop the registration.
 const RX_READ_DRUG = ["drug", "drug_conflict", "drug_name", "drug_candidate", "material"];
 const RX_READ_HEADER = {institution: "医療機関", department: "診療科", prescriber: "処方医"};
-const rxReadDrug = c => c.read ? "読取 " + c.read : c.code && `読取 コード ${c.code}（薬名の記載なし）`;
+const rxReadDrug = c => {
+  const label = {receipt: "レセプト電算", mhlw: "薬価基準", yj: "YJ", hot: "HOT"}[c.code_type];
+  const type = label && !["drug", "material"].includes(c.kind) ? label : "";
+  const name = c.read || (c.code ? `${type}コード ${c.code}（薬名の記載なし）` : "薬名の記載なし");
+  return "読取 " + name + (c.unit ? "　単位 " + c.unit : "");
+};
 const RX_READ_TEXT = {
-  drug: rxReadDrug,
-  material: rxReadDrug,
-  drug_name: c => c.read ? "読取 " + c.read : "コードに薬名の記載がありません",
+  drug: c => {
+    const reason = {generic: "一般名", excluded: "選択対象外"}[c.reason] || "薬品を特定できません";
+    return `${rxReadDrug(c)}（${reason}）`;
+  },
+  material: c => rxReadDrug(c) + "（材料）",
+  drug_name: c => c.read || c.code ? rxReadDrug(c) : "コードに薬名の記載がありません",
   drug_candidate: c => {
     const why = c.basis === "code" ? "コードが一致した薬" : c.basis === "name" ? "名前が一致した薬" : "候補の薬";
-    return c.read ? `読取 ${c.read}（${why}）` : why;
+    return c.read || c.code ? `${rxReadDrug(c)}（${why}）` : why;
   },
-  drug_conflict: c => `読取 ${c.read}　マスター ${c.master}（規格が違います）`,
+  drug_conflict: c => {
+    if (c.reason === "generic_name") {
+      return `${rxReadDrug(c)}（一般名 ${c.generic_name || "記載なし"}）　マスター ${c.master || "該当なし"}（一般名 ${c.master_generic_name || "記載なし"}）　一般名が違います`;
+    }
+    const reason = {name: "薬名", strength: "規格", unit: "単位", form: "剤形"}[c.reason] || "規格";
+    const unit = c.master_unit ? "　単位 " + c.master_unit : "";
+    return `${rxReadDrug(c)}　マスター ${c.master}${unit}（${reason}が違います）`;
+  },
   amount: c => c.read ? "読取 " + c.read : "用量の記載がありません",
   // The official name is already in the field.
-  usage: c => c.source !== "name" && (c.read || c.per_day) &&
-    ["読取", c.read, c.per_day && `1日${c.per_day}回`].filter(Boolean).join(" "),
+  usage: c => {
+    if (c.source === "name" || !(c.read || c.per_day || c.reason)) return "";
+    const reason = {form: "剤形", frequency: "1日の回数", code: "用法コード"}[c.reason];
+    return ["読取", c.read, c.per_day && `1日${c.per_day}回`, reason && `（${reason}が一致しません）`].filter(Boolean).join(" ");
+  },
   form: c => ({"6": "読取 浸煎", "7": "読取 湯"})[c.read] || (c.name ? "読取 " + c.name : "剤形の記載が分かりません"),
   comment: () => "コメントが200字を超えています。「内訳」で短くしてください。",
   patient: () => "患者の氏名か生年月日を照合できませんでした。患者を見直してください。",
+  creator_unavailable: () => "作成者の欄がない旧形式です。薬と用法を原本で確認してください。",
+  not_transcribed: c => {
+    const label = {281: "薬品補足", 291: "薬品注意", 311: "用法補足", 391: "用法注意", 401: "服用注意",
+      411: "医療機関などの提供情報", 421: "残薬確認", 501: "備考", 601: "患者などの記入"}[c.record] || "その他の項目";
+    return label + " " + c.count + "件";
+  },
   unknown: c => `読み取れない項目が${c.count}件ありました。原本を見てください。`,
   same_paper: c => `${c.count}枚の写真をつないで読みました。別の紙のコードが混じっていないか見てください。`,
 };
 const rxReadText = c => RX_READ_HEADER[c.kind] ? RX_READ_HEADER[c.kind] + "が長すぎます。短くしてください。" :
   Object.hasOwn(RX_READ_TEXT, c.kind) ? RX_READ_TEXT[c.kind](c) : c.read && "読取 " + c.read;
 
+// A handbook records the dispensing day only. Typing that date and explicitly
+// choosing it have different meanings even when the displayed values match.
+function rxIssueChoice(form, draft) {
+  const issued = rxInput(form, "issued_on"), field = issued.closest(".rx-field");
+  const date = draft.dispensed_on;
+  const [, month, day] = date.split("-");
+  const pick = el("button", `調剤日 ${Number(month)}/${Number(day)} を使う`, "button", {
+    type: "button", "aria-pressed": "false", title: "交付日が調剤日と同じ場合だけ使います（" + date + "）"});
+  const box = el("div", null, "rx-kind-field rx-issue-choice");
+  field.parentNode.insertBefore(box, field);
+  box.append(field, pick);
+  issued.max = date;
+  let chosen = false;
+  const sync = selected => {
+    chosen = selected;
+    pick.setAttribute("aria-pressed", String(selected));
+  };
+  const edited = event => {if (!event.rxFilled) sync(false);};
+  for (const type of ["input", "change"]) issued.addEventListener(type, edited);
+  pick.onclick = () => {
+    if (issued.disabled || issued.readOnly || pick.disabled || !form.isConnected) return;
+    issued.value = date;
+    sync(true);
+    rxNotify(issued, {byStaff: true});
+  };
+  return {
+    chosen: () => chosen && issued.value === date,
+    remove: () => {
+      for (const type of ["input", "change"]) issued.removeEventListener(type, edited);
+      issued.removeAttribute("max");
+      box.parentNode.insertBefore(field, box);
+      box.remove();
+    },
+  };
+}
+function rxReadDates(header, source) {
+  const fields = [["交付日", header.issued_on], ["交付日の決め方", rxIssueBasisLabel(header.issued_on_basis)]];
+  if (source.dispensed_on || (source.read_source_kind || source.source_kind) === "techo") {
+    fields.push(["調剤日", source.dispensed_on || "記録なし"]);
+  }
+  return fields;
+}
 function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
   const originals = grid.rows().slice(), ids = new Map(originals.map((row, i) => [row, i + 1]));
-  const top = el("div", null, "rx-read-notices"), duplicated = el("p", "", "hc-caution", {role: "status"}), notes = [top];
+  const top = el("div", null, "rx-read-notices"), duplicated = el("p", "", "hc-caution", {role: "status"});
+  const notes = [], shared = new Map(), attached = new Map();
+  function describe(text, field) {
+    const note = el("p", text, "rx-read-text");
+    if (field) {
+      note.id = "rx-read-" + ++recordControlId;
+      field.setAttribute("aria-describedby", [field.getAttribute("aria-describedby"), note.id].filter(Boolean).join(" "));
+    }
+    return {note, remove() {
+      note.remove();
+      if (!field) return;
+      const other = (field.getAttribute("aria-describedby") || "").split(" ").filter(id => id && id !== note.id);
+      if (other.length) field.setAttribute("aria-describedby", other.join(" "));
+      else field.removeAttribute("aria-describedby");
+    }};
+  }
   const duplicate = item => {
     duplicated.textContent = item ? `同じ処方元・交付日・薬の処方があります（${item.issued_on}、処方ID ${item.prescription_id}）。` +
       "数量が異なる場合もあります。" : "";
   };
   duplicate(draft.duplicate);
-  // A handbook code has the day of dispensing only. Say what stands in the field for as long as it stands there.
-  if (draft.dispensed_on) {
-    const issued = rxInput(form, "issued_on"), field = issued.closest(".rx-field");
-    const day = el("p", "", "hc-quiet rx-kind-note", {role: "status"}), box = el("div", null, "rx-kind-field");
-    const sync = () => {day.textContent = issued.value === draft.dispensed_on ? "調剤日を入れています" : "";};
-    field.parentNode.insertBefore(box, field);
-    box.append(field, day);
-    for (const type of ["input", "change"]) issued.addEventListener(type, sync);
-    sync();
-    notes.push(day);
-  }
+  const choice = draft.source_kind === "techo" && draft.date_basis === "dispensed" && draft.dispensed_on
+    ? rxIssueChoice(form, draft) : null;
   if (draft.voided_before === true) top.append(el("p", "以前に登録して取り消した処方があります。", "hc-caution"));
   top.append(duplicated);
+  const omitted = draft.checks.filter(c => c.kind === "not_transcribed").map(rxReadText);
+  if (omitted.length) top.append(el("p", "転記していない項目　" + omitted.join("、") + "。原本を確認してください。", "hc-caution"));
   for (const c of draft.checks) {
+    if (c.kind === "not_transcribed") continue;
     const text = rxReadText(c);
     if (!text) continue;
     if (!c.line && !c.rp) {
       top.append(el("p", c.kind === "instruction" ? "処方全体の指示　" + c.read : text, "hc-caution"));
       continue;
     }
-    const row = originals[c.line ? c.line - 1 : lines.findIndex(line => line.rp_no === c.rp)];
-    if (!row) continue;
-    const note = el("p", text, "rx-read-text");
     if (c.rp) {
-      const tools = grid.rpOf(row).querySelector(".rx-instruction-meta");
-      tools.parentNode.insertBefore(note, tools);
-    } else row.querySelector(["amount", "unit"].includes(c.kind) ? ".rx-c-qty" : ".rx-c-name").append(note);
-    notes.push(note);
+      if (!shared.has(c.rp)) shared.set(c.rp, []);
+      shared.get(c.rp).push({kind: c.kind, text});
+      continue;
+    }
+    const row = originals[c.line - 1];
+    if (!row) continue;
+    const field = RX_READ_DRUG.includes(c.kind) ? row.inputs.drug_name :
+      Object.hasOwn(row.inputs, c.kind) ? row.inputs[c.kind] : Object.hasOwn(row.more, c.kind) ? row.more[c.kind] : null;
+    const entry = describe(text, field);
+    row.querySelector(["amount", "unit"].includes(c.kind) ? ".rx-c-qty" : ".rx-c-name").append(entry.note);
+    notes.push(entry);
   }
+  // A split can put the same source directions in two places. A join can bring two different sources together.
+  const relocate = () => {
+    if (!shared.size) return;
+    const active = new Set(grid.rps());
+    for (const [rp, entries] of attached) if (!active.has(rp)) {
+      entries.forEach(entry => entry.remove());
+      attached.delete(rp);
+    }
+    for (const rp of active) {
+      const sources = new Set(grid.rowsOf(rp).map(row => lines[ids.get(row) - 1]?.rp_no));
+      const wanted = [];
+      for (const source of sources) for (const item of shared.get(source) || []) {
+        const field = item.kind === "quantity" ? (rp.inputs.form.value === "2" ? rp.inputs.times : rp.inputs.days) :
+          Object.hasOwn(rp.inputs, item.kind) ? rp.inputs[item.kind] : null;
+        const text = sources.size > 1 ? "元の剤" + source + "　" + item.text : item.text;
+        wanted.push({field, text});
+      }
+      const prior = attached.get(rp) || [];
+      if (prior.length === wanted.length && wanted.every(({text, field}, i) =>
+        prior[i].field === field && prior[i].text === text)) continue;
+      prior.forEach(entry => entry.remove());
+      const tools = rp.querySelector(".rx-instruction-meta");
+      attached.set(rp, wanted.map(({text, field}) => {
+        const entry = describe(text, field);
+        tools.parentNode.insertBefore(entry.note, tools);
+        return {...entry, text, field};
+      }));
+    }
+  };
+  relocate();
   const drugChecks = lines.map((_, i) => draft.checks.find(c => c.line === i + 1 && RX_READ_DRUG.includes(c.kind)));
   const names = lines.map((line, i) => drugChecks[i]?.read || line.drug_name);
   // What the staff should see once more before registering. The read name stands beside the drug that replaced it.
   const review = checked => {
-    const kept = new Set(grid.rows()), removed = [], renamed = [];
+    const kept = new Set(grid.rows()), removed = [], renamed = [], unchecked = [];
     originals.forEach((row, i) => {
       const now = row.inputs.drug_name.value.trim();
       if (!kept.has(row)) {
-        const label = names[i] || (drugChecks[i]?.code ? "コード " + drugChecks[i].code : "");
-        if (label) removed.push(label);
-      } else if (names[i] && rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
+        removed.push(names[i] || (drugChecks[i]?.code ? "コード " + drugChecks[i].code : `読取の${i + 1}行目（薬名なし）`));
+        return;
+      }
+      if (names[i] && rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
+      if (["drug", "drug_conflict", "material"].includes(drugChecks[i]?.kind)) {
+        unchecked.push(`読取の${i + 1}行目　${rxReadText(drugChecks[i])} → ${now}`);
+      }
     });
-    return [["調剤日", draft.dispensed_on],
-      ["重複の確認", checked.duplicate && `同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 ${checked.duplicate.issued_on}　処方ID ${checked.duplicate.prescription_id}`],
+    return [["重複の確認", checked.duplicate && `同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 ${checked.duplicate.issued_on}　処方ID ${checked.duplicate.prescription_id}`],
       ["外した薬", removed.join("、")], ["読み取った名前と違う薬", renamed.join("、")],
+      ["原本と照合する薬", unchecked.join("、")], ["転記していない項目", omitted.join("、")],
       ["次から自動で入る用法", (checked.remember || []).map(item => `${item.read} → ${item.usage}`).join("、")],
     ].filter(([, text]) => text);
   };
   const request = () => {
     const rows = grid.rows(), kept = new Set(rows);
-    return {id: draft.read_id, row_ids: rows.filter(row => row.inputs.drug_name.value.trim()).map(row => ids.get(row) || null),
+    const named = rows.filter(row => row.inputs.drug_name.value.trim());
+    const selected = named.filter(row => ids.has(row) && grid.rpOf(row).directions.chosenFor(row)).map(row => ids.get(row));
+    return {id: draft.read_id, row_ids: named.map(row => ids.get(row) || null),
+      ...(selected.length ? {selected_usage_rows: selected} : {}),
       excluded: originals.filter(row => !kept.has(row)).map(row => ids.get(row))};
   };
-  return {top, duplicate, request, review, original: row => ids.has(row), remove: () => {for (const note of notes) note.remove();}};
-}
-
-function rxReadQueue(area, drafts, close, active, patientId, reload) {
-  const next = () => {
-    if (!active()) return;
-    const draft = drafts[0];
-    if (!draft) {close(); return;}
-    const count = el("p", drafts.length > 1 ? "この処方のほかに未保存の処方が" + (drafts.length - 1) + "件あります。" : "この処方は未保存です。", "state-note", {role: "status"});
-    const form = rxForm(patientId, draft.record, async saved => {
-      if (!active() || saved?.patient_id !== patientId) return;
-      drafts.shift();
-      area.replaceChildren(el("p", "処方を登録しました。", "state-note", {role: "status"}));
-      if (drafts.length) {
-        const more = el("button", "次の処方を開く（未保存 " + drafts.length + "件）", "button", {type: "button", onclick: next});
-        area.append(more);
-        more.focus();
-      } else close();
-      await reload?.(saved);
-    }, {origin: {kind: "read", label: draft.dispensed_on ? "お薬手帳" : "処方箋のコード"}, read: draft});
-    area.replaceChildren(count, form);
-    form.focusEntry();
+  const remove = () => {
+    choice?.remove();
+    top.remove();
+    for (const note of notes) note.remove();
+    for (const entries of attached.values()) entries.forEach(entry => entry.remove());
   };
-  next();
+  const terms = () => ({read: request(), ...(choice?.chosen() ? {use_dispensed_on: true} : {})});
+  const matchesDate = (header, body) => {
+    if (choice) return header.issued_on_basis === (body.use_dispensed_on ? "same_as_dispensed" : "manual");
+    return draft.source_kind === "rx" && draft.date_basis === "issued" &&
+      header.issued_on_basis === (header.issued_on === draft.record.issued_on ? "rx_51" : "corrected");
+  };
+  return {top, duplicate, request, terms, matchesDate, review, original: row => ids.has(row), remove,
+    source: {draft, originals, ids, names, relocate}};
 }
 
 function rxReadMappings(current) {

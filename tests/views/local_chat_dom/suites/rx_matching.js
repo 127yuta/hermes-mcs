@@ -97,12 +97,17 @@ async function heldMedication() {
       event_day: "2026-01-25", name: "合成薬A錠", matches: [{...latest, position: 1, days: 7, name: "合成薬A錠5mg"}]};
     h.answers[route] = params => params.key ? {patient_id: 1, key: source.key, original: {
       project_id: 11, message_id: 12, posted_at_ts: 1767337200, sender_name: "合成医", body_text: "合成の投稿原文"}} :
-      {patient_id: 1, state: "ok", latest, items: [], held: [source]};
+      {patient_id: 1, state: "ok", latest, items: [], held: [source,
+        {...source, key: "t", reason: "time_unknown", event_day: null},
+        {...source, key: "r", reason: "route_unknown"}]};
     const rx = {...latest, patient_id: 1, lines: [{drug_name: "合成薬A錠5mg", usage: "合成の用法", days: 7}]};
     h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
     panel.open = true;
     await panel.ontoggle();
     assert.match(content(panel), /保留.*交付日より前/);
+    assert.match(content(panel), /投稿日 2026-02-03/);
+    assert.match(content(panel), /保留.*変更日を特定できません/);
+    assert.match(content(panel), /保留.*処方に投与経路の記載がありません/);
     assert.equal(button(panel, "照合結果を記録"), null);
     const [post, prescription] = panel.querySelectorAll(".review-evidence");
     post.open = prescription.open = true;

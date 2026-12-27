@@ -10,7 +10,6 @@ import sqlite3
 
 import homecare_api
 from homecare_document_contract import ContractError
-import homecare_links
 import homecare_store
 import local_chat_homecare
 import local_chat_qr
@@ -19,7 +18,8 @@ import pharmacy_read_session as read_session
 ROUTE = "api/hc/pharmacy/prescription.scan"
 OP = "pharmacy/prescription.scan"
 # 読み取り器の理由 → 画面へ返す符号。ほかは写真が使えなかったことにする。
-_QR_CODES = {"qr_unavailable": "scan_unavailable", "qr_busy": "scan_limit", "qr_too_many": "scan_limit"}
+_QR_CODES = {"qr_unavailable": "scan_unavailable", "qr_busy": "scan_limit", "qr_too_many": "scan_too_many",
+             "qr_timeout": "scan_timeout", "qr_too_large": "scan_too_large"}
 
 
 def _patient(handler):
@@ -45,12 +45,13 @@ def _refuse(handler, registry, exc):
     handler._json(409 if isinstance(exc, homecare_store.Conflict) else 400, homecare_api.error_body(exc))
 
 
-def _before(server, staff_id, patient_id):
+def _before(server, staff_id, patient_id, requested):
     """写真を読む前の検査。読むだけの接続で、すぐ閉じる。"""
     with closing(homecare_store.connect_readonly(server.homecare)) as db:
         with homecare_store.read_snapshot(db):
-            read_session.gate(db, server.homecare_registry, actor=staff_id, patient_id=patient_id)
-            homecare_links.require_patient_scope(db, patient_id, server.allowed)
+            _, generation = read_session.gate(db, server.homecare_registry, actor=staff_id, patient_id=patient_id,
+                                              allowed=server.allowed, scan_id=requested)
+            return generation
 
 
 def scan(handler):
@@ -76,7 +77,7 @@ def scan(handler):
         return
     staff_id = handler.user["staff_id"]
     try:
-        _before(server, staff_id, patient_id)
+        generation = _before(server, staff_id, patient_id, requested)
     except ValueError as exc:
         _refuse(handler, server.homecare_registry, exc)
         return
@@ -85,9 +86,9 @@ def scan(handler):
         return
     try:
         with read_session.STORE.reserve(requested, staff_id=staff_id, patient_id=patient_id,
-                                        allowed=server.allowed) as (scan_id, reservation):
+                                        allowed=server.allowed, generation=generation) as (scan_id, reservation):
             _receive(handler, length, patient_id, staff_id, scan_id, reservation)
-    except ContractError as exc:
+    except (ContractError, homecare_store.Conflict) as exc:
         _refuse(handler, server.homecare_registry, exc)
 
 
@@ -107,6 +108,7 @@ def _receive(handler, length, patient_id, staff_id, scan_id, reservation):
             "unreadable": unreadable, "actor": staff_id,
             "symbols": [(symbol.data, symbol.append) for symbol in symbols]}
     symbols = None
+    reservation.submitted = True
     local_chat_homecare.handle(handler, "POST", OP, body=body)
 
 

@@ -5,6 +5,12 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+function rxPatient(patientId) {
+  const person = ledgerPatient(patientId);
+  return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
+}
+const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
+
 const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",
   rejected: "不採用", withdrawn: "取消"};
 
@@ -158,7 +164,7 @@ function pharmacyVisitFlow(row, current) {
 // supply the prescription or order for this shortcut. The board verifies the visit again.
 const preparationSteps = {
   entry: ["受取済み・処方未入力", "register"], no_record: ["処方の記録なし", "register"],
-  receipt_unknown: ["受取未確認", "register"], no_receipt: ["受取なしの記録", "register"],
+  receipt_unknown: ["処方箋の受取未確認", "register"], no_receipt: ["処方箋の受取なしの記録", "register"],
   import_unknown: ["取込状況未確認", "register"], unlinked: ["調剤指図との対応未確認", "dispensing"],
   corrected: ["処方の訂正・取消を確認", "dispensing"], input: ["調剤入力未完", "dispensing"],
   packaging: ["一包化・ピッキング未完", "dispensing"], audit: ["監査未完", "dispensing"],
@@ -176,8 +182,9 @@ function pharmacyPreparation(row, origin) {
   const [label, key] = step;
   const destination = {register: "処方登録", dispensing: "調剤", work: "訪問業務"}[key];
   const valid = careScopeGuard();
-  const button = el("button", label, "text-button", {type: "button", "data-preparation": prep.stage,
-    "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)});
+  const button = el("button", null, "text-button", {type: "button", "data-preparation": prep.stage,
+    "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)},
+    el("span", null, "", label, el("br"), el("span", destination + "を開く", "hc-quiet")));
   button.onclick = () => {
     if (!button.isConnected || !valid() || explainPatientScope(button.parentElement, row.patient_id)) return;
     const back = {...origin(), current: valid};
@@ -336,6 +343,12 @@ function pharmacyEvidence(label, read, refresh) {
   return details;
 }
 
+function pharmacyReferenceDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error?.status) ||
+    ["auth_required", "pharmacist_required", "actor_required", "actor_mismatch", "not_qualified", "staff_inactive",
+      "role_not_allowed", "forbidden", "session_expired"].includes(error?.code);
+}
+
 // Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the
 // same summary when closing. A form with unsaved changes is kept until the page's leave guard runs.
 function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label,
@@ -381,6 +394,11 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       const node = await render(reload, valid, summary, original);
       if (valid()) body.replaceChildren(node);
     } catch (error) {
+      // A nested original may already have closed itself on scope loss. Retire its enclosing
+      // summary as well, but never signal a replacement screen or a different operator.
+      if (panel.isConnected && same() && (pharmacyReferenceDenied(error) || error?.code === "version_conflict")) {
+        panel.onReferenceInvalid?.();
+      }
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
     }
   };

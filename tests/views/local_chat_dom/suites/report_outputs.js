@@ -12,7 +12,7 @@ async function reportOutputs() {
   const row = (n, contact = 2) => ({patient_name: "合成 " + n, patient_id: n, visit_id: n, document_id: n,
     organization_id: 1, contact_id: contact, recipient: "合成 宛先", status: "confirmed", version: 4,
     confirmed_version: 2, digest: "合成" + n, message: "出力の記録が見つかりません", chart_copied: true,
-    chart_copied_on: "2026-12-01"});
+    chart_copied_on: "2026-12-01", report_copied_on: n === 2 ? "2026-12-02" : null});
   const response = ({from, to}, rows) => ({from, to, items: rows.map(item => ({...item, visit_date: from})),
     missing_visit_count: rows.length});
   let rows = [row(1), row(2), row(3, 3)], prints = 0, fail = "version_conflict", sent, finishCheck;
@@ -48,10 +48,26 @@ async function reportOutputs() {
       previews.push({title, trigger: trigger.textContent, papers: papers.map(content)});
       prints++;
     };
+    const dayRows = rows;
+    rows = ["care_insurance", "emergency_visit", "no_coverage"].map((reason, i) => ({
+      ...row(i + 1), message: "", record_id: i + 20, output_version: 2, provided_on: "2026-12-02",
+      recipient_check: {reason, missing: i ? [] : ["caremanager"]}}));
+    const gapPanel = sandbox.pharmacyReportOutputs("2026-12");
+    host.append(gapPanel);
+    await settle();
+    assert.match(content(gapPanel), /ケアマネジャー宛ての報告書が見つかりません/);
+    assert.match(content(gapPanel), /緊急の訪問です/);
+    assert.match(content(gapPanel), /訪問日の保険が未登録です/);
+    assert.equal(gapPanel.querySelectorAll(".month-visit").length, 3);
+    assert.doesNotMatch(content(gapPanel), /文書 1 を開く|出力の記録あり|報告書 第2版の転記記録/);
+    assert.ok(button(gapPanel, "訪問記録を開く"));
+    gapPanel.remove();
+    rows = dayRows;
     const panel = sandbox.pharmacyReportOutputs("2026-12");
     host.append(panel);
     await settle();
-    assert.match(content(panel), /薬歴へ写した日/);
+    assert.match(content(panel), /訪問記録の要点　薬歴へ写した日 2026-12-01/);
+    assert.equal(content(panel).split("報告書 第2版の転記記録 2026-12-02").length - 1, 1);
     const daily = button(panel, "1日ぶんの印刷");
     await daily.onclick();
     assert.equal(panel.querySelectorAll(".report-group").length, 2);

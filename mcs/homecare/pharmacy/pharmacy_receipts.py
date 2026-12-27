@@ -185,7 +185,7 @@ def entry_candidate(db, patient, receipt, version):
 def listing(db, params, *, allowed, pending, prescription=None):
     clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
     if pending:
-        where = "r.prescription_id IS NULL AND r.cancelled_at IS NULL"
+        where = "(x.prescription_id IS NULL OR x.voided_at IS NOT NULL) AND r.cancelled_at IS NULL"
         order = "r.received_at,r.receipt_id"
     else:
         where = "r.patient_id=?"
@@ -203,7 +203,7 @@ def listing(db, params, *, allowed, pending, prescription=None):
             "r.residual_instruction,r.prescriber,r.issued_on,r.file_id,r.note,r.prescription_id,r.cancelled_at,r.cancelled_by,r.version,"
             "p.name,s.name AS receiver,x.voided_at,x.issued_on AS prescription_date,v.visit_date "
             "FROM pharmacy_rx_receipts r JOIN patients p USING(patient_id) JOIN staff s ON s.staff_id=r.received_by "
-            "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id "
+            "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id AND x.patient_id=r.patient_id "
             "LEFT JOIN visits v ON v.visit_id=r.visit_id "
             f"WHERE {where} {clause} ORDER BY {order} LIMIT ? OFFSET ?", (*args, limit, offset))
         return [dict(row) for row in rows]

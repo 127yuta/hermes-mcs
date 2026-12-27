@@ -85,8 +85,18 @@ def test_unreadable_older_draft_still_fails_the_sheet_and_only_omits_affected_pa
                (draft["record_id"],))
     with pytest.raises(sqlite3.OperationalError):
         homecare_api.read(db, "pharmacy/previsit-sheet", params, registry=REGISTRY)
-    after = set(register())
-    assert before - after == {"pharmacy/previsit-sheet", "pharmacy/visit-records"}
+    # The interactive first page now reads only the chosen confirmed record. The legacy full API
+    # and the history page must still report an unreadable draft instead of silently losing it.
+    pages = register()
+    after = set(pages)
+    assert after == before
+    assert "pharmacy/visit-records" not in after
+    with pytest.raises(sqlite3.OperationalError):
+        homecare_api.read(db, "pharmacy/visit-records", {"patient_id": str(pid)}, registry=REGISTRY)
+    primary = pages["pharmacy/previsit-sheet"]
+    assert primary["params"] == {**params, "part": "primary"}
+    assert "expected_next" not in primary["data"]["sheet"]
+    assert primary["data"]["sheet"]["carryover"]["items"][0]["text"] == "合成の留意点"
     assert {"visits", "pharmacy/care-plans"} <= after
 
 
@@ -319,7 +329,13 @@ def test_afternoon_check_only_marks_the_selected_item_even_if_the_confirmed_reco
     assert [item["text"] for item in record["items"]] == [text]
     assert [item["state"] for item in carryovers.for_patient(db, pid)] == ["open", "open"]
     assert db.total_changes == changes
-    write("mark", carryover=first, visit=later, action="checked", expected_version=1, expected_source_version=1)
+    decision = dict(carryover=first, visit=later, action="checked", expected_version=1, expected_source_version=1)
+    with pytest.raises(homecare_records.InvalidFields):
+        write("mark", **decision, expected_visit_version=1)
+    assert db.total_changes == changes
+    completed = visits.update(db, REGISTRY, later, dict(status="done", actual_start_time="14:00",
+                              actual_end_time="14:30"), expected_version=1, actor=actor)
+    write("mark", **decision, expected_visit_version=completed["version"])
     remaining, done = carryovers.for_patient(db, pid)
     assert (remaining["carryover_id"], remaining["state"], remaining["marks"]) == (second, "open", [])
     assert (done["carryover_id"], done["state"], len(done["marks"])) == (first, "checked", 1)

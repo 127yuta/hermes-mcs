@@ -10,6 +10,7 @@ import json
 import math
 
 import homecare_coverages
+import pharmacy_round_summary
 import pharmacy_visit_report as visit_report
 from homecare_visits import CARE_VISITS
 from snapshot_access import table_exists
@@ -65,6 +66,11 @@ def office_counts(db):
     if not all(table_exists(db, name) for name in _COOP_TABLES):
         return {}
     return cooperation_counts(db)
+
+
+def interventions(db, params, ctx):
+    """Only a signed-in performer may request their own period, separately from the office overview."""
+    return pharmacy_round_summary.read(db, params, ctx)
 
 
 def overview(db, day, month_start, month_end):

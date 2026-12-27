@@ -6,6 +6,7 @@ import homecare_catalog
 import homecare_records as records
 import homecare_store
 import pharmacy_api
+from rx_separate_testkit import create_separate
 from rx_testkit import line as rx_line
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -37,7 +38,7 @@ class PreviousPrescription(unittest.TestCase):
                                   actor=self.actor, registry=REGISTRY)["record"]
 
     def test_new_same_day_record_blocks_do_but_not_copy_from_history(self):
-        new = prescriptions.create(self.db, dict(self.values, lines=[rx_line("合成薬B", days=7)]), actor=self.other)
+        new = create_separate(self.db, dict(self.values, lines=[rx_line("合成薬B", days=7)]), actor=self.other)
         query = {"patient": self.patient_id, "id": self.old["prescription_id"]}
         self.assertNotIn("previous", pharmacy_api.read(self.db, "prescriptions", query))
         result = pharmacy_api.read(self.db, "prescriptions", {**query, "previous": "1"})
@@ -100,7 +101,7 @@ class PreviousPrescription(unittest.TestCase):
             return pharmacy_api.read(self.db, "prescriptions", {"patient": self.patient_id, "offset": str(offset)})
 
         for _ in range(20):
-            prescriptions.create(self.db, self.values, actor=self.actor)
+            create_separate(self.db, self.values, actor=self.actor)
         first = page()
         self.assertTrue(first["more"])
         self.assertEqual(len(first["items"]), 20)

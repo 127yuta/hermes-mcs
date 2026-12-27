@@ -56,7 +56,7 @@ class PatientInitialReadsTest(unittest.TestCase):
         self.assertEqual(transactions, ["BEGIN", "ROLLBACK"])
         pages = result.pop("register")
         self.assertEqual(single, result)
-        self.assertEqual(len(pages), 23)
+        self.assertEqual(len(pages), 22)
         self.assertNotIn("file", pages)
         for name, page in pages.items():
             with self.subTest(name=name):
@@ -80,7 +80,7 @@ class PatientInitialReadsTest(unittest.TestCase):
         first = work.pop("register")
         later = rest.pop("register")
         self.assertEqual(set(first), {"pharmacy/prescriptions", "pharmacy/sources",
-                                      "pharmacy/visit-records", "pharmacy/reports"})
+                                      "pharmacy/reports"})
         self.assertEqual(len(later), 19)
         self.assertTrue(first.keys().isdisjoint(later))
         self.assertEqual(full.pop("register"), {**first, **later})
@@ -115,12 +115,12 @@ class PatientInitialReadsTest(unittest.TestCase):
                 raise sqlite3.OperationalError("synthetic")
             return homecare_registry.read(read, subject="patient")
 
-        with patch.dict(pharmacy_api.READS, {key: failed(key) for key in ("reports", "care-plans")}):
+        with patch.dict(pharmacy_api.READS, {key: failed(key) for key in ("reports", "care-plans", "visit-records")}):
             work = self.read("patient", {**params, "register_focus": "work"})
             self.assertEqual(calls, ["reports"])
             self.assertEqual(work["register_focus"], "work")
             self.assertNotIn("pharmacy/reports", work["register"])
-            self.assertIn("pharmacy/visit-records", work["register"])
+            self.assertNotIn("pharmacy/visit-records", work["register"])
             rest = self.read("patient", {**params, "register_focus": "rest"})
             self.assertEqual(calls, ["reports", "care-plans"])
             self.assertNotIn("pharmacy/care-plans", rest["register"])

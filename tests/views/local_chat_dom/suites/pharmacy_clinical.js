@@ -46,6 +46,22 @@ async function checkDischargeRead() {
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
+async function checkDischargeInquiryOwner() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = {items: []};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{patient_id: 1, inquiry_id: 7, version: 3,
+      status: "sent", target_drug: "合成薬", answer: "元の退院の回答"}]};
+    h.answers["hc/pharmacy/discharge"] = {patient_id: 1, items: [], inquiry_owners: [{inquiry_id: 7, transition_id: 1, root_id: 2}]};
+    for (const [header, line, allowed] of [[1, 2, true], [1, 3, false], [4, 5, false]]) {
+      const choices = await run("dischargeChoices")(1, {root_id: line, details: {}}, {root_id: header, version: 1});
+      const list = choices.spec.find(([key]) => key === "inquiry")[3];
+      assert.equal(Object.hasOwn(list, "7:3"), allowed);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 async function checkSymptoms() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -122,20 +138,103 @@ async function checkAcrossMidnight() {
     assert.match(content(panel), /指示のみ・実使用未確認 1件.*引用 1件.*要確認 1件.*引用元の使用回を未特定/s);
     const [, day] = findAll(panel, n => n.tagName === "select");
     day.value = to; day.onchange();
-    assert.match(content(panel), /実使用 0回.*NRS 0.*対象の使用 2026-12-26 23:55/s);
+    assert.doesNotMatch(content(panel), /実使用 [0-9]+回/);
+    assert.match(content(panel), /頓用の実使用は未確認.*NRS 0.*対象の使用 2026-12-26 23:55/s);
     assert.equal(h.reads.length, 1);
     day.value = ""; day.onchange();
     assert.match(content(panel), /実使用 3回/);
     find(panel, n => n.type === "date").value = to;
     find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
     await settle();
-    assert.match(content(panel), /実使用 0回.*対象の使用 2026-12-26 23:55（使用記録 1 ・ 第1版 ・ 期間外・回数外）/s);
+    assert.doesNotMatch(content(panel), /実使用 [0-9]+回/);
+    assert.match(content(panel), /頓用の実使用は未確認.*対象の使用 2026-12-26 23:55（使用記録 1 ・ 第1版 ・ 期間外・回数外）/s);
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
 
+function checkUseGaps() {
+  const render = (rows, available = true) => content(run("symptomSummary")({uses_available: available}, rows, ""));
+  const unused = {kind: "use", excluded: "unused", observed_at: "2026-12-26", source_kind: "direct", line_kind: "prn"};
+  assert.match(render([], false), /実使用の記録は未取得/);
+  const a = {...unused, drug_name: "合成薬A", day: "2026-12-26", observed_at: "2026-12-26T23:55", precision: "minute"};
+  const b = {kind: "instruction", excluded: "instruction", drug_name: "合成薬B", day: "2026-12-27"};
+  for (const rows of [[unused], [a], [a, b], [a, {...b, day: a.day}], [a, {...b, drug_name: a.drug_name}]]) {
+    assert.match(render(rows), /頓用の実使用は未確認.*未使用 1件/s);
+    assert.doesNotMatch(render(rows), /実使用 0回/);
+  }
+  assert.match(render([a, b]), /指示のみ・実使用未確認 1件/);
+  const detail = row => content(run("symptomEvents")({items: [row]}, [row], {}));
+  assert.match(detail(a), /23:55.*この記録で未使用を確認.*合成薬A/s);
+  assert.doesNotMatch(detail({...a, source_kind: "reported"}), /未使用を確認/);
+  for (const rows of [[], [{kind: "instruction", excluded: "instruction"}], [{...unused, line_kind: "regular"}],
+    [{...unused, observed_at: ""}], [{...unused, source_kind: "unknown"}], [unused, {kind: "mention", review_needed: true}]]) {
+    assert.match(render(rows), /実使用は未確認/);
+    assert.doesNotMatch(render(rows), /実使用 0回/);
+  }
+}
+
+async function checkOutcomeRefresh() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const day = "2026-12-21", patient_id = 1, inquiry_id = 3, inquiry_version = 2;
+    const use = {patient_id, inquiry_id, inquiry_version, prescription_id: 6, position: 1,
+      drug_name: "合成薬", version: 1, outcome_id: 11, day, source: "outcome", kind: "use", result: "used",
+      precision: "minute", observed_at: day + "T09:00", source_kind: "direct", informant: "本人", evidence: "合成の確認",
+      review_on: "", actor: 1, evaluator: "合成職員", use_id: null, text: "合成の確認"};
+    const review = {...use, kind: "assessment", version: 2, outcome_id: 12, result: "better", use_id: 11,
+      use_valid: true, observed_at: day + "T10:00", item: "痛み", scale: "NRS", value: "1"};
+    const row = {...use, scene: "prn", timing: "prn", prescription_version: 1, events: [], observations: []};
+    const timeline = {rows: [], prescriptions: [], absences: [], today: day};
+    const entry = {inquiry_id, inquiry_version, patient_id, prescription_id: 6, status: "sent", sent_at: day + "T08:00",
+      content: "合成の提案", target_version: 1, lines: [{...use, line_kind: "prn"}], history: [use, review], version: 2};
+    const daily = "hc/pharmacy/life-timeline", symptoms = "hc/pharmacy/symptoms";
+    h.answers["hc/pharmacy/outcomes"] = () => ({items: [entry], count: 1, plans: []});
+    h.answers[daily] = () => ({day, patient_id, rules: [], exceptions: [], unmatched: [],
+      items: [{...row, uses: entry.history[0].result === "used" ? [use] : [], reports: entry.history.slice(1)}]});
+    h.answers[symptoms] = () => ({patient_id, from: day, to: day, uses_available: true, timeline,
+      coverage: {state: "missing"}, items: entry.history});
+    h.writes["pharmacy/outcome.record"] = body => {
+      const index = entry.history.findIndex(e => e.outcome_id === body.supersedes);
+      const record = {...entry.history[index], ...body.values, outcome_id: 13 + h.posts.length, version: ++entry.version};
+      if (record.result === "unused") record.excluded = "unused";
+      entry.history[index] = record;
+      return {ok: true, data: {record}};
+    };
+    const left = run("pharmacyLifeTimeline")(patient_id, () => true), right = run("pharmacySymptoms")(patient_id, () => true);
+    host.append(left, right);
+    for (const panel of [left, right]) {panel.open = true; await panel.ontoggle();}
+    assert.match(content(right), /NRS 1/);
+    const save = async (parent, name, label, result, value) => {
+      const child = find(parent, n => n.tagName === "summary" && n.textContent === name).parentNode;
+      child.open = true; await child.ontoggle();
+      find(child, n => n.tagName === "button" && n.textContent === label).click();
+      await settle();
+      const form = child.querySelector("form");
+      form.querySelector('[name="result"]').value = result;
+      form.querySelector('[name="reason"]').value = "合成の訂正";
+      if (value) form.querySelector('[name="value"]').value = value;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+    };
+    await save(right, "この使用回の再評価", "記録12を訂正", "worse", "6");
+    for (const panel of [left, right]) {
+      assert.match(content(panel), /NRS 6/);
+      assert.doesNotMatch(content(panel), /NRS 1/);
+    }
+    await save(left, "この提案の実施確認・再評価", "記録11を訂正", "unused");
+    assert.match(content(left.querySelector(".life-use")), /実際の使用.*未確認/s);
+    assert.match(content(right), /頓用の実使用は未確認/);
+    assert.equal(h.posts.length, 2);
+    for (const route of [daily, symptoms]) assert.equal(h.reads.filter(([r]) => r === route).length, 3);
+  } finally {host.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("930 refreshes both open timelines after a linked correction", checkOutcomeRefresh)),
+  whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),
+  whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
 ];

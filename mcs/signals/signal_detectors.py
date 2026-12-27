@@ -671,11 +671,15 @@ def _inquiry_replied(db, pid, mid, ts, orgs, addressee="医師"):
     return db.execute("SELECT 1 FROM messages reply, messages m WHERE " + where + " LIMIT 1", params).fetchone() is not None
 
 
-def inquiry_reply_filter(pid, mid, ts, orgs, addressee="医師"):
+def inquiry_reply_filter(pid, mid, ts, orgs, addressee="医師", *, same_second_direct=False):
     """Candidates for the existing signal. Binding a reply to a ledger inquiry needs further checks."""
     other, other_params = _self_author_pred(orgs, "reply")
+    # Only an explicit parent establishes order within a second. Keep the signal's strict time window.
+    after = "reply.posted_at_ts>?"
+    if same_second_direct:
+        after = "reply.posted_at_ts>=? AND (reply.posted_at_ts>m.posted_at_ts OR reply.parent_id=m.message_id)"
     return (
-        "m.message_id=? AND reply.project_id=? AND reply.posted_at_ts>? "
+        f"m.message_id=? AND reply.project_id=? AND {after} "
         "AND reply.body_state IS NOT 'deleted' "
         # one profession element, so 歯科医師 is not a physician
         f"AND ({_member_sql('reply.profession')}>0 "

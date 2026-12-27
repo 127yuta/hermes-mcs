@@ -18,6 +18,7 @@ _DEVELOPER_LOGIN = ("the parent is the update.developers entry of config.json, m
 _APPLIED_INDEX_NAMES = "index names predate the naming rule and are already applied to deployed ledgers"
 
 TABLES = {
+    "contact_topic_links": Table(APPEND_ONLY),
     # The operational audit trail itself.
     "audit_events": Table(AUDIT),
     # Versioned, audited entities.
@@ -107,6 +108,7 @@ TABLES = {
     "document_feedback": Table(APPEND_ONLY),
     "visit_carryovers": Table(APPEND_ONLY),
     "visit_carryover_marks": Table(APPEND_ONLY),
+    "visit_carryover_rechecks": Table(APPEND_ONLY),
     "visit_batch_items": Table(APPEND_ONLY),
     "visit_points": Table(APPEND_ONLY, note="only outdated can transition from 0 to 1 after an address change"),
     "visit_map_updates": Table(APPEND_ONLY, note="only pending requests can be cancelled or receive a final result"),
@@ -212,6 +214,8 @@ BACKUP_TABLES = {
     "contact_log_visits": 80,
     "patient_team_reviews": 81,
     "patient_professional_sources": 81,
+    "contact_topic_links": 83,
+    "visit_carryover_rechecks": 84,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

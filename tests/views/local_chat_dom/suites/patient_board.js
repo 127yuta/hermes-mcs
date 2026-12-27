@@ -1228,9 +1228,11 @@ async function checkSheetProgress(base) {
   let finish, fail, full = 0;
   const previousController = sandbox.AbortController;
   old.actor = home.actor;
+  old.staff = home.staff;
   const reads = [];
   try {
     Object.assign(home, {actor: 1, scope: "mine", scopeResolved: {patients:[1], projects:[]}, enabled: true, readOnly: true});
+    home.staff = [{staff_id: 1, active: true}, {staff_id: 2, active: false}];
     const progress = sheetReads(async (kind, params, options) => {
       if (kind === "hc/patient-collab") {
         return new Promise((resolve, reject) => reads.push({resolve, reject, signal: options.signal}));
@@ -1313,6 +1315,12 @@ async function checkSheetProgress(base) {
     const start = sandbox.startNotificationCenter, selected = select.value;
     try {
       sandbox.startNotificationCenter = () => {};
+      select.value = "2";
+      await select.onchange();
+      assert.equal(home.actor, 1, "an inactive staff member cannot take over the patient reads");
+      assert.equal(detailSignal.aborted, false);
+      assert.equal(reads.length, 4);
+      home.staff[1].active = true;
       select.value = "2";
       const update = select.onchange();
       await tick();

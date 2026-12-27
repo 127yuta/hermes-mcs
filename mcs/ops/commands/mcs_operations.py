@@ -1026,7 +1026,7 @@ def _apply_patient_notify_level_tx(db, req: dict, now: float) -> tuple[str | Non
                   "review_after": review_after}
 
 
-def _apply_patient_notify_level_batch_tx(db, req: dict, now: float) -> tuple[str | None, dict]:
+def _apply_patient_notify_level_batch_tx(db, req: dict, now: float, stack) -> tuple[str | None, dict]:
     """Change every reviewed room or none: a rejected receipt still commits, so all are checked before the first write."""
     import notify_levels
     current = notify_levels.current_changes(db, [entry["project_id"] for entry in req["entries"]])
@@ -1039,6 +1039,10 @@ def _apply_patient_notify_level_batch_tx(db, req: dict, now: float) -> tuple[str
             refused.append({"project_id": project, "error": error})
     if refused:
         return refused[0]["error"], {"notify_level": req["level"], "entries": refused}
+    if "quiet_guard" in req:
+        from homecare_quiet_rooms import matches_locked
+        if not matches_locked(db, req["entries"], req["quiet_guard"], now, stack):
+            return "quiet_room_changed", {}
     applied = []
     for entry in req["entries"]:
         error, result = _apply_patient_notify_level_tx(db, {**req, "project_id": entry["project_id"]}, now)
@@ -1236,7 +1240,7 @@ def apply_tx(db, req: dict, now: float | None = None, *,
     if req["cmd"] == "ops.patient_notify_level_set":
         return _apply_patient_notify_level_tx(db, req, current)
     if req["cmd"] == "ops.patient_notify_level_batch":
-        return _apply_patient_notify_level_batch_tx(db, req, current)
+        return _apply_patient_notify_level_batch_tx(db, req, current, filesystem_changes)
     if req["cmd"] == "ops.scan":
         return _apply_scan_tx(db, req, current)
     if req["cmd"] == "ops.retry":

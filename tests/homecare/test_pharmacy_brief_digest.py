@@ -13,6 +13,7 @@ import homecare_carryovers as carryovers
 import homecare_inference_bench as bench
 import homecare_inference_runs as runs
 import homecare_store as store
+import homecare_team
 import homecare_testkit as kit
 import local_chat_homecare as chat
 import pharmacy_brief_digest as digest
@@ -32,10 +33,13 @@ def test_numbered_only_and_unchanged_words():
     purpose, rows, _, _ = bench.load(digest.CODE)
     assert purpose == digest.PURPOSE
     for row in rows:
-        assert digest.accept(row["material"], {"groups": [["S1", "S2"]]}) == row["expect"]
+        assert digest.accept(row["material"], row["expect"]) == row["expect"]
+        if not row["expect"]["groups"]:
+            assert digest.accept(row["material"], {"groups": [["S1", "S2"]]}) is None
     data = rows[0]["material"]
     for invalid in (["S1"], ["S1", "S1"], ["S2", "S3"], [1, 2], ["S1", {}]):
-        assert digest.accept(data, {"groups": [invalid]}) == {"groups": []}
+        assert digest.accept(data, {"groups": [invalid]}) is None
+    assert digest.accept(data, {"groups": []}) == {"groups": []}
     for text in ("合成薬B", "10錠", "使用していません", "問題なし"):
         assert digest.accept(data, {"groups": [["S1", "S2"]], "text": text}) is None
     assert digest.accept(data, {"groups": [["S2", "S1"], ["S1", "S2"]]}) == rows[0]["expect"]
@@ -114,8 +118,8 @@ def world(tmp_path, monkeypatch):
     def prepare():
         runs.prepare_brief_digests({}, tmp_path, time.monotonic() + 470)
 
-    def show(who=actor, allowed=None, target=visit, compare="guidance", scope="all"):
-        params = dict(patient=patient, project=11, compare=compare, visit=target, scope=scope)
+    def show(who=actor, allowed=None, target=visit, compare="guidance", scope="all", **options):
+        params = dict(patient=patient, project=11, compare=compare, visit=target, scope=scope, **options)
         return homecare_api.read(db, "sheet-brief", params,
                                  registry=registry, inference_runs=SimpleNamespace(root=tmp_path), allowed=allowed,
                                  actor_context={"staff_id": who, "auth_method": "session"},
@@ -142,15 +146,18 @@ def test_two_nights_one_patient_and_fixed_fallback(world):
     w = world
     assert list(digest.targets(w.db, day(1), day(2))) == [w.patient]
     assert "digest" not in w.show() and not w.calls
+    assert w.show()["digest_state"] == "pending"
     w.prepare()
     w.prepare()
     data = w.show()
+    assert data["digest_state"] == "available"
     assert data["digest"] == [{"quote": QUOTE, "refs": [
         {"section": "changes", "message_id": 50}, {"section": "replies", "message_id": 50}]}]
     assert "digest" not in w.show(w.clerk)
     assert "digest" not in w.show(allowed={11})
     assert "digest" not in w.show(target=w.second)
     w.original["ready"] = False
+    assert w.show()["digest_state"] == "disabled"
     assert w.show()["sections"] == data["sections"] and "digest" not in w.show()
     w.prepare()
     assert len(w.calls) == 1
@@ -327,7 +334,136 @@ def test_fallback_keeps_every_unresolved_item_even_before_the_comparison_window(
     for target in (w.visit, w.second):
         data = w.show(target=target)
         assert "digest" not in data and "digest_at" not in data
+        if target == w.visit:
+            assert data["digest_state"] == ("disabled" if state == "off" else "partial")
         assert data["sections"] == fixed and fixed[-1]["items"][0]["text"] == "合成・未解消"
         rows = homecare_api.read(w.db, "visit-carryovers", {"patient": w.patient}, registry=w.registry)["items"]
         assert [row["carryover_id"] for row in rows if row["state"] == "open"] == expected
     assert len(w.calls) == (0 if state == "off" else 1)
+
+
+def test_fixed_sections_do_not_read_optional_hashes_or_start_work(world, monkeypatch):
+    w = world
+    w.prepare()
+    reads = []
+    hashes = w.sources.content_hashes
+
+    def traced(posts):
+        reads.append(posts)
+        return hashes(posts)
+
+    monkeypatch.setattr(w.sources, "content_hashes", traced)
+    fixed = w.show(digest="fixed")
+    assert fixed["digest_state"] == "deferred" and "digest" not in fixed
+    assert fixed["sections"][-1]["items"][0]["text"] == "合成・未解消"
+    homecare_team.assign(w.db, w.registry, w.patient, w.actor, "pharmacy.primary_pharmacist",
+                         expected_assignments=[], actor=w.actor)
+    assert "digest_state" not in w.show(scope="mine", actor=w.actor, digest="fixed")
+    with pytest.raises(ValueError, match="bad_request"):
+        w.show(scope="mine", actor=w.actor, digest="only")
+    assert "digest_state" not in w.show(w.clerk, digest="fixed")
+    assert "digest_state" not in w.show(allowed={11}, digest="fixed")
+    assert not reads
+    extra = w.show(digest="only")
+    assert extra["snapshot"] == fixed["snapshot"] and "sections" not in extra
+    assert "state_comparison" not in extra and extra["digest_state"] == "available"
+    assert extra["digest"][0]["quote"] == QUOTE and reads == [[(11, 50)]]
+    w.original["hash"] = "revised"
+    assert w.show(digest="only")["digest_state"] == "pending"
+    assert len(w.calls) == 1
+
+
+@pytest.mark.parametrize(("groups", "state", "label"), [([["S1", "S99"]], "failed", "partial"), ([], "done", "empty")])
+def test_rejected_references_are_not_saved_as_a_successful_empty_answer(world, monkeypatch, groups, state, label):
+    w = world
+    replies = []
+
+    def stub(*args, **kwargs):
+        with kwargs["spawn_guard"]:
+            replies.append(1)
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"state": "answered", "answer": {"groups": groups}}))
+
+    def answer(db, registry, code, data, cfg, **options):
+        return night.inference._one(code, digest.PURPOSE, data, ("local", "合成"), w.tmp_path,
+                                    None, time.monotonic() + 100, options["spawn_guard"])
+
+    monkeypatch.setattr(night.inference, "run_owned", stub)
+    monkeypatch.setattr(night.inference, "ask", answer)
+    w.prepare()
+    assert tuple(w.db.execute("SELECT state,groups_json FROM pharmacy_brief_digests").fetchone()) == (state, "[]")
+    assert w.show(digest="only")["digest_state"] == label
+    assert w.show(digest="fixed")["sections"][-1]["items"][0]["text"] == "合成・未解消"
+    assert replies == [1]
+
+
+def interrupted_final_attempt(w, monkeypatch, *, table, payload, state, show, late):
+    """Both jobs use the same lease. Stop after the committed claim, before saving any result."""
+    class Stopped(BaseException):
+        pass
+
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now)
+
+    def stop():
+        raise Stopped
+
+    def read():
+        before = w.db.total_changes, len(w.calls)
+        result = show()
+        assert before == (w.db.total_changes, len(w.calls))
+        return result
+
+    def row():
+        return w.db.execute(f"SELECT request,attempt,state,{payload} AS result FROM {table}").fetchone()
+
+    state["during"] = stop
+    with pytest.raises(Stopped):
+        w.prepare()
+    first = row()
+    assert first["attempt"] == 1 and first["state"] == "running"
+    now += night.LEASE - 1
+    w.prepare()
+    assert read() == "pending" and row()["request"] == first["request"]
+
+    def finish_late():
+        nonlocal now
+        now += night.LEASE
+        if late == "after_recovery":
+            w.prepare()
+
+    now += 1
+    assert read() == "pending"
+    if late:
+        state["during"] = finish_late
+        w.prepare()
+    else:
+        with pytest.raises(Stopped):
+            w.prepare()
+        now += night.LEASE - 1
+        w.prepare()
+        assert read() == "pending" and row()["state"] == "running"
+        now += 1
+    del state["during"]
+    final = row()
+    assert final["request"] != first["request"] and final["attempt"] == 2
+    assert read() == "partial" and final["result"] == "[]"
+    w.prepare()
+    now += 1
+    w.prepare()
+    assert read() == "partial" and row()["state"] == "failed" and len(w.calls) == 2
+    audits = w.db.execute("SELECT after_json FROM audit_events WHERE kind='inference.result' "
+                          "AND json_extract(after_json,'$.request')=?", (final["request"],)).fetchall()
+    assert len(audits) == 1 and json.loads(audits[0][0])["state"] in ("stale", "failed")
+
+
+@pytest.mark.parametrize("late", [False, "at_expiry", "after_recovery"])
+def test_final_brief_lease_expires_without_a_third_run(world, monkeypatch, late):
+    fixed = world.show()["sections"]
+
+    def show():
+        result = world.show()
+        assert "digest" not in result and result["sections"] == fixed
+        return result["digest_state"]
+
+    interrupted_final_attempt(world, monkeypatch, table="pharmacy_brief_digests", payload="groups_json",
+                              state=world.original, show=show, late=late)

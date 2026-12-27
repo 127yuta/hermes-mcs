@@ -8,6 +8,23 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_home_observations": Table(APPEND_ONLY),
+    "pharmacy_life_rules": Table(APPEND_ONLY),
+    "pharmacy_life_exceptions": Table(APPEND_ONLY),
+    "pharmacy_change_reasons": Table(MUTABLE_ROOT, audit="audited as pharmacy.change-reason.*"),
+    "pharmacy_onsite_checks": Table(APPEND_ONLY),
+    "pharmacy_onsite_mark_checks": Table(APPEND_ONLY),
+    "pharmacy_hearing_indexes": Table(PROJECTION),
+    "pharmacy_wish_goals": Table(APPEND_ONLY),
+    "pharmacy_goal_reports": Table(APPEND_ONLY),
+    "pharmacy_hearing_uses": Table(APPEND_ONLY),
+    "pharmacy_life_events": Table(APPEND_ONLY),
+    "pharmacy_problem_choices": Table(APPEND_ONLY),
+    "pharmacy_intervention_rounds": Table(APPEND_ONLY),
+    "pharmacy_report_copies": Table(APPEND_ONLY),
+    "pharmacy_wishes": Table(APPEND_ONLY),
+    "pharmacy_state_reviews": Table(APPEND_ONLY),
+    "pharmacy_hearing_facts": Table(APPEND_ONLY),
     "pharmacy_brief_digests": Table(PROJECTION),
     "pharmacy_discharge_entries": Table(APPEND_ONLY),
     "pharmacy_problems": Table(MUTABLE_ROOT, audit="audited as pharmacy.problem.*"),
@@ -22,6 +39,15 @@ TABLES = {
     "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
     "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
+    "pharmacy_read_sources": Table(MUTABLE_ROOT, audit="owners audited as pharmacy.prescription.* or pharmacy.dispensing-source.*"),
+    "pharmacy_read_prescriptions": Table(APPEND_ONLY),
+    "pharmacy_dispensing_sources": Table(MUTABLE_ROOT, audit="audited as pharmacy.dispensing-source.*"),
+    "pharmacy_dispensing_source_lines": Table(APPEND_ONLY),
+    "pharmacy_dispensing_source_versions": Table(APPEND_ONLY),
+    "pharmacy_dispensing_source_pairs": Table(APPEND_ONLY),
+    "pharmacy_instruction_versions": Table(APPEND_ONLY),
+    "pharmacy_instructions": Table(APPEND_ONLY),
+    "pharmacy_instruction_targets": Table(APPEND_ONLY),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
     "pharmacy_prescription_prep_groups": Table(CHILD),
@@ -120,6 +146,31 @@ BACKUP_TABLES = {
     "pharmacy_problem_links": 54,
     "pharmacy_problem_revisions": 54,
     "pharmacy_intervention_outcomes": 55,
+    "pharmacy_hearing_facts": 57,
+    "pharmacy_state_reviews": 58,
+    "pharmacy_wishes": 59,
+    "pharmacy_home_observations": 60,
+    "pharmacy_life_rules": 61,
+    "pharmacy_life_exceptions": 61,
+    "pharmacy_change_reasons": 62,
+    "pharmacy_onsite_checks": 63,
+    "pharmacy_wish_goals": 65,
+    "pharmacy_goal_reports": 65,
+    "pharmacy_hearing_uses": 66,
+    "pharmacy_life_events": 67,
+    "pharmacy_problem_choices": 68,
+    "pharmacy_intervention_rounds": 69,
+    "pharmacy_report_copies": 70,
+    "pharmacy_onsite_mark_checks": 74,
+    "pharmacy_read_sources": 76,
+    "pharmacy_read_prescriptions": 76,
+    "pharmacy_dispensing_sources": 77,
+    "pharmacy_dispensing_source_lines": 77,
+    "pharmacy_dispensing_source_versions": 77,
+    "pharmacy_dispensing_source_pairs": 77,
+    "pharmacy_instruction_versions": 78,
+    "pharmacy_instructions": 78,
+    "pharmacy_instruction_targets": 78,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -127,7 +178,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
-    "pharmacy_brief_digests",  # Rebuilt from current evidence, no clinical text.
+    "pharmacy_hearing_indexes", "pharmacy_brief_digests",  # Rebuilt from current evidence, no clinical text.
     "pharmacy_building_confirmations", "pharmacy_care_plan_revisions", "pharmacy_care_plans",
     "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",

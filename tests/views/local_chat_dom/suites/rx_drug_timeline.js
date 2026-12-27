@@ -770,7 +770,7 @@ async function checkPrescriptionSaveReachesTheTimelineWhileAnEditorIsOpen() {
     const held = document.createElement("textarea");
     section.querySelector(".hc-section-body").append(held);
     h.run("trackEditor")(held, true, "合成の編集");
-    await button(section, "＋ 処方を受け付ける").onclick(); await settle();
+    await button(section, "手入力").onclick(); await settle();
     const form = section.querySelector(".rx-workspace");
     h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
     h.type(form, "合成医院", form.querySelector('[name="institution"]'));
@@ -802,7 +802,7 @@ async function checkNotebookRegistrationReachesTheTimeline() {
     const section = h.run("rxHistory")(1, () => true, () => {heard += 1;});
     document.body.append(section);
     await settle();
-    button(section, "お薬手帳・処方箋のQR").onclick();
+    button(section, "QRを読む").onclick();
     onDraft(document.createElement("div"), [], () => {}, () => true);
     await afterSave({patient_id: 1, prescription_id: 50});
     await settle();
@@ -1367,7 +1367,11 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
       };
       const chart = dtHarness([data, () => afterSwitch(reply), () => Promise.resolve(reply)]);
       try {
-        const page = Object.assign(document.createElement("div"), {reloadForActor: () => sandbox.showHcPatient(1, "edit")});
+        let reloaded = 0;
+        const page = Object.assign(document.createElement("div"), {reloadForActor() {
+          assert.equal(sandbox.hasEditors(page), false);
+          reloaded++;
+        }});
         Object.assign(model, {page, mode: "patients"});
         // The fake DOM's classList.add does not update the className used by querySelectorAll.
         assert.ok(chart.box.classList.contains("actor-restricted"));
@@ -1404,16 +1408,23 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
             assert.equal(visit.value, "11", "the first decision has not committed the switch yet");
             return true;
           }
-          assert.equal(model.actor, 2);
-          assert.equal(visit.value, "", "expire the read before the second decision");
+          assert.equal(model.actor, 1, "the earlier operator still owns the late copy");
+          assert.equal(visit.value, "11", "a second decision may still cancel the switch");
           return false;
         });
         await select("2");
         assert.equal(editor.reviews.length, count + 2);
         assert.ok(sandbox.hasEditors(entry));
+        assert.equal(model.actor, 1);
+        assert.equal(reloaded, 0);
+        assert.equal(visit.value, "11");
+        editor.review(() => true);
+        await select("2");
+        assert.equal(model.actor, 2);
+        assert.equal(reloaded, 1);
+        assert.equal(visit.value, "", "expire the read after the operator change");
         if (!firstChoice) {
           other.remove();
-          editor.review(() => true);
           await button(entry, "内容").onclick();
           await select("1");
           visit.focus();

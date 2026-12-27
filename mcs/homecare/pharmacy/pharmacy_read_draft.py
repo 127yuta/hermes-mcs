@@ -6,20 +6,20 @@ DB・設定・時計に依存しない。照合に要る値（台帳の患者・
 時点・回数は推定しない。読んだ患者の情報は照合だけに使い、結果には載せない。
 
 ``checks`` の種類: ``patient``・``unknown``（版の表に無いレコードの件数）・``form``・``usage``・``quantity``・``drug``・
-``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``unit``・``amount``・``comment``・``institution``・
-``department``・``prescriber``。明細のものは ``line``、RP のものは ``rp`` を持つ。
+``drug_conflict``・``drug_candidate``・``drug_name``・``material``・``amount``・``comment``・``institution``・
+``department``・``prescriber``・``creator_unavailable``・``not_transcribed``。明細のものは ``line``、RP のものは ``rp`` を持つ。
 """
 from __future__ import annotations
 
 import re
 import unicodedata
 
-from drug_catalog import preserve_number_gaps
+from drug_catalog import exact_name_key, preserve_number_gaps
 import pharmacy_dosage as dosage
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
-from pharmacy_techo import FORMS as TECHO_FORMS
+from pharmacy_techo import FORMS as TECHO_FORMS, PREFECTURES
 import pharmacy_usage_master as master
 
 # 別表 4 の剤形 → 台帳の剤形（pharmacy_directions.FORMS）。浸煎・湯（6・7）は扱いを決めていないので当てない。
@@ -32,8 +32,8 @@ _FIXED_UNIT = "調剤"
 _KATAKANA = str.maketrans({i: i - 0x60 for i in range(0x30A1, 0x30F7)})
 # 薬名の表記の揺れ: 長音・ハイフン・ダッシュの類は 1 つにそろえる。「」で囲んだ屋号は分けて比べる（_same_drug）。
 _DASHES = str.maketrans({char: "-" for char in "ー－‐‑‒–—―−ｰ"})
-_MAKER = re.compile(r"「[^「」]*」")
-# 規格の数と単位（幅・空白・大文字小文字はそろえてから読む）。名前の言葉の違いは比べない。
+_MAKER = re.compile(r"「[^「」]+」\Z")
+# 薬名全体を照合した上で、規格や配合順の違いと名前の違いを区別して知らせる。
 _STRENGTH = re.compile(r"([0-9]+(?:\.[0-9]+)?)(万単位|単位|mg|μg|ug|mcg|g|ml|l|%|iu|meq|mmol|cm|mm)?")
 _TEXT_LIMITS = {"institution": 100, "department": 60, "prescriber": 60}
 # 検索用ファイルの薬価基準コードと文字どおりに比べる種別（24-104 表 3-20・26-101 表3-39）。規約はこれらと
@@ -55,7 +55,7 @@ def _name_key(text):
 
 def _drug_key(name):
     """薬名を比べる形（「」の屋号を除いた名前, 屋号）。幅・空白・大文字小文字・かなの表記・長音やハイフンをそろえる。"""
-    folded = preserve_number_gaps(name or "").translate(_DASHES)
+    folded = preserve_number_gaps(name or "").rstrip().translate(_DASHES)
     return (_name_key(_MAKER.sub("", folded)).casefold(),
             _name_key("".join(_MAKER.findall(folded))).casefold())
 
@@ -75,12 +75,18 @@ def _same_name(read, ledger):
     """漢字の氏名が両方にあれば漢字だけで比べる。どちらかがカナだけ（表 3-10: 外字を含む氏名は全部カナで記録
     する）なら、カナ同士で比べる。比べる値が無ければ None。"""
     read_name, ledger_name = read.get("name") or "", ledger.get("name") or ""
+    # 代用記号に当たる文字は比較できない。別の照合項目（生年月日等）の矛盾は引き続き調べる。
+    if any(c in "■□〓�" for text in (read_name, ledger_name) for c in text):
+        return None
     if read_name and ledger_name and not _kana_only(read_name) and not _kana_only(ledger_name):
-        return _name_key(read_name) == _name_key(ledger_name)
+        # 薬名用の NFKC は一部の互換漢字を同字にしてしまう。漢字は異体字を保って空白だけを除く。
+        return "".join(read_name.split()) == "".join(ledger_name.split())
     # 読んだ側・台帳の側のカナ（氏名がカナだけならそれも）が、どれも同じときだけ合う。どれかが違えば合わない
     # （氏名とカナの欄が食い違うデータを、どちらかが合えばよいとは扱わない）。
     read_kana = {_name_key(read.get("kana")), _name_key(read_name) if _kana_only(read_name) else ""} - {""}
     ledger_kana = {_name_key(ledger.get("kana")), _name_key(ledger_name) if _kana_only(ledger_name) else ""} - {""}
+    if any(c in "■□〓�" for text in read_kana | ledger_kana for c in text):
+        return None
     return len(read_kana | ledger_kana) == 1 if read_kana and ledger_kana else None
 
 
@@ -95,9 +101,11 @@ def patient_match(read, ledger) -> tuple:
     results = {"name": _same_name(read, ledger)}
     if read.get("birth_date") and ledger.get("birth_date"):
         birth = read["birth_date"]
-        if not ledger["birth_date"].startswith(birth):
+        known = ledger["birth_date"]
+        width = min(len(known), len(birth))
+        if birth[:width] != known[:width]:
             results["birth_date"] = False
-        elif len(birth) == 10:
+        elif width == 10:
             results["birth_date"] = True
     differs = tuple(key for key, same in results.items() if same is False)
     if differs:
@@ -107,12 +115,31 @@ def patient_match(read, ledger) -> tuple:
 
 def own_code(setting):
     """設定の 10 桁（都道府県 2・点数表 1・薬局コード 7）。形が違えば未設定と同じに扱う。"""
-    return setting if isinstance(setting, str) and re.fullmatch(r"[0-9]{2}4[0-9]{7}", setting) else None
+    return setting if (isinstance(setting, str) and setting[:2] in PREFECTURES
+                       and re.fullmatch(r"[0-9]{2}4[0-9]{7}", setting)) else None
 
 
-def _is_own(pharmacy, code):
-    return bool(pharmacy and code and (pharmacy["prefecture"], pharmacy["table"], pharmacy["code"])
-                == (code[:2], code[2], code[3:]))
+def _source_block(rx, code):
+    """出力区分 1 の処方を採用できない理由。調剤した薬局だけを照合し、処方元では代用しない。"""
+    if rx["creator_verified"] is False:
+        return "creator_unverified"
+    pharmacy = rx["pharmacy"]
+    if pharmacy and pharmacy["table"] in ("1", "3"):
+        return "in_hospital"
+    if not pharmacy or not pharmacy["code"]:
+        return "pharmacy_unverified"
+    if (pharmacy["prefecture"], pharmacy["table"], pharmacy["code"]) != (code[:2], code[2], code[3:]):
+        return "not_own_pharmacy"
+    return None
+
+
+def for_lookup(parsed, institution_code):
+    """不採用の手帳の薬名・用法は検索に使わない。元の処方の並びは読取キーと採否の表示に残す。"""
+    if parsed.get("format") == "rx":
+        return parsed
+    code = own_code(institution_code)
+    return {"prescriptions": [rx for rx in parsed["prescriptions"]
+                              if code and parsed["output_class"] == "1" and not _source_block(rx, code)]}
 
 
 def receipt_codes(parsed) -> set:
@@ -131,68 +158,109 @@ def candidate_queries(parsed) -> tuple[set, set]:
             if (block["usage"] or {}).get("form") == "9":
                 continue
             for drug in block["drugs"]:
-                if drug["code_type"] in CANDIDATE_CODE_TYPES and drug["name"]:
-                    names.add(drug["name"])
-                    if drug["code_type"] in PRICE_CODE_TYPES and drug["code"]:
+                if drug["code_type"] in PRICE_CODE_TYPES:
+                    if drug["code"]:
                         codes.add(drug["code"])
+                elif drug["code_type"] in CANDIDATE_CODE_TYPES and drug["name"]:
+                    names.add(drug["name"])
     return codes, names
 
 
 def _candidate(drug, candidates):
-    """1 件に決まった候補の（品目のコード, 品目, 決め手）。コードが先、決まらなければ名前。"""
+    """種別ごとに許される一つの根拠で探す。薬価基準コードが合わない時は名前で代用しない。"""
     if drug["code_type"] not in CANDIDATE_CODE_TYPES:
         return None
-    found = (candidates.get("code") or {}).get(drug["code"]) if drug["code_type"] in PRICE_CODE_TYPES else None
-    if found is not None:
-        return (*found, "code")
-    found = (candidates.get("name") or {}).get(drug["name"])
-    return (*found, "name") if found is not None else None
+    basis = "code" if drug["code_type"] in PRICE_CODE_TYPES else "name"
+    key = drug[basis]
+    found = key and candidates.get(basis, {}).get(key)
+    return (*found, basis) if found else None
 
 
-def _usage(block, form, mappings):
-    """正式名と文字どおり 1 件に一致するか、人が結んだ対応。剤形に合わない用法は当てない。"""
-    text = (block["usage"] or {}).get("name") or ""
+def usage_rules(usage, source=None):
+    """手帳と紙の剤形を台帳の区分にそろえる。原本に明示された回数とコードだけを保持する。"""
+    return (FORMS.get(usage.get("form"), ""), int(usage["frequency"]) if usage.get("frequency") else None,
+            (source if source is not None else usage).get("code"))
+
+
+def usage_conflict(entry, form, per_day, code):
+    """読み取りと、人の選択を次回用に覚える時に、同じ元の条件と照合する。"""
+    if not form or form not in entry["forms"]:
+        return "form"
+    if per_day and (entry["per_day"] not in (None, per_day) or entry["variable"]
+                    or entry["as_needed"] or (entry["specify_count"] and per_day <= 10)):
+        return "frequency"
+    if code and code != entry["code"]:
+        return "code"
+    return None
+
+
+def _usage(text, form, per_day, code, mappings):
+    """正式名の一意一致か、職員が結んだ対応。異なる体系のコードだけで用法を引かない。"""
     found, source = master.official_name(text), "name"
     if found is None and text in mappings:
         found, source = master.get(mappings[text]["code"]), "mapping"
-    if found is None or not form or form not in found["forms"]:
-        return None, None
-    return found, source
+    if found is None:
+        return None, None, None
+    reason = usage_conflict(found, form, per_day, code)
+    return (None, None, reason) if reason else (found, source, None)
 
 
 def _strengths(name):
-    folded = "".join(preserve_number_gaps(name or "").lower().split())
-    return [(number.rstrip("0").rstrip(".") if "." in number else number.lstrip("0") or "0", unit)
-            for number, unit in _STRENGTH.findall(folded)]
+    folded = "".join(preserve_number_gaps(name or "").casefold().split())
+    return _STRENGTH.findall(folded)
+
+
+def _conflict(drug, form, item, basis, unit):
+    name, listed = drug["name"], item["name"]
+    if name:
+        if _strengths(name) != _strengths(listed):
+            return "strength"
+        if not _same_drug(name, listed) or (basis == "name" and exact_name_key(name) != exact_name_key(listed)):
+            return "name"
+    # 手帳08の一般名は矛盾を検出するためだけに使い、調剤銘柄を探す名前にはしない。
+    if (drug.get("generic_name") and item.get("generic_name")
+            and exact_name_key(drug["generic_name"]) != exact_name_key(item["generic_name"])):
+        return "generic_name"
+    if (not unit or not drug["unit"]
+            or unicodedata.normalize("NFKC", unit) != unicodedata.normalize("NFKC", drug["unit"])):
+        return "unit"
+    if products.form_conflicts(form, item):
+        return "form"
+    return None
 
 
 def _drug(drug, form, known, excluded, candidates):
-    """コードが合い、規格の数と単位も読んだ表示と同じ薬だけをマスターの名前にする。
-
-    合わない薬は空欄にし、読んだ表示は注意にだけ出す。規格が違えば、読んだ表示とマスターの名前の両方を出す。
-    レセプト電算コードでない薬（厚労省・YJ・HOT・コードなし）は、``candidates`` で 1 件に決まった品目を候補として
-    入れ、必ず注意（``drug_candidate``）に出す。材料（台帳の剤形 6）は材料のマスターと照合していないので、
-    コードがあっても当てない。戻り値は（明細の薬の欄, 処方の単位, 注意の種類, マスターの名前, 決め手）。"""
+    """正式品目と単位、欄の注意を返す。候補の根拠と原本の他の欄が食い違えば選択を残さない。"""
     blank = {"drug_name": "", "code_system": "", "drug_code": ""}
-    if form == "6":
-        return blank, None, "material", None, None
+    original = {"read": drug["name"], "code_type": drug["code_type"], "code": drug["code"] or ""}
+    if form == "6" or drug["code_type"] == "material":
+        return blank, None, {"kind": "material", **original}
+    if drug["code_type"] == "generic" or (drug["name"] or "").startswith(("【般】", "【一般名】")):
+        return blank, None, {"kind": "drug", **original, "unit": drug["unit"], "reason": "generic"}
     if drug["code_type"] == "receipt":
-        code, basis = drug["code"], None
-        item = known.get(code) if code and code not in excluded else None
+        code, item, basis = drug["code"], known.get(drug["code"]), None
     else:
         code, item, basis = _candidate(drug, candidates) or (None, None, None)
-        if code in excluded:
-            item = None
-    if item is None:
-        return blank, None, "drug", None, None
-    if (drug["name"] or drug["code_type"] != "receipt") and _strengths(drug["name"]) != _strengths(item["name"]):
-        return blank, None, "drug_conflict", item["name"], None
+    if code and (code in excluded or not products.valid_product_code("mhlw_medicine", code)):
+        return blank, None, {"kind": "drug", **original, "unit": drug["unit"], "reason": "excluded"}
+    if not code or not item or not item.get("name") or item.get("code", code) != code:
+        return blank, None, {"kind": "drug", **original}
+    unit = products.prescription_unit(code, item.get("unit"))
+    original["master"] = item["name"]
+    reason = _conflict(drug, form, item, basis, unit)
+    if reason:
+        if reason == "generic_name":
+            original.update(generic_name=drug["generic_name"], master_generic_name=item["generic_name"])
+        return blank, None, {"kind": "drug_conflict", **original, "reason": reason,
+                             "unit": drug["unit"], "master_unit": unit}
     line = {"drug_name": item["name"], "code_system": "mhlw_medicine", "drug_code": code,
             "selection_digest": products.selection_digest("mhlw_medicine", code, item)}
-    # 規格が同じでも名前が違えば、明細は入れたまま読んだ名前とマスターの名前の両方を注意に出す。
-    problem = ("drug_candidate" if basis else None if (drug["name"] and _same_drug(drug["name"], item["name"]))
-               else "drug_name")
-    return line, products.prescription_unit(code, item.get("unit")), problem, item["name"], basis
+    check = None
+    if basis:
+        check = {"kind": "drug_candidate", **original, "basis": basis}
+    elif not drug["name"]:
+        check = {"kind": "drug_name", **original}
+    return line, unit, check
 
 
 def _quantity(usage):
@@ -221,22 +289,19 @@ def _comment(parts):
     return "、".join(part for part in parts if part)
 
 
-def _draft(rx, known, excluded, mappings, notes, candidates=None):
+def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=()):
     lines, checks = [], [*notes]
     units = {}
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
-        form = FORMS.get(usage.get("form") or "", "")
+        form, per_day, code = usage_rules(usage, source_rps[number - 1] if source_rps else None)
         if not form:
             checks.append({"kind": "form", "rp": number, "read": usage.get("form") or "",
                            **({"name": usage["form_name"]} if usage.get("form_name") else {})})
-        entry, source = _usage(block, form, mappings)
-        per_day = int(usage["frequency"]) if usage.get("frequency") else None
-        if per_day and entry and (entry["per_day"] not in (None, per_day) or entry["variable"]
-                                  or entry["as_needed"] or (entry["specify_count"] and per_day <= 10)):
-            entry, source = None, None
-        checks.append({"kind": "usage", "rp": number, "read": usage.get("name") or "", "source": source,
-                       **({"per_day": per_day} if per_day else {})})
+        text = usage.get("name") or ""
+        entry, source, reason = _usage(text, form, per_day, code, mappings)
+        checks.append({"kind": "usage", "rp": number, "read": text, "source": source,
+                       **({"per_day": per_day} if per_day else {}), **({"reason": reason} if reason else {})})
         quantity_field, quantity, quantity_read = _quantity(usage)
         if quantity_read is not None:
             # 単位や値が表 3-23 に合わない数は意味が分からないので入れない。
@@ -245,27 +310,22 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
         fixed_mismatch = (usage.get("form") in TECHO_FORMS and usage.get("form") not in _QUANTITY
                           and usage.get("form") not in _UNDECIDED and quantity_read is not None)
         for index, drug in enumerate(block["drugs"]):
-            fields, unit, problem, master_name, basis = _drug(drug, form, known, excluded, candidates or {})
+            fields, unit, check = _drug(drug, form, known, excluded, candidates or {})
             position = len(lines) + 1
-            if problem in ("drug_conflict", "drug_name"):
-                checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name})
-            elif problem == "drug_candidate":
-                checks.append({"kind": problem, "line": position, "read": drug["name"], "master": master_name,
-                               "code_type": drug["code_type"], "code": drug["code"] or "", "basis": basis})
-            elif problem:
-                checks.append({"kind": problem, "line": position, "read": drug["name"],
-                               "code_type": drug["code_type"], "code": drug["code"] or ""})
-            if unit and unicodedata.normalize("NFKC", unit) != unicodedata.normalize("NFKC", drug["unit"] or ""):
-                checks.append({"kind": "unit", "line": position, "read": drug["unit"]})
+            if check:
+                checks.append({**check, "line": position})
             if unit:
                 units[str(position)] = unit
             if not drug["amount"]:
                 amount = ""
                 checks.append({"kind": "amount", "line": position})
+            elif usage.get("form") in _UNDECIDED:
+                amount = ""
+                checks.append({"kind": "amount", "line": position, "read": dosage.with_unit(drug["amount"], drug["unit"])})
             elif fixed_mismatch:
                 amount = ""
                 checks.append({"kind": "amount", "line": position,
-                               "read": f"{dosage.with_unit(drug['amount'], drug['unit'])} × {quantity_read} ＝ 総量を入力してください"})
+                               "read": f"{dosage.with_unit(drug['amount'], drug['unit'])}（原本で全量を確認してください）"})
             else:
                 amount = drug["amount"]
             comment = _comment([*drug["supplements"], *(usage.get("supplements", []) if index == 0 else [])])
@@ -280,8 +340,8 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None):
                           "days": quantity if quantity_field == "days" else None,
                           "times": quantity if quantity_field == "times" else None,
                           "comment": comment})
-    # 交付日はコードに無い（#1429）。調剤した日を初期値に置き、画面が処方日のそばでそのことを知らせる。
-    record = {"issued_on": rx["dispensed_on"], "prescription_kind": "",
+    # 手帳の 5 は調剤日だけを表す。紙の処方箋は呼出元で 51 の交付日を入れる。
+    record = {"issued_on": "", "prescription_kind": "",
               "institution": (rx["institution"] or {}).get("name") or "",
               "department": rx["department"] or "", "prescriber": rx["prescriber"] or "",
               "lines": lines, "product_units": units}
@@ -313,15 +373,19 @@ def build(parsed, patient, institution_code, known, mappings, excluded=frozenset
     elif parsed["output_class"] != "1":
         # 表 3-9 出力区分 2 は患者等が渡すデータで、この薬局が調剤した記録ではない（併用薬の扱いは #718）。
         result["blocked"] = "not_dispensed_here"
-    elif code is None:
+    elif code is None and parsed["prescriptions"]:
         result["blocked"] = "institution_code_unset"
     if result["blocked"]:
         return result
     for rx in parsed["prescriptions"]:
-        if not _is_own(rx["pharmacy"], code):
-            result["drafts"].append({"record": None, "checks": [], "blocked": "not_own_pharmacy"})
+        blocked = _source_block(rx, code)
+        if blocked:
+            result["drafts"].append({"record": None, "checks": [], "blocked": blocked})
             continue
-        record, checks = _draft(rx, known, excluded, mappings, notes, candidates)
+        source_notes = [{"kind": "creator_unavailable"}] if rx["creator_verified"] is None else []
+        source_notes.extend({"kind": "not_transcribed", "record": number, "count": count}
+                            for number, count in rx["omitted"].items())
+        record, checks = _draft(rx, known, excluded, mappings, [*notes, *source_notes], candidates)
         if len(record["lines"]) > prescriptions.MAX_LINES or len(rx["rps"]) > rp.MAX_RP:
             result["drafts"].append({"record": None, "checks": [], "blocked": "too_many_lines"})
         else:

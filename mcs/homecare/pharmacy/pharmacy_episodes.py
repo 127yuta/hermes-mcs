@@ -102,24 +102,28 @@ def visit_progress(db, visit_ids):
     return progress_index(db, visit_ids)[0]
 
 
-def progress_index(db, visit_ids):
-    """Read public progress and its private episode references together, once per visible set."""
+def progress_index(db, visit_ids, *, rows=None):
+    """Expose progress only for visible visits, even if the read also covered historical episodes."""
     if not visit_ids:
         return {}, {}
-    marks, params = in_values(visit_ids)
-    kinds = ",".join("?" * len(EPISODE_KINDS))
+    visible = set(visit_ids)
+    if rows is None:
+        marks, params = in_values(visible)
+        rows = db.execute(
+            "SELECT v.visit_id,v.kind,e.episode_id,e.phase,e.departed_at,e.onsite_at,e.version AS episode_version "
+            "FROM visits v LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
+            f"WHERE v.visit_id IN ({marks})", params)
     progress, episodes = {}, {}
-    for row in db.execute(
-        "SELECT v.visit_id,e.episode_id,e.phase,e.departed_at,e.onsite_at,e.version FROM visits v "
-        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
-        f"WHERE v.visit_id IN ({marks}) AND (e.episode_id IS NOT NULL OR v.kind IN ({kinds}))",
-        (*params, *EPISODE_KINDS)):
+    for row in rows:
         vid = row["visit_id"]
-        if row["episode_id"] is None:
-            progress[vid] = None
-        else:
-            progress[vid] = {key: row[key] for key in ("phase", "departed_at", "onsite_at", "version")}
+        if vid not in visible:
+            continue
+        if row["episode_id"] is not None:
+            progress[vid] = dict(phase=row["phase"], departed_at=row["departed_at"], onsite_at=row["onsite_at"],
+                                 version=row["episode_version"])
             episodes[vid] = row["episode_id"]
+        elif row["kind"] in EPISODE_KINDS:
+            progress[vid] = None
     return progress, episodes
 
 
@@ -291,11 +295,28 @@ def open_phase_work(db, episode_id, phase, *, actor):
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
 
 
-def _entry_waiting(db, visit_id):
+def entry_receipts(db, visit_id, patient_id):
+    """Keep the recorded link for history, but count only a current prescription as entered."""
+    return db.execute(
+        "SELECT r.receipt_id,x.prescription_id FROM pharmacy_rx_receipts r "
+        "LEFT JOIN pharmacy_prescriptions x ON x.prescription_id=r.prescription_id "
+        "AND x.patient_id=r.patient_id AND x.voided_at IS NULL "
+        "WHERE r.visit_id=? AND r.patient_id=? AND r.cancelled_at IS NULL ORDER BY r.receipt_id",
+        (visit_id, patient_id)).fetchall()
+
+
+def _entry_waiting(db, visit_id, patient_id):
     """No active receipt yet leaves entry work undecided, including cancellation of the only receipt."""
-    received, linked = db.execute("SELECT count(*),count(prescription_id) FROM pharmacy_rx_receipts "
-                                  "WHERE visit_id=? AND cancelled_at IS NULL", (visit_id,)).fetchone()
-    return linked < received if received else None
+    rows = entry_receipts(db, visit_id, patient_id)
+    return any(rx is None for _, rx in rows) if rows else None
+
+
+def settle_prescription_entries(db, prescription_id, *, actor):
+    """Voiding or restoring a prescription can affect several receipts across visits."""
+    visits = db.execute("SELECT DISTINCT visit_id FROM pharmacy_rx_receipts WHERE prescription_id=? "
+                        "AND visit_id IS NOT NULL AND cancelled_at IS NULL", (prescription_id,)).fetchall()
+    for visit, in visits:
+        settle_entry_work(db, visit, actor=actor)
 
 
 def settle_entry_work(db, visit_id, *, actor):
@@ -308,14 +329,14 @@ def settle_entry_work(db, visit_id, *, actor):
         raise RuntimeError("work item write outside transaction")
     if visit_id is None:
         return
-    waiting = _entry_waiting(db, visit_id)
-    if waiting is None:
-        return
     kinds = ",".join("?" * len(EPISODE_KINDS))
-    row = db.execute("SELECT e.episode_id,e.phase FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+    row = db.execute("SELECT e.episode_id,e.phase,e.patient_id FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
                      f"WHERE e.visit_id=? AND e.phase!='cancelled' AND v.status!='cancelled' AND v.kind IN ({kinds})",
                      (visit_id, *EPISODE_KINDS)).fetchone()
     if row is None:
+        return
+    waiting = _entry_waiting(db, visit_id, row["patient_id"])
+    if waiting is None:
         return
     entries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE episode_id=? AND kind='entry' "
                          "ORDER BY work_item_id", (row["episode_id"],)).fetchall()
@@ -388,7 +409,7 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
     if to_phase == "visit_finished":
         _finish_visit(db, registry, before["visit_id"], actor=actor, values=values)
     # A receipt and its prescription may both have arrived before departure.
-    if to_phase != "departed" or _entry_waiting(db, before["visit_id"]) is not False:
+    if to_phase != "departed" or _entry_waiting(db, before["visit_id"], before["patient_id"]) is not False:
         open_phase_work(db, episode_id, to_phase, actor=actor)
     if to_phase == "cancelled":
         for row in db.execute("SELECT work_item_id FROM pharmacy_work_items WHERE episode_id=? AND status IN (?,?,?)"

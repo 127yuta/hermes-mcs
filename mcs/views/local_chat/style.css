@@ -318,6 +318,16 @@ button.chip:hover { filter: brightness(.96); }
 .review-reason .field-problem { color: var(--danger); }
 .review-actions { display: flex; justify-content: end; gap: var(--space-10); flex-wrap: wrap; }
 .review-actions button { min-height: var(--size-44); white-space: normal; text-wrap: balance; }
+.action-review.review-paged form { height: var(--review-space); }
+.review-paged .review-content { position: relative; }
+.review-pages {
+  position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start; gap: var(--space-8); min-width: 0;
+}
+.review-pages .button { min-height: var(--size-44); }
+.review-pages .tabs { scroll-padding-inline: 0; scrollbar-width: none; }
+.review-pages .tab { scroll-margin: 0; }
+.review-compact-tabs .tab { flex-basis: 100%; }
 @container review (max-width: 18rem) {
   .action-review .kv { grid-template-columns: minmax(0, 1fr); gap: var(--space-10); }
   .action-review .kv > div { display: grid; gap: var(--space-2); }

@@ -32,6 +32,19 @@ function documentFacts(record, number = record.confirmed_version) {
 const outputBody = version => ({id: version.document_id, confirmed_version: version.confirmed_version,
   expected_version: version.version, expected_digest: version.digest});
 
+function documentDeliveryProblem(error) {
+  return documentReview.failure(error, documentProblem(error));
+}
+
+function documentPrintPreview(title, trigger, versions, checks) {
+  const current = careScopeGuard(), {view, patient} = hc, level = hc.meta?.write_level;
+  const valid = () => current() && hc.view === view && hc.patient === patient && trigger.isConnected &&
+    canWriteNonclinical() && hc.meta?.write_level === level && !!hc.actor && versions.every(v => scopeAllowsPatient(v.patient_id));
+  const sheet = showPrintPreview(title, trigger, ...versions.map(v => documentPaper(v)));
+  sheet?.requirePrintCheck?.(async () => valid() && await documentReview.stillCurrent(versions, checks) && valid());
+  return sheet;
+}
+
 // 「印刷内容を確認」: reads the latest confirmed version, shows all of it, records the output and opens the paper of
 // exactly the version recorded. A version that changed in between is not printed.
 function documentPrint(record, {closed, read = params => api("hc/document-version", params)} = {}) {
@@ -50,16 +63,16 @@ function documentPrint(record, {closed, read = params => api("hc/document-versio
   print.onclick = () => action.submit(async () => {
     const version = await readVersion();
     if (!version) return {notice: DOCUMENT_CHANGED, stale: true};
-    return prepare(version, {op: "document.output", body: documentOutputRequest("document.output", outputBody(version)),
+    return prepare(version, check => ({op: "document.output", body: documentOutputRequest("document.output", outputBody(version)),
       review: {title: "この内容を印刷しますか", fields: documentFacts(version), controls: [documentPaper(version)],
         description: DOCUMENT_PRINT_NOTE, accept: "記録して印刷画面へ"},
-      progress: "出力を記録しています…", failure: documentProblem, isStale: documentOutputStale,
+      progress: "出力を記録しています…", failure: documentDeliveryProblem, isStale: documentOutputStale,
       staleNotice: "出力の記録と確定版を確認するため、画面を更新してください。",
       verify: ({record: printed}) => documentPrinted(version, printed),
       onResult: ({record: printed}) => {
-        const sheet = showPrintPreview(documentPaperTitle(printed), print, documentPaper(printed));
+        const sheet = documentPrintPreview(documentPaperTitle(printed), print, [printed], [check]);
         if (closed) sheet?.addEventListener?.("close", () => closed());
-      }});
+      }}));
   }, {guard: patientWriteGuard(record.patient_id)});
   action.controls.append(print, el("p", DOCUMENT_PRINT_NOTE, "hc-quiet"));
   return action.box;
@@ -84,12 +97,12 @@ function documentBundlePrint(rows, {load, read = api, closed = null}) {
           documentPaperTitle(version), [documentRecipientText(version.header?.recipient), `確定 第${version.confirmed_version}版`,
             `文書 ${version.document_id}`].filter(Boolean).join(" ・ ")])],
         description: DOCUMENT_PRINT_NOTE + "文書ごとに新しいページから印刷します。", accept: "記録して印刷画面へ"},
-        progress: "出力を記録しています…", failure: documentProblem, isStale: documentOutputStale,
+        progress: "出力を記録しています…", failure: documentDeliveryProblem, isStale: documentOutputStale,
         staleNotice: "出力の記録と確定版を確認するため、画面を更新してください。",
         verify: ({records}) => Array.isArray(records) && records.length === versions.length &&
           records.every((printed, index) => documentPrinted(versions[index], printed)),
         onResult: ({records}) => {
-          const sheet = showPrintPreview(`文書 ${records.length}件`, print, ...records.map(printed => documentPaper(printed)));
+          const sheet = documentPrintPreview(`文書 ${records.length}件`, print, records, checks);
           if (closed) sheet?.addEventListener?.("close", closed);
         }};
     });
@@ -268,7 +281,7 @@ function documentProvisionForm(record, version, data, {readVersion, onChanged}) 
           fields: [...documentFacts(sent), ["方法", data.methods[values.method]],
           ["渡した日", longDay(values.provided_on)], ["メモ", values.note || "なし"]],
         description: "記録は上書きできません。誤って記録したときは、一覧から打ち消せます。", accept: "提供を記録"},
-        failure: documentProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
+        failure: documentDeliveryProblem, clearDraft: cleared, saved: "提供したことを記録しました。",
         staleAction: "確定版の表示を更新する",
         staleNotice: "今回は記録を追加していません。「確定版の表示を更新する」を押してください。入力は残ります。"};
     }, {guard: patientWriteGuard(record.patient_id)});

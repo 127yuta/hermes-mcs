@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問中に戻ったときに申し送りの確認状況を更新します",
+  "summary": "「終えたら」から「訪問中」へ戻ると、別の端末で完了した用件が未確認のまま残らないように、確認状況を読み直します。訪問前の同じ記録を同時に開いたときの重複した読取りも減らしました。",
+  "upgrade": "追加の操作は不要です。",
+  "details": ["最初の読取り中に完了した申し送りも、最新の確認一覧と照合します。", "訪問前の主要情報は、同じ操作者と閲覧範囲で同じ訪問の同じ版を読み込んでいる間だけ共有します。"],
+  "refs": ["mcs/views/local_chat/visit_run.js", "mcs/views/local_chat/pharmacy_onsite_checks.js", "mcs/views/local_chat/pharmacy_previsit.js"]
+}

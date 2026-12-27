@@ -1,10 +1,16 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {sandbox, document, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness} = require("../rx_support");
+const {sandbox, document, content, button, settle, listeners} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const fixture = require("../../../fixtures/rx_read_scan.json");
+const scanPath = "api/hc/pharmacy/prescription.scan";
+const send = (panel, size = 20) => {
+  const input = panel.querySelector("input");
+  input.files = [{size}];
+  return input.onchange();
+};
 
 async function checkScan() {
   const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
@@ -13,27 +19,24 @@ async function checkScan() {
     h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: false}}};
     const off = history();
     await settle();
-    assert.ok(button(off, "お薬手帳・処方箋のQR").hidden);
-    assert.ok(button(off, "＋ 処方を受け付ける"));
+    assert.ok(button(off, "QRを読む").hidden);
+    assert.ok(button(off, "手入力"));
     h.answers["hc/settings"].settings["pharmacy.read.enabled"].value = true;
     h.model.resident = false;
     const manual = history();
     await settle();
-    assert.ok(!button(manual, "お薬手帳・処方箋のQR") && button(manual, "＋ 処方を受け付ける"));
+    assert.ok(!button(manual, "QRを読む") && button(manual, "手入力"));
     h.model.resident = true;
     const on = history();
     await settle();
-    assert.ok(!button(on, "お薬手帳・処方箋のQR").hidden);
+    assert.ok(!button(on, "QRを読む").hidden);
     const calls = [], drafts = [];
     const open = () => h.run("openScan")(1, (_, rows) => drafts.push(rows), () => true, () => {});
-    const send = (panel, size = 20) => {
-      const input = panel.querySelector("input");
-      input.files = [{size}];
-      return input.onchange();
-    };
     let answer = fixture.waiting;
     sandbox.csrfPost = async (path, body, csrf, options) => {
       calls.push({path, body, options});
+      if (path === scanPath + "-start") return {ok: true, data: {ok: true}};
+      if (path === scanPath + "-discard") return {ok: true, data: {}};
       return {ok: true, data: await answer};
     };
     sandbox.navigator = {mediaDevices: {getUserMedia: async () => {throw new Error("refused");}}};
@@ -60,8 +63,19 @@ async function checkScan() {
     await send(panel);
     assert.equal(calls[1].options.scanId, fixture.waiting.scan_id);
     assert.equal(calls.length, 2);
-    assert.deepEqual(drafts[0], fixture.complete.drafts);
+    assert.equal(drafts.length, 0);
+    assert.match(content(panel), /この写真で検出1個.*処方1件・RP2・薬品3行/);
+    const enter = button(panel, "処方入力へ");
+    assert.equal(document.activeElement, enter);
+    await enter.onclick();
+    assert.deepEqual(JSON.parse(JSON.stringify(drafts[0])), fixture.complete.drafts);
     assert.equal(drafts.length, 1);
+    assert.equal(calls[2].path, scanPath + "-start");
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[2].body)), {patient_id: 1, scan_id: fixture.waiting.scan_id,
+      read_ids: fixture.complete.drafts.map(d => d.read_id)});
+    await send(panel);
+    await enter.onclick();
+    assert.equal(calls.length, 3, "no photo can replace the editor");
     await button(panel, "やめる").onclick();
     assert.ok(calls.at(-1).path.endsWith("scan-discard"));
     const refused = open();
@@ -71,10 +85,34 @@ async function checkScan() {
     assert.doesNotMatch(content(refused), /氏名/);
     refused.leave();
     const tailOnly = open();
-    answer = {scan_id: "SyntheticScan000000000000000005", missing: [], needs_head: true, ignored: 0, unreadable: 0,
-      blocked: null, patient: null, mismatch: [], drafts: []};
+    answer = {...fixture.head, missing: [1]};
     await send(tailOnly);
     assert.match(content(tailOnly), /先頭のコードを撮ってください/);
+    assert.doesNotMatch(content(tailOnly), /あと\d+個/);
+    answer = fixture.mixed;
+    await send(tailOnly);
+    assert.equal(calls.at(-1).options.scanId, fixture.head.scan_id);
+    assert.match(content(tailOnly), /読めなかったコード1個.*資料を分けて/);
+    for (const [reason, guidance] of [["unsupported_version", /この版.*手入力/], ["malformed", /内容.*原本/],
+      ["unreadable", /反射やぼけ/], ["too_large", /量を超え/], ["too_many_lines", /行数が上限/]]) {
+      answer = {...fixture.mixed, reason};
+      await send(tailOnly);
+      assert.equal(calls.at(-1).options.scanId, "");
+      assert.match(content(tailOnly), guidance);
+    }
+    answer = {...fixture.mixed, reason: "unrelated", ignored: 1, unreadable: 0, logical_count: 0, detected: 1};
+    await send(tailOnly);
+    assert.match(content(tailOnly), /対象外1個.*お薬手帳か処方箋/);
+    answer = {...answer, reason: "no_codes", ignored: 0, detected: 0};
+    await send(tailOnly);
+    assert.match(content(tailOnly), /コードが見つかりません/);
+    for (const stale of [fixture.head, fixture.waiting, fixture.mixed]) {
+      answer = {...stale, reason: undefined, drafts: fixture.complete.drafts};
+      await send(tailOnly);
+      assert.ok(calls.at(-1).path.endsWith("scan-discard"));
+      assert.equal(calls.at(-1).body.scan_id, stale.scan_id);
+      assert.equal(drafts.length, 1);
+    }
     tailOnly.leave();
     const card = document.createElement("section"), list = document.createElement("div"), done = open();
     card.className = "card";
@@ -121,11 +159,643 @@ async function checkScan() {
     // Neither setup nor scanning may save a prescription. Check both stubs through the late discard.
     assert.equal(h.created().length, 0);
     assert.equal(h.updated().length, 0);
-    const scanPath = "api/hc/pharmacy/prescription.scan";
     for (const {path, body, options} of calls) {
-      assert.equal(path, options?.binary ? scanPath : scanPath + "-discard", "scanning may only upload or discard");
+      if (path === scanPath + "-start") continue;
+      assert.equal(path, options?.binary ? scanPath : scanPath + "-discard", "scanning may only upload, start or discard");
       assert.ok(options?.binary ? body?.size > 0 : body?.scan_id, "expected an image or a scan to discard");
     }
   } finally {if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator; h.restore();}
 }
-module.exports = [whenPharmacy(collected("1429 checkScan", checkScan))];
+
+// Exercise the real upload and start boundary, including a lost start reply and a late upload.
+function scanHarness() {
+  const h = rxWorkspaceHarness(), calls = [], opened = [];
+  const panel = h.run("openScan")(1, (_, drafts) => opened.push(drafts), () => true, () => {});
+  const next = {scan: {ok: true, data: fixture.complete}, start: {ok: true, data: {ok: true}}};
+  sandbox.csrfPost = async (path, body, csrf, options) => {
+    calls.push({path, body: JSON.parse(JSON.stringify(body)), options});
+    if (path === scanPath) return next.scan;
+    if (path === scanPath + "-start") return next.start;
+    return {ok: true, data: {}};
+  };
+  const uploads = () => calls.filter(c => c.path === scanPath);
+  const starts = () => calls.filter(c => c.path === scanPath + "-start");
+  const discarded = () => calls.filter(c => c.path === scanPath + "-discard").map(c => c.body.scan_id);
+  const photo = data => {next.scan = {ok: true, data}; return send(panel);};
+  const restore = () => {panel.leave(); h.restore();};
+  return {panel, next, opened, uploads, starts, discarded, photo, restore, model: h.model};
+}
+
+async function checkScanStart() {
+  const {panel, next, opened, uploads, starts, discarded, photo, restore} = scanHarness();
+  const first = fixture.complete, base = first.drafts[0];
+  const repeated = {...base, record: {...base.record, prescriber: ""}, restore_prescriber: true, read_id: "new-id"};
+  const second = {...repeated, source_ref: "different-source", read_id: "second-id"};
+  const combined = {...first, drafts: [second, ...fixture.already_registered.drafts, repeated],
+    prescription_count: 3, rp_count: 6, line_count: 9};
+  try {
+    await photo(first);
+    await photo({...fixture.waiting, scan_id: first.scan_id, missing: [], missing_unknown: true});
+    assert.equal(uploads().at(-1).options.scanId, first.scan_id);
+    assert.doesNotMatch(content(panel.querySelector(".state-note")), /あと\d+個/);
+    assert.ok(button(panel, "処方入力へ").hidden);
+    await button(panel, "処方入力へ").onclick();
+    assert.equal(starts().length, 0);
+    await photo(combined);
+    assert.match(content(panel), /この写真で検出1個.*累計　処方3件・RP6・薬品9行/);
+    assert.match(content(panel), /登録済みの処方を開く/);
+    assert.deepEqual(uploads().map(c => c.options.scanId), ["", first.scan_id, first.scan_id]);
+    let resolve;
+    next.start = new Promise(done => {resolve = done;});
+    const enter = button(panel, "処方入力へ"), start = enter.onclick();
+    await enter.onclick();
+    await send(panel);
+    assert.equal(starts().length, 1);
+    assert.equal(opened.length, 0);
+    assert.equal(uploads().length, 3);
+    assert.deepEqual(starts()[0].body, {patient_id: 1, scan_id: first.scan_id, read_ids: ["second-id", "new-id"]});
+    resolve({ok: false, unknown: true, data: {}});
+    await start;
+    assert.equal(starts().length, 1);
+    assert.ok(button(panel, "続けて撮る").hidden && button(panel, "写真を選ぶ").hidden && button(panel, "別の紙を撮る").hidden);
+    assert.equal(document.activeElement, button(panel, "入力開始を再確認"));
+    await send(panel);
+    assert.equal(uploads().length, 3);
+    next.start = {ok: true, data: {ok: true}};
+    await enter.onclick();
+    assert.deepEqual(starts().map(c => c.body), [starts()[0].body, starts()[0].body]);
+    assert.equal(opened.length, 1);
+    assert.deepEqual(Array.from(opened[0], d => [d.read_id, d.record.prescriber]),
+      [["second-id", ""], ["new-id", base.record.prescriber]]);
+    assert.equal(repeated.record.prescriber, "", "restoring the name must not mutate the reply");
+    await send(panel);
+    await enter.onclick();
+    assert.equal(uploads().length, 3);
+    assert.equal(starts().length, 2);
+    panel.leave();
+    assert.deepEqual(discarded(), [first.scan_id]);
+  } finally {restore();}
+}
+
+async function checkScanReset() {
+  const first = fixture.complete, base = first.drafts[0];
+  for (const change of ["new-paper", "expiry", "different-id"]) {
+    const {panel, next, opened, starts, discarded, uploads, photo, restore} = scanHarness();
+    try {
+      await photo(first);
+      if (change === "new-paper") button(panel, "別の紙を撮る").onclick();
+      if (change === "expiry") {
+        next.start = {ok: false, data: {error: "scan_expired"}};
+        await button(panel, "処方入力へ").onclick();
+        assert.match(content(panel), /期限が切れました/);
+        assert.equal(starts().length, 1);
+        assert.equal(opened.length, 0);
+        next.start = {ok: true, data: {ok: true}};
+      }
+      const different = {...first, scan_id: "another-scan", drafts: [
+        {...base, restore_prescriber: true, record: {...base.record, prescriber: ""}}]};
+      await photo(different);
+      if (change === "different-id") {
+        assert.deepEqual(discarded(), [different.scan_id, first.scan_id]);
+        assert.ok(button(panel, "処方入力へ").hidden);
+        assert.equal(opened.length, 0);
+      } else {
+        assert.equal(uploads().at(-1).options.scanId, "");
+        assert.deepEqual(discarded(), [first.scan_id]);
+        await button(panel, "処方入力へ").onclick();
+        assert.equal(opened[0][0].record.prescriber, "", "never transfer prescribers to a new scan");
+      }
+    } finally {restore();}
+  }
+  for (const invalid of [{missing: [1]}, {needs_head: true}, {missing_unknown: true}, {unreadable: 1},
+    {reason: "mixed"}, {reason: undefined}, {drafts: [{...base, read_id: ""}]}]) {
+    const {panel, opened, starts, discarded, photo, restore} = scanHarness();
+    try {
+      await photo({...first, ...invalid});
+      const enter = button(panel, "処方入力へ");
+      assert.ok(enter.hidden);
+      await enter.onclick();
+      assert.equal(starts().length, 0);
+      assert.equal(opened.length, 0);
+      assert.deepEqual(discarded(), [first.scan_id]);
+    } finally {restore();}
+  }
+}
+
+async function checkScanLateResponse() {
+  const before = {hidden: document.hidden, listeners: new Set(listeners.visibilitychange)};
+  const changed = () => listeners.visibilitychange.filter(handler => !before.listeners.has(handler));
+  const hide = () => {
+    document.hidden = true;
+    for (const handler of changed()) handler();
+    document.hidden = false;
+  };
+  try {
+    for (const action of ["hidden", "cancel", "patient", "scope", "readOnly", "actor"]) {
+      const {model, panel, next, opened, starts, discarded, photo, restore} = scanHarness();
+      try {
+        await photo(fixture.complete);
+        let resolve;
+        next.start = new Promise(done => {resolve = done;});
+        const waiting = button(panel, "処方入力へ").onclick();
+        if (action === "hidden") hide();
+        else if (action === "cancel") await button(panel, "やめる").onclick();
+        else if (action === "patient") model.patient = 2;
+        else if (action === "scope") model.scope = "assigned";
+        else if (action === "actor") model.actor = 2;
+        else model.readOnly = true;
+        resolve({ok: true, data: {ok: true}});
+        await waiting;
+        assert.ok(starts()[0].options.signal.aborted, action);
+        assert.equal(opened.length, 0, action);
+        assert.deepEqual(discarded(), [fixture.complete.scan_id], action);
+      } finally {restore();}
+    }
+    const {panel, next, opened, uploads, discarded, restore} = scanHarness();
+    try {
+      let oldReply, currentReply;
+      next.scan = new Promise(done => {oldReply = done;});
+      const first = send(panel);
+      hide();
+      next.scan = new Promise(done => {currentReply = done;});
+      const second = send(panel);
+      oldReply({ok: true, data: fixture.complete});
+      await first;
+      assert.deepEqual(discarded(), [fixture.complete.scan_id]);
+      assert.ok(button(panel, "写真を選ぶ").disabled);
+      await send(panel);
+      assert.equal(uploads().length, 2, "an older reply must not unlock the next upload");
+      currentReply({ok: true, data: fixture.waiting});
+      await second;
+      assert.ok(!button(panel, "続けて撮る").disabled);
+      assert.equal(opened.length, 0);
+      panel.leave();
+      assert.deepEqual(discarded(), [fixture.complete.scan_id, fixture.waiting.scan_id]);
+    } finally {restore();}
+  } finally {
+    if (before.hidden === undefined) delete document.hidden; else document.hidden = before.hidden;
+    assert.deepEqual(changed(), [], "no camera listener after leaving");
+  }
+}
+
+async function checkScanCamera() {
+  const navigator = sandbox.navigator, create = document.createElement;
+  const {panel, uploads, restore} = scanHarness();
+  const video = panel.querySelector("video");
+  let reply, canvas;
+  const preferences = [], stopped = [];
+  try {
+    sandbox.navigator = {mediaDevices: {async getUserMedia(request) {
+      preferences.push(request);
+      if (preferences.length === 1) throw Object.assign(new Error(), {name: "OverconstrainedError"});
+      return {getTracks: () => [1, 2].map(n => ({stop: () => stopped.push(n)}))};
+    }}};
+    video.play = async () => {};
+    video.videoWidth = 1440;
+    video.videoHeight = 0;
+    const camera = button(panel, "コードを撮る");
+    await camera.onclick();
+    assert.equal(preferences.length, 2);
+    assert.equal(preferences[0].audio, false);
+    assert.equal(preferences[0].video.facingMode.ideal, "environment");
+    assert.ok(preferences[0].video.width.ideal && preferences[0].video.height.ideal);
+    assert.deepEqual(Object.keys(preferences[1].video), ["facingMode"]);
+    assert.ok(camera.disabled && !button(panel, "写真を選ぶ").disabled);
+    await camera.onclick();
+    assert.equal(uploads().length, 0);
+    video.videoHeight = 1080;
+    video.listeners.resize();
+    assert.ok(!camera.disabled && document.activeElement === camera);
+    document.createElement = tag => {
+      const node = create(tag);
+      if (tag !== "canvas") return node;
+      canvas = node;
+      node.getContext = () => ({drawImage: (...args) => {node.frame = args;}});
+      node.toBlob = (done, mime, quality) => {reply = done; node.compression = [mime, quality];};
+      return node;
+    };
+    const waiting = camera.onclick();
+    assert.deepEqual([canvas.width, canvas.height], [1440, 1080]);
+    assert.deepEqual(canvas.frame, [video, 0, 0]);
+    assert.deepEqual(canvas.compression, ["image/jpeg", 0.93]);
+    assert.deepEqual(stopped, [1, 2]);
+    await camera.onclick();
+    await send(panel);
+    await button(panel, "やめる").onclick();
+    reply({size: 20});
+    await waiting;
+    assert.equal(uploads().length, 0, "an encoded frame cannot be sent after leaving");
+    assert.deepEqual([canvas.width, canvas.height], [0, 0]);
+    assert.deepEqual(stopped, [1, 2]);
+  } finally {
+    if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator;
+    document.createElement = create;
+    restore();
+  }
+}
+
+async function checkScanAlternatives() {
+  const h = rxWorkspaceHarness(), navigator = sandbox.navigator;
+  try {
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    const card = h.run("rxHistory")(1, () => true, null);
+    await settle();
+    button(card, "QRを読む").onclick();
+    h.model.actor = 2;
+    card.rxStart.refresh();
+    h.model.actor = 1;
+    card.rxStart.refresh();
+    assert.equal(card.querySelector(".rx-scan"), null, "returning to the former operator cannot restore the scan");
+    button(card, "QRを読む").onclick();
+    const panel = card.querySelector(".rx-scan"), camera = button(panel, "コードを撮る");
+    let calls = 0;
+    sandbox.navigator = {mediaDevices: {async getUserMedia() {
+      calls++;
+      throw Object.assign(new Error(), {name: "NotAllowedError"});
+    }}};
+    await camera.onclick();
+    await camera.onclick();
+    assert.equal(calls, 1, "no retry on permission denial");
+    assert.equal(document.activeElement, button(panel, "写真を選ぶ"));
+    const copy = button(panel, "前回Doに切り替える");
+    assert.ok(copy.hidden);
+    card.rxStart.sources([{patient_id: 1}]);
+    assert.ok(!copy.hidden);
+    card.rxStart.sources([]);
+    assert.ok(copy.hidden);
+    await button(panel, "手入力に切り替える").onclick();
+    assert.ok(!card.querySelector(".rx-scan"));
+    assert.ok(card.querySelector(".rx-workspace"));
+  } finally {
+    if (navigator === undefined) delete sandbox.navigator; else sandbox.navigator = navigator;
+    h.restore();
+  }
+}
+
+function scanDraft(key, medium = "rx") {
+  const date = "2026-12-" + ({A: "16", B: "17", C: "18"})[key], book = medium === "techo";
+  return {read_id: "read-" + key, source_kind: medium, source_ref: "ref-" + key, patient: "match",
+    source_version: book ? "08" : "11", date_basis: book ? "dispensed" : "issued",
+    rp_count: 1, line_count: 1, checks: [], dispensed_on: book ? date : null,
+    record: {issued_on: book ? "" : date, institution: "合成" + key + "医院", department: "見本科", prescriber: "", prescription_kind: "",
+      lines: [rxElectronicLine("合成" + key + "錠", {selection_digest: "a".repeat(64)})],
+      product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}};
+}
+function registered({values}, id = 61) {
+  return {ok: true, data: {record: {...values, patient_id: 1, prescription_id: id, version: 1,
+    rp_numbers: [1], entry_method: "read", dispensed_on: null, issued_on_basis: "rx_51",
+    read_source_kind: "rx", read_source_version: "11"}}};
+}
+const submitRead = form => form.onsubmit({preventDefault() {}});
+async function withReads(drafts, check) {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), crypto = sandbox.crypto;
+  try {
+    let serial = 0;
+    sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++serial).padStart(12, "0")};
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...fixture.complete, drafts,
+      prescription_count: drafts.length, rp_count: drafts.length, line_count: drafts.length}});
+    h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+    h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+    const card = h.run("rxHistory")(1, () => true);
+    await settle();
+    button(card, "QRを読む").onclick();
+    const panel = card.querySelector(".rx-scan");
+    await send(panel);
+    await button(panel, "処方入力へ").onclick();
+    await settle();
+    const action = (key, cls = "select") => panel.querySelectorAll(".rx-read-" + cls)
+      .find(b => b.getAttribute("aria-label").includes("合成" + key + "医院"));
+    const open = async key => {action(key).onclick(); await settle(); return panel.querySelector(".rx-workspace");};
+    const discards = () => h.posts.filter(([path]) => path === scanPath + "-discard").length;
+    try {await check({h, panel, card, action, open, discards});}
+    finally {panel.leave();}
+  } finally {if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto; h.restore();}
+}
+
+async function checkScanQueue() {
+  const a = scanDraft("A");
+  a.record.lines[0].days = null;
+  await withReads([a, scanDraft("B"), scanDraft("C")], async ({h, card, panel, action, open, discards}) => {
+    assert.equal(panel.querySelector("form"), null, "choosing a later prescription does not require opening the first");
+    assert.equal(document.activeElement, action("A"));
+    assert.match(content(panel), /未保存の処方が3件/);
+    assert.match(content(panel), /合成B医院[\s\S]*処方箋[\s\S]*交付日 2026-12-17[\s\S]*RP1・薬品1行/);
+    assert.equal(h.run("editingControls")(panel).length, 3);
+    const first = await open("A"), rp = first.grid.rps()[0];
+    h.type(first, "13", rp.inputs.days);
+    h.type(first, "2026-12-19", first.querySelector('[name="issued_on"]'));
+    h.type(first, "2026-12-20", rp.inputs.started_on);
+    first.querySelector(".rx-read-switch").onclick();
+    assert.equal(content(action("A")), "入力に戻る");
+    assert.equal(h.reviews.length, 0);
+    const second = await open("B");
+    assert.notEqual(first, second);
+    assert.equal(second.querySelector('[name="issued_on"]').value, "2026-12-17");
+    assert.equal(second.grid.rps()[0].inputs.started_on.value, "");
+    assert.equal(h.run("editingControls")(panel).length, 3);
+    let finish;
+    h.answers["hc/pharmacy/prescriptions"] = () => new Promise(resolve => {finish = resolve;});
+    h.writes["pharmacy/prescription.create"] = body => registered(body);
+    const saving = submitRead(second);
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].read.id, "read-B");
+    assert.equal(action("B"), undefined);
+    assert.equal(document.activeElement, action("A"));
+    assert.match(content(panel), /登録しました。[\s\S]*未保存の処方が2件/);
+    assert.equal(card.querySelector(".rx-saved-next").dataset.prescription, "61");
+    const third = await open("C");
+    finish({items: [], previous: [], more: false});
+    await saving;
+    assert.equal(panel.querySelector("form"), third);
+    assert.equal(third.querySelector('[name="issued_on"]').value, "2026-12-18");
+    assert.equal(third.grid.rps()[0].inputs.started_on.value, "");
+    third.querySelector(".rx-read-switch").onclick();
+    h.review(() => false);
+    await action("C", "discard").onclick();
+    assert.ok(action("C"), "back from discard keeps this draft");
+    h.review(() => true);
+    await action("C", "discard").onclick();
+    assert.equal(action("C"), undefined);
+    assert.equal(h.run("editingControls")(panel).length, 1);
+    assert.equal(discards(), 0, "dropping one draft cannot revoke another read");
+    assert.equal(await open("A"), first);
+    assert.equal(first.querySelector('[name="issued_on"]').value, "2026-12-19");
+    assert.equal(first.grid.rps()[0].inputs.days.value, "13");
+    assert.equal(first.grid.rps()[0].inputs.started_on.value, "2026-12-20");
+    assert.ok(first.querySelector(".rx-read-switch").hidden);
+    assert.equal(h.created().length, 1);
+    assert.equal(h.updated().length, 0);
+    h.review(() => false);
+    await button(panel, "やめる").onclick();
+    assert.equal(card.querySelector(".rx-scan"), panel);
+    h.review(() => true);
+    await button(panel, "やめる").onclick();
+    assert.equal(discards(), 1);
+    assert.equal(card.querySelector(".rx-scan"), null);
+  });
+}
+
+async function checkScanQueueUncertain() {
+  for (const reason of ["timeout", "different", "unused", "noKey"]) {
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, panel, action, open, discards}) => {
+      let reply;
+      h.writes["pharmacy/prescription.create"] = () => new Promise(resolve => {reply = resolve;});
+      const form = await open("B"), back = form.querySelector(".rx-read-switch");
+      if (reason === "noKey") delete sandbox.crypto;
+      const sent = submitRead(form);
+      await settle();
+      back.onclick();
+      await button(panel, "やめる").onclick();
+      assert.equal(discards(), 0);
+      assert.equal(panel.querySelector("form"), form);
+      const body = h.created()[0][1];
+      reply(reason === "different" ? registered({values: {...body.values, institution: "別医院"}}) : {unknown: true});
+      await sent;
+      assert.match(content(form), reason === "noKey" ? /登録できたか確認できません/ : /登録結果/);
+      assert.ok(back.disabled);
+      back.onclick();
+      if (reason !== "noKey") await button(panel, "やめる").onclick();
+      assert.equal(h.reviews.length, 1);
+      assert.equal(discards(), 0);
+      assert.equal(panel.querySelector("form"), form);
+      assert.equal(h.created().length, 1);
+      assert.equal(body.read.id, "read-B");
+      if (reason === "timeout") {
+        h.writes["pharmacy/prescription.create"] = body => registered(body);
+        await form.querySelector(".rx-resend").onclick();
+        assert.deepEqual(h.created()[1][1], body);
+        assert.equal(action("B"), undefined);
+        assert.ok(action("A"));
+        assert.equal(h.reviews.length, 1);
+      } else if (reason === "unused") {
+        h.writes["pharmacy/prescription.create"] = () => ({ok: false, data: {
+          error: "invalid_fields", fields: ["expected_digest"], request_key_unused: true}});
+        await form.querySelector(".rx-resend").onclick();
+        assert.deepEqual(h.created()[1][1], body);
+        assert.equal(back.disabled, false);
+        back.onclick();
+        assert.equal(content(action("B")), "入力に戻る");
+        assert.equal(document.activeElement, action("A"));
+      }
+    });
+  }
+}
+
+async function checkScanQueueUnknownResult() {
+  const create = "pharmacy/prescription.create", history = "hc/pharmacy/prescriptions";
+  for (const change of ["version", "expired", "range", "duringRead"]) {
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, open, action, discards}) => {
+      const first = await open("A");
+      first.querySelector(".rx-read-switch").onclick();
+      const form = await open("B"), next = form.querySelector(".rx-next");
+      h.writes[create] = () => ({unknown: true});
+      await submitRead(form);
+      const retry = next.querySelector(".rx-resend");
+      assert.ok(!retry.hidden && !button(next, "入力を終了"));
+      const restrict = () => Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [], projects: []}});
+      if (change === "range") restrict();
+      h.writes[create] = () => ({ok: false, status: 409, data: {error: "version_conflict"}});
+      const clock = h.run("Date"), now = clock.now;
+      if (change === "expired") clock.now = () => now() + 24 * 3600 * 1000;
+      try {await retry.onclick();} finally {clock.now = now;}
+      const writes = ["version", "duringRead"].includes(change) ? 2 : 1;
+      assert.equal(h.created().length, writes);
+      if (writes === 2) assert.deepEqual(h.created()[1][1], h.created()[0][1]);
+      if (change === "range") {
+        assert.ok(!card.querySelector(".rx-scan"));
+        return;
+      }
+      assert.ok(retry.hidden && form.querySelector(".rx-read-switch").disabled);
+      const check = button(next, "処方履歴を確認"), end = button(next, "入力を終了");
+      assert.ok(check && end, "a lost result must not trap this chart after resending becomes unsafe");
+      assert.match(content(next), /登録結果が不明/);
+      await retry.onclick();
+      await submitRead(form);
+      action("A").onclick();
+      assert.equal(panel.querySelector(".rx-workspace"), form);
+      const old = card.querySelector(".rx-history");
+      h.answers[history] = () => {throw new Error("合成の失敗");};
+      await check.onclick();
+      assert.equal(card.querySelector(".rx-history"), old);
+      assert.match(content(next), /履歴を更新できません/);
+      assert.equal(document.activeElement, check);
+      let finish;
+      h.answers[history] = () => new Promise(resolve => {finish = resolve;});
+      const refreshing = check.onclick();
+      await settle();
+      const requests = h.reads.length;
+      await check.onclick();
+      assert.equal(h.reads.length, requests);
+      if (change === "duringRead") restrict();
+      if (change === "expired") end.focus();
+      finish({items: [rxPreviousRecord({prescription_id: 61, version: 2})], more: false, previous: []});
+      await refreshing;
+      assert.equal(h.created().length, writes);
+      if (change === "duringRead") {
+        assert.ok(!card.querySelector(".rx-scan"));
+        assert.equal(card.querySelector(".rx-history"), old);
+        return;
+      }
+      const fresh = card.querySelector(".rx-history");
+      assert.ok(fresh !== old);
+      assert.equal(document.activeElement, change === "expired" ? end : fresh.querySelector(".rx-headline"));
+      assert.doesNotMatch(content(card.querySelector(".rx-saved-next")), /登録しました/);
+      const viewed = fresh.querySelector(".rx-record");
+      viewed.open = true;
+      viewed.ontoggle();
+      viewed.querySelector(".rx-resume-entry").onclick();
+      assert.equal(document.activeElement, next);
+      assert.equal(panel.querySelector(".rx-workspace"), form);
+      assert.ok(panel.contains(first));
+      assert.equal(discards(), 0);
+      h.review(() => false);
+      await end.onclick();
+      assert.equal(card.querySelector(".rx-scan"), panel);
+      assert.match(h.reviews.at(-1).fields[0][1], /登録結果が不明/);
+      assert.match(h.reviews.at(-1).description, /入力を残すには「戻る」/);
+      assert.doesNotMatch(h.reviews.at(-1).description, /編集を続け/);
+      h.review(() => true);
+      await (change === "expired" ? button(panel, "やめる") : end).onclick();
+      assert.ok(!card.querySelector(".rx-scan"));
+      assert.equal(discards(), 1);
+      assert.equal(h.created().length, writes);
+    });
+  }
+}
+
+async function checkScanQueueHistory() {
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, panel, action, open, discards}) => {
+    h.answers["hc/pharmacy/prescriptions"] = () => {throw new Error("合成の読込失敗");};
+    h.writes["pharmacy/prescription.create"] = body => registered(body);
+    const form = await open("B");
+    await submitRead(form);
+    const receipt = card.querySelector(".rx-saved-next"), refresh = receipt.querySelector(".read-problem");
+    assert.match(content(receipt), /処方ID 61 を登録しました[\s\S]*処方履歴を更新できません/);
+    assert.equal(document.activeElement, action("A"));
+    const a = await open("A");
+    h.answers["hc/pharmacy/prescriptions"] = {items: [], more: false, previous: []};
+    await refresh.querySelector("button").onclick();
+    assert.equal(receipt.querySelector(".read-problem"), null);
+    assert.equal(panel.querySelector("form"), a);
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].read.id, "read-B");
+    assert.equal(h.reviews.length, 1);
+    assert.equal(discards(), 0);
+  });
+}
+
+async function checkScanQueueLifetime() {
+  // A background preview for a parked form must not overwrite or focus the current one.
+  await withReads([scanDraft("A"), scanDraft("B")], async ({h, panel, action, open}) => {
+    let expire;
+    h.writes["pharmacy/prescription.preview"] = body => body.read.id === "read-A" ?
+      new Promise(resolve => {expire = resolve;}) : rxChecked(body);
+    const a = await open("A");
+    h.flush();
+    await settle();
+    a.querySelector(".rx-read-switch").onclick();
+    const b = await open("B"), field = b.grid.rows()[0].inputs.amount;
+    field.focus();
+    expire({ok: false, data: {error: "scan_expired"}});
+    await settle();
+    assert.equal(document.activeElement, field);
+    assert.equal(panel.querySelector("form"), b);
+    b.querySelector(".rx-read-switch").onclick();
+    assert.equal(action("A"), undefined);
+    assert.equal(document.activeElement, action("B"));
+  });
+  for (const error of ["scan_expired", "version_conflict"]) {
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, panel, action, open}) => {
+      h.writes["pharmacy/prescription.preview"] = body => body.read.id === "read-A" ?
+        {ok: false, data: {error}} : rxChecked(body);
+      const a = await open("A");
+      await submitRead(a);
+      assert.ok(button(a, "登録").disabled);
+      a.querySelector(".rx-read-switch").onclick();
+      assert.equal(action("A"), undefined);
+      if (error === "scan_expired") {
+        assert.match(content(panel), /期限切れ/);
+        assert.equal(document.activeElement, action("B"));
+        assert.equal((await open("B")).querySelector('[name="issued_on"]').value, "2026-12-17");
+      } else assert.equal(action("B"), undefined);
+      assert.equal(h.created().length, 0);
+    });
+  }
+  for (const [field, value] of [["patient", 2], ["actor", 2], ["scope", "assigned"], ["readOnly", true], ["resident", false]]) {
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, open}) => {
+      const form = await open("A");
+      h.model[field] = value;
+      // Before the DOM observer or refreshActor has run, the original owner is already invalid.
+      await submitRead(form);
+      assert.equal(h.reviews.length, 0, field);
+      assert.equal(h.created().length, 0, field);
+      assert.equal(h.posts.some(([path]) => path.endsWith(".preview")), false, field);
+    });
+    await withReads([scanDraft("A"), scanDraft("B")], async ({h, card, action, open, discards}) => {
+      const stale = action("A"), b = await open("B");
+      let reply;
+      h.writes["pharmacy/prescription.create"] = () => new Promise(resolve => {reply = resolve;});
+      const sent = submitRead(b);
+      await settle();
+      const previous = h.model[field];
+      h.model[field] = value;
+      card.rxStart.refresh();
+      h.model[field] = previous;
+      card.rxStart.refresh();
+      stale.onclick();
+      reply(registered(h.created()[0][1]));
+      await sent;
+      assert.equal(discards(), 1, field);
+      assert.equal(card.querySelector(".rx-scan"), null, field);
+      assert.equal(card.querySelector(".rx-saved-next").dataset.prescription, undefined, field);
+      assert.equal(h.created().length, 1);
+    });
+  }
+}
+
+async function checkScanQueueOrigins() {
+  await withReads([scanDraft("A", "techo"), scanDraft("B")], async ({h, panel, action}) => {
+    const form = panel.querySelector(".rx-workspace");
+    assert.equal(form.querySelector('[name="institution"]').value, "合成B医院");
+    assert.equal(form.querySelector('[name="issued_on"]').value, "2026-12-17");
+    assert.match(content(form), /参照のみ[\s\S]*合成A医院[\s\S]*調剤日 2026-12-16/);
+    assert.equal(action("A"), undefined);
+    assert.equal(action("B"), undefined);
+    h.writes["pharmacy/prescription.create"] = body => registered(body);
+    await submitRead(form);
+    assert.equal(h.created().length, 1);
+    assert.equal(h.created()[0][1].read.id, "read-B");
+    assert.equal(h.created()[0][1].values.issued_on, "2026-12-17");
+    assert.ok(!h.created()[0][1].use_dispensed_on);
+    assert.equal(panel.querySelector(".rx-workspace"), null);
+  });
+  const {panel, photo, starts, opened, restore} = scanHarness();
+  try {
+    const complete = fixture.complete, a = scanDraft("A");
+    await photo({...complete, drafts: [a, a], prescription_count: 2});
+    assert.ok(button(panel, "処方入力へ").hidden, "a repeated read ID cannot enter the queue");
+    for (const [blocked, expected] of [["creator_unverified", /医療関係者/], ["in_hospital", /院内/],
+      ["pharmacy_unverified", /薬局コード/]]) {
+      await photo({...complete, drafts: [{record: null, read_id: null, blocked}]});
+      assert.match(content(panel), expected);
+      assert.ok(button(panel, "処方入力へ").hidden);
+    }
+    assert.equal(starts().length + opened.length, 0);
+  } finally {restore();}
+}
+
+module.exports = [whenPharmacy(collected("1429 checkScan", checkScan)),
+  whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
+  whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
+  whenPharmacy(collected("1603 checkScanLateResponse", checkScanLateResponse)),
+  whenPharmacy(collected("1603 checkScanCamera", checkScanCamera)),
+  whenPharmacy(collected("1603 checkScanAlternatives", checkScanAlternatives)),
+  whenPharmacy(collected("1604 checkScanQueue", checkScanQueue)),
+  whenPharmacy(collected("1604 checkScanQueueUncertain", checkScanQueueUncertain)),
+  whenPharmacy(collected("1611 checkScanQueueUnknownResult", checkScanQueueUnknownResult)),
+  whenPharmacy(collected("1604 checkScanQueueHistory", checkScanQueueHistory)),
+  whenPharmacy(collected("1604 checkScanQueueLifetime", checkScanQueueLifetime)),
+  whenPharmacy(collected("1604 checkScanQueueOrigins", checkScanQueueOrigins))];

@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "同じカルテの連携をやり直したときに古い確認を引き継がないよう修正",
+  "summary": "同じカルテに属する部屋の連携を解除してからつなぎ直すと、どちらの部屋の投稿でも以前の確認や普段の基準を使わなくなります。",
+  "upgrade": "画面を更新してください。連携をやり直したカルテでは、現在の原文を確認して基準を選び直してください。",
+  "details": [
+    "連携の変更はカルテ単位で確認します。閲覧できない部屋の名前や内容は表示しません。"
+  ],
+  "refs": [
+    "mcs/homecare/core/homecare_links.py",
+    "mcs/homecare/pharmacy/pharmacy_state_review.py"
+  ]
+}

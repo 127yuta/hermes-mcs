@@ -1,7 +1,7 @@
 """Open the home-care database and apply the core's and each enabled module's forward-only migrations."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 import os
@@ -187,15 +187,22 @@ def recorded_versions(db, shipped) -> dict[str, int] | None:
     return versions if "core" in versions else None
 
 
-def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
+def connect(path, modules, *, migrate=True, existing_only=False, timeout=10) -> sqlite3.Connection:
     """A connection migrated for ``modules`` (core first); applied migrations must be byte-identical.
 
     With ``migrate=False`` the file opens bare: no schema is written, so callers that only need the
     write lock (never rows) can share this opener without depending on the module registry.
+    Use existing_only with migrate=False to refuse creation even if the file vanishes during open.
     """
     path = Path(path)
     existed = path.exists()
-    if not existed:
+    if existing_only:
+        if migrate:
+            raise ValueError("existing_only requires migrate=False")
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError("missing homecare database")
+        _require_homecare_file(path, timeout=timeout)
+    elif not existed:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     else:
@@ -203,7 +210,8 @@ def connect(path, modules, *, migrate=True) -> sqlite3.Connection:
     plan = _migration_plan(modules) if migrate else ()
     module_sig = _migration_signature(plan)
     already_migrated = existed and migrate and _is_migrated(path, module_sig)
-    db = sqlite3.connect(str(path), isolation_level=None, timeout=10)
+    database = path.absolute().as_uri() + "?mode=rw" if existing_only else str(path)
+    db = sqlite3.connect(database, uri=existing_only, isolation_level=None, timeout=timeout)
     try:
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
@@ -231,7 +239,26 @@ def connect_readonly(path) -> sqlite3.Connection:
     return db
 
 
-def _require_homecare_file(path):
+def _has_foundation(db):
+    return db.execute("SELECT 1 FROM schema_migrations WHERE module='core' AND number=1 AND name=?",
+                      (FOUNDATION,)).fetchone() is not None
+
+
+@contextmanager
+def locked_existing(path, *, timeout):
+    """Hold a writer reservation for a read-only check through the caller's receipt transaction."""
+    path = Path(path)
+    before = path.stat()
+    with closing(connect(path, (), migrate=False, existing_only=True, timeout=timeout)) as db:
+        # A WAL reader alone would allow another writer between the check and the receipt.
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("PRAGMA query_only=ON")
+        if not os.path.samestat(before, path.stat()) or not _has_foundation(db):
+            raise ValueError("homecare database changed")
+        yield db
+
+
+def _require_homecare_file(path, *, timeout=5):
     """Look before writing: any other SQLite file (a snapshot, the ledger) is left byte-for-byte as it was."""
     resolved = path.resolve()
     try:
@@ -243,13 +270,11 @@ def _require_homecare_file(path):
         with _CACHE_LOCK:
             if file_key in _VERIFIED_FILES:
                 return
-    probe = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
+    probe = sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True, timeout=timeout)
     try:
         tables = {row[0] for row in probe.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         # A table merely named schema_migrations is not enough: the core's first migration must be recorded.
-        founded = "schema_migrations" in tables and probe.execute(
-            "SELECT 1 FROM schema_migrations WHERE module='core' AND number=1 AND name=?",
-            (FOUNDATION,)).fetchone() is not None
+        founded = "schema_migrations" in tables and _has_foundation(probe)
     except sqlite3.DatabaseError as error:
         raise RuntimeError(f"not a homecare database: {path}") from error
     finally:

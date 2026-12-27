@@ -20,6 +20,7 @@ function rxPrepEditor(grid, unmark) {
   const action = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});
   const targets = new Map();
   grid.prepTarget = (kind, number) => targets.get(kind + "." + number);
+  grid.prepPositions = () => new Map([...targets].map(([key, button]) => [button.prepItem, key]));
   grid.clearPrepEditor = () => {
     if (grid.prepInput) unmark?.(grid.prepInput);
     panel.replaceChildren();
@@ -40,8 +41,10 @@ function rxPrepEditor(grid, unmark) {
         const label = name === groups ? "調剤グループ" : "混合";
         const hint = {label: "名前は20字以内です。", note: "指示は100字以内です。", ratio_text: "比率は40字以内です。",
           positions: "対象の薬を選んでください。", timings: "服用時点を確認してください。", rp_no: "同じ剤の薬を選んでください。"};
-        issue(targets.get(name + "." + (index || 1)) || grid.rows()[0]?.op,
-          hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。"), label + (index || "") + "　");
+        const target = grid.prepTarget(name, index || 1);
+        issue(target || (!index && grid.rows()[0]?.op),
+          hint[part] || (index ? "対象の薬と指示を確認してください。" : "20件まで入力できます。"), label + (index || "") + "　",
+          target && (() => target.openProblem(part)));
       }
     }
   };
@@ -51,6 +54,8 @@ function rxPrepEditor(grid, unmark) {
     const buttons = [], rows = named();
     function entry(key, title, type, row, item) {
       const button = action(title, () => open(type, row, item), "chip rx-prep-edit");
+      button.prepItem = item;
+      button.openProblem = part => open(type, row, item, part, button);
       if (key) targets.set(key, button);
       buttons.push(button);
     }
@@ -78,7 +83,7 @@ function rxPrepEditor(grid, unmark) {
     grid.legend.hidden = !buttons.length;
   };
 
-  function open(type, row, item) {
+  function open(type, row, item, part, source) {
     if (grid.prepInput) {grid.prepInput.focus(); return;}
     const group = type === "group", mix = type === "mix";
     const title = group ? "調剤をまとめる" : mix ? "混合にする" : "一包化から外す";
@@ -177,7 +182,14 @@ function rxPrepEditor(grid, unmark) {
       item && action(group ? "まとめを外す" : mix ? "混合を解除" : "包外を解除", () => {if (!stale()) finish({type, item, row, remove: true});})));
     panel.hidden = false;
     grid.cancelPrep = () => finish();
-    grid.prepInput = kind || reason || members[0]?.input || ratio;
+    const member = members.find(entry => entry.input.checked)?.input;
+    const fields = {ratio_text: ratio, label, note, positions: member, rp_no: member,
+      timings: timings[0], pack_exclusion: reason, pack_exclusion_note: note};
+    const target = Object.hasOwn(fields, part) && fields[part];
+    grid.prepInput = target || kind || reason || members[0]?.input || ratio;
+    const description = source?.getAttribute("aria-describedby");
+    if (description) grid.prepInput.setAttribute("aria-describedby", description);
+    if (part) member?.scrollIntoView?.({block: "center", inline: "nearest", container: "nearest"});
     grid.prepStarted();
     grid.prepInput.focus();
   }

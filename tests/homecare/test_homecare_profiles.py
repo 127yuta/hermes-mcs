@@ -83,6 +83,27 @@ def test_request_date_initial_visit_and_end_without_start_remain_separate(db):
     assert now["sex"] is None and now["profile"]["received_date"] == "2026-11-01"
 
 
+@pytest.mark.parametrize("cancel_earlier", [False, True])
+def test_end_entered_before_first_visit_does_not_hide_or_block_actual_care(db, cancel_earlier):
+    actor = kit.first_staff(db)["staff_id"]
+    pid = kit.patient(db, actor, care_ended_on="2026-11-05")["patient_id"]
+
+    def done(day):
+        return kit.visits.create(db, kit.REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
+                                 "visit_date": day, "start_time": "12:00", "status": "done"}, actor=actor)
+
+    earlier = done("2026-11-04") if cancel_earlier else None
+    done("2026-11-08")
+    if earlier:
+        assert _patient(db, pid)["first_visit_on"] == "2026-11-04"
+        kit.visits.update(db, kit.REGISTRY, earlier["visit_id"], {"status": "cancelled"},
+                          expected_version=earlier["version"], actor=actor)
+    # Never rewrite the registered period or the first actual visit to make the dates look consistent.
+    for patient in (_patient(db, pid), _read(db, "sheet", patient=pid, part="overview")["patient"]):
+        assert patient["care_started_on"] is None and patient["first_visit_on"] == "2026-11-08"
+        assert patient["care_ended_on"] == "2026-11-05"
+
+
 def test_refused_initial_answers_roll_back_the_whole_registration(db):
     actor = kit.first_staff(db)["staff_id"]
     before = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]

@@ -23,7 +23,9 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_visit_report as visit_report
 from homecare_document_context import ContextError, ContextRequest, Recipient
+from homecare_document_contract import ContractError
 from homecare_store import Conflict
+from rx_separate_testkit import create_separate
 from rx_testkit import line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -98,11 +100,11 @@ class World:
                                         expected_digest=document["digest"], actor=actor or self.pharmacist,
                                         today=TODAY)
 
-    def rx(self, day, *lines, institution="合成 医院", kind="regular", note=""):
-        return prescriptions.create(self.db, {"patient_id": self.pid, "issued_on": day, "institution": institution,
-                                              "prescription_kind": kind, "note": note,
-                                              "lines": list(lines) or [line("合成薬A錠5mg", days=14)],
-                                              "prep_groups": [], "mixes": []}, actor=self.clerk)
+    def rx(self, day, *lines, institution="合成 医院", kind="regular", note="", create=prescriptions.create):
+        return create(self.db, {"patient_id": self.pid, "issued_on": day, "institution": institution,
+                                "prescription_kind": kind, "note": note,
+                                "lines": list(lines) or [line("合成薬A錠5mg", days=14)],
+                                "prep_groups": [], "mixes": []}, actor=self.clerk)
 
     def save(self, document, values, actor=None):
         with homecare_store.transaction(self.db):
@@ -404,7 +406,7 @@ def test_no_regular_prescription_says_what_was_looked_for(world, temporary_only)
 
 def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_compared(world):
     world.rx("2026-11-01")
-    world.rx("2026-11-01", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    world.rx("2026-11-01", line("合成薬B錠10mg", days=14, drug_code="690000002"), create=create_separate)
     values = reported(world)[1]["values"]  # 前の訪問が無いので、同じ日の2件のうち1件だけが選ばれる
     assert "同じ処方元・同じ処方日の定期の処方が2件あるため、前回との違いは載せていません。" in values["prescription_changes"]
     assert not any(text.startswith("追加") for text in values["prescription_changes"])
@@ -414,7 +416,7 @@ def test_two_regular_prescriptions_of_one_source_on_one_day_are_listed_but_not_c
 def test_a_same_day_prescription_without_a_kind_does_not_count_as_a_second_regular(world):
     world.rx("2026-10-01")
     world.rx("2026-11-01", line("合成薬A錠5mg", days=14), line("合成薬B錠10mg", days=14, drug_code="690000002"))
-    world.rx("2026-11-01", line("合成薬C錠1mg", days=7, drug_code="690000003"), kind="")
+    world.rx("2026-11-01", line("合成薬C錠1mg", days=7, drug_code="690000003"), kind="", create=create_separate)
     changes = reported(world)[1]["values"]["prescription_changes"]
     assert not any("同じ処方元・同じ処方日" in text for text in changes)
     assert any(text.startswith("追加") and "合成薬B錠10mg" in text for text in changes)
@@ -791,7 +793,7 @@ def test_a_previous_prescription_without_its_kind_is_not_compared(world):
 
 def test_two_previous_prescriptions_on_one_day_are_not_picked_between(world):
     world.rx("2026-11-20", line("合成薬A錠5mg", days=14))
-    world.rx("2026-11-20", line("合成薬B錠10mg", days=14, drug_code="690000002"))
+    world.rx("2026-11-20", line("合成薬B錠10mg", days=14, drug_code="690000002"), create=create_separate)
     visited_before(world)
     world.rx("2026-12-01", line("合成薬A錠5mg", days=14))
     changes = reported(world)[1]["values"]["prescription_changes"]
@@ -1409,7 +1411,38 @@ def test_preparation_and_problem_closure_do_not_adopt_references_into_the_report
     document = world.generate(world.open(visit))
     assert document["status"] == "draft"
     assert visit_report.visit_prescriptions(db, patient, VISIT_DAY) == {
-        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]]}
+        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]],
+        "previous_done_on": "2026-12-03", "visit_on": VISIT_DAY,
+        "issued_on": {str(current["prescription_id"]): "2026-12-01"}}
     assert "合成の確認済み事項" in str(document["values"])
     for excluded in ("合成参照のみ", "合成未採用候補", "合成検索結果のみ", "合成課題のみ", "合成評価のみ", "合成終了理由"):
         assert excluded not in str(document["values"])
+
+
+@pytest.mark.parametrize("has_regular", [True, False])
+def test_only_a_completed_earlier_visit_needs_a_period_check_without_a_confirmed_record(world, has_regular):
+    world.visit("2026-12-08", status="cancelled")
+    world.visit("2026-12-09", status="planned")
+    world.visit(VISIT_DAY)
+    world.rx("2026-12-01", kind="temporary")
+    if has_regular:
+        world.rx("2026-11-25")
+        chosen = world.rx("2026-11-25", create=create_separate)
+    _, draft = reported(world)
+    assert "confirmation_notice" not in draft["header"]["drafter"]
+    original = world.confirm(draft)
+    world.visit("2026-12-02", kind="pharmacy.delivery")
+    assert world.get(original)["header"] == original["header"]
+    assert "source_changed" in {i["kind"] for i in reviewed(world, original)["issues"]}
+    with homecare_store.transaction(world.db):
+        correction = lifecycle.start_correction_tx(
+            world.db, REGISTRY, original["document_id"], "合成の訂正", expected_version=original["version"],
+            actor=world.pharmacist, today=TODAY)
+    fresh = world.generate(correction)
+    notice = fresh["header"]["drafter"]["confirmation_notice"]
+    assert notice["previous_visit_on"] is None and notice["previous_done_on"] == "2026-12-02"
+    assert notice["state"] == ("latest" if has_regular else "none")
+    assert notice["prescription_ids"] == ([chosen["prescription_id"]] if has_regular else [])
+    with pytest.raises(ContractError, match="check_required"):
+        world.confirm(fresh)
+    assert documents.version(world.db, REGISTRY, original["document_id"], 1)["header"] == original["header"]

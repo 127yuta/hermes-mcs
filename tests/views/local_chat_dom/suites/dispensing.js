@@ -761,6 +761,10 @@ async function checkPharmacyWorkflow() {
       };
       const audit = shortcut({stage: "audit", order_id: 18});
       assert.match(audit.getAttribute("aria-label"), /監査未完、調剤を開く/);
+      assert.match(content(audit), /監査未完[\s\S]*調剤を開く/);
+      assert.match(content(shortcut({stage: "receipt_unknown"})), /処方箋の受取未確認[\s\S]*処方登録を開く/);
+      assert.match(content(shortcut({stage: "no_receipt"})), /処方箋の受取なしの記録/);
+      assert.match(content(shortcut({stage: "delivery_unknown"})), /配達未確認[\s\S]*訪問業務を開く/);
       audit.click();
       const direct = calls.pop();
       assert.deepEqual([direct.screen, direct.patient, direct.visit, direct.order], ["pharmacy.dispensing", 17, 41, 18]);

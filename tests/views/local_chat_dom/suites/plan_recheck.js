@@ -1,0 +1,138 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {sandbox, content, button, document, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {rxWorkspaceHarness} = require("../rx_support");
+
+async function planRecheck() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const plan = {patient_id: 1, plan_id: 3, status: "draft", version: 4,
+    management: "🌱朝の希望\n職員の加筆", guidance: "指導の記入",
+    hearing_review: [{field: "management", visit_id: 9, visit_date: "2026-12-12", fact_id: 5,
+      fact_version: 1, target_version: 2, offset: 1, length: 4}]};
+  const host = sandbox.el("div");
+  document.body.append(host);
+  try {
+    const read = sandbox.planReading(plan, () => {}, true);
+    host.append(read);
+    assert.match(content(read), /薬剤の管理方法.*記録 5 第1版.*計画の第2版で使用/s);
+    assert.doesNotMatch(content(read), /計画を確定する|下書きの書面を確認/);
+    const input = sandbox.el("textarea", null, "", {value: plan.management});
+    let range;
+    input.setSelectionRange = (a, b) => {range = input.value.slice(a, b);};
+    const review = sandbox.planHearingReview(plan, new Map([["management", input]]));
+    host.append(review, input);
+    const select = button(review, "引用箇所を選択");
+    select.onclick();
+    assert.equal(range, "朝の希望");
+    input.value += "と追記"; range = null;
+    select.onclick();
+    assert.equal(range, null);
+    assert.match(content(review), /入力を残しました/);
+    assert.equal(input.value, plan.management + "と追記");
+    input.value = plan.management;
+    h.model.actor++;
+    select.onclick();
+    assert.equal(range, null);
+    assert.equal(h.posts.length + h.reads.length, 0);
+  } finally {host.remove(); h.restore();}
+}
+
+async function historyRead() {
+  for (const change of ["patient", "actor", null]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const plan = {patient_id: 1, plan_id: 3, status: "draft", version: 5, management: "今の案"};
+    const revision = {revision_id: 41, version: 2, actor: 1, created_at: 1796000000};
+    let release;
+    h.answers["hc/pharmacy/care-plan-revisions"] = params => {
+      if (!params.revision_id) return {revisions: [revision]};
+      return new Promise(resolve => {release = resolve;});
+    };
+    const history = sandbox.planHistory(plan, () => plan);
+    document.body.append(history);
+    try {
+      await settle();
+      assert.equal(h.reads.length, 1);
+      const first = history.querySelector("details");
+      first.open = true;
+      const pending = first.ontoggle();
+      assert.deepEqual(h.reads[1][1], {id: 3, patient_id: 1, version: 5, revision_id: 41});
+      if (change) h.model[change]++;
+      release({revision: {...revision, patient_id: 1, plan_id: 3, fields: {management: "以前の薬箱"}},
+        outputs: [{output_id: 31, at: 1796000001, actor_staff_id: 1}]});
+      await pending;
+      if (change) assert.doesNotMatch(content(history), /以前の薬箱|発行記録 31/);
+      else {
+        assert.match(content(history), /以前の薬箱.*今の案/s);
+        assert.match(content(history), /当時の書面を再現できません.*発行記録 31/s);
+      }
+      assert.equal(h.posts.length, 0);
+    } finally {history.remove(); h.restore();}
+  }
+}
+
+// The history tab unmounts the original reader. Only the original operator may reconcile that edition.
+async function receiptAfterHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const host = sandbox.el("div");
+  document.body.append(host);
+  const plan = {patient_id: 1, plan_id: 11, version: 7, status: "draft", updated_at: 1796000000};
+  const digest = "c".repeat(64), issue_key = "f".repeat(32);
+  const preview = {...plan, confirmed: false, digest, issue_key, watermark: "下書き", title: "合成の計画書",
+    fields: [["患者", "合成 花子"]], review: {digest, notices: [], issues: []}};
+  const mount = () => {
+    const entry = sandbox.planEntry({...plan}, false, {}, () => {}, () => true);
+    host.replaceChildren(entry);
+    entry.open = true;
+    entry.ontoggle();
+  };
+  const issue = () => button(host, "下書きの書面を確認");
+  const check = () => button(host, "発行記録を確認");
+  let release, answer = () => ({receipt: null});
+  h.answers["hc/pharmacy/care-plan-revisions"] = {revisions: []};
+  h.answers["hc/pharmacy/care-plan-document"] = query => query.issue_key ? answer() : {document: preview};
+  h.writes["pharmacy/care-plan-document.issue"] = () => new Promise(done => {release = done;});
+  try {
+    mount();
+    const pending = issue().onclick();
+    await settle();
+    assert.equal(h.posts.length, 1);
+    await button(host, "確定履歴").onclick();
+    await button(host, "計画の内容").onclick();
+    await check().onclick();
+    assert.match(content(host), /発行処理が続いています/);
+    await issue().onclick();
+    assert.equal(h.posts.length, 1);
+    release({unknown: true});
+    await pending;
+    h.model.actor = 2;
+    mount();
+    assert.equal(check(), null);
+    h.model.actor = 1;
+    plan.version++;
+    mount();
+    answer = () => {throw Error("offline");};
+    await check().onclick();
+    assert.match(content(host), /もう一度確認/);
+    answer = () => ({receipt: {output_id: 31, digest: "e".repeat(64)}});
+    await check().onclick();
+    assert.doesNotMatch(content(host), /発行済み|記録 31/);
+    answer = () => new Promise(done => {release = done;});
+    const lookup = check().onclick();
+    await settle();
+    h.model.meta.write_level = "read_only";
+    release({receipt: {output_id: 31, digest}});
+    await lookup;
+    assert.doesNotMatch(content(host), /発行済み|記録 31/);
+    h.model.meta.write_level = "clinical_confirm";
+    mount();
+    answer = () => ({receipt: {output_id: 31, digest}});
+    await check().onclick();
+    assert.deepEqual(h.reads.at(-1)[1], {patient_id: 1, plan_id: 11, version: 7, actor: 1, issue_key});
+    assert.match(content(host), /第7版は発行済み.*記録 31/);
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.reviews.length, 1);
+  } finally {host.remove(); h.restore();}
+}
+
+module.exports = [planRecheck, historyRead, receiptAfterHistory].map(test => whenPharmacy(collected("計画の再点検と履歴 " + test.name, test)));

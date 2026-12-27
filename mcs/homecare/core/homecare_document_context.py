@@ -87,6 +87,8 @@ class EvidenceReader:
     covers_visit は、この読み手で文書の訪問を固定すれば、訪問の書面に関わる変化をその内容の違いとして引き受ける印。
     そのときは訪問の版が進んだだけ（集金の記録など）では visit_changed にしない。既定は引き受けない。"""
     covers_visit = False
+    # 元の版が今も利用できることを、確認で代替できない出力・提供の条件とする。
+    requires_current_permission = False
 
     def observe(self, db, row_id, *, allowed=None):
         raise NotImplementedError

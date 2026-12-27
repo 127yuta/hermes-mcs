@@ -1,0 +1,17 @@
+{
+  "category": "fixed",
+  "title": "旧様式の訪問報告書も印刷のたびに共有範囲を確認します",
+  "summary": "書面を開いた後に共有の同意が撤回された場合や、報告に載せた発言を宛先に共有できなくなった場合は、印刷を中止します。",
+  "upgrade": "開いている印刷画面を閉じ、画面を更新してください。",
+  "details": [
+    "「印刷する」を押したときも、キーボードで印刷するときも、報告の版、元の訪問記録、宛先を含む書面の内容、閲覧権限と共有範囲を確認します。",
+    "確認できない場合は印刷画面を閉じます。元の記録と共有範囲を確認し、書面を開き直してください。",
+    "同じ権限で同じ版の書面を再印刷しても、出力記録は増えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_reports.js",
+    "mcs/views/local_chat/homecare.js",
+    "tests/views/local_chat_dom/suites/documents.js",
+    "tests/homecare/test_pharmacy_record_disclosure.py"
+  ]
+}

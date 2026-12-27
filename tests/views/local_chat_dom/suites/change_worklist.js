@@ -1,0 +1,357 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {document, sandbox, content, button, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const DAY = "2026-12-23";
+
+async function workday(check) {
+  const home = vm.runInContext("hc", sandbox), before = {...home};
+  const host = sandbox.el("main"), signal = new AbortController();
+  const saved = {api: sandbox.api, AbortController: sandbox.AbortController, openRegisterSearchHit: sandbox.openRegisterSearchHit};
+  const calls = [], moves = [], hidden = document.hidden, active = document.activeElement;
+  const staff = [{staff_id: 1, active: true, name: "合成 甲", qualifications: ["pharmacy.pharmacist"]}];
+  Object.assign(home, {page: host, mode: "today", actor: 1, patient: null, scope: "all", todayPlaces: new Map(),
+    readOnly: false, enabled: true, staff, resident: true, meta: {write_level: "clinical_confirm"}});
+  sandbox.AbortController = AbortController;
+  sandbox.openRegisterSearchHit = (...args) => moves.push(args);
+  const rows = [{kind: "order", id: 3, prescription: 8, current_version: 2, label: "旧版で準備", staff: "合成 甲"},
+    {kind: "contact", id: 4, label: "折返し", time: "14:00", due: DAY, recipient: "合成A院"},
+    {kind: "document", id: 5, label: "提供先の再確認", recipient: "合成B院", organization: 19},
+    {kind: "assessment", id: 6, label: "提案後の再評価", inquiry_id: 2, inquiry_version: 2, due: DAY}].map(
+    r => ({patient_id: 1, patient: "合成 同姓甲", version: 1, ...r}));
+  const reply = items => ({items, patients: 1, total: items.length, date: DAY, visits: 2});
+  sandbox.api = async (route, params, {signal}) => {
+    assert.equal(route, "hc/pharmacy/change-worklist");
+    calls.push({params, signal});
+    if (params.visits) return reply(params.visits.split(",").map(id => ({...rows[0], for_visit: +id})));
+    return reply(rows.filter(row => params.owner === "mine" ? row.staff : params.owner === "unassigned" ? !row.staff : true));
+  };
+  document.body.append(host);
+  try {await check({home, host, calls, moves, rows, reply, signal: signal.signal});}
+  finally {
+    signal.abort();
+    host.remove();
+    Object.assign(home, before);
+    Object.assign(sandbox, saved);
+    document.hidden = hidden;
+    document.activeElement = active;
+  }
+}
+
+async function worklistBoard() {
+  await workday(async ({host, signal, calls, moves}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    await panel.load(DAY);
+    assert.equal(calls.length, 1);
+    assert.match(content(host), /期限の記録なし/);
+    assert.match(content(host), /1人.*作業4件/);
+    assert.equal(host.querySelectorAll(".change-patient").length, 1);
+    const order = button(host, "処方を開く");
+    assert.match(order.getAttribute("aria-label"), /合成 同姓甲.*旧版で準備　処方 8/);
+    order.onclick();
+    assert.equal(moves[0][0].prescription_id, 8);
+    assert.equal(moves[0][0].patient_id, 1);
+    const report = button(host, "文書を開く");
+    assert.match(report.getAttribute("aria-label"), /提供先の再確認　合成B院　文書 5/);
+    report.onclick();
+    assert.equal(moves[1][0].document_id, 5);
+    assert.equal(moves[1][2].workTarget.organization, 19);
+    await button(host, "自分").onclick();
+    assert.equal(calls.at(-1).params.owner, "mine");
+    assert.match(content(host), /作業1件/);
+    assert.doesNotMatch(content(host), /折返し/);
+    await button(host, "未割当").onclick();
+    assert.match(content(host), /14:00/);
+    assert.doesNotMatch(content(host), /旧版で準備/);
+    assert.equal(calls.length, 3);
+  });
+}
+
+async function changeScope() {
+  await workday(async ({home, host, signal, calls, rows, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    document.hidden = true;
+    await panel.load(DAY);
+    assert.equal(calls.length, 0);
+    document.hidden = false;
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const delayed = panel.load(DAY);
+    home.actor = 2;
+    await panel.load(DAY);
+    finish(reply(rows));
+    await delayed;
+    assert.doesNotMatch(content(host), /合成|作業4件/);
+  });
+}
+
+async function visitBatch() {
+  await workday(async ({home, host, calls, moves}) => {
+    home.mode = "visits";
+    for (const id of [3, 4]) sandbox.appendScheduleWork(host,
+      {visit_id: id, visit_date: DAY, patient_id: 1, status: "planned"});
+    await settle();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].params.visits, "3,4");
+    assert.equal(host.querySelectorAll("button").length, 2);
+    host.querySelector("button").onclick();
+    assert.equal(moves[0][0].prescription_id, 8);
+    home.actor = 2;
+    host.querySelector("button").onclick();
+    assert.equal(moves.length, 1);
+  });
+}
+
+async function staleCallback() {
+  await workday(async ({host}) => {
+    for (const items of [[], [{thread_id: 4, last_id: 2, open: true}], [{thread_id: 4, last_id: 1, open: false}]]) {
+      sandbox.api = async () => ({items, choices: {}, recipients: []});
+      const area = sandbox.contactAdder("続きを記録", {patient_id: 1}, {
+        threadId: 4, expectedLastId: 1, current: () => true, saved() {}}).area;
+      host.replaceChildren(area);
+      area.reveal();
+      await settle();
+      assert.match(content(area), /折返しの記録が変わりました/);
+      assert.equal(area.querySelector("form"), null);
+    }
+  });
+}
+
+module.exports = [
+  whenPharmacy(collected("1588 折返しの終了や元版の変更を新規入力に置き換えない", staleCallback)),
+  whenPharmacy(collected("1588 正本と期限を読み、担当ごとに再照会して同じ宛先へ戻る", worklistBoard)),
+  whenPharmacy(collected("1588 非表示と職員交代を越えて旧患者を表示しない", changeScope)),
+  whenPharmacy(collected("1588 同日再訪を一括で読み職員交代後は開かない", visitBatch)),
+];
+
+// Each role sees the same day. The two visits used the same medicine name, never the same observed range.
+async function shiftChange() {
+  for (const role of ["assigned", "cover_pharmacist", "office", "out_of_scope"]) {
+    await workday(async ({host, home, rows, moves, calls, signal, reply}) => {
+      const actor = {assigned: 1, cover_pharmacist: 2, office: 3, out_of_scope: 4}[role];
+      home.actor = actor;
+      home.staff = [{staff_id: actor, name: "合成 職員", active: true,
+        qualifications: role === "office" ? ["core.clerk"] : ["pharmacy.pharmacist"]}];
+      if (role === "office") home.meta.write_level = "nonclinical_write";
+      if (role === "out_of_scope") Object.assign(home, {scope: "mine", scopeResolved: {patients: [2]}});
+      const pending = [rows[1], {...rows[2], recipient: "合成 居宅", label: "文書の処方を再確認"}];
+      const before = [{...rows[0]}, {...rows[2], id: 8, organization: 21, recipient: "合成 医院"}, pending[1]];
+      let state = before;
+      sandbox.api = async (route, params) => {
+        assert.equal(route, "hc/pharmacy/change-worklist");
+        assert.equal(params.actor, actor);
+        calls.push(route);
+        return role === "out_of_scope" ? {...reply([]), patients: 0} : reply(state);
+      };
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.append(panel.box);
+      await panel.load(DAY);
+      if (role === "office" || role === "out_of_scope") {
+        assert.equal(panel.box.hidden, true);
+        assert.equal(calls.length, role === "office" ? 0 : 1);
+        assert.doesNotMatch(content(host), /合成|折返し/);
+        return;
+      }
+      assert.match(content(host), /旧版で準備/);
+      assert.match(content(host), /合成 医院/);
+      assert.equal(host.querySelectorAll(".change-action").length, 3);
+      state = pending;
+      await panel.load(DAY);
+      assert.doesNotMatch(content(host), /旧版で準備|合成 医院/);
+      assert.match(content(host.querySelector(".change-action")), /折返し[\s\S]*期限.*14:00/);
+      assert.equal(host.querySelectorAll(".change-action").length, 2);
+      const report = button(host, "文書を開く");
+      assert.match(report.getAttribute("aria-label"), /文書の処方を再確認　合成 居宅　文書 5/);
+      report.onclick();
+      assert.equal(moves.length, 1);
+      assert.equal(moves[0][0].patient_id, 1);
+      assert.equal(moves[0][0].document_id, 5);
+      assert.equal(moves[0][2].workTarget.organization, 19);
+      const morning = {starts_on: "2026-12-21", ends_on: DAY, timing: "morning", place_kind: "calendar",
+        place: "居間", source: "direct", current: true, result: "set"};
+      const bag = {...morning, timing: "evening", place_kind: "bag", place: "別袋", source: "family"};
+      assert.match(sandbox.homeObservationText(morning), /カレンダー.*2026-12-23.*朝.*職員が現認/);
+      assert.match(sandbox.homeObservationText(bag), /別袋.*夕.*家族の申告/);
+      assert.doesNotMatch(sandbox.homeObservationText(bag), /現認/);
+    });
+  }
+}
+module.exports.push(whenPharmacy(collected("1588 同姓・同名薬の引継ぎで再監査と再提供を別に扱う", shiftChange)));
+
+async function resumeEditedWork() {
+  await workday(async ({host, signal, rows, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    await panel.load(DAY);
+    const group = host.querySelectorAll(".change-action")[1], editor = sandbox.el("textarea");
+    group.append(editor);
+    editor.value = "合成の入力";
+    editor.focus();
+    sandbox.trackEditor(editor, true, "折返し");
+    try {
+      const next = "2026-12-24", dates = [];
+      let version = 1;
+      sandbox.api = async (_, params) => {
+        dates.push(params.date);
+        return {...reply([{...rows[1], version}]), date: params.date, gaps: ["document"]};
+      };
+      await panel.load(next);
+      assert.equal(group.verified, true);
+      assert.match(content(host), /文書の根拠を一部確認できません/);
+      version++;
+      await panel.load(next);
+      assert.deepEqual(dates, [next, next]);
+      assert.equal(group.verified, false);
+      assert.equal(editor.isConnected, true);
+      assert.equal(editor.value, "合成の入力");
+      assert.equal(document.activeElement, editor);
+      assert.match(content(host), /保存を止めています/);
+    } finally {sandbox.trackEditor(editor, false);}
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 翌日も入力を残し、元版が変わった作業は保存を止める", resumeEditedWork)));
+
+async function exactUse() {
+  await workday(async ({host, signal, rows, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    host.append(panel.box);
+    const uses = [1, 2].map(id => ({...rows[3], id, version: id, direct_use: true, prescription_id: 6,
+      position: 1, observed_at: DAY + (id === 1 ? "T11:30" : "T14:00")}));
+    sandbox.api = async () => reply(uses);
+    await panel.load(DAY);
+    const [a, b] = host.querySelectorAll(".change-action"), requests = [];
+    const data = {items: [{patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", sent_at: DAY + "T08:00",
+      target_drug: "合成薬", lines: [{prescription_id: 6, position: 1, drug_name: "合成薬", line_kind: "prn"}],
+      history: uses.map(r => ({...r, kind: "use", result: "used", source_kind: "direct", outcome_id: r.id,
+        drug_name: "合成薬", evidence: "合成根拠" + r.id, created_at: 1798000000}))}], plans: [], count: 1};
+    sandbox.api = () => new Promise(resolve => requests.push(resolve));
+    a.querySelector("button").onclick();
+    const first = a.details.ontoggle();
+    b.querySelector("button").onclick();
+    const second = b.details.ontoggle();
+    requests[1](data);
+    await second;
+    requests[0](data);
+    await first;
+    assert.doesNotMatch(content(a), /合成根拠/);
+    assert.match(content(b), /合成根拠2/);
+    assert.doesNotMatch(content(b), /合成根拠1/);
+    a.querySelector("button").onclick();
+    const stale = a.details.ontoggle();
+    data.items[0].history[0].version++;
+    requests[2](data);
+    await stale;
+    assert.match(content(a), /使用の記録が変わりました/);
+    assert.doesNotMatch(content(a), /合成根拠/);
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 同じ提案の使用回を区別し、遅れた応答や旧版を適用しない", exactUse)));
+
+async function separateVisitAndDeadline() {
+  await workday(async ({host, signal, rows, moves, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    const visits = [1, 2].map(visit_id => {
+      const item = sandbox.el("div");
+      host.append(item);
+      panel.visit(item, {visit_id, patient_id: 1});
+      return item;
+    });
+    host.append(panel.box);
+    const [order, callback, report] = rows;
+    const other = {...report, patient_id: 2, id: 7};
+    const items = [callback, {...order, visit_id: 1}, other, report];
+    sandbox.api = async () => ({...reply(items), patients: 2, gaps: ["assessment"]});
+    await panel.load(DAY);
+    assert.equal(panel.box.querySelectorAll(".change-patient").length, 3, "same name with different IDs stays separate");
+    assert.match(content(panel.box), /確認できた分[\s\S]*再評価の根拠を一部確認[\s\S]*折返し/);
+    assert.match(content(visits[0]), /旧版で準備/);
+    assert.doesNotMatch(content(visits[1]), /14:00|折返し/);
+    assert.equal(host.querySelectorAll(".change-due").length, 1);
+    visits[0].querySelector("button").onclick();
+    assert.equal(moves[0][0].prescription_id, 8, "single action from the linked visit");
+    sandbox.api = async () => ({...reply([]), patients: 0, gaps: ["contact"]});
+    await panel.load(DAY);
+    assert.match(content(panel.box), /連絡の根拠を一部確認/);
+    assert.doesNotMatch(content(panel.box), /該当する作業はありません|合成/);
+    assert.equal(visits[0].querySelector("button"), null);
+    assert.equal(panel.box.hidden, false);
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 連絡の期限を同日の別訪問に置かず、同名と一部取得を区別する", separateVisitAndDeadline)));
+
+async function recheckAccess() {
+  await workday(async ({home, host, signal, rows, reply}) => {
+    for (const schedule of [false, true]) {
+      let denial;
+      sandbox.api = async () => {
+        if (denial) throw denial;
+        return reply([{...rows[3], for_visit: schedule ? 1 : undefined}]);
+      };
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.replaceChildren(panel.box);
+      home.mode = schedule ? "visits" : "today";
+      const wrapper = sandbox.el("div");
+      host.append(wrapper);
+      const load = () => schedule ? sandbox.scheduleWorkDay(DAY, [{slot: wrapper, visit: {visit_id: 1, patient_id: 1},
+        same: () => true}]) : panel.load(DAY);
+      await load();
+      await settle();
+      const group = host.querySelector(".change-action"), input = sandbox.el("textarea");
+      group.append(sandbox.el("p", "合成の根拠"), input);
+      input.value = "合成の再評価";
+      sandbox.trackEditor(input, true, "再評価");
+      try {
+        denial = new Error("合成の通信失敗");
+        await load();
+        await settle();
+        assert.ok(input.isConnected);
+        assert.equal(group.verified, false);
+        denial = Object.assign(new Error("合成の拒否"), {code: "pharmacist_required"});
+        await load();
+        await settle();
+        assert.equal(host.querySelector("textarea"), null);
+        assert.doesNotMatch(content(host), /合成|作業1件/);
+        assert.match(content(host), /閲覧権限/);
+      } finally {sandbox.trackEditor(input, false);}
+    }
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 通信失敗と職種の再照合拒否で編集中の再評価を区別する", recheckAccess)));
+
+async function refreshAssessment() {
+  await workday(async ({host, home, signal, rows, reply}) => {
+    const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
+    try {
+      home.patient = null;
+      const work = "hc/pharmacy/change-worklist";
+      h.answers[work] = params => ({...reply(h.posts.length ? [] : [rows[3]]),
+        date: params.date, patients: h.posts.length ? 0 : 1});
+      h.answers["hc/pharmacy/outcomes"] = {count: 1, plans: [], items: [{
+        patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", version: 0,
+        sent_at: DAY + "T08:00", target_drug: "合成薬", prescription_id: 6, history: [],
+        lines: [{prescription_id: 6, position: 1, drug_name: "合成薬"}]}]};
+      h.writes["pharmacy/outcome.record"] = body => ({ok: true, data: {record: {
+        ...body.values, patient_id: 1, actor: 1, inquiry_id: 2, version: 1, inquiry_version: 2, outcome_id: 22}}});
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.append(panel.box);
+      await panel.load(DAY);
+      const group = host.querySelector(".change-action");
+      button(group, "評価を開く").click();
+      await group.details.ontoggle();
+      button(group, "再評価を記録").click();
+      await settle();
+      const form = host.querySelector("form");
+      const values = {target: "6:1", result: "uncertain", item: "合成の痛み", informant: "本人", source_kind: "direct",
+        evidence: "合成の聴取", observed_at: "2026-12-11T09:50"};
+      for (const [key, value] of Object.entries(values)) form.querySelector('[name="' + key + '"]').value = value;
+      await form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(h.posts.length, 1);
+      assert.equal(h.reads.filter(([route]) => route === work).length, 2);
+      assert.equal(host.querySelector(".change-action"), null);
+    } finally {h.restore();}
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 再評価保存後は詳細と一覧を読み直して終了した作業を外す", refreshAssessment)));

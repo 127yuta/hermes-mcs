@@ -6,7 +6,7 @@ import pytest
 import homecare_catalog
 import homecare_records as records
 import pharmacy_api
-from rx_testkit import line as rx_line
+from rx_testkit import historical, line as rx_line
 import pharmacy_copy as copying
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
@@ -72,6 +72,49 @@ def test_pipe_in_institution_and_department_stays_distinct_even_with_an_old_key(
     assert third["source_id"] == first["source_id"]
     assert copying.select_comparison(db, third)["previous"]["prescription_id"] == first["prescription_id"]
     assert len(sources.for_patient(db, patient)) == 2
+
+
+def test_previous_choices_identify_the_record_and_merged_source_without_loading_every_line(db):
+    actor = _staff(db)
+    patient = _patient(db, actor)
+    target = _rx(db, patient, actor, "合成甲病院", "内科", "2026-10-01")
+    _rx(db, patient, actor, "合成甲病院", "外科", "2026-10-08")
+    alias = prescriptions.create(db, {
+        "patient_id": patient, "issued_on": "2026-11-03", "prescription_kind": "regular",
+        "institution": "合成旧館", "department": "旧内科",
+        "lines": [rx_line(f"合成錠{i}", rp_no=i // 2 + 1, days=7) for i in range(12)],
+    }, actor=actor)
+    sources.merge(db, alias["source_id"], target["source_id"], "表記を確認", expected_version=1, actor=actor)
+    cancelled = _rx(db, patient, actor, "合成甲病院", "内科", "2026-11-05")
+    prescriptions.void(db, cancelled["prescription_id"], "wrong_patient", "", expected_version=1, actor=actor)
+    _rx(db, _patient(db, actor), actor, "合成別院")
+    # Old data has no stored Rp numbers. Identical neighbours share an Rp, non-neighbours do not.
+    old = historical(db, {
+        "patient_id": patient, "issued_on": "2026-10-05", "prescription_kind": "temporary",
+        "institution": "合成乙医院", "department": "内科",
+        "lines": [{"drug_name": f"合成旧薬{i}", "line_kind": "regular", "days": days}
+                  for i, days in enumerate([7, 7, 14, 7])],
+    }, actor=actor)
+    statements = []
+    db.set_trace_callback(statements.append)
+    try:
+        choices = sources.previous_for_patient(db, patient)
+    finally:
+        db.set_trace_callback(None)
+    assert sum("from pharmacy_prescription_lines" in s.lower() for s in statements) <= 2
+    assert [(r["institution"], r["department"], r["rp_count"], r["drug_count"]) for r in choices] == [
+        ("合成旧館", "旧内科", 6, 12), ("合成甲病院", "外科", 1, 1), ("合成乙医院", "内科", 3, 4)]
+    merged, separate, legacy = choices
+    assert merged["prescription_id"] == alias["prescription_id"] and merged["prescription_kind"] == "regular"
+    assert (merged["merged_institution"], merged["merged_department"]) == ("合成甲病院", "内科")
+    assert separate["merged_institution"] is separate["merged_department"] is None
+    assert legacy["prescription_kind"] == "temporary" and old["rp_numbers"] == [1, 1, 2, 3]
+    assert not any({"lines", "drug_name", "read_key"} & r.keys() for r in choices)
+    page = pharmacy_api.read(db, "prescriptions", {"patient": patient, "previous": "1", "id": old["prescription_id"]})
+    assert page["previous"] == choices and len(page["items"]) == 1
+    with patch.object(prescriptions, "add_previous_counts", side_effect=AssertionError("write-time check")):
+        checked = sources.previous_for_patient(db, patient, used=[target["prescription_id"]], with_counts=False)
+        assert [r["prescription_id"] for r in checked] == [r["prescription_id"] for r in (separate, legacy)]
 
 
 def test_candidates_keep_an_existing_merge_target_at_the_end(db):

@@ -741,3 +741,28 @@ module.exports = [
   whenPharmacy(collected("today board order by occupation", checkBoardOrderByOccupation)),
   collected("today walkthrough and session end", checkTodayWalkthrough),
 ];
+
+async function checkChangeWorkContactReference() {
+  await withBoard(async h => {
+    Object.assign(h.home.meta, {write_level: "clinical_confirm", contact_purposes: {}});
+    h.home.resident = true;
+    h.home.staff[0].qualifications = ["pharmacy.pharmacist"];
+    h.answers["hc/schedule"] = () => ({visits: [visit(1)]});
+    h.answers["hc/contact-followups"] = () => ({items: [{thread_id: 4, contact_id: 7,
+      patient_id: 1, patient: "合成 患者1", purpose_label: "合成の照会", recipient_name: "合成A院",
+      result_label: "折返し", contacted_at: DAY + "T09:00", next_staff_id: null, due_date: DAY, due_time: "14:00"}]});
+    h.answers["hc/pharmacy/change-worklist"] = () => ({date: DAY, items: [{kind: "contact", id: 4, version: 7,
+      patient_id: 1, patient: "合成 患者1", time: "14:00", due: DAY, label: "折返し"}], patients: 1, total: 1});
+    const page = await h.open();
+    try {
+      const work = part(page, "確認を続ける作業");
+      assert.match(content(work), /1件は連絡の返事待ちに表示/);
+      assert.equal(work.querySelectorAll(".today-board-row").length, 0);
+      button(part(page, "今日の訪問の一覧"), "折返し　14:00").onclick();
+      assert.equal(document.activeElement, page.querySelector(".contact-replies").querySelector(".notice-row").resume);
+    } finally {
+      page.querySelector(".hc-today")?.remove();
+    }
+  });
+}
+module.exports.push(whenPharmacy(collected("today points to the one existing callback", checkChangeWorkContactReference)));

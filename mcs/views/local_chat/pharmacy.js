@@ -21,13 +21,14 @@ Object.assign(HC_ERRORS, {
   not_voided: "この処方の取消しはすでに戻されています。最新の処方を確認してください。",
   source_merged: "この処方元はすでに別の処方元にまとめられています。まとめ先を選んでください。",
 });
-function pharmacyFollowup(patientId, current, changed, readPart = api) {
-  const readRecords = () => readPart("hc/pharmacy/visit-records", {patient_id: patientId});
+function pharmacyFollowup(patientId, current, changed, readPart = api, deferHistory = false) {
+  const readRecords = recordId => readPart("hc/pharmacy/visit-records",
+    recordId == null ? {patient_id: patientId} : {patient_id: patientId, record_id: recordId});
   const reports = pharmacyReports(patientId, current, readRecords, readPart, () => visitRecords.refresh());
   const visitRecords = pharmacyVisitRecords(patientId, current, readRecords, () => {
     changed?.();
     reports.refresh();
-  });
+  }, deferHistory);
   pharmacyRegisterFlow(visitRecords, patientId, current, documentOpener("pharmacy.visit_report") ? "reports" : "");
   pharmacyRegisterFlow(reports.node, patientId, current, "reports");
   return [visitRecords, reports.node];
@@ -383,10 +384,10 @@ hc.modules.pharmacy = {
   reportOutputs: pharmacyReportOutputs,
   visitRun: {
     open: pharmacyVisitRun,
-    prepare: (row, current) => previsitReview(row.patient_id, current).node,
+    prepare: (row, current) => previsitReview(row.patient_id, current, api, row).node,
     onsite: (row, current, _reload, voice) => row.kind.startsWith("pharmacy.") ?
       el("div", null, "", pharmacyRunRecord(row, current, inDraft => visitResiduals(row, current, inDraft),
-        visitRecordChecklist, voice), visitSupplyDays(row, current)) : null,
+        visitRecordChecklist, voice), hearingPanel(row, current), visitSupplyDays(row, current)) : null,
   },
   previsit: pharmacyPrevisit,
   visitWork: pharmacyVisitWork,
@@ -477,14 +478,21 @@ hc.modules.pharmacy = {
     const requirements = pharmacyRequirements(patientId, current, readPart);
     const coverage = coveragePeriods(patientId, current, requirements.refresh, readPart);
     coverage.dataset.registerSection = "coverage";
-    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readWork);
+    const notes = pharmacyFollowup(patientId, current, previsit.refresh, readWork, true);
     const carePlans = pharmacyPlans(patientId, current, readPart);
     notes[0].dataset.registerSection = "records";
     notes[1].dataset.registerSection = "reports";
     carePlans.dataset.registerSection = "plans";
     const cooperation = coopPatientSection(patientId, current, readPart);
-    return [previsit.node, prescriptions, timeline, pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
+    return [previsit.node, prescriptions, timeline, pharmacyWishes(patientId, current),
+      pharmacyProblems(patientId, current), cooperation, coverage, requirements.node, ...notes, carePlans];
   },
+  stateReview: pharmacyStateReview,
+  stateBrief: pharmacyStateBrief,
+  deferBriefDigest,
+  onsiteChecks: pharmacyOnsiteChecks,
+  onsiteAssigned,
+  handoff: pharmacyVisitHandoff,
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.
   sheet(part, go) {
     const kindNames = {medical: "医療保険", care: "介護保険"};

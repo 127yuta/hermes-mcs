@@ -9,7 +9,10 @@ import homecare_store
 import local_chat_homecare as chat
 
 
-@pytest.mark.parametrize("op", ["discharge.save", "inquiry.answer", "problem.link", "matching.link", "matching.review"])
+@pytest.mark.parametrize("op", [
+    "discharge.save", "inquiry.answer", "problem.link", "problem.decide", "matching.link", "matching.review",
+    "state.confirm", "state.baseline", "state.review", "state.resolve",
+])
 def test_cannot_commit_a_post_reference_after_its_publication_changes(tmp_path, op):
     server = SimpleNamespace(snapshot=tmp_path / "snapshot", allowed={11})
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:

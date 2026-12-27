@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "読み取った処方に近い登録済みの処方や調剤資料を見つけられます",
+  "summary": "交付日や処方元、薬、調剤日を使って、同じ患者の記録から候補を探します。処方箋やお薬手帳の読み取りで入力が足りなくても、読み取り時点の候補と比較できます。",
+  "upgrade": "候補の確認に追加設定は不要です。読み取りや調剤資料の利用には従来の設定と権限が必要です。",
+  "details": [
+    "同じ交付日と処方元の記録は、薬がすべて変わっていても確認対象にします。調剤日だけが分かるときは、同じ処方元の過去の処方や同日の調剤資料を参考にできます。",
+    "薬・用法・日数はそれぞれ照合し、比べられない項目を明示します。候補を見るだけでは処方や調剤資料を登録・変更せず、自動で紐付けません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_matches.py",
+    "mcs/homecare/pharmacy/pharmacy_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "tests/homecare/test_pharmacy_read_matches.py",
+    "tests/homecare/test_pharmacy_read_register.py",
+    "#1609"
+  ]
+}

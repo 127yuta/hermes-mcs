@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "処方の取消後も受取記録を残し、入力作業を再開する",
+  "summary": "受け取った処方箋に結んだ処方を取り消すと、受取を取り消していない処方箋は未入力の一覧に戻ります。訪問の入力作業は、同じ訪問で複数の受取があっても重ねて作りません。",
+  "upgrade": "更新前に取り消した処方も一覧では未入力として確認できます。過去の作業履歴は書き換えません。",
+  "details": ["処方の取消を元に戻すと、入力を待つ処方箋がほかになければ作業を完了します。保留した作業は従来どおり手動で再開してください。別の処方に結び直す場合は、先に元の紐付けを解除してください。"],
+  "refs": ["#436", "mcs/homecare/pharmacy/pharmacy_prescriptions.py", "mcs/homecare/pharmacy/pharmacy_episodes.py", "mcs/homecare/pharmacy/pharmacy_receipts.py", "mcs/homecare/pharmacy/pharmacy_visit_run.py"]
+}

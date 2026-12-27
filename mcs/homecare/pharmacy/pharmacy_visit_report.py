@@ -11,9 +11,11 @@ from dataclasses import dataclass, replace
 
 import homecare_records as records
 import homecare_settings
+import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
+from pharmacy_hearing_evidence import HEARING, report_fields, shareable
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -73,31 +75,32 @@ def _visit_day(db, visit_id):
 _CONTENT_LINE_FIELDS = tuple(field for field in prescriptions.LINE_FIELDS if field not in ("started_on", "ended_on"))
 
 
+def prescription_contents(db, ids):
+    """書面に関わる保存列だけを処方ごとにまとめる。メモ、服用期間の確定、書面の組立ては含めない。"""
+    if not ids:
+        return {}
+    args = (json.dumps(sorted(ids)),)
+    scope = "WHERE prescription_id IN (SELECT value FROM json_each(?))"
+    result = {}
+    for row in db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at,"
+                          f"institution,department,prescriber FROM pharmacy_prescriptions {scope}", args):
+        head = [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
+                row["institution"], row["department"], row["prescriber"]]
+        result[row["prescription_id"]] = (row["patient_id"], row["issued_on"],
+                                           {"head": head, "lines": [], "groups": [], "members": [], "mixes": []})
+    for field, table, columns, order in (
+            ("lines", "lines", ",".join(_CONTENT_LINE_FIELDS), "position"),
+            ("groups", "prep_groups", "group_no,kind,label,timings,note", "group_no"),
+            ("members", "prep_members", "group_no,position", "group_no,position"),
+            ("mixes", "mixes", "mix_no,rp_no,ratio_text,note", "mix_no")):
+        for row in db.execute(f"SELECT prescription_id,{columns} FROM pharmacy_prescription_{table} "
+                              f"{scope} ORDER BY prescription_id,{order}", args):
+            result[row[0]][2][field].append(list(row[1:]))
+    return result
+
+
 def _prescription_content(db, prescription_id):
-    """処方の保存されている列のうち、書面に関わるもの（処方日・処方元・定期と臨時の別・取消し・薬の行・調剤の指示）。
-
-    画面や書面の組立ての文面は入れない。文面の書き換えで確定済みの報告が「変わった」にならないようにする。
-    メモと服用期間の確定は入れない。"""
-    row = db.execute("SELECT patient_id,issued_on,source_id,prescription_kind,voided_at,institution,department,"
-                     "prescriber FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
-    if row is None:
-        return None
-
-    def rows(sql):
-        return [list(found) for found in db.execute(sql, (prescription_id,))]
-
-    content = {
-        "head": [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
-                 row["institution"], row["department"], row["prescriber"]],
-        "lines": rows(f"SELECT {','.join(_CONTENT_LINE_FIELDS)} FROM pharmacy_prescription_lines "
-                      "WHERE prescription_id=? ORDER BY position"),
-        "groups": rows("SELECT group_no,kind,label,timings,note FROM pharmacy_prescription_prep_groups "
-                       "WHERE prescription_id=? ORDER BY group_no"),
-        "members": rows("SELECT group_no,position FROM pharmacy_prescription_prep_members WHERE prescription_id=? "
-                        "ORDER BY group_no,position"),
-        "mixes": rows("SELECT mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes WHERE prescription_id=? "
-                      "ORDER BY mix_no")}
-    return row["patient_id"], row["issued_on"], content
+    return prescription_contents(db, [prescription_id]).get(prescription_id)
 
 
 def _visit_purpose(db, visit_id):
@@ -223,22 +226,29 @@ def visit_prescriptions(db, patient_id, visit_date):
     出た処方をすべて選ぶ（処方元が複数でも、臨時でも、区分が未入力でも）。それが無いか前の訪問が無ければ、
     訪問日までのいちばん新しい定期の処方を1件選ぶ（latest）。区分が未入力の処方は定期と決め込まない。
     state は since_previous・latest・none。"""
-    previous = db.execute(
-        "SELECT MAX(v.visit_date) FROM visits v JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
-        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND r.status='confirmed' "
-        "AND v.visit_date<?", (patient_id, visit_date)).fetchone()[0]
-    if previous is not None:
-        ids = [row[0] for row in db.execute(
-            f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-            "AND issued_on>? AND issued_on<=? ORDER BY issued_on,prescription_id", (patient_id, previous, visit_date))]
-        if ids:
-            return {"state": "since_previous", "previous_visit_on": previous, "prescription_ids": ids}
-    latest = db.execute(
-        f"SELECT prescription_id FROM pharmacy_prescriptions WHERE patient_id=? AND {prescriptions.EFFECTIVE} "
-        "AND prescription_kind='regular' AND issued_on<=? ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+    previous, done = db.execute(
+        "SELECT MAX(CASE WHEN r.status='confirmed' THEN v.visit_date END), MAX(v.visit_date) "
+        f"FROM {visits.CARE_VISITS} v LEFT JOIN pharmacy_visit_records r ON r.visit_id=v.visit_id "
+        "AND r.patient_id=v.patient_id WHERE v.patient_id=? AND v.status='done' AND v.visit_date<?",
         (patient_id, visit_date)).fetchone()
-    return {"state": "none" if latest is None else "latest", "previous_visit_on": previous,
-            "prescription_ids": [] if latest is None else [latest[0]]}
+    sql = (f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE patient_id=? "
+           f"AND {prescriptions.EFFECTIVE} AND issued_on<=? ")
+    rows = []
+    if previous is not None:
+        rows = db.execute(sql + "AND issued_on>? ORDER BY issued_on,prescription_id",
+                          (patient_id, visit_date, previous)).fetchall()
+    state = "since_previous"
+    if not rows:
+        rows = db.execute(sql + "AND prescription_kind='regular' ORDER BY issued_on DESC,prescription_id DESC LIMIT 1",
+                          (patient_id, visit_date)).fetchall()
+        state = "latest" if rows else "none"
+    # 日が一致する場合は従来の選定根拠を維持する。配薬のみの実施も直前の実施日には含める。
+    period = {"previous_visit_on": previous}
+    if done != previous:
+        period["previous_done_on"] = done
+        period["visit_on"] = visit_date
+        period["issued_on"] = {str(row[0]): row[1] for row in rows}
+    return {"state": state, **period, "prescription_ids": [row[0] for row in rows]}
 
 
 def _same_day_ids(db, rx):
@@ -270,13 +280,14 @@ def _selection(db, visit_id):
     if row is None:
         return None
     chosen = visit_prescriptions(db, row["patient_id"], row["visit_date"])
-    picked, courses = set(chosen["prescription_ids"]), []
+    ids = chosen.pop("prescription_ids")
+    picked, courses = set(ids), []
 
     def head(prescription_id):
         return db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind "
                           "FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
 
-    for prescription_id in chosen["prescription_ids"]:
+    for prescription_id in ids:
         rx, partners = head(prescription_id), []
         while len(partners) <= len(picked):
             partner = copying.partner_id(db, rx, skip=partners)
@@ -289,8 +300,7 @@ def _selection(db, visit_id):
                         [[partner, _same_day_ids(db, head(partner))] for partner in partners]])
     coverage = coverages.on_day(db, row["patient_id"], row["visit_date"])
     return row["patient_id"], row["visit_date"], {
-        "state": chosen["state"], "previous_visit_on": chosen["previous_visit_on"],
-        "prescriptions": chosen["prescription_ids"], "courses": courses,
+        **chosen, "prescriptions": ids, "courses": courses,
         "coverage": None if coverage is None else coverage["coverage_id"]}
 
 
@@ -447,6 +457,7 @@ def _purpose(db, reading, visit_id):
 def collect(db, reading):
     """訪問・確定した訪問記録・その訪問の処方・その日の保険の別を読み、項目ごとの根拠として固定する。"""
     visit, record = _visit(db, reading)
+    record = report_fields(db, record["record_id"], record)
     reading.pin(VISIT_DAY, visit["visit_id"], items=_allowed(reading, ("visit_date",)))
     reading.pin(VISIT_RECORD, record["record_id"], items=_allowed(reading, RECORD_ITEMS))
     coverage = coverages.on_day(db, reading.patient_id, visit["visit_date"])
@@ -504,12 +515,24 @@ def header(db, request):
     note = homecare_settings.stored_value(db, pharmacy_settings.SETTINGS, "pharmacy.report.footer_note")
     # 薬剤師の名前は、訪問した職員が薬剤師の資格を持つときだけ載せる。
     pharmacist = (visit["name"] or "") if visit is not None and _is_pharmacist(db, visit["staff_id"]) else ""
-    return {"pharmacist": pharmacist, "care_manager": care_manager,
-            "footer_note": note.strip() if isinstance(note, str) else ""}
+    shown = {"pharmacist": pharmacist, "care_manager": care_manager,
+             "footer_note": note.strip() if isinstance(note, str) else ""}
+    if visit is not None:
+        chosen = visit_prescriptions(db, request.patient_id, visit["visit_date"])
+        if "previous_done_on" in chosen:
+            shown["confirmation_notice"] = chosen
+    return shown
 
 
-DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION), collect=collect,
-                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE)
+def _can_share(db, session, values, *, generating):
+    relation = session.recipient.relation if session.recipient else None
+    return all(shareable(db, pin.row_id, session.patient_id, relation, values, generating=generating, source_version=pin.version)
+               for pin in session.pins if pin.source == VISIT_RECORD.code)
+
+
+DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION, HEARING), collect=collect,
+                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE,
+                  can_share=_can_share)
 
 
 def report_rows(db, *, search=False):

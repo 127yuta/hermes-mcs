@@ -267,7 +267,8 @@ def test_bounded_comparison_reads_only_visible_posts_but_timeline_counts_full_pe
 
 
 def test_prescription_matching_reads_only_current_patient_changes_and_reopens_the_bound_source(corpus):
-    current(corpus, 1, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported")])
+    current(corpus, 1, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported",
+                            event_time="2026-09-18")])
     current(corpus, 2, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported", subject="family")])
     current(corpus, 3, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported", status="planned")])
     line = {"name": "キラナ", "mark": "period", "drug_code": "", "code_system": "",

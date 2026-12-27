@@ -65,8 +65,10 @@ def _patients(db, today):
 def _pending_receipts(db):
     """Received papers without a prescription entry, per patient, and the source ids each recorded name can mean."""
     receipts, names = {}, {}
-    for row in db.execute("SELECT patient_id,institution,COALESCE(issued_on,substr(received_at,1,10)) AS day "
-                          "FROM pharmacy_rx_receipts WHERE prescription_id IS NULL AND cancelled_at IS NULL"):
+    for row in db.execute("SELECT r.patient_id,r.institution,COALESCE(r.issued_on,substr(r.received_at,1,10)) AS day "
+                          "FROM pharmacy_rx_receipts r LEFT JOIN pharmacy_prescriptions p "
+                          "ON p.prescription_id=r.prescription_id AND p.patient_id=r.patient_id AND p.voided_at IS NULL "
+                          "WHERE p.prescription_id IS NULL AND r.cancelled_at IS NULL"):
         receipts.setdefault(row["patient_id"], []).append((search_fold(row["institution"]), row["day"]))
     if receipts:
         for row in pharmacy_sources.for_office(db):
@@ -127,9 +129,11 @@ def _overdue_row(patient, reading):
 
 
 def _runout_row(patient, reading, visit_date):
-    source, first = reading["source"], reading["first_runout"]
+    source, first = reading["runout_source"], reading["first_runout"]
     origin = _origin(first.get("human_adjustment"), False, first.get("derivation"))
-    return {"rule": RUNOUT, "patient_id": patient, "key": f"patient:{patient}/prescription:{source['prescription_id']}",
+    # An acknowledgement covers this prescription version and the dates compared, not later rescheduling.
+    key = f"patient:{patient}/prescription:{source['prescription_id']}/{source['version']}/{first['date']}/{visit_date}"
+    return {"rule": RUNOUT, "patient_id": patient, "key": key,
             "due": first["date"], "detail": f"{source['institution'] or '処方元未登録'}の薬が切れる見込みは"
                                             f"{_day(first['date'])}（{origin}）、次の訪問の予定は{_day(visit_date)}です。"}
 

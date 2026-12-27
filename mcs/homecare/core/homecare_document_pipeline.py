@@ -44,6 +44,7 @@ class Drafter:
     candidates: object = None
     header: object = None
     candidate_purpose: str = None
+    can_share: object = None  # 元の版を変えずに後から共有の範囲を制限できる文書。
 
 
 class Reading:
@@ -240,6 +241,8 @@ def _accept(db, registry, held, values, *, actor, allowed, now, today, expected_
         session, evidence = documents.load_binding(held["binding_json"])
         choices = documents.binding_choices(held["binding_json"])
         closed = context.close_session(db, session, drafter.sources, values, now=now, allowed=allowed, today=today)
+        if (check := getattr(drafter, "can_share", None)) and not check(db, session, values, generating=True):
+            raise ContextError("evidence_missing")
         binding = documents.apply_generation_tx(db, registry, row, values, closed, evidence, actor=actor, now=now,
                                                 choices=choices, unused=documents.binding_unused(held["binding_json"]),
                                                 style=documents.binding_style(held["binding_json"]))

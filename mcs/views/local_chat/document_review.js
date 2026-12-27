@@ -6,9 +6,21 @@ const documentReview = (() => {
   const failed = "出力前の点検を読み込めませんでした。";
   const changed = "確認中に内容が変わりました。出力していません。";
 
+  const validDigest = value => typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  const failure = (error, fallback) => error?.code === "evidence_missing" ?
+    "この版は共有できません。元の記録と引用の共有範囲を確認してください。" : fallback;
+
+  async function stillCurrent(versions, checks) {
+    // The server binds the edition, header, recipient, evidence and checked issues in one snapshot.
+    const bundle = versions.map(v => v.document_id + "." + v.confirmed_version).join(",");
+    const {digests} = await api("hc/document-review", {bundle});
+    return Array.isArray(digests) && digests.length === versions.length &&
+      versions.every((_, i) => validDigest(digests[i]) && digests[i] === checks[i]);
+  }
+
   async function readCheck(version, read = api, target = {confirmed_version: version.confirmed_version}) {
     const result = await read("hc/document-review", {id: version.document_id, ...target});
-    if (!/^[a-f0-9]{64}$/.test(result?.digest) || !Array.isArray(result.issues) || !Array.isArray(result.notices) ||
+    if (!validDigest(result?.digest) || !Array.isArray(result.issues) || !Array.isArray(result.notices) ||
         result.issues.some(issue => !Object.hasOwn(labels, issue.kind) || typeof issue.found !== "string" ||
           (issue.kind === "required" && (!issue.row || !Array.isArray(issue.choices) || !issue.choices.length)))) {
       throw new Error(failed);
@@ -30,7 +42,16 @@ const documentReview = (() => {
       mark, el("span", right.slice(0, 36).join("") + (right.length > 36 ? "…" : ""))];
   }
 
-  function draft(record, here) {
+  function sources(record, current, removals) {
+    if (record.kind !== "pharmacy.visit_report" || typeof hearingImpacts !== "function" ||
+        !canConfirmClinical() || !rxProfession() || !Object.values(record.evidence || {}).flat()
+          .some(([code]) => ["pharmacy.hearing", "pharmacy.prescription"].includes(code))) return [];
+    const confirmed = record.status === "confirmed" || "current" in record;
+    return [hearingImpacts(record.patient_id, {document: record.document_id, version: record.version,
+      ...(confirmed ? {confirmed_version: record.confirmed_version} : {})}, current, removals)];
+  }
+
+  function draft(record, here, removals) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     const actor = hc.actor;
     const current = () => panel.isConnected && here() && actor === hc.actor;
@@ -41,6 +62,7 @@ const documentReview = (() => {
         panel.replaceChildren();
         if (result.issues.length) panel.append(el("details", null, "",
           el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...details(record, result)));
+        panel.append(...sources(record, current, removals));
       } catch {
         if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
       }
@@ -109,18 +131,19 @@ const documentReview = (() => {
         if (!current()) return null;
         const nodes = details(version, result);
         if (result.issues.length) nodes.unshift(el("h5", `確定 第${version.confirmed_version}版を確かめてください`));
-        panel.replaceChildren(...nodes);
+        panel.replaceChildren(...nodes, ...sources(version, current));
         return result;
-      } catch {
-        if (current()) panel.replaceChildren(readProblem(failed, null, () => refresh(version)));
+      } catch (error) {
+        if (current()) panel.replaceChildren(readProblem(failure(error, failed), null, () => refresh(version)));
         return null;
       }
     }
     // A correction holds draft values. Its excerpts must come from the same confirmed version as the issues.
     refresh(record.status === "correcting" ? null : record);
-    const prepare = async (version, request) => {
+    const prepare = async (version, makeRequest) => {
       const result = await refresh(version);
       if (!result) return {notice: "出力していません。点検結果の表示を更新してください。"};
+      const request = makeRequest(result.digest);
       request.cancelFocus = print;
       request.onReviewChanged = async () => {
         await refresh();  // a newer confirmed version may be what was refused
@@ -193,7 +216,7 @@ const documentReview = (() => {
     const retry = failed + "もう一度まとめて印刷のボタンを押してください。";
     const explain = rows => "次の文書は1件ずつ開いて確かめてください。" + rows.map(describe).join("、");
     let selection;
-    try {selection = await partition();} catch {return {notice: retry};}
+    try {selection = await partition();} catch (error) {return {notice: failure(error, retry)};}
     const {keep, separate} = selection;
     if (!keep.length) return {notice: explain(separate)};
     const request = prepare(keep, selection.checks);
@@ -207,9 +230,9 @@ const documentReview = (() => {
       try {
         const fresh = await partition();
         return changed + (fresh.separate.length ? explain(fresh.separate) : "文書の表示を更新してください。");
-      } catch {return changed + retry;}
+      } catch (error) {return changed + failure(error, retry);}
     };
     return request;
   }
-  return {single, bundle, readCheck, details, draft, schedule, withChecks};
+  return {single, bundle, readCheck, stillCurrent, failure, details, draft, schedule, withChecks};
 })();
