@@ -592,7 +592,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
       const view = rxReadView(rx, action);
-      view.append(rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, current?.workTarget?.impact),
+      const impact = rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, current?.workTarget?.impact);
+      view.append(rxChartReference(impact, rx.patient_id, current, item),
         rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
