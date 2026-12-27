@@ -987,8 +987,7 @@ def _failed_restore(state, applying):
     """A failed command cannot finish again. Only the already frozen DB restore may resume."""
     cid = applying.get("command_id")
     backup = applying.get("backup_path")
-    target = applying.get("sha")
-    if not (isinstance(target, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
+    if not (_versions_clear(applying)
             and applying.get("rollback") is True and applying.get("schema_bump") is True
             and applying.get("restore_incomplete") is True and isinstance(backup, str) and backup.strip()
             and isinstance(cid, str) and cid.strip()):
@@ -1005,6 +1004,14 @@ def _direction_clear(applying):
     return "tag" not in applying or (isinstance(tag, str) and tag.startswith("rollback:") == rollback)
 
 
+def _versions_clear(applying):
+    """= update_homecare._versions_clear, without importing the checkout during recovery."""
+    previous, target = applying.get("prev_sha"), applying.get("sha")
+    return (isinstance(previous, str) and isinstance(target, str)
+            and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target))
+            and len(previous) == len(target) and previous != target and _direction_clear(applying))
+
+
 def _put_back_records(state, *, classified_head=None):
     """Return the current journal, or None if a classified checkout cannot be confirmed."""
     applying = state.get("applying")
@@ -1017,9 +1024,7 @@ def _put_back_records(state, *, classified_head=None):
             return state  # Leave an unclassifiable checkout to the existing diagnostics.
         if head != classified_head:
             return None
-    if (not (isinstance(previous, str) and isinstance(target, str)
-             and all(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha) for sha in (previous, target)))
-            or len(previous) != len(target) or previous == target or not _direction_clear(applying)):
+    if not _versions_clear(applying):
         return state if classified_head is None else None
     if not head or head != (previous if applying.get("rollback") else target):
         return state
@@ -1682,12 +1687,12 @@ def _recover_legacy(if_stale=False):
         if not head:
             return git_failed("rev-parse HEAD")
         restore_only = head == target and _failed_restore(state, applying)
-        if head == target and not _unspent(state, applying.get("command_id")):
+        if head == target and not restore_only and not _unspent(state, applying.get("command_id")):
             record = False
-            if not restore_only:
-                return _hold("update_completion_hold", 2, record=False)
+            return _hold("update_completion_hold", 2, record=False)
         clean = mcs_recovery_core._clean()
         if restore_only and not clean:
+            record = False
             return _hold("update_completion_hold", 2, record=False)
         if clean is None:
             return git_failed("status")

@@ -211,8 +211,7 @@ def _failed_restore(state, applying):
     """A failed command cannot finish again. Only the already frozen DB restore may resume."""
     cid = applying.get("command_id")
     backup = applying.get("backup_path")
-    target = applying.get("sha")
-    if not (isinstance(target, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
+    if not (update_homecare._versions_clear(applying)
             and applying.get("rollback") is True and applying.get("schema_bump") is True
             and applying.get("restore_incomplete") is True and isinstance(backup, str) and backup.strip()
             and isinstance(cid, str) and cid.strip()):
