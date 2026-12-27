@@ -938,6 +938,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     opening = options;
     try {area.reveal();} finally {opening = undefined;}
   });
+  section.rxStart.refreshHistory = () => redraw?.();
   // A registered read no longer has a form to display a failed history refresh.
   // The receipt survives and can retry the list alone, never the registration.
   const readSaved = rx => {

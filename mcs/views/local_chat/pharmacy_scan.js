@@ -188,7 +188,7 @@ function openScan(patientId, onDraft, current, onClose) {
     onClose(focus, method);
   }
   function exit(method) {
-    if (!active() || document.hidden || queue?.hold?.()) return;
+    if (!active() || document.hidden || queue?.hold?.(!method)) return;
     if (method && (other.hidden || (method === "copy" ? copy : manual).getClientRects?.().length === 0)) return;
     return leaveEditors(root, () => close(true, method), {closing: true, current: active});
   }
@@ -415,6 +415,7 @@ function openScan(patientId, onDraft, current, onClose) {
     if (image && canShoot()) return send(image);
   };
   root.leave = leave;
+  root.endEntry = () => exit();
   return root;
 }
 
@@ -447,7 +448,11 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   const live = entry => pending.get(entry.id) === entry && active();
   const available = entry => !Object.hasOwn(unavailable, entry.state);
   const remaining = () => [...pending.values()].filter(available).length;
-  const hold = () => deciding || current?.form.holdEntry();
+  function hold(closing = false) {
+    if (deciding) return true;
+    if (closing && current?.state === "unresolved") return false;
+    return current?.form.holdEntry();
+  }
   const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
   function resume() {
     if (!active() || document.hidden) return;
@@ -466,9 +471,42 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     }
     fromHistory = entry;
     summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
+    focusHistory(target);
+  }
+  function focusHistory(target) {
     const first = target.querySelector(".rx-headline");
     if (!first) target.tabIndex = -1;
     focusReadingStart(first || target, target);
+  }
+  // A refusal to replay is not a rollback. Keep this draft locked while the
+  // operator checks a fresh history, without advancing to another prescription.
+  function unresolved(entry) {
+    const next = entry.form.querySelector(".rx-next"), message = next.querySelector(".state-note");
+    const status = message.textContent;
+    const check = el("button", "処方履歴を確認", "button button-primary");
+    const valid = () => live(entry) && current === entry && !document.hidden && entry.state === "unresolved";
+    const owner = area.closest(".rx-register");
+    const historyList = () => owner?.querySelector(".rx-history");
+    bindReadButton(check, async () => {
+      const before = historyList();
+      let target;
+      try {
+        await owner?.rxStart?.refreshHistory();
+        target = historyList();
+      } catch {}
+      if (!valid()) return;
+      if (!target || target === before) {
+        message.textContent = "処方履歴を更新できませんでした。" + status;
+        return;
+      }
+      message.textContent = status;
+      if (document.activeElement === check) focusHistory(target);
+    }, valid);
+    const end = el("button", "入力を終了", "button", {type: "button", onclick: () => {
+      if (valid()) return area.closest(".rx-scan")?.endEntry();
+    }});
+    next.append(el("div", null, "rx-scan-actions", check, end));
+    trackEditor(entry.form, true, "登録結果が不明な処方");
   }
   function stop() {
     for (const entry of pending.values()) drop(entry);
@@ -534,14 +572,17 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     if (state === "outcome_unknown" || state === "ready") entry.uncertain = state === "outcome_unknown";
     else if (state === "version_conflict" || state === "scan_unavailable") {
       for (const other of pending.values()) if (available(other)) other.state = state;
-    } else entry.state = state;
+    } else {
+      entry.state = state;
+      if (state === "unresolved") unresolved(entry);
+    }
     if (!current) showList("", choices.contains(document.activeElement));
     else describe(current);
   }
   function describe(entry) {
     const {state, note, back} = entry;
     const others = remaining() - Number(available(entry));
-    const label = entry.uncertain ? "登録結果を確認中" : unavailable[state] || "入力中";
+    const label = entry.uncertain ? "登録結果が不明" : unavailable[state] || "入力中";
     note.textContent = label + (others ? `　ほかに未保存の処方が${others}件あります。` : "");
     back.hidden = pending.size === 1 && !book(entry.draft);
     back.disabled = entry.uncertain;

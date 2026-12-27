@@ -2456,6 +2456,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   .rx-context:has(:is(.rx-read-switch, .rx-match-button):not([hidden])) .rx-person { grid-area: 1 / 1 / 2 / 3; }
   .rx-context:has(:is(.rx-read-switch, .rx-match-button):not([hidden])) .rx-origin-note { grid-area: 1 / 3; }
   .rx-context:has(:is(.rx-read-switch, .rx-match-button):not([hidden])) > .hc-quiet[role=status] { grid-area: 1 / 4; overflow-wrap: anywhere; text-wrap: balance; }
+  /* The next action takes focus after an uncertain save. Keep the other drafts in view below it. */
+  .rx-context:has(.rx-read-switch:disabled) > .hc-quiet[role=status],
+  .rx-scan .rx-context:has(.rx-resend:not([hidden]), .rx-next .rx-scan-actions) .rx-allergies { grid-area: auto / 1 / auto / -1; }
   .rx-context .rx-read-switch { grid-area: 1 / 5 / 3 / 6; }
   .rx-context:has(:is(.rx-read-switch, .rx-match-button):not([hidden])) .rx-match-button { grid-area: 1 / 6 / 3 / -1; }
   .rx-context:has(:is(.rx-read-switch, .rx-match-button):not([hidden])) .rx-date { grid-area: 3 / 2 / 4 / 7; }
@@ -2497,6 +2500,11 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
   /* Keep the expanded summary above the count so it remains in reach. */
   .rx-table-tools .rx-dose-table[open] { order: -1; }
   .rx-table-tools .rx-page-range { text-wrap: balance; }
+}
+/* Wrapped scan actions can leave less room than the drug table's minimum height. */
+.rx-scan .rx-workspace:has(.rx-read-switch:not([hidden]), .rx-resend:not([hidden]), .rx-next .rx-scan-actions) {
+  height: auto; min-height: var(--rx-room, auto);
+  & .rx-grid-scroll { height: 0; }
 }
 .rx-workspace:has(.rx-date .field-problem) { height: auto; min-height: var(--rx-room, auto); }
 .rx-workspace:has(.rx-date .field-problem) .rx-grid-scroll { height: 0; }

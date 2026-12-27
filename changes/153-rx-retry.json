@@ -9,6 +9,9 @@
   ],
   "refs": [
     "mcs/homecare/pharmacy/pharmacy_api.py",
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_scan.js",
     "tests/homecare/test_pharmacy_read_retry.py"
   ]
 }

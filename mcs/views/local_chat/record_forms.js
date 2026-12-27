@@ -108,8 +108,8 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
     description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
       active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
-      reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
-        "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
+      reloading ? "更新すると、ここでの入力は失われます。入力を残すには「戻る」を押してください。" :
+        "このまま閉じると入力中の内容は失われます。入力を残すには「戻る」を押してください。",
     accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
       reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });

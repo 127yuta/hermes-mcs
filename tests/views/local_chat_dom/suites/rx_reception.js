@@ -869,7 +869,7 @@ async function checkPrescriptionPendingRegistration() {
     } finally {h.restore();}
   }
 
-  for (const change of ["none", "actor", "patient", "value", "cancelled", "denied", "noKey",
+  for (const change of ["none", "actor", "patient", "range", "value", "cancelled", "denied", "noKey",
       "missingActor", "wrongActor", "missingTime", "zeroTime", "storage_unavailable", "access_log_unavailable"]) {
     const h = rxWorkspaceHarness({pharmacist: true}), crypto = sandbox.crypto;
     try {
@@ -913,12 +913,18 @@ async function checkPrescriptionPendingRegistration() {
       if (change === "actor") h.model.actor = 9;
       if (change === "patient") h.model.patient = 2;
       if (change === "value") h.type(form, "2", form.grid.rows()[0].inputs.amount);
+      if (change === "range") Object.assign(h.model, {scope: "assigned", scopeResolved: {patients: [], projects: []}});
       let retrying = retry.onclick();
       await settle();
-      if (["actor", "patient", "value"].includes(change)) {
+      if (["actor", "patient", "range", "value"].includes(change)) {
         await retrying;
         assert.ok(retry.hidden && save.disabled);
         assert.equal(h.created().length, 1);
+        if (change === "range") {
+          Object.assign(h.model, {scope: "all", scopeResolved: null});
+          await retry.onclick();
+          assert.equal(h.created().length, 1, "regaining the viewing scope cannot rearm an expired retry");
+        }
         continue;
       }
       assert.deepEqual(h.created()[1][1], original, "same patient, allergy review, period choice, amounts and key");

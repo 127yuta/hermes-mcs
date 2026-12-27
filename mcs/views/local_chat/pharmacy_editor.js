@@ -773,7 +773,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       "";
     nextText.hidden = !nextText.textContent;
     save.disabled = busy || blocked || count > 0;
-    save.hidden = !resend.hidden;
+    save.hidden = !resend.hidden || Boolean(read && pending);
     resend.disabled = busy;
     toInputs.disabled = busy || blocked;
     if (readFocus) readFocus.next.disabled = busy || blocked;
@@ -1671,17 +1671,22 @@ function rxForm(patientId, record, onSaved, options = {}) {
       if (!blocked && active()) readFocus.receive(positions, error.fields, true);
     } else problems.show(rxProblems(form, error.fields));
   };
+  const stopResending = reason => {
+    resend.hidden = true;
+    message.textContent = "登録結果が不明です。" + reason + "再登録せず、処方履歴を確認してください。";
+    if (read) options.onReadState?.("unresolved");
+    refreshNext();
+  };
   // Only this button can resend a lost create. Reuse the exact approved body and
   // request key in memory. The server rechecks authorization and the stored version.
   resend.onclick = async () => {
-    if (busy || !pending || !form.isConnected) return;
+    if (busy || resend.hidden || !pending || !form.isConnected) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS ||
         !pending.scope.visible() || !canUseRead() || pending.before !== snapshot() ||
         JSON.stringify(pending.review) !== JSON.stringify(form.reviewPatient())) {
-      message.textContent = "確認時の条件が変わりました。再送せず、処方履歴で登録結果を確認してください。";
-      resend.hidden = true;
-      refreshNext();
+      stopResending("確認時の条件が変わりました。");
+      if (pending.scope.visible()) focusReadingStart(next);
       return;
     }
     lock(true);
@@ -1714,10 +1719,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
       pending = approved;
       showState();
       blocked = true;
-      resend.hidden = !["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code);
       message.dataset.tone = "warn";
-      message.textContent = resend.hidden ? "再送できません。処方履歴で登録結果を確認してください。" :
-        "登録結果が不明です。通信の回復後に再送してください。";
+      if (["outcome_unknown", "storage_unavailable", "access_log_unavailable"].includes(error.code)) {
+        resend.hidden = false;
+        message.textContent = "登録結果が不明です。通信の回復後に再送してください。";
+      } else stopResending("再送できません。");
       lock(false);
       if (approved.scope.visible() && (canFocusCareTarget() || form.contains(document.activeElement))) focusReadingStart(next);
       return;
