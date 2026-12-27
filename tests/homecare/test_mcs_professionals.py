@@ -94,6 +94,18 @@ class ProfessionalTest(unittest.TestCase):
     def directory(self, query=""):
         return chat.answer(self.server, "GET", "professional-directory", query=query)
 
+    def test_missing_observer_is_an_internal_wiring_error_not_an_empty_directory(self):
+        self.publish()
+        for route in ("professional-directory", "professional-roles"):
+            with self.subTest(route=route):
+                with self.assertRaisesRegex(ValueError, "^not_available$") as missing:
+                    homecare_api.read(self.db, route, {}, registry=REGISTRY)
+                self.assertEqual(homecare_api.error_body(missing.exception), {"error": "bad_request"})
+                with patch.object(chat, "professional_reader", wraps=chat.professional_reader) as reader:
+                    result = chat.answer(self.server, "GET", route, query="")
+                reader.assert_called_once()
+                self.assertEqual(result["items"], [])
+
     def test_directory_keeps_one_observation_per_sender_and_type_without_guessing_station_boundaries(self):
         self.post(1, org="合成 旧", name="合成 旧名")
         self.post(2, 22, org="合成 甲, 合成 乙, 合成 甲", job=None)
