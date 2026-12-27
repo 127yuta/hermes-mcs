@@ -656,6 +656,9 @@ function organizationDirectoryEntry(org, directory, reload) {
 
 async function renderOrganizationDirectory(root, current, state = {}, revealId = null, linked = false, retry = false) {
   const origin = document.activeElement, scope = careScopeGuard(), recovery = connection.recovery;
+  // Headers can report the first outage long before its error body arrives.
+  const firstOutage = connection.outages + (connection.lost || retry ? 0 : 1);
+  const request = globalThis.AbortController ? new AbortController() : null;
   const watch = () => watchActionFocus(document.activeElement, {reading: true, owner: root});
   let follow = (linked || retry) && watch();
   const loading = el("p", "関係機関を読み込んでいます…", "hc-quiet", {role: "status"});
@@ -668,27 +671,35 @@ async function renderOrganizationDirectory(root, current, state = {}, revealId =
     hashParams().toString() === currentScreenHash().toString();
   async function retryDirectory(connected = () => true) {
     if (confirming || !live() || !connected() || !here()) return;
-    if (root.firstChild === loading) {
+    if (root.firstChild === loading && retry) {
       // A second retry is the same intent. Keep its focus without starting a second read.
-      if (retry) {follow(); follow = watch();}
+      follow(); follow = watch();
       return;
     }
-    if (failedDuring && failedDuring !== connection.recovery) selected = null;
+    if (connection.outages > firstOutage || (failedDuring && failedDuring !== connection.recovery)) selected = null;
     const id = selected, valid = careScopeGuard();
     const stillHere = () => connected() && live() && here() && valid() && selected === id;
     confirming = true;
     try {
-      await leaveEditors(root, () => scope() ? renderOrganizationDirectory(root, current, state, id, linked, true) :
-        setScreen("office", {section: "staff"}), {current: stillHere, reloading: true});
+      await leaveEditors(root, () => {
+        if (!scope()) return setScreen("office", {section: "staff"});
+        // The band may already offer a retry while the initial response body is pending.
+        if (root.firstChild === loading) {
+          if (follow) follow();
+          request?.abort();
+        }
+        return renderOrganizationDirectory(root, current, state, id, linked, true);
+      }, {current: stillHere, reloading: true});
     } finally {confirming = false;}
   }
   root.retryDirectory = retryDirectory;
-  const data = await api("hc/organizations", {picker: 1, inactive: 1}).catch(() => null);
+  const data = await api("hc/organizations", {picker: 1, inactive: 1}, {signal: request?.signal}).catch(() => null);
   const followLink = follow && follow();
   if (!live() || root.firstChild !== loading) return;
   const loaded = Array.isArray(data?.items) && data.kinds && Array.isArray(data.facilities);
   // Keep the target on another failed read in the same outage, never across a later outage.
-  const restore = follow ? followLink && !connection.newer && (!retry ||
+  if (connection.outages > firstOutage) selected = revealId = null;
+  const restore = follow ? followLink && !connection.newer && connection.outages <= firstOutage && (!retry ||
     (here() && recovery === connection.recovery && (!loaded || !connection.lost))) :
     revealId && (origin === document.body || !origin?.isConnected) && document.activeElement === document.body;
   if (retry && !restore) selected = revealId = null;

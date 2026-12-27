@@ -860,7 +860,7 @@ async function workspaceFetch(route, options = {}) {
 
 // One connection state for every request. An update restart or a dropped network is said once, in a band
 // that tries again by itself. A newer server build offers a reload; neither ever discards an open editor.
-const connection = {recovery: null, lost: false, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
+const connection = {recovery: null, lost: false, outages: 0, missedRead: false, timer: null, delay: 5000, build: null, newer: false, timeouts: 0};
 const connectionRetryMs = 5000, connectionMaxRetryMs = 20000;
 function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
@@ -924,6 +924,7 @@ function connectionFailed(read) {
   if (read) connection.missedRead = true;
   if (connection.lost) return;
   connection.lost = true;
+  connection.outages++;
   connection.recovery = {};
   connection.delay = connectionRetryMs;
   waitingBand();

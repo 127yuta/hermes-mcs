@@ -311,6 +311,38 @@ async function checkOrganizationDrafts() {
       await button(root, "関係機関を更新する").onclick();
       assert.ok(!entries()[1].open, "a second outage after the failure invalidates the earlier destination");
 
+      // A proxy can fail before its body arrives. Retry once even then, and ignore the old response.
+      const delayed = async (open = linked) => {
+        let release;
+        sandbox.api = async () => {
+          await run("reachServer")(async () => ({status: 502}), true);
+          await new Promise(resolve => {release = resolve;});
+          throw new Error("合成の遅延応答");
+        };
+        const pending = open();
+        await tick();
+        connection.lost = false;
+        sandbox.api = async () => {reads++; return directory;};
+        run("afterReconnect")(true);
+        return async () => {release(); await pending;};
+      };
+      const late = await delayed(), count = reads;
+      await button(band, "もう一度読み込む").onclick();
+      await late();
+      assert.equal(reads, count + 1);
+      assert.equal(entries()[1].open, true);
+      const tab = await delayed(() => run("renderOrganizationDirectory")(root, () => true));
+      await button(band, "もう一度読み込む").onclick();
+      await tab();
+      assert.equal(reads, count + 2);
+      assert.equal(document.activeElement, root.querySelector(".staff-tools").querySelector("input"));
+      const interrupted = await delayed();
+      run("connectionFailed(true)");
+      await interrupted();
+      connection.lost = false;
+      await button(root, "関係機関を更新する").onclick();
+      assert.ok(!entries()[1].open, "the delayed error belongs to the first outage");
+
       // A save reveals a filtered-out row without opening it as a search result.
       sandbox.api = async () => {throw new Error("合成の取得失敗");};
       await run("renderOrganizationDirectory")(root, () => true, {query: "機関2"}, 3);
