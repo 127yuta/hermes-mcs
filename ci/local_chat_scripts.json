@@ -6953,6 +6953,9 @@
      "fmt",
      "reviewField"
     ],
+    "app.js": [
+     "api"
+    ],
     "record_forms.js": [
      "changedField",
      "leaveEditors",
@@ -6967,9 +6970,6 @@
     "pharmacy_rp_table.js": [
      "rxSelect"
     ],
-    "pharmacy_editor.js": [
-     "rxPatientHeading"
-    ],
     "pharmacy_visit_choices.js": [
      "pharmacyChoiceField"
     ],
@@ -6978,8 +6978,7 @@
     ],
     "pharmacy_records.js": [
      "PHARMACY_RECORD_FIELDS",
-     "RECORD_WRITE_STALE",
-     "recordVisitLabel"
+     "RECORD_WRITE_STALE"
     ]
    },
    "needs_at_load": {}
@@ -7089,6 +7088,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "record_forms.js": [
+     "revealEditorField"
     ],
     "visit_transcript.js": [
      "transcriptText",
