@@ -67,7 +67,9 @@ def _summary(target, history, as_of, minimum):
     day = target["visit_date"]
     cutoff = _midnight(day) + (clock_minutes(target["start_time"]) * 60 if clock_time(target["start_time"]) else 0)
     before = min(cutoff, as_of)
-    start = (datetime.fromtimestamp(before, JST).date() - timedelta(days=HISTORY_DAYS)).isoformat()
+    end = datetime.fromtimestamp(before, JST).date()
+    start = (end - timedelta(days=HISTORY_DAYS)).isoformat()
+    through = end.isoformat()
     base = {"from": start, "before": datetime.fromtimestamp(before, JST).isoformat(timespec="seconds"),
             "facility": bool(target["facility"]), "joined": bool(target["joined"]),
             "physician": bool(target["physician"])}
@@ -77,7 +79,7 @@ def _summary(target, history, as_of, minimum):
     actual, onsite = [], []
     comparable = 0
     for row in history:
-        if row["visit_id"] == target["visit_id"] or not start <= row["visit_date"] <= day:
+        if row["visit_id"] == target["visit_id"] or not start <= row["visit_date"] <= through:
             continue
         reason = _excluded(row, target)
         if reason:

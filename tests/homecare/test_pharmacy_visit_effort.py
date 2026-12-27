@@ -90,6 +90,17 @@ def test_dates_and_scopes_never_fall_back_to_planned_time(db):
     assert _summary(db, target, minimum=None)["high"] == 1438
 
 
+def test_future_appointments_outside_the_observation_period_are_not_exclusions(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = _appointment(db, actor, patient, visit_date="2026-10-07")
+    _past(db, target, "2026-09-29", status="planned")
+    _past(db, target, "2026-10-01", status="planned")
+    _past(db, target, "2026-10-02", "09:00", "09:35")
+    row = effort.reference(db, [target], as_of=_at(DAY, "23:59"))[target["visit_id"]]
+    assert row["before"] == "2026-09-30T23:59:00+09:00"
+    assert row["excluded"] == {"planned": 1} and row["count"] == 0
+
+
 def test_only_finished_onsite_intervals_and_valid_target_versions(db):
     actor, patient = kit.staff_and_patient(db)
     target = _appointment(db, actor, patient)
