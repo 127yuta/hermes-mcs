@@ -1,7 +1,7 @@
 "use strict";
 // The chat screen in use: change kinds, brief, filters, arrangement, visit flow, reviewed marks and reconnects.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {Element, listeners, document, sandbox, content, tick} = require("../runtime");
+const {Element, listeners, document, sandbox, realApi, content, tick} = require("../runtime");
 const {a1Day, a1Post, a1Run, a1Flush, a1Col, a1Open, a1Close, a1Saved, a2bPanel, a2bVisitApi} = require("../chat_support");
 const {direct} = require("../registry");
 
@@ -850,12 +850,13 @@ async function checkChatVisitFlow() {
   let hold = null;
   const holdRead = kind => {let release; hold = {kind, wait: new Promise(resolve => {release = resolve;})}; return () => {hold = null; release();};};
   sandbox.hcPost = async () => {writes += 1; return {};};
-  const signals = new Map(), originalAbort = sandbox.AbortController;
+  const signals = new Map(), originalAbort = sandbox.AbortController, steps = [];
   let fault = null;
   sandbox.AbortController = AbortController;
   sandbox.api = async (kind, values, {signal} = {}) => {
     asked.push(kind);
     signals.set(kind, signal);
+    if (kind === "hc/schedule" && values.view) steps.push(structuredClone(values));
     if (fault?.kind === kind) {
       const error = fault;
       fault = null;
@@ -863,7 +864,11 @@ async function checkChatVisitFlow() {
     }
     if (hold?.kind === kind) {const wait = hold.wait; hold.kind = null; await wait;}  // only the first such read waits
     if (kind === "people") return {items: people};
-    if (kind === "hc/schedule") return {visits: visits.map(row => ({...row})), events: []};
+    if (kind === "hc/schedule") {
+      if (values.view === "chat-step") return {visits: visits.filter(row => row.patient_id === values.patient &&
+        row.visit_id === values.visit && row.visit_date === values.date).map(row => ({...row}))};
+      return {visits: visits.map(row => ({...row})), events: []};
+    }
     if (kind === "hc/rounds") return {items: [{facility_name: "合成 施設", unit_name: "1階", round_date: date,
       visits: [visit(21, 4, "合成 四郎", null, 7, {room_label: "101号"})]}]};
     if (kind === "chats") return {items: [], next_cursor: null, replies: []};
@@ -946,6 +951,7 @@ async function checkChatVisitFlow() {
     await flush();
     assert.equal(asked.slice(requests).filter(k => k === "hc/schedule").length, 1);
     assert.equal(sheet(), null);
+    assert.deepEqual(steps.at(-1), {view: "chat-step", date, patient: 1, visit: 14});
     assert.equal(run("chatWorkspace.activeKey"), "p201", "the first chosen patient opens");
     assert.equal(bar().length, 1, "one flow bar, in the current column");
     assert.ok(col("p201").querySelector(".chat-flow-bar"));
@@ -994,6 +1000,8 @@ async function checkChatVisitFlow() {
     assert.equal(sandbox.matchDayVisit(visits, date, target.next).visit_id, 14);
     assert.equal(sandbox.matchDayVisit(visits.map(v => ({...v, version: 4})), date, target.next), null);
     run("chatFlow.back = null");
+    await run('openOrFocusChatColumn(208); setActiveChatColumn("p201")');
+    await flush();
     const one = bar()[0].querySelector(".chat-flow-next");
     const beforeCount = asked.filter(k => k === "hc/schedule").length;
     fault = {kind: "people", name: "TimeoutError"};
@@ -1003,8 +1011,27 @@ async function checkChatVisitFlow() {
     await flush();
     assert.equal(run("chatWorkspace.activeKey"), "p201");
     assert.equal(run("chatFlow.at"), 0);
-    bar()[0].querySelector(".chat-flow-retry").onclick();
+    // Closing another column redraws the controls. Neither the old nor the new
+    // button may issue a second read or cancel this visit.
+    const unblock = holdRead("hc/schedule");
+    const original = bar()[0].querySelector(".chat-flow-retry");
+    const stepCount = steps.length;
+    const proceeding = original.onclick();
     await flush();
+    await run("closeChatColumn(208)");
+    const redrawn = bar()[0].querySelector(".chat-flow-retry");
+    assert.equal(run("chatWorkspace.activeKey"), "p201");
+    // The fake DOM only marks the detached bar itself disconnected.
+    original.isConnected = bar()[0].contains(original);
+    const busy = redrawn.getAttribute("aria-busy");
+    original.onclick();
+    redrawn.onclick();
+    unblock();
+    await proceeding;
+    await flush();
+    assert.equal(steps.length, stepCount + 1, "one retry across the column redraw");
+    assert.equal(busy, "true");
+    assert.deepEqual(steps.at(-1), {view: "chat-step", date, patient: 2, visit: 12});
     assert.equal(run("chatWorkspace.activeKey"), "p202");
     assert.ok(col("p202").querySelector(".chat-flow-bar"), "the bar moves with the flow");
     assert.equal(col("p201").querySelector(".chat-flow-bar"), null);
@@ -1029,13 +1056,44 @@ async function checkChatVisitFlow() {
       people[0] = previous;
       run("chatPeopleCache = null");
     }
+    // Send both HTML and JSON proxy failures through workspaceFetch, reachServer and api.
+    // The common band and the flow must agree on what is a lost connection.
+    const stub = sandbox.api, fetch = sandbox.fetch;
+    try {
+      for (const status of [503, 502, 504]) {
+        const failed = status === 504 ? "people" : "hc/schedule";
+        let path;
+        sandbox.api = (kind, values, options) => kind === failed ? realApi(kind, values, options) : stub(kind, values, options);
+        sandbox.fetch = async url => {
+          path = url;
+          return {ok: false, status, json: async () => {
+            if (status === 502) throw new SyntaxError("non-JSON proxy failure");
+            return {error: "unavailable"};
+          }};
+        };
+        await run(`startChatFlow([{visitId: 11, patientId: 1}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
+        assert.ok(path.startsWith("api/" + failed + "?"));
+        const query = new URLSearchParams(path.split("?")[1]);
+        assert.equal(query.get("view"), failed === "people" ? "chat_links" : "chat-step");
+        if (failed === "hc/schedule") {
+          assert.deepEqual(["date", "patient", "visit"].map(key => query.get(key)), [date, "1", "11"]);
+        }
+        assert.equal(run("connection.lost"), status !== 503);
+        assert.equal(Boolean(bar()[0].querySelector(".chat-flow-retry")), status !== 503, "HTTP " + status);
+        bar()[0].querySelector(".chat-flow-dismiss").onclick();
+        run("connectionRestored(); screenReadSucceeded(connection.recovery)");
+      }
+    } finally {
+      sandbox.fetch = fetch;
+      sandbox.api = stub;
+    }
     for (const error of [{status: 403, code: "connection_failed"}, {name: "AbortError"}, {status: 500}]) {
       fault = {kind: "hc/schedule", ...error};
       await run(`startChatFlow([{visitId: 11, patientId: 1}], {sig: chatScopeSig(), date: ${JSON.stringify(date)}})`);
       assert.equal(run("chatFlow"), null);
       assert.equal(bar()[0].querySelector(".chat-flow-retry"), null);
     }
-    for (const leave of ["actor", "staff", "patient", "column", "dismiss"]) {
+    for (const leave of ["actor", "staff", "patient", "date", "column", "dismiss", "scope", "screen"]) {
       opener.onclick();
       await flush();
       kindButton("mine").onclick();
@@ -1049,9 +1107,23 @@ async function checkChatVisitFlow() {
       if (leave === "actor") run("hc.actor = 8");
       if (leave === "staff") visits[0] = {...before, staff_id: 8};
       if (leave === "patient") visits[0] = {...before, patient_id: 2};
+      if (leave === "date") visits[0] = {...before, visit_date: run("shiftDay(siteToday(), 1)")};
       if (leave === "column") run('setActiveChatColumn("feed"); setActiveChatColumn("p202")');
       if (leave === "dismiss") bar()[0].querySelector(".chat-flow-dismiss").onclick();
-      await button.onclick();
+      if (leave === "scope" || leave === "screen") {
+        const release = holdRead("hc/schedule");
+        const reading = button.onclick();
+        await flush();
+        if (leave === "scope") run('chatForgetState("scope")');
+        else await run('setScreen("patients", {view: "mcs"})');
+        release();
+        await reading;
+        if (leave === "screen") {
+          assert.equal(run("hc.mode"), "patients");
+          await run('setScreen("chats")');
+          await flush();
+        }
+      } else await button.onclick();
       assert.equal(run("chatFlow"), null, leave);
       assert.equal(run("chatWorkspace.activeKey"), "p202", leave);
       visits[0] = before;

@@ -4061,7 +4061,7 @@ async function chatPeopleMap({refresh = false, signal} = {}) {
   if (!refresh && chatPeopleCache?.sig === sig && chatPeopleCache.generation === generation && chatPeopleCache.map) return chatPeopleCache.map;
   const entry = {sig, generation, map: null};
   chatPeopleCache = entry;
-  const data = await api("people", scopeParams({}), {signal});
+  const data = await api("people", scopeParams({view: "chat_links"}), {signal});
   if (!Array.isArray(data?.items)) throw new Error("患者一覧の応答を読み取れませんでした。");
   const map = new Map();
   for (const row of data.items) {
@@ -4281,7 +4281,9 @@ function startChatFlow(steps, {sig, date}) {
 // button went) while the schedule was read is not pulled back; the flow stops and says why.
 async function chatFlowGo(at, {from = null} = {}) {
   const flow = chatFlow;
-  if (!flow || !flow.steps[at]) return false;
+  if (!flow || !flow.steps[at] || flow.retry?.reading) return false;
+  // A retry belongs to this step and column. The bar can be rebuilt when an unrelated column closes.
+  if (flow.retry) flow.retry.reading = true;
   const step = flow.steps[at];
   const mode = hc.mode, link = hc.linkRequest, active = chatWorkspace.activeKey;
   const left = () => chatWorkspace.activeKey !== active || (from && !from.isConnected) || hc.mode !== mode || hc.linkRequest !== link || hc.mode !== "chats";
@@ -4295,7 +4297,8 @@ async function chatFlowGo(at, {from = null} = {}) {
   const facility = step.from === "facility";
   let current, member;
   try {
-    const [schedule, people, rounds] = await Promise.all([api("hc/schedule", {date: flow.date}), chatPeopleMap({refresh: true}),
+    const params = scopeParams({date: flow.date, view: "chat-step", patient: step.patientId, visit: step.visitId});
+    const [schedule, people, rounds] = await Promise.all([api("hc/schedule", params), chatPeopleMap({refresh: true}),
       facility ? api("hc/rounds", {date: flow.date}) : null]);
     const visit = (schedule?.visits || []).find(row => row.visit_id === step.visitId);
     const planned = visit?.status === "planned" && Number.isSafeInteger(visit.version) && Number.isFinite(visit.created_at);
@@ -4305,8 +4308,9 @@ async function chatFlowGo(at, {from = null} = {}) {
     }
   } catch (error) {
     if (chatFlow !== flow) return false;
-    if (!left() && flow.current() && chatScopeSig() === flow.sig && error?.status == null &&
-        (error?.code === "connection_failed" || error?.name === "TimeoutError")) {
+    const disconnected = workspaceProxyUnavailable(error?.status) ||
+      (error?.status == null && (error?.code === "connection_failed" || error?.name === "TimeoutError"));
+    if (disconnected && !left() && flow.current() && chatScopeSig() === flow.sig) {
       flow.retry = {at, active, link};
       syncChatFlowBars({focus: true});
       return false;
@@ -4384,8 +4388,12 @@ function syncChatFlowBars({focus = false} = {}) {
     dismiss.onclick = () => endChatFlow();
     const moves = el("div", null, "chat-flow-moves");
     if (pending) {
-      const retry = el("button", "もう一度確かめる", "button button-primary chat-flow-retry", {type: "button"});
-      bindReadButton(retry, () => chatFlowGo(pending.at, {from: retry}), () =>
+      const retry = el("button", pending.reading ? "読み込み中…" : "もう一度確かめる", "button button-primary chat-flow-retry", {type: "button"});
+      if (pending.reading) {
+        retry.setAttribute("aria-busy", "true");
+        retry.setAttribute("aria-disabled", "true");
+      }
+      bindReadButton(retry, () => chatFlowGo(pending.at), () =>
         retry.isConnected && chatFlow?.retry === pending && pending.active === chatWorkspace.activeKey &&
         hc.mode === "chats" && pending.link === hc.linkRequest);
       moves.append(retry);

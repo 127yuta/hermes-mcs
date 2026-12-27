@@ -812,6 +812,10 @@ function scheduleReconnect() {
   if (!connection.lost || closingSession || connection.timer || document.hidden) return;
   connection.timer = setTimeout(reconnect, connection.delay || connectionRetryMs);
 }
+// A proxy in front answers 502/504 while the board itself is stopped.
+function workspaceProxyUnavailable(status) {
+  return status === 502 || status === 504;
+}
 async function reachServer(send, read) {
   const recovery = connection.recovery;
   let reply;
@@ -827,8 +831,7 @@ async function reachServer(send, read) {
     throw error;
   }
   connection.timeouts = 0;
-  // A proxy in front answers 502/504 while the board itself is stopped.
-  if (reply.status === 502 || reply.status === 504) connectionFailed(read);
+  if (workspaceProxyUnavailable(reply.status)) connectionFailed(read);
   else if (recovery === connection.recovery) connectionRestored();
   return reply;
 }

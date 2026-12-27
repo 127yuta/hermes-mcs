@@ -4,8 +4,10 @@
   "summary": "「訪問の順に開く」で予定を確認中に通信が途切れたときは、同じ画面の「もう一度確かめる」から続けられます。施設の巡回は選んだときに読み込みます。",
   "upgrade": "追加の設定は不要です。画面を閉じたり、担当や閲覧範囲、患者と部屋の紐付けが変わったりしたときは、訪問を選び直してください。",
   "details": [
+    "「訪問の順に開く」から予定に移ると、選んだ訪問が開きます。移動前に確認する予定もその訪問に絞ります。チャットの部屋を探すときは、患者と部屋の対応だけを取得します。一覧の閲覧記録には、画面に返した部屋だけを残します。",
+    "「元の発言」を押したときに録音や文字起こしの版が一致しなければ、録音の一覧を一度読み直します。それでも発言を確認できないときは、画面に案内を表示します。",
     "薬局の「現地」では、患者の全履歴の代わりに対象の訪問記録と処方の違いを読みます。準備画面や患者の履歴で見られる内容は変わりません。録音の一覧は同じ訪問の下書きでも使います。",
     "訪問記録の入力欄を離れている間は、会話やメモから作成中の下書きの結果を入力欄に反映しません。欄に戻ると同じ依頼を確認します。ほかの端末でも使える推論は画面を離れても続きます。中止するには「やめる」を押してください。録音の同意、推論の上限、保存と確定の条件は変わりません。"
   ],
-  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js"]
+  "refs": ["mcs/views/local_chat/chat.js", "mcs/views/local_chat/pharmacy_conversation.js", "mcs/homecare/pharmacy/pharmacy_api.py", "mcs/views/local_chat/visit_transcript.js", "mcs/views/patient_directory.py", "mcs/homecare/core/homecare_visits.py"]
 }

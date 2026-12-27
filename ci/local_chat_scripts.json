@@ -155,6 +155,7 @@
     "watchReviewOwner",
     "watchVisibleArea",
     "workspaceFetch",
+    "workspaceProxyUnavailable",
     "workspaceRequest"
    ],
    "needs": {
@@ -8123,7 +8124,8 @@
      "screenReadSucceeded",
      "sectionRuntime",
      "setModal",
-     "watchVisibleArea"
+     "watchVisibleArea",
+     "workspaceProxyUnavailable"
     ],
     "app.js": [
      "api",
