@@ -13,7 +13,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   const body = el("div"), status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   details.append(body, status);
   const params = {patient, visit: visit.visit_id, id: fact.fact_id};
-  const key = JSON.stringify([patient, visit.visit_id, visit.version, visit.visit_date, fact.fact_id, fact.version]);
+  // A new visit version can still verify the old receipt. Only the submitting version may retry.
+  const key = JSON.stringify([patient, visit.visit_id, visit.visit_date, fact.fact_id, fact.version]);
   const permitted = hearingRequestOwner(patient);
   const current = error => {
     const lost = !permitted() || visitAccessLost(error) || ["not_qualified", "pharmacist_required", "actor_required"].includes(error?.code);
@@ -23,6 +24,14 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   for (const [id, entry] of hearingRequests) {
     if (!entry.permitted() || entry.op.id === fact.fact_id && id !== key) hearingRequests.delete(id);
   }
+  const restrictToReceipt = entry => {
+    if (!entry || entry.historyOnly) return;
+    const {id, operation_id, expected_visit_version, expected_version, decision, start, end} = entry.op;
+    entry.op = {id, operation_id, expected_visit_version, expected_version, decision, start, end};
+    entry.historyOnly = true;
+  };
+  const prior = hearingRequests.get(key);
+  if (prior && prior.op.expected_visit_version !== visit.version) restrictToReceipt(prior);
   const clear = op => {
     if (hearingRequests.get(key)?.op === op) hearingRequests.delete(key);
   };
@@ -47,10 +56,30 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   const verifyReceipt = async op => {
     const data = await api("hc/pharmacy/hearing-reuse", {...params, operation_id: op.operation_id});
     if (data.patient_id !== patient || data.visit?.visit_id !== visit.visit_id ||
-        data.visit.version !== op.expected_visit_version || data.visit.visit_date !== visit.visit_date ||
+        !Number.isSafeInteger(data.visit.version) || data.visit.version < visit.version ||
+        data.visit.version < op.expected_visit_version || data.visit.visit_date !== visit.visit_date ||
         data.fact_id !== fact.fact_id || fact.version !== op.expected_version) throw new Error();
     return data;
   };
+  function receiptOnly(entry, data) {
+    if (!entry.historyOnly && data.visit.version === entry.op.expected_visit_version) return false;
+    restrictToReceipt(entry);
+    dirty(null);
+    loaded = true;
+    body.replaceChildren();
+    if (matches(entry.target, entry.op, data.record)) {
+      clear(entry.op);
+      const outcome = data.record.status === "saved" ? "保存済み" : "見送りを記録しました";
+      status.className = "hc-quiet";
+      status.replaceChildren(labels[entry.target.purpose] + " ・ 訪問の更新前に" + outcome,
+        el("span", null, "hc-inline", button("元の記録に戻る", refresh)));
+    } else {
+      status.replaceChildren(labels[entry.target.purpose] + "の保存結果が分かりません。訪問が更新されたため、以前の内容は再送できません。",
+        el("span", null, "hc-inline", button("保存結果を確認する", () => {loaded = false; return load();}),
+          button("元の記録に戻る", refresh)));
+    }
+    return true;
+  }
   function compare(target, picker, editor, dataHistory, resume = null) {
     const external = ["doctor", "care_manager"].includes(target.purpose);
     const source = el("textarea", null, "hc-memo-text", {value: fact.quote, readOnly: true, rows: 4,
@@ -142,6 +171,8 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       try {
         const data = await verifyReceipt(op);
         if (!current()) return;
+        const entry = hearingRequests.get(key);
+        if (entry?.op !== op || receiptOnly(entry, data)) return;
         if (matches(target, op, data.record)) finish(data.record);
         else if (data.status === "unknown" && !data.record) retry(op);
         else unknown(op);
@@ -151,7 +182,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     }
     async function send(op) {
       if (!current() || pending || (doubt && doubt !== op) || !canDraftClinical()) return;
-      if (doubt && hearingRequests.get(key)?.op !== op) return;
+      if (op.expected_visit_version !== visit.version || (doubt && hearingRequests.get(key)?.op !== op)) return;
       if (!doubt && target.purpose === "record" && checklist()?.needsSave?.()) {
         notice.textContent = "訪問記録に未保存の入力があります。先に保存してください。";
         return;
@@ -164,7 +195,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
         if (!doubt && !await reviewAction({title: label, accept: label, fields: [rxPatient(patient),
           ["訪問日", visit.visit_date], ["使う欄", describe(target)], ["引用", chosen.textContent],
           ...reject ? [] : [["反映後", result.textContent]]], description: "この欄だけが対象です。確定・提供は行いません。"})) return;
-        if (!current() || !canDraftClinical()) return;
+        if (!current() || !canDraftClinical() || op.expected_visit_version !== visit.version) return;
         invalidate();
         notice.textContent = "保存しています。";
         const prior = hearingRequests.get(key);
@@ -262,10 +293,10 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     try {
       if (recovery) {
         invalidate();
-        dirty(status);
+        if (!recovery.historyOnly) dirty(status);
         const {op, target} = recovery;
         const response = await verifyReceipt(op);
-        if (!current()) return;
+        if (!current() || hearingRequests.get(key) !== recovery || receiptOnly(recovery, response)) return;
         if (matches(target, op, response.record)) {
           clear(op);
           dirty(null);

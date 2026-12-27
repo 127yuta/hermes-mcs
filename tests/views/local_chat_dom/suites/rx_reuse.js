@@ -6,6 +6,7 @@ const {rxWorkspaceHarness} = require("../rx_support");
 
 async function scenario(test) {
   const h = rxWorkspaceHarness({pharmacist: true});
+  const assignment = h.model.assignmentRevision;
   const visit = {visit_id: 7, patient_id: 1, visit_date: "2026-12-10", version: 3};
   const fact = {fact_id: 11, version: 1, quote: "🌱勤務変更、朝に支援", purposes: ["doctor", "care_manager"]};
   const data = {patient_id: 1, visit, fact_id: 11, version: 1, history: [],
@@ -102,7 +103,7 @@ async function outcomeUnknown() {
 }
 
 async function remountAfterUnknown() {
-  for (const result of ["saved", "unknown", "actor", "scope", "version", "fact", "permission", "patient", "changed"]) {
+  for (const result of ["saved", "unknown", "actor", "scope", "assignment", "version", "versionSaved", "versionMismatch", "date", "fact", "permission", "patient", "changed"]) {
     await scenario(async ({h, view, picker, data, open, fact}) => {
       data.history = [{purpose: "doctor", status: "saved", target_id: 4, field: "key_message", target_version: 4}];
       picker.value = "1"; picker.onchange();
@@ -121,18 +122,40 @@ async function remountAfterUnknown() {
       view.remove();
       if (result === "actor" || result === "patient") h.model[result]++;
       if (result === "scope") h.model.scope = "assigned";
-      if (result === "version") data.visit.version++;
+      if (result === "assignment") h.model.assignmentRevision = (h.model.assignmentRevision || 0) + 1;
+      if (result.startsWith("version")) data.visit.version++;
+      if (result === "date") data.visit.visit_date = "2026-12-11";
       if (result === "fact") fact.version++;
       if (result === "permission") h.model.meta.write_level = "clinical_draft";
       if (result === "changed") data.targets[1].token = "c".repeat(64);
+      let found = result === "saved" || result === "versionSaved" || result === "versionMismatch";
+      let proof = result === "versionMismatch" ? {...receipt, operation_id: "different-operation"} : receipt;
       h.answers["hc/pharmacy/hearing-reuse"] = params => params.operation_id ?
-        {...data, status: result === "saved" ? "saved" : "unknown", record: result === "saved" ? receipt : null} : data;
+        {...data, status: found ? "saved" : "unknown", record: found ? proof : null} : data;
       const again = open();
       document.body.append(again);
       try {
         again.open = true;
         await again.ontoggle();
         assert.equal(h.posts.length, 1);
+        if (result.startsWith("version")) {
+          assert.equal(h.reads[1][1].operation_id, receipt.operation_id);
+          assert.equal(h.reads.length, 2);
+          assert.doesNotMatch(content(again), /合成の追記|居宅への追記|同じ内容を再送/);
+          assert.ok(!again.querySelector("textarea") && !again.querySelector("select"));
+          if (!found || result === "versionMismatch") {
+            assert.doesNotMatch(content(again), /保存済み/);
+            assert.match(content(again), /再送できません/);
+            proof = receipt;
+            found = true;
+            await button(again, "保存結果を確認する").onclick();
+            assert.equal(h.reads[2][1].operation_id, receipt.operation_id);
+          }
+          assert.match(content(again), /ケアマネ.*保存済み/);
+          assert.ok(!sandbox.hasEditors(again));
+          assert.equal(h.posts.length, 1);
+          return;
+        }
         if (!["saved", "unknown", "changed"].includes(result)) {
           assert.ok(!h.reads.some(([,params]) => params.operation_id));
           assert.doesNotMatch(content(again), /合成の追記|同じ内容を再送/);
