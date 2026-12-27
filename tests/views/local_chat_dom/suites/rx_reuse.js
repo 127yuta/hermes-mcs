@@ -17,9 +17,10 @@ async function scenario(test) {
   sandbox.newRequestKey = () => "synthetic-only-0001";
   sandbox.navBadgesStale = () => {};
   h.answers["hc/pharmacy/hearing-reuse"] = () => data;
-  const view = sandbox.hearingReuse({patient: 1, visit, fact, guard: () => valid, invalidate: () => invalidations++,
+  const open = () => sandbox.hearingReuse({patient: 1, visit, fact, guard: () => valid, invalidate: () => invalidations++,
     refresh: () => {}, labels: {doctor: "医師", care_manager: "ケアマネ"},
     button: (text, onclick) => sandbox.el("button", text, "", {type: "button", onclick})});
+  const view = open();
   document.body.append(view);
   try {
     assert.equal(h.reads.length, 0);
@@ -29,7 +30,7 @@ async function scenario(test) {
     assert.ok(picker, content(view));
     picker.value = "0";
     picker.onchange();
-    await test({h, view, picker, data, invalidations: () => invalidations, leave: () => {valid = false;}});
+    await test({h, view, picker, data, open, fact, invalidations: () => invalidations, leave: () => {valid = false;}});
   } finally {
     sandbox.trackEditor(view, false);
     view.remove();
@@ -100,6 +101,60 @@ async function outcomeUnknown() {
   });
 }
 
+async function remountAfterUnknown() {
+  for (const result of ["saved", "unknown", "actor", "scope", "version", "fact", "permission", "patient", "changed"]) {
+    await scenario(async ({h, view, picker, data, open, fact}) => {
+      data.history = [{purpose: "doctor", status: "saved", target_id: 4, field: "key_message", target_version: 4}];
+      picker.value = "1"; picker.onchange();
+      button(view, "引用する　朝に支援").onclick();
+      const input = view.querySelectorAll("textarea").at(-1);
+      input.value = "合成の追記";
+      input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      let receipt;
+      h.writes["pharmacy/hearing-reuse.save"] = body => {
+        receipt = {patient_id: 1, visit_id: 7, visit_version: 3, fact_id: 11, fact_version: 1, operation_id: body.operation_id,
+          start: 6, end: 10, purpose: "care_manager", target_id: 5, field: "key_message", status: "saved", target_version: 4};
+        return h.posts.length === 1 ? {unknown: true} : {ok: true, data: {record: receipt}};
+      };
+      await button(view, "下書きに追記").onclick();
+      assert.match(content(view), /保存結果が分かりません/);
+      view.remove();
+      if (result === "actor" || result === "patient") h.model[result]++;
+      if (result === "scope") h.model.scope = "assigned";
+      if (result === "version") data.visit.version++;
+      if (result === "fact") fact.version++;
+      if (result === "permission") h.model.meta.write_level = "clinical_draft";
+      if (result === "changed") data.targets[1].token = "c".repeat(64);
+      h.answers["hc/pharmacy/hearing-reuse"] = params => params.operation_id ?
+        {...data, status: result === "saved" ? "saved" : "unknown", record: result === "saved" ? receipt : null} : data;
+      const again = open();
+      document.body.append(again);
+      try {
+        again.open = true;
+        await again.ontoggle();
+        assert.equal(h.posts.length, 1);
+        if (!["saved", "unknown", "changed"].includes(result)) {
+          assert.ok(!h.reads.some(([,params]) => params.operation_id));
+          assert.doesNotMatch(content(again), /合成の追記|同じ内容を再送/);
+          return;
+        }
+        assert.equal(h.reads[1][1].operation_id, receipt.operation_id);
+        if (result === "changed") {
+          assert.doesNotMatch(content(again), /合成の追記|同じ内容を再送/);
+          return;
+        }
+        if (result === "unknown") {
+          assert.match(content(again), /合成の追記/);
+          await button(again, "同じ内容を再送する").onclick();
+          assert.deepEqual(h.posts[0], h.posts[1]);
+        }
+        assert.match(content(again), /保存済み/);
+        assert.ok(!sandbox.hasEditors(again));
+      } finally {sandbox.trackEditor(again, false); again.remove();}
+    });
+  }
+}
+
 async function changingActor() {
   await scenario(async ({h, view, leave}) => {
     button(view, "引用する　朝に支援").onclick();
@@ -143,4 +198,4 @@ async function editionAndRecipient() {
   } finally {view.remove(); h.restore();}
 }
 
-module.exports = [compareOnly, outcomeUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
