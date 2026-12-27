@@ -437,11 +437,24 @@ def test_conftest_rejects_invalid_shard_options(tmp_path, args, message):
 STUB = '''import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
 
+def publish(path, text):
+    # Readers use the final name as the signal that the contents are ready.
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(text)
+    temporary.replace(path)
+
 args = sys.argv[1:]
+if args[0] == "--child":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    publish(Path(sys.argv[2]), str(os.getpid()))
+    time.sleep(60)
+    raise SystemExit(0)
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
 import pytest_shards as shards
 value = lambda prefix: next(arg.split("=", 1)[1] for arg in args if arg.startswith(prefix))
@@ -451,8 +464,8 @@ index, count = map(int, value("--mcs-shard=").split("/"))
 name = xml.stem
 root = xml.parent
 (root / (name + ".args.json")).write_text(json.dumps(args))
-(root / (name + ".started")).write_text(json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(),
-                                                    "parallel": os.environ.get("MCS_TEST_PARALLEL")}))
+publish(root / (name + ".started"), json.dumps({"pid": os.getpid(), "pgid": os.getpgrp(),
+                                              "parallel": os.environ.get("MCS_TEST_PARALLEL")}))
 deadline = time.monotonic() + 10
 # every shard this runner starts together (a slice runs only its own shards)
 while len(list(root.glob("*.started"))) < int(os.environ.get("MCS_TEST_PARALLEL") or count):
@@ -460,8 +473,7 @@ while len(list(root.glob("*.started"))) < int(os.environ.get("MCS_TEST_PARALLEL"
         raise SystemExit("the other shards never started")
     time.sleep(0.01)
 if os.environ.get("SYNTHETIC_GROUP_CANCEL") or os.environ.get("SYNTHETIC_GROUP_ORPHAN"):
-    child = "import os,signal,sys,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(60)"
-    subprocess.Popen([sys.executable, "-c", child, str(root / (name + ".child"))])
+    subprocess.Popen([sys.executable, __file__, "--child", str(root / (name + ".child"))])
     while not (root / (name + ".child")).exists():
         if time.monotonic() > deadline:
             raise SystemExit("the synthetic child never started")
@@ -682,6 +694,10 @@ def test_exited_worker_cannot_hang_the_run_with_an_orphaned_output_pipe(tmp_path
     result = _runner(script, output, "--shards", "2", timeout=20,
                      SYNTHETIC_GROUP_ORPHAN="1", SYNTHETIC_GROUP_FAIL="shard-1")
     assert result.returncode == 1, result.stdout + result.stderr
+    for index, code in ((1, 7), (2, 0)):
+        assert (output / f"shard-{index}.finished").read_text() == str(code)
+        report = json.loads((output / f"shard-{index}.report.json").read_text())
+        assert report["finished"] and report["exitstatus"] == code
     pids = [int(path.read_text()) for path in output.glob("*.child")]
     assert len(pids) == 2
     deadline = time.monotonic() + 5
