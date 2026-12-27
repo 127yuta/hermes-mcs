@@ -34,10 +34,10 @@ async function withCheck(check) {
     run("stopPatientReads()");
     document.activeElement = null;
     sandbox.openLinkedMessage = async (...args) => {opened.push(args);};
-    sandbox.api = async (kind, params) => {
+    sandbox.api = async (kind, params, options) => {
       calls.push([kind, params]);
       if (!answers[kind]) throw new Error(`unexpected ${kind}`);
-      return answers[kind](params);
+      return answers[kind](params, options);
     };
     const show = async (options = {}) => {
       const {project, visit = null, open = true} = {project: 11, ...options};
@@ -236,6 +236,12 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   assert.match(content(back), /2ページ目の変化/);
   assert.equal(document.activeElement, back.querySelector('[data-post="32"]'));
   assert.equal(document.activeElement.scrollOptions.block, "center");
+  back.open = false; await back.ontoggle();
+  calls.length = 0;
+  back.open = true; await back.ontoggle();
+  assert.match(content(back), /合成の変化/);
+  assert.doesNotMatch(content(back), /2ページ目の変化/);
+  assert.deepEqual(calls.filter(([kind]) => kind === "hc/sheet-brief").map(([, p]) => p.compare), ["guidance"]);
   assert.equal((await show({open: false})).open, undefined, "the place is used once");
   // A page that cannot be read keeps the heading of its panel.
   const paged = answers["hc/sheet-brief"], broken = await show();
@@ -276,6 +282,56 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   await (await show()).querySelector('[data-post="31"]').onclick();
   run("previsitCheck")({patient_id: 8, name: "合成 太郎"}, null, null, () => true);
   assert.equal(hc.previsitPlace, null);
+});
+
+const checkPrevisitCurrentPage = () => withCheck(async ({answers, show, hc, opened}) => {
+  let finish, pageSignal;
+  answers["hc/sheet-brief"] = async ({section, page}, {signal}) => {
+    if (!section) return brief();
+    if (page === 2) {
+      pageSignal = signal;
+      await new Promise(resolve => {finish = resolve;});
+    }
+    return {...brief(), data: {...brief().data, sections: undefined, section,
+      panel: card(section, [row(31 + page, LINK.since, "合成の変化" + page)], {page, pages: 3, total: 3})}};
+  };
+  const box = await show();
+  await button(box, "次のページ").onclick();
+  const old = button(box, "次のページ").onclick();
+  await button(box, "前のページ").onclick();
+  const latest = box.querySelector('[data-post="31"]');
+  assert.ok(latest);
+  finish(); await old;
+  assert.equal(box.querySelector('[data-post="31"]'), latest, "a delayed page cannot replace the last selection");
+  if (pageSignal) assert.equal(pageSignal.aborted, true);
+  // The operator can change while unsaved input is being settled before leaving for the original.
+  const leave = sandbox.leaveEditors;
+  sandbox.leaveEditors = async (root, proceed, options) => {
+    hc.actor = 2;
+    return leave(root, proceed, options);
+  };
+  try {await latest.onclick();} finally {sandbox.leaveEditors = leave;}
+  assert.equal(opened.length, 0);
+  assert.equal(hc.previsitPlace, null);
+  assert.doesNotMatch(content(box), /合成の変化/);
+});
+
+const checkPrevisitReturnIdentity = () => withCheck(async ({answers, show, calls}) => {
+  const visit = {visit_id: 9, version: 1, visit_date: "2026-01-20", start_time: "13:00", kind: "care"};
+  const source = {...LINK, from_guidance: true, guidance_key: "first", comparison_key: "first",
+    comparison_visit: {visit_id: visit.visit_id, version: 1}};
+  answers["hc/sheet-brief"] = () => brief(source);
+  await (await show({visit})).querySelector('[data-post="31"]').onclick();
+  const revised = {...source, guidance_key: "second", comparison_key: "second", comparison_visit: {visit_id: 9, version: 2}};
+  answers["hc/sheet-brief"] = () => brief(revised);
+  const reopened = await show({visit: {...visit, version: 2}, open: false});
+  assert.equal(calls.filter(([k]) => k === "hc/sheet-brief").at(-1)[1].compare, "guidance");
+  assert.match(content(reopened), /合成の変化/);
+  await reopened.querySelector('[data-post="31"]').onclick();
+  answers["hc/sheet-brief"] = () => brief(revised, null, "b");
+  const next = await show({visit: {...visit, version: 2}, open: false});
+  assert.ok(next.querySelector('[data-post="31"]'));
+  assert.notEqual(document.activeElement, next.querySelector('[data-post="31"]'), "a new snapshot cannot restore the old row");
 });
 
 const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
@@ -491,6 +547,8 @@ const checkPrevisitAnswerIsChecked = () => withCheck(async ({show}) => {
     check(answer);
     assert.throws(() => check({...answer, patient_id: 8}), /投稿の対象が変わりました/);
     assert.throws(() => check({...answer, mcs: {...answer.mcs, project_id: 12}}), /投稿の対象が変わりました/);
+    assert.throws(() => check({...answer, data: {...answer.data, since: LINK.since - 1}}), /投稿の対象が変わりました/);
+    assert.throws(() => check({...answer, snapshot: {generation_id: "b"}}), /投稿の対象が変わりました/);
     assert.throws(() => check(null), /投稿の対象が変わりました/);
   } finally {sandbox.readSheetBrief = read;}
 });
@@ -536,6 +594,8 @@ module.exports = [
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),
   collected("previsit check return", checkPrevisitReturn),
+  collected("previsit latest page and operator", checkPrevisitCurrentPage),
+  collected("previsit return requires matching appointment and snapshot", checkPrevisitReturnIdentity),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
   whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
