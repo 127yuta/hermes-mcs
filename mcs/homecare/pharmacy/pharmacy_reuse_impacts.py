@@ -7,6 +7,7 @@ import homecare_documents as documents
 import homecare_profiles as profiles
 import homecare_records as records
 import pharmacy_change_documents as changes
+import pharmacy_hearing_spans as spans
 import pharmacy_hearings as hearings
 import pharmacy_plan_hearings as plan_hearings
 import pharmacy_state_review as state
@@ -116,6 +117,7 @@ def _internal(db, patient, visit, uses):
         return
     targets = {}
     if "record" in groups:
+        groups["record"] = spans.current(db, groups["record"])
         for row in db.execute(
                 "SELECT r.*,(SELECT record_version FROM pharmacy_chart_copies m WHERE m.record_id=r.record_id "
                 "AND m.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM pharmacy_chart_copies n WHERE n.reverses=m.copy_id) "
@@ -140,7 +142,7 @@ def _internal(db, patient, visit, uses):
         allowed = wishes.permissions(db, patient, purpose, facts)
         for use in rows:
             target = targets.get((purpose, use["target_id"]), {})
-            if purpose == "plan" and (use["target_id"], use["use_id"]) in removed:
+            if use.get("removed") or (purpose == "plan" and (use["target_id"], use["use_id"]) in removed):
                 yield dict(patient_id=patient, purpose=purpose, target_id=use["target_id"], field=use["field"],
                            target_version=use["target_version"], status="removed", edited=False, value="",
                            reason="見直しで引用を外しました。"), use
@@ -164,7 +166,15 @@ def _group(entries, premises, rx):
         reason = item.pop("reason")
         row = groups.setdefault(key, dict(item, sources=[], reasons=[], premises=[], prescriptions=[],
                                           label=_FIELDS.get(item["field"]) or LABELS.get(item["field"], item["field"])))
-        row["sources"].append(_source(use))
+        source = _source(use)
+        if (item["purpose"] in ("record", *RELATIONS.values()) and not item.get("confirmed_version")
+                and item.get("status") != "removed"):
+            if adopted(use, item["value"]):
+                source.update(offset=use["offset"], length=spans.width(use))
+            elif not reason:
+                reason = "手編集した欄と採用時の範囲を再確認してください"
+        source["reason"] = reason
+        row["sources"].append(source)
         if reason and reason not in row["reasons"]:
             row["reasons"].append(reason)
         if use["source_kind"] == "observation" and item.get("status") != "removed":
@@ -210,5 +220,9 @@ def read(db, patient, params, ctx):
                    *_documents(db, patient, ids, uses, history=True, allowed=ctx.allowed)]
     rx = [reason for reason in changes.document_reasons(db, patient, ids, history=True)
           if "document" not in params or reason["confirmed_version"] == result["confirmed_version"]] if ids else []
+    drafts = spans.current(db, [u for item, u in entries if item.get("document_id") and not item.get("confirmed_version")],
+                           document=True)
+    by_id = {u["use_id"]: u for u in drafts}
+    entries = [(item, use if item.get("confirmed_version") else by_id.get(use["use_id"], use)) for item, use in entries]
     result["items"] = _group(entries, _premises(db, patient, ctx, uses), rx)
     return result

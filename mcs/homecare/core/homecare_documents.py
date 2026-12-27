@@ -413,7 +413,7 @@ def pin_manual_tx(db, registry, document_id, item, source, row_id, *, actor, all
     db.execute("UPDATE documents SET binding_json=? WHERE document_id=?", (binding, document_id))
 
 
-def save_draft_tx(db, registry, document_id, values, *, expected_version, actor, allowed=None):
+def save_draft_tx(db, registry, document_id, values, *, expected_version, actor, allowed=None, removed_hearing_uses=()):
     """人の入力の保存。渡された項目だけを置きかえ、rule の項目は受け付けない。
 
     前の生成が使わなかった選択は、同じ値を保存しても採り直しとして扱う（作り直すまで selection_changed）。
@@ -444,14 +444,26 @@ def save_draft_tx(db, registry, document_id, values, *, expected_version, actor,
     after = {item: value for item, value in before.items() if item not in values}
     after |= clean_values(registry, held, values)
     binding, reviewed = _mark_saved(held["binding_json"], values)
-    # A clear removes the adoption. Editing text keeps the original evidence until explicitly cleared.
     refs = manual_references(binding)
-    if any(not after.get(key) for key in refs):
-        binding = _bind_manual(binding, {k: v for k, v in refs.items() if after.get(k)}, load_binding(binding)[0].pins)
+    review, source_code = {}, None
+    if refs:
+        for source in registry.document_drafters[held["kind"]].sources:
+            if hasattr(source, "review_adoptions") and any(code == source.code for entries in refs.values()
+                                                           for code, _ in entries):
+                source_code = source.code
+                review = source.review_adoptions(db, held, refs, before, after, removed_hearing_uses)
+                break
+    removed = review.get("removed_hearing_uses", ())
+    if removed_hearing_uses and not removed:
+        raise Conflict("version_conflict")
+    if removed or any(not after.get(key) for key in refs):
+        kept = {k: [ref for ref in entries if ref[0] != source_code or ref[1] not in removed]
+                for k, entries in refs.items() if after.get(k)}
+        binding = _bind_manual(binding, {k: v for k, v in kept.items() if v}, load_binding(binding)[0].pins)
     db.execute("UPDATE documents SET draft_json=?,binding_json=?,version=version+1,updated_at=? WHERE document_id=?",
                (_draft_text(after), binding, time.time(), document_id))
     changed = sorted(item for item in values if before.get(item) != after.get(item))
-    event = {"version": held["version"] + 1, "items": changed}
+    event = {"version": held["version"] + 1, "items": changed, **review}
     resaved = sorted(reviewed.difference(changed))
     if resaved:
         event["resaved"] = resaved

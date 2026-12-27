@@ -1,9 +1,10 @@
 """聞き取りを記録に採った範囲と、宛先別に採り直した根拠を照合する。"""
-import hashlib
 import json
 from collections import defaultdict
 
 import homecare_links
+import pharmacy_hearing_spans as spans
+from pharmacy_hearing_spans import adopted, digest as digest
 import pharmacy_hearings as hearings
 import pharmacy_wishes as wishes
 from homecare_document_context import EvidenceReader, Observation
@@ -13,26 +14,21 @@ from snapshot_access import table_exists
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
 
 
-def digest(text):
-    return hashlib.sha256(text.encode()).hexdigest()
-
-
-def adopted(row, text):
-    """Only accept unchanged spans at the exact offset reviewed. Never search for a similar sentence."""
-    start = row["offset"]
-    return digest(text[start:start + row["length"]]) == row["inserted_digest"]
-
-
 def record_uses(db, key):
     if not table_exists(db, "pharmacy_hearing_uses"):
         return []
-    return db.execute("SELECT * FROM pharmacy_hearing_uses WHERE purpose='record' AND target_id=? AND status='saved' "
+    rows = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE purpose='record' AND target_id=? AND status='saved' "
                       "ORDER BY offset DESC", (key,)).fetchall()
+    return sorted(spans.current(db, rows), key=lambda u: -u["offset"])
+
+
+def review_record(db, row, values, removed):
+    return spans.review(record_uses(db, row["record_id"]), dict(row), values, removed)
 
 
 def require_record_current(db, record):
     """Recheck at the write boundary, even if the screen was opened before a withdrawal."""
-    uses = record_uses(db, record["record_id"])
+    uses = [u for u in record_uses(db, record["record_id"]) if not u.get("removed")]
     if not uses:
         return
     patient = record["patient_id"]
@@ -52,18 +48,18 @@ def report_fields(db, key, source):
     result = dict(source)
     for use in record_uses(db, key):
         field = use["field"]
-        if field not in result or not result[field]:
+        if not use["length"] or field not in result or not result[field]:
             continue
         value = result[field]
         if not adopted(use, value):
             result[field] = ""
             continue
-        start = use["offset"]
-        result[field] = (value[:start] + value[start + use["length"]:]).rstrip()
+        start, stop = spans.cut(value, use["offset"], use["offset"] + use["length"])
+        result[field] = value[:start] + value[stop:]
     return result
 
 
-def confirmed_ranges(db, fact, record, *, uses=None):
+def confirmed_ranges(db, fact, record, *, uses=None, permits=None):
     """A memo can supply only the unchanged portion a pharmacist confirmed in the visit record."""
     if not record or record["status"] != "confirmed":
         return []
@@ -71,9 +67,11 @@ def confirmed_ranges(db, fact, record, *, uses=None):
         return [[0, len(fact["quote"])]]
     if uses is None:
         uses = record_uses(db, record["record_id"])
+    if permits is None:
+        permits = wishes.permissions(db, fact["patient_id"], "record", [fact])
     return [[use["start"], use["end"]] for use in uses
-            if use["fact_id"] == fact["fact_id"] and use["fact_version"] == fact["version"]
-            and adopted(use, record[use["field"]] or "")]
+            if not use.get("removed") and use["fact_id"] == fact["fact_id"] and use["fact_version"] == fact["version"]
+            and permits.get(use["fact_id"]) == use["wish_id"] and adopted(use, record[use["field"]] or "")]
 
 
 def applicable(fact, day):
@@ -86,6 +84,16 @@ class HearingEvidence(EvidenceReader):
 
     def __init__(self, observations=None):
         self.observations = observations
+
+    def review_adoptions(self, db, held, refs, before, after, removed):
+        ids = [key for items in refs.values() for code, key in items if code == self.code]
+        rows = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND target_id=? "
+                          "AND purpose IN ('doctor','care_manager') AND status='saved' "
+                          "AND use_id IN (SELECT value FROM json_each(?))",
+                          (held["patient_id"], held["document_id"], json.dumps(ids))).fetchall()
+        if len(rows) != len(ids):
+            raise Conflict("version_conflict")
+        return spans.review(spans.current(db, rows, document=True), before, after, removed)
 
     def observe(self, db, row_id, *, allowed=None):
         if self.observations is not None:
@@ -104,14 +112,16 @@ class HearingEvidence(EvidenceReader):
         if not facts:
             return HearingEvidence({})
         permits = {p: wishes.permissions(db, patient, p, facts.values()) for p in {u["purpose"] for u in uses}}
+        internal_permits = wishes.permissions(db, patient, "record", facts.values())
         visits = json.dumps(sorted({f["visit_id"] for f in facts.values()}))
         records = {r["visit_id"]: r for r in db.execute(
             "SELECT * FROM pharmacy_visit_records WHERE patient_id=? AND status='confirmed' "
             "AND visit_id IN (SELECT value FROM json_each(?))", (patient, visits))}
         evidence = defaultdict(list)
-        for row in db.execute(
+        internal = db.execute(
                 "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND purpose='record' AND status='saved' "
-                "AND visit_id IN (SELECT value FROM json_each(?))", (patient, visits)):
+                "AND visit_id IN (SELECT value FROM json_each(?))", (patient, visits))
+        for row in spans.current(db, internal):
             evidence[row["target_id"], row["fact_id"]].append(row)
         observations = {}
         for use in uses:
@@ -120,7 +130,8 @@ class HearingEvidence(EvidenceReader):
                     or not applicable(fact, fact["visit_date"])
                     or permits[use["purpose"]].get(use["fact_id"]) != use["wish_id"]):
                 continue
-            ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]])
+            ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]],
+                                      permits=internal_permits)
             if any(a <= use["start"] < use["end"] <= b for a, b in ranges):
                 observations[use["use_id"]] = Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
         return HearingEvidence(observations)

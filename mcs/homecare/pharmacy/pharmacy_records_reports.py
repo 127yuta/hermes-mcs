@@ -13,7 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
-from pharmacy_hearing_evidence import report_fields, require_record_current
+from pharmacy_hearing_evidence import report_fields, require_record_current, review_record
 import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
@@ -185,7 +185,8 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
             "version": 1, **row, "leftover_none": leftover_none}
 
 
-def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None):
+def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_version=None, inference_request=None,
+              removed_hearing_uses=()):
     if not db.in_transaction:
         raise RuntimeError("record write outside transaction")
     records.require_actor(db, actor)
@@ -193,9 +194,10 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
     cleaned = _clean_record(db, values, row)
+    review = review_record(db, row, cleaned, removed_hearing_uses)
     reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
+    audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference, **review})
     return dict(_record(db, record_id))
 
 
@@ -230,7 +232,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     return dict(_record(db, record_id))
 
 
-def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None):
+def correct_tx(db, record_id, values, *, reason, expected_version, actor, expected_visit_version=None,
+               removed_hearing_uses=()):
     """Correct a confirmed record: the correction never overwrites — the previous version is kept
     as a reasoned revision row first, then the fields change."""
     if not db.in_transaction:
@@ -242,6 +245,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
     cleaned = _clean_record(db, values, row)
+    review = review_record(db, row, cleaned, removed_hearing_uses)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = _snapshot(row)
@@ -250,7 +254,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
                (record_id, row["version"], reason, json.dumps(snapshot, ensure_ascii=False, sort_keys=True),
                 actor, time.time()))
     _write_record(db, record_id, cleaned, values)
-    audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason})
+    audit(db, actor, "visit_record.correct", record_id, None, {"reason": reason, **review})
     return dict(_record(db, record_id))
 
 

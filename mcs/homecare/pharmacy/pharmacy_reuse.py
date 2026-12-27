@@ -7,6 +7,7 @@ import homecare_documents as documents
 import homecare_links as links
 import homecare_profiles as profiles
 import homecare_records as records
+import pharmacy_hearing_spans as spans
 import pharmacy_hearings as hearings
 import pharmacy_record_fields as fields
 import pharmacy_reuse_writes as writes
@@ -139,6 +140,10 @@ def read(db, params, ctx):
         history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
             "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
             (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
+        removed = _removed(db, history)
+        for row in history:
+            if row["use_id"] in removed:
+                row["removed"] = True
         targets = list(_targets(db, ctx, fact, actor, clinical))
         for target in targets:
             if not target.get("link"):
@@ -183,13 +188,20 @@ def write(db, body, op, ctx):
         raise Conflict("version_conflict")
 
 
+def _removed(db, rows):
+    record = [u for u in rows if u["purpose"] == "record" and u["status"] == "saved"]
+    docs = [u for u in rows if u["purpose"] in RELATIONS.values() and u["status"] == "saved"]
+    return {u["use_id"] for u in spans.current(db, record) + spans.current(db, docs, document=True) if u.get("removed")}
+
+
 def _already_saved(db, patient, ident, target, body):
     # A second tab can choose a new key. Never append the same range twice to the same field.
-    return db.execute(
-        "SELECT 1 FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? AND field=? AND start=? "
-        "AND end=? AND status='saved' AND (purpose='carryover' OR target_id=?) LIMIT 1",
+    uses = db.execute(
+        "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? AND field=? AND start=? "
+        "AND end=? AND status='saved' AND (purpose='carryover' OR target_id=?)",
         (patient, ident, target["purpose"], target["field"], body.get("start"), body.get("end"), target["target_id"])
-    ).fetchone() is not None
+    ).fetchall()
+    return len(uses) != len(_removed(db, uses))
 
 
 def _fact(db, patient, visit, ident):

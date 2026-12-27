@@ -1,0 +1,155 @@
+"""採用時の控えは変更せず、引用と内部加筆の位置を保存操作の監査から復元する。"""
+import hashlib
+import json
+from collections import defaultdict
+
+from homecare_records import InvalidFields
+from homecare_store import Conflict
+
+
+def digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def adopted(row, text):
+    start = row["offset"]
+    return digest(text[start:start + row["length"]]) == row["inserted_digest"]
+
+
+def width(use):
+    return use["end"] - use["start"]
+
+
+def current(db, rows, *, document=False):
+    """Replay only the selected destinations. No text or mutable location goes into the original receipt."""
+    uses = {r["use_id"]: dict(r) for r in rows}
+    if not uses:
+        return []
+    ids = sorted({u["target_id"] for u in uses.values()})
+    kinds = ["document.save"] if document else ["visit_record.update", "visit_record.correct"]
+    for key, spans in db.execute(
+            "SELECT entity_id,json_extract(after_json,'$.hearing_spans') FROM audit_events "
+            "WHERE entity_id IN (SELECT value FROM json_each(?)) AND kind IN (SELECT value FROM json_each(?)) "
+            "AND json_type(after_json,'$.hearing_spans')='array' ORDER BY event_id",
+            (json.dumps(ids), json.dumps(kinds))):
+        for ident, offset, length, signature, removed in json.loads(spans):
+            if ident in uses and uses[ident]["target_id"] == key:
+                uses[ident].update(offset=offset, length=length, inserted_digest=signature, removed=removed)
+    return list(uses.values())
+
+
+def cut(text, start, stop):
+    if text[stop:stop + 1] == "\n":
+        stop += 1
+    elif start and text[start - 1] == "\n":
+        start -= 1
+    return start, stop
+
+
+def _without(text, rows):
+    for use in sorted(rows, key=lambda u: -u["offset"]):
+        start = use["offset"]
+        lo, hi = cut(text, start, start + width(use))
+        text = text[:lo] + text[hi:]
+    return text
+
+
+def _removals(before, after, rows, selected):
+    """An explicit selection identifies even equal quotes. Plain deletion needs one unique match."""
+    active = [u for u in rows if not u.get("removed")]
+    cuts = [u for u in active if u["use_id"] in selected]
+    if cuts:
+        if any(not adopted(u, before) for u in cuts) or _without(before, cuts) != after:
+            raise Conflict("version_conflict")
+        return cuts
+    if not after:
+        return active
+    matches = [u for u in active if adopted(u, before) and _without(before, [u]) == after]
+    if len(matches) > 1:
+        raise Conflict("version_conflict")
+    return matches
+
+
+def _after_cut(before, after, use, cuts, selected):
+    start, size = use["offset"], use["length"]
+    pos = start - sum(end - lo for lo, end in cuts if end <= start)
+    if selected:
+        size = max(0, size - width(use) - 1)
+        if not size:
+            return 0, 0
+    if size and after[pos:pos + size] != before[start + use["length"] - size:start + use["length"]]:
+        raise Conflict("version_conflict")
+    return pos, size
+
+
+def _edited(before, after, use):
+    """Only a stable boundary can move an adoption. Never search for matching words elsewhere."""
+    start, size = use["offset"], use["length"]
+    stop = start + size
+    if not size:
+        return 0, 0
+    tail = before[stop:]
+    if not use.get("removed"):
+        anchor = before[start:start + width(use)]
+        if before.count(anchor) > 1 and after.count(anchor) < before.count(anchor):
+            raise Conflict("version_conflict")
+    if after.startswith(before[:stop]) and (len(after) == stop or after[stop] == "\n"):
+        return start, size
+    moved = start + len(after) - len(before)
+    if after.endswith(before[start:]) and (not moved or after[moved - 1] == "\n"):
+        return moved, size
+    # A private addition can grow or shrink. Only its surrounding boundaries and the quote
+    # must remain unchanged. Do not mistake the extra characters for a public report field.
+    quote_end = start if use.get("removed") else start + width(use)
+    if after.startswith(before[:quote_end]) and after.endswith(tail) and len(after) - len(tail) >= quote_end:
+        return start, len(after) - len(tail) - start
+    if use["purpose"] == "record":
+        raise Conflict("version_conflict")
+    # A rewritten manual report retains the pin, without claiming to know the new position.
+    return None
+
+
+def _spans(before, after, rows, selected):
+    cuts = _removals(before, after, rows, selected)
+    removed = {u["use_id"] for u in cuts}
+    shifts = [cut(before, u["offset"], u["offset"] + width(u)) for u in cuts]
+    spans = []
+    for use in rows:
+        ident = use["use_id"]
+        if not after:
+            spans.append([ident, 0, 0, digest(""), True])
+            continue
+        if not adopted(use, before):
+            continue
+        if cuts:
+            location = _after_cut(before, after, use, shifts, ident in removed)
+        else:
+            location = _edited(before, after, use)
+        if location is None:
+            continue
+        pos, size = location
+        retired = ident in removed or bool(use.get("removed"))
+        spans.append([ident, pos, size, digest(after[pos:pos + size]), retired])
+    return spans, removed
+
+
+def review(rows, before, after, selected):
+    if (not isinstance(selected, (tuple, list)) or any(type(i) is not int or i <= 0 for i in selected)
+            or len(set(selected)) != len(selected)):
+        raise InvalidFields(["removed_hearing_uses"])
+    groups = defaultdict(list)
+    for use in rows:
+        groups[use["field"]].append(use)
+    spans, removed = [], set()
+    for field, uses in groups.items():
+        old, new = before.get(field) or "", after.get(field) or ""
+        if old != new:
+            changed, retired = _spans(old, new, uses, selected)
+            spans.extend(changed)
+            removed.update(retired)
+    if not set(selected) <= removed:
+        raise Conflict("version_conflict")
+    result = {"hearing_spans": spans} if spans else {}
+    if removed:
+        result["removed_hearing_uses"] = sorted(removed)
+    return result

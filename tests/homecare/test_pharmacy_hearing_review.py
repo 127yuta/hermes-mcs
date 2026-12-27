@@ -49,3 +49,129 @@ def test_review_after_confirmation_does_not_rewrite_copy_history(db):
         with pytest.raises(Conflict), transaction(db):
             fn(db, key, **options)
     assert db.total_changes == changes and chart.state(db, key) == before
+
+
+def test_only_private_addition_changed_then_only_quote_removed(db):
+    import pharmacy_hearing_evidence as evidence
+    from test_pharmacy_reuse import read
+
+    world, args, key, use = setup_record(db)
+    actor = world.pharmacist
+    row = records._record(db, key)
+    for version, addition in enumerate(("内部用", "内部用の補足"), 2):
+        values = records._snapshot(row) | {"consultation": "合成の相談\n" + BODY + "\n" + addition}
+        with transaction(db):
+            row = records.update_tx(db, key, values, expected_version=version, actor=actor)
+        assert evidence.report_fields(db, key, row)["consultation"] == "合成の相談"
+    values = records._snapshot(row) | {"consultation": "合成の相談\n内部用の補足"}
+    with transaction(db):
+        row = records.update_tx(db, key, values, expected_version=4, actor=actor, removed_hearing_uses=[use["use_id"]])
+    assert row["consultation"] == values["consultation"]
+    assert evidence.report_fields(db, key, row)["consultation"] == "合成の相談"
+    assert read(db, *args)["history"][0]["removed"]
+    assert save(db, choice(db, args, "record", "consultation"))["use_id"] != use["use_id"]
+    with pytest.raises(Conflict):
+        save(db, choice(db, args, "record", "consultation"))
+
+
+def test_correction_preserves_original_print_and_only_keeps_private_addition_in_chart(db):
+    import pharmacy_hearing_evidence as evidence
+
+    world, args, key, use = setup_record(db)
+    actor = world.pharmacist
+    with transaction(db):
+        row = records.confirm_tx(db, kit.REGISTRY, key, expected_version=2, actor=actor)
+        chart.mark_tx(db, key, actor=actor, expected_version=3, expected_digest=chart.state(db, key)["digest"])
+    withdraw(db, args)
+    values = records._snapshot(row) | {"consultation": "合成の相談\n合成の内部加筆"}
+    with transaction(db):
+        corrected = records.correct_tx(db, key, values, actor=actor, expected_version=3, reason="合成の削除",
+                                       removed_hearing_uses=[use["use_id"]])
+        state = chart.state(db, key)
+        result = chart.copy_text_tx(db, key, actor=actor, expected_version=4, expected_digest=state["digest"])
+    assert state["corrected"] and state["mark"]["record_version"] == 3
+    assert BODY not in result["text"] and "合成の内部加筆" in result["text"]
+    assert evidence.report_fields(db, key, corrected)["consultation"] == "合成の相談"
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_visit_record_revisions WHERE record_id=?", (key,)).fetchone()[0] == 1
+
+
+def test_report_keeps_another_quote_and_addition_across_regeneration(db, monkeypatch):
+    import homecare_documents
+    from test_pharmacy_reuse import impacts, reports
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, _, _ = args
+    first = save(db, choice(db, args, "doctor", end=BODY.index("、"), addition="手書きの加筆"))
+    second = save(db, choice(db, args, "doctor", start=BODY.index("来月")))
+    document = world.get(docs[0])
+    key = document["document_id"]
+    text = "手書きの加筆\n" + BODY[BODY.index("来月"):]
+    options = dict(actor=actor, expected_version=document["version"])
+    with pytest.raises(Conflict), transaction(db):
+        homecare_documents.save_draft_tx(db, kit.REGISTRY, key, {"key_message": text}, **options,
+                                         removed_hearing_uses=[second["use_id"]])
+    with transaction(db):
+        homecare_documents.save_draft_tx(db, kit.REGISTRY, key, {"key_message": text}, **options,
+                                         removed_hearing_uses=[first["use_id"]])
+    fresh = world.generate(world.get(document))
+    assert fresh["values"]["key_message"] == text
+    assert len(fresh["evidence"]["key_message"]) == 1
+    row, = impacts(db, actor, patient, document=key, version=fresh["version"])
+    source, = row["sources"]
+    assert source["use_id"] == second["use_id"] and source["offset"] == len("手書きの加筆\n")
+
+
+def test_duplicate_words_need_the_receipt_of_the_selected_quote(db, monkeypatch):
+    import homecare_documents
+    from test_pharmacy_reuse import impacts
+    from test_pharmacy_visit_report import copying, report_review
+
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
+    world = World(db)
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    world.coverage()
+    actor, patient, key = world.pharmacist, world.pid, visit["visit_id"]
+    words = "朝の準備"
+    homecare_memos.add(db, key, words + "、" + words, actor=actor)
+    memo, = sources(db, patient, key)["sources"]
+    facts = post(db, actor, patient, key, facts=[
+        select(memo, i, i + len(words), purposes=["record", "doctor"]) for i in (0, len(words) + 1)])
+    record = world.record(visit, confirm=False)
+    for fact in facts:
+        save(db, choice(db, (actor, patient, key, fact), "record", "consultation", end=len(words)))
+    with transaction(db):
+        records.confirm_tx(db, kit.REGISTRY, record["record_id"], expected_version=3, actor=actor)
+    doc = world.generate(world.open(visit))
+    left, right = [save(db, choice(db, (actor, patient, key, fact), "doctor", end=len(words))) for fact in facts]
+    doc = world.get(doc)
+    options = dict(actor=actor, expected_version=doc["version"])
+    with pytest.raises(Conflict), transaction(db):
+        homecare_documents.save_draft_tx(db, kit.REGISTRY, doc["document_id"], {"key_message": words}, **options)
+    withdraw(db, (actor, patient, key, facts[0]))
+    with transaction(db):
+        fresh = homecare_documents.save_draft_tx(db, kit.REGISTRY, doc["document_id"], {"key_message": words},
+                                                 removed_hearing_uses=[left["use_id"]], **options)
+    row, = impacts(db, actor, patient, document=doc["document_id"], version=fresh["version"])
+    assert not row["reasons"]
+    source, = row["sources"]
+    assert source["use_id"] == right["use_id"] and source["offset"] == 0
+
+
+def test_revoking_permission_to_reuse_a_wish_blocks_confirmation(db):
+    from wish_testkit import World as WishWorld
+
+    world = WishWorld(db)
+    fact = world.hear(BODY, purposes=["record", "profile"])
+    wish = world.wish(fact, sharing="internal", purposes=["record"])
+    visit = world.read()["items"][0]["visit_id"]
+    args = world.actor, world.patient, visit, fact
+    key = save(db, choice(db, args, "record", "consultation"))["target_id"]
+    values = records._snapshot(records._record(db, key)) | {"patient_specific": "合成の所見"}
+    with transaction(db):
+        records.update_tx(db, key, values, actor=world.actor, expected_version=1)
+    world.wish(None, wish, response="withdrawn")
+    with pytest.raises(Conflict), transaction(db):
+        records.confirm_tx(db, kit.REGISTRY, key, actor=world.actor, expected_version=2)
