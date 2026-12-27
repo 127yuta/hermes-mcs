@@ -696,3 +696,83 @@ async function visitBeyondHistory({host, posts}) {
   assert.deepEqual(posts.map(([, body]) => body.expected_contacts), [{"31": 21}, {"31": 21, "32": 22}]);
 }
 module.exports.push(collected("履歴の先頭にない訪問前連絡も単独・巡回別に元の連絡へ追記する", withContacts(visitBeyondHistory)));
+
+async function verifyOpenDraft({host, posts}) {
+  const read = sandbox.api;
+  let latest = {...row, due_time: "14:00"}, reads = 0;
+  sandbox.api = async (path, params) => {
+    if (path === "hc/contact-followups") {
+      reads++;
+      return {items: latest ? [latest] : [], omitted: 0};
+    }
+    return {...await read(path, params), items: [{...thread, rows: [latest]}]};
+  };
+  const panel = sandbox.contactFollowups(null);
+  host.append(panel);
+  await panel.loaded;
+  await button(panel, "続きを記録").onclick();
+  await settle();
+  const form = panel.querySelector("form"), memo = input(form, "memo");
+  try {
+    pick(form, "result", "callback");
+    input(form, "due_time").value = "16:30";
+    memo.value = "合成の入力中の伝言";
+    form.listeners.input({target: memo});
+    memo.focus();
+    await panel.reread({verify: true});
+    assert.match(content(panel), /返事待ち 1件.*14:00/s);
+    assert.ok(!button(form, "続きを記録").disabled);
+    latest = {...latest, contact_id: 22, due_time: "15:00"};
+    await panel.reread({verify: true});
+    assert.match(content(panel), /返事待ち 1件.*15:00/s);
+    assert.doesNotMatch(content(panel), /14:00/);
+    assert.ok(panel.querySelectorAll(".notice-row").some(line => line.contactId === 22));
+    assert.equal(button(form, "続きを記録").disabled, true);
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(posts.length, 0);
+    latest = null;
+    await panel.reread({verify: true});
+    assert.equal(reads, 4);
+    assert.match(content(panel), /返事待ち 0件/);
+    assert.doesNotMatch(content(panel), /返事待ち 1件|14:00|15:00|返事の記録がありません/);
+    assert.ok(!panel.hidden && sandbox.hasEditors(panel));
+    assert.equal(input(form, "due_time").value, "16:30");
+    assert.equal(memo.value, "合成の入力中の伝言");
+    assert.equal(document.activeElement, memo);
+    assert.equal(panel.querySelector("form"), form);
+    assert.deepEqual(posts, []);
+  } finally {sandbox.trackEditor(form, false);}
+}
+module.exports.push(collected("返事待ちの復帰時に最新の件数と期限を示し入力を別の連絡に移さない", withContacts(verifyOpenDraft)));
+
+async function followupResumeGuard({host, posts, hc}) {
+  const panel = sandbox.contactFollowups(null);
+  host.append(panel);
+  await panel.loaded;
+  await button(panel, "続きを記録").onclick();
+  await settle();
+  const form = panel.querySelector("form"), memo = input(form, "memo");
+  memo.value = "合成の下書き";
+  form.listeners.input({target: memo});
+  try {
+    let finish;
+    sandbox.api = () => new Promise(resolve => {finish = resolve;});
+    const delayed = panel.reread({verify: true});
+    hc.actor = 2;
+    finish({items: [{...row, patient: "合成 切替前"}]});
+    await delayed;
+    assert.doesNotMatch(content(panel), /合成 切替前/);
+    hc.actor = 1;
+    sandbox.api = async () => {throw Error("通信断");};
+    await panel.reread({verify: true});
+    assert.match(content(panel), /最新の記録を読み込めませんでした/);
+    assert.equal(panel.querySelector("form"), form);
+    assert.equal(memo.value, "合成の下書き");
+    sandbox.api = async () => {throw Object.assign(Error(), {code: "project_not_allowed"});};
+    await panel.reread({verify: true});
+    assert.equal(panel.querySelector("form"), null);
+    assert.doesNotMatch(content(panel), /合成 花子|合成 家族/);
+    assert.deepEqual(posts, []);
+  } finally {sandbox.trackEditor(form, false);}
+}
+module.exports.push(collected("返事待ちの編集中に職員切替・通信断と範囲拒否を区別する", withContacts(followupResumeGuard)));

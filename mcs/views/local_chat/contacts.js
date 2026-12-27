@@ -537,7 +537,7 @@ function contactFollowups(screenSignal, read = api) {
       line.append(el("div", null, "notice-actions", day));
       line.resume = day;
     } else if (canWriteNonclinical()) {
-      const current = () => line.isConnected;
+      const current = () => line.isConnected && !line.retired;
       const add = row.visit_date ? visitContactAdder({visit: {...row, patient_name: row.patient, status: "planned"}}, {label: "続きを記録", current, saved: rereadVisitContacts}) :
         contactAdder("続きを記録", patient, {threadId: row.thread_id, expectedLastId: row.contact_id, current, saved: async () => {
           await box.reread();
@@ -547,36 +547,78 @@ function contactFollowups(screenSignal, read = api) {
       add.button.setAttribute("aria-label", `続きを記録　${name}`);
       line.append(el("div", null, "notice-actions", add.button), add.area);
       line.resume = add.button;
+      line.retire = () => {
+        if (line.retired) return;
+        line.retired = true;
+        line.contactId = line.threadId = null;
+        line.querySelector(".notice-info").replaceChildren(el("strong", name),
+          el("p", "更新前の入力です。保存を止めています。", "state-note", {role: "status"}));
+        add.button.hidden = true;
+        add.area.hidden = false;
+        for (const control of add.area.querySelector("form").querySelectorAll("button")) control.disabled = true;
+      };
     }
     return line;
   };
-  async function load(from = read) {
-    const {signal, current} = reads.begin();
+  // Keep the editor mounted, with its original submit guard and draft key. Only exact
+  // matches can continue to represent a live follow-up in the worklist.
+  function reconcile(rows, head, more) {
+    const list = box.querySelector(".hc-notice-list");
+    const pending = new Map(rows.map(row => [row.contact_id, row]));
+    let retired = false;
+    for (const line of list.querySelectorAll(".notice-row")) {
+      if (!hasEditors(line) || !scopeAllowsPatient(line.patientId)) {line.remove(); continue;}
+      const row = pending.get(line.contactId);
+      if (row && row.patient_id === line.patientId && row.thread_id === line.threadId && !row.others) {
+        pending.delete(line.contactId);
+        const old = line.querySelector(".notice-info");
+        old.before(entry(row).querySelector(".notice-info"));
+        old.remove();
+      } else {
+        line.retire();
+        retired = true;
+      }
+    }
+    list.prepend(...Array.from(pending.values(), entry));
+    for (const child of [...box.children]) if (child !== list) child.remove();
+    list.before(head);
+    if (more) box.append(more);
+    preserveEditors(box, box.reread, box.readName, false, retired ?
+      "返事待ちを更新しました。更新前の入力は残しています。内容を確認してから破棄してください。" :
+      "返事待ちを更新しました。入力中の内容は残しています。");
+  }
+  async function load(from = read, verify = false) {
+    const {signal, current} = reads.begin(verify ? careScopeGuard() : undefined);
     const keep = (failed = false) => preserveEditors(box, box.reread, box.readName, failed);
-    if (keep()) return;
+    if (!verify && keep()) return;
     try {
       const data = await from("hc/contact-followups", {}, {signal});
       if (!current()) return;
       if (!Array.isArray(data?.items)) throw new Error("連絡の記録を確認できませんでした。");
-      if (keep()) return;
+      if (!verify && keep()) return;
       const rows = scopedRows(data.items, "patient");
       const heading = el("h3", `連絡の返事待ち ${rows.length}件`, "", {tabIndex: -1});
-      const nodes = [el("div", null, "card-head", heading), el("ul", null, "hc-notice-list", rows.map(entry))];
-      if (data.omitted) nodes.push(el("p", `ほかに${data.omitted}件あります。患者の「連絡の記録」で確かめてください。`, "hc-quiet"));
+      const head = el("div", null, "card-head", heading);
+      const more = data.omitted && el("p", `ほかに${data.omitted}件あります。患者の「連絡の記録」で確かめてください。`, "hc-quiet");
       const empty = !rows.length && !data.omitted;
       place = () => empty ? $("patient-name") : heading;
+      if (verify && hasEditors(box)) return reconcile(rows, head, more);
+      const nodes = [head, el("ul", null, "hc-notice-list", rows.map(entry))];
+      if (more) nodes.push(more);
       redrawContacts(box, ".notice-row", nodes, place);
       box.hidden = empty;
     } catch (error) {
-      if (!current() || keep(true)) return;
+      if (!current()) return;
+      const denied = patientScopeDenied(error) || [401, 403].includes(error?.status);
+      if (!denied && keep(true)) return;
       place = () => box.querySelector("button");
       redrawContacts(box, ".notice-row", [readProblem("連絡の返事待ちを読み込めませんでした。", error, load)], place);
       box.hidden = false;
     }
   }
-  function reread() {
+  function reread({verify = false} = {}) {
     closeDiscardedContacts(box);
-    return load(api);
+    return load(api, verify);
   }
   Object.assign(box, {readName: "連絡の返事待ち", reread, returnTo: contactReturn(box, () => place())});
   box.loaded = load();
