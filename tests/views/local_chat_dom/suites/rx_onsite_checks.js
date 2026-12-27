@@ -236,6 +236,67 @@ async function movedVisit() {
   });
 }
 
+async function completeCarryover() {
+  await withVisit(async ({patient, visit, data}) => {
+    const saved = {csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey};
+    let current, writes = 0, accepted = 0, reviews = 0;
+    sandbox.api = async () => ({...data, items: current, missing: []});
+    const item = {...data.items[0], source: "carryover", title: "合成の申し送り", id: "12", order: "earlier",
+      action: "checked", previous_day: "2026-11-30", scope: {use_id: 31}, multiple: true, can_complete: true, check_id: 9,
+      recorded_at: 1796000000, recorded_by: "合成 担当", revision: "all-current"};
+    const second = {...item, key: "b", scope: {use_id: 32}, revision: "another", can_complete: false};
+    current = [item, second];
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {onSaved: () => accepted++});
+    document.body.append(panel);
+    try {
+      sandbox.newRequestKey = () => "synthetic";
+      sandbox.reviewAction = async ({fields}) => {
+        assert.match(JSON.stringify(fields), /使用回31.*使用回32/);
+        reviews++;
+        return true;
+      };
+      sandbox.csrfPost = async (route, body) => {
+        assert.equal(route, "api/hc/pharmacy/onsite.save");
+        assert.deepEqual({...body.values}, {action: "complete", note: "同日の訪問順と両方の確認内容を照合"});
+        writes++;
+        current = [];
+        return {ok: true, data: {record: {visit_id: visit.visit_id, patient_id: patient.patient_id,
+          version: item.version, action: "complete", carryover_id: 12, check_id: 9, mark_id: 14}}};
+      };
+      await settle();
+      assert.match(content(panel), /申し送り全体の確認待ち/);
+      const fields = panel.querySelectorAll(".onsite-line").map(line => {
+        const detail = line.querySelector("details");
+        detail.open = true;
+        detail.ontoggle();
+        return detail.querySelector("form");
+      });
+      const [form, other] = fields;
+      assert.equal(other.querySelector('[name="action"]').value, "reopen");
+      assert.doesNotMatch(content(other), /全体の確認を記録/);
+      const mode = form.querySelector('[name="action"]');
+      assert.equal(mode.value, "complete");
+      mode.value = "reopen"; mode.onchange();
+      assert.match(content(form), /未確認に戻す理由/);
+      mode.value = "complete"; mode.onchange();
+      const send = () => form.onsubmit({preventDefault() {}});
+      await send();
+      const note = form.querySelector('[name="note"]');
+      assert.equal(document.activeElement, note);
+      assert.equal(reviews, 0);
+      note.value = "同日の訪問順と両方の確認内容を照合";
+      current = [{...item, can_complete: false, revision: "changed"}, second];
+      await send();
+      await send();
+      assert.equal(writes, 0, "a changed contributor must block even repeated submissions");
+      current = [item, second];
+      await send();
+      assert.deepEqual([reviews, writes, accepted], [1, 1, 1]);
+      assert.doesNotMatch(content(panel), /申し送り全体の確認待ち/);
+    } finally {panel.remove(); Object.assign(sandbox, saved);}
+  });
+}
+
 async function accessAfterReview() {
   await withVisit(async ({node, patient, visit, calls}) => {
     const saved = {csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey};
@@ -311,6 +372,7 @@ async function previsitCount() {
 }
 
 module.exports = [
+  whenPharmacy(collected("whole carryover completion requires current checks, note and mark", completeCarryover)),
   whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
   whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
   whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),

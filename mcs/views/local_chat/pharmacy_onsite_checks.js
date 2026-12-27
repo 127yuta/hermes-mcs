@@ -4,15 +4,20 @@ const ONSITE_METHODS = {physical: "現物", self: "本人", present: "同席者"
 const ONSITE_SOURCES = {carryover: "申し送り", outcome: "再評価", observation: "現物の記録", state: "支援状況", methods: "確認方法", phone: "通話の回答"};
 const onsiteMethods = methods => methods.map(key => ONSITE_METHODS[key]).join("・");
 
-function onsiteSubject(row) {
+function onsiteSubject(row, title = row.title) {
   const scope = row.scope || {};
-  return [row.title, row.reviews?.[0]?.drug_name, scope.prescription_id && "処方" + scope.prescription_id + "の行" + scope.position,
+  return [title, row.reviews?.[0]?.drug_name, scope.prescription_id && "処方" + scope.prescription_id + "の行" + scope.position,
     scope.use_id && "使用回" + scope.use_id, scope.review_on && "再評価 " + scope.review_on,
     scope.starts_on && [scope.starts_on, scope.ends_on].filter(Boolean).join(" ～ ")].filter(Boolean).join("　");
 }
 
 const ONSITE_ACTIONS = {plan: "確認方法を保存", checked: "この範囲を確認", missed: "聞けなかった",
-  other: "別の方法で確認", reopen: "未確認に戻す"};
+  other: "別の方法で確認", reopen: "未確認に戻す", complete: "全体の確認を記録"};
+
+function onsiteCanComplete(row) {
+  return row.source === "carryover" && row.multiple && row.order === "earlier" && row.action === "checked" &&
+    row.can_complete === true && Number.isSafeInteger(row.check_id) && row.check_id > 0;
+}
 
 function onsiteAnswer(row) {
   if (!row) return "この用件は更新されました。元の記録を確かめてください。";
@@ -73,8 +78,8 @@ function onsiteReferences(row, {params, patient, valid, reload}) {
   return nodes;
 }
 
-function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved}) {
-  const actions = recordActions("確認方法を保存", reload);
+function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved, items}) {
+  const actions = recordActions(onsiteCanComplete(row) ? "申し送り全体の確認" : "確認方法を保存", reload);
   const form = el("form", null, "problem-edit", {autocomplete: "off"}, actions.box);
   const choices = el("fieldset", null, "hc-checks", el("legend", "必要な確認方法（複数可）"));
   const boxes = Object.entries(ONSITE_METHODS).map(([value, label]) => {
@@ -92,7 +97,7 @@ function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved
   const mode = el("select", null, "", {name: "action", "data-draft-change": "1"});
   const closed = row.action === "checked", canCheck = !row.methods.includes("undecided") && !row.stale &&
     !row.phone_unavailable && !["future", "planned", "stale"].includes(row.status);
-  const options = closed ? ["reopen"] : row.order === "unknown" ? ["plan"] :
+  const options = onsiteCanComplete(row) ? ["complete", "reopen"] : closed ? ["reopen"] : row.order === "unknown" ? ["plan"] :
     ["plan", ...(canCheck ? ["checked"] : []), "missed", "other"];
   for (const key of options) mode.append(new Option(ONSITE_ACTIONS[key], key));
   mode.value = options[0];
@@ -107,8 +112,10 @@ function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved
     plan.hidden = mode.value !== "plan";
     result.hidden = !plan.hidden;
     caption.textContent = mode.value === "checked" ? "誰が何をどこまで確かめたか（必須）" :
+      mode.value === "complete" ? "申し送り全体を確認済みにする理由（必須）" :
       mode.value === "reopen" ? "未確認に戻す理由（必須）" : "申し送りに残す用件と理由（必須）";
     hint.textContent = mode.value === "plan" ? "方法を保存しても、確認済みにはなりません。" :
+      mode.value === "complete" ? "各範囲の確認記録はそのまま残ります。次の画面で内容を確認して保存してください。" :
       "下書きは未登録です。次の画面で内容を確認し、保存してください。";
     submit.textContent = ONSITE_ACTIONS[mode.value];
   };
@@ -121,6 +128,7 @@ function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved
     event.preventDefault();
     if (!permitted()) return;
     const action = mode.value, planning = action === "plan";
+    if (!options.includes(action)) return;
     const methods = boxes.filter(b => b.checked).map(b => b.value);
     if (!planning && (reason.value !== row.reason || methods.join() !== row.methods.join())) {
       actions.message.textContent = "変更した確認方法を先に保存してください。";
@@ -151,12 +159,19 @@ function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved
       return {op: "pharmacy/onsite.save", body: {patient: params.patient, visit: params.visit, scope: params.scope,
         expected_visit_version: params.version, expected_version: row.version, key: row.key, revision: row.revision,
         values, request_key: Date.now() + "-" + key},
-      review: {title: label, fields: [rxPatient(params.patient), ["確認すること", onsiteSubject(row)],
+      review: {title: label, fields: action === "complete" ?
+        [rxPatient(params.patient), ["申し送り全体", row.title],
+          ...items.filter(item => item.source === "carryover" && item.id === row.id)
+            .map(item => [onsiteSubject(item, "") || item.title, onsiteAnswer(item)]), ["理由", values.note]] :
+        [rxPatient(params.patient), ["確認すること", onsiteSubject(row)],
         ["方法", onsiteMethods(methods)], ["理由・条件", explain], ["記録", values.note || ""]], accept: "保存"},
       failure: error => {retireIfLost(error, HC_ERRORS[error.code]); return error.message;},
       onReviewChanged: async () => await latest(row) || "内容が変わりました。画面を更新してください。",
       verify: ({record}) => record?.visit_id === params.visit && record.patient_id === params.patient &&
-        record.version === row.version + 1 && record.action === values.action,
+        record.action === values.action && (action === "complete" ?
+          record.version === row.version && record.check_id === row.check_id && record.carryover_id === Number(row.id) &&
+            Number.isSafeInteger(record.mark_id) && record.mark_id > 0 :
+          record.version === row.version + 1),
       onResult: ({record}) => {
         reset();
         actions.controls.disabled = true;
@@ -377,7 +392,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     if (next?.revision === row.revision && !data.missing.includes("methods")) return "";
     const diff = onsiteAnswer(next) || "確認の対象や記録が変わりました。";
     displayed.get(row.key)?.updateAnswer(next);
-    if (next && next.version === row.version && !data.missing.includes("methods") && !next.phone_unavailable &&
+    if (next && !row.can_complete && !next.can_complete && next.version === row.version && !data.missing.includes("methods") && !next.phone_unavailable &&
         !next.stale && next.status === row.status && next.text === row.text && next.title === row.title &&
         next.methods.join() === row.methods.join() && next.reason === row.reason) {
       row.revision = next.revision;
@@ -412,16 +427,18 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         "を取得できませんでした。", "state-note", {role: "status"}));
       if (!data.items.length) panel.append(el("p", data.missing.length ? "取得できた範囲に用件はありません。" :
         "この訪問に該当する用件はありません。", "hc-quiet"));
-      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []], ["前の訪問で確認済み", []]]);
+      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["申し送り全体の確認待ち", []],
+        ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []], ["前の訪問で確認済み", []]]);
       let target;
       for (const row of data.items) {
         const remote = row.methods.includes("remote") && !row.methods.some(key => key === "physical" || key === "present");
-        const group = row.action === "checked" ? (row.previous_day ? "前の訪問で確認済み" : "今回確認済み") :
+        const group = onsiteCanComplete(row) ? "申し送り全体の確認待ち" :
+          row.action === "checked" ? (row.previous_day ? "前の訪問で確認済み" : "今回確認済み") :
           row.answered ? "電話で回答済み" :
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
         const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost, readOriginal, onSaved,
-          writable: !data.missing.includes("methods")});
+          items: data.items, writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");
         groups.get(group).push(line);
