@@ -253,9 +253,9 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
         if (!active()) return;
         if (review.issues.length) separate.set(row, documentReview.details(row, review));
         else ready.set(row, review);
-      } catch {
+      } catch (error) {
         if (!active()) return;
-        separate.set(row, [el("p", "点検を読めませんでした。")]);
+        separate.set(row, [el("p", documentReview.failure(error, "点検を読めませんでした。"))]);
       }
     }
     disablePrint(false);
@@ -297,7 +297,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
           {quiet: true, verify: data => matches(batch, data)});
         if (!active()) return;
         if (!matches(batch, answer)) throw Object.assign(new Error(), {code: "outcome_unknown"});
-        const papers = answer.records.map(record => documentPaper(record));
+        const digests = documents.map(entry => entry.expected_check);
         for (const row of batch) {
           const check = checks[rows.indexOf(row)];
           check.checked = false;
@@ -313,7 +313,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
           if (!active()) return;
           const dialog = document.body.querySelector("dialog[open]");
           if (dialog) dialog.addEventListener("close", () => setTimeout(preview, 0), {once: true});
-          else showPrintPreview(title, refresh, ...papers);
+          else documentPrintPreview(title, refresh, answer.records, digests);
         };
         preview();
       } catch (error) {
@@ -331,7 +331,7 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
           if (unknown) for (const check of checks) check.disabled = true;
           progress.textContent = (row ? identity(row) + "　" : "") + (documentOutputStale(error) ?
             "この出力は記録済みです。一覧を更新してください。" : unknown ?
-            "出力の記録を確認できません。再操作の前に一覧を更新してください。" : documentProblem(error));
+            "出力の記録を確認できません。再操作の前に一覧を更新してください。" : documentDeliveryProblem(error));
           message.focus();
         }
       } finally {

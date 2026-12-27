@@ -3090,6 +3090,11 @@ button.summary-count[aria-pressed="true"] { background: var(--accent-ink); borde
     position: static; overflow: visible; padding: 0; color: #111; font-size: var(--fs); line-height: var(--lh);
   }
   .print-sheet .print-tools { display: none; }
+  /* Browser menus bypass the button. Do not print the unverified preview, even as a PDF. */
+  .print-sheet[data-print-allowed="no"] > * { display: none !important; }
+  .print-sheet[data-print-allowed="no"]::before {
+    content: "この画面を閉じて、プレビューの「印刷する」で出力条件を確認してください。";
+  }
   .print-sheet h1 { margin-top: 0; }
   .print-sheet .hc-quiet { color: #333; }
   .rows.output-table { font-size: 10pt; }

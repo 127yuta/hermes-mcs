@@ -2010,6 +2010,84 @@ async function checkDocumentBundlePrint() {
 
 // Provisions list each record by day, method name and version; a wrong one is reversed. Recording asks for the method
 // and a day up to today, and sends the confirmed version shown.
+async function checkWithdrawnReport() {
+  const preview = sandbox.showPrintPreview, prior = {window: sandbox.window, location: sandbox.location};
+  await withDelivery(async h => {
+    const header = {patient: {name: "合成患者"}, recipient: {organization: "合成医院"}};
+    const rows = [12, 13].map(document_id => h.version({document_id, header, kind: "pharmacy.visit_report"}));
+    const reject = () => {throw Object.assign(new Error(), {code: "evidence_missing", fields: []});};
+    h.routes["hc/document-version"] = ({id}) => ({record: rows.find(row => row.document_id === id)});
+    const host = document.createElement("div");
+    document.body.append(host);
+    let prints = 0;
+    const hc = run("hc");
+    try {
+      sandbox.window = {print() {prints++;}, addEventListener() {}, removeEventListener() {}};
+      sandbox.location = {};
+      sandbox.showPrintPreview = preview;
+      for (const bundle of [false, true]) {
+        const item = bundle ? sandbox.documentBundlePrint(rows, {load() {}}) : sandbox.documentPrint(rows[0]);
+        host.replaceChildren(item);
+        const trigger = button(item, bundle ? "確定した2件をまとめて印刷" : "印刷内容を確認");
+        h.routes["hc/document-review"] = () => ({issues: [], notices: [], digest: "a".repeat(64)});
+        h.write = reject;
+        await trigger.onclick();
+        assert.match(content(host), /共有できません/);
+        assert.ok(!hc.printSheet);
+        h.write = () => bundle ? {records: rows.map(row => ({...row, output_id: row.document_id}))} :
+          {record: {...rows[0], output_id: 7}};
+        await trigger.onclick();
+        const sheet = hc.printSheet, writes = h.posts.length;
+        assert.equal(sheet.dataset.printAllowed, "no");
+        h.routes["hc/document-review"] = reject;
+        await button(sheet, "印刷する").onclick();
+        assert.equal(hc.printSheet, null);
+        assert.equal(prints, 0);
+        assert.equal(h.posts.length, writes);
+        await trigger.onclick();
+        assert.equal(h.posts.length, writes);
+      }
+      const expected = ["a".repeat(64), "b".repeat(64)];
+      const trigger = document.createElement("button");
+      host.replaceChildren(trigger);
+      let reads = 0;
+      for (const reply of [[], [...expected, expected[1]], expected.slice().reverse(), [expected[0], [expected[1]]], expected]) {
+        h.routes["hc/document-review"] = params => {
+          reads++;
+          assert.deepEqual({...params}, {bundle: "12.1,13.1"});
+          return {digests: reply};
+        };
+        const sheet = sandbox.documentPrintPreview("合成の報告書", trigger, rows, expected);
+        await button(sheet, "印刷する").onclick();
+        assert.equal(prints, reply === expected ? 1 : 0);
+        if (reply === expected) {
+          assert.equal(sheet.dataset.printAllowed, "no");
+          h.routes["hc/document-review"] = reject;
+          await button(sheet, "印刷する").onclick();
+          assert.equal(prints, 1);
+        }
+        assert.equal(hc.printSheet, null);
+      }
+      assert.equal(reads, 5);
+      const provision = sandbox.documentProvisions(rows[0], {});
+      host.replaceChildren(provision);
+      await settle();
+      const form = provision.querySelector("form");
+      form.querySelector('[name="method"]').value = "hand";
+      h.write = reject;
+      await form.onsubmit({preventDefault() {}});
+      assert.equal(h.posts.at(-1)[0], "document.provided");
+      assert.match(content(provision), /共有できません/);
+      assert.equal(form.querySelector('[name="method"]').value, "hand");
+      assert.equal(prints, 1);
+    } finally {
+      hc.printSheet?.shut({navigating: true});
+      host.remove();
+      Object.assign(sandbox, prior);
+    }
+  });
+}
+
 async function checkDocumentProvisions() {
   await withDelivery(async h => {
     const recipient = {organization: "合成 居宅", contact: "合成 担当", contact_role: "ケアマネジャー"};
@@ -4497,6 +4575,12 @@ async function checkReportCopyHistory() {
       run("hc.actor = 1");
       panel.open = false;
       panel.ontoggle();
+      state = {...state, current: null, token: null, marks: []};
+      await open();
+      assert.equal(mark(), null);
+      assert.match(content(panel), /宛先と元の記録を確認/);
+      panel.open = false;
+      panel.ontoggle();
       state = {...state, document_id: 15};
       await open();
       assert.match(content(panel), /文書を開き直してください/);
@@ -4997,6 +5081,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),
+  whenPharmacy(each(checkWithdrawnReport)),
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),
   each(checkReadOnlyDocumentDelivery),

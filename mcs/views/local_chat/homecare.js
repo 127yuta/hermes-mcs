@@ -1436,8 +1436,34 @@ function showPrintPreview(label, trigger, ...parts) {
   sheet.dataset.keepSnapshot = "1";
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
+  // A recorded output can outlive the permission to print it. Never reuse a successful check.
+  sheet.requirePrintCheck = check => {
+    sheet.dataset.printAllowed = "no";
+    again.onclick = async () => {
+      if (again.disabled || hc.printSheet !== sheet) return;
+      again.disabled = true;
+      let verified = false;
+      try {verified = await check();} catch { /* A failed read cannot authorize printing. */ }
+      if (hc.printSheet !== sheet || !sheet.isConnected) return;
+      if (verified !== true) {
+        sheet.shut();
+        showNotice("この版の出力条件を確認できないため、印刷を中止しました。元の記録と共有範囲を確認してください。出力の記録は残ります。");
+        return;
+      }
+      sheet.dataset.printAllowed = "yes";
+      try {window.print();} finally {
+        sheet.dataset.printAllowed = "no";
+        again.disabled = false;
+      }
+    };
+  };
   const restore = () => close.focus();
   const escape = event => {
+    if (sheet.dataset.printAllowed && (event.ctrlKey || event.metaKey) && event.key?.toLowerCase() === "p") {
+      event.preventDefault();
+      if (!event.repeat) again.click();
+      return;
+    }
     if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
     event.preventDefault(); close.click();
   };
@@ -3138,7 +3164,7 @@ async function initHomecare() {
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
         if (reloadForActor) {
-          // A second discard prompt can leave this page in place. Expire pending reads without reloading other controls.
+          // Only a confirmed switch may expire operator-specific reads.
           for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActorRead?.();
           return reloadForActor();
         }
