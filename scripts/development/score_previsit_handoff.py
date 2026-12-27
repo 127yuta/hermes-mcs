@@ -13,7 +13,8 @@ GROUPS = {"role": ("assigned", "cover"), "experience": ("new", "experienced"),
           "device": ("phone", "tablet", "desktop"), "case": ("A", "B"),
           "order": ("AB", "BA"), "version": ("before", "after"), "guided": (True, False)}
 STATES = ("correct", "wrong", "missed", "timeout", "abandoned", "not_run", "unavailable")
-FIELDS = {*GROUPS, *COUNTS, "results", "wait_ms", "reading_ms"}
+FIRST = ("patient", "reference_day", "next_action")
+FIELDS = {*GROUPS, *COUNTS, "first_view", "results", "wait_ms", "reading_ms"}
 
 
 def summarize(rows):
@@ -24,6 +25,8 @@ def summarize(rows):
         if (not isinstance(row, dict) or row.keys() != FIELDS
                 or any(row[key] not in options for key, options in GROUPS.items())
                 or type(row["guided"]) is not bool
+                or not isinstance(row["first_view"], dict) or row["first_view"].keys() != set(FIRST)
+                or any(state not in STATES for state in row["first_view"].values())
                 or not isinstance(row["results"], list) or len(row["results"]) != tasks
                 or any(state not in STATES for state in row["results"])
                 or any(type(row[key]) is not int or row[key] < 0 for key in COUNTS)
@@ -38,8 +41,16 @@ def summarize(rows):
                       results={state: totals[state] for state in STATES},
                       **{name: sum(row[name] for row in attempts) for name in COUNTS})
         result["by_question"] = [dict(Counter(row["results"][i] for row in attempts)) for i in range(tasks)]
+        result["first_view"] = {}
+        for item in FIRST:
+            states = Counter(row["first_view"][item] for row in attempts)
+            tested = len(attempts) - states["not_run"] - states["unavailable"]
+            result["first_view"][item] = {"counts": dict(states), "tested": tested,
+                                          "correct_rate": states["correct"] / tested if tested else None}
         result["review_required"] = bool(result["wrong_patient"] or result["lost_edits"] or result["return_failures"]
-                                         or totals["missed"] or totals["wrong"])
+                                         or totals["missed"] or totals["wrong"]
+                                         or any(value in ("wrong", "missed") for row in attempts
+                                                for value in row["first_view"].values()))
         for metric in ("wait_ms", "reading_ms"):
             values = sorted(row[metric] for row in attempts if row[metric] is not None)
             result[metric] = {"n": len(values), "missing": len(attempts) - len(values),

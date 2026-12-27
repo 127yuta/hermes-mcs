@@ -142,13 +142,13 @@ B1 の施設の種類は、医療保険と介護保険の給付調整の区分�
 聞き取りは所有者が日程を決めます。実機導入後の2週目に #558・#721 と同じ訪問で実施します。ブラウザーの自動計測と職員の操作は別々に集計します。
 
 1. [合成症例A・Bと正解表](../../evaluation/v150_homecare/previsit_handoff.json)のうち、操作する人には症例と質問だけを見せます。担当と代行、新任と経験者、端末ごとに、変更前にA・変更後にBを使う組と、逆にB・Aを使う組を設けます。初回は手順を教えません。
-2. 版のSHA、画面幅、開始地点を控えます。患者を開く操作から最後の回答と根拠を示すまでを測り、表示待ちと読解に分けます。確認事項を10秒、概要を60秒でつかめるかは検証前の仮説です。
+2. 版のSHA、端末と画面幅、回線、データ量、開始地点を控えます。初めに患者、基準日、次に必要な操作を答えてもらい、正誤を `first_view` に記録します。患者を開く操作から最後の回答と根拠を示すまでを測り、表示待ちと読解に分けます。確認事項を10秒、概要を60秒でつかめるかは検証前の仮説です。
 3. 薬剤師2人が独立に根拠を照合し、不一致は話し合います。答えが不明なときに推測していないかも確かめます。誤患者や重要事項の見落としがあれば原因を調べて再試験します。
 
 [集計スクリプト](../../scripts/development/score_previsit_handoff.py)には、1試行につき次の形式のJSONを1行ずつ標準入力で渡します。下の数値は架空の例です。氏名、自由記述、投稿本文を入れず、試行記録と結果は公開しない場所に保管します。
 
 ```json
-{"role":"cover","experience":"new","device":"phone","case":"A","order":"AB","version":"before","guided":false,"wait_ms":200,"reading_ms":null,"results":["correct","wrong","missed","timeout","abandoned","unavailable","correct","correct","correct","not_run"],"round_trips":1,"taps":3,"scrolls":2,"wrong_patient":0,"misclicks":1,"hesitations":1,"lost_edits":0,"return_failures":0}
+{"role":"cover","experience":"new","device":"phone","case":"A","order":"AB","version":"before","guided":false,"first_view":{"patient":"correct","reference_day":"wrong","next_action":"not_run"},"wait_ms":200,"reading_ms":null,"results":["correct","wrong","missed","timeout","abandoned","unavailable","correct","correct","correct","not_run"],"round_trips":1,"taps":3,"scrolls":2,"wrong_patient":0,"misclicks":1,"hesitations":1,"lost_edits":0,"return_failures":0}
 ```
 
 最初の6問は訪問準備、続く4問は患者情報、計画書、報告書、予定の順です。未保存の入力が消えた回数を `lost_edits`、原文から元の位置に戻れなかった回数を `return_failures` に記録します。
@@ -156,6 +156,8 @@ B1 の施設の種類は、医療保険と介護保険の給付調整の区分�
 質問の順に正答、誤答、見落とし、時間切れ、途中離脱、操作不能を区別します。未実施は `not_run`、時間の欠測は `null`、誘導後の試行は `guided: true` とします。表示待ちと読解の中央値・90パーセンタイルには測定数と欠測数を添え、10試行未満では各試行も示します。
 
 [台帳の合成計測](../../scripts/development/benchmark_pharmacy_previsit.py)は、処方1件、100件、1,000件の台帳で、接続直後と再表示を各20回測ります。SQLの実行数、返った行数、応答のJSONのバイト数、処理時間を記録します。患者情報、当日の予定、計画書の下書き一覧、報告書を作る前の材料も同じ手順で測ります。画面の描画時間や薬剤師が内容を確認する時間は含みません。
+
+[変更前の測定表](../../evaluation/v150_homecare/previsit_baseline.csv)には、当時のmain（`f932e58e3`）、#1579の候補（`d0040ab55`）、作業開始時点（`0a281dc54`）を分けて記載しました。`prescription_diff` は処方の違いだけを求めるリクエストです。最初の2版では画面全体の材料が返ります。接続直後もOSのキャッシュは消していません。
 
 ## 完全合成の例
 
