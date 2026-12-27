@@ -1,0 +1,159 @@
+"""頓用の使用を指示や引用と混ぜない（#930）。投稿・提案・処方はすべて合成。"""
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_links
+import homecare_store
+import homecare_testkit as kit
+import homecare_visits
+import patient_symptom_sources
+import pharmacy_api
+import pharmacy_prescriptions
+import pharmacy_records_reports
+from rx_testkit import line
+
+DAY, NEXT = "2026-12-26", "2026-12-27"
+
+
+def _read(db, patient, start=DAY, end=NEXT, *, care=None, **params):
+    return pharmacy_api.read(db, "symptoms", {"patient": patient, "from": start, "to": end, **params},
+                             registry=kit.REGISTRY, allowed={11}, care_events=care)
+
+
+@pytest.fixture
+def events(db):
+    actor, pid = kit.staff_and_patient(db)
+    homecare_links.link(db, pid, 11, actor=actor)
+    rx = pharmacy_prescriptions.create(db, dict(patient_id=pid, issued_on=DAY,
+                                       lines=[line("合成頓用薬", form="2", times=5)]), actor=actor)
+    rid = rx["prescription_id"]
+
+    def post(op, **body):
+        return pharmacy_api.write(db, op, body, actor=actor, staff_id=actor, registry=kit.REGISTRY)["record"]
+
+    proposal = post("inquiry.save", values=dict(patient_id=pid, prescription_id=rid, kind="proposal",
+                    category="other", target_drug="合成頓用薬", content="合成の提案", rationale="合成の根拠",
+                    to_whom="合成医", channel="phone"))
+    ident = proposal["inquiry_id"]
+    post("inquiry.send", id=ident, expected_version=1, sent_at=DAY + "T18:00")
+
+    def append(version, *, supersedes=None, **changes):
+        defaults = dict(kind="use", result="used", source_kind="direct", observed_at=DAY + "T23:55",
+                        precision="minute", informant="本人", evidence="合成の使用確認", prescription_id=rid, position=1)
+        return post("outcome.record", id=ident, patient=pid, inquiry_version=2, target_version=rx["version"],
+                    reflection_version=None, expected_version=version, supersedes=supersedes,
+                    values=defaults | changes)["outcome_id"]
+    return actor, pid, rid, append
+
+
+def test_p01_p02_medicine_order_and_next_day_quotes_are_not_administrations(db, events):
+    actor, pid, _, append = events
+    assert _read(db, pid)["summary"] == {"confirmed": 0, "days": {}, "excluded": {"instruction": 1}}
+    first = append(0)
+    append(1, observed_at=NEXT + "T00:01", source_kind="quote", informant="家族", use_id=first)
+    append(2, observed_at=NEXT + "T00:30", source_kind="quote", informant="合成看護師", use_id=first)
+    append(3, observed_at=NEXT + "T01:10", result="unused")
+    append(4, observed_at=NEXT + "T01:15", source_kind="reported")
+    answer = _read(db, pid)
+    assert answer["summary"] == {"confirmed": 1, "days": {DAY: 1},
+                                 "excluded": {"instruction": 1, "quote": 2, "unused": 1, "reported": 1}}
+    assert _read(db, pid, NEXT, NEXT)["summary"]["confirmed"] == 0
+    other = kit.patient(db, actor)["patient_id"]
+    homecare_links.link(db, other, 12, actor=actor)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _read(db, other)
+    with pytest.raises(ValueError, match="bad_request"):
+        _read(db, pid, "2023-01-01", NEXT)
+
+
+def test_p03_p04_reassessment_only_links_an_explicit_current_use(db, events):
+    actor, pid, rid, append = events
+    first = append(0)
+    second = append(1, observed_at=NEXT + "T00:25")
+    assessment = dict(kind="assessment", result="better", item="痛み", scale="NRS", value="0", observed_at=NEXT + "T00:40")
+    append(2, **assessment)
+    append(3, **(assessment | dict(value="1", scale="合成の別尺度", use_id=second)))
+    observed = _read(db, pid)
+    assert observed["summary"]["confirmed"] == 2
+    review = [r for r in observed["items"] if r["kind"] == "assessment"]
+    assert [(r["use_id"], r["value"]) for r in review] == [(None, "0"), (second, "1")]
+    key = next(r["reference"] for r in observed["items"] if r.get("outcome_id") == first)
+    assert _read(db, pid, detail=key)["text"] == "合成の使用確認"
+    append(4, supersedes=first, observed_at=NEXT + "T00:01", reason="合成の使用時刻訂正")
+    assert _read(db, pid)["summary"]["days"] == {NEXT: 2}
+    with pytest.raises(homecare_store.Conflict):
+        _read(db, pid, detail=key)
+    append(5, supersedes=second, result="unused", reason="合成の使用撤回")
+    revised = _read(db, pid)
+    assert revised["summary"]["days"] == {NEXT: 1}
+    assert not any(r["use_id"] for r in revised["items"] if r["kind"] == "assessment")
+    pharmacy_prescriptions.void(db, rid, "duplicate", "", expected_version=1, actor=actor)
+    assert _read(db, pid)["items"] == []
+
+
+def test_observation_and_post_coverage_are_independent_of_count(db):
+    actor, pid = kit.staff_and_patient(db)
+    homecare_links.link(db, pid, 11, actor=actor)
+    visit = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=pid, staff_id=actor, kind="pharmacy.home_visit",
+                                   visit_date=DAY, status="done"), actor=actor)
+    with homecare_store.transaction(db):
+        record = pharmacy_records_reports.create_tx(db, dict(visit_id=visit["visit_id"], patient_id=pid,
+                condition_change="合成の観察", adherence="頓用薬を使った場合は連絡", patient_specific="合成"), actor=actor)
+        pharmacy_records_reports.confirm_tx(db, kit.REGISTRY, record["record_id"],
+                                            expected_version=record["version"], actor=actor)
+    assert _read(db, pid)["coverage"]["state"] == "missing"
+
+    def read_patient(patient, reader, **options):
+        assert patient == pid and reader is patient_symptom_sources.reports
+        return dict(state="partial", pending=1, attachments=2, as_of=None, items=[
+            dict(kind="observation", day=NEXT, precision="day", observed_at=NEXT, recorded_at=1,
+                 source="post", text="合成の観察", item="pain", excluded=None, binding="synthetic")])
+
+    result = _read(db, pid, care=SimpleNamespace(patient_read=read_patient))
+    assert result["summary"] == {"confirmed": 0, "days": {}, "excluded": {"mention": 1}}
+    assert result["coverage"]["attachments"] == 2 and result["coverage"]["pending"] == 1
+    assert all("binding" not in item for item in result["items"])
+    assert [item["source"] for item in result["items"]] == ["record", "record", "post"]
+
+
+def test_unpublished_observation_rechecks_its_text_and_records_ocr_gaps(monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import patient_context_view
+
+    stamp = 1798359000
+    text = "合成の呼吸苦について記録"
+    ev = dict(project_id=11, as_of=None, unanalysed_posts=[stamp], items=[dict(
+        message_id=4, posted_at_ts=stamp, subject="patient", content_hash="fixture", quote=text, category="symptoms")])
+    monkeypatch.setattr(patient_context_view, "evidence", lambda *a, **kw: ev)
+    monkeypatch.setattr(patient_symptom_sources.mcs_queries, "attachment_ocr_coverage",
+                        lambda *a, **kw: dict(mode="on", pending=2, clinical_pending=1, complete=False))
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE patients(project_id, fetch_state, history_floor, last_complete_fetch);
+            CREATE TABLE messages(message_id, project_id, body_text, content_hash, body_state, posted_at_ts,
+                                  sender_id, sender_name, sender_type, parent_id, profession, organization, posted_at);
+            CREATE TABLE message_revisions(message_id, seq);
+        """)
+        db.execute("INSERT INTO patients VALUES (11,'complete',-1,?)", (stamp,))
+        db.execute("INSERT INTO messages(message_id,project_id,body_text,content_hash,body_state,posted_at_ts)"
+                   " VALUES (4,11,?,'fixture','full',?)", (text, stamp))
+        assert not patient_context_view.state_items(db, ev)["rows"]
+        view = SimpleNamespace(db=db)
+        result = patient_symptom_sources.reports(view, (11,), cfg={}, start=DAY, end=NEXT)
+        assert result["state"] == "partial" and result["pending"] == 1 and result["attachments"] == 3
+        assert result["items"][0]["text"] == text and result["items"][0]["precision"] == "unknown"
+        db.execute("UPDATE messages SET body_state='deleted'")
+        assert not patient_symptom_sources.reports(view, (11,), cfg={}, start=DAY, end=NEXT)["items"]
+
+
+def test_unknown_day_stays_on_recording_day_outside_confirmed_count(db, events):
+    _, pid, _, append = events
+    append(0, observed_at="", precision="unknown")
+    recorded = db.execute("SELECT date(created_at,'unixepoch','+9 hours') FROM pharmacy_intervention_outcomes").fetchone()[0]
+    data = _read(db, pid, recorded, recorded)
+    assert data["summary"]["confirmed"] == 0 and data["summary"]["excluded"]["undated"] == 1
+    assert not next(r for r in data["items"] if r["source"] == "outcome")["observed_at"]

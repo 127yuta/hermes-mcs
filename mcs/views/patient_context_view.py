@@ -369,7 +369,7 @@ def background(ev, *, care=None) -> dict:
             "coverage": ev["coverage"], **({"care_events": care} if care is not None else {})}
 
 
-def state_items(db, ev) -> dict:
+def state_items(db, ev, *, symptoms=False) -> dict:
     """患者の状態: item rows of the published facts, checked again against the current posts.
 
     A fact whose post was edited or deleted since is left out and counted. Without a published
@@ -407,21 +407,21 @@ def state_items(db, ev) -> dict:
     result = None
     if ev["as_of"] is not None:
         try:
-            result = _published_states(db, ev, posts, professions, current)
+            result = _published_states(db, ev, posts, professions, current, symptoms=symptoms)
         except (LookupError, TypeError, ValueError, sqlite3.Error):
             pass   # the panel says the states are unavailable and lists the source records instead
     if result is None:
         items = [item for item in ev["items"] if current(item)]
         result = {"view": "states", "published": False, "replaced": 0,
                   "outdated": len(ev["items"]) - len(items),
-                  "rows": patient_state_items.source_rows(items, professions=professions)}
+                  "rows": patient_state_items.source_rows(items, professions=professions, symptoms=symptoms)}
     for row in result["rows"]:
         if row["source"] == "chat":
             row["source_revision"] = posts[row["message_id"]][4]
     return result
 
 
-def _published_states(db, ev, posts, professions, current):
+def _published_states(db, ev, posts, professions, current, *, symptoms):
     import inference_dependency_loss
     import patient_state_items
 
@@ -430,7 +430,7 @@ def _published_states(db, ev, posts, professions, current):
         (facts if current(fact) else lost).append(fact)
     found = patient_state_items.project_items(
         inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
-        professions=professions, invalidated=lost,
+        professions=professions, invalidated=lost, symptoms=symptoms,
         dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
     pages = {item["source_key"]: item for item in ev["items"]
              if item.get("source") == "attachment_ocr" and item.get("source_key")}

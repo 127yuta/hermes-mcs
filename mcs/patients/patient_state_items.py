@@ -212,7 +212,7 @@ def _values(details):
             for d in details if d.get("key") not in _DATE_KEYS | {"unit"}]
 
 
-def _item_keys(fact, subject):
+def _item_keys(fact, subject, *, symptoms):
     text = fact.get("evidence") or fact.get("quote") or fact.get("text") or ""
     keys = []
     for key, categories in ITEMS.items():
@@ -220,6 +220,9 @@ def _item_keys(fact, subject):
             words = categories[fact["category"]]
             if words is None or words.search(text):
                 keys.append(key)
+    # The optional comparison keeps other observations without adding state-panel categories.
+    if symptoms and not keys and fact.get("category") in ("symptoms", "observations", "course"):
+        keys.append("observation")
     return keys
 
 
@@ -274,7 +277,7 @@ def _settle(reports, bound):
                 report["state"] = "unconfirmed" if last == "unconfirmed" else "history"
 
 
-def _doubt(reports, invalidated):
+def _doubt(reports, invalidated, *, symptoms):
     """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
     settles nothing (its time, relation or content is undecided).
 
@@ -284,7 +287,7 @@ def _doubt(reports, invalidated):
     open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
     for fact in invalidated:
         subject = _subject(fact, None)
-        open_reports.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject), "lost": True})
+        open_reports.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms), "lost": True})
     doubted = []
     for report in reports:
         if report["state"] not in ("latest", "ongoing", "ended"):
@@ -317,13 +320,13 @@ def _merge(rows):
 
 
 def _ordered(rows, *, by_state):
-    order = {key: n for n, key in enumerate(ITEMS)}
+    order = {key: n for n, key in enumerate((*ITEMS, "observation"))}
     rows.sort(key=lambda r: (r["observed_day"] or "", r["recorded_at"] or 0, r["message_id"] or 0), reverse=True)
     rows.sort(key=lambda r: (order[r["item"]], STATES.index(r["state"]) if by_state else 0))
     return rows
 
 
-def project_items(facts, *, bodies=None, professions=None, dependency_losses=(), invalidated=()) -> dict:
+def project_items(facts, *, bodies=None, professions=None, dependency_losses=(), invalidated=(), symptoms=False) -> dict:
     """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id.
 
     A report that quotes an earlier record is history to the shared projection, so the day it was
@@ -340,7 +343,7 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=(),
     for fact in facts:
         if fact["id"] not in replaced:
             subject, earlier = _subject(fact, bodies.get(fact.get("message_id"))), past[fact["id"]]
-            reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject),
+            reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject, symptoms=symptoms),
                             "state": _state(fact, buckets[fact["id"]], earlier)})
     _settle(reports, {relation["source_fact_id"] for relation in revisions})
     # A missing or partially analysed observation cannot promote an older one to the current state.
@@ -348,7 +351,7 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=(),
     for report in reports:
         if report["fact"].get("extraction_partial"):
             report["state"] = "unconfirmed"
-    _doubt(reports, invalidated)
+    _doubt(reports, invalidated, symptoms=symptoms)
     rows = []
     for report in reports:
         fact, mid = report["fact"], report["fact"].get("message_id")
@@ -358,7 +361,7 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=(),
     return {"rows": _ordered(_merge(rows), by_state=True), "replaced": len(replaced)}
 
 
-def source_rows(items, *, professions=None) -> list:
+def source_rows(items, *, professions=None, symptoms=False) -> list:
     """The same items as plain records, newest first, when no published reading can give a state."""
     professions = professions or {}
     rows = []
@@ -368,5 +371,5 @@ def source_rows(items, *, professions=None) -> list:
         row = {**_row(item, subject=_subject(item, None), body=None,
                       profession=item.get("profession") or professions.get(item.get("message_id")),
                       state=None, past=past_reference(item)), "state": None}
-        rows += [{"item": key, **row, "values": list(row["values"])} for key in _item_keys(item, row["subject"])]
+        rows += [{"item": key, **row, "values": list(row["values"])} for key in _item_keys(item, row["subject"], symptoms=symptoms)]
     return _ordered(_merge(rows), by_state=False)
