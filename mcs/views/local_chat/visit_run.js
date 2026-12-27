@@ -316,6 +316,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
         type: "button", onclick: () => settleDrafts(section, () => {
           if (held(section)) {
+            // The input may sit inside a folded part of the stage. Showing it draws the stage again, so the reason comes after.
+            focusChangedEditor(editingControls(section));
             status.textContent = unsaved;
             clearWhenSaved(section);
             return;

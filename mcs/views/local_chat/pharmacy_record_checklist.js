@@ -167,6 +167,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     const matches = row => row?.record_id > 0 && row.visit_id === visit.visit_id && row.patient_id === patientId &&
       row.status === "draft" && row.version === expected && (!before || row.record_id === before.record_id);
     const kept = row => {
+      // The mark for no leftovers decides the result shown beside the counts.
+      if (Boolean(row.leftover_none) !== Boolean(before?.leftover_none)) extras.leftover?.refreshCheck?.();
       record = {...row, visit_version: visitVersion};
       saved = sent;
       if (root.isConnected) say("下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));

@@ -31,8 +31,6 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
   submit.style.minHeight = "44px";
-  // A form that saves by itself has nothing to press.
-  submit.hidden = Boolean(inline?.quiet);
   if (inline) {
     grid.style.gridTemplateColumns = "minmax(0, 1fr)";
     for (const input of grid.querySelectorAll("input, select, textarea")) input.style.minHeight = "44px";
@@ -60,8 +58,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
-      // A count kept like the rest of the draft is saved as it is entered; every other record is reviewed first.
-      review: inline?.quiet ? null : {title: "記録内容の確認", fields, accept: label},
+      review: {title: "記録内容の確認", fields, accept: label},
       failure: inline ? error => "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {
         reset();

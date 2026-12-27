@@ -30,6 +30,17 @@ async function pharmacyVisitRun(row, current, stop) {
   };
   const joining = fold("往診への同行"), receiving = fold("処方箋の受け取り");
   joining.box.append(accompany);
+  receiving.box.append(receipt);
+  // The form for a receipt starts from the time and the doctor known when it is opened, not when the visit began.
+  let receipts = null;
+  const openReceipts = renew => {
+    if (receipts && (!renew || hasEditors(receipts))) return;
+    const next = visitReceipts(row, current, changed);
+    receipts?.remove();
+    receiving.box.append(next);
+    receipts = next;
+  };
+  receiving.box.ontoggle = () => {if (receiving.box.open) openReceipts(false);};
   const mark = (part, text, done) => {
     part.state.textContent = text;
     part.state.className = done ? "chip chip-done" : "chip";
@@ -45,6 +56,7 @@ async function pharmacyVisitRun(row, current, stop) {
     for (const key of keys) gaps.append(button(labels[key], () => {
       navigate("onsite");
       (key === "receipt" ? receiving : joining).box.open = true;
+      if (key === "receipt") openReceipts(false);
       const target = key === "receipt" ? receipt : accompany;
       const field = key === "absence" ? target.querySelector("select") : target.querySelector("input");
       (field || target.querySelector("button"))?.focus();
@@ -149,6 +161,8 @@ async function pharmacyVisitRun(row, current, stop) {
       run = saved;
       draw();
       if (values.accompany) {
+        // Who was joined decides the doctor a receipt starts from.
+        if (receipts) openReceipts(true);
         drawAccompany();
         if (!accompany.querySelector("details")) {
           section.inert = false;
@@ -248,7 +262,6 @@ async function pharmacyVisitRun(row, current, stop) {
     },
     after(slot) {
       if (slot !== "onsite") return null;
-      receiving.box.append(receipt, visitReceipts(row, current, changed));
       return el("div", null, "", receiving.box, visitProposals(row, current, changed));
     },
     // The arrival recorded on the day of the visit is when the visit began, in the time of the office.

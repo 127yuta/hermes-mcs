@@ -2195,6 +2195,7 @@
      "canWriteNonclinical",
      "editingControls",
      "field",
+     "focusChangedEditor",
      "formProblems",
      "guardForm",
      "hasEditors",
@@ -6082,9 +6083,9 @@
     "RESIDUAL_REASONS",
     "RESIDUAL_STATES",
     "pharmacyResiduals",
-    "residualAutosave",
     "residualBase",
     "residualChecks",
+    "residualCount",
     "residualDescription",
     "residualDrugRows",
     "residualEntry",
@@ -6106,9 +6107,11 @@
     ],
     "record_forms.js": [
      "RECORD_SAVE_DELAY",
+     "changedField",
      "hasEditors",
      "leaveEditors",
-     "restrictToActor"
+     "restrictToActor",
+     "trackEditor"
     ],
     "homecare.js": [
      "HC_ERRORS",

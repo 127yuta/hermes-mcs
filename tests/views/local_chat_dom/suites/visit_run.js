@@ -627,33 +627,43 @@ async function checkRunResidualsInDraft() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
   const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
   const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [{drug_name: "合成薬A", quantity_unit: "錠"}, {drug_name: "合成薬B"}]};
-  const writes = [];
-  let reviews = 0, version = 0, refuse = false;
+  const writes = [], other = document.createElement("textarea");
+  let reviews = 0, version = 0, answer = null, ledger = [], reads = 0, offline = false;
+  const lost = () => {throw Object.assign(new Error("応答なし"), {code: "outcome_unknown"});};
   const open = async () => {
     const box = sandbox.visitResiduals(visit, () => true, true);
-    document.body.append(box);
+    document.body.append(box, other);
     box.open = true;
     box.ontoggle();
     await settle();
     return box;
   };
+  const type = (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+  };
   let box;
   try {
     hc.actor = 1;
-    sandbox.api = async route => route === "hc/pharmacy/prescriptions" ? {items: [rx]} :
-      {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version}};
+    sandbox.api = async route => {
+      if (route === "hc/pharmacy/prescriptions") return {items: [rx]};
+      reads++;
+      if (offline) throw new Error("圏外");
+      return {items: ledger, check: {...visit, state: "unchecked", declared: "unchecked", version}};
+    };
     sandbox.reviewAction = async () => {reviews++; return true;};
     sandbox.hcPost = async (op, body, options) => {
-      writes.push({op, body});
-      if (refuse) throw Object.assign(new Error("合成の失敗"), {code: "unavailable"});
-      const answer = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
-      assert.ok(options.verify(answer));
-      return answer;
+      writes.push({op, body: JSON.parse(JSON.stringify(body))});
+      if (answer) return answer(body, options);
+      const reply = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
+      assert.ok(options.verify(reply));
+      return reply;
     };
     box = await open();
-    const [first, second] = box.querySelectorAll("form");
+    const [first, second] = box.querySelectorAll(".residual-counter");
+    const count = first.querySelector('[name="quantity"]');
     assert.equal(first.dataset.autosave, "true");
-    assert.equal(button(first, "残薬を保存").hidden, true, "there is no button to press for each medicine");
+    assert.equal(button(first, "残薬を保存"), null, "there is no button to press for each medicine");
     assert.equal(button(box, "残薬なし"), null, "the draft's own mark says there are none");
     assert.match(content(box), /自動で保存します/);
     assert.equal(first.needsSave(), false);
@@ -661,38 +671,101 @@ async function checkRunResidualsInDraft() {
     button(first, "＋").click();
     assert.equal(first.needsSave(), true);
     assert.equal(writes.length, 0, "a count still being stepped is not sent for every press");
+    const checked = reads;
     await runTimers();
-    assert.deepEqual([writes.length, reviews, writes[0].op, writes[0].body.values.quantity], [1, 0, "pharmacy/residual.save", 2]);
+    assert.deepEqual([writes.length, reviews, writes[0].op, writes[0].body.values.quantity, writes[0].body.values.unit],
+      [1, 0, "pharmacy/residual.save", 2, "錠"]);
+    assert.ok(reads > checked, "the result for the whole visit is read again");
     assert.equal(first.needsSave(), false);
     assert.ok(!sandbox.hasEditors(box));
-    // The next count goes on from the saved one, as its next version.
+    assert.match(content(first), /保存しました/);
+    // A change made while a write is under way is sent next, and leaving waits for both. The fields stay usable.
+    let release;
+    answer = async (body, options) => {
+      await new Promise(resolve => {release = resolve;});
+      answer = null;
+      return {record: {...body.values, item_key: 9, version: body.expected_version + 1}};
+    };
     button(first, "−").click();
-    await sandbox.settleDrafts(box, () => {});
-    assert.deepEqual([writes.length, writes[1].body.values.quantity, writes[1].body.expected_version, writes[1].body.item_key], [2, 1, 1, 9]);
-    // A count without a unit is not kept, and the form says why; leaving still asks.
+    const leaving = sandbox.settleDrafts(box, () => "left");
+    await settle();
+    assert.equal(writes.length, 2);
+    assert.ok(!count.disabled, "counting goes on while the write is on its way");
+    other.focus();
+    type(count, "5");
+    release();
+    assert.equal(await leaving, "left");
+    assert.deepEqual(writes.slice(1).map(({body}) => [body.values.quantity, body.expected_version, body.item_key]), [[1, 1, 9], [5, 2, 9]]);
+    assert.equal(document.activeElement, other, "a save never takes the focus from another field");
+    assert.ok(!sandbox.hasEditors(box));
+    // A count without a unit is not kept, and says why; leaving still asks.
     button(second, "＋").click();
     await runTimers();
-    assert.equal(writes.length, 2);
+    assert.equal(writes.length, 3);
     assert.match(content(second), /数量の単位を入力してください/);
     assert.ok(sandbox.hasEditors(box));
-    const unit = second.querySelector('[name="unit"]');
-    unit.value = "包";
-    unit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
-    refuse = true;
+    // A refused write keeps the count and offers the same write again.
+    answer = () => {throw Object.assign(new Error("合成の失敗"), {code: "unavailable"});};
+    type(second.querySelector('[name="unit"]'), "包");
     await runTimers();
-    assert.equal(writes.length, 3);
-    assert.match(content(second), /保存できていません。合成の失敗/);
-    assert.ok(second.needsSave(), "a refused count stays unsaved");
-    refuse = false;
-    await second.saveNow();
-    assert.deepEqual([writes.length, writes[3].body.values.unit, second.needsSave()], [4, "包", false]);
+    assert.equal(writes.length, 4);
+    assert.match(content(second), /保存できていません（合成の失敗）/);
+    assert.ok(second.needsSave());
+    answer = null;
+    await button(second, "もう一度保存").onclick();
+    assert.deepEqual([writes.length, writes[4].body.values.unit, second.needsSave()], [5, "包", false]);
+    // A count that was saved cannot go back to not counted here; the text says where a record is taken back.
+    type(count, "");
+    await runTimers();
+    assert.equal(writes.length, 5);
+    assert.match(content(first), /空欄に戻せません[\s\S]*患者の「処方」の「残薬」で取り消します/);
+    // No answer: the ledger is read before anything is sent again. Out of reach the fields stay open and the focus stays.
+    answer = lost;
+    offline = true;
+    type(count, "7");
+    other.focus();
+    await runTimers();
+    assert.equal(writes.length, 6);
+    assert.match(content(first), /保存できたか確認できていません/);
+    assert.equal(document.activeElement, other);
+    assert.ok(!count.disabled && first.needsSave());
+    type(count, "8");
+    await runTimers();
+    assert.equal(writes.length, 6, "nothing more is sent until the ledger has been read");
+    // The ledger holds the first write: the later count goes out as the next version.
+    offline = false;
+    answer = null;
+    ledger = [{...visit, item_key: 9, version: 4, drug_name: "合成薬A", quantity: 7, unit: "錠"}];
+    await button(first, "保存できたか確かめる").onclick();
+    assert.deepEqual([writes.length, writes[6].body.values.quantity, writes[6].body.expected_version], [7, 8, 4]);
+    assert.ok(!first.needsSave());
+    // It never arrived: the same count may be sent again, guarded by the version.
+    answer = lost;
+    ledger = [{...visit, item_key: 9, version: 5, drug_name: "合成薬A", quantity: 8, unit: "錠"}];
+    type(count, "9");
+    await runTimers();
+    assert.match(content(first), /保存できていません（応答がありませんでした）/);
+    answer = null;
+    await button(first, "もう一度保存").onclick();
+    assert.deepEqual([writes.length, writes[8].body.values.quantity, writes[8].body.expected_version], [9, 9, 5]);
+    // The ledger holds something else: nothing more is sent from here.
+    answer = lost;
+    ledger = [{...visit, item_key: 9, version: 9, drug_name: "合成薬A", quantity: 1, unit: "錠"}];
+    type(count, "3");
+    await runTimers();
+    assert.match(content(first), /台帳の記録と一致しません[\s\S]*開き直し/);
+    type(count, "4");
+    await runTimers();
+    assert.equal(writes.length, 10);
     assert.equal(reviews, 0);
     box.remove();
     // A result recorded apart from the draft keeps its own control.
     version = 2;
+    ledger = [];
     box = await open();
     assert.ok(button(box, "残薬なし"));
   } finally {
+    other.remove();
     finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
   }
 }
@@ -1059,7 +1132,7 @@ async function checkPharmacyRun() {
   const host = document.createElement("div");
   document.body.append(host);
   const row = {...sample.visit, patient_id: 7, visit_date: "2026-12-23", staff_id: 1};
-  let run = sample, writes = [], reloads = [], failure, release, receiptChanged, notified = 0;
+  let run = sample, writes = [], reloads = [], failure, release, receiptChanged, notified = 0, receiptForms = 0;
   const proto = host.constructor.prototype;
   const attributeWrites = {setAttribute: proto.setAttribute, removeAttribute: proto.removeAttribute};
   const open = async () => {
@@ -1078,7 +1151,7 @@ async function checkPharmacyRun() {
       meta: {modules: [{name: "pharmacy"}], visit_kinds: {[row.kind]: "合成訪問"}, write_level: "clinical_confirm"}});
     sandbox.visitWork = () => null;
     sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
-    sandbox.visitReceipts = (visit, current, changed) => {receiptChanged = changed; return document.createElement("div");};
+    sandbox.visitReceipts = (visit, current, changed) => {receiptChanged = changed; receiptForms++; return document.createElement("div");};
     sandbox.visitProposals = () => document.createElement("div");
     sandbox.reviewAction = async () => true;
     sandbox.api = withoutTags(async (route, params) => {
@@ -1145,8 +1218,10 @@ async function checkPharmacyRun() {
     form.querySelector('[name="staff_id"]').value = "1";
     await submit(form);
     assert.equal(writes.length, 0);
+    assert.equal(receiptForms, 0, "the form for a receipt is not made before it is opened");
     await tap("処方箋を受け取ったか");
     assert.ok(host.querySelectorAll(".visit-run-fold")[1].open, "the missing record is opened where it is entered");
+    assert.equal(receiptForms, 1);
     assert.equal(document.activeElement, button(host, "受け取りなし"));
     await Promise.all([tap("受け取りなし"), tap("受け取りなし")]);
     assert.equal(writes.length, 1);
@@ -1190,8 +1265,16 @@ async function checkPharmacyRun() {
     await tap("出発を記録して訪問中へ");
     assert.equal(writes[2].body.expected_episode_version, null);
     assert.equal(writes[2].body.to, "departed");
+    // An opened receipt form is made again once the doctor who was joined is known; one that was never opened is not made.
+    const fold = host.querySelectorAll(".visit-run-fold")[1], made = receiptForms;
+    fold.open = true;
+    fold.ontoggle();
+    fold.ontoggle();
+    assert.equal(receiptForms, made + 1, "opening twice makes one form");
     await tap("13:30 合成 医院の往診に同行する");
     assert.equal(writes[3].body.accompany.external_id, 5);
+    assert.equal(receiptForms, made + 2);
+    assert.equal(fold.querySelectorAll("div").length, 2, "the earlier form is replaced, not kept beside the new one");
     const doctor = host.querySelector('[name="doctor"]');
     doctor.value = "合成 一郎";
     doctor.dispatchEvent(new sandbox.Event("input", {bubbles: true}));

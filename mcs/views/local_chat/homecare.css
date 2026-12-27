@@ -4737,6 +4737,9 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .record-check-fields { display: grid; gap: var(--space-10); min-width: 0; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .record-check-rows > .record-check:last-child { border-bottom: 1px solid var(--line); }
 /* Going along and the prescription: folded during the visit, with what is recorded so far in the heading. */
+/* A count that saves by itself has one column, as in the form it replaces. */
+.visit-run .residual-counter[data-autosave] .work-fields { grid-template-columns: minmax(0, 1fr); }
+.residual-counter[data-autosave] input { min-height: var(--size-44); }
 .visit-run-fold > summary { align-items: center; min-height: var(--size-44); gap: var(--space-8); }
 .visit-run-fold > summary .chip { flex: none; }
 .visit-run-side, .visit-run-main { display: grid; gap: var(--space-10); min-width: 0; align-content: start; }
@@ -4758,6 +4761,9 @@ div.visit-run-work { padding-inline: var(--space-12); }
   .visit-run-split > .visit-run-side { grid-column: 1; grid-row: 3; }
   .visit-run-split > .visit-run-side ~ .visit-run-side { grid-row: 4; }
   .visit-run-split > .visit-run-main { grid-column: 2; grid-row: 3 / 5; }
+  /* A visit with only one of the groups uses the whole width. */
+  .visit-run-split:not(:has(> .visit-run-main)) > .visit-run-side,
+  .visit-run-split:not(:has(> .visit-run-side)) > .visit-run-main { grid-column: 1 / -1; }
 }
 
 /* The today board: visits, the work left and what is finished. One column on a phone, two beside each other when wide. */
