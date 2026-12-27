@@ -1159,17 +1159,28 @@ function displayProfessionalDirectory(root, data, current, active, retry) {
     if (types.has(row.sender_id) && types.get(row.sender_id) !== row.sender_type) repeatedIds.add(row.sender_id);
     types.set(row.sender_id, row.sender_type);
   }
-  let roster = null, members = [];
+  let roster = null, members = [], query = "", expires = Infinity, timer;
+  current.signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
   const options = () => {
     const chosen = jobs.value;
     const titles = new Set([...entries, ...members].flatMap(item => item.jobs).filter(Boolean));
     const pairs = [...titles].sort((a, b) => a.localeCompare(b, "ja")).map(value => [value, value]);
     jobs.replaceChildren(...pickList([["", "すべての職種"], ...pairs]).children);
-    jobs.value = chosen || "";
+    jobs.value = titles.has(chosen) ? chosen : "";
     warning.hidden = !data.identity_uncertain && !roster?.identity_uncertain;
   };
+  function expire() {
+    if (!roster || Date.now() < expires) return false;
+    clearTimeout(timer);
+    roster = null;
+    members = [];
+    options();
+    panel.replaceChildren(readProblem("表示の有効期限が切れました。", null, () => toggle.click()));
+    return true;
+  }
   const filter = () => {
-    const key = directoryKey(search.value);
+    expire();
+    const key = directoryKey(query);
     const matches = item => (!jobs.value || item.jobs.includes(jobs.value)) &&
       (!key || item.keys.some(value => value.includes(key)));
     renderProfessionalPosts(entries.filter(matches), entries, repeatedIds, list, more, count);
@@ -1180,11 +1191,21 @@ function displayProfessionalDirectory(root, data, current, active, retry) {
     panel.hidden = false;
     toggle.setAttribute("aria-expanded", "true");
     panel.replaceChildren(el("p", "保存済みの職種を読み込んでいます…", "hc-quiet", {role: "status"}));
+    const started = Date.now();
     const result = await api("hc/professional-roles", scopeParams(), {signal: current.signal}).catch(() => null);
     if (!active()) return;
     if (!Array.isArray(result?.items) || !result.rooms) {
       panel.replaceChildren(readProblem("参加メンバーの職種を取得できませんでした。", null, () => toggle.click()));
       return;
+    }
+    const ttl = result.valid_for_seconds;
+    expires = Number.isFinite(ttl) ? started + Math.max(0, ttl * 1000) : started;
+    if (!result.rooms.complete && !result.rooms.empty) expires = Infinity;
+    if (Number.isFinite(expires)) {
+      const remaining = expires - Date.now();
+      timer = setTimeout(() => {
+        if (active() && roster === result) {expires = 0; filter();}
+      }, Math.max(0, Math.ceil(remaining)));
     }
     roster = result;
     members = professionalDirectoryRows(result.items, true);
@@ -1192,12 +1213,14 @@ function displayProfessionalDirectory(root, data, current, active, retry) {
     filter();
   }
   bindReadButton(toggle, async () => {
+    if (expire()) filter();
     if (!roster) return loadRoles();
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
     if (!panel.hidden) filter();
   }, active);
-  search.oninput = jobs.onchange = filter;
+  bindDebouncedSearch(search, () => query, value => {query = value; filter();}, {delay: 0, enabled: active});
+  jobs.onchange = filter;
   options();
   filter();
   root.replaceChildren(el("div", null, "staff-tools", search, jobs, toggle), warning, panel,

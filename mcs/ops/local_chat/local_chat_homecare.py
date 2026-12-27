@@ -1432,7 +1432,8 @@ def handle(handler, method, route, query=None, body=None):
             elif method == "GET" and route in ("professional-directory", "professional-roles"):
                 data = {"items": result["items"], "identity_uncertain": result["identity_uncertain"]}
                 if route == "professional-roles":
-                    data.update(rooms=result["rooms"], latest_date=result["latest_date"])
+                    data.update(rooms=result["rooms"], latest_date=result["latest_date"],
+                                valid_for_seconds=result["valid_for_seconds"])
                 handler._json(200, data)
             elif method == "GET" and route == "notifications.poll" and not result.get("new_items"):
                 raw_tag = json.dumps([

@@ -132,7 +132,7 @@ class ProfessionalTest(unittest.TestCase):
                          {"51": ("Synthetic Clinic, Inc.", ""), "54": ("合成 訪問室", "")})
         self.assertEqual({r["sender_id"] for r in self.directory(f"scope=person:{self.patient}")["items"]}, {"54"})
         self.server.allowed = {11}
-        self.assertEqual(self.directory(), {"projects": [11], "items": [], "identity_uncertain": False})
+        self.assertEqual(self.directory(), {"projects": [11], "items": [], "identity_uncertain": True})
 
     def test_directory_scopes_before_ranking_and_includes_only_identified_unlinked_rooms_on_all(self):
         with self.source:
@@ -222,6 +222,15 @@ class ProfessionalTest(unittest.TestCase):
     def roles(self, query=""):
         return chat.answer(self.server, "GET", "professional-roles", query=query)
 
+    def test_untyped_staff_number_can_hide_a_single_visible_sender_of_another_type(self):
+        homecare_identities.create(self.db, self.actor, "mcs_sender", "51", actor=self.actor)
+        self.post(1, 11, sender=51, kind="user")
+        self.roster(11, [_member(51, kind="user")])
+        self.publish()
+        for response in (self.directory(), self.roles()):
+            self.assertEqual(response["items"], [])
+            self.assertTrue(response["identity_uncertain"])
+
     def test_roles_use_only_current_anonymous_pairs_and_known_external_members(self):
         now = time.time() - 600
         with self.source:
@@ -244,6 +253,7 @@ class ProfessionalTest(unittest.TestCase):
         self.publish()
         result = self.roles()
         self.assertEqual(result["rooms"], {"complete": 2, "empty": 1, "unknown": 0, "stale": 0, "failed": 0})
+        self.assertAlmostEqual(result["valid_for_seconds"], 86400 - 800, delta=10)
         self.assertEqual(result["latest_date"], datetime.fromtimestamp(now, JST).date().isoformat())
         self.assertTrue(result["identity_uncertain"])
         self.assertEqual(result["items"], [{"organization": org, "profession": job} for org, job in
@@ -304,11 +314,11 @@ class ProfessionalTest(unittest.TestCase):
         chat.handle(handler, "GET", "professional-roles", "scope=mine&actor=9999")
         self.assertEqual(logs, [(("view", "homecare.professional_roles"),
                                  {"outcome": "ok", "project_id": None, "shown": 2, "channel": "scope=mine"})])
-        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False, "latest_date": None,
+        self.assertEqual(replies, [(200, {"items": [], "identity_uncertain": False, "latest_date": None, "valid_for_seconds": None,
                                  "rooms": {"complete": 0, "empty": 0, "unknown": 2, "stale": 0, "failed": 0}})])
         chat.handle(handler, "GET", "professional-roles", f"scope=person:{self.other}")
         self.assertEqual(logs[-1][1]["patients"], [33])
-        self.assertEqual(set(replies[-1][1]), {"items", "rooms", "identity_uncertain", "latest_date"})
+        self.assertEqual(set(replies[-1][1]), {"items", "rooms", "identity_uncertain", "latest_date", "valid_for_seconds"})
         self.assertEqual(replies[-1][1]["items"], [{"organization": "合成 事業所", "profession": "看護師"}])
         handler._audit = lambda *args, **kwargs: False
         chat.handle(handler, "GET", "professional-roles", "")

@@ -56,37 +56,32 @@ def _directory_projects(db, patients, allowed):
     return {pid for patient in patients for pid in channels.get(patient, ())}
 
 
-def _identity_collision(kinds, excluded):
-    # Own IDs have no attested type. Keep every match hidden even when the IDs
-    # may be shared by distinct accounts, and disclose only that uncertainty.
-    return any(len(types) > 1 and sender in excluded for sender, types in kinds.items())
-
-
 def directory(db, patients, *, allowed, observe):
     """Read observed affiliations independently of staff selections. None includes unlinked personal rooms."""
     if observe is None:
         raise ValueError("not_available")
     projects = _directory_projects(db, patients, allowed)
-    evidence, kinds = set(), {}
+    evidence = set()
 
     def observations(posts):
         for row in posts:
             sender, kind = row["sender_id"], row["sender_type"]
-            kinds.setdefault(sender, set()).add(kind)
             if kind.casefold() == "staff" or row["has_title"]:
                 evidence.add((sender, kind))
             yield row
 
     with observe(projects, directory="posts") as (visible, posts, own):
         excluded = _staff_ids(db).union(own)
-        latest = _latest_senders(observations(posts), excluded)
+        latest = _latest_senders(observations(posts), set())
     # The stored comma-separated string does not preserve station boundaries.
     items = [{"name": _text(row["sender_name"]), "profession": _text(row["profession"]),
               "organization": _text(row["organization"]), "sender_id": str(sender),
               "sender_type": kind, "observed_at": row["posted_at_ts"]}
-             for (sender, kind), row in latest.items() if (sender, kind) in evidence]
+             for (sender, kind), row in latest.items() if (sender, kind) in evidence and sender not in excluded]
     items.sort(key=lambda item: (item["organization"], item["name"], item["sender_id"], item["sender_type"]))
-    return {"projects": visible, "items": items, "identity_uncertain": _identity_collision(kinds, excluded)}
+    # Own identifiers have no type. A single visible sender can still be a different account.
+    uncertain = any(sender in excluded for sender, kind in latest.keys() & evidence)
+    return {"projects": visible, "items": items, "identity_uncertain": uncertain}
 
 
 def _role_summary(rosters, excluded, profile):
@@ -94,19 +89,20 @@ def _role_summary(rosters, excluded, profile):
     stations = {_text(name) for name in profile.get("organizations") or ()}
     stations.update(_text(station.get("name")) for station in profile.get("stations") or () if isinstance(station, dict))
     stations.discard("")
-    by_sender, kinds = {}, {}
+    by_sender = {}
     counts = dict.fromkeys(("complete", "empty", "unknown", "stale", "failed"), 0)
-    latest = None
+    earliest = latest = None
     for state, fetched, rows in rosters:
         counts[state] += 1
         if fetched is None:
             continue
+        earliest = fetched if earliest is None else min(earliest, fetched)
         latest = fetched if latest is None else max(latest, fetched)
         for row in rows:
             sender, kind = row["id"], _text(row["type"])
-            kinds.setdefault(sender, set()).add(kind)
             if row["is_self"] is True:
                 excluded.add(sender)
+                continue
             org = _text(row["facility"])
             jobs = {_text(job) for job in row["professions"] or ()} - {""}
             if (org in stations or not (org or jobs)
@@ -116,7 +112,8 @@ def _role_summary(rosters, excluded, profile):
     # A later room can identify the same numeric ID as ours. Only now discard IDs.
     pairs = {pair for sender, values in by_sender.items() if sender not in excluded for pair in values}
     return {"items": [{"organization": org, "profession": job} for org, job in sorted(pairs)],
-            "rooms": counts, "identity_uncertain": _identity_collision(kinds, excluded),
+            "rooms": counts, "identity_uncertain": not excluded.isdisjoint(by_sender),
+            "valid_for_seconds": max(0, earliest + 86400 - time.time()) if earliest is not None else None,
             "latest_date": datetime.fromtimestamp(latest, JST).date().isoformat() if latest is not None else None}
 
 

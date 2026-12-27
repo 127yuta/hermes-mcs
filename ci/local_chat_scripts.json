@@ -2161,6 +2161,7 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDebouncedSearch",
      "bindReadButton",
      "boardTools",
      "captureTabStripFocus",
