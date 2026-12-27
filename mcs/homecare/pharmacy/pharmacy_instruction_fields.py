@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+import re
 
 from homecare_records import calendar_date
 import pharmacy_dosage as dosage
@@ -9,6 +10,10 @@ import pharmacy_rp as rp
 
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _WEEKDAY_INDEX = {name: index for index, name in enumerate(WEEKDAYS)}
+CONFIRMATION_STATES = ("unconfirmed", "confirmed", "contraindicated", "unknown")
+_ISO_DATETIME_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:Z|[+-]\d{2}:\d{2})?$"
+)
 
 
 class FieldValueError(ValueError):
@@ -37,6 +42,71 @@ def clean_text(raw, field, *, max_length=100):
     if not text or len(text) > max_length:
         raise FieldValueError(field)
     return text
+
+
+def clean_bool(raw, field):
+    """Validate a strict boolean without accepting ints or strings."""
+    if type(raw) is not bool:
+        raise FieldValueError(field)
+    return raw
+
+
+def clean_number(raw, field, *, allow_fraction=False):
+    """Validate an exact positive numeric string without rounding or float coercion."""
+    if type(allow_fraction) is not bool:
+        raise FieldValueError("allow_fraction")
+    amount = dosage._number(raw, single=allow_fraction)
+    if not amount:
+        raise FieldValueError(field)
+    return amount
+
+
+def clean_iso_datetime(raw, field):
+    """Validate an ISO-8601 datetime with explicit hour and minute (never infer time from a date)."""
+    if not isinstance(raw, str):
+        raise FieldValueError(field)
+    match = _ISO_DATETIME_RE.fullmatch(raw)
+    if not match or not calendar_date(match[1]):
+        raise FieldValueError(field)
+    hour, minute = int(match[2]), int(match[3])
+    second = int(match[4]) if match[4] is not None else 0
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        raise FieldValueError(field)
+    return raw
+
+
+def clean_confirmation(raw):
+    """Validate a pharmacist confirmation block shared by processing and narcotic PCA instructions."""
+    if not isinstance(raw, dict):
+        raise FieldValueError("confirmation")
+    allowed = {"status", "evidence_source", "evidence_version", "evidence_date", "confirmed_by", "note"}
+    if raw.keys() - allowed:
+        raise FieldValueError("confirmation")
+    status = clean_choice(raw.get("status"), "confirmation", CONFIRMATION_STATES)
+    result = {"status": status}
+    if "evidence_source" in raw:
+        result["evidence_source"] = clean_text(raw["evidence_source"], "evidence_source", max_length=100)
+    if "evidence_version" in raw:
+        result["evidence_version"] = clean_text(raw["evidence_version"], "evidence_version", max_length=60)
+    if "evidence_date" in raw:
+        if not calendar_date(raw["evidence_date"]):
+            raise FieldValueError("evidence_date")
+        result["evidence_date"] = raw["evidence_date"]
+    if "confirmed_by" in raw:
+        result["confirmed_by"] = clean_positive_int(raw["confirmed_by"], "confirmed_by", maximum=2**63 - 1)
+    if "note" in raw:
+        result["note"] = clean_text(raw["note"], "note", max_length=200)
+
+    if status in ("confirmed", "contraindicated"):
+        if "confirmed_by" not in result:
+            raise FieldValueError("confirmed_by")
+        if "evidence_version" not in result:
+            raise FieldValueError("evidence_version")
+        if "evidence_date" not in result:
+            raise FieldValueError("evidence_date")
+    elif "confirmed_by" in result:
+        raise FieldValueError("confirmed_by")
+    return result
 
 
 def clean_dates(raw, field, *, max_items=60):

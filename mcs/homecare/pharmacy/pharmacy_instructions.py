@@ -5,10 +5,17 @@ import json
 
 from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
+from pharmacy_instruction_complex import (
+    COMPLEX_KINDS,
+    clean_complex,
+    is_narcotic_pca_confirmed,
+)
 from pharmacy_instruction_fields import (
+    CONFIRMATION_STATES,
     FieldValueError,
     calendar_span,
     clean_choice,
+    clean_confirmation,
     clean_dates,
     clean_positive_int,
     clean_quantity,
@@ -24,7 +31,7 @@ MAX_INSTRUCTIONS = 240
 MAX_STEPS = 20
 _FIELDS = {"kind", "status", "origin", "targets", "starts_on", "ends_on", "timings", "value"}
 _STATES = ("unknown", "not_applicable", "omitted", "none", "conflict", "confirmed")
-_KINDS = ("schedule", "packing", "processing", "mixing")
+_KINDS = ("schedule", "packing", "processing", *COMPLEX_KINDS)
 _METHODS = {
     "processing": ("crush", "divide", "decapsulate", "suspend"),
     "packing": ("one_pack", "separate", "excluded"),
@@ -54,9 +61,22 @@ PACKING_SEPARATE_REASONS = frozenset(
     ("powder", "crushed_separate", "timing", "dosage_form", "physician", "preference", "other")
 )
 
-# X05: 加工の投与経路と薬剤師による実行可否確認の状態
+# X05: 加工の投与経路（確認状態定数は pharmacy_instruction_fields で共有）
 PROCESSING_ROUTES = ("oral", "enteral_tube", "other")
-CONFIRMATION_STATES = ("unconfirmed", "confirmed", "contraindicated", "unknown")
+
+__all__ = [
+    "CONFIRMATION_STATES",
+    "MAX_INSTRUCTIONS",
+    "MAX_STEPS",
+    "PACKING_EXCLUSION_REASONS",
+    "PACKING_SEPARATE_REASONS",
+    "PROCESSING_ROUTES",
+    "SCHEDULE_PATTERNS",
+    "clean",
+    "is_narcotic_pca_confirmed",
+    "is_processing_confirmed",
+    "positions",
+]
 
 
 def positions(targets, lines, groups):
@@ -404,39 +424,6 @@ def _packing(value, scope, selected, lines, groups, targets, period):
     return result
 
 
-def _clean_confirmation(raw):
-    if not isinstance(raw, dict):
-        raise FieldValueError("confirmation")
-    allowed = {"status", "evidence_source", "evidence_version", "evidence_date", "confirmed_by", "note"}
-    if raw.keys() - allowed:
-        raise FieldValueError("confirmation")
-    status = clean_choice(raw.get("status"), "confirmation", CONFIRMATION_STATES)
-    result = {"status": status}
-    if "evidence_source" in raw:
-        result["evidence_source"] = clean_text(raw["evidence_source"], "evidence_source", max_length=100)
-    if "evidence_version" in raw:
-        result["evidence_version"] = clean_text(raw["evidence_version"], "evidence_version", max_length=60)
-    if "evidence_date" in raw:
-        if not calendar_date(raw["evidence_date"]):
-            raise FieldValueError("evidence_date")
-        result["evidence_date"] = raw["evidence_date"]
-    if "confirmed_by" in raw:
-        result["confirmed_by"] = clean_positive_int(raw["confirmed_by"], "confirmed_by", maximum=2**63 - 1)
-    if "note" in raw:
-        result["note"] = clean_text(raw["note"], "note", max_length=200)
-
-    if status in ("confirmed", "contraindicated"):
-        if "confirmed_by" not in result:
-            raise FieldValueError("confirmed_by")
-        if "evidence_version" not in result:
-            raise FieldValueError("evidence_version")
-        if "evidence_date" not in result:
-            raise FieldValueError("evidence_date")
-    elif "confirmed_by" in result:
-        raise FieldValueError("confirmed_by")
-    return result
-
-
 def _processing(value, scope, selected, groups, targets):
     if not isinstance(value, dict):
         raise FieldValueError("value")
@@ -462,23 +449,7 @@ def _processing(value, scope, selected, groups, targets):
     if "note" in value:
         result["note"] = clean_text(value["note"], "note", max_length=100)
     if "confirmation" in value:
-        result["confirmation"] = _clean_confirmation(value["confirmation"])
-    return result
-
-
-def _mixing(value, scope, selected, groups, targets):
-    if not isinstance(value, dict) or value.keys() - {"method", "quantity"}:
-        raise FieldValueError("value")
-    method = clean_choice(value.get("method"), "method", _METHODS["mixing"])
-    if scope == "group" and any(groups[ref["number"] - 1]["kind"] != method for ref in targets):
-        raise FieldValueError("targets")
-    if method == "compound" and (scope != "mix" or len(targets) != 1):
-        raise FieldValueError("targets")
-    result = {"method": method}
-    if "quantity" in value:
-        result["quantity"] = clean_quantity(
-            value["quantity"], units=_UNITS, bases=_BASES,
-            meanings=("container", "preparation"), allow_fraction=False)
+        result["confirmation"] = clean_confirmation(value["confirmation"])
     return result
 
 
@@ -508,10 +479,34 @@ def _one(raw, lines, groups, mixes, before, copied_from, read):
         elif kind == "processing":
             item["value"] = _processing(raw_value, scope, selected, groups, targets)
         else:
-            item["value"] = _mixing(raw_value, scope, selected, groups, targets)
+            item["value"] = clean_complex(kind, raw_value, scope, selected, lines, groups, targets)
     elif "value" in raw:
         raise FieldValueError("value")
     return item, selected
+
+
+def _detail_key(item):
+    if item["status"] != "confirmed":
+        return None
+    kind, value = item["kind"], item["value"]
+    if kind == "schedule":
+        return value.get("pattern")
+    if kind in ("packing", "processing", "mixing"):
+        return value.get("method")
+    if kind == "topical_mix":
+        site = value.get("site") or {}
+        return (value.get("method"), site.get("location"), site.get("laterality"))
+    if kind == "powder_liquid_mix":
+        return (value.get("dosage_form"), value.get("method"))
+    if kind == "injection":
+        return (value.get("route"), value.get("technique"))
+    if kind == "injection_mix":
+        return value.get("prep_mode")
+    if kind == "continuous_infusion":
+        return (value.get("route"), value.get("applied_at"), value.get("change_kind"))
+    if kind == "narcotic_pca":
+        return (value.get("route"), value.get("applied_at"))
+    return None
 
 
 def _overlaps_period(a, b):
@@ -556,8 +551,8 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
     for index, entry in enumerate(raw, 1):
         try:
             item, selected = _one(entry, lines, groups, mixes, before, copied_from, read)
-            detail_tag = item["value"].get("method") or item["value"].get("pattern") if item["status"] == "confirmed" else None
-            key = (item["kind"], detail_tag, tuple(sorted((t["scope"], t.get("number", 0)) for t in item["targets"])),
+            key = (item["kind"], _detail_key(item),
+                   tuple(sorted((t["scope"], t.get("number", 0)) for t in item["targets"])),
                    tuple(item.get("timings", [])), item.get("starts_on"), item.get("ends_on"))
             if key in seen:
                 raise FieldValueError("duplicate")
@@ -566,7 +561,7 @@ def clean(db, raw, patient_id, lines, groups, mixes, *, before=None, copied_from
             origin = item["origin"]
             if "id" in origin:
                 sources.add((origin["kind"], origin["id"], origin["version"]))
-            if item["kind"] == "processing" and item["status"] == "confirmed":
+            if item["kind"] in ("processing", "narcotic_pca") and item["status"] == "confirmed":
                 confirmation = item["value"].get("confirmation")
                 if confirmation and "confirmed_by" in confirmation:
                     pharmacist_checks.append((index, confirmation["confirmed_by"]))
