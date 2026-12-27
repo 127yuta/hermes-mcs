@@ -254,10 +254,11 @@ const fetch = (() => {
   }
   async function feed(path) {
     const turn = state.patientRequest, {actor, scope, view} = hc;
-    const {patient} = await api("hc/patient", scopeParams({patient: example.patient}));
+    const {patient, mcs, clinical_restricted} = await api("hc/patient", scopeParams({patient: example.patient}));
     if (!loaded || turn !== state.patientRequest || view !== hc.view || actor !== hc.actor || scope !== hc.scope) return false;
-    if (patient?.patient_id !== example.patient || !scopeAllowsPatient(example.patient)) {
-      unavailable();
+    if (patient?.patient_id !== example.patient || !scopeAllowsPatient(example.patient) || clinical_restricted ||
+        mcs?.kind !== "patient_room" || mcs.on_hold || !visibleChannel(mcs) || !channelIds(mcs).includes(example.project)) {
+      announce("unavailable", "unavailable", "見本の患者と元のMCS投稿の対応を確認できません。「患者の範囲」と患者情報の紐付けをご確認ください。");
       return false;
     }
     return openBriefFeed(path, patient, path === "tasks" ? example.task : example.handover);

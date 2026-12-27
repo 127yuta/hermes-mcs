@@ -489,6 +489,7 @@ def _admission(office):
 @case("admission-accept", "入院の候補", "入院日は確認するまで空欄。採用した日付だけが1度反映される", since="1.5.3")
 def admission_accept(office):
     pending = _admission(office)
+    visits = office.visits(3)
     office.post("suggestion.accept", 400, **pending)
     values = {"patient_id": 3, "kind": "hospital", "started_on": office.day(-2)}
     office.post("suggestion.accept", 400, **pending, overrides={"values": {**values, "patient_id": 1}})
@@ -498,6 +499,7 @@ def admission_accept(office):
     equal(office.rows("SELECT patient_id,kind,started_on,ended_on FROM patient_absences"),
           [(3, "hospital", office.day(-2), None)], "one corrected period")
     equal(office.get("api/hc/suggestions?patient=3")["items"], [], "adopted")
+    equal(office.visits(3), visits, "unchanged visits")
 
 
 @case("admission-reject", "入院の候補", "不採用にした候補は入院期間にも訪問の変更にも反映されない", since="1.5.3")

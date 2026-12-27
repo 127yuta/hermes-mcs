@@ -307,6 +307,27 @@ export function board(page, version, release = version.tag) {
     await page.locator(".suggestion-page").getByText(/に確認待ちはありません/).waitFor();
     assert.equal(await candidate.count(), 0, "a decided admission was offered again");
   }
+  async function movedSource() {
+    if (!shows("practice", release)) return;
+    // Change the fixture in the second tab only, through the board's own versioned writes.
+    const assigned = await page.evaluate(async () => {
+      const pin = ({patient, history}) => ({patient: patient.patient_id, expected_patient_version: patient.version,
+        expected_history: history[0]?.link_id || 0});
+      const read = patient => api("hc/patient", {patient});
+      await hcPost("unlink", {...pin(await read(1)), project: 101, expected_projects: [101]});
+      const room = await api("hc/linked", {project: 101, preview: 1});
+      await hcPost("link", {...pin(await read(4)), project: 101, expected_room: room.revision});
+      return (await read(4)).mcs.project_id;
+    });
+    assert.equal(assigned, 101);
+    for (const path of ["messages", "tasks"]) {
+      await help();
+      await page.locator(`[data-path="${path}"]`).click();
+      await page.locator("#demo-notice-text").filter({hasText: "患者と元のMCS投稿の対応を確認できません"}).waitFor();
+      assert.equal(await page.getByRole("button", {name: /元のMCS投稿 #7/}).count(), 0);
+      await page.locator("#demo-notice-close").click();
+    }
+  }
   async function showMap() {
     await page.locator("[data-path=visit]").click();
     const panel = page.locator(".visit-map-panel:visible").first();
@@ -481,7 +502,7 @@ export function board(page, version, release = version.tag) {
     await page.locator("#demo-notice[data-kind=unavailable]").waitFor();
     await page.locator("#demo-notice-close").click();
   }
-  const actions = {ready, help, practice, reviewAdmission, prescriptions, openPrescriptions, registerPatient, searchPatient,
+  const actions = {ready, help, practice, reviewAdmission, movedSource, prescriptions, openPrescriptions, registerPatient, searchPatient,
     addPrescription, saveMemo,
     showMap, reset, resetWhileWaiting, isInitial, narrowLayout, narrowNavigation, refusal, cancelReset: async () => {
       await page.locator("#demo-reset").click();
@@ -559,6 +580,7 @@ export async function exercise(page, {site, home, reset = work => work(), reques
     await second.isInitial();
     await second.practice();
     await second.reviewAdmission(true);
+    await second.movedSource();
     await step("案内後の保存の範囲", () => storage(other, site));
     await other.close();
     await demo.help();
