@@ -145,13 +145,26 @@ function rxTable(lines, prep = {}, copyFormat = "") {
   });
   return table;
 }
+function rxIssueBasisLabel(basis) {
+  return {manual: "手入力", same_as_dispensed: "調剤日と同日を指定", rx_51: "処方箋のコード",
+    corrected: "訂正"}[basis] || "由来の記録なし";
+}
 function rxEntryInfo(rx) {
-  const details = [rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力",
-    rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力"];
+  // A matching date on a legacy row says nothing about the original source or the operator's choice.
+  const details = [`交付日　${dayLabel(rx.issued_on)}（${rxIssueBasisLabel(rx.issued_on_basis)}）`];
   if (rx.dispensed_on) details.push("調剤日　" + dayLabel(rx.dispensed_on));
+  else if (rx.read_source_kind === "techo") details.push("調剤日　記録なし");
+  let method = rx.entry_method ? RX_METHODS[rx.entry_method] : "登録方法　未入力";
+  if (rx.entry_method === "read") {
+    const source = {techo: "お薬手帳", rx: "処方箋"}[rx.read_source_kind];
+    method += `（${source || "読取元の記録なし"}）`;
+  }
+  const kind = rx.prescription_kind ? RX_KINDS[rx.prescription_kind] : "定期・臨時　未入力";
+  details.push(kind + " ／ " + method);
   if (rx.received_at) details.push("受付　" + rx.received_at.replace("T", " ") + "（日本時間）");
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
-  return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
+  return el("p", null, "rx-entry-info hc-quiet", el("span", null, "rx-read-meta",
+    details.map(text => el("span", text))));
 }
 function rxChangeImpact(patient, prescription, version, place) {
   return rxImpactPanel(patient, prescription, version, rxSummary, place);

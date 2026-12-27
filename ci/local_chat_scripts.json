@@ -6709,6 +6709,7 @@
     "RX_READ_DRUG",
     "RX_READ_HEADER",
     "RX_READ_TEXT",
+    "rxIssueChoice",
     "rxReadDrug",
     "rxReadMappings",
     "rxReadNotes",
@@ -6727,10 +6728,14 @@
      "recordActions"
     ],
     "pharmacy_lines.js": [
-     "rxInput"
+     "rxInput",
+     "rxNotify"
     ],
     "pharmacy_drugs.js": [
      "rxDrugKey"
+    ],
+    "pharmacy_history.js": [
+     "rxIssueBasisLabel"
     ]
    },
    "needs_at_load": {}
@@ -7411,6 +7416,7 @@
     "rxHistory",
     "rxHistoryAction",
     "rxIdentity",
+    "rxIssueBasisLabel",
     "rxLineCount",
     "rxLineLabel",
     "rxPrepDetails",

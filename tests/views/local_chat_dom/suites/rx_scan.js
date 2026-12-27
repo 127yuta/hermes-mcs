@@ -433,20 +433,22 @@ async function checkScanAlternatives() {
 }
 
 function scanDraft(key, medium = "rx") {
-  const issued_on = "2026-12-" + ({A: "16", B: "17", C: "18"})[key];
+  const date = "2026-12-" + ({A: "16", B: "17", C: "18"})[key], book = medium === "techo";
   return {read_id: "read-" + key, source_kind: medium, source_ref: "ref-" + key, patient: "match",
-    rp_count: 1, line_count: 1, checks: [], dispensed_on: medium === "techo" ? issued_on : null,
-    record: {issued_on, institution: "合成" + key + "医院", department: "見本科", prescriber: "", prescription_kind: "",
+    source_version: book ? "08" : "11", date_basis: book ? "dispensed" : "issued",
+    rp_count: 1, line_count: 1, checks: [], dispensed_on: book ? date : null,
+    record: {issued_on: book ? "" : date, institution: "合成" + key + "医院", department: "見本科", prescriber: "", prescription_kind: "",
       lines: [rxElectronicLine("合成" + key + "錠", {selection_digest: "a".repeat(64)})],
       product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}};
 }
 function registered({values}, id = 61) {
   return {ok: true, data: {record: {...values, patient_id: 1, prescription_id: id, version: 1,
-    rp_numbers: [1], entry_method: "read", dispensed_on: null}}};
+    rp_numbers: [1], entry_method: "read", dispensed_on: null, issued_on_basis: "rx_51",
+    read_source_kind: "rx", read_source_version: "11"}}};
 }
 const submitRead = form => form.onsubmit({preventDefault() {}});
 async function withReads(drafts, check) {
-  const h = rxWorkspaceHarness(), crypto = sandbox.crypto;
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), crypto = sandbox.crypto;
   try {
     let serial = 0;
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++serial).padStart(12, "0")};
@@ -676,6 +678,7 @@ async function checkScanQueueOrigins() {
   await withReads([scanDraft("A", "techo"), scanDraft("B")], async ({h, panel, action}) => {
     const form = panel.querySelector(".rx-workspace");
     assert.equal(form.querySelector('[name="institution"]').value, "合成B医院");
+    assert.equal(form.querySelector('[name="issued_on"]').value, "2026-12-17");
     assert.match(content(form), /参照のみ[\s\S]*合成A医院[\s\S]*調剤日 2026-12-16/);
     assert.equal(action("A"), undefined);
     assert.equal(action("B"), undefined);
@@ -683,6 +686,8 @@ async function checkScanQueueOrigins() {
     await submitRead(form);
     assert.equal(h.created().length, 1);
     assert.equal(h.created()[0][1].read.id, "read-B");
+    assert.equal(h.created()[0][1].values.issued_on, "2026-12-17");
+    assert.ok(!h.created()[0][1].use_dispensed_on);
     assert.equal(panel.querySelector(".rx-workspace"), null);
   });
   const {panel, photo, starts, opened, restore} = scanHarness();

@@ -56,8 +56,9 @@ async function rxFillLine(h, form, line = rxElectronicLine(), row = form.grid.ro
   for (const key of ["days", "times"]) if (line[key] != null) h.type(form, String(line[key]), rp.inputs[key]);
   return row;
 }
-function rxChecked({values}, fields = {}) {
+function rxChecked({values, read, use_dispensed_on}, fields = {}) {
   const header = {patient_id: values.patient_id || 1};
+  if (read) header.issued_on_basis = use_dispensed_on ? "same_as_dispensed" : "manual";
   for (const key of ["issued_on", "received_at", "prescription_kind", "institution", "department", "prescriber", "note"]) {
     header[key] = values[key]?.trim() || (key === "received_at" ? null : "");
   }
@@ -66,7 +67,7 @@ function rxChecked({values}, fields = {}) {
     rp_numbers: values.lines.map(line => line.rp_no), unverified_products: [], expected_next: null,
     comparison_state: "none", unchosen: [], previous: null, differences: [], ...fields}};
 }
-function rxWorkspaceHarness({pharmacist = false} = {}) {
+function rxWorkspaceHarness({pharmacist = false, readBasis} = {}) {
   const run = code => vm.runInContext(code, sandbox);
   const model = run("hc");
   const keys = ["enabled", "actor", "csrf", "staff", "meta", "scope", "scopeResolved", "patient", "patientIdentity",
@@ -108,7 +109,11 @@ function rxWorkspaceHarness({pharmacist = false} = {}) {
     posts.push([path, sent]);
     const op = path.replace(/^api\/hc\//, "");
     if (Object.hasOwn(writes, op)) return writes[op](sent);
-    if (op === "pharmacy/prescription.preview") return rxChecked(sent);
+    if (op === "pharmacy/prescription.preview") {
+      const preview = rxChecked(sent);
+      if (sent.read && readBasis) preview.data.header.issued_on_basis = readBasis;
+      return preview;
+    }
     if (op === "pharmacy/prescription.create" || op === "pharmacy/prescription.update") {
       const values = sent.values || {};
       return {ok: true, data: {record: {...values, prescription_id: sent.id ?? 50, patient_id: 1, version: (sent.expected_version ?? 0) + 1,

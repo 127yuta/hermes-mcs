@@ -452,7 +452,21 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   function resume() {
     if (!active() || document.hidden) return;
     if (current) current.form.focusEntry();
-    else focusReadingStart(choices.querySelector(".rx-read-select") || summary, area.closest(".rx-scan") || list);
+    else focusReadingStart(choices.querySelector(".rx-read-history, .rx-read-select") || summary, area.closest(".rx-scan") || list);
+  }
+  // Reuse this chart's history and its paging and return controls. Do not
+  // create an editor or infer a new prescription from a dispensing date.
+  function history(entry) {
+    if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
+    const target = area.closest(".rx-register")?.querySelector(".rx-history");
+    if (!target) {
+      summary.textContent = "処方履歴を確認できません。読み取った内容を残しています。履歴の表示を更新してください。";
+      return;
+    }
+    summary.textContent = "処方履歴は参照のみです。お薬手帳の内容は登録していません。";
+    const first = target.querySelector(".rx-headline");
+    if (!first) target.tabIndex = -1;
+    focusReadingStart(first || target, target);
   }
   function stop() {
     for (const entry of pending.values()) drop(entry);
@@ -479,7 +493,8 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     current = null;
     list.hidden = false;
     const count = remaining();
-    summary.textContent = message + (count ? `未保存の処方が${count}件あります。入力する処方を選んでください。` :
+    summary.textContent = message + (count ? `未保存の処方が${count}件あります。` +
+      (paper ? "入力する処方を選んでください。" : "処方履歴は参照のみです。交付日が分からなくても確認できます。") :
       "入力できる処方はありません。「やめる」で閉じてください。");
     choices.replaceChildren();
     for (const entry of pending.values()) {
@@ -491,7 +506,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         el("span", note));
       const actions = el("div", null, "rx-scan-actions");
       if (available(entry)) {
-        const label = form ? "入力に戻る" : "入力する";
+        const handbook = book(entry.draft);
+        if (handbook) actions.append(el("button", "既存の処方を確認する", "button rx-read-history",
+          {type: "button", "aria-label": "既存の処方を確認する　" + title, onclick: () => history(entry)}));
+        const label = form ? "入力に戻る" : handbook ? "新しい処方として入力する" : "入力する";
         actions.append(el("button", label, "button rx-read-select", {type: "button", "aria-label": label + "　" + title,
           onclick: () => open(entry)}));
       }
@@ -517,7 +535,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     const others = remaining() - Number(available(entry));
     const label = entry.uncertain ? "登録結果を確認中" : unavailable[state] || "入力中";
     note.textContent = label + (others ? `　ほかに未保存の処方が${others}件あります。` : "");
-    back.hidden = pending.size === 1;
+    back.hidden = pending.size === 1 && !book(entry.draft);
     back.disabled = entry.uncertain;
   }
   function open(entry) {
@@ -539,12 +557,12 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         onReadState: state => update(entry, state)});
       if (entry.row) trackEditor(entry.row, false);
       const note = entry.note = el("span", "", "hc-quiet", {role: "status"});
-      const back = entry.back = el("button", "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
+      const back = entry.back = el("button", pending.size === 1 ? "お薬手帳に戻る" : "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
         if (current !== entry || !live(entry) || document.hidden || back.hidden || back.disabled || hold()) return;
         showList();
       }});
       const context = form.querySelector(".rx-context");
-      if (pending.size > 1) context.append(note, back);
+      if (pending.size > 1 || book(draft)) context.append(note, back);
       if (references.length === 1) context.append(metadata(["参照のみ", ...references[0]]));
       if (references.length > 1) context.append(el("details", null, "hc-details",
         el("summary", `お薬手帳${references.length}件（参照のみ）`), ...references.map(metadata)));
@@ -553,7 +571,7 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
     describe(entry);
     resume();
   }
-  if (pending.size === 1) open(pending.values().next().value);
+  if (pending.size === 1 && paper) open(pending.values().next().value);
   else showList();
   return {resume, hold, stop};
 }

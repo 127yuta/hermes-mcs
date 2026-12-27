@@ -122,7 +122,9 @@ function rxProblems(form, serverFields = []) {
   };
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
-  if (!rxInput(form, "issued_on").value) issue(rxInput(form, "issued_on"), "処方日を入力してください。");
+  const issued = rxInput(form, "issued_on");
+  if (!issued.value) issue(issued, issued.max ? "原本の交付日を入力してください。" : "処方日を入力してください。");
+  else if (issued.max && issued.value > issued.max) issue(issued, "交付日が調剤日より後です。原本を確認してください。");
   const band = rxInput(form, "start_all");
   if (band.validity?.badInput) issue(band, "一括入力の開始日を最後まで入力してください。");
   const received = rxInput(form, "received_at");
@@ -241,6 +243,7 @@ function rxSamePrescriptionLine(line, input) {
 }
 function rxMatchesReview(record, checked) {
   return rxSameHeader(checked.header, record, record.patient_id) &&
+    (record.issued_on_basis ?? null) === (checked.header.issued_on_basis ?? null) &&
     ["lines", "prep_groups", "mixes"].every(key => rxEqual(record[key], checked[key]));
 }
 
@@ -556,7 +559,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
     input.setAttribute("aria-label", label);
     return input;
   };
-  const issued = rxEnter(control("issued_on", record?.issued_on, "処方日（必須）", {type: "date", required: true}));
+  const dateLabel = options.read ? "交付日（必須）" : "処方日（必須）";
+  const book = options.read?.source_kind === "techo";
+  const issued = rxEnter(control("issued_on", book ? "" : record?.issued_on, dateLabel, {type: "date", required: true}));
+  if (current?.dispensed_on) issued.max = current.dispensed_on;
   const institution = rxEnter(control("institution", record?.institution, "医療機関", {maxLength: 100, id: `rx-institution-${++recordControlId}`}));
   const department = rxEnter(control("department", record?.department, "診療科", {maxLength: 60}));
   const prescriber = rxEnter(control("prescriber", record?.prescriber, "処方医", {maxLength: 60}));
@@ -567,7 +573,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const syncKindNote = () => {kindNote.textContent = kind.value ? "" : "未入力は推定扱い";};
   for (const type of ["input", "change"]) kind.addEventListener(type, syncKindNote);
   syncKindNote();
-  const date = el("div", null, "rx-date", rxLabeled("処方日（必須）", issued, "rx-field rx-field-date"));
+  const date = el("div", null, "rx-date", rxLabeled(dateLabel, issued, "rx-field rx-field-date"));
   const sheet = el("div", null, "rx-sheet rx-sheet-row rx-sheet-fields", {role: "group", "aria-label": "処方情報"},
     rxLabeled("医療機関", institution, "rx-field rx-field-wide"),
     rxLabeled("診療科", department), rxLabeled("処方医", prescriber),
@@ -721,7 +727,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;
   };
-  const snapshot = (input = values()) => JSON.stringify(read ? [input, read.request()] : input);
+  const snapshot = (input = values()) => JSON.stringify(read ? [input, read.terms()] : input);
   const markUnsaved = () => {
     if (!ready) return;
     if (!draft && form.dataset.unsaved === "true") return showState();
@@ -796,7 +802,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const values = plan => ({...formValues(form, RX_FORM), ...grid.collect(plan)});
   const asRequest = input => current ? {id: current.prescription_id, expected_version: current.version, values: input} : {
     values: {...input, patient_id: patientId, ...(copiedFrom ? {copied_from: copiedFrom.id} : {})},
-    ...(read ? {read: read.request()} : {}),
+    ...read?.terms(),
     ...(copiedFrom ? {expected_source_version: copiedFrom.version} : {}),
     ...(selectedSource ? {expected_previous_key: rxDoSourceKey(selectedSource)} : {}),
   };
@@ -813,6 +819,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         throw Object.assign(new Error(reason), {code: data?.error, fields: Array.isArray(data?.fields) ? data.fields : []});
       }
       if (!rxSameHeader(data?.header, input, patientId) || typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest) ||
+          (body.read && !read?.matchesDate(data.header, body)) ||
           !rxEqual(data.prep_groups, input.prep_groups) || !rxEqual(data.mixes, input.mixes) ||
           !Array.isArray(data.lines) || data.lines.length !== input.lines.length ||
           !Array.isArray(data.unverified_products) || data.unverified_products.some(index =>
@@ -878,7 +885,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
         outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
         if (blocked) {
           message.textContent = reason;
+          const onSave = document.activeElement === save;
           lock(false);
+          if (onSave && scope.visible()) focusReadingStart(next);
         }
       }
       else outlookFailed();
@@ -1466,7 +1475,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
       const rpTotal = new Set(input.lines.map(line => line.rp_no)).size;
-      const details = [identity(), ...form.allergyFields(), ["処方日", input.issued_on], ["受付日時（日本時間）", input.received_at.replace("T", " ")],
+      const dates = read ? read.dates(checked.header) : [["処方日", input.issued_on]];
+      const details = [identity(), ...form.allergyFields(), ...dates, ["受付日時（日本時間）", input.received_at.replace("T", " ")],
         ["定期・臨時", RX_KINDS[input.prescription_kind]], ["登録方法", RX_METHODS[method || ""]], ["医療機関", input.institution],
         ["診療科", input.department], ["処方医", input.prescriber], ["メモ", input.note], ["剤と薬剤", `${rpTotal}剤・${input.lines.length}件`]];
       if (read) details.push(...read.review(checked));
@@ -1575,7 +1585,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (error.fields?.includes("request_key")) message.textContent = "受付番号を照合できません。端末の日時と登録済みの処方を確認してください。";
     lock(false);
-    problems.show(rxProblems(form, error.fields));
+    if (reason && blocked && active() && (canFocusCareTarget() || form.contains(document.activeElement))) {
+      focusReadingStart(next);
+    } else problems.show(rxProblems(form, error.fields));
   };
   // Only this button can resend a lost create. Reuse the exact approved body and
   // request key in memory. The server rechecks authorization and the stored version.
@@ -1598,7 +1610,9 @@ function rxForm(patientId, record, onSaved, options = {}) {
     sending = true;
     try {
       const result = await rxWrite(form, save, () => saveRecord(op, body, "prescription_id", current, patientId, record =>
-        rxMatchesReview(record, checked) && (!body.read || record.entry_method === "read" && record.dispensed_on === options.read.dispensed_on) &&
+        rxMatchesReview(record, checked) && (!body.read || record.entry_method === "read" &&
+          record.dispensed_on === options.read.dispensed_on && record.read_source_kind === options.read.source_kind &&
+          record.read_source_version === options.read.source_version) &&
         (!body.confirm_periods || rxPeriodConfirmed(record, approved.actor))));
       current = result.record;
       pending = null;
@@ -1631,6 +1645,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       delete form.readOriginal;
       read.remove();
       read = null;
+      if (current.dispensed_on) issued.max = current.dispensed_on;
       origin.textContent = `${options.origin.label}から登録済み`;
     }
     counter?.stop();

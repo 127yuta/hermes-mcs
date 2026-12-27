@@ -1957,6 +1957,9 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-date { margin-inline-start: auto; }
 .rx-date .rx-field { display: flex; align-items: center; gap: var(--space-6); }
 .rx-date .rx-kind-field { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
+.rx-date .rx-issue-choice [aria-pressed="true"] { color: var(--bg); background: var(--accent-ink); }
+.rx-date .rx-field:has(.field-problem) { display: grid; grid-template-columns: max-content max-content; }
+.rx-date .rx-field > .field-problem { grid-column: 1 / -1; white-space: normal; contain: inline-size; }
 .rx-main-area { container: rx-main / inline-size; min-width: 0; display: grid; flex: 1 1 auto; gap: 0;
   grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
 .rx-main-area > .tabs { grid-column: 1; align-self: start; }
@@ -2401,6 +2404,8 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
     .rx-grid .rx-usage-picker { grid-area: auto; }
   }
 }
+.rx-workspace:has(.rx-date .field-problem) { height: auto; min-height: var(--rx-room, auto); }
+.rx-workspace:has(.rx-date .field-problem) .rx-grid-scroll { height: 0; }
 @media (max-height: 600px) {
   .rx-rail, .rx-grid thead th { position: static; }
   .rx-workspace { height: auto; min-height: var(--rx-room, auto); }
