@@ -3,7 +3,7 @@
 const DISCHARGE_STATES = {unchecked: "未照合", different: "相違あり", inquiring: "照会中", confirmed: "確認済み", excluded: "対象外"};
 const DISCHARGE_SCHEDULE = [
   ["hospital", "退院する医療機関（必須）"], ["planned_on", "退院予定日", "date"], ["discharged_on", "実際の退院日", "date"],
-  ["readmitted_on", "再入院日", "date"], ["document", "退院資料の名前・出所"], ["document_version", "資料の版（整数）", "number"],
+  ["cancelled_on", "退院予定の取消日", "date"], ["readmitted_on", "再入院日", "date"], ["document", "退院資料の名前・出所"], ["document_version", "資料の版（整数）", "number"],
   ["received_on", "資料の受領日", "date"], ["patient_wish", "本人の希望"], ["family_wish", "家族の希望"],
   ["support", "支援者・管理方法"], ["next_provider", "次の処方元"],
 ];
@@ -18,7 +18,7 @@ const DISCHARGE_LINE = [
 const DISCHARGE_HANDOFF = [["owner_id", "次の担当", "staff"], ["due_on", "再確認日", "date"]];
 const dischargeClinical = () => canConfirmClinical() && rxProfession();
 const dischargeName = row => [row.details.hospital, row.details.discharged_on || row.details.planned_on || "日付未定",
-  row.details.readmitted_on ? "再入院" : !row.details.discharged_on && "予定", "退院記録 " + row.root_id].filter(Boolean).join(" ・ ");
+  row.details.cancelled_on ? "予定取消" : row.details.readmitted_on ? "再入院" : !row.details.discharged_on && "予定", "退院記録 " + row.root_id].filter(Boolean).join(" ・ ");
 const dischargeLabel = counts => ["退院時の薬の照合",
   counts?.pending && `未解決 ${counts.pending}件${counts.unassigned ? "（担当未定 " + counts.unassigned + "件）" : ""}`,
   counts?.verify_posts && `投稿の再照合待ち ${counts.verify_posts}件`].filter(Boolean).join("　");
@@ -127,6 +127,7 @@ function dischargeEditor(patient, current, reload, header = null, entry = null) 
         if (values.state === "confirmed" && !(values.evidence && (rx || values.instruction) && values.observed &&
           values.observed_source && values.used && values.use_source)) return "退院時の指示、自宅の現物、実際の使い方と、それぞれの根拠を確かめてください。";
       } else {
+        if (values.cancelled_on && values.discharged_on) return "予定の取消日と実際の退院日を同時に登録できません。";
         if (meeting === "pending" || message === "pending") return "根拠を選び直してください。";
         [values.meeting_id, values.meeting_version] = meeting ? meeting.split(":").map(Number) : [null, null];
         values.post = choices.references.get(message) || null;
@@ -171,7 +172,9 @@ function dischargeList(patient, current, data, reload, original) {
   for (const header of headers) {
     const section = el("div", null, "hc-section-body", el("h4", dischargeName(header)));
     const details = el("details", null, "hc-details", el("summary", "退院日・資料・本人と家族の希望"), dischargeFacts(header));
-    if (header.details.previous_plan) section.append(el("p", "退院予定を " + header.details.previous_plan +
+    if (header.details.cancelled_on) section.append(el("p", "退院予定を " + header.details.cancelled_on +
+      " に取り消しました。計画の見直し候補です。", "hc-quiet"));
+    else if (header.details.previous_plan) section.append(el("p", "退院予定を " + header.details.previous_plan +
       " から変更しました。計画の見直し候補です。", "hc-quiet"));
     if (header.stale) section.append(el("p", "退院の根拠を確認できません。会議や投稿を選び直してください。", "state-note"));
     if (header.details.post) details.append(pharmacyEvidence("根拠の投稿を開く", async () => {
@@ -182,7 +185,7 @@ function dischargeList(patient, current, data, reload, original) {
     if (editable) details.append(dischargeEditor(patient, current, reload, null, header));
     section.append(details);
     const lines = data.items.filter(item => item.transition_id === header.root_id).sort((a, b) => Number(pending(b)) - Number(pending(a)));
-    if (lines.some(pending) && (header !== headers[0] || header.details.readmitted_on)) {
+    if (lines.some(pending) && (header !== headers[0] || header.details.readmitted_on || header.details.cancelled_on)) {
       section.append(el("h5", "前回の移行から残った確認"));
     }
     for (const line of lines) {

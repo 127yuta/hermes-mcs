@@ -8,7 +8,7 @@ from homecare_store import Conflict, audit, transaction
 import pharmacy_problem_sources as sources
 from pharmacy_staff import require_pharmacist
 
-_SCHEDULE = ("hospital", "planned_on", "discharged_on", "readmitted_on", "received_on",
+_SCHEDULE = ("hospital", "planned_on", "cancelled_on", "discharged_on", "readmitted_on", "received_on",
              "document", "document_version", "support", "patient_wish", "family_wish", "next_provider")
 _REFERENCES = ("meeting_id", "meeting_version", "post")
 _LINE = ("drug", "before", "instruction", "observed", "used", "strength", "form", "route", "directions",
@@ -58,7 +58,8 @@ def _rows(db, patient_id, *, history=None):
     rows = db.execute(f"""
         SELECT e.*,coalesce(e.original_id,e.entry_id) AS root_id,{_STALE} AS stale,
                i.status AS inquiry_status,CASE WHEN i.version=e.inquiry_version THEN i.answer END AS inquiry_answer,
-               CASE WHEN i.version=e.inquiry_version THEN i.to_whom END AS inquiry_target,
+               coalesce(json_extract(e.details,'$.inquiry_target'),
+                        CASE WHEN i.version=e.inquiry_version THEN i.to_whom END) AS inquiry_target,
                i.version AS current_inquiry_version,s.active AS owner_active,
                m.meeting_date,m.discharge_planned_on,m.discharge_rx_note,m.medication_handover
         {_JOINS} WHERE e.patient_id=? AND {where} ORDER BY e.entry_id DESC""", args)
@@ -141,9 +142,11 @@ def _schedule(values, previous, bad):
     if type(values.get("document_version")) is int:
         values = {**values, "document_version": str(values["document_version"])}
     data = {key: text_field(values, bad, key, 500, required=key == "hospital") for key in _SCHEDULE}
-    for key in ("planned_on", "discharged_on", "readmitted_on", "received_on"):
+    for key in ("planned_on", "cancelled_on", "discharged_on", "readmitted_on", "received_on"):
         if data[key] and not calendar_date(data[key]):
             bad.append(key)
+    if data["cancelled_on"] and data["discharged_on"]:
+        bad.append("cancelled_on")
     if data["readmitted_on"] and data["readmitted_on"] < data["discharged_on"]:
         bad.append("readmitted_on")
     if data["document"] or data["received_on"] or data["document_version"]:
@@ -191,10 +194,12 @@ def _line(db, patient, values, links, previous, actor, registry, bad):
         bad.append("prescription_id")
     inquiry = None
     if links["inquiry_id"]:
-        inquiry = db.execute("""SELECT version,answer,answered_at FROM pharmacy_inquiries
+        inquiry = db.execute("""SELECT version,answer,answered_at,to_whom FROM pharmacy_inquiries
             WHERE patient_id=? AND inquiry_id=? AND status!='withdrawn'""", (patient, links["inquiry_id"])).fetchone()
         if not inquiry or inquiry["version"] != links["inquiry_version"]:
             raise Conflict("version_conflict")
+        # A later reply invalidates the version but must not erase the recipient of the original inquiry.
+        data["inquiry_target"] = inquiry["to_whom"]
         if data["answer"] or data["contact"]:
             bad.append("inquiry_id")
     elif links["inquiry_version"]:

@@ -187,3 +187,47 @@ def test_conference_and_post_are_version_bound_and_do_not_load_with_sheet(db):
     with pytest.raises(ValueError, match="actor_required"):
         pharmacy_api.write(db, "discharge.save", dict(values=dict(patient_id=pid, hospital="合成病院"),
                            expected_version=0), actor=actor, staff_id=actor + 1, **context)
+
+
+def test_late_reply_and_cancelled_schedule_do_not_resolve_next_transition(db):
+    import homecare_visits
+
+    actor, pid = kit.staff_and_patient(db)
+
+    def inquiry(op, **payload):
+        return pharmacy_api.write(db, "inquiry." + op, payload, actor=actor, staff_id=actor,
+                                  registry=kit.REGISTRY)["record"]
+
+    hospital = "合成病院"
+    initial = _save(db, actor, pid, hospital=hospital, planned_on="2026-12-21")
+    draft = inquiry("save", values=dict(patient_id=pid, kind="inquiry", category="other", target_drug="合成錠A",
+                     content="旧規格の扱い", rationale="合成の根拠", channel="phone", to_whom="合成の第一病棟"))
+    asked = inquiry("send", id=draft["inquiry_id"], expected_version=draft["version"], sent_at="2026-12-20T10:00")
+    first = _save(db, actor, pid, header=initial, drug="合成錠A", state="inquiring", difference="旧規格が自宅に残る",
+                  inquiry_id=asked["inquiry_id"], inquiry_version=asked["version"])
+    postponed = _save(db, actor, pid, initial, hospital=hospital, planned_on="2026-12-23")
+    cancelled = _save(db, actor, pid, postponed, hospital=hospital, planned_on="2026-12-23", cancelled_on="2026-12-22")
+    with pytest.raises(ValueError, match="invalid_fields"):
+        _save(db, actor, pid, cancelled, hospital=hospital, cancelled_on="2026-12-22", discharged_on="2026-12-23")
+    later = _save(db, actor, pid, hospital=hospital, discharged_on="2026-12-26")
+    homecare_visits.create(db, kit.REGISTRY, dict(patient_id=pid, staff_id=actor, kind="pharmacy.home_visit",
+                           visit_date="2026-12-26", status="done"), actor=actor)
+    second = _save(db, actor, pid, header=later, drug="合成錠A", state="different",
+                   difference="残数が異なる", contact="合成の第二病棟")
+
+    def current():
+        return {r["root_id"]: r for r in _read(db, pid)["items"]}
+
+    original = current()
+    inquiry("answer", id=asked["inquiry_id"], expected_version=asked["version"], answered_at="2026-12-27T09:00",
+            answer="最初の退院への回答", answer_source="合成の第一病棟")
+    revised = current()
+    old, new = revised[first["root_id"]], revised[second["root_id"]]
+    assert old["stale"] and old["inquiry_target"] == "合成の第一病棟" and not old["inquiry_answer"]
+    assert old["details"]["difference"] == "旧規格が自宅に残る"
+    assert new == original[second["root_id"]] and new["state"] == "different" and not new["inquiry_id"]
+    assert discharge.counts(db, pid) == {"pending": 2, "unassigned": 2}
+    history = _read(db, pid, history=initial["root_id"])["history"]
+    assert [(r["details"]["planned_on"], r["details"]["cancelled_on"]) for r in history] == [
+        ("2026-12-23", "2026-12-22"), ("2026-12-23", ""), ("2026-12-21", "")]
+    assert _read(db, pid, history=first["root_id"])["history"][0]["inquiry_target"] == "合成の第一病棟"
