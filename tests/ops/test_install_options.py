@@ -393,13 +393,13 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
         os.close(fd)
 
 
-@pytest.mark.parametrize("same_tick", [False, True])
-def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch, same_tick):
+@pytest.mark.parametrize("interruption", ["published", "same_tick", "prune"])
+def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch, interruption):
     import os
     import provider_settings_files
     root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
     original = provider_settings._identity(config.stat())
-    if same_tick:
+    if interruption == "same_tick":
         def identity(info):
             found = provider_settings._identity(info)
             return found[:-1] + original[-1:] if found[:2] == original[:2] else found
@@ -410,9 +410,17 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
     def full_disk(*args):
         result = replace(*args)
         calls.append(True)
-        if len(calls) == 2:
+        if len(calls) == 2 and interruption != "prune":
             raise OSError('synthetic interruption')
         return result
+    if interruption == "prune":
+        unlink = os.unlink
+        def fail_once(name, *args, **kwargs):
+            if name == "config":
+                monkeypatch.setattr(os, "unlink", unlink)
+                raise OSError("synthetic interruption")
+            return unlink(name, *args, **kwargs)
+        monkeypatch.setattr(os, "unlink", fail_once)
     monkeypatch.setattr(provider_settings, '_replace', full_disk)
     config_before = config.read_bytes()
     try:
@@ -429,6 +437,33 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         retaken = json.dumps({'identity': provider_settings._identity(config.stat()),
                               'sha256': hashlib.sha256(config.read_bytes()).hexdigest()})
         assert install_options.bootstrap_fresh(config, data / 'install_options.json', retaken, token, fd) == 0
+    finally:
+        os.close(fd)
+
+
+def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch):
+    import os
+    root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
+    monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
+    monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
+    replace, calls = provider_settings._replace, []
+    late = root / 'late'
+    def interrupt(*args):
+        result = replace(*args)
+        calls.append(True)
+        if len(calls) == 2:
+            late.write_bytes(config.read_bytes())
+            late.chmod(0o600)
+            late.replace(config)
+            calls.append(config.stat().st_ino)
+            raise OSError('synthetic interruption')
+        return result
+    monkeypatch.setattr(provider_settings, '_replace', interrupt)
+    try:
+        with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
+            install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
+        assert len(calls) == 3 and config.stat().st_ino == calls[-1]
+        assert (data / '.provider-settings-pending.json').exists()
     finally:
         os.close(fd)
 

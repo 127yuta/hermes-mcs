@@ -405,6 +405,7 @@ class _SettingsPublication:
                     if fresh_config and (moved_name in self.pruned or current_snapshot != self.actual["files"]["config"]):
                         raise ValueError("provider_snapshot_changed")
                     continue
+                staged_original = saved is not None
                 if saved is None and moved_name in self.pruned:
                     # The original was retired only after its independent backup was verified.
                     saved, _ = _read_file(data_fd, ".provider-settings-backup-" + operation + "-"
@@ -417,16 +418,22 @@ class _SettingsPublication:
                         or current not in ((None, after) if saved is not None else (after,))):
                     raise ValueError("provider_snapshot_changed")
                 if fresh_config and saved is not None:
+                    if current is not None and current_snapshot != self.expected["config"]:
+                        raise ValueError("provider_snapshot_changed")
                     consumed = self._fresh_backup()
                 if current is not None:
                     discarded = "rollback-" + moved_name
                     os.rename(name, discarded, src_dir_fd=parent, dst_dir_fd=stage_fd)
-                    if _read_file(stage_fd, discarded, private=private, limit=limit)[0] != after:
+                    replaced, moved_snapshot = _read_file(stage_fd, discarded, private=private, limit=limit)
+                    if replaced != after or (fresh_config and moved_snapshot["identity"][:7]
+                                              != current_snapshot["identity"][:7]):
                         raise ValueError("provider_snapshot_changed")
                     os.unlink(discarded, dir_fd=stage_fd)
                 if fresh_config and consumed is not None:
                     self._restore_fresh_config(consumed)
-                    if moved_name not in self.pruned:
+                    # A failed unlink can leave the original even after the
+                    # cleanup recorded its intent to prune this name.
+                    if staged_original:
                         original = self.actual["files"]["config"]
                         old_bytes, moved = _read_file(stage_fd, moved_name, private=False, limit=limit)
                         if old_bytes != before or moved["identity"][:7] != original["identity"][:7]:
