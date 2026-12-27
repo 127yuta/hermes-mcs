@@ -1011,17 +1011,21 @@ def _render_state(db, ev, cfg: dict) -> tuple:
         ids = payload.get("message_ids") or []
     except Exception:
         return ()
-    state = []
+    from notify_render import live_notification_rows, standalone_notification_rows
+    rows = []
     for mid in ids if isinstance(ids, list) else []:
         if type(mid) is not int:
             continue
         row = db.execute(
-            "SELECT project_id,message_id,parent_id,content_hash "
-            "FROM messages WHERE project_id=? AND message_id=?",
+            "SELECT project_id,message_id,parent_id FROM messages "
+            "WHERE project_id=? AND message_id=? AND body_state IS NOT 'deleted'",
             (project_id, mid)).fetchone()
-        if row is None:
-            continue
-        root = row["parent_id"] or row["message_id"]
+        if row is not None:
+            rows.append(row)
+    state = []
+    for row in standalone_notification_rows(live_notification_rows(db, project_id, rows)):
+        mid = row["message_id"]
+        root = row["parent_id"] or mid
         if intake_root_held(db, project_id, root):
             continue
         cur = current_summary(

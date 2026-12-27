@@ -606,3 +606,21 @@ def test_inline_summary_rechecks_delivery_hold_before_send(tmp_path, monkeypatch
                 semantic_send_gate.semantic_render_gate(db.db, raw, initial, cfg, in_progress=started)
     finally:
         db.close()
+
+
+def test_only_standalone_replies_participate_in_inline_gate(tmp_path, monkeypatch):
+    db = _delivery_db(tmp_path, [_message(), _message(2, parent=1)])
+    try:
+        seen = []
+        monkeypatch.setattr(semantic_send_gate, "current_summary", lambda conn, pid, mid, *args: seen.append(mid))
+        monkeypatch.setattr(semantic_send_gate, "enforce_block_reason", lambda *args: None)
+        event = {"project_id": 1, "payload": '{"message_ids":[2,1]}'}
+        semantic_send_gate.semantic_render_state(db.db, event, _cfg("enforce"))
+        assert seen == [1]
+        with db.db:
+            db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=1")
+        seen.clear()
+        semantic_send_gate.semantic_render_state(db.db, event, _cfg("enforce"))
+        assert seen == [2]
+    finally:
+        db.close()
