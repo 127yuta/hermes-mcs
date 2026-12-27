@@ -205,8 +205,10 @@ PINNED = {
     # response parsing and stored fields are unchanged on both backends.
     # A request without a permit is timed in a marker file just before the POST: nothing sent or
     # stored changes.
-    ('local_llm', 'chat'): '0ccee5acc1e6864bcbf3b06f5d0378f073260b35a8e189f51ae8cd6ec3f6df9f',
-    ('local_llm', 'probe_format'): '889e153234c0d11258997e1bb90e343645c35a78625eb30370ac27c4807c1e4e',
+    # Transport refusal details and incomplete probes now defer work. Accepted page requests,
+    # the successful format ladder, parsing and stored page fields are unchanged.
+    ('local_llm', 'chat'): 'd392845f0cf186590003321125bda2b4b313f2ee5b41f4c2b0a0dca0b505fc31',
+    ('local_llm', 'probe_format'): '72d5b803c6d6deaee03bbdc826b3db38df62283e0b430f4a1879fdd7219b28dd',
     ('extract_llm_provider', '_llm_call'): '43bfd8ec8694ccac22b284362420498c3a5f1583db3737d253daaaa690e6571e',
     # The synthetic evaluation can wait longer for the first answer. Every production caller keeps the
     # 10 s default, so the chosen format and the stored results are unchanged.

@@ -234,12 +234,14 @@ def test_wizard_defaults_and_gates(monkeypatch, tmp_path):
     assert effective["daily_request_budget"] == 10000
 
 
-def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(monkeypatch):
+@pytest.mark.parametrize("care_team", [None, False, True], ids=["unset", "off", "on"])
+def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(monkeypatch, care_team):
     import setup_wizard
 
     cfg = {
         "mcs_login_id": "synthetic", "notify_target": "slack:C12345678",
-        "metadata_shadow": True, "trickle_pages": 7, "care_team_metadata": True,
+        "metadata_shadow": True, "trickle_pages": 7,
+        **({} if care_team is None else {"care_team_metadata": care_team}),
         "signals": {"notify": True, "self_organizations": ["synthetic"]},
         "notify": {"interactive": "slack", "slack": {
             "profile": "synthetic", "application_id": "A1", "team_id": "T1",
@@ -255,7 +257,11 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
 
     monkeypatch.setattr(setup_wizard, "ask", answer)
     setup_wizard.wizard(cfg)
-    assert cfg["care_team_metadata"] is True
+    assert "care_team_metadata" not in asked
+    if care_team is None:
+        assert "care_team_metadata" not in cfg
+    else:
+        assert cfg["care_team_metadata"] is care_team
     assert cfg["metadata_shadow"] is True and cfg["trickle_pages"] == 7
     assert cfg["signals"]["self_organizations"] == ["synthetic"]
     assert cfg["notify"]["card_thread"] is True and cfg["signals"]["digest"] is False
@@ -265,7 +271,7 @@ def test_recommended_wizard_preserves_unasked_values_and_asks_changed_defaults(m
         "notify_bot_profile", "notify_max_age_h", "notify_all_replies", "hermes_bin",
         "daily_digest.hour_jst", "daily_digest.include_names",
         "daily_digest.scope", "metadata_refresh_publish", "metadata_actors",
-        "care_team_metadata", "clinical_metadata", "discover_archived", "job_budget_seconds", "local_llm.url",
+        "clinical_metadata", "discover_archived", "job_budget_seconds", "local_llm.url",
         "local_llm.model", "signals.digest_interval_h", "signals.self_professions",
         "signals.request_targets", "signals.med_exclude_names", "semantic.mode",
         "semantic.extract_qc", "semantic.daily_request_budget",

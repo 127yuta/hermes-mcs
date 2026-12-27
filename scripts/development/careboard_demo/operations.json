@@ -163,6 +163,8 @@
     "GET api/hc/pharmacy/visits-missing-marks",
     "GET api/hc/pharmacy/work-items",
     "GET api/hc/professional-candidates",
+    "GET api/hc/professional-directory",
+    "GET api/hc/professional-roles",
     "GET api/hc/received-documents",
     "GET api/hc/recipient-communications",
     "GET api/hc/recipient-schedule",

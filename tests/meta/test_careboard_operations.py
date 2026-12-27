@@ -100,7 +100,12 @@ class ChatHandler:
     def test_the_present_application_can_be_listed(self):
         routes = operations.declared(ROOT)
         self.assertLessEqual({"GET api/chats", "POST api/hc/route.map", "POST api/hc/pharmacy/prescription.create"}, routes)
-        shipped, _ = operations.select(routes, operations.load())
+        table = operations.load()
+        shipped, report = operations.select(routes, table)
+        self.assertEqual(report["unclassified"], [])
+        directories = {"GET api/hc/professional-directory", "GET api/hc/professional-roles"}
+        self.assertLessEqual(directories, set(table["read"]))
+        self.assertLessEqual(directories, set(shipped["allow"]))
         self.assertIn("POST api/hc/route.map", shipped["needs_map"])
 
 

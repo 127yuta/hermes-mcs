@@ -70,6 +70,11 @@ def test_the_withheld_list_names_only_codes_still_raised_and_not_shown():
     assert not WITHHELD & _shown()
 
 
+def test_professional_data_unavailable_is_distinct_from_a_bad_request():
+    assert homecare_api.error_body(ValueError("not_available")) == {"error": "not_available"}
+    assert homecare_api.error_body(ValueError("not_available: synthetic")) == {"error": "bad_request"}
+
+
 def test_browser_error_body_withholds_invalid_cooperation_history():
     assert homecare_api.error_body(ValueError("invalid_cooperation_history")) == {"error": "bad_request"}
 

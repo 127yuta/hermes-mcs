@@ -15,7 +15,9 @@ from contextlib import closing
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
+import runpy
 import shutil
 import sqlite3
 import subprocess
@@ -154,7 +156,34 @@ class _Objects:
         return subprocess.CompletedProcess(args, rc, out, "")
 
 
+def _install_watchdog(destination):
+    source = Path(__file__).resolve().parents[2] / "deployment" / "recovery"
+    publish = runpy.run_path(str(source / "prepare_recovery.py"))["install"]
+    assert publish(source / "mcs_recover.py", destination)
+
+
+def _stage_watchdog(tmp_path, monkeypatch, updater):
+    """The schema fixture models only Python selection. Here the updater verifies the entire tool."""
+    from dataclasses import replace
+    recovery = tmp_path.resolve() / "independent-recovery"
+    recovery.mkdir(mode=0o700)
+    _install_watchdog(recovery)
+    paths = updater._service_paths
+    patch_updater(monkeypatch, "_service_paths", lambda: replace(paths(), recovery_dir=str(recovery)))
+    pointer = recovery / "repo_path"
+    pointer.write_text(str(Path(updater.REPO).resolve()) + "\n")
+    pointer.chmod(0o600)
+    plist = Path(mcs_setup.AGENTS_DIR, service_contract.RECOVERY_LABEL + ".plist")
+    python = plistlib.loads(plist.read_bytes())["ProgramArguments"][0]
+    plist.write_bytes(plistlib.dumps({
+        "Label": service_contract.RECOVERY_LABEL,
+        "ProgramArguments": [python, str(recovery / "mcs_recover.py"), "--if-stale"]}))
+    plist.chmod(0o600)
+    assert update_lifecycle_context._completion_watchdog_ready()
+
+
 def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
+    _stage_watchdog(tmp_path, monkeypatch, updater)
     origin = ORIGINS[path["source"]]
     source = _historical(tmp_path / "source", origin)
     shutil.copy2(source, updater.LEDGER)
@@ -620,7 +649,6 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
         tmp_path, monkeypatch, updater, install):
     """v1.0.12 rendered org.mcs.recovery with /usr/bin/python3 (synthetic
     stand-in here: Python 3.9.6 / SQLite 3.51.0, no WAL-reset fix)."""
-    import plistlib
     import sys
     from types import SimpleNamespace
     from test_runtime_compatibility import _facts
@@ -628,7 +656,7 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     objects, _, _, _, _ = _world(tmp_path, monkeypatch, updater, path, install=install)
     cfg = mcs_util.load_config()
     old, desired = "/synthetic/system/python3", str(tmp_path / "recovery-runtime/bin/python3")
-    recovery = tmp_path / "mcs-recovery"
+    recovery = tmp_path.resolve() / "mcs-recovery"
     recovery.mkdir(mode=0o700)
     (recovery / "mcs_recover.py").write_text("# synthetic v1.0.12 recovery tool\n")
     (recovery / "mcs_recover.py").chmod(0o700)
@@ -666,7 +694,14 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     def merged():
         return [c for c in objects.calls if c[0] == "merge"]
 
-    # The unchanged default watchdog is a pre-merge blocker naming the step.
+    # Ownership alone cannot prove that an old tool observes the new completion hold.
+    assert "recovery_tool_unverified" in updater.plan(objects.target)["blockers"]
+    assert updater.apply(objects.target, objects.after, None, reinstall=install) == 2
+    assert not merged() and not Path(updater.STATE_PATH).exists()
+    _install_watchdog(recovery)
+    assert update_lifecycle_context._completion_watchdog_ready()
+
+    # Even with current support files, the old interpreter remains a separate blocker.
     result = updater.plan(objects.target)
     assert result["route"] == "blocked"
     assert "recovery_runtime: 実行環境のPythonの版が対応範囲外です" in result["blockers"]

@@ -1153,7 +1153,19 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     assert updater.apply('v1.2.0', sha, None) == 1
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert not state.get('applied')
-    assert 'install_options_unverified' in state['attempts']['v1.2.0']['detail']
+    # The child returned before verification failed. Its writes cannot safely be rolled back
+    # as an ordinary failed attempt or retried as a fresh update.
+    assert state['applying']['sha'] == sha
+    marker = Path(updater.DATA).parent / settings_migration_receipt.COMPLETION_NAME
+    assert settings_migration_receipt.completion_pending(updater.DATA)
+    receipt = json.loads(marker.read_bytes())
+    assert receipt['kind'] == 'update-completion' and receipt['phase'] == 'post_merge'
+    assert receipt['start_digest'] == updater.journal_store.completion_digest(state)
+    assert legacy.read_bytes() == original
+    evidence = (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes())
+    assert updater.apply('v1.2.0', sha, None) == 2
+    assert updater.rollback() == 2
+    assert (marker.read_bytes(), Path(updater.STATE_PATH).read_bytes(), config.read_bytes()) == evidence
     assert legacy.read_bytes() == original
 
 
