@@ -888,7 +888,10 @@ async function checkElementAttributes() {
   const selects = series.querySelectorAll("select");
   assert.ok(selects.some(select => select.options.some(option => option.value === "pharmacy.home_visit" && option.textContent === "訪問")), "visit kind posts its code");
   assert.ok(selects.some(select => select.options.map(option => option.value).join() === ",4"), "staff posts its id; the empty choice stays empty");
-  assert.deepEqual(series.querySelectorAll("input").map(input => input.type), ["date", "date", "time", "date", "hidden"]);
+  assert.deepEqual(series.querySelectorAll("input").map(input => input.type), ["date", "date", "time", "date", "hidden", "checkbox"]);
+  const remembered = series.querySelectorAll("input").at(-1);
+  assert.equal(remembered.hidden, true);
+  assert.equal(remembered.getAttribute("data-draft-choice"), "");
   const rule = series.querySelector('[name="rule"]');
   rule.value = "monthly"; rule.listeners.change();
   assert.equal(series.querySelector('[name="weekday"]').closest(".hc-field").hidden, true);

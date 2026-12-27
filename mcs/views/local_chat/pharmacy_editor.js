@@ -647,6 +647,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     main.insertBefore(read.top, grid.legend);
   }
   const reset = guardForm(form, "処方");
+  band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";
   const bindPrescription = () => bindEditorDraft(form, ["prescription", patientId, opened?.version ?? null,
     ...(current ? ["edit", current.prescription_id, current.version] : ["create", copiedFrom?.id ?? null,
