@@ -18,8 +18,12 @@ SNAPSHOT = frozenset({"chat", "attachment_ocr", "rooms", "summaries", "registere
 
 
 def _request(query, headers, user, *, resident):
-    params = parse_qs(query, keep_blank_values=True, max_num_fields=5)
+    params = parse_qs(query, keep_blank_values=True, max_num_fields=10)
     group = hc.one_param(params, "group")
+    evidence = None
+    if group == "patient_evidence":
+        evidence = {key: hc.one_param(params, key) for key in ("patient", "source", "from", "to", "cursor", "detail")
+                    if key in params}
     order = hc.one_param(params, "order", "relevance")
     limit = hc.one_param(params, "limit", str(care_search.GROUP_LIMIT))
     actor = hc.one_param(params, "actor")
@@ -41,19 +45,25 @@ def _request(query, headers, user, *, resident):
             or re.search(r"%(?![0-9A-Fa-f]{2})", headers[0])):
         raise ValueError("bad_query")
     text = unquote(headers[0], errors="strict")
-    return care_search.Results(text, group=group, limit=int(limit), newest=order == "latest"), scope, actor
+    return care_search.Results(text, group=group, limit=int(limit), newest=order == "latest"), scope, actor, evidence
 
 
 def grouped(server, query, headers, *, user, projects, patients):
     """Resolve authority before dispatch. A read-only launch never opens the home-care database."""
     resident = bool(server.tailnet_host)
-    results, scope, actor = _request(query, headers, user, resident=resident)
+    results, scope, actor, evidence = _request(query, headers, user, resident=resident)
     read_only = getattr(server, "read_only", False)
     ledger = None if read_only else server.homecare
     if scope != "all" and (ledger is None or projects is None or patients is None):
         raise ValueError("bad_scope")
     if scope == "mine" and (not resident or actor is None):
         raise ValueError("bad_scope")
+    if evidence is not None:
+        if ledger is None:
+            raise ValueError("project_not_allowed")
+        import local_chat_evidence
+        return local_chat_evidence.search(server, results, evidence, actor=actor, scope=scope,
+                                          projects=projects, patients=patients)
     missing = []
     meta = {}
     read_snapshot = results.group == "all" or results.group in SNAPSHOT
