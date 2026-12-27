@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "生活場面ごとに服薬を支える人と役割を記録",
+  "summary": "患者情報の「生活・訪問」で、薬の準備や持参を誰が担うか、曜日と期間を指定して記録できます。朝食の時間が不定の場合や担当が未定の場合も、そのまま残せます。",
+  "upgrade": "薬局台帳の更新後に使えます。患者の基本情報や訪問希望から分担を自動登録することはありません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_life.py", "mcs/views/local_chat/pharmacy_life.js"]
+}
