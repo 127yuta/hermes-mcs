@@ -191,3 +191,39 @@ def test_record_adoption_cannot_be_reclassified_to_add_another_recipient(world):
     assert db.execute("SELECT count(*) FROM pharmacy_hearing_facts").fetchone()[0] == 1
     ident, = post(db, actor, patient, key, facts=[separate])
     assert ident != fact
+
+
+def test_new_finding_can_replace_a_private_finding_without_releasing_the_previous_one(world):
+    from homecare_store import transaction
+    from pharmacy_records_reports import correct_tx
+    from test_pharmacy_visit_report import RECORD
+
+    visit = world.visit()
+    db, actor, patient = world.db, world.pharmacist, world.pid
+    world.setting("core.office.name", "合成 薬局")
+    world.coverage()
+    secret = "合成の私事Ａ。"
+    finding = "合成の新しい確認結果。"
+    key = world.record(visit, patient_specific=secret)["record_id"]
+    doc = world.confirm(world.generate(world.open(visit, "physician")))
+    src = next(s for s in sources(db, patient, visit["visit_id"])["sources"] if s["field"] == "patient_specific")
+    post(db, actor, patient, visit["visit_id"], facts=[select(src, 0, len(secret), purposes=["record"])])
+    manager = world.generate(world.open(visit, "caremanager"))
+    assert not manager["values"].get("patient_specific")
+    assert manager["missing"] == ["patient_specific"]
+
+    def corrected(version, text):
+        with transaction(db):
+            return correct_tx(db, key, dict(RECORD, patient_specific=text), expected_version=version,
+                              actor=actor, reason="合成の確認結果を訂正")
+
+    corrected(2, finding)
+    current = world.confirm(world.generate(world.get(manager)))
+    assert current["values"]["patient_specific"] == finding
+    assert world.get(doc)["values"]["patient_specific"] == secret
+    with pytest.raises(Conflict, match="evidence_missing"):
+        write(world, "document.output", **output_entry(doc))
+    for version, text in enumerate((secret + finding, finding + "合成の私事A。", secret + finding + secret,
+                                    "合成の私 事Ａは報告しない。" + finding), 3):
+        record = corrected(version, text)
+        assert evidence.report_fields(db, key, record)["patient_specific"] == finding

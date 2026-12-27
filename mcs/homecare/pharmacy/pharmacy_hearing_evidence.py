@@ -9,6 +9,7 @@ import pharmacy_hearings as hearings
 import pharmacy_wishes as wishes
 from homecare_document_context import EvidenceReader, Observation
 from homecare_store import Conflict
+from mcs_util import fold_map
 from snapshot_access import table_exists
 
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
@@ -43,11 +44,45 @@ def _direct(db, key):
     # Corrections and withdrawals must never release the original text to automatic copying.
     if not table_exists(db, "pharmacy_hearing_facts"):
         return []
-    return db.execute("SELECT fact_id,version AS fact_version,visit_id,visit_date,"
-                      "source_id,source_version,source_digest,field,start,end "
-                      "FROM pharmacy_hearing_facts WHERE source_kind='record' AND source_id=? AND withdrawn=0 "
-                      "AND patient_id=(SELECT patient_id FROM pharmacy_visit_records WHERE record_id=?)",
-                      (key, key)).fetchall()
+    return db.execute(
+        "SELECT f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,f.source_id,f.source_version,"
+        "f.source_digest,f.field,f.start,f.end,"
+        "(SELECT json_extract(v.snapshot_json,'$.'||f.field) FROM pharmacy_visit_record_revisions v "
+        "WHERE v.record_id=f.source_id AND v.version>=f.source_version ORDER BY v.version LIMIT 1) AS archived "
+        "FROM pharmacy_hearing_facts f JOIN pharmacy_visit_records r ON r.record_id=f.source_id "
+        "AND r.patient_id=f.patient_id AND r.visit_id=f.visit_id "
+        "WHERE f.source_kind='record' AND f.source_id=? AND f.withdrawn=0", (key,)).fetchall()
+
+
+def _protected_parts(fact, value):
+    """Remove the whole sentence, including any negation, never an isolated fragment of a statement."""
+    if hearings.record_matches(fact, value):
+        ranges = [(fact["start"], fact["end"])]
+    else:
+        # A reasoned correction keeps the preceding edition. A draft edit alone is no proof
+        # that a reference has disappeared. Never release words from an unverified version.
+        original = fact["archived"]
+        if not original or not hearings.record_matches(fact, original):
+            yield 0, len(value)
+            return
+        ranges = []
+        body, starts, ends = fold_map(value)
+        for part in hearings.sentences(original):
+            a, b = max(fact["start"], part["start"]), min(fact["end"], part["end"])
+            if a >= b:
+                continue
+            quote = fold_map(original[a:b].strip("。、，．！？!? "))[0]
+            if not quote:
+                yield 0, len(value)
+                return
+            # Protect every occurrence, even when the writer moved the quote or split it over lines.
+            pos = body.find(quote)
+            while pos >= 0:
+                ranges.append((starts[pos], ends[pos + len(quote) - 1]))
+                pos = body.find(quote, pos + 1)
+    for part in hearings.sentences(value):
+        if any(part["start"] < end and part["end"] > start for start, end in ranges):
+            yield spans.cut(value, part["start"], part["end"])
 
 
 def _filtered(source, facts, uses):
@@ -58,13 +93,7 @@ def _filtered(source, facts, uses):
         value = result.get(field)
         if not value:
             continue
-        if not hearings.record_matches(fact, value):
-            result[field] = ""
-            continue
-        # Never splice a claim together with its qualifier or negation removed.
-        for part in hearings.sentences(value):
-            if part["start"] < fact["end"] and part["end"] > fact["start"]:
-                hidden[field].append(spans.cut(value, part["start"], part["end"]))
+        hidden[field].extend(_protected_parts(fact, value))
     for use in uses:
         field = use["field"]
         value = result.get(field)
@@ -148,8 +177,8 @@ def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source
     for fact in facts:
         if fact["field"] not in fields or not any(_exposed(source, [fact], uses, values)):
             continue
-        item = dict(fact)
-        item.pop("source_digest")
+        item = {k: fact[k] for k in ("fact_id", "fact_version", "visit_id", "visit_date", "source_id", "source_version",
+                                     "field", "start", "end")}
         item.update(source_kind="record", source_field=fact["field"],
                     uncertain=not hearings.record_matches(fact, source[fact["field"]] or ""),
                     restricted=fact["fact_id"] not in allowed)
