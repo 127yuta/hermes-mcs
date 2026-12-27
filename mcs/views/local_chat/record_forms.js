@@ -80,7 +80,7 @@ function discardEditorDrafts(controls) {
     results.every(result => result.status === "fulfilled" && result.value === true)) : null;
 }
 async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true,
-  also = null, rechecksEditors = false} = {}) {
+  also = null, rechecksEditors = false, locking = false} = {}) {
   // A draft that saves by itself is in the ledger before anything is called unsaved.
   const settling = settleDrafts(root, () => null);
   if (settling) await settling;
@@ -88,7 +88,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
   // Refreshing one record keeps drafts owned by other screens.
-  const drafts = reloading && root === document.body ? [...pageDrafts] : [];
+  const drafts = (reloading || locking) && root === document.body ? [...pageDrafts] : [];
   if (!controls.length && !drafts.length) return current() && proceed();
   // The choice covers these edits only. Typing and undoing a change is still a new edit.
   const before = new Map(controls.map(control => [control, editorChanges.get(control)]));
@@ -101,12 +101,14 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
   const review = reviewAction({
-    title: active ? "保存結果を確認しています" : "未保存の入力があります",
+    title: locking ? "職員を切り替えますか" : active ? "保存結果を確認しています" : "未保存の入力があります",
     fields: [["入力中", labels.join("、")], ["未保存", `${controls.length + drafts.length}か所`]],
-    description: active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
+    description: locking ? "このブラウザの各タブをロックします。未保存の入力は失われます。送信済みの内容は取り消せません。" :
+      active ? "送信済みの内容は取り消せません。結果を確認するには「戻る」を押してください。" :
       reloading ? "更新すると、ここでの入力は失われます。「戻る」で編集を続けられます。" :
         "このまま閉じると入力中の内容は失われます。「戻る」で編集を続けられます。",
-    accept: active ? "結果を待たずに閉じる" : reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
+    accept: locking ? "入力を閉じてロック" : active ? "結果を待たずに閉じる" :
+      reloading ? "入力を破棄して更新" : closing ? "入力を破棄して閉じる" : "入力を破棄して移動",
   });
   for (const control of controls) editorLeaveDecisions.set(control, review);
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
@@ -115,6 +117,8 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
       focusChangedEditor(controls);
       return false;
     }
+    // The unlock belongs to this session. End it immediately, even when the draft store is offline.
+    if (locking) return current() && proceed();
     if (!sameInput()) return false;
     const pending = discardEditorDrafts(controls);
     if (pending) {

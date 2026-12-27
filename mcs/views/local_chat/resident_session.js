@@ -271,6 +271,7 @@ function releaseSharedBrowser() {
 
 async function switchStaff() {
   if (switchingStaff || closingSession || !isSharedPC()) return;
+  const session = hc.device.session;
   // Require a decision only if the operator would actually discard an edit.
   return leaveEditors(document.body, async () => {
     if (switchingStaff || closingSession) return;
@@ -288,7 +289,7 @@ async function switchStaff() {
     } finally {
       closeResidentScreen("signed-out");
     }
-  }, {closing: true});
+  }, {locking: true, current: () => isSharedPC() && hc.device.session === session && !switchingStaff && !closingSession});
 }
 
 function armSharedClock(seconds, sent) {
