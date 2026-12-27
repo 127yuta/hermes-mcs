@@ -46,10 +46,15 @@ async function worklistBoard() {
     assert.equal(calls.length, 1);
     assert.match(content(host), /期限の記録なし/);
     assert.match(content(host), /1人.*作業4件/);
-    button(host, "旧版で準備　処方 8").onclick();
+    assert.equal(host.querySelectorAll(".change-patient").length, 1);
+    const order = button(host, "処方を開く");
+    assert.match(order.getAttribute("aria-label"), /合成 同姓甲.*旧版で準備　処方 8/);
+    order.onclick();
     assert.equal(moves[0][0].prescription_id, 8);
     assert.equal(moves[0][0].patient_id, 1);
-    button(host, "提供先の再確認　合成B院　文書 5").onclick();
+    const report = button(host, "文書を開く");
+    assert.match(report.getAttribute("aria-label"), /提供先の再確認　合成B院　文書 5/);
+    report.onclick();
     assert.equal(moves[1][0].document_id, 5);
     assert.equal(moves[1][2].workTarget.organization, 19);
     await button(host, "自分").onclick();
@@ -155,9 +160,11 @@ async function shiftChange() {
       state = pending;
       await panel.load(DAY);
       assert.doesNotMatch(content(host), /旧版で準備|合成 医院/);
-      assert.match(content(host), /折返し　14:00/);
+      assert.match(content(host.querySelector(".change-action")), /折返し[\s\S]*期限.*14:00/);
       assert.equal(host.querySelectorAll(".change-action").length, 2);
-      button(host, "文書の処方を再確認　合成 居宅　文書 5").onclick();
+      const report = button(host, "文書を開く");
+      assert.match(report.getAttribute("aria-label"), /文書の処方を再確認　合成 居宅　文書 5/);
+      report.onclick();
       assert.equal(moves.length, 1);
       assert.equal(moves[0][0].patient_id, 1);
       assert.equal(moves[0][0].document_id, 5);
@@ -241,3 +248,35 @@ async function exactUse() {
   });
 }
 module.exports.push(whenPharmacy(collected("1588 同じ提案の使用回を区別し、遅れた応答や旧版を適用しない", exactUse)));
+
+async function separateVisitAndDeadline() {
+  await workday(async ({host, signal, rows, moves, reply}) => {
+    const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+    const visits = [1, 2].map(visit_id => {
+      const item = sandbox.el("div");
+      host.append(item);
+      panel.visit(item, {visit_id, patient_id: 1});
+      return item;
+    });
+    host.append(panel.box);
+    const [order, callback, report] = rows;
+    const other = {...report, patient_id: 2, id: 7};
+    const items = [callback, {...order, visit_id: 1}, other, report];
+    sandbox.api = async () => ({...reply(items), patients: 2, gaps: ["assessment"]});
+    await panel.load(DAY);
+    assert.equal(panel.box.querySelectorAll(".change-patient").length, 3, "same name with different IDs stays separate");
+    assert.match(content(panel.box), /確認できた分[\s\S]*再評価の根拠を一部確認[\s\S]*折返し/);
+    assert.match(content(visits[0]), /旧版で準備/);
+    assert.doesNotMatch(content(visits[1]), /14:00|折返し/);
+    assert.equal(host.querySelectorAll(".change-due").length, 1);
+    visits[0].querySelector("button").onclick();
+    assert.equal(moves[0][0].prescription_id, 8, "single action from the linked visit");
+    sandbox.api = async () => ({...reply([]), patients: 0, gaps: ["contact"]});
+    await panel.load(DAY);
+    assert.match(content(panel.box), /連絡の根拠を一部確認/);
+    assert.doesNotMatch(content(panel.box), /該当する作業はありません|合成/);
+    assert.equal(visits[0].querySelector("button"), null);
+    assert.equal(panel.box.hidden, false);
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 連絡の期限を同日の別訪問に置かず、同名と一部取得を区別する", separateVisitAndDeadline)));
