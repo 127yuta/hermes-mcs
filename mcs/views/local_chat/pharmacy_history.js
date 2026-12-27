@@ -18,10 +18,6 @@ function rxShownForm(line) {
   const form = RX_EP_FORMS[dir.form] || "未設定";
   return dir.form_name ? `${form}（${dir.form_name}）` : form;
 }
-// Keep recorded decimals and fractions as text. Do not join the amount to a numeric package size.
-function rxRecordedQuantity(value, unit = "") {
-  return String(value === "" || value == null ? "—" : value) + (/^[\p{N}.．,，]/u.test(unit) ? " " : "") + (unit || "");
-}
 function rxDoseParts(line) {
   const dose = line.dosage;
   const total = line.total_quantity == null ? "" : rxQuantity(line.total_quantity, line.total_unit);
@@ -30,8 +26,7 @@ function rxDoseParts(line) {
   const form = line.direction?.form;
   const quantity = rxRecordedQuantity(amount, unit);
   const same = form === "1" && single && single === amount;
-  const label = same ? "1日量・1回量" : form === "1" ? "1日量" : form === "2" ? "1回量" :
-    RX_EP_FORMS[form] ? "総量" : "用量";
+  const label = same ? "1日量・1回量" : RX_EP_FORMS[form] ? RX_EP_BASIS(form) : "用量";
   const parts = [`${label} ${quantity}${dose.potency === "2" ? "（力価）" : ""}`];
   if (single && !same) parts.push("1回量 " + rxRecordedQuantity(single, unit));
   if (Array.isArray(portions) && portions.length) parts.push("不均等 " + portions.map(part => rxRecordedQuantity(part, unit)).join("・"));
@@ -46,7 +41,6 @@ function rxAdministration(line) {
   const route = line.route && "経路 " + (RX_ROUTES[line.route] || line.route);
   return [route, line.administration && "投与方法 " + line.administration].filter(Boolean);
 }
-const rxTimings = timings => Object.keys(RX_TIMINGS).filter(key => timings?.includes(key)).map(key => RX_TIMINGS[key]).join("・");
 function rxPrepDetails(line, position, prep, copyFormat = "") {
   const single = copyFormat === "line";
   const groups = (prep.prep_groups || []).filter(group => group.positions.includes(position));

@@ -109,7 +109,7 @@ async function checkPrescriptionTotalBadInput() {
     assert.equal(total.value, "", "a day count cannot replace the recorded total");
     const found = h.run("rxProblems")(form).find(item => item.input === total);
     assert.ok(found);
-    assert.match(found.text, /総量/);
+    assert.match(found.text, /全量/);
     h.type(form, "3.", total);
     h.writes["pharmacy/prescription.preview"] = () => ({ok: false, data: {error: "invalid_fields", fields: ["lines.1.dosage.amount"]}});
     await form.onsubmit({preventDefault() {}});

@@ -64,7 +64,7 @@
   "setTimeout",
   "window"
  ],
- "max_mutual_needs": 76,
+ "max_mutual_needs": 75,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -6298,6 +6298,7 @@
     "RX_CODE_SYSTEMS",
     "RX_DOTS",
     "RX_EP_BASIS",
+    "RX_EP_ERRORS",
     "RX_EP_FORMS",
     "RX_EP_KINDS",
     "RX_EP_SUPPLEMENTS",
@@ -6313,6 +6314,8 @@
     "rxAmountDetails",
     "rxByStaff",
     "rxControl",
+    "rxDoseProblems",
+    "rxDoseUnits",
     "rxDrugValues",
     "rxEnter",
     "rxInput",
@@ -6324,9 +6327,12 @@
     "rxPrescriptionChoice",
     "rxPublicDrugCode",
     "rxQuantity",
+    "rxRecordedQuantity",
+    "rxReviewedAmount",
     "rxRowSerial",
     "rxRpNumbers",
-    "rxSupplementText"
+    "rxSupplementText",
+    "rxTimings"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6345,10 +6351,6 @@
      "rxLabeled",
      "rxSelect",
      "rxShown"
-    ],
-    "pharmacy_history.js": [
-     "rxRecordedQuantity",
-     "rxTimings"
     ]
    },
    "needs_at_load": {}
@@ -6487,6 +6489,7 @@
     "rxSupplementFields",
     "rxUsageHints",
     "rxUsageKey",
+    "rxUsageNumber",
     "rxUsageSearch"
    ],
    "needs": {
@@ -6500,10 +6503,12 @@
      "revealEditorField"
     ],
     "pharmacy_lines.js": [
+     "RX_EP_FORMS",
      "RX_EP_SUPPLEMENTS",
      "rxControl",
      "rxEnter",
-     "rxNotify"
+     "rxNotify",
+     "rxSupplementText"
     ],
     "pharmacy_rp_table.js": [
      "rxSelect"
@@ -6564,7 +6569,8 @@
      "rxMenuButton",
      "rxNotify",
      "rxNumber",
-     "rxRpNumbers"
+     "rxRpNumbers",
+     "rxTimings"
     ],
     "pharmacy_directions.js": [
      "rxDirectionFields"
@@ -6730,7 +6736,6 @@
   {
    "name": "pharmacy_editor.js",
    "provides": [
-    "RX_EP_ERRORS",
     "RX_FORM",
     "RX_KEY_HINTS",
     "RX_KINDS",
@@ -6755,7 +6760,6 @@
     "rxReceiptReference",
     "rxReceivedNow",
     "rxResolveConflict",
-    "rxReviewedAmount",
     "rxRpCount",
     "rxSafetyBand",
     "rxSameHeader",
@@ -6837,13 +6841,13 @@
     ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
+     "RX_EP_ERRORS",
      "rxByStaff",
      "rxEnter",
      "rxInput",
      "rxNotify",
-     "rxNumber",
-     "rxPortions",
      "rxPublicDrugCode",
+     "rxReviewedAmount",
      "rxRpNumbers",
      "rxSupplementText"
     ],
@@ -7409,7 +7413,6 @@
     "rxLineLabel",
     "rxPrepDetails",
     "rxReadView",
-    "rxRecordedQuantity",
     "rxRestore",
     "rxReviewEvents",
     "rxSheetEntry",
@@ -7417,7 +7420,6 @@
     "rxSourceManagement",
     "rxSummary",
     "rxTable",
-    "rxTimings",
     "rxUsageDetails",
     "rxVisitCandidates",
     "rxVoidForm",
@@ -7488,6 +7490,7 @@
     ],
     "pharmacy_lines.js": [
      "RX_CODE_SYSTEMS",
+     "RX_EP_BASIS",
      "RX_EP_FORMS",
      "RX_LINE_KINDS",
      "RX_PACK_EXCLUSIONS",
@@ -7496,8 +7499,10 @@
      "RX_TIMINGS",
      "rxPublicDrugCode",
      "rxQuantity",
+     "rxRecordedQuantity",
      "rxRpNumbers",
-     "rxSupplementText"
+     "rxSupplementText",
+     "rxTimings"
     ],
     "pharmacy_drugs.js": [
      "RX_FORM_NAMES",

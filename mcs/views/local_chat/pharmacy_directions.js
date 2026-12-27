@@ -4,6 +4,7 @@
 const RX_EP_DUMMY = "0X0XXXXXXXXX0000";
 const RX_EP_EDITION = "20251101";
 const rxUsageKey = value => value.normalize("NFKC").toUpperCase().replace(/\s+/g, "");
+const rxUsageNumber = value => /^[0-9０-９]{1,3}$/.test(value) ? Number(rxUsageKey(value)) : 0;
 function rxExtraLabels(entry) {
   if (!entry) return [];
   const extra = [];
@@ -25,12 +26,14 @@ function rxUsageHints(entry) {
 // requires its own explicit choice after a successful master search.
 function rxUsageSearch(usage, form, choose, status, id) {
   const menu = el("div", null, "rx-usage-choices", {id, role: "listbox", "aria-label": "用法の候補"});
+  const retry = el("button", "再検索", "text-button rx-usage-retry", {type: "button", hidden: true});
   usage.setAttribute("aria-controls", id);
   let timer, request, active = -1, composing = false, serial = 0;
   const close = () => {
     serial++;
     if (timer) clearTimeout(timer);
     timer = null;
+    if (request) status.textContent = "";
     request?.abort();
     request = null;
     active = -1;
@@ -47,63 +50,113 @@ function rxUsageSearch(usage, form, choose, status, id) {
     usage.setAttribute("aria-activedescendant", options[active].id);
     options[active].scrollIntoView?.({block: "nearest"});
   };
-  const lookup = async (enter = false) => {
+  const lookup = async (enter = false, expected = null) => {
     close();
-    const query = usage.value.trim(), key = rxUsageKey(query), ofForm = form.value, generation = serial;
-    const current = () => generation === serial && usage.isConnected && usage.value.trim() === query && ofForm === form.value;
-    const numeric = /^[0-9]{1,3}$/.test(key);
-    const exactCode = /^[0-9A-Z]{16}$/.test(key);
+    const scope = usage.closest("form")?.usageSearchScope?.();
+    const ofForm = form.value, generation = serial;
+    let draft = usage.value;
+    const current = () => generation === serial && usage.isConnected && usage.value === draft && ofForm === form.value &&
+      (!scope || scope());
+    if (composing || !current()) return;
     const options = [];
     const append = (label, hint, run, type = "") => {
       const item = el("div", null, ("rx-usage-choice " + type).trim(),
         {role: "option", id: id + "-" + options.length, "aria-selected": "false"},
         el("span", label, "rx-usage-text"), hint && el("small", hint));
       item.onmousedown = event => event.preventDefault();
-      item.onclick = () => {if (current()) {close(); return run();}};
+      if (!run) item.setAttribute("aria-disabled", "true");
+      item.onclick = () => {if (run && current()) {close(); return run();}};
       options.push(item);
       return item;
     };
-    const shortcut = item => append(item.number + "　" + item.text, "候補を検索", () => {
-      usage.value = item.text;
-      rxNotify(usage, {byStaff: true});
-      return lookup();
-    }, "rx-usage-shortcut");
-    request = new AbortController();
-    try {
-      const data = await api("hc/pharmacy/usage-candidates", {q: query, master: "1", form: ofForm || undefined},
+    const shortcut = item => append(item.number + "　" + item.text, "正式用法を検索",
+      () => lookup(true, item), "rx-usage-shortcut");
+    const read = async q => {
+      const data = await api("hc/pharmacy/usage-candidates", {q, master: "1", form: ofForm || undefined},
         {signal: request.signal});
-      if (!current()) return;
-      if (data.master?.edition !== RX_EP_EDITION || !Array.isArray(data.master.items)) throw new Error();
-      const numbers = data.items || [];
-      const exactNumber = numeric && numbers.find(item => item.number === Number(key));
-      if (exactNumber) shortcut(exactNumber).dataset.shortcut = String(exactNumber.number);
-      const entries = data.master.items;
-      for (const entry of entries) {
-        const mismatch = ofForm && entry.forms?.length && !entry.forms.includes(ofForm);
-        const hint = [mismatch && "剤形が異なります", rxUsageHints(entry), entry.code].filter(Boolean).join("　");
-        append(entry.name, hint, () => choose(entry)).dataset.usageCode = entry.code;
+      if (data.master?.edition !== RX_EP_EDITION || !Array.isArray(data.master.items) || !Array.isArray(data.items) ||
+          !data.master.items.every(entry => /^[0-9A-Z]{16}$/.test(entry.code) && entry.code !== RX_EP_DUMMY &&
+            entry.name?.trim() && Array.isArray(entry.forms) && entry.forms.length)) {
+        throw new Error();
       }
-      if (!exactNumber && !exactCode) {
+      return data;
+    };
+    request = new AbortController();
+    retry.hidden = true;
+    status.textContent = "用法を検索しています…";
+    try {
+      // Recheck a displayed shortcut: its number may have been removed or
+      // reassigned. Keep the original input until both searches succeed.
+      let query = expected ? String(expected.number) : draft.trim();
+      let data = await read(query);
+      if (!current()) return;
+      const number = rxUsageNumber(query);
+      const numbers = data.items.filter(item => item.active !== false && item.active !== 0);
+      const matches = number ? numbers.filter(item => item.number === number) : [];
+      const exact = matches.length === 1 ? matches[0] : null;
+      if (expected && (!exact || exact.text !== expected.text)) {
+        retry.hidden = false;
+        status.textContent = "番号の登録が変わりました。再検索してください。";
+        return;
+      }
+      const preset = enter ? exact : null;
+      if (preset) {
+        query = preset.text;
+        data = await read(query);
+        if (!current()) return;
+      } else if (exact) shortcut(exact).dataset.shortcut = String(number);
+
+      const key = rxUsageKey(query);
+      const exactCode = /^[0-9A-Z]{16}$/.test(key);
+      const entries = data.master.items;
+      const candidates = entries.filter(entry => exactCode ? entry.code === key : preset && rxUsageKey(entry.name) === key);
+      const direct = candidates.length === 1 && candidates[0];
+      // A shortcut chosen via kana or a partial word is only a new search.
+      const confirm = enter && (!preset || rxUsageNumber(draft.trim()) === preset.number);
+      if (confirm && ofForm && direct && direct.forms.includes(ofForm)) {
+        close();
+        choose(direct, preset?.number);
+        return;
+      }
+      const compatible = entries.some(entry => !ofForm || entry.forms.includes(ofForm));
+      if (preset && compatible) {
+        usage.value = draft = query;
+        rxNotify(usage, {byStaff: true});
+      }
+      for (const entry of entries) {
+        const mismatch = ofForm && !entry.forms.includes(ofForm);
+        const forms = ofForm && !mismatch ? RX_EP_FORMS[ofForm] :
+          entry.forms.map(value => RX_EP_FORMS[value]).join("・");
+        const hint = [mismatch && "剤形が異なります", forms, rxUsageHints(entry), entry.code].filter(Boolean).join("　");
+        const pick = () => choose(entry, preset?.number);
+        const option = append(entry.name, hint, mismatch ? null : pick);
+        if (ofForm && entry === direct && !mismatch && exactCode) option.dataset.usageCode = entry.code;
+      }
+      if (!preset && !exact && !exactCode) {
         for (const item of numbers.filter(item => rxUsageKey(item.text) !== key).slice(0, query ? 4 : 20)) shortcut(item);
       }
-      if (query && !exactCode && !/^[0-9]+$/.test(key) && data.master.listed === false) {
+      if (query && query === draft.trim() && !exactCode && !/^[0-9]+$/.test(key) && data.master.listed === false) {
         append("該当なし・原文を使用", query, () => choose({code: RX_EP_DUMMY, name: query}), "rx-usage-other");
       }
       menu.replaceChildren(...options);
       usage.setAttribute("aria-expanded", String(options.length > 0));
-      status.textContent = options.length ? "" : "該当する用法がありません。";
-      if (enter) {
-        if (exactNumber || (exactCode && entries[0]?.code === key)) options[0].onclick();
-        else select(0);
-      }
+      const message = !preset && number && !exact ? "一致する番号がありません。" :
+        !entries.length && (!exact || preset) ? "該当する正式用法がありません。" :
+        entries.length && !compatible ? "剤形が異なります。用法か剤形を確認してください。" :
+        candidates.length > 1 ? "候補が複数あります。コードを確認して選んでください。" : "";
+      status.textContent = [preset && "番号 " + preset.number, message].filter(Boolean).join("　");
     } catch {
-      if (current()) status.textContent = "用法を取得できません。↓キーで再検索できます。";
+      if (current()) {
+        retry.hidden = false;
+        status.textContent = "用法を取得できません。↓キーで再検索できます。";
+      }
     } finally {
       if (generation === serial) request = null;
     }
   };
   const edit = () => {
     close();
+    retry.hidden = true;
     if (composing) return;
     const value = usage.value;
     if (!value.trim()) return;
@@ -112,7 +165,8 @@ function rxUsageSearch(usage, form, choose, status, id) {
       if (usage.isConnected && usage.value === value) lookup();
     }, 150);
   };
-  usage.addEventListener("compositionstart", () => {composing = true; close();});
+  retry.onclick = () => {usage.focus(); return lookup();};
+  usage.addEventListener("compositionstart", () => {composing = true; close(); retry.hidden = true;});
   usage.addEventListener("compositionend", () => {composing = false; edit();});
   usage.addEventListener("input", event => {if (!event?.rxFilled && !event?.isComposing) edit();});
   usage.addEventListener("blur", close);
@@ -135,11 +189,13 @@ function rxUsageSearch(usage, form, choose, status, id) {
       const key = rxUsageKey(usage.value);
       if (active >= 0) shown[active].onclick();
       else if (/^[0-9]{1,3}$/.test(key) && Number(shown[0].dataset.shortcut) === Number(key)) shown[0].onclick();
-      else if (/^[0-9A-Z]{16}$/.test(key) && shown[0].dataset.usageCode === key) shown[0].onclick();
-      else select(0);
+      else if (/^[0-9A-Z]{16}$/.test(key)) {
+        const match = [...shown].find(option => option.dataset.usageCode === key);
+        match?.onclick();
+      }
     }
   });
-  return {menu, close, lookup};
+  return {menu, close, retry};
 }
 
 // One ordered list of 181 supplements. Blank rows remain visible until explicitly
@@ -154,8 +210,8 @@ function rxSupplementFields(saved, changed) {
   let label = "";
   const refresh = () => {
     const all = values();
-    summary.textContent = all.length ? all.map(({kind, text}) => text || RX_EP_SUPPLEMENTS[kind]).join(" ／ ") : "補足";
-    summary.setAttribute("aria-label", label + " 用法補足 " + (all.length || "なし"));
+    summary.textContent = all.length ? all.map(rxSupplementText).join(" ／ ") : "補足";
+    summary.setAttribute("aria-label", label + " 用法補足 " + (all.length ? summary.textContent : "なし"));
     fields.forEach(({kind, input, remove}, n) => {
       const prefix = label + " 補足" + (n + 1);
       kind.setAttribute("aria-label", prefix + "の種類");
@@ -240,13 +296,19 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   const code = el("span", "", "rx-direction-code");
   const supplements = rxSupplementFields(dir?.supplements, periodChanged);
   const warn = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
+  const shortcut = el("span", "", "rx-usage-number");
+  const countConflict = () => perDay.value && (selected?.per_day && Number(perDay.value) !== selected.per_day ||
+    selected?.variable || selected?.as_needed);
   const hint = () => {
     const item = selected;
     const conflict = item?.forms?.length && form.value && !item.forms.includes(form.value);
     const text = !item ? "" : item.code === RX_EP_DUMMY ? "マスタ外" : item.code;
     usage.dataset.code = item?.code || "";
     code.textContent = text;
-    warn.textContent = conflict ? "用法と剤形が一致しません。" : "";
+    if (shortcut.textContent) usage.setAttribute("aria-description", shortcut.textContent);
+    else usage.removeAttribute("aria-description");
+    warn.textContent = conflict ? "用法と剤形が一致しません。用法か剤形を選び直してください。" :
+      countConflict() ? "1日の回数を確認してください。" : "";
     status.textContent = "";
     perDay.readOnly = fixed;
   };
@@ -254,17 +316,18 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
     if (!selected) return;
     linkedCount = null;
     selected = null;
+    shortcut.textContent = "";
     chosenFor = null;
     if (fixed) perDay.value = "";
     fixed = false;
     hint();
   };
-  const choose = entry => {
+  const choose = (entry, number) => {
+    shortcut.textContent = number ? "番号 " + number : "";
     const hadFixed = fixed;
     selected = {...entry, edition: RX_EP_EDITION};
     chosenFor = entry.code === RX_EP_DUMMY ? null : new WeakSet(usage.closest(".rx-rp")?.querySelectorAll(".rx-drug"));
     usage.value = entry.name;
-    const previous = perDay.value;
     fixed = hadFixed ? Boolean(entry.per_day) : canFix(entry);
     if (fixed || hadFixed) perDay.value = String(entry.per_day || "");
     const required = supplements.required(entry);
@@ -273,24 +336,23 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
       required.addEventListener("input", () => {if (linkedCount === required) linkedCount = null;});
     }
     hint();
-    const badCount = !fixed && previous && (entry.per_day || entry.variable || entry.as_needed);
-    if (badCount) warn.textContent = "1日の回数を確認してください。";
-    const focus = badCount ? perDay : entry.specify_count ? perDay : required;
+    const focus = countConflict() || entry.specify_count ? perDay : required;
     rxNotify(usage, {byStaff: true});
     if (!form.value || entry.forms?.length && !entry.forms.includes(form.value)) form.focus();
     else if (focus) {revealEditorField(focus); focus.focus();}
     else next();
   };
   perDay.addEventListener("input", () => {
-    if (!fixed && perDay.value && canFix(selected)) {
+    if (!fixed && canFix(selected)) {
       fixed = true;
+      perDay.value = String(selected.per_day);
       perDay.readOnly = true;
     }
     if (linkedCount && supplements.fields.some(field => field.kind.value === "5" && field.input === linkedCount)) {
       linkedCount.value = perDay.value ? "1日" + perDay.value + "回" : "";
       supplements.refresh();
     }
-    if (warn.textContent === "1日の回数を確認してください。") warn.textContent = "";
+    hint();
   });
   const picker = rxUsageSearch(usage, form, choose, status, id);
   let composing = false;
@@ -306,14 +368,19 @@ function rxDirectionFields(first, {form, perDay, id, next, periodChanged}) {
   usage.addEventListener("blur", () => {
     if (!selected && usage.value.trim() && !status.textContent) status.textContent = "用法の候補を選んでください。";
   });
-  form.addEventListener("input", hint);
-  const box = el("div", null, "rx-usage-picker", el("div", null, "rx-usage-box", usage, picker.menu), status, warn);
+  form.addEventListener("input", () => {
+    hint();
+    picker.retry.hidden = Boolean(selected || !usage.value.trim());
+    if (!picker.retry.hidden) status.textContent = "剤形を変更しました。用法を再検索してください。";
+  });
+  const box = el("div", null, "rx-usage-picker", el("div", null, "rx-usage-box", shortcut, usage, picker.menu), status, picker.retry, warn);
   const direction = () => ({
     form: form.value, form_name: "", code: selected && usage.value === selected.name ? selected.code : "",
     edition: selected?.edition || RX_EP_EDITION, supplements: supplements.values(),
   });
   hint();
   return {usage, box, code, supplements, close: picker.close, direction, selected: () => selected,
-    chosenFor: row => chosenFor?.has(row) && usage.value === selected.name,
-    save: () => ({selected, fixed}), restore: state => {chosenFor = null; selected = state.selected; fixed = state.fixed; hint();}};
+    composing: () => composing, countConflict,
+    chosenFor: row => chosenFor?.has(row) && usage.value === selected.name && selected.forms?.includes(form.value),
+    save: () => ({selected, fixed}), restore: state => {chosenFor = null; shortcut.textContent = ""; selected = state.selected; fixed = state.fixed; hint();}};
 }

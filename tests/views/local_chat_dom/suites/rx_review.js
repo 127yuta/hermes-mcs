@@ -189,7 +189,7 @@ async function checkPrescriptionAmountDetails() {
     assert.equal(document.activeElement, two.more.single);
     const change = two.amountRow.querySelector(".rx-portion-toggle");
     h.type(form, "1", two.more.single);
-    assert.match(content(two), /1回 1錠/);
+    assert.match(content(two), /1回量 1錠/);
     change.onclick();
     assert.ok(two.amountRow.querySelector(".rx-portions").hidden);
     assert.equal(two.more.single.value, "1");
@@ -388,6 +388,8 @@ async function checkPrescriptionOutlookComparison() {
     const edit = h.run("rxForm")(1, rxPreviousRecord(), () => {});
     await settle();
     h.type(edit, "2", edit.grid.rows()[0].inputs.amount);
+    assert.ok(h.run("rxProblems")(edit).some(issue => issue.input === edit.grid.rows()[0].more.single));
+    h.type(edit, "2", edit.grid.rows()[0].more.single);
     h.flush();
     await settle();
     assert.equal(answers.length, 4);
@@ -686,6 +688,8 @@ async function checkPrescriptionUsageKindLeaves() {
     usage.focus(); h.type(form, RX_TEST_PRN.code); h.flush(); await settle();
     assert.match(content(rp.querySelector(".rx-usage-choice")), /1050110000000000/);
     h.press(form, "Enter"); await settle();
+    assert.equal(rp.values().direction.code, "", "a code alone cannot confirm an unknown dosage form");
+    h.press(form, "ArrowDown"); h.press(form, "Enter");
     assert.equal(rp.values().direction.code, RX_TEST_PRN.code);
     assert.equal(rp.kind, "", "a chosen timing never decides the dosage form");
     assert.ok(document.activeElement === kind);

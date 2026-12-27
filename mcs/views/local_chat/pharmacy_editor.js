@@ -99,39 +99,6 @@ function rxSourcePicker(form, patientId) {
   return area;
 }
 
-const RX_EP_ERRORS = {
-  "drug_name.selection": "薬品情報が変わりました。候補を選び直してください。",
-  drug_name: "薬品名とコードを照合してください。名称は180バイトまでです。",
-  code_system: "薬品のコード種別と剤形を確認してください。",
-  drug_code: "医薬品・材料は9桁、YJ・一般名は12桁です。原本を確認してください。",
-  "drug_code.patient_choice": "患者希望用の請求コードは使用できません。処方の薬品コードを原本で確認してください。",
-  usage: "正式な用法名を確認してください。原文は150バイトまでです。",
-  "direction.form": "用法に合う剤形を選んでください。",
-  "direction.form.product": "薬品と剤形が合いません。原本を確認してください。",
-  "direction.form_name": "剤形名は不明の場合のみ6バイトまでです。",
-  "direction.code": "用法を検索し直して、候補から選んでください。",
-  "direction.edition": "用法マスタの版が変わりました。再読み込みが必要です。",
-  "direction.extra": "用法の続きに条件や時刻、回数を記入してください。",
-  "direction.side": "部位に左・右・両側のいずれかを明記してください。",
-  "direction.site": "部位の補足を追加してください。",
-  "direction.site_mismatch": "用法と部位が合いません。",
-  "direction.single": "補足の1回使用量と薬の分量が合いません。",
-  "direction.supplements": "補足は重複を避け、1件150バイトまでで記入してください。",
-  "dosage.amount": "分量は0より大きい数で、整数6桁・小数5桁までです。",
-  "dosage.amount.sheet": "この薬品はシート数を整数で記録します。原本を確認してください。",
-  "dosage.amount.cycle7": "原本と照合してください。個数での記録条件は1日1回・1個、7日分の整数倍です。",
-  "dosage.amount.cycle28": "原本と照合してください。錠数での記録条件は1日1回・1錠、28日分の整数倍です。",
-  "dosage.unit": "薬品の単位を確認してください。18バイトまでです。",
-  "dosage.potency": "非力価・力価のいずれかを選んでください。",
-  "dosage.standard_unit": "換算先の標準単位を確認してください。",
-  "dosage.conversion": "処方の単位と標準単位が異なる場合のみ、標準単位と換算係数を入力してください。",
-  "dosage.single": "1回量は1日量以下で、回数があれば合計を1日量に合わせてください。",
-  "dosage.portions": "不均等量は2〜5回分です。回数と1日量の合計を確認してください。",
-  route: "投与経路と用法を確認してください。",
-  interval_days: "間隔は1〜31日の整数です。隔日の場合は2日です。",
-  timings: "服用時点が用法と合いません。",
-  per_day: "1日の回数を用法に合わせてください。頓用や回数に幅がある用法では空欄にします。",
-};
 function rxServerProblem(row, rp, name) {
   const [group, part] = name.split(".");
   const key = group === "dosage" || group === "direction" ? part : group;
@@ -193,21 +160,7 @@ function rxProblems(form, serverFields = []) {
       if (!unit.value.trim()) problem(unit, "単位を入力してください。");
       if (!potency.value) problem(potency, RX_EP_ERRORS["dosage.potency"]);
       if (row.amountCheck) problem(row.amountCheck, "変更後の薬品と用量を確認してください。");
-      const parts = rxPortions(row);
-      if (parts.length && row.more.single.value.trim()) problem(row.more.single, "不均等量と1回量は併記できません。");
-      if (get("form").value !== "1" && (parts.length || row.more.single.value.trim())) {
-        problem(parts.length ? row.portions[0] : row.more.single, "1回量の併記・不均等量は内服のみです。");
-      }
-      if (parts.length) {
-        const daily = rxNumber(get("per_day").value);
-        const gap = parts.indexOf("");
-        if (gap >= 0 || parts.length === 1) {
-          problem(row.portions[gap >= 0 ? gap : 1], RX_EP_ERRORS["dosage.portions"]);
-        } else if (daily && parts.length !== daily) {
-          const index = daily >= 2 && daily <= 5 ? Math.min(parts.length, daily) : 0;
-          problem(row.portions[index], "1日" + daily + "回の用法と不均等量の回数が合いません。");
-        }
-      }
+      for (const [input, text] of row.doseProblems()) problem(input, text);
     }
     for (const key of ["started_on", "ended_on"]) if (get(key).validity?.badInput) mark(get(key), "日付を最後まで入力してください。");
     if (get("days").validity?.valid === false) mark(get("days"), "日数は1〜999の整数で入力してください。");
@@ -215,6 +168,7 @@ function rxProblems(form, serverFields = []) {
     if (get("started_on").value && get("ended_on").value && get("started_on").value > get("ended_on").value) {
       mark(get("ended_on"), "終了日には開始日以降の日付を入力してください。");
     }
+    if (rp.directions.composing()) mark(get("usage"), "用法の変換を確定してください。");
     if (!named.length) return;
     const carry = rp.checkInstructions();
     if (carry) mark(carry, "前の指示を確認してください。");
@@ -235,6 +189,7 @@ function rxProblems(form, serverFields = []) {
     for (const {input} of rp.directions.supplements.fields) {
       if (!input.value.trim()) mark(input, "補足を入力するか、不要なら外してください。");
     }
+    if (rp.directions.countConflict()) mark(get("per_day"), RX_EP_ERRORS.per_day);
     if (entry?.specify_count && !(Number(get("per_day").value) >= 11)) {
       mark(get("per_day"), "○回の用法には11〜99回を記入します。1〜10回は回数別の用法を選んでください。");
     }
@@ -272,21 +227,6 @@ function rxSameHeader(header, input, patientId) {
     return key === "received_at" && (value === null || value === "") ? header[key] === null || header[key] === "" :
       typeof value === "string" && header[key] === value.trim();
   });
-}
-// The server validates the numbers. Allow only its spelling changes and the prescribed
-// rounding of 211. Compare as strings, including each of the doses and both sides of a fraction.
-function rxReviewedAmount(value, coefficient = false) {
-  if (!/^[0-9０-９]+(?:[.．/／][0-9０-９]+)?$/.test(value)) return value;
-  const text = value.normalize("NFKC");
-  if (text.includes("/")) return text.split("/").map(part => part.replace(/^0+(?=\d)/, "")).join("/");
-  const [whole, tail = ""] = text.split(".");
-  const head = whole.replace(/^0+(?=\d)/, "");
-  if (coefficient && tail.length > 5) {
-    const digits = String(BigInt(head + tail.slice(0, 5)) + (tail[5] >= "5" ? 1n : 0n)).padStart(6, "0");
-    return rxReviewedAmount(digits.slice(0, -5) + "." + digits.slice(-5));
-  }
-  const fraction = tail.replace(/0+$/, "");
-  return fraction ? head + "." + fraction : head;
 }
 function rxSamePrescriptionLine(line, input) {
   if (!line?.direction?.code || !line.dosage?.amount || !line.dosage.unit || !line.dosage.potency) return false;
@@ -776,6 +716,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
   let draft = Boolean(copiedFrom || options.origin), baseline = null, edits = 0;
+  form.usageSearchScope = () => rxWriteScope(form, patientId).visible;
   form.drugSearchScope = () => {
     const scope = rxWriteScope(form, patientId), version = edits;
     return () => scope.visible() && edits === version;

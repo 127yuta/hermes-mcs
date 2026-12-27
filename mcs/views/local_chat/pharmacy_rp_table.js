@@ -365,7 +365,7 @@ function rxGrid(record, options = {}) {
       row.op.setAttribute("aria-label", name + "の操作");
       row.firstChild.textContent = index === 1 ? rpLabel.replace("新しい剤", "新") : "";
       const rp = grid.rpOf(row);
-      row.showBasis(rp?.inputs.form.value, rp?.inputs.per_day.value);
+      row.showBasis(rp?.inputs.form.value, rp?.dailyCount());
       showName();
     };
     row.op.onclick = () => openRowMenu(row, row.inputs.drug_name);
@@ -421,6 +421,9 @@ function rxGrid(record, options = {}) {
     const route = rxSelect("route", {"": "選ぶ", ...RX_ROUTES}, first.route);
     const administration = input("administration", first.administration);
     const periodText = el("span", "", "rx-period-text");
+    const scheduleText = el("span", "", "rx-schedule-text");
+    const countWarning = el("p", "", "rx-direction-warning hc-caution", {role: "status"});
+    const splitHint = el("p", "用法が異なる薬は、その薬の操作から「ここから下を新しい剤に分ける」を選んでください。", "hc-quiet");
     const periodNote = el("p", "", "rx-period-note hc-quiet", {role: "status"});
     rp.periodWarning = el("p", "", "rx-period-note hc-caution", {role: "status"});
     const op = rxMenuButton("剤の操作");
@@ -437,7 +440,7 @@ function rxGrid(record, options = {}) {
       el("td", null, "rx-c-usagefield", {colSpan: 4},
         el("div", null, "rx-usage-layout",
           el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
-          el("div", null, "rx-instruction-meta", addDrug, supplements.panel, periodText)), rp.periodWarning),
+          el("div", null, "rx-instruction-meta", addDrug, supplements.panel, scheduleText, periodText)), countWarning, rp.periodWarning),
       el("td", null, "rx-c-op", op));
     const timings = Object.entries(RX_TIMINGS).map(([key, label]) =>
       el("label", null, "rx-timing", el("input", null, "", {type: "checkbox", name: "timing-" + key, checked: (schedule.timings || []).includes(key)}),
@@ -450,7 +453,7 @@ function rxGrid(record, options = {}) {
         el("fieldset", null, "rx-detail-group rx-timings", el("legend", "服用時点"), ...timings,
           el("div", null, "rx-frequency", rxLabeled("1日の回数", perDay), rxLabeled("間隔（日）", interval)), directions.code),
         el("fieldset", null, "rx-detail-group rx-period", el("legend", "服用期間"), rxLabeled("開始日", started), rxLabeled("終了日", ended), periodNote),
-        routeBox)));
+        routeBox), splitHint));
     detail.hidden = true;
     detail.id = "rx-rp-details-" + serial;
     toggle.setAttribute("aria-controls", detail.id);
@@ -470,6 +473,9 @@ function rxGrid(record, options = {}) {
     rp.inputs = {form, form_name: formName, usage, days, times, per_day: perDay, interval_days: interval, started_on: started,
       ended_on: ended, route, administration};
     rp.timingBoxes = timingBoxes;
+    // A conflicting manual count remains editable. It cannot change a fixed
+    // official frequency or make the other drugs' correct amounts look wrong.
+    rp.dailyCount = () => directions.selected()?.per_day || perDay.value;
     rp.relabel = () => {
       const name = "剤" + rp.number;
       const labels = {usage: "用法", days: "日数", times: "回数", form: "剤形", form_name: "剤形名", per_day: "1日の回数",
@@ -481,12 +487,27 @@ function rxGrid(record, options = {}) {
       supplements.relabel(name);
       // A drug's optional fields travel with it through a split, move, join or undo.
       for (const panel of rp.querySelectorAll(".rx-amount-row")) if (panel.drug.parentNode !== rp) panel.remove();
-      rowsOf(rp).forEach((row, index) => {
+      const drugs = rowsOf(rp);
+      splitHint.hidden = drugs.length < 2;
+      drugs.forEach((row, index) => {
         row.relabel(name, index + 1);
         if (row.nextElementSibling !== row.amountRow) row.after(row.amountRow);
       });
     };
     op.onclick = () => openRpMenu(rp, usage);
+    const showSchedule = () => {
+      const times = timingBoxes.filter(box => box.checked).map(box => box.name.slice(7));
+      const manual = !perDay.readOnly && perDay.value;
+      scheduleText.textContent = [rxTimings(times), manual && "1日" + manual + "回",
+        interval.value && "間隔 " + interval.value + "日"].filter(Boolean).join(" ／ ");
+    };
+    const showCounts = () => {
+      const prn = form.value === "2";
+      countWarning.textContent = prn && days.value ? "頓服です。「日分」を空にして「回分」を入力してください。" :
+        !prn && times.value ? "頓服の「回分」が残っています。回数を空にするか、剤形を確認してください。" : "";
+    };
+    for (const input of [...timingBoxes, interval]) input.addEventListener("input", showSchedule);
+    for (const input of [days, times]) input.addEventListener("input", showCounts);
     const applyKind = () => {
       const value = form.value;
       rp.kind = RX_EP_KINDS[value] || "";
@@ -498,7 +519,9 @@ function rxGrid(record, options = {}) {
       days.placeholder = value && value !== "1" && value !== "2" ? "任意" : "";
       routeBox.hidden = value !== "5" && !route.value && !administration.value.trim();
       formNameBox.hidden = value !== "9" && !formName.value.trim();
-      for (const row of rowsOf(rp)) row.showBasis(value, perDay.value);
+      showSchedule();
+      showCounts();
+      for (const row of rowsOf(rp)) row.showBasis(value, rp.dailyCount());
     };
     for (const input of [usage, perDay]) input.addEventListener("input", applyKind);
     form.addEventListener("input", () => {
@@ -1147,9 +1170,17 @@ function rxTablePages(form, grid, controls) {
     if (form.fitWorkspace) Promise.resolve().then(() => {
       if (closed || !form.isConnected || document.activeElement !== target) return;
       const room = parseFloat(form.style.getPropertyValue("--rx-room"));
-      if (!room || form.scrollHeight > room + 1) return;
+      if (!room) return;
       const panel = scroller(), edge = readingEdge(panel), viewport = globalThis.visualViewport;
       if (viewport && (viewport.offsetTop > edge || viewport.offsetTop + viewport.height < edge + room)) return;
+      // When a long caution pushes the grid below the bottom bar, reveal
+      // only the obscured part of the field, including after Tab from Next.
+      if (form.scrollHeight > room + 1) {
+        const box = target.getBoundingClientRect();
+        if (box.top < edge) panel.scrollTop += Math.floor(box.top - edge);
+        else if (box.bottom > edge + room) panel.scrollTop += Math.ceil(box.bottom - edge - room);
+        return;
+      }
       const moved = form.getBoundingClientRect().top - edge;
       if (Math.abs(moved) >= 1) panel.scrollTop += moved;
     });

@@ -70,7 +70,7 @@ function usagePresetsPanel(current, readPart = api) {
   const readError = el("div", null, "", {hidden: true});
   adder.hidden = true; review.hidden = true;
   const scopeNote = hc.officeWide ? "" : "「同じ記載」は、起動時に指定した部屋の患者の処方だけを数えます。";
-  box.append(el("p", "処方入力で番号やかなを使って公式の用法を検索できます。" + scopeNote, "hc-quiet"),
+  box.append(el("p", "処方入力で番号やかなを使って公式の用法を検索できます。番号を入力してEnterを押すと、正式名と剤形が一致する用法が1件だけなら確定します。" + scopeNote, "hc-quiet"),
     tools, file, importStatus, message, adder, review, readError, list);
   let data = null, showRemoved = false, editing = null, focusId = null, busy = false, syncReview = null;
   // The open correction is kept across redraws (a toggle, another row moved), so what is typed in it stays.
