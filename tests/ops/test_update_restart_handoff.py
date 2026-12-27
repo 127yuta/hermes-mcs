@@ -207,6 +207,96 @@ class RestartHandoff(unittest.TestCase):
     def test_final_restart_save_must_be_read_back(self):
         self.check_final_publication("silent")
 
+    def test_legacy_done_requires_an_applied_version_matching_head(self):
+        state = self.load()
+        self.marker.write_text("synthetic")
+        self.marker.chmod(0o600)
+        entry = state["applied"][-1]
+        for applied in ([], [{"command_id": "C1"}], [{**entry, "sha": OLD}]):
+            with self.subTest(applied=applied), patch.object(update_recovery, "_enqueue_notice") as notice, patch.object(
+                    self.tool.mcs_recovery_services, "_notify") as alert:
+                self.save({**state, "applied": applied})
+                before = Path(self.path).read_bytes()
+                self.assertEqual(update_recovery.recover_interrupted(), 2)
+                self.assertEqual(self.tool.recover(), 2)
+                self.assertEqual(Path(self.path).read_bytes(), before)
+                self.assertEqual(self.marker.read_text(), "synthetic")
+                self.assertFalse(self.manual.exists() or self.automatic.exists())
+                notice.assert_not_called()
+                alert.assert_not_called()
+        self.save(state)
+        with patch.object(update_recovery, "_head_sha", side_effect=update_apply.UpdateError("synthetic")):
+            self.assertEqual(update_recovery.recover_interrupted(), 2)
+        self.assertEqual(self.load(), state)
+        self.assertEqual(self.marker.read_text(), "synthetic")
+
+    def check_retry_save(self, watchdog, fault):
+        with patch.object(service, "request_restart", side_effect=OSError):
+            self.assertEqual(self.apply(), 1)
+        saved = self.load()
+        self.assertIn("standalone_restart", saved)
+        self.assertFalse(receipts.completion_pending(self.data))
+        save = update_journal.save_state
+
+        def publication(*args):
+            self.assertTrue(receipts.completion_pending(self.data))
+            state = args[-1]
+            if fault == "missing":
+                Path(self.path).unlink()
+            elif fault == "changed":
+                save(self.path, {**state, "executed": {}})
+            elif fault == "eio":
+                save(self.path, state)
+                raise OSError("synthetic final sync")
+            elif fault == "receipt":
+                save(self.path, state)
+                (self.root / receipts.COMPLETION_NAME).write_bytes(b"foreign")
+            elif fault == "lock":
+                save(self.path, state)
+                lock = self.data / "run.lock"
+                lock.unlink()
+                lock.touch(mode=0o600)
+            else:
+                self.assertEqual(fault, "unchanged")
+
+        if watchdog:
+            module, name, recover = self.tool.mcs_recovery_core, "_save_state", self.tool.recover
+        else:
+            module, name, recover = update_journal, "save_state", update_recovery.recover_interrupted
+        with patch.object(module, name, publication):
+            self.assertEqual(recover(), 1)
+        self.assertTrue(receipts.completion_pending(self.data))
+        issued = self.automatic.read_bytes()
+        self.assertEqual(update_recovery.recover_interrupted(), 2)
+        self.assertEqual(self.tool.recover(), 2)
+        self.assertEqual(self.automatic.read_bytes(), issued)
+        self.assertFalse(self.manual.exists())
+        self.assertEqual(Path(self.path).exists(), fault != "missing")
+        if fault == "receipt":
+            self.assertEqual((self.root / receipts.COMPLETION_NAME).read_bytes(), b"foreign")
+
+    def test_mixed_restart_helpers_wait_for_a_compatible_recovery(self):
+        pending = self.interrupt_apply()
+        self.assertFalse(self.tool.StandaloneRestart.resume(
+            pending, self.marker, NEW, self.fail, self.fail))
+        with patch.object(update_services, "_standalone_restart", object()):
+            self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertEqual(self.load(), pending)
+        self.assertFalse(self.automatic.exists() or self.manual.exists())
+        self.assertEqual(self.tool.recover(), 0)
+        self.assert_resumed(pending)
+
+    def test_both_retry_paths_keep_a_hold_on_uncertain_cleanup(self):
+        for watchdog in (True, False):
+            for fault in ("missing", "unchanged", "changed", "eio", "lock", "receipt"):
+                with self.subTest(watchdog=watchdog, fault=fault):
+                    case = RestartHandoff()
+                    try:
+                        case.setUp()
+                        case.check_retry_save(watchdog, fault)
+                    finally:
+                        case.doCleanups()
+
     def test_legacy_done_cannot_replace_a_spent_receipt(self):
         state = self.load()
         self.marker.write_text("synthetic")
@@ -337,6 +427,10 @@ class RestartHandoff(unittest.TestCase):
 
     def test_unverified_host_or_different_checkout_never_restarts(self):
         pending = self.interrupt_apply()
+        with patch.object(update_recovery, "_head_sha", side_effect=update_apply.UpdateError("synthetic")):
+            self.assertEqual(update_recovery.recover_interrupted(), 1)
+        self.assertEqual(self.load(), pending)
+        self.assertFalse(self.automatic.exists())
         self.head = OLD
         self.assertEqual(self.tool.recover(), 1)
         self.head = NEW

@@ -37,7 +37,8 @@ class RollbackPostcheck(unittest.TestCase):
         entry = {"sha": NEW, "prev_sha": OLD, "tag": "v1.5.2", "command_id": "C1", "schema_bump": False}
         state = {**update_journal.default_state(), "applied": [entry], "stages": [{"stage": "done"}]}
         update_journal.save_state(self.path, state)
-        self.assertEqual(self.tool.recover(), 0)
+        with patch.object(self.tool.mcs_recovery_core, "_head", lambda: NEW):
+            self.assertEqual(self.tool.recover(), 0)
         self.state = update_journal.load_state(self.path)
         self.receipt = self.state["executed"]["C1"].copy()
         self.assertEqual(self.receipt["postcheck"], "pending")

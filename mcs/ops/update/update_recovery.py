@@ -203,10 +203,19 @@ def _complete_done_bookkeeping(state: dict) -> int:
     if not _provider_recovery_ready():
         return 1
     applied = state.get("applied") or []
-    cid = (applied[-1] or {}).get("command_id") if applied else None
+    target = applied[-1].get("sha") if applied else None
+    try:
+        head = _head_sha() if target else None
+    except (UpdateError, OSError):
+        # The generic Git escalation would lift the marker on a mismatched checkout.
+        head = None
+    if not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target) or head != target:
+        print("適用履歴と現在の版を照合できません。更新記録を残し、管理者に確認してください。")
+        return 2
+    cid = applied[-1].get("command_id")
     if cid:
         _record_executed(state, cid, "applied")
-    pending_restart(state, applied[-1].get("sha") if applied else None)
+    pending_restart(state, target)
     journal_store.save_state(STATE_PATH, state)
     _rotate_homecare_copies()
     _remove_marker()
@@ -445,7 +454,11 @@ def recover_interrupted(if_stale: bool = False, *, _resume_provider_migration: b
             if not _provider_recovery_ready():
                 return 1
             if "standalone_restart" in state:
-                return resume_restart(state, _head_sha(), STATE_PATH)
+                try:
+                    head = _head_sha()
+                except (UpdateError, OSError):
+                    head = None  # Keep the request pending until the checkout can be measured.
+                return resume_restart(state, head, STATE_PATH, locks=(upd_fd, run_fd))
             _remove_marker()           # orphan marker — writer is dead
             return 0
         try:

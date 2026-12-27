@@ -148,13 +148,14 @@ def acknowledge_restart(state, path, requested, *, require_save=False):
     return 0
 
 
-def resume_restart(state, head, path):
-    if _standalone_restart is None:
+def resume_restart(state, head, path, *, locks):
+    if not hasattr(_standalone_restart, "_save_resumed"):
         _report("restart_request_failed", "standalone restart helper unavailable")
         return 1
     success = (_restart_runtime_mode() == "standalone"
-               and _standalone_restart.resume(state, MARKER_PATH, head, _standalone_status,
-                                              lambda done: journal_store.save_state(path, done)))
+               and _standalone_restart.resume(
+                   state, MARKER_PATH, head, _standalone_status, lambda done: journal_store.save_state(path, done),
+                   locks=locks, load=lambda: journal_store.load_state(path)))
     _standalone_restart.report(state, success, _report, _last_report())
     return 0 if success else 1
 

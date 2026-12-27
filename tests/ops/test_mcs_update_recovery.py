@@ -211,7 +211,7 @@ def test_recover_completes_done_bookkeeping(updater, tmp_path,
     monkeypatch.setattr(update_services, '_enqueue_notice', mcs_update._enqueue_notice)
     state = updater.journal_store.default_state()
     state["stages"] = [{"stage": "done", "at": time.time() - 100}]
-    state["applied"] = [{"tag": "v1.1.0", "sha": "b" * 40,
+    state["applied"] = [{"tag": "v1.1.0", "sha": _git(repo, "rev-parse", "HEAD").stdout.strip(),
                          "prev_sha": "a" * 40, "command_id": "cid-9",
                          "at": time.time()}]
     updater.journal_store.save_state(updater.STATE_PATH, state)

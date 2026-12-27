@@ -20,7 +20,7 @@ SQLite が必要で、このツール自身は版を確かめないため、標�
 復旧を保留した場合は理由を表示し、同じ保留は復旧結果の記録に一度だけ残します。
 定期監視で更新記録が新しい間の提供元設定と導入設定の移行による保留と、
 導入先フォルダーを確認できない場合の保留は記録しません。
-在宅台帳に対応する版の確認だけで復旧を止めた場合も、理由は端末にだけ表示します。
+更新の完了や在宅台帳に対応する版を確認できない場合も、理由は端末にだけ表示します。
 問題を調べるときは、まず --status と復旧結果の記録を確認してください。
 """
 import ast as ast
@@ -1038,10 +1038,76 @@ class StandaloneRestart:
                 and type(pending.get("at")) in (int, float) and 0 < pending["at"] <= time.time() + 2
                 and cls._receipt(state, pending.get("sha"), pending.get("rollback_tag")) == pending["at"])
 
+    @staticmethod
+    def _save_resumed(state, data, locks, load, save):
+        """Fence the last save after a retry, even when the journal disappears."""
+        def encode(value):
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("ascii")
+
+        with ExitStack() as stack:
+            root = _RecoveryRoot(data.parent)
+            stack.callback(root.close)
+            directory = os.open(data.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root.fd)
+            stack.callback(os.close, directory)
+            info = os.fstat(directory)
+
+            def check_owner():
+                root.check()
+                if (info.st_uid != os.getuid() or info.st_mode & 0o022
+                        or _root_identity(info) != _root_identity(data.stat(follow_symlinks=False))):
+                    raise ValueError("restart_directory_changed")
+                for name, lock in zip(("update.lock", "run.lock"), locks, strict=True):
+                    current = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, os.fstat(lock)):
+                        raise ValueError("restart_lock_changed")
+
+            check_owner()
+            original = encode(state)
+            receipt = ".update-completion.pending"
+            body = encode({"v": 1, "kind": "update-completion", "phase": "restart",
+                           "operation": uuid.uuid4().hex, "start_digest": hashlib.sha256(original).hexdigest(),
+                           "root": list(root.target[:2]), "data": [info.st_dev, info.st_ino]}) + b"\n"
+            fd = os.open(receipt, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=root.fd)
+            stack.callback(os.close, fd)
+            if os.write(fd, body) != len(body):
+                raise OSError("restart_receipt_incomplete")
+            os.fsync(fd)
+            os.fsync(root.fd)
+
+            def verify():
+                check_owner()
+                current = os.stat(receipt, dir_fd=root.fd, follow_symlinks=False)
+                if (not os.path.samestat(current, os.fstat(fd)) or current.st_nlink != 1
+                        or current.st_uid != os.getuid() or stat.S_IMODE(current.st_mode) != 0o600
+                        or os.pread(fd, len(body) + 1, 0) != body):
+                    raise ValueError("restart_receipt_changed")
+
+            def finish():
+                verify()
+                os.unlink(receipt, dir_fd=root.fd)
+                os.fsync(root.fd)
+
+            if encode(load()) != original:
+                raise ValueError("restart_journal_changed")
+            verify()
+            cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+            expected = encode(cleaned)
+            try:
+                save(cleaned)
+            except KeyboardInterrupt:
+                # A still-intact reservation can resume without republishing its request.
+                if encode(load()) == original:
+                    finish()
+                raise
+            # Compare the published fields without filling absent keys with defaults.
+            if encode(_strict_json(_read_regular_bytes(data / "update_state.json"))) != expected:
+                raise ValueError("restart_journal_unconfirmed")
+            finish()
+
     @classmethod
-    def resume(cls, state, marker, head, status, save):
-        """Under both updater locks, finish only the request, never the saved operation again."""
-        if not cls.committed(state):
+    def resume(cls, state, marker, head, status, save, *, locks=None, load=None):
+        """An older launcher cannot prove its locks. Leave the reservation for a compatible recovery."""
+        if locks is None or load is None or not cls.committed(state):
             return False
         pending = state["standalone_restart"]
         live = status()
@@ -1064,9 +1130,9 @@ class StandaloneRestart:
                         or live["update_marker"] is not None or live["restart_reservation"] is not None
                         or os.path.lexists(marker) or not cls._publish(Path(marker).parent, expected)):
                     return False
-            save({k: v for k, v in state.items() if k != "standalone_restart"})
+            cls._save_resumed(state, Path(marker).parent, locks, load, save)
             return True
-        except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        except (_RecoveryRootChanged, OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError):
             return False
 
     @staticmethod
@@ -1196,6 +1262,7 @@ def _recover_legacy(if_stale=False):
             return 2                        # an editor is publishing — retry
         mcs_recovery_core._check_recovery_root()
         if _completion_pending():
+            record = False
             return _hold("update_completion_hold", 2, record=False)
         state = mcs_recovery_core._load_state()               # fresh view under the locks
         record = not (if_stale and _journal_fresh(state))
@@ -1299,8 +1366,10 @@ def _recover_legacy(if_stale=False):
                 success = (mcs_recovery_core._runtime_mode() == "standalone"
                            and mcs_recovery_core._awaiting_consent() is None
                            and mcs_recovery_core._unreconciled_restore() is None
-                           and StandaloneRestart.resume(state, mcs_recovery_core.MARKER_PATH, mcs_recovery_core._head(),
-                                                        mcs_recovery_services._standalone_status, mcs_recovery_core._save_state))
+                           and StandaloneRestart.resume(
+                               state, mcs_recovery_core.MARKER_PATH, mcs_recovery_core._head(),
+                               mcs_recovery_services._standalone_status, mcs_recovery_core._save_state,
+                               locks=(upd_fd, run_fd), load=mcs_recovery_core._load_state))
                 StandaloneRestart.report(state, success, mcs_recovery_core._report, mcs_recovery_core._last_report())
                 return 0 if success else 1
             mcs_recovery_core._remove_marker()                # orphan — writer is dead
@@ -1448,15 +1517,19 @@ def _recover_legacy(if_stale=False):
             return _finish(state, "merge_aborted", removed)
         if "done" in stages and not applying:
             applied = state.get("applied") or []
-            cid = (applied[-1] or {}).get("command_id") \
-                if applied else None
+            target = applied[-1].get("sha") if applied else None
+            if (not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
+                    or mcs_recovery_core._head() != target):
+                record = False
+                return _hold("update_completion_hold", 2, record=False)
+            cid = applied[-1].get("command_id")
             if cid:
                 state.setdefault("executed", {})[cid] = {
                     "result": "applied", "at": time.time(),
                     # verified later by the main tree's daily check (the
                     # recovery tool itself stays verification-free on purpose)
                     "postcheck": "pending"}
-            _pending_restart(state, applied[-1].get("sha") if applied else None)
+            _pending_restart(state, target)
             mcs_recovery_core._save_state(state)
             mcs_recovery_core._remove_marker()
             mcs_recovery_core._report("resumed_done", "completed bookkeeping after crash")

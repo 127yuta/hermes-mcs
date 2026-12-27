@@ -66,6 +66,8 @@ def test_what_the_updater_says_about_the_care_board_reaches_the_reader_in_fixed_
     assert _render({'notice_code': 'rolled_back', 'text': 'ケアボードを起動できませんでした'}) == text
     alone = _render({'notice_code': 'care_board_down', 'text': CARE_BOARD_DOWN})
     assert alone.count('まちそいを起動できませんでした') == 1 and '補足: ' not in alone
+    assert '影響: まちそいを開けません。' in alone and 'mcs setup services' in alone
+    assert '処理は終わりました' not in alone and 'MCS-UPD-CARE-BOARD-DOWN' in alone
     lost = _render({'notice_code': 'aborted', 'text': f'在宅の記録は更新前の状態に戻せませんでした（{_PRIVATE}）'})
     assert '補足: 在宅の記録は更新前の状態に戻せませんでした。' in lost and _PRIVATE not in lost
 
