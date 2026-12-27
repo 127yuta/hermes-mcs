@@ -1,6 +1,7 @@
 """Persist bounded extraction failures and source-bound work leases."""
 import contextlib
 import json
+import math
 import os
 import sqlite3
 import time
@@ -13,6 +14,7 @@ from clinical_chunking import PLAN_VERSION
 import local_llm
 from llm_retry import CONGESTION_RETRY_S, congestion_exemption, exemption_count_select
 import mcs_util
+import mcs_queries
 from mcs_queries import (current_extract_pred,
                          json_or_null)
 from mcs_util import loads_dict
@@ -42,9 +44,13 @@ from extract_llm_provider import (
 )
 from extract_llm_qc import (
     _AUTO_RETRY_SQL,
+    _retry_budget_sql,
     _prior_extract,
 )
 from extract_llm_selection import (
+    _read_artifact_cursor,
+    _retry_due_sql,
+    _write_artifact_cursor,
     _selection_sql,
     cloud_lane_sql,
 )
@@ -180,20 +186,394 @@ def _fail_tx(ledger, r, attempts: int, auto_retry: int = 0, *, scoped_cleanup=Fa
     return False
 
 
-def _exhausted_error_rows() -> str:
-    """FROM/WHERE of revive_failed: exhausted current-version error rows past the cooldown.
+def _revival_source_sql() -> str:
+    """Use the same source scope for selection, conditional update and verification."""
+    # Preserve old records without a body hash. A recorded hash must still match.
+    safe = json_or_null("artifacts.meta")
+    return ("EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
+            "AND (artifacts.project_id IS NULL OR "
+            "(typeof(artifacts.project_id)='integer' AND artifacts.project_id=m.project_id)) "
+            f"AND {mcs_queries.ELIGIBLE_MESSAGE} "
+            f"AND (json_type({safe},'$.hash') IS NULL OR json_extract({safe},'$.hash')=m.content_hash))")
 
-    The caller appends its comparison against the per-input revival cap."""
-    return ("FROM artifacts WHERE kind=? "
-            "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-            "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id)) "
-            "AND typeof(content)='text' AND length(content)<=262144 "
-            "AND (model IS NULL OR (typeof(model)='text' AND length(model)<=32768)) "
-            "AND " + inference.current_meta_pred("meta", target=_INFERENCE_VERSION) + " AND json_valid(meta) AND json_extract(meta,'$.error')=1 "
-            "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
-            "AND COALESCE(json_extract(meta,'$.extract_version'),0)=? "
-            "AND COALESCE(json_extract(meta,'$.attempts'),0)>=5 "
-            "AND created_at<=? AND " + _AUTO_RETRY_SQL)
+
+def _revival_error_sql():
+    """Current failures, including rows that are waiting or not yet exhausted."""
+    return (f"CASE WHEN json_extract({json_or_null('meta')},'$.error')=1 THEN "
+            "COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
+            f"AND json_extract(meta,'$.extract_version')={EXTRACT_VERSION} "
+            f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
+            f"AND {_revival_source_sql()} END")
+
+
+class _RevivalDeadline(Exception):
+    """A voluntary stop. Never commit a partly updated body or its checkpoint."""
+
+
+def _check_revival_time(deadline):
+    if time.monotonic() >= deadline:
+        raise _RevivalDeadline()
+
+
+def _revival_metadata(raw, created, now):
+    """Apply the same cooldown and sibling backoff before selection and before writing."""
+    if created is None or not math.isfinite(created):
+        return None, False
+    try:
+        meta = mcs_util.strict_json(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None, False
+    count, attempts = meta.get("auto_retry", 0), meta.get("attempts", 0)
+    if type(count) is not int or count < 0 or type(attempts) is not int or attempts < 0:
+        return None, False
+    # Exhausted rows receive a new next_try. Untouched siblings keep theirs.
+    due = meta.get("next_try")
+    ready = created <= now - REVIVE_COOLDOWN_S
+    if attempts < 5 and "hash" in meta and due is not None:
+        if type(due) not in (int, float):
+            return None, False
+        ready = ready and due <= now
+    return meta, ready
+
+
+def _revival_group(db, mid, size, now, encoding, deadline):
+    """Preflight the planned update and retain costs and counts without the payload."""
+    before = time.monotonic()
+    rows = _revival_snapshot(db, mid, encoding, deadline)
+    read_cost = time.monotonic() - before
+    plan = _plan_revival(rows, now, encoding, deadline)
+    if plan is None:
+        return None
+    preferred, capped, updates = plan
+    return size, preferred, capped, len(updates), read_cost
+
+
+def _revival_window(db, now, after, highwater, *, deadline=math.inf, write_deadline=None,
+                    tail=False, limit=32768, history_limit=256):
+    """Bound both the raw walk and sibling lookups before assigning candidate slots."""
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
+    _check_revival_time(deadline)
+    # A tail follows exactly one raw row, one history probe and one candidate.
+    # Reserve a full history for that probe even when it was shorter.
+    slots = REVIVE_MAX * 4 - int(tail)
+    limit -= int(tail)
+    resume = after + 1 if highwater and not tail else None
+    if not highwater:
+        highwater = db.execute(
+            f"SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind='{KIND}'").fetchone()[0]
+    _check_revival_time(deadline)
+    # Reserve the same number of raw sibling probes as the former 120 fixed
+    # lookups. A small history leaves room to look past more capped posts.
+    remaining = slots * (history_limit + 1)
+    decisions, candidates = {}, {}
+    skipped = 0
+    with contextlib.closing(db.execute(
+            "SELECT artifact_id, CASE WHEN typeof(message_id)='integer' THEN message_id END, "
+            "CASE WHEN created_at<=? AND typeof(message_id)='integer' "
+            "AND typeof(meta)='text' AND octet_length(meta)<=131072 THEN CASE "
+            f"WHEN {_revival_error_sql()} THEN CASE "
+            "WHEN json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
+            "THEN CASE WHEN json_type(meta,'$.hash') IS NULL THEN 'legacy' ELSE 'current' END END END END "
+            f"FROM artifacts WHERE kind='{KIND}' "
+            "AND artifact_id>? AND artifact_id<=? ORDER BY artifact_id LIMIT ?",
+            (now - REVIVE_COOLDOWN_S, after, highwater, limit))) as cursor:
+        for aid, mid, source in cursor:
+            if time.monotonic() >= deadline:
+                break
+            if source is None:
+                after = aid
+                continue
+            if mid not in decisions:
+                # Keep one lookahead row to distinguish a complete group
+                # from a truncated one. Resume BEFORE an undecided row.
+                bound = min(history_limit, remaining - 1)
+                if bound < 1:
+                    break
+                size = db.execute(_revival_history_sql(limit=bound), (mid,)).fetchone()
+                remaining -= size[0] if size else bound + 1
+                if size is None and bound < history_limit:
+                    break
+                try:
+                    _check_revival_time(deadline)
+                    decisions[mid] = _revival_group(db, mid, size[0], now, encoding, deadline) if size else None
+                    _check_revival_time(deadline)
+                except _RevivalDeadline:
+                    break
+            after = aid
+            decision = decisions[mid]
+            if decision is None:
+                continue
+            count, preferred, capped, needed, read_cost = decision
+            if source != preferred:
+                continue
+            if capped:
+                skipped += 1
+                continue
+            candidates.setdefault(mid, (count > 1, aid, mid, needed, read_cost))
+            # On resume, finish the pending head before any later snapshot.
+            # Even on a new sweep, stop scanning if this candidate needs
+            # part of the scan time for the two remaining reads.
+            if (aid == resume or len(candidates) >= slots or
+                    (write_deadline is not None and 2 * read_cost >= write_deadline - deadline)):
+                break
+    # The captured high-water row might have been removed since the previous visit.
+    if after < highwater and time.monotonic() < deadline and not db.execute(
+            f"SELECT 1 FROM artifacts WHERE kind='{KIND}' AND artifact_id>? AND artifact_id<=? LIMIT 1",
+            (after, highwater)).fetchone():
+        after = highwater
+    # Singletons can use residual space. Among larger histories, avoid
+    # repeatedly postponing the first undecided post behind smaller ones.
+    groups = [(needed, aid, mid, cost) for _, aid, mid, needed, cost in sorted(candidates.values())]
+    return groups, after, highwater, skipped
+
+
+def _revival_history_sql(*, limit=256):
+    """Count a raw index prefix before any JSON work. No result means hold the whole post."""
+    return ("SELECT COUNT(*) FROM artifacts WHERE artifact_id IN "
+            f"(SELECT artifact_id FROM artifacts WHERE kind='{KIND}' AND message_id=? LIMIT {limit + 1}) "
+            f"HAVING COUNT(*)<={limit} AND COALESCE(MAX(octet_length(meta)),0)<=131072")
+
+
+def _revival_snapshot(db, mid, encoding, deadline):
+    """Prefer exact body matches. Only fall back to hashless history when no such failure exists."""
+    # Bind the indexed lookup to a size check in the SAME statement, also inside
+    # the write transaction before the worker's retry aggregates are evaluated.
+    rows = db.execute(
+        "SELECT artifact_id,project_id,CASE WHEN typeof(created_at) IN ('real','integer') THEN created_at END, "
+        "CASE WHEN typeof(content)='text' AND octet_length(content)<=1048576 THEN CAST(content AS BLOB) END, "
+        "CASE WHEN typeof(model)='text' AND octet_length(model)<=131072 THEN CAST(model AS BLOB) END, "
+        f"CASE WHEN typeof(meta)='text' AND {_AUTO_RETRY_SQL}>=0 "
+        "AND (model IS NULL OR (typeof(model)='text' AND octet_length(model)<=131072)) "
+        "THEN CAST(meta AS BLOB) END, json_type(meta,'$.hash') IS NULL AS legacy "
+        f"FROM artifacts WHERE kind=? AND message_id=CASE WHEN ({_revival_history_sql()})>0 THEN ? END "
+        f"AND {_revival_error_sql()} ORDER BY legacy, artifact_id LIMIT ?", (KIND, mid, mid, REVIVE_MAX + 1))
+    snapshot = []
+    try:
+        for aid, pid, created, content, model, raw, legacy in rows:
+            _check_revival_time(deadline)
+            if not snapshot:
+                first_legacy = legacy
+            elif legacy != first_legacy:
+                break
+            if created is None or content is None or raw is None:
+                return []
+            snapshot.append((aid, pid, created, content.decode(encoding),
+                             None if model is None else model.decode(encoding), raw.decode(encoding)))
+    except UnicodeDecodeError:
+        return []
+    return snapshot
+
+
+def _plan_revival(rows, now, encoding, deadline):
+    """Validate every sibling before declaring a cap or spending a candidate slot."""
+    if not rows or len(rows) > REVIVE_MAX:
+        return None
+    exhausted, spent, ready = {}, 0, True
+    try:
+        for aid, _pid, created, content, model, raw in rows:
+            if len(content) > 262144 or (model is not None and len(model) > 32768):
+                return None
+            _check_revival_time(deadline)
+            meta, due = _revival_metadata(raw, created, now)
+            if meta is None:
+                return None
+            preferred = "current" if "hash" in meta else "legacy"
+            ready = ready and due
+            spent = max(spent, meta.get("auto_retry", 0))
+            if meta.get("attempts", 0) >= 5:
+                exhausted[aid] = meta
+        # A waiting sibling can still prove that the body reached its cap.
+        if spent >= REVIVE_PER_INPUT:
+            return preferred, True, {}
+        if not ready or not exhausted:
+            return None
+        updates = {}
+        for aid, meta in exhausted.items():
+            _check_revival_time(deadline)
+            meta.update(attempts=4, next_try=now, auto_retry=spent + 1)
+            updates[aid] = json.dumps(meta, ensure_ascii=False)
+            if len(updates[aid].encode(encoding)) > 131072:
+                return None
+        return preferred, False, updates
+    except (ValueError, TypeError, RecursionError):
+        return None
+
+
+def _revive_body(db, mid, rows, updates, now, encoding, deadline):
+    """Atomically re-open every blocking row, or none when the worker would still be blocked."""
+    with db:
+        if not _writer_current(full=True):
+            return 0
+        witness = ("kind=? AND message_id=? AND project_id IS ? "
+                   "AND created_at IS ? AND content IS ? AND model IS ? AND meta IS ? "
+                   "AND CASE WHEN octet_length(meta)<=131072 THEN " + _revival_source_sql() + " END")
+        expected = []
+        for aid, pid, created, content, model, raw in rows:
+            _check_revival_time(deadline)
+            updated = updates.get(aid, raw)
+            expected.append((aid, pid, created, content, model, updated))
+            if aid not in updates:
+                continue
+            # A writer may have appended history after planning. Guard the first
+            # write itself, then verify all siblings again before committing.
+            cur = db.execute("UPDATE artifacts SET meta=? WHERE artifact_id=? AND "
+                             f"CASE WHEN ({_revival_history_sql()})>0 THEN {witness} END",
+                             (updated, aid, mid, KIND, mid, pid, created, content, model, raw))
+            _check_revival_time(deadline)
+            if cur.rowcount != 1:
+                db.rollback()
+                return 0
+        # Recheck even non-exhausted siblings: an inserted/capped row must
+        # neither consume this body's last revival nor count as progress.
+        if _revival_snapshot(db, mid, encoding, deadline) != expected:
+            # A race on an untouched sibling is a no-op. A write that failed
+            # its own postcondition is still a hard integrity failure.
+            for aid, pid, created, content, model, updated in expected:
+                _check_revival_time(deadline)
+                if aid in updates and not db.execute(
+                        "SELECT 1 FROM artifacts WHERE artifact_id=? AND " + witness,
+                        (aid, KIND, mid, pid, created, content, model, updated)).fetchone():
+                    raise RuntimeError("extract_revive_unverified")
+            db.rollback()
+            return 0
+        _check_revival_time(deadline)
+        if not db.execute(
+                f"SELECT 1 FROM messages m WHERE m.message_id=? AND ({_retry_budget_sql()}) "
+                f"AND {_retry_due_sql()}", (mid, now)).fetchone() or not _writer_current(full=True):
+            db.rollback()
+            return 0
+        _check_revival_time(deadline)
+    return len(updates)
+
+
+def revive_failed(ledger, now: float | None = None, *, started: float | None = None) -> dict:
+    """Re-open exhausted current-version error rows for one more try."""
+    start = time.monotonic() if started is None else started
+    now = time.time() if now is None else now
+    out = {"revived": 0, "skipped_cap": 0}
+    db = ledger.db
+    if db.in_transaction or not _writer_current():
+        return out
+    # Stay below the resident writer's 3s reacquisition wait. A borrowed
+    # connection may have its own progress handler: never replace it.
+    previous_wait = db.execute("PRAGMA busy_timeout").fetchone()[0]
+    try:
+        if previous_wait > 100:
+            db.execute("PRAGMA busy_timeout=100")
+        _revival_pass(db, now, out, start + 1.0, start + 1.85, start + 2.0)
+    except _RevivalDeadline:
+        # No new checkpoint. Successfully committed rows are no longer exhausted.
+        pass
+    except sqlite3.OperationalError as exc:
+        if (previous_wait <= 100 or
+                getattr(exc, "sqlite_errorcode", 0) & 255 not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+            raise
+    finally:
+        if previous_wait > 100:
+            db.execute(f"PRAGMA busy_timeout={previous_wait}")
+    return out
+
+
+def _defer_revival_head(db, after, highwater, finish):
+    """Defer only the leading run of one post until the next sweep, without reading its JSON."""
+    head = None
+    with contextlib.closing(db.execute(
+            "SELECT artifact_id, CASE WHEN typeof(message_id)='integer' THEN message_id END "
+            f"FROM artifacts WHERE kind='{KIND}' AND artifact_id>? AND artifact_id<=? "
+            "ORDER BY artifact_id LIMIT 256", (after, highwater))) as rows:
+        for aid, mid in rows:
+            _check_revival_time(finish)
+            if mid is None or (head is not None and mid != head):
+                break
+            head, after = mid, aid
+    return after
+
+
+def _revival_batch(db, now, out, after, highwater, scan_deadline, write_deadline, *, tail):
+    """Close the read transaction before confirming each selected body."""
+    _check_revival_time(scan_deadline)
+    resume = after + 1 if highwater and not tail else None
+    with db:
+        db.execute("BEGIN")
+        groups, after, highwater, skipped = _revival_window(
+            db, now, after, highwater, deadline=scan_deadline, write_deadline=write_deadline, tail=tail)
+    out["skipped_cap"] += skipped
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
+    deferred = False
+    for index, (needed, first, mid, read_cost) in enumerate(groups):
+        try:
+            _check_revival_time(write_deadline)
+            # Use the estimate only to defer. A fresh plan still governs
+            # every write, including growth since the scan transaction.
+            if out["revived"] + needed > REVIVE_MAX:
+                after = min(after, first - 1)
+                continue
+            # Budget for the same snapshot before and after the write.
+            # Do not start an expensive transaction at the expense of its checkpoint.
+            if time.monotonic() + 2 * read_cost >= write_deadline:
+                deferred = True
+                after = min(after, first - 1)
+                continue
+            if not _writer_current(full=True):
+                return
+            _check_revival_time(write_deadline)
+            rows = _revival_snapshot(db, mid, encoding, write_deadline)
+            plan = _plan_revival(rows, now, encoding, write_deadline)
+            _check_revival_time(write_deadline)
+            if plan is None:
+                continue
+            _, capped, updates = plan
+            if capped or first not in updates:
+                continue
+            if out["revived"] + len(updates) > REVIVE_MAX:
+                after = min(after, first - 1)
+                continue
+            out["revived"] += _revive_body(db, mid, rows, updates, now, encoding, write_deadline)
+        except _RevivalDeadline:
+            # Singletons were processed first. An earlier multi-row post
+            # may still be pending even when the current ID is larger.
+            after = min(after, min(aid for _, aid, _, _ in groups[index:]) - 1)
+            deferred = True
+            break
+    # Only the one-row resume can split the sweep. Budget at least the
+    # observed read time before starting a second scan in the same pass.
+    more = (after == resume and after < highwater and len(groups) == 1
+            and groups[0][1] == resume and out["revived"] > 0
+            and time.monotonic() + groups[0][3] < scan_deadline)
+    return after, highwater, deferred, more
+
+
+def _revival_pass(db, now, out, scan_deadline, write_deadline, finish):
+    """Reserve separate time for writes and the last fully classified scan position."""
+    _check_revival_time(scan_deadline)
+    cursor_kind = "extract_retry_scan"
+    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
+    previous = after, highwater
+    for tail in (False, True):
+        result = _revival_batch(db, now, out, after, highwater, scan_deadline, write_deadline, tail=tail)
+        if result is None:
+            return
+        after, highwater, deferred, more = result
+        if not more:
+            break
+    # Retry an interrupted position first. If the same fixed sweep stalls
+    # again, give later posts a turn. Resetting the sweep revisits this one.
+    if (not out["revived"] and after < highwater and (after, highwater) == previous
+            and (deferred or time.monotonic() >= scan_deadline)):
+        _check_revival_time(finish)
+        after = _defer_revival_head(db, after, highwater, finish)
+    if after >= highwater:
+        after = highwater = 0
+    if exists or highwater:
+        with db:
+            _check_revival_time(finish)
+            if _writer_current(full=True):
+                payload = json.dumps({"version": 1, "cursor": after, "highwater": highwater})
+                _check_revival_time(finish)
+                _write_artifact_cursor(db, cursor_kind, exists, old, payload)
+                if not _writer_current(full=True):
+                    db.rollback()
+                _check_revival_time(finish)
 
 
 def _current_error_rows(safe: str) -> str:
@@ -204,64 +584,6 @@ def _current_error_rows(safe: str) -> str:
             + f" AND json_extract({safe},'$.error')=1 "
             f"AND COALESCE(json_extract({safe},'$.extract_version'),0)=? "
             f"AND json_extract({safe},'$.hash')=?")
-
-
-def revive_failed(ledger, now: float | None = None) -> dict:
-    """Re-open exhausted current-version error rows for one more try."""
-    now = time.time() if now is None else now
-    out = {"revived": 0, "skipped_cap": 0}
-    if not _writer_current():
-        return out
-    # capped rows are excluded BEFORE the LIMIT — selecting them first
-    # let a capped prefix starve every eligible row behind it
-    rows = ledger.db.execute(
-        "SELECT artifact_id,meta,kind,project_id,message_id,created_at,content,model "
-        + _exhausted_error_rows() + "<? ORDER BY created_at LIMIT ?",
-        (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
-         REVIVE_PER_INPUT, REVIVE_MAX * 4)).fetchall()
-    out["skipped_cap"] = ledger.db.execute(
-        "SELECT COUNT(*) " + _exhausted_error_rows() + ">=?",
-        (KIND, EXTRACT_VERSION, now - REVIVE_COOLDOWN_S,
-         REVIVE_PER_INPUT)).fetchone()[0]
-    for row in rows:
-        if out["revived"] >= REVIVE_MAX:
-            break
-        try:
-            meta = json.loads(row["meta"])
-        except (ValueError, TypeError, RecursionError):
-            continue
-        n = meta.get("auto_retry")
-        n = n if type(n) is int and n >= 0 else 0
-        if n >= REVIVE_PER_INPUT:
-            out["skipped_cap"] += 1
-            continue
-        meta.update({"attempts": 4, "next_try": now, "auto_retry": n + 1})
-        updated_meta = json.dumps(meta, ensure_ascii=False)
-        with ledger.db:
-            if not _writer_current(full=True):
-                ledger.db.rollback()
-                return out
-            cur = ledger.db.execute(
-                "UPDATE artifacts SET meta=? WHERE artifact_id=? AND meta=? AND kind IS ? "
-                "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))",
-                (updated_meta, row["artifact_id"], row["meta"], row["kind"], row["project_id"],
-                 row["message_id"], row["created_at"], row["content"], row["model"]))
-            if cur.rowcount and ledger.db.execute(
-                "SELECT 1 FROM artifacts WHERE artifact_id=? AND meta IS ? AND kind IS ? "
-                "AND project_id IS ? AND message_id IS ? AND created_at IS ? AND content IS ? AND model IS ? "
-                "AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=artifacts.message_id "
-                "AND (artifacts.project_id IS NULL OR artifacts.project_id=m.project_id))",
-                (row["artifact_id"], updated_meta, row["kind"], row["project_id"],
-                 row["message_id"], row["created_at"], row["content"], row["model"])).fetchone() is None:
-                raise RuntimeError("extract_revive_unverified")
-            if not _writer_current(full=True):
-                ledger.db.rollback()
-                return out
-        # Another drainer/revival may have changed or removed the snapshot.
-        out["revived"] += cur.rowcount
-    return out
 
 
 def _error_congestion_exemptions(ledger, mid: int, content_hash) -> int:

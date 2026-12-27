@@ -10,6 +10,7 @@ import extract_llm_source_contract
 import extract_llm_store
 import json
 import os
+import sqlite3
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -134,13 +135,18 @@ def test_run_pending_returns_existing_carry_while_writer_is_blocked(root, monkey
 
 def test_revive_cli_keeps_lock_through_constructor_work_and_close(root, monkeypatch, capsys):
     events = []
+    clock = SimpleNamespace(value=1.0)
+    monkeypatch.setattr(extract_llm_resident, 'time', SimpleNamespace(monotonic=lambda: clock.value))
     def locked_event(name):
         assert writer_lock.acquire_run_lock() is None
         events.append(name)
-    def construct(_):
+    def construct(_, *, busy_timeout_ms):
+        assert busy_timeout_ms == 200
+        clock.value += 0.5
         locked_event('construct')
         return SimpleNamespace(close=lambda: locked_event('close'))
-    def revive(_):
+    def revive(_, *, started):
+        assert started == 1.0 and clock.value == 1.5
         locked_event('revive')
         return {'revived': 0, 'skipped_cap': 0}
     monkeypatch.setattr(extract_llm, 'Ledger', construct)
@@ -154,6 +160,51 @@ def test_revive_cli_keeps_lock_through_constructor_work_and_close(root, monkeypa
     fd = writer_lock.acquire_run_lock()
     assert fd is not None
     os.close(fd)
+
+
+def test_revive_cli_releases_run_lock_on_busy_ledger_and_retries_once(root, monkeypatch, capsys):
+    from contextlib import closing
+    from extract_testkit import _message
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+
+    path = str(root / "synthetic.db")
+    monkeypatch.setattr(extract_llm_resident, "DB", path)
+    monkeypatch.setattr(extract_llm.sys, "argv", ["extract_llm", "--revive-failed"])
+    with closing(extract_llm.Ledger(path)) as led:
+        led.save_messages([_message(mid=1, project_id=1)])
+        led.artifact_add(extract_llm.KIND, "{}", project_id=1, message_id=1,
+                         meta={VERSION_KEY: CURRENT_VERSION, "extract_version": extract_llm.EXTRACT_VERSION,
+                               "error": 1, "attempts": 5})
+        with led.db:
+            led.db.execute("UPDATE artifacts SET created_at=0")
+        led.db.execute("BEGIN IMMEDIATE")
+        try:
+            assert extract_llm.main() == 1
+            assert json.loads(capsys.readouterr().out) == {
+                "ok": False, "error": "writer_unavailable",
+                "writer_reason": "startup_deadline_reached", "writer_stage": "ledger_startup",
+            }
+            fd = writer_lock.acquire_run_lock()
+            assert fd is not None
+            os.close(fd)
+            assert led.db.in_transaction
+            assert led.db.execute("SELECT json_extract(meta,'$.attempts') FROM artifacts").fetchone()[0] == 5
+        finally:
+            led.db.rollback()
+        for expected in (1, 0):
+            assert extract_llm.main() == 0
+            assert json.loads(capsys.readouterr().out)["revived"] == expected
+        assert led.db.execute("SELECT json_extract(meta,'$.auto_retry') FROM artifacts").fetchone()[0] == 1
+
+
+def test_revive_cli_does_not_mask_other_sqlite_errors(root, monkeypatch):
+    def broken(_, *, busy_timeout_ms):
+        raise sqlite3.OperationalError("synthetic non-busy failure")
+
+    monkeypatch.setattr(extract_llm_resident, "Ledger", broken)
+    monkeypatch.setattr(extract_llm.sys, "argv", ["extract_llm", "--revive-failed"])
+    with pytest.raises(sqlite3.OperationalError, match="synthetic non-busy failure"):
+        extract_llm.main()
 
 
 @pytest.mark.parametrize('phase', ['selected', 'updating'])
