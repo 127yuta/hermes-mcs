@@ -81,7 +81,9 @@ REVIEWED = {
     # Medication action binding also runs only on clinical rows. The shared
     # state-day order and the overview selection inputs have not changed.
     # The dependency-loss read only steers SQLite to another index: same rows in artifact order.
-    'summary': {1: 'f190aabb815ac1b910972ce9b46662570568e69a61b68cd887e0f2b115a49ed8'},
+    # The latest linked summary is now found once per karte. Superseded comments
+    # use the same patient linkage, artifact order and checks, including empty heads.
+    'summary': {1: 'fa55880e0c17e8df03c46cc45ad4f1baf653341b9f3dbf42fbc2c6fab7b0dca8'},
 }
 
 

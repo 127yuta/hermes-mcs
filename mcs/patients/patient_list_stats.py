@@ -72,5 +72,5 @@ def projects_missing_current_rows(db, digest):
         "FROM artifacts a LEFT JOIN patient_list_stats s "
         "ON s.project_id=a.project_id AND s.rollup_artifact_id=a.artifact_id AND s.schema_version=? AND s.settings_digest=? "
         "WHERE a.kind='patient_rollup' AND " + inference.current_meta_pred("a.meta") +
-        " ORDER BY latest IS NULL,latest DESC,a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
+        " ORDER BY latest DESC,a.project_id", (time.time(), SCHEMA_VERSION, digest)).fetchall()
     return [row[0] for row in rows if not row[1]]
