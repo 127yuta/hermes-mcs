@@ -94,7 +94,13 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   }
   if (!root.isConnected || !current()) return false;
   const earlier = controls.map(control => [control, changedEditors.get(control)]);
-  for (const control of controls) {clearEditorDraft(control); trackEditor(control, false);}
+  // A single discard decision can cover separately keyed fields, such as the contact text.
+  const discarded = new Set(controls);
+  for (const control of controls) {
+    for (const nested of control.querySelectorAll?.('[data-draft-bound="true"]') || []) discarded.add(nested);
+    trackEditor(control, false);
+  }
+  for (const editor of discarded) clearEditorDraft(editor);
   for (const [draft] of drafts) trackPageDraft(draft, false);
   try {return await proceed();}
   catch (error) {

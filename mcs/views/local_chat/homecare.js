@@ -512,6 +512,7 @@ function adder(label, makeForm, open = false) {
   };
   const close = () => {area.replaceChildren(); show(false);};
   area.reveal = () => show(true);
+  area.close = close;
   button.onclick = () => {
     show(area.hidden);
     // Only a deliberate open moves focus. Mounting a saved draft must not interrupt typing elsewhere.
@@ -3118,7 +3119,7 @@ async function initHomecare() {
       const next = $("hc-actor").value;
       if (String(hc.actor || "") === next) return;
       // The patient sheet includes operator-specific messages even when no form is dirty.
-      const reloadPatient = hc.page?.isConnected && hc.page.reloadForActor &&
+      const reloadForActor = hc.page?.isConnected && hc.page.reloadForActor &&
         (hc.page.querySelector(".hc-sheet") || hc.actor && hasEditors(hc.page)) ? hc.page.reloadForActor : null;
       // Input made before anyone was chosen belongs to whoever is chosen now: refresh around it, never rebuild it.
       const keepInput = !hc.actor && ["visits", "office"].includes(hc.mode) &&
@@ -3134,10 +3135,10 @@ async function initHomecare() {
         if (typeof chatCheckEpoch === "function") chatCheckEpoch();
         if (typeof startNotificationCenter === "function") startNotificationCenter();
         for (const control of $("patient-chips").querySelectorAll(".actor-restricted")) control.refreshActor();
-        if (reloadPatient) {
+        if (reloadForActor) {
           // A second discard prompt can leave this page in place. Expire pending reads without reloading other controls.
           for (const control of hc.page?.querySelectorAll(".actor-restricted") || []) control.refreshActorRead?.();
-          return reloadPatient();
+          return reloadForActor();
         }
         if (!keepInput && hc.mode === "visits") return showDay(hc.day || siteToday());
         if (!keepInput && hc.mode === "office") showOffice();
@@ -3146,9 +3147,11 @@ async function initHomecare() {
       };
       // Switching the operator also rebuilds the shared messages and tasks, including open editors.
       const rebuild = !keepInput && ["office", "visits", "collab"].includes(hc.mode);
-      if (reloadPatient || rebuild && hasEditors(hc.page)) {
+      if (reloadForActor || rebuild && hasEditors(hc.page)) {
         $("hc-actor").value = hc.actor || "";
-        return leaveEditors(hc.page, change);
+        const current = todayReloadGuard(hc.mode);
+        if (!current()) return;
+        return leaveEditors(hc.page, change, {current});
       }
       change();
     };

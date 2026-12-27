@@ -88,6 +88,83 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 下書きの破棄を確認できないときに入力を保持
+
+- 待機中に手動で期限を指定した場合は、入力を初期化しません。
+- 根拠: mcs/views/local_chat/collab_composer.js
+
+#### お知らせの期限判定と下書きを破棄した後の再入力を修正
+
+- 破棄を待つ間に入力が変わった場合は、入力欄を初期化しません。
+- 根拠: mcs/homecare/core/homecare_api.py、mcs/views/local_chat/collab_composer.js
+
+#### 連絡の入力を破棄するときに伝える文面の下書きも破棄
+
+- 確認画面で戻ったときは、連絡のメモも文面も残ります。
+- 根拠: mcs/views/local_chat/record_forms.js
+
+#### 記録中のお知らせを重ねて確認する操作を防ぎます
+
+- ほかのお知らせは引き続き操作できます。確認の処理が終わったら「お知らせを更新する」を押して、最新の状態を確かめてください。
+- 根拠: mcs/views/local_chat/today.js
+
+#### 職員名簿が変わった後も連絡の下書きを破棄
+
+- 同じ入力欄でも別の画面で更新した版は破棄しません。
+- 根拠: mcs/views/local_chat/editor_drafts.js、mcs/views/local_chat/collab_composer.js
+
+#### お知らせの確認が二重に残る問題を修正
+
+- 確認を取り消した後や期限の翌日からは再び確認できます。
+- 根拠: mcs/homecare/core/homecare_notices.py
+
+#### 下書きを一時保存できなかったときの案内を訂正
+
+- 入力を残すため、画面を閉じずに内容を確認してください。
+- 根拠: mcs/views/local_chat/editor_drafts.js
+
+#### ほかの連絡に返事を記録しても、書きかけのメモが残ります
+
+- 一覧の更新を待つ間に入力を始めた場合も、更新の結果にかかわらず、同じ欄で入力を続けられます。
+- 「連絡の返事待ちの表示を更新する」を押すと、入力を破棄する前に確認します。「戻る」を押すと、入力中の欄に戻ります。
+- 根拠: mcs/views/local_chat/contacts.js、mcs/views/local_chat/today.js
+
+#### 職員の追加後も連絡とタスクの入力を保って送信
+
+- 送信や登録を押したときに、同じ職員の同じ入力欄で下書きの版が一致した場合だけ、その下書きを破棄します。別の画面で変更された下書きは破棄せず、送信や登録を止めます。
+- 根拠: mcs/ops/local_chat/local_chat_drafts.py、mcs/views/local_chat/editor_drafts.js
+
+#### 本文に退職者の職員IDがある個別連絡の宛先を保護
+
+- 宛先を変更する場合は、最新の職員を確認し、職員ID付きの宛先を選び直してください。
+- 根拠: mcs/homecare/core/homecare_messages.py、mcs/homecare/core/homecare_notifications.py
+
+#### 「今日」でお知らせを確認しても、入力中の連絡が残ります
+
+- お知らせの更新中に連絡を入力し始めた場合も、連絡を保存するか破棄してから一覧を更新できます。
+- 「今日」を開いた後に職員を選んだ場合も、記録の結果が分からないときは、その職員が結果を確かめるためのボタンが残ります。
+- 職員が交代した場合は、前の職員が記録の結果を待っていても、次の職員の画面では一覧を自動更新できます。
+- 職員の交代、種類の絞り込み、巡回の開始、再試行で入力が失われる場合は、先に確認します。「戻る」を押すと、元の欄で入力を続けられます。
+- 職員を選ぶ前に入力を始めた場合は、最初に職員を選んでも入力が残ります。
+- 「入力を破棄して更新」を選ぶと、一覧の取得を待たずに入力欄が閉じます。別のお知らせの確認を記録している間は、「台帳のお知らせの表示を更新する」を押せません。
+- 根拠: mcs/views/local_chat/today.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/contacts.js
+
+#### 訪問記録の変換途中の文字を保存しないように修正
+
+- 変換を確定すると下書きを自動で保存します。
+- 根拠: mcs/views/local_chat/pharmacy_record_checklist.js
+
+#### 別の職員が保存した訪問記録の下書きへの上書きを防止
+
+- 同じ文でも、今回の操作者が保存したと確認できなければ再送を止め、入力を残します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_records_reports.py、mcs/views/local_chat/pharmacy_record_checklist.js
+
+#### 個別連絡の訂正時に同名の後任へ宛先が移るのを防止
+
+- 宛先を確認できないときは「最新の職員を確認」を押し、本文の @氏名 を範囲選択して職員ID付きの宛先に置き換えられます。置き換えだけでは送信しません。
+- 宛先のない本文や引用だけの連絡は、保存直前に無関係の職員が増えても、名簿の照合だけを理由に送信を止めません。
+- 根拠: mcs/homecare/core/homecare_messages.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/collab.js
+
 #### 訪問中に別の職員が更新した残薬への再送を防止
 
 - 画面を離れるときも変換途中の単位は台帳に書き込まず、残薬欄で文字を変換しても薬歴の下書きは自動保存されます。

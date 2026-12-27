@@ -6,7 +6,7 @@ import time
 from homecare_modules import UNNAMED_VISIT, read_hook
 import homecare_received_documents as received
 from homecare_records import InvalidFields, calendar_date, require_actor, text_field
-from homecare_store import audit, transaction
+from homecare_store import Conflict, audit, transaction
 from homecare_visits import CARE_VISITS, site_today
 import homecare_workflows
 from mcs_util import positive
@@ -272,12 +272,15 @@ def compute(db, registry=None, today=None, *, unavailable=None):
     return rows
 
 
-def live_acks(db, today):
+def live_acks(db, today, *, notice_key=None):
     """Acks that suppress a notice right now: not undone, and either key-bound or not yet expired."""
     out = {}
-    rows = db.execute(
-        "SELECT notice_key, ack_id, until, note, acked_by, acked_at FROM notice_acks WHERE unacked_at IS NULL "
-        "ORDER BY ack_id").fetchall()
+    query = "SELECT notice_key, ack_id, until, note, acked_by, acked_at FROM notice_acks WHERE unacked_at IS NULL"
+    if notice_key is None:
+        rows = db.execute(query + " ORDER BY ack_id")
+    else:
+        # The write checks just one indexed key. As in the list, choose the newest row before testing expiry.
+        rows = db.execute(query + " AND notice_key=? ORDER BY ack_id DESC LIMIT 1", (notice_key,))
     for row in rows:  # the newest acknowledgement of a key is its current state
         out[row["notice_key"]] = dict(row)
     return {key: row for key, row in out.items() if not row["until"] or row["until"] >= today}
@@ -359,6 +362,9 @@ def ack_tx(db, values, *, actor, patients=None):
                if patients is None or row["patient_id"] in patients}
     if key not in current:
         raise ValueError("not_found" if patients is None else "project_not_allowed")
+    # Check only after the scope guard. Acknowledgements are shared by all staff.
+    if key in live_acks(db, today, notice_key=key):
+        raise Conflict("version_conflict")
     patient_id = current[key]["patient_id"]
     now = time.time()
     ack_id = db.execute(

@@ -876,6 +876,8 @@
     "noticeRow",
     "noticeTallies",
     "noticeToolbar",
+    "noticeWriteTurn",
+    "noticeWrites",
     "noticesCard",
     "outsideChannels",
     "outsideKind",
@@ -980,13 +982,17 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "hasEditors",
+     "leaveEditors",
+     "preserveEditors",
      "restrictToActor",
      "staffLabel"
     ],
     "contacts.js": [
+     "closeDiscardedContacts",
      "contactFollowups",
      "contactsEnabled",
      "noticeContact",
+     "syncContactRefresh",
      "visitContactPanel"
     ],
     "office_status.js": [
@@ -1033,6 +1039,7 @@
      "showNotice",
      "siteDateTime",
      "siteToday",
+     "todayReloadGuard",
      "visitChip"
     ],
     "patient_sheet.js": [
@@ -1937,6 +1944,7 @@
     "CONTACT_KINDS",
     "VISIT_CONTACT_LINES",
     "VISIT_CONTACT_OPEN",
+    "closeDiscardedContacts",
     "contactAdder",
     "contactChoices",
     "contactDue",
@@ -1961,6 +1969,7 @@
     "rereadVisitContacts",
     "roundContactVisit",
     "roundLastContact",
+    "syncContactRefresh",
     "visitContactAdder",
     "visitContactForm",
     "visitContactPanel",
@@ -1990,6 +1999,7 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "preserveEditors",
      "staffLabel"
     ],
@@ -9132,6 +9142,7 @@
     "messageMatchesActiveFilters",
     "mountHandoverTab",
     "mountNotificationsTab",
+    "offerMentionDirectory",
     "openBriefFeed",
     "openTaskView",
     "patientCollabCard",
@@ -9387,6 +9398,7 @@
      "collabState",
      "freshMessageDraft",
      "getActorMessageDraft",
+     "offerMentionDirectory",
      "refreshActiveCollabTab",
      "textMentions"
     ]

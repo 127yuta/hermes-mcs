@@ -718,7 +718,8 @@ async function checkEditorDraftTransport() {
   const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
   const calls = [], states = [], delays = [], previous = sandbox.setTimeout;
   let respond, choice, active = true;
-  const open = () => sandbox.editorDraftTransport({
+  const open = (audience = false) => sandbox.editorDraftTransport({
+    audience,
     request(body) {calls.push({...body}); return respond(body);},
     status: state => states.push(state), live: () => active,
     restored(value, choose) {choice = {value, choose};},
@@ -780,6 +781,42 @@ async function checkEditorDraftTransport() {
     stream = open();
     await stream.start();
     stream.stop();
+    for (const stale of [false, true]) {
+      calls.length = 0;
+      respond = ({op}) => {
+        if (op === "read") return {version: first, value: null};
+        if (op === "save" || stale) throw {status: 409};
+        return {version: second, value: null};
+      };
+      stream = open(true);
+      await stream.start();
+      stream.change("連絡");
+      assert.equal(await stream.flush(), false);
+      stream.change("続き");
+      await runTimers();
+      assert.equal(await stream.retire(), !stale);
+      assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
+      assert.deepEqual(calls.at(-1), {op: "drop", version: first});
+    }
+    for (const inFlight of [false, true]) {
+      calls.length = 0;
+      respond = ({op}) => {
+        if (op === "read") return {version: first, value: null};
+        if (op === "save") return new Promise((resolve, reject) => {release = () => reject({status: 409});});
+        return {version: second, value: null};
+      };
+      stream = open(true);
+      await stream.start();
+      stream.change("破棄する下書き");
+      const save = stream.flush();
+      await settle();
+      const early = inFlight && stream.clear();
+      release();
+      assert.equal(await save, false);
+      assert.equal(await (early || stream.clear()), true);
+      assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
+      assert.deepEqual(calls.at(-1), {op: "drop", version: first});
+    }
     for (const expired of [false, true]) {
       calls.length = 0;
       respond = ({version}) => {

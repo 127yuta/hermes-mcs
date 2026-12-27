@@ -291,7 +291,7 @@ def _mention_target(rest, names, candidates):
     return None, 0
 
 
-def parse_text_mention_tokens(db, text, *, previous=False, unqualified=None):
+def parse_text_mention_tokens(db, text, *, previous=False, unqualified=None, new_bare_ids=()):
     """Parse unique mentions. Old text can still be corrected after staff names or membership change."""
     raw = str(text or "")
     if "@" not in raw and "＠" not in raw:
@@ -308,12 +308,18 @@ def parse_text_mention_tokens(db, text, *, previous=False, unqualified=None):
             if alias:
                 names.setdefault(alias, set()).add(row["staff_id"])
     candidates = sorted(dict.fromkeys((*_MENTION_GROUPS, *names)), key=len, reverse=True)
+    # Compare old spellings independently of resolving the rest of the line.
+    # A later citation can refer to retired staff and invalidate the entire match.
+    guarded = [name for name, ids in names.items() if ids.intersection(new_bare_ids)] if new_bare_ids else ()
     tokens = {}
     pos = 0
     while (marker := normalized.find("@", pos)) >= 0:
         pos = marker + 1
         if marker and not _MENTION_PREFIX.match(normalized[marker - 1]):
             continue
+        if any(normalized.startswith(name, pos) and _MENTION_BOUNDARY.match(normalized[pos + len(name):])
+               for name in guarded):
+            raise records.InvalidFields(["mention_target"])
         try:
             token, length = _mention_target(normalized[pos:], names, candidates)
         except records.InvalidFields:

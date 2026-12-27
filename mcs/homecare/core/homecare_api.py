@@ -2614,7 +2614,7 @@ def _write_file_withdraw(db, body, op, ctx):
 def _write_notice_ack(db, body, op, ctx):
     actor = body.get("actor")
     body["values"] = {**(body.get("values") or {}), "_registry": ctx.registry,
-                      "today": body.get("today") or visits.site_today()}
+                      "today": visits.site_today()}
     with transaction(db):
         # The notice names its patient only inside its key, so the scope limits the notices it can match (#1206).
         record = homecare_notices.ack(db, body["values"], actor=actor,

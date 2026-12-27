@@ -1,9 +1,9 @@
 "use strict";
 // One form, one owner, one ordered stream of conditional writes. No persistent browser storage.
 // A restored draft is never replaced until the caller chooses "restore" or "replace" explicitly.
-function editorDraftTransport({request, status, live, restored}) {
+function editorDraftTransport({request, status, live, restored, audience = false}) {
   let opening, tail, stored, desired, idle, limit, last, version = "";
-  let revision = 0, stopped = false, held = false;
+  let revision = 0, stopped = false, held = false, retireOnly = false;
   function cancel() {
     clearTimeout(idle);
     clearTimeout(limit);
@@ -36,8 +36,16 @@ function editorDraftTransport({request, status, live, restored}) {
       return true;
     } catch (error) {
       if (current()) {
-        stop();
-        show(error?.status === 409 || error?.code === "version_conflict" ? "conflict" : op === "read" ? "error" : "unknown");
+        const conflict = error?.status === 409 || error?.code === "version_conflict";
+        // An unrelated directory change can reject an in-flight save. Keep only the
+        // revision for an explicit submit. The server must still retire that exact copy.
+        if (audience && op === "save" && conflict) {
+          cancel();
+          retireOnly = true;
+          stored = undefined;
+          if (desired !== null) desired = undefined;
+        } else stop();
+        show(conflict ? "conflict" : op === "read" ? "error" : "unknown");
       }
       return false;
     }
@@ -70,11 +78,11 @@ function editorDraftTransport({request, status, live, restored}) {
   }
   function flush() {
     cancel();
-    if (!current() || held) return Promise.resolve(false);
+    if (!current() || held || (retireOnly && desired !== null)) return Promise.resolve(false);
     start();
     const at = revision;
     tail = tail.then(async () => {
-      if (!current() || held || revision !== at) return false;
+      if (!current() || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
       if (desired !== stored) {
         show("saving");
@@ -89,7 +97,7 @@ function editorDraftTransport({request, status, live, restored}) {
     return tail;
   }
   function change(value) {
-    if (!current() || typeof value !== "string" || value === desired) return;
+    if (!current() || retireOnly || typeof value !== "string" || value === desired) return;
     start();
     desired = value;
     revision++;
@@ -111,7 +119,7 @@ function editorDraftTransport({request, status, live, restored}) {
     cancel();
     desired = undefined;
     revision++;
-    if (!held && current()) show("invalid");
+    if (!held && !retireOnly && current()) show("invalid");
   }
   async function verify() {
     if (!current() || !held) return false;
@@ -260,7 +268,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   const states = {
     invalid: "入力途中の値があるため一時保存を待っています。",
     pending: "下書きを保存中…", saving: "下書きを保存中…", saved: "一時保存済み（未登録）",
-    conflict: "別の画面で下書きが変わりました。この入力は一時保存していません。",
+    conflict: "下書きの状態を確認できません。この入力は一時保存していません。画面を閉じずに内容を確認してください。",
     unknown: "一時保存の結果を確認できません。画面を閉じずに入力を残してください。",
     error: "下書きを取得できません。入力した内容は画面を閉じると失われます。",
   };
@@ -328,7 +336,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       };
       display("前の下書きがあります。", ...(applicable() ? [restore] : []), discard);
     }
-    const stream = editorDraftTransport({request, live: sameOwner, restored, status: code => display(states[code] || "")});
+    const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => display(states[code] || "")});
     active = {stream, sameOwner, clean: () => structure() && !changes().length, edit() {
       if (!structure()) {
         stream.stop();
