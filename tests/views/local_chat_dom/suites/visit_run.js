@@ -429,8 +429,8 @@ async function checkOnsiteDraftChoices() {
     };
     sandbox.api = async (kind, params) => {
       if (kind === "hc/pharmacy/visit-records") {
-        assert.deepEqual({...params}, {patient_id: 4, visit: 3});
-        return {records: [ledger]};
+        assert.deepEqual({...params}, {patient_id: 4, visit: 3, verify_writer: 2});
+        return {records: [ledger], saved_by_actor: true};
       }
       if (kind === "hc/pharmacy/visit-choices" && stored) return {...data, record_version: ledger.version, choices: stored};
       throw new Error("合成の確認失敗");

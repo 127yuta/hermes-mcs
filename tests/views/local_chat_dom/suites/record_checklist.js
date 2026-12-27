@@ -24,7 +24,7 @@ async function withChecklist(test, {record = null, choiceData = null, extras = {
         return {patient_id: 4, visit_id: 3, visit_version: VISIT.version, record_version: h.ledger.version, choices: h.choices};
       }
       if (h.ledger === undefined) throw new Error("合成の読取り失敗");
-      return {records: h.ledger ? [h.ledger] : []};
+      return {records: h.ledger ? [h.ledger] : [], saved_by_actor: true};
     };
     // The draft panels are checked in their own suite. Here they only report what became of a candidate.
     sandbox.visitRecordDraft = (visit, patient, fields, none, limits, conversation) => ({box: document.createElement("div"),
@@ -524,6 +524,33 @@ async function checkNestedComposition() {
   }, {extras: {leftover: unit}});
 }
 
+async function checkLostDraftWriter() {
+  const before = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 5, visit_version: 2};
+  for (const record of [null, before]) {
+    for (const proof of [false, undefined]) await withChecklist(async h => {
+      const reads = [];
+      h.answer = async () => {throw Object.assign(new Error("合成の通信断"), {code: "outcome_unknown"});};
+      sandbox.api = async (kind, params) => {
+        reads.push([kind, {...params}]);
+        h.type("guidance", "合成の追記");
+        // The visit is assigned to us, but a different staff member saved the very same answer.
+        const row = {...before, staff_id: 1, version: record ? 6 : 1, guidance: "合成の指導", leftover_none: 0};
+        return {records: [row], saved_by_actor: proof};
+      };
+      h.type("guidance", "合成の指導");
+      await h.list.saveNow();
+      await runTimers();
+      assert.deepEqual(reads, [["hc/pharmacy/visit-records", {patient_id: 4, visit: 3, verify_writer: 1}]]);
+      assert.equal(h.posts.length, 1, "the next edit cannot overwrite a version of uncertain authorship");
+      assert.match(h.status(), /操作者[\s\S]*再送を止めました/);
+      assert.doesNotMatch(h.status(), /保存済み/);
+      assert.equal(h.field("guidance").value, "合成の追記");
+      assert.ok(sandbox.hasEditors(h.host));
+      assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled));
+    }, {record});
+  }
+}
+
 module.exports = [
   whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
   whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
@@ -535,4 +562,5 @@ module.exports = [
   whenPharmacy(collected("RC-8 checkWhenADraftIsSent", checkWhenADraftIsSent)),
   whenPharmacy(collected("RC-9 checkLostCandidateProvenance", checkLostCandidateProvenance)),
   whenPharmacy(collected("RC-10 checkNestedComposition", checkNestedComposition)),
+  whenPharmacy(collected("RC-11 checkLostDraftWriter", checkLostDraftWriter)),
 ];
