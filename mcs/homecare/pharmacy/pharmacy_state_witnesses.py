@@ -55,6 +55,15 @@ def _successors(db, patient, events):
     return latest
 
 
+def _published_room(source, rooms, links):
+    project = source["row_key"]
+    room = rooms.get(project)
+    # Automatic registration starts at version zero. An absent room never proves deletion.
+    return (room is not None and links.get(project, 0) == source["link"]
+            and room.get("analysis") in ("complete", "empty", "excluded")
+            and room.get("publication", "published" if room.get("published") else None) == "published")
+
+
 def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
     """Mark visible counterparts and return only replacements present in the authorized view."""
     events = [event for event in events if event["kind"] == "resolve"]
@@ -75,9 +84,7 @@ def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
         source, = missing
         if source["kind"] == "observation" and latest.get(source["source_id"], 0) is None:
             flag = "counterpart_cancelled"
-        elif (source["kind"] == "post" and status in ("ok", "empty")
-              and rooms.get(source["row_key"], {}).get("analysis") in ("complete", "empty")
-              and links.get(source["row_key"]) == source["link"]):
+        elif source["kind"] == "post" and status in ("ok", "empty") and _published_room(source, rooms, links):
             replacement = posts.get((comparisons.source_identity(source), event["item"]))
             if replacement and replacement["key"] not in event["scope"]["rows"]:
                 continue
