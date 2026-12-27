@@ -133,7 +133,7 @@ def applicable(db, patient, purpose):
     active = []
     for row in rows:
         entry = _snapshot(row, facts, today)
-        if entry["active"] and purpose in entry["purposes"]:
+        if entry["active"] and (purpose == "profile" or purpose in entry["purposes"]):
             active.append(entry)
     return active
 

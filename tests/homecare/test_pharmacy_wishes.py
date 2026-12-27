@@ -66,3 +66,13 @@ def test_unasked_undecided_and_unstated_require_separate_records(db):
     w.allowed = set()
     with pytest.raises(ValueError, match="project_not_allowed"):
         w.read()
+
+
+def test_profile_is_the_source_not_permission_to_reuse(db):
+    w = World(db)
+    ident = w.wish(w.hear("自分で確認したい"))
+    assert [entry["wish_id"] for entry in pharmacy_wishes.applicable(db, w.patient, "profile")] == [ident]
+    assert not pharmacy_wishes.applicable(db, w.patient, "plan")
+    assert not pharmacy_wishes.applicable(db, w.patient, "doctor")
+    w.wish(None, ident, response="withdrawn")
+    assert not pharmacy_wishes.applicable(db, w.patient, "profile")
