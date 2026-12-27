@@ -188,6 +188,7 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
     content.append(detail);
   }
   if (writable()) {
+    if (!fixedUse) content.append(interventionRounds(row, writable));
     content.append(el("div", null, "rx-draft", !fixedUse && row.reflected_prescription_id ? action("scope") : null,
       fixedUse ? null : action("use"), action("assessment")));
   }

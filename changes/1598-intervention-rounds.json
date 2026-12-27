@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "自分が実施した介入を期間ごとに集計",
+  "summary": "提案の実施確認から、実施した薬剤師と対象の使用記録を選んで1回の介入にまとめられます。統計で実施期間と評価の基準日を指定すると、評価あり、評価困難のみ、評価なく追跡終了、未評価の回数と期限の内訳を確認できます。",
+  "upgrade": "過去の記録から実施者や実施回を推定しません。使用回を直接確認し、介入として登録した分を集計します。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_rounds.py", "mcs/homecare/pharmacy/pharmacy_round_summary.py", "mcs/views/local_chat/pharmacy_rounds.js", "mcs/views/local_chat/pharmacy_interventions.js"]
+}
