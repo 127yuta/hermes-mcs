@@ -1,0 +1,19 @@
+{
+  "category": "improved",
+  "title": "生活と服薬で未確認記録への往復導線と操作後のフォーカス復帰を追加",
+  "summary": "「生活と服薬」で時点や使用回との対応が未確認の記録があるとき、上部と該当処方行から未確認記録へ移って元の位置へ戻れるようにしました。イベント保存・訂正・取消後や日付移動・再読込後も、操作した処方行やボタンへフォーカスを戻し、別の入力がある場合は入力を守って更新保留を知らせます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "変更前（stale）や別版の記録は処方行の未確認件数には含めず、未確認記録は使用回数にも加えません。",
+    "通常表示のAPI読取り回数と送信条件は変わりません。",
+    "曜日別の分担でも、日付移動後のフォーカス復帰と他フォーム編集中の更新保留案内を追加しました。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_parts.js",
+    "mcs/views/local_chat/pharmacy_life.js",
+    "mcs/views/local_chat/pharmacy_life_timeline.js",
+    "mcs/views/local_chat/pharmacy_life.css",
+    "tests/views/local_chat_dom/suites/pharmacy_life_timeline.js",
+    "tests/views/local_chat_dom/suites/pharmacy_life.js"
+  ]
+}

@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle, find, findAll} = require("../runtime");
+const {sandbox, document, content, settle, find, findAll} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
@@ -98,6 +98,52 @@ async function closedPeriod() {
     assert.equal(sent.values.status, "cancelled");
   } finally {sandbox.newRequestKey = key; h.restore();}
 }
+
+async function focusAndDeferredRefresh() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-life-focus";
+    const day = "2026-12-21";
+    const rule = {patient_id: 1, rule_id: 5, version: 1, current: true, starts_on: day, ends_on: "",
+      weekdays: [0, 1], scene: "lunch", time_band: "clock", at_time: "12:00", place: "合成施設",
+      role: "carry", supporter: "合成 一郎", supporter_kind: "staff", source: "家族から"};
+    const data = {patient_id: 1, day, revision: 5, rules: [rule], items: [rule], supporters: [], facts: [],
+      external: [], changes: [], exceptions: []};
+    h.answers["hc/pharmacy/life-support"] = params => ({...data, day: params.day || day, items: params.day && params.day !== day ? [] : [rule]});
+    h.writes["pharmacy/life-rule.save"] = () => ({ok: true, data: {record: {patient_id: 1, rule_id: 6, version: 1}}});
+    const panel = run("pharmacyLife")(1, () => true);
+    document.body.append(panel);
+    panel.open = true; await panel.ontoggle();
+    const nextBtn = find(panel, n => n.tagName === "button" && n.textContent === "翌日");
+    nextBtn.focus(); nextBtn.onclick();
+    await settle();
+    assert.equal(sandbox.document.activeElement?.textContent, "翌日");
+    const prevBtn = find(panel, n => n.tagName === "button" && n.textContent === "前日");
+    prevBtn.focus(); prevBtn.onclick();
+    await settle();
+    assert.equal(sandbox.document.activeElement?.textContent, "前日");
+
+    // Preserve unsaved input in one editor while saving another.
+    find(panel, n => n.tagName === "button" && n.textContent === "分担を追加").onclick();
+    find(panel, n => n.tagName === "button" && n.textContent === "この日だけ変更").onclick();
+    await settle();
+    const addInput = find(panel, n => n.name === "place");
+    addInput.value = "未保存の場所";
+    addInput.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    const excForm = findAll(panel, n => n.tagName === "form")[0];
+    excForm.querySelector('[name="kind"]').value = "closed";
+    excForm.querySelector('[name="reason"]').value = "合成休業";
+    h.writes["pharmacy/life-exception.save"] = () => ({ok: true, data: {record: {patient_id: 1, exception_id: 12, version: 1}}});
+    await excForm.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(addInput.value, "未保存の場所");
+    assert.match(content(panel), /表示の更新を保留しています/);
+    for (const node of sandbox.editingControls(panel)) sandbox.trackEditor(node, false);
+    panel.remove();
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1590 keeps daily assignments independent of the patient profile", living)),
   whenPharmacy(collected("1590 separates the registered helper from an outdated assignment", movedSchedule)),
-  whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod))];
+  whenPharmacy(collected("1590 cancels the original exception after the assignment period closes", closedPeriod)),
+  whenPharmacy(collected("1590 restores day-control focus and discloses deferred refresh", focusAndDeferredRefresh))];

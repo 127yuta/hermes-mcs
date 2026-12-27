@@ -5996,7 +5996,8 @@
      "canWriteNonclinical",
      "field",
      "hasEditors",
-     "newRequestKey"
+     "newRequestKey",
+     "preserveEditors"
     ],
     "homecare.js": [
      "WEEKDAYS",
@@ -6241,9 +6242,11 @@
     "lifeObservationDetail",
     "lifeOrder",
     "lifeOrderBasis",
+    "lifeOrderKey",
     "lifeProgress",
     "lifeScene",
     "lifeUnmatched",
+    "lifeUnmatchedMatchesOrder",
     "lifeUseBasis",
     "lifeUseLabel",
     "pharmacyLifeTimeline"
@@ -6256,9 +6259,12 @@
     ],
     "record_forms.js": [
      "canWriteNonclinical",
+     "editingControls",
      "field",
+     "focusChangedEditor",
      "hasEditors",
-     "newRequestKey"
+     "newRequestKey",
+     "preserveEditors"
     ],
     "homecare.js": [
      "dayLabel",

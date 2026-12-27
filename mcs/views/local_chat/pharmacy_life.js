@@ -95,21 +95,31 @@ function lifeEditor(data, valid, reload, row = null, close = false) {
         verify: record => record.rule_id > 0 && record.patient_id === patient, saved: reload}});
   });
 }
-function lifeDayControl(day, change, blocked) {
+function lifeDayControl(day, change, blocked, options = {}) {
   const dayField = field(["selected_day", "表示日（" + WEEKDAYS[dayOf(day).getUTCDay()] + "）", "date"], day, "life");
   const input = dayField.querySelector("input"), note = el("p", "", "state-note", {role: "status"});
-  function move(value) {
+  input.dataset.lifeControl = "day";
+  function move(value, source) {
     if (!value || value === day) {input.value = day; return;}
     if (blocked()) {
       input.value = day;
-      note.textContent = "入力中の内容を保存するか、入力欄を閉じてから日付を変えてください。";
+      const message = "入力中の内容を保存するか、入力欄を閉じてから日付を変えてください。";
+      if (options.onBlocked) {
+        note.textContent = "";
+        options.onBlocked(message);
+      } else note.textContent = message;
       return;
     }
-    change(value);
+    note.textContent = "";
+    change(value, source);
   }
-  input.onchange = () => move(input.value);
-  const step = (label, by) => el("button", label, "button", {type: "button", onclick: () => move(shiftDay(day, by))});
-  return el("div", null, "life-date", dayField, step("前日", -1), step("翌日", 1), note);
+  input.onchange = () => move(input.value, "day");
+  const step = (label, by, name) => {
+    const btn = el("button", label, "button", {type: "button", onclick: () => move(shiftDay(day, by), name)});
+    btn.dataset.lifeControl = name;
+    return btn;
+  };
+  return el("div", null, "life-date", dayField, step("前日", -1, "prev"), step("翌日", 1, "next"), note);
 }
 const LIFE_CHANGES = {closed: "通所休業", away: "外泊", absent: "担当者の不在", discharge: "退院", move: "転居", change: "支援の変更", other: "その他"};
 const LIFE_STATES = {planned: "予定", confirmed: "確定", cancelled: "取消"};
@@ -163,17 +173,35 @@ function lifeChangeActions(data, valid, refresh, rule, change, editable) {
   return area;
 }
 function pharmacyLife(patient, current) {
-  let day, saved = false;
-  return pharmacyReadPanel(patient, "曜日別の分担", async (reload, valid, summary, original) => {
+  let day, saved = false, resume = null;
+  const panel = pharmacyReadPanel(patient, "曜日別の分担", async (reload, valid, summary, original) => {
+    const savedFlag = saved, targetResume = resume;
+    saved = false; resume = null;
     const data = await original("hc/pharmacy/life-support", day ? {day} : {});
     if (data.patient_id !== patient || day && day !== data.day || data.rules.some(r => r.patient_id !== patient)) throw new Error();
     day = data.day;
     const list = el("div", null, "life-panel");
-    const move = value => {if (valid()) {day = value; summary.focus(); reload();}};
-    const refresh = () => {if (!valid()) return; saved = true; summary.focus(); return reload();};
+    const move = (value, source) => {
+      if (!valid()) return;
+      if (panel.contains(document.activeElement)) summary.focus({preventScroll: true});
+      day = value;
+      resume = source ? {kind: "control", name: source} : null;
+      reload();
+    };
+    const refresh = () => {
+      if (!valid()) return;
+      if (hasEditors(panel)) {
+        preserveEditors(panel.querySelector(".pharmacy-evidence"), reload, "曜日別の分担", false,
+          "分担を保存しました。ほかの未保存入力が残っているため、表示の更新を保留しています。入力を保存するか、破棄して表示を更新してください。");
+        return;
+      }
+      if (panel.contains(document.activeElement)) summary.focus({preventScroll: true});
+      saved = true;
+      return reload();
+    };
     const controls = el("div", null, "life-controls", lifeDayControl(day, move, () => hasEditors(list)));
     list.append(controls);
-    if (saved) {list.prepend(el("p", "分担を保存しました。", "state-note", {role: "status"})); saved = false;}
+    if (savedFlag) list.prepend(el("p", "分担を保存しました。", "state-note", {role: "status"}));
     if (data.exceptions?.length) {
       const notices = data.exceptions.map(c => {
         const scope = LIFE_SCENES[c.scene] + "の" + LIFE_ROLES[c.role];
@@ -189,6 +217,7 @@ function pharmacyLife(patient, current) {
     const editable = hc.actor && canWriteNonclinical();
     const rulesById = new Map(data.rules.map(r => [r.rule_id, r]));
     const shown = new Set();
+    const scenes = el("div", null, "life-scenes");
     for (const [scene, name] of Object.entries(LIFE_SCENES)) {
       const rows = data.items.filter(r => r.scene === scene);
       if (!rows.length) continue;
@@ -208,8 +237,9 @@ function pharmacyLife(patient, current) {
           line.append(edit);
         }
       }));
-      list.append(group);
+      scenes.append(group);
     }
+    if (scenes.children.length) list.append(scenes);
     for (const change of data.exceptions || []) {
       if (shown.has(change.exception_id)) continue;
       list.append(el("p", change.day !== day ? "前日から続く変更" : "元の分担を確認してください。", "state-note"),
@@ -230,6 +260,21 @@ function pharmacyLife(patient, current) {
     list.append(el("button", "生活・訪問に戻る", "text-button", {type: "button", onclick: () => {
       summary.parentNode.open = false;
     }}));
+    list.afterMount = () => {
+      if (!valid() || !list.isConnected || !targetResume) return;
+      const follow = panel.contains(document.activeElement) || document.activeElement === document.body;
+      if (!follow) return;
+      if (targetResume.kind === "control") {
+        const target = list.querySelector('[data-life-control="' + targetResume.name + '"]');
+        (target || summary).focus?.({preventScroll: true});
+      }
+    };
     return list;
   }, {current, className: "hc-details"});
+  const resetActor = panel.refreshActorRead;
+  panel.refreshActorRead = panel.refreshActor = () => {
+    saved = false; resume = null;
+    resetActor();
+  };
+  return panel;
 }
