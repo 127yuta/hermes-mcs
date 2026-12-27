@@ -588,6 +588,13 @@ function formProblems(form, jump = null) {
         if (actual && (!group || (actual === group && !invalid.includes(input.name)))) unmark(input);
       }
     }
+    // A corrected start date can resolve an order error shown on the paired end date.
+    if (name === "starts_on" && !event.target.validity?.badInput) {
+      const end = (event.target.closest?.("fieldset") || form).querySelector('[name="ends_on"]');
+      if (end && !end.validity?.badInput && (!event.target.value || !end.value || !(end.value < event.target.value))) {
+        unmark(end);
+      }
+    }
     // Changing the preferred contact or choosing an all-day event can remove other requirements.
     if (event.target.name === "preferred_contact" || event.target.name === "all_day") {
       for (const input of marked.keys()) {

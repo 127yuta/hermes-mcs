@@ -413,6 +413,38 @@ async function reservedAfterRead() {
   }, source => {source.source_kind = "record";});
 }
 
-module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, pickTwo, compareTwo,
+async function clearDateErrorOnStartChange() {
+  await withHearing(async ({h, form, select}) => {
+    const first = select(2, BODY.indexOf("、")), second = select(BODY.indexOf("、") + 1, BODY.length - 1);
+    const firstStart = first.querySelector('[name="starts_on"]'), firstEnd = first.querySelector('[name="ends_on"]');
+    const secondStart = second.querySelector('[name="starts_on"]'), secondEnd = second.querySelector('[name="ends_on"]');
+    change(firstStart, "2027-03-01");
+    change(firstEnd, "2027-02-01");
+    change(secondStart, "2027-05-01");
+    change(secondEnd, "2027-04-01");
+    await form.onsubmit(event);
+    const summary = form.querySelector(".form-problems");
+    assert.equal(summary.hidden, false);
+    assert.match(content(summary), /2か所/);
+    assert.equal(firstEnd.getAttribute("aria-invalid"), "true");
+    assert.equal(secondEnd.getAttribute("aria-invalid"), "true");
+    // Still inverted: keep the error on the first card.
+    change(firstStart, "2027-02-15");
+    assert.equal(firstEnd.getAttribute("aria-invalid"), "true");
+    assert.match(content(summary), /2か所/);
+    // Valid order on the first card: clear only the first card's error.
+    change(firstStart, "2027-01-01");
+    assert.equal(firstEnd.getAttribute("aria-invalid"), null);
+    assert.equal(secondEnd.getAttribute("aria-invalid"), "true");
+    assert.match(content(summary), /1か所/);
+    // Clearing the start date on the second card removes the remaining error.
+    change(secondStart, "");
+    assert.equal(secondEnd.getAttribute("aria-invalid"), null);
+    assert.equal(summary.hidden, true);
+    assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  });
+}
+
+module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, clearDateErrorOnStartChange, pickTwo, compareTwo,
   correctionPurposes, missingReply, retireHearing, memoChanged, memoOwnsSources, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));

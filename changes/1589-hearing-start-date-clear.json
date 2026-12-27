@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "適用開始日を修正したときに終了日のエラー表示が残る問題を修正",
+  "summary": "聞き取りの使い道などで適用終了日が開始日より前のエラーが出た後、適用開始日を終了日以前または空欄に直すと、該当する終了日のエラー表示も消えます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "複数の箇所を選んでいる場合も、修正した箇所のエラーだけを解除し、他の箇所のエラーや入力途中（不正な日付）のエラーは残します。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/record_forms.js",
+    "tests/views/local_chat_dom/suites/rx_hearings.js"
+  ]
+}
