@@ -8,6 +8,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from access_log import AccessLogError
 import homecare_api
@@ -251,9 +252,11 @@ class ProfessionalTest(unittest.TestCase):
         self.roster(33, [_member(200, "手動", first_name="名前")], kind=ARTIFACT_KIND, names_retained=True)
         self.post(1, 33, sender=59, org="投稿", name="合成 氏名")
         self.publish()
-        result = self.roles()
+        # The oldest complete room expires first, regardless of how long the fixture takes to publish.
+        with patch("time.time", return_value=now + 600):
+            result = self.roles()
         self.assertEqual(result["rooms"], {"complete": 2, "empty": 1, "unknown": 0, "stale": 0, "failed": 0})
-        self.assertAlmostEqual(result["valid_for_seconds"], 86400 - 800, delta=10)
+        self.assertEqual(result["valid_for_seconds"], 86400 - 800)
         self.assertEqual(result["latest_date"], datetime.fromtimestamp(now, JST).date().isoformat())
         self.assertTrue(result["identity_uncertain"])
         self.assertEqual(result["items"], [{"organization": org, "profession": job} for org, job in
