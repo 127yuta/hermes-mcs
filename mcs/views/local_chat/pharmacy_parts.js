@@ -158,7 +158,7 @@ function pharmacyVisitFlow(row, current) {
 // supply the prescription or order for this shortcut. The board verifies the visit again.
 const preparationSteps = {
   entry: ["受取済み・処方未入力", "register"], no_record: ["処方の記録なし", "register"],
-  receipt_unknown: ["受取未確認", "register"], no_receipt: ["受取なしの記録", "register"],
+  receipt_unknown: ["処方箋の受取未確認", "register"], no_receipt: ["処方箋の受取なしの記録", "register"],
   import_unknown: ["取込状況未確認", "register"], unlinked: ["調剤指図との対応未確認", "dispensing"],
   corrected: ["処方の訂正・取消を確認", "dispensing"], input: ["調剤入力未完", "dispensing"],
   packaging: ["一包化・ピッキング未完", "dispensing"], audit: ["監査未完", "dispensing"],
@@ -176,8 +176,9 @@ function pharmacyPreparation(row, origin) {
   const [label, key] = step;
   const destination = {register: "処方登録", dispensing: "調剤", work: "訪問業務"}[key];
   const valid = careScopeGuard();
-  const button = el("button", label, "text-button", {type: "button", "data-preparation": prep.stage,
-    "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)});
+  const button = el("button", null, "text-button", {type: "button", "data-preparation": prep.stage,
+    "aria-label": visitActionLabel(label + "、" + destination + "を開く", row)},
+    el("span", null, "", label, el("br"), el("span", destination + "を開く", "hc-quiet")));
   button.onclick = () => {
     if (!button.isConnected || !valid() || explainPatientScope(button.parentElement, row.patient_id)) return;
     const back = {...origin(), current: valid};
