@@ -1,0 +1,203 @@
+"""採った原文の版と範囲から、実際に残した欄と宛先別の版だけをたどる。"""
+import json
+from collections import defaultdict
+
+import homecare_document_context as context
+import homecare_documents as documents
+import homecare_profiles as profiles
+import homecare_records as records
+import pharmacy_change_documents as changes
+import pharmacy_hearings as hearings
+import pharmacy_state_review as state
+import pharmacy_wishes as wishes
+from homecare_store import Conflict
+from pharmacy_hearing_evidence import HEARING, RELATIONS, adopted, digest
+from pharmacy_record_fields import LABELS
+
+_RECIPIENT = ("recipient_organization_id", "recipient_contact_id", "recipient_relation")
+_TARGET = ("document_id", "version", "confirmed_version", "field", *_RECIPIENT)
+_FIELDS = {"key_message": "一番伝えたいこと", "body": "次回確認", "policy": "方針", "management": "管理の内容",
+           "supplies": "必要物品・配慮", "pending": "確認待ちの内容", "request": "依頼内容"}
+
+
+def _uses(db, patient, *, visit=None, ids=None):
+    clause, args = "", [patient]
+    if visit is not None:
+        clause = " AND u.visit_id=?"
+        args.append(visit)
+    if ids is not None:
+        clause += " AND u.purpose IN ('doctor','care_manager') AND u.target_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(sorted(ids)))
+    return {r["use_id"]: dict(r) for r in db.execute(
+        "SELECT u.*,f.source_kind,f.source_id,f.source_version,f.field AS source_field,f.start AS origin,f.visit_date,"
+        "n.withdrawn AS cancelled,n.fact_id AS successor FROM pharmacy_hearing_uses u "
+        "JOIN pharmacy_hearing_facts f ON f.fact_id=u.fact_id AND f.patient_id=u.patient_id AND f.visit_id=u.visit_id "
+        "LEFT JOIN pharmacy_hearing_facts n ON n.supersedes=f.fact_id WHERE u.patient_id=? AND u.status='saved'"
+        + clause + " ORDER BY u.use_id", args)}
+
+
+def _source(use):
+    return {k: use[k] for k in ("fact_id", "fact_version", "source_kind", "source_id", "source_version", "use_id",
+                                 "target_version", "visit_id", "visit_date")} | {
+        "start": use["origin"] + use["start"], "end": use["origin"] + use["end"], "field": use["source_field"]}
+
+
+def _reason(use):
+    if use["cancelled"]:
+        return "発言が撤回されました"
+    if use["successor"]:
+        return "発言の内容か使い道が訂正されました"
+    return "元の記録の版、引用範囲、利用許可を再確認してください"
+
+
+def _documents(db, patient, ids, uses, *, history, allowed=None):
+    """Match the actual receipt in each edition, never infer its use from a later document version."""
+    if not ids or not uses:
+        return
+    reader = HEARING.batch(db, patient, uses.values(), allowed=allowed)
+    states = {}
+    for row in changes.editions(db, {patient}, ids, history):
+        if not row["binding_json"]:
+            continue
+        session, evidence = changes.verified_binding(row)
+        pins = {p.row_id: p for p in session.pins if p.source == HEARING.code and p.row_id in uses}
+        if not pins:
+            continue
+        if row["confirmed_version"]:
+            values = documents.verified_values(row)
+            recipient = json.loads(row["header_json"]).get("recipient") or {}
+            office, contact = recipient.get("organization"), recipient.get("contact")
+        else:
+            values = documents.draft_values(row)
+            office, contact = row["office"], row["contact"]
+        for key, pin in pins.items():
+            use = uses[key]
+            if (use["target_id"] != row["document_id"] or use["visit_id"] != row["visit_id"]
+                    or any(use[k] != row[k] for k in _RECIPIENT)
+                    or [pin.source, key] not in evidence.get(use["field"], ())):
+                raise context.ContextError("invalid_binding")
+            signature = (key, pin.version, pin.status)
+            if signature not in states:
+                states[signature] = context.revalidate_pin(db, reader, pin, allowed=allowed)
+            value = values.get(use["field"]) or ""
+            item = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version", "provided_on", *_RECIPIENT)}
+            item.update(recipient="　".join(filter(None, (office, contact))), field=use["field"], purpose=use["purpose"],
+                        target_id=use["target_id"], target_version=use["target_version"], value=value,
+                        edited=digest(value) != use["field_digest"], reason="" if states[signature] == context.PIN_UNCHANGED else _reason(use))
+            yield item, use
+
+
+def document_reasons(db, patient, document_ids, *, history=False, allowed=None):
+    """K2 receives identifiers and causes only. It never sees the text of the hearing or the destination."""
+    ids = set(document_ids)
+    uses = _uses(db, patient, ids=ids) if ids else {}
+    return [{k: item[k] for k in (*_TARGET, "patient_id", "provided_on", "reason")} |
+            {"fact_id": use["fact_id"], "fact_version": use["fact_version"]}
+            for item, use in _documents(db, patient, ids, uses, history=history, allowed=allowed) if item["reason"]]
+
+
+def _premises(db, patient, ctx, uses):
+    result = defaultdict(list)
+    if any(use["source_kind"] == "observation" for use in uses.values()):
+        for check in state.summary(db, patient, ctx)["reviews"]:
+            for source in check["sources"]:
+                if source["kind"] == "observation":
+                    result[source["source_id"], source["revision"]].append(check["reason"])
+    return result
+
+
+def _internal(db, patient, visit, uses):
+    groups = defaultdict(list)
+    for use in uses.values():
+        if use["purpose"] not in RELATIONS.values():
+            groups[use["purpose"]].append(use)
+    if not groups:
+        return
+    targets = {}
+    if "record" in groups:
+        for row in db.execute(
+                "SELECT r.*,(SELECT record_version FROM pharmacy_chart_copies m WHERE m.record_id=r.record_id "
+                "AND m.reverses IS NULL AND NOT EXISTS (SELECT 1 FROM pharmacy_chart_copies n WHERE n.reverses=m.copy_id) "
+                "ORDER BY m.copy_id DESC LIMIT 1) AS copied_version FROM pharmacy_visit_records r "
+                "WHERE patient_id=? AND visit_id=?", (patient, visit)):
+            targets["record", row["record_id"]] = dict(row)
+    if "profile" in groups:
+        targets["profile", patient] = dict(profiles.for_patient(db, patient),
+                                            version=records.get(db, "patient", patient)["version"])
+    if "plan" in groups:
+        for row in db.execute("SELECT * FROM pharmacy_care_plans WHERE patient_id=? AND plan_id IN "
+                              "(SELECT value FROM json_each(?))", (patient, json.dumps([u["target_id"] for u in groups["plan"]]))):
+            targets["plan", row["plan_id"]] = dict(row)
+    if "carryover" in groups:
+        for row in db.execute("SELECT * FROM visit_carryovers WHERE patient_id=? AND from_visit_id=?", (patient, visit)):
+            targets["carryover", row["carryover_id"]] = dict(row, version=1)
+    facts = hearings.adopted_facts(db, patient, {u["fact_id"] for rows in groups.values() for u in rows})
+    for purpose, rows in groups.items():
+        allowed = wishes.permissions(db, patient, purpose, facts)
+        for use in rows:
+            target = targets.get((purpose, use["target_id"]), {})
+            value = target.get(use["field"]) or ""
+            reason = "" if allowed.get(use["fact_id"]) == use["wish_id"] else _reason(use)
+            if not adopted(use, value) and not reason:
+                reason = "手編集した欄と採用時の範囲を再確認してください"
+            yield dict(patient_id=patient, purpose=purpose, target_id=use["target_id"], field=use["field"],
+                       target_version=use["target_version"], version=target.get("version"), status=target.get("status"),
+                       value=value, edited=digest(value) != use["field_digest"], reason=reason,
+                       copied_version=target.get("copied_version")), use
+
+
+def _group(entries, premises, rx):
+    groups = {}
+    for item, use in entries:
+        key = (item["purpose"], item["target_id"], *(item.get(k) for k in _TARGET))
+        reason = item.pop("reason")
+        row = groups.setdefault(key, dict(item, sources=[], reasons=[], premises=[], prescriptions=[],
+                                          label=_FIELDS.get(item["field"]) or LABELS.get(item["field"], item["field"])))
+        row["sources"].append(_source(use))
+        if reason and reason not in row["reasons"]:
+            row["reasons"].append(reason)
+        if use["source_kind"] == "observation":
+            row["premises"] = sorted(set(row["premises"] + premises[use["source_id"], use["source_version"]]))
+        row["edited"] |= item["edited"]
+    for reason in rx:
+        key = (RELATIONS.get(reason["recipient_relation"]), reason["document_id"], *(reason[k] for k in _TARGET))
+        if key not in groups:
+            groups[key] = dict(reason, target_id=reason["document_id"], purpose=key[0], label=LABELS.get(
+                reason["field"], "処方"), reasons=[], sources=[], premises=[], prescriptions=[])
+        row = groups[key]
+        if reason["reason"] not in row["reasons"]:
+            row["reasons"].append(reason["reason"])
+        row["prescriptions"].append({k: reason[k] for k in ("prescription_id", "current_version")})
+    return list(groups.values())
+
+
+def read(db, patient, params, ctx):
+    if "document" in params:
+        ident = records.record_id(params["document"])
+        row = documents.row(db, ident)
+        if row["patient_id"] != patient or row["kind"] != "pharmacy.visit_report":
+            raise ValueError("not_found")
+        records.require_same_version(row, records.record_id(params.get("version")))
+        number = records.record_id(params["confirmed_version"]) if "confirmed_version" in params else None
+        if number is None and row["status"] not in documents.EDITABLE:
+            raise Conflict("version_conflict")
+        if number and documents.confirmed_row(db, row, number) is None:
+            raise Conflict("version_conflict")
+        uses = _uses(db, patient, ids={ident})
+        result = dict(patient_id=patient, document_id=ident, version=row["version"], confirmed_version=number)
+        ids = {ident}
+        entries = [(item, use) for item, use in _documents(db, patient, ids, uses, history=True, allowed=ctx.allowed)
+                   if item["confirmed_version"] == number]
+    else:
+        visit = records.record_id(params.get("visit"))
+        entry = hearings._visit(db, patient, visit)
+        records.require_same_version(entry, records.record_id(params.get("version")))
+        result = dict(patient_id=patient, visit=entry)
+        uses = _uses(db, patient, visit=visit)
+        ids = {u["target_id"] for u in uses.values() if u["purpose"] in RELATIONS.values()}
+        entries = [*_internal(db, patient, visit, uses),
+                   *_documents(db, patient, ids, uses, history=True, allowed=ctx.allowed)]
+    rx = [reason for reason in changes.document_reasons(db, patient, ids, history=True)
+          if "document" not in params or reason["confirmed_version"] == result["confirmed_version"]] if ids else []
+    result["items"] = _group(entries, _premises(db, patient, ctx, uses), rx)
+    return result

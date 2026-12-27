@@ -1,11 +1,12 @@
 """聞き取りを記録に採った範囲と、宛先別に採り直した根拠を照合する。"""
 import hashlib
+import json
+from collections import defaultdict
 
 import homecare_links
 import pharmacy_hearings as hearings
 import pharmacy_wishes as wishes
 from homecare_document_context import EvidenceReader, Observation
-from homecare_store import Conflict
 from snapshot_access import table_exists
 
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
@@ -44,13 +45,15 @@ def report_fields(db, key, source):
     return result
 
 
-def confirmed_ranges(db, fact, record):
+def confirmed_ranges(db, fact, record, *, uses=None):
     """A memo can supply only the unchanged portion a pharmacist confirmed in the visit record."""
     if not record or record["status"] != "confirmed":
         return []
     if fact["confirmed"] and fact["source_id"] == record["record_id"] and fact["source_version"] == record["version"]:
         return [[0, len(fact["quote"])]]
-    return [[use["start"], use["end"]] for use in record_uses(db, record["record_id"])
+    if uses is None:
+        uses = record_uses(db, record["record_id"])
+    return [[use["start"], use["end"]] for use in uses
             if use["fact_id"] == fact["fact_id"] and use["fact_version"] == fact["version"]
             and adopted(use, record[use["field"]] or "")]
 
@@ -63,24 +66,46 @@ class HearingEvidence(EvidenceReader):
     """A receipt pins an exact source range, purpose, wish and recipient. It contains no copy of the words."""
     code = "pharmacy.hearing"
 
+    def __init__(self, observations=None):
+        self.observations = observations
+
     def observe(self, db, row_id, *, allowed=None):
+        if self.observations is not None:
+            return self.observations.get(row_id)
         use = db.execute("SELECT * FROM pharmacy_hearing_uses WHERE use_id=? AND status='saved'", (row_id,)).fetchone()
         if not use or use["purpose"] not in RELATIONS.values():
             return None
-        patient = use["patient_id"]
+        source = self.batch(db, use["patient_id"], [use], allowed=allowed)
+        return source.observations.get(row_id)
+
+    def batch(self, db, patient, uses, *, allowed):
+        """A snapshot-local reader for edition comparisons. It cannot outlive the calling read transaction."""
         homecare_links.require_patient_scope(db, patient, allowed)
-        try:
-            fact = hearings.current(db, patient, use["fact_id"], use["fact_version"], use["purpose"])
-        except Conflict:
-            return None
-        if (fact["visit_id"] != use["visit_id"] or not applicable(fact, fact["visit_date"])
-                or wishes.permissions(db, patient, use["purpose"], [fact]).get(use["fact_id"]) != use["wish_id"]):
-            return None
-        record = db.execute("SELECT * FROM pharmacy_visit_records WHERE patient_id=? AND visit_id=?",
-                            (patient, use["visit_id"])).fetchone()
-        if not any(a <= use["start"] < use["end"] <= b for a, b in confirmed_ranges(db, fact, record)):
-            return None
-        return Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
+        uses = [use for use in uses if use["purpose"] in RELATIONS.values() and use["patient_id"] == patient]
+        facts = {f["fact_id"]: f for f in hearings.adopted_facts(db, patient, {u["fact_id"] for u in uses})}
+        if not facts:
+            return HearingEvidence({})
+        permits = {p: wishes.permissions(db, patient, p, facts.values()) for p in {u["purpose"] for u in uses}}
+        visits = json.dumps(sorted({f["visit_id"] for f in facts.values()}))
+        records = {r["visit_id"]: r for r in db.execute(
+            "SELECT * FROM pharmacy_visit_records WHERE patient_id=? AND status='confirmed' "
+            "AND visit_id IN (SELECT value FROM json_each(?))", (patient, visits))}
+        evidence = defaultdict(list)
+        for row in db.execute(
+                "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND purpose='record' AND status='saved' "
+                "AND visit_id IN (SELECT value FROM json_each(?))", (patient, visits)):
+            evidence[row["target_id"], row["fact_id"]].append(row)
+        observations = {}
+        for use in uses:
+            fact, record = facts.get(use["fact_id"]), records.get(use["visit_id"])
+            if (not fact or not record or fact["version"] != use["fact_version"] or fact["visit_id"] != use["visit_id"]
+                    or not applicable(fact, fact["visit_date"])
+                    or permits[use["purpose"]].get(use["fact_id"]) != use["wish_id"]):
+                continue
+            ranges = confirmed_ranges(db, fact, record, uses=evidence[record["record_id"], use["fact_id"]])
+            if any(a <= use["start"] < use["end"] <= b for a, b in ranges):
+                observations[use["use_id"]] = Observation(patient, use["fact_version"], "confirmed", fact["visit_date"])
+        return HearingEvidence(observations)
 
 
 HEARING = HearingEvidence()

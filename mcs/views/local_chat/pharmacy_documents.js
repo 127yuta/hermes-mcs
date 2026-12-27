@@ -72,6 +72,7 @@ documentKinds["pharmacy.visit_report"] = {
     clear: "全文に戻す", waiting: "記録から残す文を選んでいます…", choose: "紙面に残す文を欄ごとに選んでください。"},
   inputs: {prescription_excluded: visitReportExcludedInput},
   evidence: {"pharmacy.visit_day": {label: "訪問", open: visitReportOpenVisit},
+    "pharmacy.hearing": {label: "聞き取りの採用記録", open: (_row, record) => visitReportOpenVisit(record.visit_id, record)},
     "pharmacy.visit_record": {label: "訪問記録", open: (row, record) =>
       openRegisterSearchHit({source: "records", patient_id: record.patient_id, record_id: row}, "records")},
     "pharmacy.coverage": {label: "保険の別", open: (row, record) =>

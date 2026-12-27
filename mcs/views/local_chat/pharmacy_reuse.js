@@ -218,3 +218,64 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   details.ontoggle = load;
   return details;
 }
+
+// These are prior adoptions, never material to include in the paper. Read them only when explicitly opened.
+function hearingImpacts(patient, target, current) {
+  const documentId = target.document;
+  const heading = documentId ? "この報告書に使った聞き取りと処方を確認" : "聞き取りを使った欄と宛先を確認";
+  const names = {record: "訪問記録", profile: "患者情報", plan: "指導計画", carryover: "次回確認",
+    doctor: "医師への報告", care_manager: "ケアマネへの報告"};
+  const kinds = {memo: "訪問メモ", record: "訪問記録", observation: "現物の記録", contact: "連絡"};
+  return pharmacyReadPanel(patient, heading, async (reload, valid, summary, original) => {
+    const data = await original("hc/pharmacy/hearing-reuse", {impact: "1", ...target});
+    if (!valid() || data.patient_id !== patient || !Array.isArray(data.items) ||
+        (documentId ? data.document_id !== documentId || data.version !== target.version ||
+          (data.confirmed_version || null) !== (target.confirmed_version || null) :
+          data.visit?.visit_id !== target.visit || data.visit.version !== target.version)) throw new Error();
+    const box = el("div");
+    const open = (title, action) => el("button", title, "button", {type: "button", onclick: () => {
+      if (valid() && box.isConnected) return action();
+    }});
+    if (!data.items.length) box.append(el("p", "反映した欄の記録はありません。", "hc-quiet"));
+    for (const row of data.items) {
+      if (row.patient_id !== patient || documentId && (row.document_id !== documentId ||
+          (row.confirmed_version || null) !== (target.confirmed_version || null))) throw new Error();
+      const reasons = [...row.reasons, ...row.premises.map(text => "生活の前提が変わりました。 " + text)];
+      const number = row.confirmed_version ? "確定 第" + row.confirmed_version + "版" : row.document_id ?
+        "下書き 第" + row.version + "版" : row.status === "confirmed" ? "確定済み" : "";
+      const panel = el("section", null, "document-check", el("strong", [names[row.purpose], row.recipient, row.label,
+        "番号 " + row.target_id, number].filter(Boolean).join(" ・ ")));
+      for (const reason of reasons) panel.append(el("p", reason, "state-note"));
+      if (row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
+        panel.append(el("p", "引用を外す場合は、報告書でこの欄を空にして保存してから、必要な内容を書き直してください。"));
+      if (row.provided_on) panel.append(el("p", row.provided_on + " 提供済み。当時の宛先と版を確認してください。"));
+      else if (row.confirmed_version) panel.append(el("p", "提供の記録なし。変更が必要な場合は訂正してください。"));
+      if (row.copied_version) panel.append(el("p", "薬歴への転記印あり ・ 訪問記録 第" + row.copied_version + "版"));
+      for (const source of row.sources) {
+        panel.append(el("p", [kinds[source.source_kind] + " " + source.source_id + " ・ 第" + source.source_version + "版",
+          "発言 " + source.fact_id + " ・ 第" + source.fact_version + "版",
+          (source.start + 1) + "〜" + source.end + "文字目", "反映先 第" + source.target_version + "版"].join("　"), "hc-quiet"));
+      }
+      if (row.edited) panel.append(el("p", "反映後に編集されています。手書きの内容も確認してください。"));
+      if (row.value) panel.append(el("p", row.value, "hc-memo-old"));
+      for (const rx of row.prescriptions) panel.append(rxChangeImpact(patient, rx.prescription_id, rx.current_version));
+      const from = row.sources[0];
+      if (from) {
+        const visit = () => setScreen("patients", {patient, tab: "visits", section: {visit: from.visit_id, date: from.visit_date}});
+        if (documentId) panel.append(open("元の訪問を確認", visit));
+        else if (row.document_id) panel.append(open(row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認", () =>
+          openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.document_id}, "reports", {
+            caption: row.recipient, openDocument: true, workTarget: {patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
+              organization: row.recipient_organization_id, contact: row.recipient_contact_id, relation: row.recipient_relation}})));
+        else if (row.purpose === "record" || row.purpose === "plan") {
+          const section = row.purpose === "record" ? "records" : "plans";
+          panel.append(open("反映先を確認", () => openRegisterSearchHit({source: section, patient_id: patient,
+            [row.purpose + "_id"]: row.target_id}, section)));
+        } else panel.append(open("反映先を確認", row.purpose === "profile" ?
+          () => setScreen("patients", {patient, tab: "edit"}) : visit));
+      }
+      box.append(panel);
+    }
+    return box;
+  }, {current, className: "hc-details hearing-impacts"});
+}

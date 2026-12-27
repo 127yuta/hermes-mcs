@@ -30,6 +30,15 @@ const documentReview = (() => {
       mark, el("span", right.slice(0, 36).join("") + (right.length > 36 ? "…" : ""))];
   }
 
+  function sources(record, current) {
+    if (record.kind !== "pharmacy.visit_report" || typeof hearingImpacts !== "function" ||
+        !canConfirmClinical() || !rxProfession() || !Object.values(record.evidence || {}).flat()
+          .some(([code]) => ["pharmacy.hearing", "pharmacy.prescription"].includes(code))) return [];
+    const confirmed = record.status === "confirmed" || "current" in record;
+    return [hearingImpacts(record.patient_id, {document: record.document_id, version: record.version,
+      ...(confirmed ? {confirmed_version: record.confirmed_version} : {})}, current)];
+  }
+
   function draft(record, here) {
     const panel = el("div", null, "document-checks", {"aria-live": "polite"});
     const actor = hc.actor;
@@ -41,6 +50,7 @@ const documentReview = (() => {
         panel.replaceChildren();
         if (result.issues.length) panel.append(el("details", null, "",
           el("summary", "保存した下書きの照合の指摘 " + result.issues.length + "件"), ...details(record, result)));
+        panel.append(...sources(record, current));
       } catch {
         if (current()) panel.replaceChildren(readProblem("下書きの照合結果を読み込めませんでした。", null, refresh));
       }
@@ -109,7 +119,7 @@ const documentReview = (() => {
         if (!current()) return null;
         const nodes = details(version, result);
         if (result.issues.length) nodes.unshift(el("h5", `確定 第${version.confirmed_version}版を確かめてください`));
-        panel.replaceChildren(...nodes);
+        panel.replaceChildren(...nodes, ...sources(version, current));
         return result;
       } catch {
         if (current()) panel.replaceChildren(readProblem(failed, null, () => refresh(version)));

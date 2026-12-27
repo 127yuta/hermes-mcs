@@ -130,6 +130,28 @@ def available(db, patient, purpose, *, visit=None, ids=None):
     return _checked(rows, _sources(db, patient, {r["visit_id"] for r in rows}, {r["source_kind"] for r in rows}), purpose)
 
 
+def adopted_facts(db, patient, ids):
+    """Historical receipts may keep an immutable memo prefix. New choices always require the latest memo."""
+    rows = _facts(db, patient, ids=ids)
+    if not rows:
+        return []
+    visits = {r["visit_id"] for r in rows}
+    kinds = {r["source_kind"] for r in rows}
+    sources = list(_sources(db, patient, visits, kinds - {"memo"}))
+    memos = sorted({r["source_id"] for r in rows if r["source_kind"] == "memo"})
+    if memos:
+        # Every intervening revision must preserve the complete original as separate lines. A later restoration
+        # after a replacement does not prove continuity, even when it contains exactly the same sentence.
+        for row in db.execute(
+                "SELECT m.* FROM visit_memos m WHERE m.patient_id=? AND m.memo_id IN (SELECT value FROM json_each(?)) "
+                "AND NOT EXISTS (SELECT 1 FROM visit_memos n WHERE n.visit_id=m.visit_id AND n.memo_id>m.memo_id "
+                "AND (n.patient_id<>m.patient_id OR (n.body<>m.body AND substr(n.body,1,length(m.body)+1)<>m.body||char(10))))",
+                (patient, json.dumps(memos))):
+            sources.append(_source("memo", row["memo_id"], row["memo_id"], "body", row["body"], row["visit_id"],
+                                   row["written_at"]))
+    return _checked(rows, sources)
+
+
 def current(db, patient, fact_id, version, purpose):
     """Fail closed on a superseded fact, changed source, revoked use or mismatched version."""
     if purpose not in PURPOSES:

@@ -132,3 +132,79 @@ def test_private_details_are_not_copied_and_retries_do_not_overwrite_an_edit(db,
         assert len(fresh["evidence"]["key_message"]) == 1
     assert db.execute("SELECT COUNT(*) FROM document_provisions").fetchone()[0] == 0
     assert db.execute("SELECT COUNT(*) FROM pharmacy_hearing_uses").fetchone()[0] == 3
+
+
+def impacts(db, actor, patient, **params):
+    return homecare_api.read(db, "pharmacy/hearing-reuse", {"patient": patient, "impact": "1", **params},
+                             registry=kit.REGISTRY, allowed=None, actor_context=session(actor))["items"]
+
+
+def test_withdrawal_traces_only_adoptions_and_keeps_the_provided_edition(db, monkeypatch):
+    import homecare_document_delivery as delivery
+    import homecare_document_lifecycle as lifecycle
+    import homecare_document_review as review
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, visit, fact = args
+    for purpose in ("doctor", "care_manager"):
+        save(db, choice(db, args, purpose, start=BODY.index("朝")))
+    doctor = world.confirm(world.get(docs[0]))
+    manager = world.save(docs[1], {"key_message": "合成の手書き追記"})
+    key = doctor["document_id"]
+    prior = review.read(db, kit.REGISTRY, key, 1)
+    with homecare_store.transaction(db):
+        delivery.provide_tx(db, kit.REGISTRY, key, 1, {"method": "hand", "provided_on": "2026-12-10"},
+                            expected_version=doctor["version"], actor=actor)
+    homecare_memos.add(db, visit, BODY + "\n別の話題を追記。", actor=actor)
+    assert not pharmacy_reuse.document_reasons(db, patient, {key})
+    post(db, actor, patient, visit, op="withdraw", id=fact, expected_version=1, reason="合成の撤回")
+    rows = impacts(db, actor, patient, visit=visit, version=1)
+    assert len(rows) == 3 and all(row["reasons"] == ["発言が撤回されました"] for row in rows)
+    assert [row["purpose"] for row in rows if row.get("provided_on")] == ["doctor"]
+    assert [row["purpose"] for row in rows if row["edited"]] == ["care_manager"]
+    assert world.get(doctor)["digest"] == doctor["digest"]
+    assert world.get(manager)["values"]["key_message"] == "合成の手書き追記"
+    with pytest.raises(ValueError):
+        world.confirm(manager)
+    with pytest.raises(homecare_store.Conflict):
+        with homecare_store.transaction(db):
+            delivery.output_tx(db, kit.REGISTRY, key, 1, expected_version=doctor["version"],
+                               expected_digest=doctor["digest"], actor=actor, expected_check=prior["digest"])
+    with homecare_store.transaction(db):
+        draft = lifecycle.start_correction_tx(db, kit.REGISTRY, key, "合成の訂正",
+                                               expected_version=doctor["version"], actor=actor)
+    cleared = world.save(draft, {"key_message": ""})
+    assert not pharmacy_reuse.document_reasons(db, patient, {key})
+    history, = pharmacy_reuse.document_reasons(db, patient, {key}, history=True)
+    assert (history["confirmed_version"], history["provided_on"]) == (1, "2026-12-10")
+    assert "key_message" not in cleared["evidence"]
+
+
+def test_plan_permission_rechecked_after_wish_revocation(db):
+    from wish_testkit import World
+
+    world = World(db)
+    fact = world.hear(BODY)
+    wish = world.wish(fact, sharing="internal", purposes=["plan"])
+    visit = world.read()["items"][0]["visit_id"]
+    args = world.actor, world.patient, visit, fact
+    plan = world.save("care-plan.create", values={"patient_id": world.patient, "policy": "合成の方針"})
+    proposal = choice(db, args, "plan", "policy")
+    world.wish(None, wish, response="withdrawn")
+    with pytest.raises(homecare_store.Conflict):
+        save(db, proposal, allowed=world.allowed)
+    assert not read(db, *args)["targets"]
+    assert db.execute("SELECT policy FROM pharmacy_care_plans WHERE plan_id=?", (plan["plan_id"],)).fetchone()[0] == "合成の方針"
+
+
+def test_reuse_result_does_not_survive_a_change_of_scope_or_actor(db):
+    args = example(db)
+    actor, patient, visit, fact = args
+    kit.links.link(db, patient, 11, actor=actor)
+    op = choice(db, args, "record")
+    save(db, op, allowed={11})
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        save(db, op, allowed={12})
+    with pytest.raises(ValueError):
+        read(db, kit.staff(db, actor)["staff_id"], patient, visit, fact, operation_id=op["operation_id"])
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_hearing_uses").fetchone()[0] == 1

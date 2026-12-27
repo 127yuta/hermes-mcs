@@ -10,6 +10,7 @@ import homecare_records as records
 import pharmacy_hearings as hearings
 import pharmacy_record_fields as fields
 import pharmacy_reuse_writes as writes
+import pharmacy_reuse_impacts as impacts
 import pharmacy_visit_report as report
 import pharmacy_wishes as wishes
 from homecare_auth import require_level
@@ -114,7 +115,7 @@ def _targets(db, ctx, fact, actor, clinical, purpose=None):
 
 
 def read(db, params, ctx):
-    patient, visit = (records.record_id(params.get(k)) for k in ("patient", "visit"))
+    patient = records.record_id(params.get("patient"))
     session = ctx.actor_context or {}
     actor = session.get("staff_id")
     if (session.get("auth_method") != "session" or type(actor) is not int
@@ -122,6 +123,11 @@ def read(db, params, ctx):
         raise ValueError("auth_required")
     with nullcontext() if db.in_transaction else read_snapshot(db):
         clinical = _actor(db, actor, patient, ctx.allowed)
+        if params.get("impact") == "1":
+            if not clinical:
+                raise ValueError("not_qualified")
+            return impacts.read(db, patient, params, ctx)
+        visit = records.record_id(params.get("visit"))
         ident = records.record_id(params.get("id"))
         entry = hearings._visit(db, patient, visit)
         links.require_row_patient_scope(db, "pharmacy_hearing_facts", "fact_id", ident, ctx.allowed)
@@ -192,3 +198,8 @@ def _fact(db, ctx, patient, visit, ident):
             row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
             return row
     raise Conflict("version_conflict")
+
+
+def document_reasons(db, patient, document_ids, *, history=False, allowed=None):
+    """Scoped document-only comparison shared with prescription reviews."""
+    return impacts.document_reasons(db, patient, document_ids, history=history, allowed=allowed)

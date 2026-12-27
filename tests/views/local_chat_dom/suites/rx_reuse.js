@@ -102,4 +102,38 @@ async function changingActor() {
   });
 }
 
-module.exports = [compareOnly, outcomeUnknown, changingActor].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+async function editionAndRecipient() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  let active = true;
+  const original = {fact_id: 2, fact_version: 1, visit_date: "2026-12-10", visit_id: 7, source_kind: "memo",
+    source_id: 9, source_version: 9, start: 6, end: 10, target_version: 2};
+  const data = {patient_id: 1, document_id: 4, version: 3, confirmed_version: 1,
+    items: [{patient_id: 1, document_id: 4, version: 3, confirmed_version: 1, purpose: "doctor", target_id: 4,
+      label: "一番伝えたいこと", recipient: "合成医院", provided_on: null, sources: [original], value: "朝に支援",
+      reasons: ["発言が撤回されました"], premises: ["支援者の変更"], prescriptions: []}]};
+  const view = sandbox.hearingImpacts(1, {document: 4, version: 3, confirmed_version: 1}, () => active);
+  document.body.append(view);
+  try {
+    assert.equal(h.reads.length, 0);
+    h.answers["hc/pharmacy/hearing-reuse"] = data;
+    view.open = true; await view.ontoggle();
+    assert.match(content(view), /合成医院/);
+    assert.match(content(view), /提供の記録なし/);
+    assert.match(content(view), /発言が撤回されました/);
+    assert.match(content(view), /生活の前提が変わりました/);
+    assert.match(content(view), /7〜10文字目/);
+    data.items[0].provided_on = "2026-12-10";
+    await view.ontoggle();
+    assert.match(content(view), /2026-12-10 提供済み/);
+    data.confirmed_version = 2;
+    await view.ontoggle();
+    assert.doesNotMatch(content(view), /朝に支援|合成医院/);
+    data.confirmed_version = 1;
+    h.answers["hc/pharmacy/hearing-reuse"] = () => {active = false; return data;};
+    await view.ontoggle();
+    assert.doesNotMatch(content(view), /朝に支援|合成医院/);
+    assert.equal(h.posts.length, 0);
+  } finally {view.remove(); h.restore();}
+}
+
+module.exports = [compareOnly, outcomeUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
