@@ -19,7 +19,7 @@ def world(tmp_path):
     homecare_links.link(db, other, 12, actor=actor)
     visit = homecare_visits.create(db, kit.REGISTRY, {"patient_id": pid, "visit_date": "2026-12-10",
                                    "kind": "pharmacy.home_visit"}, actor=actor)["visit_id"]
-    yield db, actor, pid, other, visit
+    yield db, actor, pid, other, visit, pharmacist
     db.close()
 
 
@@ -30,7 +30,7 @@ def write(db, actor, op, row=None, allowed=None, **fields):
 
 
 def test_explicit_none_zero_and_conflict(world):
-    db, actor, pid, _, visit = world
+    db, actor, pid, _, visit, _ = world
     ids = {"patient_id": pid, "visit_id": visit}
 
     def state():
@@ -70,8 +70,8 @@ def test_explicit_none_zero_and_conflict(world):
 
 @pytest.mark.parametrize("count", [None, 7])
 def test_none_cannot_override_an_uncounted_or_positive_item(world, count):
-    db, actor, pid, _, visit = world
-    pharmacist = kit.staff(db, actor, name="合成 確認者", codes=("pharmacy.pharmacist",))["staff_id"]
+    db, actor, pid, _, visit, admin = world
+    pharmacist = kit.staff(db, admin, name="合成 確認者", codes=("pharmacy.pharmacist",))["staff_id"]
     values = {"patient_id": pid, "visit_id": visit, "patient_specific": "合成の確認"}
     saved = write(db, actor, "save", values={"patient_id": pid, "visit_id": visit, "drug_name": "合成薬A",
                                               "quantity": count, "unit": "錠"})
@@ -100,7 +100,7 @@ def test_none_cannot_override_an_uncounted_or_positive_item(world, count):
 
 @pytest.mark.parametrize("coded", [True, False])
 def test_drug_identity_and_patient_scope(world, coded):
-    db, actor, pid, other, visit = world
+    db, actor, pid, other, visit, _ = world
     values = {"patient_id": pid, "visit_id": visit, "drug_name": "合成薬A"}
     if coded:
         values.update(code_system="synthetic", drug_code="S001")
@@ -121,7 +121,7 @@ def test_drug_identity_and_patient_scope(world, coded):
 
 @pytest.mark.parametrize("disposition", ["returned_to", "disposed", "kept_at_office"])
 def test_take_back_requires_all_evidence(world, disposition):
-    db, actor, pid, _, _ = world
+    db, actor, pid, _, _, _ = world
     row = write(db, actor, "save", values={"patient_id": pid, "drug_name": "合成薬A", "quantity": 6, "unit": "錠"})
     values = {"taken_at": "2026-12-10T09:00", "taken_by": actor, "taken_quantity": 6,
               "disposition": disposition, "disposition_to": "合成先"}
