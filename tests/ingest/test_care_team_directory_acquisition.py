@@ -220,3 +220,33 @@ def test_only_combined_clinical_reads_stop_before_a_probe_or_retry(tmp_path):
             assert send.call_count == 1 and result["clinical_metadata"]["held"] == reason
         assert not store.artifacts(ARTIFACT_KIND)
         assert run(members=False, clinical=True)["clinical_metadata"]["requests"] == 2
+
+
+def test_directory_transport_stop_outlives_a_late_or_changed_room(tmp_path):
+    with _world(tmp_path) as (store, client, state, run):
+        for status, reason in ((401, "session_expired"), (403, "session_expired"), (429, "rate_limited")):
+            for late in (True, False):
+                state.status = status
+                state.elapsed = 0
+                state.now += 86400
+                client._rate_limited = 0
+
+                def change():
+                    if late:
+                        state.elapsed = 12.6
+                    else:
+                        with store.db:
+                            store.db.execute("UPDATE patients SET karte_id=karte_id+1")
+
+                state.hook = change
+                result = run(clinical=True)
+                member = result["care_team_metadata"]
+                assert member["requests"] == member["failed"] == 1 and member["held"] == reason
+                assert result["clinical_metadata"]["held"] == reason
+                assert result["clinical_metadata"]["requests"] == 0
+                assert not _attempts(store)[0]["complete"]
+                assert not store.db.in_transaction and client._rate_limited == int(status == 429)
+                state.elapsed = 0
+                state.now += 86399
+                assert run()["care_team_metadata"]["requests"] == 0
+        assert len(state.calls) == 6 and not store.artifacts(ARTIFACT_KIND)

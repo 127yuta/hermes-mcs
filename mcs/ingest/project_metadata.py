@@ -483,14 +483,25 @@ def _directory_walk(ledger, client, pid, binding, guard):
                    "timestamp": None, "http_status": None, "definition": None}
         claim = append()
     result = fetch_metadata(get, "care_team", pid, max_pages=5, per_page=50)
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        check_room()
-        if _directory_attempts(db, pid).get(pid, (None,))[0] != claim:
-            raise _ClinicalHold("superseded")
-        payload.update(result)
-        append()
-    return result
+    # A transport refusal stops both readers, even if the room or deadline
+    # changes before we can append the outcome. The initial claim then stands.
+    stop = None
+    if result["http_status"] == 429:
+        stop = "rate_limited"
+    elif result["http_status"] in (401, 403) or result["reason"] == "session_expired":
+        stop = "session_expired"
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            check_room()
+            if _directory_attempts(db, pid).get(pid, (None,))[0] != claim:
+                raise _ClinicalHold("superseded")
+            payload.update(result)
+            append()
+    except _ClinicalHold:
+        if stop is None:
+            raise
+    return result["complete"], stop
 
 
 def _sync_directory(ledger, adapter, checked_session, current, until, cap):
@@ -532,12 +543,13 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap):
                 raise _ClinicalHold("budget")
             if client._rate_limited >= RATE_LIMIT_STOP:
                 raise _ClinicalHold("rate_limited")
-            result = _directory_walk(ledger, client, pid, binding, guard)
-            if result is None:
+            outcome = _directory_walk(ledger, client, pid, binding, guard)
+            if outcome is None:
                 continue
-            stats["complete" if result["complete"] else "failed"] += 1
-            if result["reason"] == "session_expired" or result["http_status"] == 429:
-                raise _ClinicalHold("rate_limited" if result["http_status"] == 429 else "session_expired")
+            complete, stop = outcome
+            stats["complete" if complete else "failed"] += 1
+            if stop is not None:
+                raise _ClinicalHold(stop)
     except _ClinicalHold as hold:
         stats["held"] = str(hold)
     finally:
