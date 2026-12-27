@@ -7,9 +7,11 @@ import uuid
 from datetime import datetime, timedelta
 
 import closing_view
+import homecare_team_view
 import local_chat_homecare
 import local_chat_rounds
 import mcs_requests
+import patient_channels
 from local_chat_requests import _gate, signed_command_error, staff_actor
 from mcs_util import payload_hash
 
@@ -151,6 +153,42 @@ def confirm(handler, body):
                                     "uncounted_count": len(current["uncounted"])}})
 
 
+def _carryover_team(handler, rooms, items, projects):
+    """Resolve personal links once. Audit any sibling rooms actually used by the review."""
+    server = handler.server
+    active = {room["project_id"] for room in rooms if not patient_channels.inactive(room)}
+    for item in items:
+        item.update(patient_id=None, member_review=None)
+        if item["project_id"] not in active:
+            item.update(organization=None, profession=None)
+    eligible = {room["project_id"] for room in rooms if patient_channels.eligible(room)}
+    if eligible.isdisjoint(projects) or server.homecare is None:
+        return
+    local_chat_homecare.refresh_import(server)
+    with local_chat_homecare.directory_snapshot(server.homecare) as db:
+        owners = homecare_team_view.room_owners(db, None, server.allowed, rooms=rooms)
+        patients = {owners[project] for project in projects & eligible if project in owners}
+        if not patients:
+            return
+        sources = {project for project in eligible if owners.get(project) in patients}
+
+        def record_access(project):
+            if project not in sources:
+                return False
+            projects.add(project)
+            return True
+
+        reviews = {}
+        if not local_chat_homecare.snapshot_unpublished(server.snapshot):
+            observe = local_chat_homecare.professional_reader(db, server.snapshot, active, record_access=record_access)
+            reviews = homecare_team_view.member_review(db, patients, allowed=sources, observe=observe,
+                                                       actor=handler.user["staff_id"])
+        for item in items:
+            if item["project_id"] in sources:
+                patient = owners[item["project_id"]]
+                item.update(patient_id=patient, member_review=reviews.get(patient))
+
+
 def carryover(handler, query):
     """Yesterday closing's leftover message ids and room ids, without post bodies."""
     denied = local_chat_rounds.local_gate(handler)
@@ -174,15 +212,23 @@ def carryover(handler, query):
     db = None
     try:
         db = _live(handler)
+        db.execute("BEGIN")
         ids = closing_view.carryover_ids(db, close_date)
         items = closing_view.carryover_rows(db, ids, handler.server.allowed)
-    except (OSError, sqlite3.Error):
+        rooms = patient_channels.rooms(db, handler.server.allowed) if items else []
+        db.rollback()
+        projects = {item["project_id"] for item in items}
+        _carryover_team(handler, rooms, items, projects)
+    except local_chat_homecare.AccessLogError:
+        handler._error(503, "access_log_unavailable")
+        return
+    except (OSError, sqlite3.Error, ValueError):
         handler._error(503, "closing_unavailable")
         return
     finally:
         if db is not None:
             db.close()
-    if not _audit_read(handler, "closing_carryover", (item["project_id"] for item in items)):
+    if not _audit_read(handler, "closing_carryover", projects):
         handler._error(503, "access_log_unavailable")
         return
     handler._json(200, {"close_date": close_date, "items": items, "count": len(items)})

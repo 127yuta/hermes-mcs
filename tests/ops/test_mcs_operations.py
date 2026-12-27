@@ -2455,7 +2455,8 @@ def test_daily_close_freezes_the_input_set_counts_and_next_day_carryover(tmp_pat
         # The next day's list names the patient and the post time, never the post body.
         db.db.execute("UPDATE patients SET patient_name='合成 花子' WHERE project_id=1")
         assert closing_view.carryover_rows(db.db, [101]) == [
-            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600}]
+            {"message_id": 101, "project_id": 1, "patient_name": "合成 花子", "posted_at_ts": day_start + 3600,
+             "organization": None, "profession": None}]
         assert closing_view.carryover_rows(db.db, [101], allowed={2}) == []
         assert closing_view.carryover_rows(db.db, []) == []
         # A later confirmation does not rewrite the fixed closing record.

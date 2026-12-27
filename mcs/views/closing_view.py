@@ -112,18 +112,23 @@ def carryover_ids(db, close_date):
 
 
 def carryover_rows(db, message_ids, allowed=None):
-    """The posts a closing left unconfirmed, with the patient name and post time a list shows; no post bodies."""
-    if not message_ids:
+    """Only visible posts, with the sender's affiliation as recorded on each post and no body."""
+    if not message_ids or allowed is not None and not allowed:
         return []
-    # a closing saved before history was excluded may still name initial-import posts
-    rows = without_initial_history(db, [dict(row) for row in db.execute(
-        "SELECT m.message_id,m.project_id,m.posted_at_ts,p.patient_name FROM messages m "
-        "LEFT JOIN patients p ON p.project_id=m.project_id "
-        "WHERE m.message_id IN (SELECT value FROM json_each(?)) ORDER BY m.message_id",
-        (json.dumps(sorted(message_ids)),))])
-    return [{"message_id": row["message_id"], "project_id": row["project_id"],
-             "patient_name": row["patient_name"], "posted_at_ts": row["posted_at_ts"]}
-            for row in rows if allowed is None or row["project_id"] in allowed]
+    scope = ""
+    args = [json.dumps(sorted(message_ids))]
+    if allowed is not None:
+        scope = " AND m.project_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(sorted(allowed)))
+    # A closing saved before history was excluded may still name initial-import posts.
+    return without_initial_history(db, [dict(row) for row in db.execute(
+        "SELECT m.message_id,m.project_id,m.posted_at_ts,p.patient_name,"
+        "CASE WHEN m.body_state IS NOT 'deleted' AND typeof(m.organization)='text' "
+        "AND instr(m.organization,char(0))=0 THEN m.organization END AS organization,"
+        "CASE WHEN m.body_state IS NOT 'deleted' AND typeof(m.profession)='text' "
+        "AND instr(m.profession,char(0))=0 THEN m.profession END AS profession "
+        "FROM messages m LEFT JOIN patients p ON p.project_id=m.project_id "
+        "WHERE m.message_id IN (SELECT value FROM json_each(?))" + scope + " ORDER BY m.message_id", args)])
 
 
 def closing_input(db, close_date, project_ids=None, *, now=None):
