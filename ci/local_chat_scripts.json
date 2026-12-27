@@ -4794,6 +4794,7 @@
     "restoreSheetDetails",
     "roomName",
     "sheetBrief",
+    "sheetBriefDataMatches",
     "sheetBriefMatches",
     "sheetDetailsKey",
     "sheetDetailsState",
@@ -4817,6 +4818,7 @@
      "fmt",
      "icon",
      "kv",
+     "panelReads",
      "postTime",
      "readProblem"
     ],
