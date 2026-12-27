@@ -194,6 +194,137 @@ def test_skipped_cap_counts_only_the_preferred_body_on_this_page(db, monkeypatch
     assert db.db.execute("SELECT * FROM artifacts ORDER BY artifact_id").fetchall() == before
 
 
+@pytest.mark.parametrize("age,delay", [(1800, -1), (21599, -1), (21600, 60)])
+def test_waiting_siblings_leave_space_for_the_first_due_post(db, age, delay):
+    count = extract_llm.REVIVE_MAX * 4
+    now = extract_llm.REVIVE_COOLDOWN_S + 100
+    db.save_messages([_message(mid=i) for i in range(1, count + 2)])
+    with db.db:
+        db.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "SELECT 'extract_llm',1,message_id,'{}',json_object(?,?,'extract_version',?,"
+            "'hash',content_hash,'attempts',5,'error',1),0 FROM messages WHERE message_id<=?",
+            (inference_version.VERSION_KEY, inference_version.CURRENT_VERSION, extract_llm.EXTRACT_VERSION, count))
+        db.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "SELECT kind,project_id,message_id,content,json_set(meta,'$.attempts',4,'$.next_try',?),? "
+            "FROM artifacts WHERE kind='extract_llm'", (now + delay, now - age))
+    _revival_seed(db, count + 1)
+    statements = []
+    db.db.set_trace_callback(statements.append)
+    try:
+        assert extract_llm.revive_failed(db, now) == {"revived": 1, "skipped_cap": 0}
+    finally:
+        db.db.set_trace_callback(None)
+    assert "ROLLBACK" not in statements
+    assert _worker_retries(db, now).get(count + 1) == 4
+    assert db.db.execute("SELECT COUNT(*) FROM artifacts WHERE message_id<=? "
+                         "AND json_type(meta,'$.auto_retry') IS NOT NULL", (count,)).fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("first,last", [(5, 0), (0, 5), (5, 5)])
+def test_duplicate_retry_keys_cannot_prove_a_cap(db, first, last):
+    db.save_messages([_message(mid=1)])
+    _revival_seed(db, 1, auto_retry=first)
+    with db.db:
+        db.db.execute("UPDATE artifacts SET meta=substr(meta,1,length(meta)-1) || ?",
+                      (',"auto_retry":' + str(last) + '}',))
+    original = db.db.execute("SELECT meta FROM artifacts").fetchall()
+    assert extract_llm.revive_failed(db, extract_llm.REVIVE_COOLDOWN_S + 1) == {"revived": 0, "skipped_cap": 0}
+    assert db.db.execute("SELECT meta FROM artifacts").fetchall() == original
+
+
+@pytest.mark.parametrize("age,delay,expected", [(1800, -1, 0), (21600, -1, 1), (21601, 60, 0)])
+def test_revival_rechecks_waits_when_a_failure_arrives_after_selection(db, monkeypatch, age, delay, expected):
+    now = extract_llm.REVIVE_COOLDOWN_S + 100
+    db.save_messages([_message(mid=1)])
+    _revival_seed(db, 1)
+    snapshot = extract_llm_errors._revival_snapshot
+
+    def after_scan(*args):
+        monkeypatch.setattr(extract_llm_errors, "_revival_snapshot", snapshot)
+        _revival_seed(db, 1, attempts=4, next_try=now + delay)
+        with db.db:
+            db.db.execute("UPDATE artifacts SET created_at=? WHERE json_extract(meta,'$.attempts')=4",
+                          (now - age,))
+        return snapshot(*args)
+
+    monkeypatch.setattr(extract_llm_errors, "_revival_snapshot", after_scan)
+    assert extract_llm.revive_failed(db, now)["revived"] == expected
+    assert _worker_retries(db, now).get(1) == (4 if expected else None)
+
+
+def test_revival_processes_earliest_multirow_body_before_smaller_histories(db):
+    db.save_messages([_message(mid=i) for i in (1, 2, 3)])
+    _revival_seed(db, 1, copies=18)
+    _revival_seed(db, 2, copies=17)
+    _revival_seed(db, 3)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now)["revived"] == 19
+    assert _worker_retries(db, now) == {1: 4, 3: 4}
+    assert extract_llm.revive_failed(db, now)["revived"] == 17
+
+
+@pytest.mark.parametrize("phase", ["scan", "write", "verify", "cursor"])
+def test_revival_deadline_preserves_unfinished_work_and_borrowed_connection(db, monkeypatch, phase):
+    db.save_messages([_message(mid=i) for i in (1, 2, 3)])
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    _revival_seed(db, 1, copies=2)
+    _revival_seed(db, 2)
+    _revival_seed(db, 3)
+    clock = SimpleNamespace(value=0.0)
+    window = extract_llm_errors._revival_window
+    monkeypatch.setattr(extract_llm_errors, "time", SimpleNamespace(monotonic=lambda: clock.value))
+    if phase == "cursor":
+        monkeypatch.setattr(extract_llm_errors, "_revival_window",
+                            partial(extract_llm_errors._revival_window, limit=2))
+    starts, elapsed = {
+        "scan": ("SELECT json_type(meta,'$.hash') IS NULL AS legacy", 1.1),
+        "write": ("UPDATE artifacts SET meta=", 1.9),
+        "verify": ("SELECT 1 FROM messages m WHERE m.message_id=", 1.9),
+        "cursor": ("INSERT OR IGNORE INTO fetch_jobs", 2.1),
+    }[phase]
+
+    def slow_sql(sql):
+        if sql.startswith(starts):
+            clock.value = elapsed
+
+    calls = []
+
+    def progress():
+        calls.append(1)
+        return 0
+
+    with db.db:
+        db.db.execute("UPDATE artifacts SET model='pending'")
+        assert extract_llm.revive_failed(db, now)["revived"] == 0 and db.db.in_transaction
+        db.db.rollback()
+    wait = db.db.execute("PRAGMA busy_timeout").fetchone()[0]
+    db.db.set_progress_handler(progress, 10)
+    db.db.set_trace_callback(slow_sql)
+    try:
+        first = extract_llm.revive_failed(db, now)["revived"]
+        assert clock.value == elapsed and first == (2 if phase == "cursor" else 0)
+        assert not db.db.in_transaction and db.db.execute("PRAGMA busy_timeout").fetchone()[0] == wait
+        calls.clear()
+        assert db.db.execute("SELECT COUNT(model) FROM artifacts").fetchone()[0] == 0 and calls
+    finally:
+        db.db.set_trace_callback(None)
+        db.db.set_progress_handler(None, 0)
+    checkpoint = db.db.execute("SELECT payload FROM fetch_jobs WHERE kind='extract_retry_scan'").fetchone()
+    if phase == "cursor":
+        assert checkpoint is None
+    elif phase == "scan":
+        assert json.loads(checkpoint[0])["cursor"] == 0
+    else:
+        first_id = db.db.execute("SELECT MIN(artifact_id) FROM artifacts WHERE kind='extract_llm'").fetchone()[0]
+        assert json.loads(checkpoint[0])["cursor"] == first_id - 1
+    monkeypatch.setattr(extract_llm_errors, "_revival_window", window)
+    monkeypatch.setattr(extract_llm_errors, "time", time)
+    assert extract_llm.revive_failed(db, now)["revived"] == 4 - first
+    assert [row[0] for row in db.db.execute("SELECT json_extract(meta,'$.auto_retry') FROM artifacts")] == [1] * 4
+
+
 def test_sibling_probe_budget_resumes_before_the_undecided_post(db, monkeypatch):
     count = extract_llm.REVIVE_MAX * 4
     db.save_messages([_message(mid=i) for i in range(1, count + 2)])
