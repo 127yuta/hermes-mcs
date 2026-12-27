@@ -441,28 +441,50 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         os.close(fd)
 
 
-def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch):
+@pytest.mark.parametrize("phase", ["readback", "published", "rollback"])
+def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, phase):
     import os
+    import provider_settings_files
     root, data, fd, config, token, proof = _fresh_install_fixture(tmp_path)
     monkeypatch.setattr(install_options, '_fresh_cron_absent', lambda: True)
     monkeypatch.setattr(install_options, '_fresh_workers_absent', lambda: True)
     replace, calls = provider_settings._replace, []
+    read_back, rename = provider_settings_files._read_back, os.rename
     late = root / 'late'
+    other = []
+
+    def substitute():
+        late.write_bytes(config.read_bytes())
+        late.chmod(0o600)
+        late.replace(config)
+        other.append(config.stat().st_ino)
+
+    def at_readback(parent, name, *args, **kwargs):
+        if phase == "readback" and name == "config.json" and not other:
+            substitute()
+        return read_back(parent, name, *args, **kwargs)
+
+    def at_rollback(src, dst, *args, **kwargs):
+        if phase == "rollback" and dst == "rollback-config":
+            substitute()
+        return rename(src, dst, *args, **kwargs)
+
     def interrupt(*args):
         result = replace(*args)
         calls.append(True)
         if len(calls) == 2:
-            late.write_bytes(config.read_bytes())
-            late.chmod(0o600)
-            late.replace(config)
-            calls.append(config.stat().st_ino)
+            if phase == "published":
+                substitute()
             raise OSError('synthetic interruption')
         return result
+
     monkeypatch.setattr(provider_settings, '_replace', interrupt)
+    monkeypatch.setattr(provider_settings_files, '_read_back', at_readback)
+    monkeypatch.setattr(os, 'rename', at_rollback)
     try:
         with pytest.raises(ValueError, match='fresh_bootstrap_unverified'):
             install_options.bootstrap_fresh(config, data / 'install_options.json', proof, token, fd)
-        assert len(calls) == 3 and config.stat().st_ino == calls[-1]
+        assert other == [config.stat().st_ino] and config.stat().st_nlink == 1
         assert (data / '.provider-settings-pending.json').exists()
     finally:
         os.close(fd)

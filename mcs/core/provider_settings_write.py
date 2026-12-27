@@ -424,6 +424,16 @@ class _SettingsPublication:
                 if current is not None:
                     discarded = "rollback-" + moved_name
                     os.rename(name, discarded, src_dir_fd=parent, dst_dir_fd=stage_fd)
+                    if fresh_config:
+                        moved = os.stat(discarded, dir_fd=stage_fd, follow_symlinks=False)
+                        if _identity(moved)[:7] != current_snapshot["identity"][:7]:
+                            # A different writer won the last race before rename.
+                            # Give it its name back unless another file arrived.
+                            os.link(discarded, name, src_dir_fd=stage_fd, dst_dir_fd=parent, follow_symlinks=False)
+                            os.fsync(parent)
+                            os.unlink(discarded, dir_fd=stage_fd)
+                            os.fsync(stage_fd)
+                            raise ValueError("provider_snapshot_changed")
                     replaced, moved_snapshot = _read_file(stage_fd, discarded, private=private, limit=limit)
                     if replaced != after or (fresh_config and moved_snapshot["identity"][:7]
                                               != current_snapshot["identity"][:7]):

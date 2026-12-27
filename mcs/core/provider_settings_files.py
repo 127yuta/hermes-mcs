@@ -184,7 +184,7 @@ def _write_new(parent, name, raw, *, limit=CONFIG_MAX_BYTES):
 def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, limit):
     if raw is not None:
         temporary = "new-" + uuid.uuid4().hex
-        _write_new(stage_fd, temporary, raw, limit=limit)
+        staged = _write_new(stage_fd, temporary, raw, limit=limit)
     if expected is not None:
         os.rename(name, moved_name, src_dir_fd=parent, dst_dir_fd=stage_fd)
         os.fsync(parent)
@@ -205,7 +205,10 @@ def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, 
     os.unlink(temporary, dir_fd=stage_fd)
     os.fsync(stage_fd)
     os.fsync(parent)
-    return _read_back(parent, name, raw, limit)
+    published = _read_back(parent, name, raw, limit)
+    if published["identity"][:7] != staged["identity"][:7]:
+        raise ValueError("provider_snapshot_changed")
+    return published
 
 def _directory_anchor(info):
     return (info.st_dev, info.st_ino, info.st_mode, info.st_uid)
