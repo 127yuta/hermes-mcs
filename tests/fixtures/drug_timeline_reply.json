@@ -505,6 +505,8 @@
     "cause_id": 31,
     "version": 1,
     "prescription_id": 12,
+    "prescription_version": 2,
+    "target_version": 2,
     "visit_id": null,
     "inquiry_id": 22,
     "created_at": 1797000000,
