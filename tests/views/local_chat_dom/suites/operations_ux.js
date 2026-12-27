@@ -1053,9 +1053,11 @@ async function checkElementAttributes() {
     const overrides = {reviewAction: sandbox.reviewAction, api: sandbox.api, hcPost: sandbox.hcPost,
       showPrintPreview: sandbox.showPrintPreview};
     const issued = [], printed = [];
-    let shownId = 2;
+    let shownId = 2, legacy = false;
+    const proof = "c".repeat(64), issueKey = proof.slice(0, 32);
     const documentFor = id => ({patient_id: 1, plan_id: id, version: 4, confirmed: false, watermark: "下書き",
-      title: "合成の計画書", fields: [["管理", "<合成>"]], digest: "合成の照合値"});
+      title: "合成の計画書", fields: [["管理", "<合成>"]], digest: proof,
+      ...(!legacy && {issue_key: issueKey, review: {issues: [], notices: [], digest: proof}})});
     try {
       run("hc.actor = 1");
       sandbox.api = async (path, query) => {
@@ -1065,15 +1067,22 @@ async function checkElementAttributes() {
         return {document: documentFor(shownId)};
       };
       sandbox.reviewAction = async review => {assert.match(review.fields[1][1], /計画 1 .*第4版.*下書き/); return true;};
-      sandbox.hcPost = async (path, body) => {issued.push([path, body]); return {document: documentFor(1)};};
+      sandbox.hcPost = async (path, body) => {issued.push([path, body]); return {document: {...documentFor(1), output_id: 6}};};
       sandbox.showPrintPreview = (title, trigger, paper) => printed.push(content(paper));
       const preview = () => run('planDocumentAction(1, {plan_id: 1, version: 4, status: "draft"}, () => {})');
       await button(preview(), "下書きの書面を確認").onclick();
       assert.equal(issued.length, 0, "a different plan must not be issued");
       shownId = 1;
+      legacy = true;
+      const old = preview();
+      await button(old, "下書きの書面を確認").onclick();
+      assert.match(content(old), /発行していません/);
+      assert.equal(issued.length, 0, "a preview without a receipt key must not be issued");
+      legacy = false;
       await button(preview(), "下書きの書面を確認").onclick();
       assert.deepEqual(JSON.parse(JSON.stringify(issued)), [["pharmacy/care-plan-document.issue",
-        {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: "合成の照合値"}]]);
+        {patient: 1, plan_id: 1, expected_version: 4, draft: true, expected_digest: proof,
+          expected_check: proof, expected_actor: 1, issue_key: issueKey}]]);
       assert.match(printed[0], /下書き[\s\S]*<合成>/);
       // A closed plan stays mounted, unlike a patient change. Do not reopen it on a late answer.
       const priorNotice = run("hc.notice");
@@ -1086,7 +1095,7 @@ async function checkElementAttributes() {
           const wait = new Promise(resolve => {resume = resolve;});
           sandbox.api = async () => {if (stage === "read") await wait; return {document: documentFor(1)};};
           sandbox.reviewAction = async () => {reviews++; return true;};
-          sandbox.hcPost = async () => {issues++; await wait; return {document: documentFor(1)};};
+          sandbox.hcPost = async () => {issues++; await wait; return {document: {...documentFor(1), output_id: 6}};};
           const pending = button(card, "下書きの書面を確認").onclick();
           await settle();
           if (stage === "actor") run("hc.actor = 2");

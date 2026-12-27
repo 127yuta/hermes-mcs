@@ -144,6 +144,21 @@ class CarePlanComparison(unittest.TestCase):
         data = self.read("revisions", patient_id=self.pid, id=self.plan, version=3, revision_id=revision["revision_id"])
         self.assertEqual([row["output_id"] for row in data["outputs"]], [event])
 
+    def test_incomplete_legacy_preview_cannot_issue_even_with_one_plan(self):
+        request = self.preview()
+        for missing in (("issue_key", "expected_actor", "expected_check"), ("issue_key", "expected_actor"),
+                        ("issue_key",), ("expected_actor",), ("expected_check",)):
+            with self.subTest(missing=missing):
+                old = {key: value for key, value in request.items() if key not in missing}
+                for _ in range(2):
+                    with self.assertRaisesRegex(store.Conflict, "version_conflict"):
+                        self.issue(old)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0], 0)
+        first = self.issue(request)
+        self.assertEqual(self.issue(request), first)
+        self.assertNotEqual(self.issue(self.preview()), first)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM output_events").fetchone()[0], 2)
+
     def test_mismatched_prescription_date_needs_its_own_answer(self):
         self.prescription(1)
         self.write("revise", **self.target, values={"guidance": "処方日 11月5日"})

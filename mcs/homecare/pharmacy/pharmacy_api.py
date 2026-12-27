@@ -1392,9 +1392,9 @@ def _write_report_provided(db, body, op, ctx):
 
 def _write_care_plan_document_issue(db, body, op, ctx):
     actor = ctx.actor
-    if not body.get("plan_id") or not body.get("expected_digest"):
-        raise Conflict("version_conflict")
-    if ("issue_key" in body or "expected_actor" in body) and _id(body.get("expected_actor")) != actor:
+    # An older preview without a request identity cannot safely be retried.
+    if (not body.get("plan_id") or not body.get("expected_digest") or not body.get("expected_check")
+            or not body.get("issue_key") or not body.get("expected_actor") or _id(body["expected_actor"]) != actor):
         raise Conflict("version_conflict")
     if type(body.get("draft", False)) is not bool:
         raise ValueError("bad_request")

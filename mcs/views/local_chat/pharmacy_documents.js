@@ -1210,7 +1210,7 @@ function planDocumentAction(patientId, plan, reload) {
     if (pending && !pending.current()) return {notice: "操作する職員か範囲が変わりました。発行履歴を確認してください。"};
     const doc = await read();
     if (closed()) return {notice: "計画を閉じたため、発行していません。"};
-    if (!doc || (pending && !doc.review)) {
+    if (!doc?.review || !doc.issue_key || doc.review.digest !== doc.digest) {
       if (pending) pending.reload = true;
       return {notice: stale, stale: true};
     }
@@ -1249,8 +1249,6 @@ function planDocumentAction(patientId, plan, reload) {
         pharmacyDocument(issued, print);
       }
     };
-    if (!doc.review) return request;
-    if (!key || doc.review.digest !== doc.digest) return {notice: stale, stale: true};
     request.body.issue_key = key;
     request.body.expected_actor = actor;
     request.verify = data => matches(data?.document) && data.document.digest === doc.digest && !!data.document.output_id;
