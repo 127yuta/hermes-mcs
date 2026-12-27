@@ -57,7 +57,8 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
     save.disabled = checking || pending || !dirty || !area.value.trim();
     state.textContent = pending ? "保存中…" : checking ? "保存結果を確認" : dirty ? "未保存" : savedText ? "保存済み" : "4,000文字以内";
     if (!pending && !checking && dirty && !area.value.trim()) state.textContent = "未保存　空欄では保存できません。";
-    changed(dirty || pending || checking);
+    const unsettled = pending || checking;
+    changed(dirty || unsettled, unsettled);
   }
   area.addEventListener("input", () => {
     if (!checking) status.replaceChildren();
@@ -154,25 +155,26 @@ function memoEditor(visit, onSaved, changed = () => {}, owner = null) {
     pending = true;
     status.replaceChildren();
     display();
-    let result;
+    let result, failure;
     try {
       result = await hcPost("visit_memo.add", {visit: visit.visit_id, body: submitted,
         expected_memo_id: previous?.memo_id || 0, expected_visit_version: target.version}, {quiet: true});
-    } catch (error) {
-      if (!box.isConnected || !valid(error)) return;
-      if (["version_conflict", "outcome_unknown", "visit_cancelled"].includes(error.code)) {
-        readAgain(submitted, error.code === "outcome_unknown" ? "保存結果が分かりません。再送する前に最新のメモを確認してください。"
+    } catch (error) {failure = error;}
+    pending = false;
+    // Do not signal a clean memo until the receipt is verified. That signal can
+    // refresh the entire visit, including the reply check and any newer input.
+    if (!box.isConnected || !valid(failure)) return;
+    if (failure) {
+      if (["version_conflict", "outcome_unknown", "visit_cancelled"].includes(failure.code)) {
+        readAgain(submitted, failure.code === "outcome_unknown" ? "保存結果が分かりません。再送する前に最新のメモを確認してください。"
           : "ほかの画面で訪問かメモが変わりました。下書きは保存していません。");
       } else {
-        status.replaceChildren(el("p", error.message, "hc-caution"));
-        fail(error);
+        status.replaceChildren(el("p", failure.message, "hc-caution"));
+        fail(failure);
       }
-      return;
-    } finally {
-      pending = false;
       display();
+      return;
     }
-    if (!box.isConnected || !valid()) return;
     const old = visit.memo?.versions || [];
     if (!result?.record?.memo_id || result.record.visit_id !== visit.visit_id || typeof result.record.body !== "string" ||
         owner && (result.record.patient_id !== visit.patient_id || result.record.body !== submitted.trim() ||

@@ -497,7 +497,13 @@ function hearingPanel(row, current) {
         } else next.querySelector("summary").focus();
       }
     };
-    const memo = memoEditor(local, null, dirty => {
+    const memo = memoEditor(local, null, (dirty, unsettled) => {
+      // A successful save retires the source, including after an interrupted reply.
+      // Keep memo edits available, but do not start a choice on an uncertain edition.
+      if (!changed && choices.hidden !== unsettled) {
+        notice.textContent = unsettled ? "メモの保存結果を確認してから、使い道を選べます。" : "";
+      }
+      choices.hidden = unsettled || changed;
       if (dirty || !changed) return;
       changed = false;
       refresh();
@@ -512,14 +518,15 @@ function hearingPanel(row, current) {
       choices.replaceChildren(el("summary", "記録の使い道"));
       notice.replaceChildren("保存済みのメモが変わりました。", hearingButton("保存したメモを確認する", refresh));
     }});
-    const work = hearingWork(loaded, guard, refresh, invalidate);
+    const sourceCurrent = error => guard(error) && !choices.hidden;
+    const work = hearingWork(loaded, sourceCurrent, refresh, invalidate);
     choices.append(work);
     if (loaded.items.length && canConfirmClinical() && rxProfession()) {
-      choices.append(hearingImpacts(patient, {visit, version}, guard));
+      choices.append(hearingImpacts(patient, {visit, version}, sourceCurrent));
     }
     if (!loaded.sources.length) choices.append(el("p", "訪問メモを保存すると、使う箇所を選べます。", "hc-quiet"));
     if (typeof hearingOrganization === "function") {
-      addon = hearingOrganization(patient, row, guard, work.activeRows);
+      addon = hearingOrganization(patient, row, sourceCurrent, work.activeRows);
       choices.append(addon);
     }
     if (latest) {

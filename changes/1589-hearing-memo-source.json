@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "訪問メモの保存中に、使い道の入力が消える問題を修正",
+  "summary": "訪問メモは保存中も追記できます。使い道は保存結果が分かってから選べます。通信が途切れた場合は最新のメモを確認するまで、変更前のメモから発言を選べません。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "送信後に書き直したメモは未保存のまま残ります。保存結果を確認する前に入力が元の内容に戻っても、確認は続きます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/visit_memos.js",
+    "mcs/views/local_chat/pharmacy_hearings.js",
+    "tests/views/local_chat_dom/suites/rx_hearings.js"
+  ]
+}
