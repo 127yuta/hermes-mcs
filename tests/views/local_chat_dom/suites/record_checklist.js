@@ -247,17 +247,14 @@ async function checkChangeDuringAWrite() {
     release();
     await runTimers();
     assert.equal(await waiting, "asked");
-    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。つぎのb", "leaving sends what is on the screen");
-    release();
-    await settle();
-    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    assert.equal(h.posts.length, 3, "leaving cannot commit the conversion after a previous write finishes");
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。");
+    assertPendingVisitDraft(h.list, area, "合成の文。つぎのb");
     h.type("points", "合成の留意点", "change");
     await runTimers();
     const sent = h.posts.length;
     h.type("guidance", "合成の文。つぎのぶ");
-    release();
     await runTimers();
-    release();
     await settle();
     assert.equal(h.posts.length, sent, "a save by the clock never carries on into a conversion");
     h.field("guidance").value = "合成の文。次の文";
@@ -265,8 +262,51 @@ async function checkChangeDuringAWrite() {
     await runTimers();
     release();
     await settle();
+    assert.equal(h.posts.length, sent + 1);
+    assert.equal(h.posts.at(-1)[1].expected_version, 3);
+    assert.equal(h.posts.at(-1)[1].values.points, "合成の留意点");
     assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。次の文");
     assert.equal(h.list.getAttribute("aria-busy"), null);
+  });
+}
+
+async function checkLeavingDuringConversion() {
+  await withChecklist(async h => {
+    const area = h.field("guidance"), row = h.list.querySelectorAll(".record-check")[6];
+    const review = sandbox.reviewAction;
+    const questions = [];
+    let moved = false;
+    try {
+      sandbox.reviewAction = async request => {questions.push(request.title); return false;};
+      area.focus();
+      area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+      h.type("guidance", "合成のしどう");
+      row.open = false;
+      row.dispatchEvent(new sandbox.Event("toggle"));
+      await sandbox.leaveEditors(h.host, () => {moved = true;});
+      assert.equal(moved, false);
+      assert.deepEqual(questions, ["未保存の入力があります"]);
+      assert.equal(h.posts.length, 0);
+      assert.equal(document.activeElement, area);
+      assertPendingVisitDraft(h.list, area, "合成のしどう");
+      area.value = "合成の指導";
+      area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+      h.type("guidance", "合成の指導");
+      await sandbox.leaveEditors(h.host, () => {moved = true;});
+      await runTimers();
+      assert.equal(moved, true);
+      assert.equal(questions.length, 1);
+      assert.deepEqual(h.posts.map(([, body]) => body.values.guidance), ["合成の指導"]);
+      assert.ok(!sandbox.hasEditors(h.host));
+      area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+      assert.ok(h.list.needsSave(), "conversion may begin before the browser updates the field value");
+      area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+      assert.ok(!h.list.needsSave(), "cancelling the conversion leaves the saved draft intact");
+      assert.equal(h.posts.length, 1);
+    } finally {
+      sandbox.reviewAction = review;
+      document.activeElement = null;
+    }
   });
 }
 
@@ -563,4 +603,5 @@ module.exports = [
   whenPharmacy(collected("RC-9 checkLostCandidateProvenance", checkLostCandidateProvenance)),
   whenPharmacy(collected("RC-10 checkNestedComposition", checkNestedComposition)),
   whenPharmacy(collected("RC-11 checkLostDraftWriter", checkLostDraftWriter)),
+  whenPharmacy(collected("RC-12 checkLeavingDuringConversion", checkLeavingDuringConversion)),
 ];
