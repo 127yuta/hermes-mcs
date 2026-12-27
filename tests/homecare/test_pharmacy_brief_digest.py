@@ -1,0 +1,226 @@
+"""訪問前の重複引用。実モデル、実投稿、実台帳は使わない。"""
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta
+import json
+import sqlite3
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import homecare_api
+import homecare_inference_bench as bench
+import homecare_inference_runs as runs
+import homecare_store as store
+import homecare_testkit as kit
+import local_chat_homecare as chat
+import pharmacy_brief_digest as digest
+import pharmacy_brief_night as night
+from site_time import JST
+
+NOW = datetime(2030, 2, 27, 21, tzinfo=JST)
+QUOTE = "合成薬Aを1錠使いました。"
+
+
+def day(n):
+    return (NOW.date() + timedelta(days=n)).isoformat()
+
+
+def test_numbered_only_and_unchanged_words():
+    purpose, rows, _, _ = bench.load(digest.CODE)
+    assert purpose == digest.PURPOSE
+    for row in rows:
+        assert digest.accept(row["material"], {"groups": [["S1", "S2"]]}) == row["expect"]
+    data = rows[0]["material"]
+    for invalid in (["S1"], ["S1", "S1"], ["S2", "S3"], [1, 2], ["S1", {}]):
+        assert digest.accept(data, {"groups": [invalid]}) == {"groups": []}
+    for text in ("合成薬B", "10錠", "使用していません", "問題なし"):
+        assert digest.accept(data, {"groups": [["S1", "S2"]], "text": text}) is None
+    assert digest.accept(data, {"groups": [["S2", "S1"], ["S1", "S2"]]}) == rows[0]["expect"]
+    assert purpose.cloud_read is None
+    with pytest.raises(ValueError, match="bad_request"):
+        purpose.collect(None, {})
+
+
+def test_upgrade_is_atomic_and_reopens(tmp_path):
+    path = tmp_path / "ledger.db"
+    core, pharmacy = kit.REGISTRY.modules
+    old = kit.through(pharmacy, "brief_digests", tmp_path / "old", before=True)
+    with closing(store.connect(path, (core, old))) as db:
+        _, patient = kit.staff_and_patient(db)
+        assert store.verified_migration_versions(db, (core, old))["pharmacy"] == 51
+        db.execute("CREATE TABLE pharmacy_brief_digests_visit(x)")
+    saved = path.read_bytes()
+    with pytest.raises(sqlite3.OperationalError):
+        store.connect(path, (core, pharmacy))
+    with closing(store.connect_readonly(path)) as db:
+        assert store.verified_migration_versions(db, (core, pharmacy))["pharmacy"] == 51
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='pharmacy_brief_digests'").fetchone()
+    restored = tmp_path / "restored.db"
+    restored.write_bytes(saved)
+    restored.chmod(0o600)
+    with closing(store.connect(restored, (core, old))) as db:
+        db.execute("DROP TABLE pharmacy_brief_digests_visit")
+    for _ in range(2):
+        with closing(store.connect(restored, (core, pharmacy))) as db:
+            assert store.verified_migration_versions(db, (core, pharmacy))["pharmacy"] >= 52
+            assert db.execute("SELECT patient_id FROM patients").fetchone()[0] == patient
+            assert not db.execute("SELECT * FROM pharmacy_brief_digests").fetchall()
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    db = kit.connect(store.default_path(tmp_path))
+    actor, patient = kit.staff_and_patient(db)
+    clerk = kit.staff(db, actor)["staff_id"]
+    kit.links.link(db, patient, 11, actor=actor)
+    registry = kit.REGISTRY
+    def plan(offset, person=patient, kind="pharmacy.home_visit"):
+        return kit.visits.create(db, registry, {"patient_id": person, "visit_date": day(offset), "kind": kind},
+                                 actor=actor)["visit_id"]
+    visit = plan(1)
+    second = plan(2)
+    only_third = kit.patient(db, actor)["patient_id"]
+    plan(3, only_third)
+    plan(1, only_third, "pharmacy.task.contract")
+    original = {"quote": QUOTE, "hash": "first", "ready": True, "now": NOW}
+    calls = []
+    sources = SimpleNamespace(content_hashes=lambda posts: {post: original["hash"] for post in posts})
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        def render(channel, **options):
+            row = {"quotes": [original["quote"]], "message_id": 50, "posted_at_ts": 10, "source": "合成"}
+            return {"snapshot": {"generation_id": "g"}, "sections": [
+                {"key": "changes", "items": [dict(row)]}, {"key": "replies", "items": [dict(row)]},
+                {"key": "signals", "items": [{"message_id": 5, "text": "合成・未解消"}]}]}
+        yield [{"project_id": 11, "patient_name": "合成", "project_type": 1, "karte_id": None}], render
+
+    def ask(db, registry, code, data, cfg, **options):
+        assert not db.in_transaction and code == digest.CODE
+        assert "合成・未解消" not in data["rows"]
+        with options["spawn_guard"](time.monotonic() + 10):
+            assert db.in_transaction
+        calls.append(data)
+        if callback := original.get("during"):
+            callback()
+        if original.get("timeout"):
+            return "timeout", None
+        return "done", digest.accept(data, {"groups": [["S1", "S2"]]})
+
+    def prepare():
+        runs.prepare_brief_digests({}, tmp_path, time.monotonic() + 470)
+
+    def show(who=actor, allowed=None, target=visit):
+        return homecare_api.read(db, "sheet-brief", dict(patient=patient, project=11, compare="guidance", visit=target),
+                                 registry=registry, inference_runs=SimpleNamespace(root=tmp_path), allowed=allowed,
+                                 actor_context={"staff_id": who, "auth_method": "session"},
+                                 sheet_reader=reader, care_events=sources)["data"]
+
+    monkeypatch.setattr(night, "site_now", lambda: original["now"])
+    monkeypatch.setattr(digest, "site_dates", lambda now: (day(0), day(2)))
+    monkeypatch.setattr(digest.contract, "resolve", lambda *a: ("local", original.get("model", "合成")))
+    monkeypatch.setattr(digest.contract, "readiness", lambda *a, **kw: "ready" if original["ready"] else "off")
+    monkeypatch.setattr(digest.homecare_settings, "value", lambda *a, **kw: True)
+    monkeypatch.setattr(digest, "load_config_checked", lambda **kw: {})
+    monkeypatch.setattr(chat, "_snapshot_signature", lambda *a: "g")
+    monkeypatch.setattr(chat, "sheet_reader", lambda *a: reader)
+    monkeypatch.setattr(chat, "care_event_reader", lambda *a: sources)
+    monkeypatch.setattr(night.inference, "ask", ask)
+    try:
+        yield SimpleNamespace(**locals())
+    finally:
+        db.close()
+
+
+def test_two_nights_one_patient_and_fixed_fallback(world):
+    w = world
+    assert list(digest.targets(w.db, day(1), day(2))) == [w.patient]
+    assert "digest" not in w.show() and not w.calls
+    w.prepare()
+    w.prepare()
+    data = w.show()
+    assert data["digest"] == [{"quote": QUOTE, "refs": [
+        {"section": "changes", "message_id": 50}, {"section": "replies", "message_id": 50}]}]
+    assert "digest" not in w.show(w.clerk)
+    assert "digest" not in w.show(allowed={11})
+    assert "digest" not in w.show(target=w.second)
+    w.original["ready"] = False
+    assert w.show()["sections"] == data["sections"] and "digest" not in w.show()
+    w.prepare()
+    assert len(w.calls) == 1
+    saved = w.db.execute("SELECT groups_json FROM pharmacy_brief_digests").fetchone()[0]
+    assert json.loads(saved) == [["S1", "S2"]]
+    audit = w.db.execute("SELECT after_json FROM audit_events WHERE system_code=?", (digest.CODE,)).fetchall()
+    assert len(audit) == 2 and all(QUOTE not in r[0] for r in audit)
+
+
+def test_late_reply_retry_and_daytime_edit(world):
+    w = world
+    w.original.update(during=lambda: w.original.update(hash="corrected"))
+    w.prepare()
+    assert "digest" not in w.show()
+    w.original.update(during=None, now=NOW.replace(hour=12))
+    w.prepare()
+    assert w.show()["digest"] and len(w.calls) == 2
+    w.original.update(quote="合成薬Aを10錠使いました。")
+    assert "digest" not in w.show()
+    w.prepare()
+    assert w.show()["digest"][0]["quote"] == w.original["quote"]
+    w.original.update(model="別モデル")
+    assert "digest" not in w.show()
+    w.original.update(timeout=True)
+    for _ in range(3):
+        w.prepare()
+        w.db.execute("UPDATE pharmacy_brief_digests SET updated_at=0")
+    assert "digest" not in w.show() and len(w.calls) == 5
+
+
+def test_cancellation_and_unlink(world):
+    w = world
+    w.original.update(during=lambda: w.db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (w.visit,)))
+    w.prepare()
+    assert "digest" not in w.show(target=w.second)
+    w.original.update(during=None)
+    w.prepare()
+    assert w.show(target=w.second)["digest"]
+    kit.links.unlink(w.db, w.patient, 11, actor=w.actor)
+    w.prepare()
+    assert len(w.calls) == 2
+    with pytest.raises(ValueError):
+        w.show(target=w.second)
+
+
+def test_no_budget_no_new_daytime_work_and_stale_claim(world):
+    w = world
+    runs.prepare_brief_digests({}, w.tmp_path, time.monotonic() + 80)
+    assert not w.calls
+    w.original.update(now=NOW.replace(hour=12))
+    w.prepare()
+    assert not w.calls
+    w.original.update(now=NOW)
+    runs.prepare_brief_digests({}, w.tmp_path, time.monotonic() + 120)
+    assert len(w.calls) == 1
+    visit = digest.targets(w.db, day(1), day(2))[w.patient]
+    # A runner that saw no previous index may not replace a result saved while it was reading.
+    assert night._claim(w.db, w.registry, visit, "a" * 64, ("local", "合成"), time.time(), None) is None
+    assert w.show()["digest"]
+
+
+def test_factual_linkage_requires_one_post_same_time_and_one_unambiguous_jump(world):
+    w = world
+    channel = {"kind": "patient_room", "project_id": 11}
+    visit = digest.targets(w.db, day(1), day(2))[w.patient]
+    base = dict(message_id=7, quotes=[QUOTE], posted_at_ts=5)
+    def collect(other, *, again=False):
+        data = {"sections": [{"key": "changes", "items": [base]},
+                             {"key": "replies", "items": [other, other] if again else [other]}]}
+        return digest.material(w.db, w.patient, visit, channel, data, w.sources, ("local", "合成"))
+    assert collect(base)
+    for change in (dict(message_id=8), dict(posted_at_ts=7), dict(project_id=12), dict(quotes=["合成薬Aを10錠使いました。"]),
+                   dict(quotes=["合成薬Aを使っていません。"]), dict(quotes=[QUOTE, "複数の引用"])):
+        assert collect(dict(base, **change)) is None
+    assert collect(base, again=True) is None
+    w.original["hash"] = None
+    assert collect(base) is None

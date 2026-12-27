@@ -72,6 +72,29 @@ def _limit(db, code):
                       "AND json_extract(after_json,'$.purpose')=?", (start, start + 86400, code)).fetchone()[0] >= DAILY
 
 
+def prepare_brief_digests(cfg, root, deadline):
+    """Only a background tick may prepare indexes. Never create a ledger, migrate it or call a disabled module."""
+    import homecare_catalog
+
+    root = Path(root)
+    path = store.default_path(root)
+    if path.is_symlink() or not path.is_file() or time.monotonic() >= deadline:
+        return
+    registry = homecare_catalog.registry(homecare_catalog.configured(cfg))
+    for module in registry.modules:
+        prepare = getattr(module.api, "prepare_brief_digest", None)
+        if prepare is None:
+            continue
+        with closing(store.connect_readonly(path)) as reader:
+            if contract.readiness(reader, registry, module.name + ".brief_digest", cfg, root=root) != "ready":
+                continue
+            if not store.verified_migration_versions(reader, registry.modules):
+                return
+        with closing(store.connect(path, registry.modules, migrate=False)) as db:
+            db.execute("PRAGMA busy_timeout=1000")
+            prepare(db, registry, cfg, root, deadline)
+
+
 def _recover(db):
     """他のサーバーで進行中の依頼と、同期の生成には触れない。"""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='document_sessions'").fetchone():

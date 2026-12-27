@@ -16,7 +16,9 @@ from mcs_util import canonical, payload_hash, positive, strict_json
 
 CRITERIA = Path(__file__).resolve().parents[3] / "evaluation/homecare_inference_criteria.json"
 # Review and pin each synthetic corpus in source independently of the owner's passing levels.
-CORPORA = {"pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
+CORPORA = {"pharmacy.brief_digest": ("homecare_brief_digest_cases.json",
+                                     "f785e03c6f2e2a25ed4df17aea4697baf1a7965e2ad3011e267614abae566fbd"),
+           "pharmacy.report_shorten": ("homecare_report_shorten_cases.json",
                                        "750c30560e844b98ad45ca344f791a85a103136f7d3e93b05e449b63ad712497"),
            "pharmacy.visit_memo": ("homecare_visit_memo_cases.json",
                                   "df44830728e79aba006cab1b99b071a1cac2c7d91f778b73740f237f39397395")}
