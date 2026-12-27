@@ -1,7 +1,7 @@
 "use strict";
 // One snapshot per visit. A clinical decision is tied to the source edition, not its displayed title.
 const ONSITE_METHODS = {physical: "現物", self: "本人", present: "同席者", remote: "電話・薬局で可", undecided: "方法未定"};
-const ONSITE_SOURCES = {carryover: "申し送り", outcome: "再評価", observation: "現物の記録", state: "支援状況", methods: "確認方法"};
+const ONSITE_SOURCES = {carryover: "申し送り", outcome: "再評価", observation: "現物の記録", state: "支援状況", methods: "確認方法", phone: "通話の回答"};
 const onsiteMethods = methods => methods.map(key => ONSITE_METHODS[key]).join("・");
 
 function onsiteSubject(row) {
@@ -9,6 +9,68 @@ function onsiteSubject(row) {
   return [row.title, row.reviews?.[0]?.drug_name, scope.prescription_id && "処方" + scope.prescription_id + "の行" + scope.position,
     scope.use_id && "使用回" + scope.use_id, scope.review_on && "再評価 " + scope.review_on,
     scope.starts_on && [scope.starts_on, scope.ends_on].filter(Boolean).join(" ～ ")].filter(Boolean).join("　");
+}
+
+const ONSITE_ACTIONS = {plan: "確認方法を保存", checked: "この範囲を確認", missed: "聞けなかった",
+  other: "別の方法で確認", reopen: "未確認に戻す"};
+
+function onsiteAnswer(row) {
+  if (!row) return "この用件は更新されました。元の記録を確かめてください。";
+  const phone = row.phone, info = [];
+  if (phone?.valid) {
+    const source = {direct: "直接の回答", hearsay: "伝聞", partial: "一部の回答", none: "回答の記録なし"}[phone.answer_kind];
+    info.push([phone.recipient_name, phone.contacted_at.replace("T", " "), source, phone.memo,
+      row.answered ? "この範囲は電話で回答済み" : "この範囲は未確認"].filter(Boolean).join("　"));
+  } else if (phone) info.push("前の通話の回答は失効しました。改めて確認してください。");
+  const candidates = row.reply?.candidates;
+  if (candidates?.count) info.push("未採用の回答候補 " + candidates.count + "件。確認は残ります。");
+  if (candidates && candidates.state !== "ok") info.push("MCSの回答候補は一部または全部を照合できません。");
+  if (row.reply?.answered_at) info.push([row.reply.answered_at, row.reply.answer_source, row.reply.answer,
+    "照会への回答。今回の確認は別に記録します。"].join("　"));
+  for (const old of Object.values(row.older_answers || {})) info.push([old.answered_at, old.answer_source,
+    old.answer, "照会の版が変わったため、元の対象を再確認してください。"].join("　"));
+  if (row.action && row.action !== "plan") info.push([ONSITE_ACTIONS[row.action], row.recorded_by,
+    postTime(row.recorded_at), row.note].join("　"));
+  if (row.carried_note && row.carried_note !== row.note) info.push("今回の持越し　" + row.carried_note);
+  return info.join("\n");
+}
+
+function onsiteReferences(row, {params, patient, valid, reload}) {
+  const nodes = [];
+  if (row.source === "observation") nodes.push(pharmacyHomeObservations(params.patient, valid,
+    {visit: params.visit, observation: Number(row.id)}));
+  const reply = row.reply;
+  if (reply?.channel === "ict" && reply.status === "sent") {
+    const base = {patient_id: params.patient, inquiry_id: reply.inquiry_id, version: reply.inquiry_version, status: reply.status};
+    nodes.push(reply.answered_at ? inquiryReplyEvidence(base) :
+      matchingPanel(params.patient, "MCSの回答候補（未採用）", async read => {
+        const data = await read({inquiry: base.inquiry_id, version: base.version});
+        if (!valid() || data.inquiry_id !== base.inquiry_id || data.version !== base.version) throw new Error(WRITE_GUARD_MOVED);
+        const candidates = data.items.filter(item => item.kind === "answer");
+        const status = data.state !== "ok" || !data.origin ? "投稿をすべて照合できません。" :
+          candidates.length ? "候補を表示しても確認済みになりません。" : "回答の候補が見つかりません。";
+        return el("div", null, "rx-content", el("p", status), ...candidates.map(inquiryPost));
+      }));
+  }
+  const carryoverId = row.source === "carryover" ? Number(row.id) : row.carryover_id;
+  if (carryoverId && contactsEnabled() && row.methods.includes("remote") && row.action !== "checked") {
+    const area = el("div");
+    const open = el("button", "電話で確認する用件を選ぶ", "text-button", {type: "button"});
+    open.onclick = async () => {
+      if (!valid() || open.disabled) return;
+      open.disabled = true;
+      try {
+        const data = await readContacts(params.patient);
+        if (!valid() || !open.isConnected) return;
+        area.replaceChildren(contactTopics(patient, data, {current: valid, saved: () => reload(row.key), carryoverId}));
+        open.remove();
+      } catch (error) {
+        if (valid()) area.replaceChildren(readProblem("電話の用件を読み込めませんでした。", error, open.onclick));
+      } finally {open.disabled = false;}
+    };
+    nodes.push(open, area);
+  }
+  return nodes;
 }
 
 function onsiteEditor(row, {params, valid, reload, latest}) {
@@ -27,8 +89,27 @@ function onsiteEditor(row, {params, valid, reload, latest}) {
     return box;
   });
   const reason = el("textarea", null, "", {name: "reason", maxLength: 200, rows: 2, value: row.reason});
-  actions.controls.append(choices, el("label", "現地で確かめる理由・同席の条件（現物・同席者は必須）", "hc-field", reason),
-    el("button", "確認方法を保存", "button", {type: "submit"}));
+  const mode = el("select", null, "", {name: "action", "data-draft-change": "1"});
+  const closed = row.action === "checked", canCheck = !row.methods.includes("undecided") && !row.stale &&
+    !row.phone_unavailable && !["future", "planned", "stale"].includes(row.status);
+  const options = closed ? ["reopen"] : row.order === "unknown" ? ["plan"] :
+    ["plan", ...(canCheck ? ["checked"] : []), "missed", "other"];
+  for (const key of options) mode.append(new Option(ONSITE_ACTIONS[key], key));
+  mode.value = options[0];
+  const plan = el("div", null, "rx-content", choices,
+    el("label", "現地で確かめる理由・同席の条件（現物・同席者は必須）", "hc-field", reason));
+  const note = el("textarea", null, "", {name: "note", maxLength: 200, rows: 2});
+  const caption = el("span"), result = el("label", null, "hc-field", caption, note);
+  const submit = el("button", "", "button", {type: "submit"});
+  actions.controls.append(el("label", "今回の記録", "hc-field", mode), plan, result, submit);
+  mode.onchange = () => {
+    plan.hidden = mode.value !== "plan";
+    result.hidden = !plan.hidden;
+    caption.textContent = mode.value === "checked" ? "誰が何をどこまで確かめたか（必須）" :
+      mode.value === "reopen" ? "未確認に戻す理由（必須）" : "申し送りに残す用件と理由（必須）";
+    submit.textContent = ONSITE_ACTIONS[mode.value];
+  };
+  mode.onchange();
   const reset = guardForm(form, "訪問で確かめること");
   const permitted = () => valid() && form.isConnected && canConfirmClinical();
   bindEditorDraft(form, ["onsite", params.patient, params.visit, params.version, params.actor, params.scope,
@@ -36,29 +117,40 @@ function onsiteEditor(row, {params, valid, reload, latest}) {
   form.onsubmit = event => {
     event.preventDefault();
     if (!permitted()) return;
+    const action = mode.value, planning = action === "plan";
     const methods = boxes.filter(b => b.checked).map(b => b.value);
+    if (!planning && (reason.value !== row.reason || methods.join() !== row.methods.join())) {
+      actions.message.textContent = "変更した確認方法を先に保存してください。";
+      mode.focus(); return;
+    }
+    if (planning && note.value.trim() || !planning && !note.value.trim()) {
+      actions.message.textContent = planning ? "入力した確認内容の扱いを選んでください。" : caption.textContent;
+      (planning ? mode : note).focus(); return;
+    }
     const explain = reason.value.trim();
     if (!methods.length || methods.includes("undecided") && methods.length !== 1) {
       actions.message.textContent = "必要な確認方法を選んでください。決まっていないときは「方法未定」だけを選びます。";
       actions.message.focus();
       return;
     }
-    if (!explain && methods.some(m => ["physical", "present"].includes(m))) {
+    if (planning && !explain && methods.some(m => ["physical", "present"].includes(m))) {
       actions.message.textContent = "現地で確かめる理由や同席者を入力してください。";
       reason.focus();
       return;
     }
-    const values = {action: "plan", methods, reason: explain};
+    const values = planning ? {action, methods, reason: explain} : {action, note: note.value.trim()};
+    const label = ONSITE_ACTIONS[action];
     return actions.submit(async () => {
       const fresh = await latest(row);
-      if (fresh) return {notice: fresh, stale: true};
+      if (fresh) return {notice: fresh};
       const key = newRequestKey();
       if (!key) return {notice: "保存に必要な識別子を作れません。画面を更新してください。"};
       return {op: "pharmacy/onsite.save", body: {patient: params.patient, visit: params.visit, scope: params.scope,
         expected_visit_version: params.version, expected_version: row.version, key: row.key, revision: row.revision,
         values, request_key: Date.now() + "-" + key},
-      review: {title: "確認方法を保存", fields: [rxPatient(params.patient), ["確認すること", onsiteSubject(row)],
-        ["方法", onsiteMethods(methods)], ["理由・条件", explain]], accept: "保存"},
+      review: {title: label, fields: [rxPatient(params.patient), ["確認すること", onsiteSubject(row)],
+        ["方法", onsiteMethods(methods)], ["理由・条件", explain], ["記録", values.note || ""]], accept: "保存"},
+      onReviewChanged: async () => await latest(row) || "内容が変わりました。画面を更新してください。",
       verify: ({record}) => record?.visit_id === params.visit && record.patient_id === params.patient &&
         record.version === row.version + 1 && record.action === values.action,
       onResult: () => {reset(); actions.controls.disabled = true; return reload(row.key);}};
@@ -71,6 +163,8 @@ function onsiteDetail(row, context) {
   const {params, valid, fallback, writable} = context;
   const more = el("details", null, "hc-details", el("summary", onsiteSubject(row)),
     el("p", [ONSITE_SOURCES[row.source], row.day || "日付不明", row.actor_name].filter(Boolean).join("　"), "hc-quiet"));
+  const answer = el("p", onsiteAnswer(row), "post-body");
+  more.append(answer);
   if (row.text && row.text !== row.title) more.append(el("p", row.text, "post-body"));
   for (const ref of row.reviews || []) more.append(el("p", ref.evidence, "post-body"));
   if (row.source === "state" && typeof pharmacyStateReview === "function") {
@@ -91,7 +185,12 @@ function onsiteDetail(row, context) {
     more.append(original);
   }
   let editor;
+  let rendered = false;
   more.ontoggle = () => {
+    if (more.open && valid() && !rendered) {
+      rendered = true;
+      more.append(...onsiteReferences(row, context));
+    }
     if (more.open && valid() && writable && !editor && canConfirmClinical()) {
       editor = onsiteEditor(row, context);
       more.append(editor);
@@ -99,7 +198,11 @@ function onsiteDetail(row, context) {
   };
   const line = el("div", null, "rx-content", more,
     el("p", [onsiteMethods(row.methods), row.reason, row.recheck || row.stale ? "再確認が必要" : "",
-      row.order === "unknown" ? row.order_reason : ""].filter(Boolean).join("　"), "hc-quiet"));
+      row.order === "unknown" ? row.order_reason : "", row.phone && !row.answered ? "通話の記録あり・要確認" : "",
+      {stale: "根拠を再確認", future: "今後の予定", planned: "実施未確認"}[row.status]].filter(Boolean).join("　"), "hc-quiet"));
+  line.updateAnswer = next => {
+    if (next?.revision !== row.revision) answer.textContent = onsiteAnswer(next) || "回答や確認方法が変わりました。";
+  };
   return line;
 }
 
@@ -111,16 +214,25 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   if (!signed() || visit.patient_id !== id || visit.staff_id !== actor || !visit.version || visit.status === "cancelled") return null;
   const params = {patient: id, visit: visit.visit_id, version: visit.version, actor, scope: hc.scope || "all"};
   const panel = el("section", null, "onsite-checks actor-restricted previsit-lines", {"aria-label": "訪問で確かめること"});
-  let turn = 0, last = "", shown = new Set();
+  let turn = 0, last = "";
+  const shown = new Set();
+  const displayed = new Map();
   const valid = () => panel.isConnected && current() && same() && signed() && hc.patient === selected &&
     visit.patient_id === id && visit.visit_id === params.visit && visit.version === params.version && visit.staff_id === actor;
   const dedupe = () => {
-    for (const line of fallback?.querySelectorAll("[data-onsite-carryover]") || []) {
-      line.hidden = shown.has(line.dataset.onsiteCarryover) && !line.querySelector("form, input, textarea, select");
+    if (!fallback) return;
+    const lines = [...fallback.querySelectorAll("[data-onsite-carryover]")];
+    for (const line of lines) {
+      line.hidden = shown.has(line.dataset.onsiteCarryover) && (handoff || !line.querySelector("form, input, textarea, select"));
+    }
+    if (handoff) {
+      fallback.hidden = lines.length > 0 && lines.every(line => line.hidden);
+      const title = fallback.previousElementSibling;
+      if (title?.matches("h4")) title.hidden = fallback.hidden;
     }
   };
   const clear = panel.refreshActor = panel.refreshActorRead = () => {
-    turn++; last = ""; shown.clear(); dedupe(); panel.replaceChildren();
+    turn++; last = ""; shown.clear(); displayed.clear(); dedupe(); panel.replaceChildren();
   };
   const read = async () => {
     const data = await api("hc/pharmacy/onsite-checks", params);
@@ -129,10 +241,26 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     return data;
   };
   const latest = async row => {
-    const data = await read();
+    const request = ++turn;
+    let data;
+    try {data = await read();}
+    catch (error) {
+      if (!valid() || visitAccessLost(error) || [401, 403].includes(error?.status) ||
+          ["version_conflict", "not_found"].includes(error?.code)) clear();
+      return "最新の記録を取得できません。入力は保存していません。";
+    }
+    if (request !== turn || !valid()) return "最新の記録を確認中です。もう一度お試しください。";
     const next = data.items.find(item => item.key === row.key);
-    return next?.revision === row.revision && !data.missing.includes("methods") ? "" :
-      "確認の対象や記録が変わりました。入力は保存していません。画面を更新してください。";
+    if (next?.revision === row.revision && !data.missing.includes("methods")) return "";
+    const diff = onsiteAnswer(next) || "確認の対象や記録が変わりました。";
+    displayed.get(row.key)?.updateAnswer(next);
+    if (next && next.version === row.version && !data.missing.includes("methods") && !next.phone_unavailable &&
+        !next.stale && next.status === row.status && next.text === row.text && next.title === row.title &&
+        next.methods.join() === row.methods.join() && next.reason === row.reason) {
+      row.revision = next.revision;
+      return diff + "　入力は保存していません。変更内容を確かめて、もう一度選んでください。";
+    }
+    return diff + "　入力は保存していません。画面を更新してください。";
   };
   const load = async focus => {
     if (!valid()) {clear(); return;}
@@ -142,32 +270,39 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       if (request !== turn || !valid()) return;
       const revision = JSON.stringify([data.missing, data.items.map(row => row.revision)]);
       if (last === revision && !focus) return;
-      if (preserveEditors(panel, () => load(true), "確認すること")) return;
+      if (preserveEditors(panel, () => load(true), "確認すること")) {
+        const updates = new Map(data.items.map(row => [row.key, row]));
+        for (const [key, line] of displayed) line.updateAnswer(updates.get(key));
+        return;
+      }
+      displayed.clear();
       const title = el("h4", "訪問で確かめること", "", {tabIndex: -1});
       panel.replaceChildren(title);
       if (data.missing.length) panel.append(el("p", data.missing.map(key => ONSITE_SOURCES[key]).join("・") +
         "を取得できませんでした。", "state-note", {role: "status"}));
       if (!data.items.length) panel.append(el("p", data.missing.length ? "取得できた範囲に用件はありません。" :
         "この訪問に該当する用件はありません。", "hc-quiet"));
-      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["電話・薬局で可", []]]);
+      const groups = new Map([["現地で確認", []], ["本人に確認（場所未定）", []], ["方法未定", []], ["電話・薬局で可", []], ["電話で回答済み", []], ["今回確認済み", []]]);
       let target;
       for (const row of data.items) {
         const remote = row.methods.includes("remote") && !row.methods.some(key => key === "physical" || key === "present");
-        const group = row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
+        const group = row.action === "checked" ? "今回確認済み" : row.answered ? "電話で回答済み" :
+          row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
-        const line = onsiteDetail(row, {params, valid, latest, fallback, reload: load, handoff,
+        const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff,
           writable: !data.missing.includes("methods")});
+        displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");
         groups.get(group).push(line);
       }
       for (const [label, lines] of groups) if (lines.length) {
         const count = label + "　" + lines.length + "件";
-        if (label === "電話・薬局で可") panel.append(el("details", null, "hc-details", {open: !!target && lines.some(l => l.contains(target))},
+        if (["電話・薬局で可", "電話で回答済み", "今回確認済み"].includes(label)) panel.append(el("details", null, "hc-details", {open: !!target && lines.some(l => l.contains(target))},
           el("summary", count), ...lines));
         else panel.append(el("strong", count), ...lines);
       }
       last = revision;
-      shown = new Set(data.items.filter(r => r.source === "carryover").map(r => r.id));
+      for (const row of data.items) if (row.source === "carryover" && canConfirmClinical()) shown.add(row.id);
       dedupe();
       if (focus) (target || title).focus();
     } catch (error) {
@@ -189,9 +324,17 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   Promise.resolve().then(() => {
     if (fallback && typeof MutationObserver === "function" && panel.isConnected) {
       const observer = new MutationObserver(dedupe);
-      observer.observe(fallback, {childList: true});
+      observer.observe(fallback, {childList: true, subtree: true});
     }
     return load();
   });
   return panel;
 }
+
+function resumeOnsiteChecks() {
+  if (document.hidden) return;
+  for (const panel of document.querySelectorAll(".onsite-checks")) panel.resumeChecks?.();
+}
+document.addEventListener?.("visibilitychange", resumeOnsiteChecks);
+globalThis.addEventListener?.("online", resumeOnsiteChecks);
+globalThis.addEventListener?.("pageshow", event => {if (event.persisted) resumeOnsiteChecks();});

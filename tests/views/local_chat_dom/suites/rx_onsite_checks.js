@@ -50,7 +50,48 @@ async function late() {
     assert.equal(sandbox.pharmacyOnsiteChecks(patient, visit, () => true), null);
   });
 }
+async function reverseOrder() {
+  await withVisit(async ({node, data}) => {
+    const waiting = [];
+    sandbox.api = () => new Promise(resolve => waiting.push(resolve));
+    const first = node.resumeChecks(), second = node.resumeChecks();
+    const row = {...data.items[0], title: "電話で聞けること", methods: ["remote"], physical: false,
+      phone: {valid: true, answer_kind: "direct", memo: "入替済み", recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
+    waiting[1]({...data, items: [{...row, revision: "c", phone: {valid: false}}]});
+    await second;
+    waiting[0]({...data, items: [{...row, revision: "b", answered: true}]});
+    await first;
+    assert.match(content(node), /失効しました/);
+    assert.doesNotMatch(content(node), /入替済み|電話で回答済み/);
+  });
+}
+
+async function partialReply() {
+  await withVisit(async ({node, data}) => {
+    const item = {...data.items[0], revision: "d", phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
+      recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
+    sandbox.api = async () => ({...data, items: [item]});
+    await node.resumeChecks();
+    assert.match(content(node), /一部の回答.*寝室だけ.*未確認/);
+    const first = node.querySelector("details");
+    first.open = true;
+    first.ontoggle();
+    const note = first.querySelector('[name="note"]');
+    note.value = "手入力の残り";
+    const form = first.querySelector("form");
+    form.dispatchEvent(new sandbox.Event("input"));
+    sandbox.api = async () => ({...data, items: [{...item, revision: "e", phone: {valid: false}}]});
+    await node.resumeChecks();
+    assert.equal(note.value, "手入力の残り");
+    assert.match(content(node), /失効しました/);
+    assert.doesNotMatch(content(node), /寝室だけ/);
+    sandbox.trackEditor(form, false);
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("onsite reply reversal wins over old response", reverseOrder)),
+  whenPharmacy(collected("onsite partial reply keeps evidence and typed residuals", partialReply)),
   whenPharmacy(collected("onsite grouped questions and single scoped read", group)),
   whenPharmacy(collected("onsite discards a reply after operator change", late)),
 ];

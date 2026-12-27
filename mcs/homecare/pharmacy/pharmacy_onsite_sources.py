@@ -24,18 +24,28 @@ def _carryovers(db, patient, visit):
     for row in rows:
         if row["state"] != "open" or row["order"] == "exclude" or row["from_visit_status"] == "cancelled":
             continue
-        last = row["marks"][-1]["mark_id"] if row["marks"] else 0
+        marks = row["marks"]
+        last = marks[-1]["mark_id"] if marks else 0
+        carried = next((mark for mark in reversed(marks) if mark["visit_id"] == visit["visit_id"]
+                        and not mark["recheck"] and mark["action"] == "carried"), None)
         version = payload_hash([row["from_visit_version"], row["target_version"], last, row["version"],
                                 row["order"], row["recheck"]])
-        yield _question("carryover", row["carryover_id"], version, row["body"], row["body"],
+        question = _question("carryover", row["carryover_id"], version, row["body"], row["body"],
                         row["from_visit_date"], origin=row["from_visit_id"], actor_name=row["actor_name"],
                         order=row["order"], order_reason=row["order_reason"], mark_version=row["version"],
-                        from_version=row["from_visit_version"],
+                        from_version=row["from_visit_version"], carried_here=bool(carried),
+                        carried_note=carried["note"] if carried else "",
                         latest_mark=last, recheck=bool(row.get("recheck")))
+        if carried and carried["mark_id"] == last and carried["visit_version"] == visit["version"]:
+            prior = marks[-2] if len(marks) > 1 else {}
+            old = payload_hash([row["from_visit_version"], row["target_version"], prior.get("mark_id", 0),
+                                row["version"] - 1, row["order"], bool(prior.get("recheck"))])
+            question["prior_key"] = _question("carryover", row["carryover_id"], old, "", "", "")["key"]
+        yield question
 
 
-def _observations(db, patient, day):
-    for row in pharmacy_home_observations.history(db, patient):
+def _observations(observations, day):
+    for row in observations:
         if row["witnessed"] or row["visit_cancelled"] or row["visit_date"] > day:
             continue
         if row["starts_on"] and row["starts_on"] > day:
@@ -60,15 +70,21 @@ def _reviews(db, patient, day, carryovers, ctx):
     while True:
         page = pharmacy_outcomes.read(db, {**params, "offset": offset}, ctx)
         for proposal in page["items"]:
+            reply = {key: proposal.get(key) for key in ("inquiry_id", "inquiry_version", "channel", "status",
+                                                        "answered_at", "answer", "answer_source")}
             for event in proposal["history"]:
-                if event["stale"] or event["replaced_by"] or proposal.get("status") == "rejected":
+                if event["replaced_by"] or proposal.get("status") == "rejected":
                     continue
                 linked = carryovers.get(str(event["carryover_id"]))
+                if event["stale"]:
+                    if linked and reply["answered_at"]:
+                        linked.setdefault("older_answers", {})[str(reply["inquiry_id"])] = reply
+                    continue
                 if linked:
                     # The same handover, reached through a second route, is still one question.
-                    linked.setdefault("reviews", []).append({
+                    linked.setdefault("reviews", []).append({"reply": reply, **{
                         k: event[k] for k in ("inquiry_id", "outcome_id", "version", "prescription_id", "position",
-                                              "kind", "use_id", "review_on", "drug_name", "evidence")})
+                                              "kind", "use_id", "review_on", "drug_name", "evidence")}})
                 elif event["review_on"] and event["review_on"] <= day:
                     scope = {k: event[k] for k in ("inquiry_id", "inquiry_version", "prescription_id",
                                                    "position", "use_id", "review_on")}
@@ -76,7 +92,7 @@ def _reviews(db, patient, day, carryovers, ctx):
                         scope["use_id"] = event["outcome_id"]
                     yield _question("outcome", event["outcome_id"], event["version"],
                                     event["drug_name"] or proposal["target_drug"] or "提案後の再評価",
-                                    event["evidence"], event["review_on"], scope=scope, actor_name=event["evaluator"])
+                                    event["evidence"], event["review_on"], scope=scope, actor_name=event["evaluator"], reply=reply)
         if not page["more"]:
             return
         offset += len(page["items"])
@@ -95,7 +111,7 @@ def _split_scopes(questions, carryovers):
         del questions[row["key"]]
         for scope, evidence in groups.items():
             key = payload_hash([row["key"], scope, [(e["outcome_id"], e["version"]) for e in evidence]])
-            questions[key] = dict(row, key=key, reviews=evidence, multiple=len(groups) > 1, scope={
+            questions[key] = dict(row, key=key, reviews=evidence, reply=evidence[0]["reply"], multiple=len(groups) > 1, scope={
                 "inquiry_id": scope[0], "prescription_id": scope[1], "position": scope[2],
                 "use_id": scope[3], "review_on": scope[4]})
 
@@ -108,7 +124,7 @@ def _support(data, day):
             if row.get("day") and row["day"] > day:
                 continue
             yield _question("state", row["key"], row["version"], row["label"], row["reason"], row["day"],
-                            scope={"item": row["item"]})
+                            scope={"item": row["item"]}, status=row.get("status"), support_kind=group)
 
 
 def material(db, patient, visit, ctx):
@@ -130,9 +146,14 @@ def material(db, patient, visit, ctx):
     carryovers = {row["id"]: row for row in questions.values()}
     collect("outcome", _reviews(db, patient, day, carryovers, ctx))
     _split_scopes(questions, carryovers)
-    collect("observation", _observations(db, patient, day))
     try:
-        support = pharmacy_state_review.summary(db, patient, ctx)
+        observations = pharmacy_home_observations.history(db, patient)
+    except (sqlite3.OperationalError, OSError):
+        missing.append("observation")
+        observations = []
+    collect("observation", _observations(observations, day))
+    try:
+        support = pharmacy_state_review.summary(db, patient, ctx, observations=observations)
     except (sqlite3.OperationalError, OSError):
         support = {"status": "unavailable", "changes": [], "conflicts": [], "reviews": []}
     if support["status"] in ("unavailable", "missing", "partial"):

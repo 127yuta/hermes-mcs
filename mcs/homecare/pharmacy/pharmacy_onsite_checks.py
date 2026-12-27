@@ -11,6 +11,7 @@ import homecare_visits
 import homecare_write_requests
 from mcs_util import payload_hash
 from pharmacy_episodes import EPISODE_KINDS
+import pharmacy_onsite_answers as answers
 import pharmacy_onsite_sources as sources
 from pharmacy_staff import require_pharmacist
 
@@ -60,15 +61,23 @@ def _material(db, visit, ctx):
     except sqlite3.OperationalError:
         missing.append("methods")
         selected = {}
+    answers.candidates(db, visit, questions, ctx)
+    phones = answers.phone_answers(db, patient, questions, missing)
     for key, row in questions.items():
         previous = selected.get(key)
         row["version"] = previous["version"] if previous else 0
         row["reason"] = "現物の場所と状態を確認するため" if row["physical"] else ""
+        prior = selected.get(row.pop("prior_key", None))
+        if not previous and not row.get("reviews") and prior and prior["action"] in ("missed", "other"):
+            previous = prior
         if previous:
             if previous["visit_version"] == visit["version"] and previous["actor"] == visit["staff_id"]:
-                row.update(methods=json.loads(previous["methods"]), reason=previous["reason"])
+                row.update(methods=json.loads(previous["methods"]), reason=previous["reason"],
+                           action=previous["action"], carryover_id=previous["carryover_id"],
+                           note=previous["note"], recorded_by=previous["actor_name"], recorded_at=previous["created_at"])
             else:
                 row["recheck"] = True
+        answers.attach(row, phones, missing)
         row["revision"] = payload_hash([visit, row])
     return questions, missing, support
 
@@ -108,7 +117,18 @@ def _append(db, body, ctx, visit):
     if not row or "methods" in missing or body.get("revision") != row["revision"]:
         raise Conflict("version_conflict")
     records.require_same_version(row, body.get("expected_version"))
-    decision = _choice(row, body.get("values"))
+    values = body.get("values")
+    if not isinstance(values, dict):
+        raise records.InvalidFields(["values"])
+    if values.get("action") == "plan":
+        if row.get("action") == "checked":
+            raise Conflict("version_conflict")
+        decision = _choice(row, values)
+        decision["carryover_id"] = row.get("carryover_id")
+    else:
+        if row["source"] == "carryover" and "outcome" in missing:
+            raise Conflict("version_conflict")
+        decision = answers.decide(db, visit, row, values, current)
     fields = dict(patient_id=visit["patient_id"], visit_id=visit["visit_id"], visit_version=visit["version"],
                   actor=ctx.actor, scope_key=key, source_kind=row["source"], source_id=row["id"],
                   source_version=row["source_version"], version=row["version"] + 1, created_at=time.time(), **decision)
