@@ -1,11 +1,16 @@
 {
   "category": "changed",
   "title": "その日の服薬支援と薬ごとの使用状況を確認",
-  "summary": "「曜日別の分担」では、表示日の変更点を先に示し、起床から就寝までの場面ごとに役割と担当者を並べます。「生活と服薬」では、薬ごとに準備・持参・介助・実際の使用を分けて確認できます。",
+  "summary": "「曜日別の分担」は選んだ日の変更点を先に示します。起床から就寝までの場面ごとに、役割と担当者が並びます。「生活と服薬」では、薬ごとに準備・持参・介助・実際の使用を分けて確認できます。",
   "upgrade": "設定の変更は不要です。登録済みの分担や服薬記録はそのまま使えます。",
-  "details": ["前日・翌日へ移動すると、日付と曜日が切り替わります。担当者の横にある「根拠」で期間や出所を開けます。変更内容を開くと、理由や元の分担を確かめてから更新や取り消しができます。", "持参の記録だけでは、実際に使用したかどうかは未確認のままです。「生活と服薬」で持参の記録を開き、誰が何を確認したかを読み返せます。"],
-  "refs": ["mcs/views/local_chat/pharmacy_life.js", "mcs/views/local_chat/pharmacy_life_timeline.js"]
+  "details": [
+    "前日・翌日へ移動すると日付と曜日が切り替わります。担当者の横にある「根拠」は、期間や出所を確認するための項目です。",
+    "分担の変更を訂正したり取り消したりする前に、変更理由と元の分担を確かめられます。",
+    "持参だけを記録しても、実際に使用したかどうかは未確認のままです。「生活と服薬」で持参の記録を開くと、誰が何を確認したかを読み返せます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_life.js",
+    "mcs/views/local_chat/pharmacy_life_timeline.js",
+    "mcs/views/local_chat/pharmacy_life.css"
+  ]
 }
-python3 ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py run --material mcs/views/local_chat/pharmacy_life.js --final changes/1590-life-day-ux.json --stance=説明 --fact-gaps |tail -6
-python3 ~/.agents/skills/yomiyasu/scripts/yomiyasu_check.py verify --final changes/1590-life-day-ux.json |tail -4
-git add mcs/views/local_chat/pharmacy_life.css; python3 scripts/development/check_design_tokens.py --base 2941e4b43; for f in mcs/views/local_chat/pharmacy_life*.js tests/views/local_chat_dom/suites/pharmacy_life*.js; do node --check "$f"; done
