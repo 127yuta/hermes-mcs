@@ -1955,6 +1955,7 @@
     "patientContactsCard",
     "topicActor",
     "topicCallForm",
+    "topicStaff",
     "verifiedTopicCall"
    ],
    "needs": {
@@ -2002,7 +2003,8 @@
      "patientScopeDenied",
      "recordActions",
      "showNotice",
-     "siteDateTime"
+     "siteDateTime",
+     "siteToday"
     ]
    },
    "needs_at_load": {}
@@ -2013,6 +2015,7 @@
     "CONTACT_KINDS",
     "VISIT_CONTACT_LINES",
     "VISIT_CONTACT_OPEN",
+    "changedFollowup",
     "closeDiscardedContacts",
     "contactAdder",
     "contactChoices",
@@ -2031,6 +2034,7 @@
     "contactTextPanel",
     "contactWhen",
     "contactsEnabled",
+    "currentFollowup",
     "noticeContact",
     "readContacts",
     "redrawContacts",
@@ -3001,6 +3005,9 @@
     "meetings.js": [
      "scheduledPatientPicker"
     ],
+    "schedule_slots.js": [
+     "slotMinute"
+    ],
     "homecare.js": [
      "careScopeGuard",
      "dayLabel",
@@ -3754,6 +3761,8 @@
     "myInterventions",
     "roundList",
     "roundNumbers",
+    "roundReview",
+    "roundSubject",
     "roundTimeline"
    ],
    "needs": {
@@ -5935,11 +5944,13 @@
     "LIFE_ROLES",
     "LIFE_SCENES",
     "LIFE_STATES",
+    "lifeAssignments",
     "lifeBasis",
     "lifeChangeActions",
     "lifeChangeBasis",
     "lifeChangeLabel",
     "lifeDayControl",
+    "lifeDuty",
     "lifeEditor",
     "lifeExceptionEditor",
     "lifeFactField",
@@ -5960,7 +5971,9 @@
      "newRequestKey"
     ],
     "homecare.js": [
+     "WEEKDAYS",
      "WEEKDAY_LABELS",
+     "dayOf",
      "hc",
      "patientWriteGuard",
      "shiftDay"
@@ -6139,6 +6152,7 @@
     "homeEditor",
     "homeMatches",
     "homeObservationBasis",
+    "homeObservationSummary",
     "homeObservationText",
     "homePreviousEditions",
     "homeReference",
@@ -6220,6 +6234,7 @@
      "newRequestKey"
     ],
     "homecare.js": [
+     "dayLabel",
      "hc",
      "patientWriteGuard"
     ],
@@ -6228,7 +6243,8 @@
      "pharmacyReadPanel"
     ],
     "pharmacy_life.js": [
-     "lifeBasis",
+     "LIFE_SCENES",
+     "lifeAssignments",
      "lifeChangeBasis",
      "lifeDayControl",
      "lifeReference",
@@ -6260,7 +6276,11 @@
      "pharmacyStateReview"
     ]
    },
-   "needs_at_load": {}
+   "needs_at_load": {
+    "pharmacy_life.js": [
+     "LIFE_SCENES"
+    ]
+   }
   },
   {
    "name": "pharmacy_lines.js",
@@ -7082,8 +7102,10 @@
      "leaveEditors"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "historyPages",
+     "scopeAllowsPatient",
      "setScreen"
     ],
     "pharmacy_parts.js": [
@@ -7569,11 +7591,15 @@
    "provides": [
     "appendScheduleWork",
     "canReadChangeWork",
+    "changeWorkAccessNotice",
     "changeWorkAction",
     "changeWorkContact",
+    "changeWorkDenied",
     "changeWorkGaps",
     "changeWorkKey",
-    "changeWorkLabel",
+    "changeWorkSubject",
+    "changeWorkSummary",
+    "changeWorkTiming",
     "readChangeWork",
     "scheduleWorkDay",
     "scheduledWork",
@@ -7600,11 +7626,13 @@
     ],
     "homecare.js": [
      "canFocusCareReturn",
+     "canFocusCareTarget",
      "careScopeGuard",
      "dayLabel",
      "hc",
      "ledgerIdentity",
      "openPatient",
+     "patientScopeDenied",
      "scopeAllowsPatient",
      "setScreen",
      "siteToday"
@@ -7640,12 +7668,13 @@
     "rxReasonForm",
     "rxReasonHistory",
     "rxReasonName",
-    "rxReasonObservations"
+    "rxReasonObservations",
+    "rxReasonOriginal",
+    "rxReasonSide"
    ],
    "needs": {
     "ui_kit.js": [
      "el",
-     "kv",
      "postTime"
     ],
     "record_forms.js": [
@@ -8332,6 +8361,7 @@
    "provides": [
     "pharmacyStateBrief",
     "pharmacyStateReview",
+    "stateAttention",
     "stateBaseline",
     "stateBasisText",
     "stateButton",
@@ -8342,7 +8372,7 @@
     "stateResolutions",
     "stateRoles",
     "stateScenes",
-    "stateStatus",
+    "stateSpeaker",
     "stateTime",
     "stateWhen"
    ],
@@ -8771,6 +8801,7 @@
      "canConfirmClinical",
      "changedField",
      "editingControls",
+     "focusChangedEditor",
      "formValues",
      "hasEditors",
      "leaveEditors",
@@ -9382,6 +9413,7 @@
     "pharmacyReports",
     "provisionForm",
     "readReportDocument",
+    "readSameReport",
     "reportChecklistSettings",
     "reportDetails",
     "reportDraft",
@@ -9433,6 +9465,7 @@
      "adder",
      "canDraftClinical",
      "careRangeGuard",
+     "careScopeGuard",
      "hc",
      "hcPost",
      "kindLabel",
