@@ -947,8 +947,14 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
         target_ids = payload.get("target_message_ids")
         if (not isinstance(target_ids, list) or not target_ids
                 or any(type(mid) is not int or mid <= 0 for mid in target_ids)
-                or len(set(target_ids)) != len(target_ids)
-                or not set(target_ids).issubset(source_ids)):
+                or len(set(target_ids)) != len(target_ids)):
+            raise ValueError("payload_invalid")
+        if not set(target_ids).issubset(source_ids):
+            # The receipt still binds the original targets. A partial release
+            # moved them out of this batch, just as at the send marker.
+            from semantic_notice import _merged_batch
+            if _merged_batch(project_id, source["message_ids"], source, released=True):
+                _stale("src_event_ineligible", in_progress)
             raise ValueError("payload_invalid")
         if _has_initial_history(db, project_id, target_ids):
             _stale("initial_history", in_progress)

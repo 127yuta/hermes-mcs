@@ -206,7 +206,7 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
     return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(project_id, ids, payload))
 
 
-def _arrival_identity(db, project_id, row, targets, payload=None, *, accepted_notice=None):
+def _arrival_identity(db, project_id, row, targets, payload=None, *, historical_notice=None):
     """Only a verified past receipt can refer to coverage moved out of a batch."""
     if row is None:
         return None
@@ -219,8 +219,8 @@ def _arrival_identity(db, project_id, row, targets, payload=None, *, accepted_no
     # Partial release shrinks coverage. Full release keeps the payload but
     # closes the entire batch. Neither can authorize a new send for a moved post.
     if row["released_batch"] or not set(targets).issubset(ids):
-        if (accepted_notice is None or not _merged_batch(project_id, ids, payload, released=True)
-                or not held_receipt_matches(db, project_id, accepted_notice)):
+        if (historical_notice is None or not _merged_batch(project_id, ids, payload, released=True)
+                or not held_receipt_matches(db, project_id, historical_notice)):
             return None
         return event_id
     rescue = payload.get("rescue_of")
@@ -288,6 +288,7 @@ def _separate_legacy_hold(db, project_id, notice_id, payload, ids, want):
 
 def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_only=False):
     """Return blocked source/target pairs, or None for an unverifiable history."""
+    from notify_flush_progress import _send_never_began
     from semantic_intake_hold import _arrival_targets
     # At dispatch the current notice can itself be in flight. Only a hold
     # blocks a valid continuation. Match the partial due-state index and
@@ -333,8 +334,10 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
         if event_id >= row["event_id"]:
             return None
         source = _arrival_row(db, project_id, event_id)
-        identity = _arrival_identity(db, project_id, source, ids,
-                                     accepted_notice=payload if row["state"] == "accepted" else None)
+        # A failed preparation can leave attempts on a stale, never-sent
+        # notice. Its receipt still belongs to the retired batch only.
+        historical = row["state"] == "accepted" or (row["state"] == "suppressed" and _send_never_began(row))
+        identity = _arrival_identity(db, project_id, source, ids, historical_notice=payload if historical else None)
         if identity is None:
             return None
         unavailable.update((identity, mid) for mid in ids if mid in want)

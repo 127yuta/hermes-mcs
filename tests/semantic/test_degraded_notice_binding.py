@@ -337,3 +337,29 @@ def test_marker_gate_decides_summary_readiness_under_the_config_model(world, mon
     with pytest.raises(gate.StaleSend, match="summary_ready"):
         gate.marker_source_gate(db.db, 1, payload, cfg=cfg)
     assert host_reads == []
+
+
+def test_partial_batch_release_retires_a_verified_degraded_notice(tmp_path, monkeypatch):
+    import notify_batch
+    cfg = _cfg("enforce")
+    cfg["notify"] = {"batch": {"enabled": True}}
+    db = _delivery_db(tmp_path, [_message()])
+    try:
+        with db.db:
+            db.db.execute("UPDATE notify_outbox SET state='accepted' WHERE kind='new_messages'")
+            batch = notify_batch.merge_messages(db, db.db, 1, [1, 2], 1800000000, notify_batch.settings(cfg))
+            db.db.execute("UPDATE notify_outbox SET created_at=0 WHERE event_id=?", (batch,))
+        assert semantic_notice.emit_degraded(db, semantic_policy.semantic_config(cfg)[0]) == 1
+        event = db.db.execute("SELECT * FROM notify_outbox WHERE kind='semantic_notice'").fetchone()
+        payload = json.loads(event["payload"])
+        assert payload["src_event_id"] == batch
+        gate.semantic_gate(db.db, event, payload, cfg)
+        monkeypatch.setattr(notify_batch, "split_immediate", lambda *_: ([1], [2]))
+        assert notify_batch.release_immediate(db, cfg, 1800000001) == 1
+        for started, error in ((False, gate.StaleSend), (True, gate.FreezeSend)):
+            with pytest.raises(error, match="src_event_ineligible"):
+                gate.semantic_gate(db.db, event, payload, cfg, in_progress=started)
+            with pytest.raises(error, match="src_event_ineligible"):
+                gate.marker_source_gate(db.db, 1, payload, cfg=cfg, in_progress=started)
+    finally:
+        db.close()

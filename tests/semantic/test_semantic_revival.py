@@ -1040,6 +1040,35 @@ class SemanticRevival(unittest.TestCase):
         self.assertIsNone(lookup([1]))
         self.assertFalse(clear(immediate, [1]))
 
+    def test_suppressed_preparation_attempt_needs_receipt_and_unsent_progress_after_batch_release(self):
+        import notify_batch
+        import notify_flush
+        import semantic_send_gate as gate
+        settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            batch = notify_batch.merge_messages(self.ledger, self.db, 1, [1, 2], 1800000000, settings)
+        notice = self.add_bound_notice(batch)
+
+        def current():
+            return self.db.execute("SELECT * FROM notify_outbox WHERE event_id=?", (notice,)).fetchone()
+
+        notify_flush._fail_event(self.ledger, current(), {}, {"failed": 0}, OSError("synthetic"))
+        self.assertEqual(current()["attempts"], 1)
+        self.assertEqual(notify_batch.release_immediate(self.ledger, {}, 1800000001), 2)
+        notify_flush._fail_event(self.ledger, current(), {}, {"suppressed": 0}, gate.StaleSend("src_event_ineligible"))
+        self.assertEqual(current()["state"], "suppressed")
+        lookup = partial(semantic_notice.origin_event_id, self.db, 1, [1])
+        immediate = lookup()
+        self.assertGreater(immediate, notice)
+        with self.db:
+            for progress in ({"next": 1, "sent": ["42"]}, {"sending": 1}, {"invalid_progress": True}):
+                self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?", (json.dumps(progress), notice))
+                self.assertIsNone(lookup())
+            self.db.execute("UPDATE notify_outbox SET progress=NULL,payload=json_remove(payload,'$.notice_receipt_id') "
+                            "WHERE event_id=?", (notice,))
+            self.assertIsNone(lookup())
+
     def test_shared_batch_can_release_every_post_of_its_first_patient(self):
         import notify_batch
         settings = {"window_s": 120, "night_start_hour": 22, "night_end_hour": 7}
