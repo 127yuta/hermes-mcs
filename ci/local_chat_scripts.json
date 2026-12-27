@@ -5268,9 +5268,6 @@
     "pharmacy_outcomes.js": [
      "proposalOutcomeList"
     ],
-    "pharmacy_brief_digest.js": [
-     "deferBriefDigest"
-    ],
     "collab.js": [
      "patientCollabCard",
      "readPatientCollab"
@@ -5693,12 +5690,14 @@
     "DOCUMENT_VERSION_MOVED",
     "documentBundlePrint",
     "documentDelivery",
+    "documentDeliveryProblem",
     "documentEarlierVersion",
     "documentEarlierVersions",
     "documentFacts",
     "documentOutputRequest",
     "documentOutputStale",
     "documentPrint",
+    "documentPrintPreview",
     "documentPrinted",
     "documentProvisionForm",
     "documentProvisionRow",
@@ -5729,10 +5728,12 @@
      "newRequestKey"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "longDay",
      "patientWriteGuard",
      "recordActions",
+     "scopeAllowsPatient",
      "showPrintPreview",
      "siteToday"
     ],
@@ -8106,7 +8107,12 @@
      "rowPost"
     ],
     "homecare.js": [
-     "careScopeGuard"
+     "careScopeGuard",
+     "hc"
+    ],
+    "patient_sheet.js": [
+     "readSheetBrief",
+     "sheetBriefDataMatches"
     ]
    },
    "needs_at_load": {}
@@ -8922,22 +8928,17 @@
      "scopeAllowsPatient",
      "scopeRequest",
      "setScreen",
-     "showPrintPreview",
      "siteToday"
-    ],
-    "document_paper.js": [
-     "documentPaper"
-    ],
-    "document_editor.js": [
-     "documentProblem"
     ],
     "document_review.js": [
      "documentReview"
     ],
     "document_delivery.js": [
      "DOCUMENT_PRINT_NOTE",
+     "documentDeliveryProblem",
      "documentOutputRequest",
      "documentOutputStale",
+     "documentPrintPreview",
      "documentPrinted",
      "outputBody"
     ],
@@ -9705,6 +9706,9 @@
     "pharmacy_requirements.js": [
      "pharmacyRequirements"
     ],
+    "pharmacy_brief_digest.js": [
+     "deferBriefDigest"
+    ],
     "pharmacy_problems.js": [
      "pharmacyProblems"
     ],
@@ -9768,6 +9772,9 @@
     ],
     "pharmacy_visit_tasks.js": [
      "pharmacyVisitWork"
+    ],
+    "pharmacy_brief_digest.js": [
+     "deferBriefDigest"
     ],
     "pharmacy_state.js": [
      "pharmacyStateBrief",

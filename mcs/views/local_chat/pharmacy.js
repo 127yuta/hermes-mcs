@@ -488,6 +488,7 @@ hc.modules.pharmacy = {
   },
   stateReview: pharmacyStateReview,
   stateBrief: pharmacyStateBrief,
+  deferBriefDigest,
   onsiteChecks: pharmacyOnsiteChecks,
   handoff: pharmacyVisitHandoff,
   // The visit-sheet card: today's insurance first (unregistered stays unregistered), then the latest prescriptions.

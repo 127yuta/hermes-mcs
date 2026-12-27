@@ -114,7 +114,8 @@ const fallback = () => withPanel(async ({h, input}) => {
 });
 
 async function optionalVisitDigest() {
-  const h = rxWorkspaceHarness({pharmacist: true}), el = h.run("el"), defer = h.run("deferBriefDigest");
+  const h = rxWorkspaceHarness({pharmacist: true}), el = h.run("el"), defer = h.model.modules.pharmacy.deferBriefDigest;
+  assert.equal(defer, h.run("deferBriefDigest"));
   const fixed = el("button", "合成の未解決事項"), area = el("div", null, "previsit-parts", fixed);
   const box = el("div", null, "", area);
   const link = {project_id: 11, kind: "patient_room", comparison_key: "confirmed", project_ids: [11, 12],

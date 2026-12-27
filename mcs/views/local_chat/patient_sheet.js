@@ -839,7 +839,7 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       if (shown && live() && link && data?.state_comparison && hc.modules.pharmacy?.stateBrief)
         notices.append(hc.modules.pharmacy.stateBrief(id, data.state_comparison, live));
       if (shown && live() && link && (data?.digest?.length || data?.digest_state))
-        deferBriefDigest(box, data, places, sections, live, {id, link, signal, onError: rejected});
+        hc.modules.pharmacy?.deferBriefDigest?.(box, data, places, sections, live, {id, link, signal, onError: rejected});
       if (shown && live() && link?.guidance_key) {
         const guided = link.from_guidance || link.guidance_missing;
         const choice = link.guidance_unavailable ? "直近7日から" : "前回の指導記録から";
