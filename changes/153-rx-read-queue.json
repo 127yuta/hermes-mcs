@@ -1,0 +1,16 @@
+{
+  "category": "changed",
+  "title": "複数の処方を読み取ったときは、入力する順番を選択",
+  "summary": "処方元、日付、読取元、剤と薬の数で処方を見分けられます。ほかの処方を先に登録しても、入力中の処方には戻れます。処方せんとお薬手帳を一緒に撮った場合は、お薬手帳を参照のみにします。",
+  "upgrade": "読み取り中の未登録の内容は画面を閉じると復元できません。登録の確認と、未保存の内容を破棄する確認は引き続き必要です。",
+  "details": [
+    "元の薬を入れ替えたときや外したときは、登録前に確認できます。お薬手帳から処方に転記しなかった項目は種類と件数を表示します。",
+    "登録結果が分からない場合は続けて別の処方に進めません。登録後に履歴だけが読み込めなかった場合は、登録を繰り返さずに履歴を更新できます。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_history.js",
+    "mcs/views/local_chat/pharmacy_editor.js"
+  ]
+}

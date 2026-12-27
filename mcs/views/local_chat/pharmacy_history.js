@@ -741,8 +741,13 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   };
   const allow = item => {
     if (!allowed()) return false;
+    const scan = activeScan();
+    if (scan) {
+      scan.resume?.();
+      return false;
+    }
     const form = section.querySelector(".rx-workspace");
-    if (!form) return !activeScan();
+    if (!form) return true;
     const entry = form.closest(".rx-record");
     if (entry) entry.open = true;
     revealEditorField(form);
@@ -925,12 +930,28 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
     opening = options;
     try {area.reveal();} finally {opening = undefined;}
   });
+  // A registered read no longer has a form to display a failed history refresh.
+  // The receipt survives and can retry the list alone, never the registration.
+  const readSaved = rx => {
+    const actor = hc.actor;
+    saved(rx);
+    focusReceipt();
+    const valid = () => allowed() && actor === hc.actor && receipt.dataset.prescription === String(rx.prescription_id);
+    let notice;
+    const refresh = async () => {
+      try {
+        await redraw?.();
+        notice?.remove();
+      } catch (error) {
+        if (!valid() || notice) return;
+        notice = readProblem("処方履歴を更新できませんでした。", error, refresh, valid);
+        receipt.append(notice);
+      }
+    };
+    return refresh();
+  };
   rxScanEntry(section, patientId, allowed, (area, drafts, close, active) =>
-    rxReadQueue(area, drafts, close, active, patientId, rx => {
-      saved(rx);
-      focusReceipt();
-      return redraw?.();
-    }));
+    rxReadQueue(area, drafts, close, active, patientId, readSaved));
   section.rxStart.refresh(true);
   return section;
 }

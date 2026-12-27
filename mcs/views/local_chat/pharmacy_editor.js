@@ -161,6 +161,10 @@ function rxProblems(form, serverFields = []) {
   const received = rxInput(form, "received_at");
   if (received.validity?.valid === false) issue(received, "受付日時を分まで入力してください。");
   const rows = grid.rows(), namedRows = rows.filter(row => row.inputs.drug_name.value.trim());
+  if (form.readOriginal && !rows.some(form.readOriginal)) {
+    issue(rows[0]?.inputs.drug_name || rxInput(form, "issued_on"),
+      "読み取った薬をすべて外しています。元に戻すか、「やめる」で閉じて手入力から始めてください。");
+  }
   if (rows.length > RX_MAX_LINES) issue(rows[RX_MAX_LINES].inputs.drug_name, rxOverLimit(rows.length));
   if (!namedRows.length && !rows.some(grid.needsName)) issue(rows[0]?.inputs.drug_name, "薬剤名を入力してください。", "剤1　");
   grid.rps().forEach((rp, r) => {
@@ -172,7 +176,9 @@ function rxProblems(form, serverFields = []) {
       const problem = (input, hint) => issue(input, hint, prefix + " 薬剤" + row.number + "　");
       const {drug_name, code_system, drug_code, potency, amount, unit} = row.inputs;
       if (row.composingDrug) problem(drug_name, "薬品名の変換を確定してください。");
-      if (grid.needsName(row)) problem(drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。");
+      if (grid.needsName(row) || (!drug_name.value.trim() && form.readOriginal?.(row))) {
+        problem(drug_name, "薬剤名を入力するか、行の操作で「この薬剤を外す」を選んでください。");
+      }
       if (!drug_name.value.trim()) continue;
       if (form.readOriginal?.(row) && code_system.value === "mhlw_medicine" && !row.selectionDigest) {
         problem(drug_name, "読み取った行の薬は、薬を検索して候補から選んでください。");
@@ -744,19 +750,28 @@ function rxForm(patientId, record, onSaved, options = {}) {
     unreadable.join("・") + "行目の用法を読み取れません。原本で剤形と用法、補足を確認し、同じ剤の分も入力し直してください。", "hc-caution"));
 
   let read = options.read ? rxReadNotes(form, options.read) : null;
+  // A parked form remains connected, but belongs to its original scan and operator.
+  const canUseRead = () => !read || options.canEnterRead?.() !== false;
   if (read) {
     form.readOriginal = read.original;
     form.insertBefore(read.top, main);
   }
   starts.dataset.noDraft = "true";
-  const rowDraft = hc.editorDrafts !== false && globalThis.crypto?.subtle ? rxDraftRows(form, grid) : null;
+  const draftsEnabled = hc.editorDrafts !== false && globalThis.crypto?.subtle;
+  let rowDraft = null;
   const reset = guardForm(form, "処方");
   band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";
-  const bindPrescription = () => bindEditorDraft(form, ["prescription", patientId, opened?.version ?? null,
-    ...(current ? ["edit", current.prescription_id, current.version] : ["create", copiedFrom?.id ?? null,
-      copiedFrom?.version ?? null, options.receipt?.receipt_id ?? null, options.receipt?.version ?? null,
-      options.origin?.kind ?? "manual", options.read?.read_id ?? null])]);
+  const bindPrescription = () => {
+    // The scan owns all unsaved documents in memory. Only a confirmed record
+    // can later use the normal correction draft path.
+    if (read) return;
+    if (draftsEnabled && !rowDraft) rowDraft = rxDraftRows(form, grid);
+    bindEditorDraft(form, ["prescription", patientId, opened?.version ?? null,
+      ...(current ? ["edit", current.prescription_id, current.version] : ["create", copiedFrom?.id ?? null,
+        copiedFrom?.version ?? null, options.receipt?.receipt_id ?? null, options.receipt?.version ?? null,
+        options.origin?.kind ?? "manual", null])]);
+  };
   bindPrescription();
   // ---- Unsaved: a field changed, the rows changed (a drug taken out, moved or split: no field shows it), or a draft
   // never saved. One decision, made after the field comparison, so a field typed back never hides the rest.
@@ -895,11 +910,15 @@ function rxForm(patientId, record, onSaved, options = {}) {
       read_rows: "読み取った薬と入力行が一致しません。外した行を確認し、必要なら撮り直してください。",
     };
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
+    if (Object.hasOwn(reasons, error.code) && error.code !== "read_rows") {
+      blocked = true;
+      options.onReadState?.(error.code);
+    }
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
   };
   const preview = async () => {
     const turn = ++previewTurn, scope = rxWriteScope(form, patientId);
-    if (busy) return;
+    if (busy || blocked || !canUseRead()) return;
     if (rxProblems(form).length) {
       outlook.replaceChildren(el("h3", "前回との違い"), el("p", "処方日と必要な欄がそろうと、前回との違いを表示します。", "hc-quiet"));
       return;
@@ -914,7 +933,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (turn !== previewTurn || !scope.current()) return;
       const reason = readError(error);
-      if (reason) outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
+      if (reason) {
+        outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
+        if (blocked) {
+          message.textContent = reason;
+          lock(false);
+        }
+      }
       else outlookFailed();
     }
   };
@@ -1460,6 +1485,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const submit = async () => {
     const returnTo = document.activeElement;
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
+    if (!canUseRead()) {
+      message.textContent = "読み取り時の患者と職員を確認できません。登録せず、入力を残しています。";
+      return;
+    }
     if (!hc.actor) {message.textContent = HC_ERRORS.actor_required; focusOperator(); return;}
     const actor = hc.actor;
     const scope = rxWriteScope(form, patientId);
@@ -1472,7 +1501,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     }
     const samePatient = () => JSON.stringify(review) === JSON.stringify(form.reviewPatient());
-    const stillReviewing = () => scope.visible() && samePatient();
+    const stillReviewing = () => scope.visible() && samePatient() && canUseRead();
     lock(true);
     let choice, input;
     try {
@@ -1552,7 +1581,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         accept: accept(),
         collect: () => (release && !release.checked) || (carry && !carry.checked) ? null : {confirm: box?.checked, prepReason: prepReason.value.trim()},
       });
-      const unchanged = scope.visible() && before === snapshot();
+      const unchanged = scope.visible() && canUseRead() && before === snapshot();
       const patientUnchanged = samePatient();
       if (!choice || !unchanged || !patientUnchanged) {
         lock(false);
@@ -1594,7 +1623,6 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const reason = readError(error);
     if (reason) {
       message.textContent = reason;
-      if (["scan_expired", "scan_unavailable", "read_registered", "version_conflict"].includes(error.code)) blocked = true;
     } else if (conflict) {
       if (!current && !copiedFrom) message.textContent = "患者情報が変わったため、登録していません。入力は残っています。";
       if (current) await rxResolveConflict(current, active, message, openLatest, recheckPatient, true);
@@ -1614,7 +1642,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (busy || !pending || !form.isConnected) return;
     const elapsed = Date.now() - pending.at;
     if (elapsed < 0 || elapsed > RESEND_WINDOW_MS ||
-        !pending.scope.visible() || pending.before !== snapshot() ||
+        !pending.scope.visible() || !canUseRead() || pending.before !== snapshot() ||
         JSON.stringify(pending.review) !== JSON.stringify(form.reviewPatient())) {
       message.textContent = "確認時の条件が変わりました。再送せず、処方履歴で登録結果を確認してください。";
       resend.hidden = true;
@@ -1640,9 +1668,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (error.requestKeyUnused) {
         pending = null;
+        if (read) options.onReadState?.("ready");
         showState();
         resend.hidden = true;
       }
+      if (read && error.code === "outcome_unknown") options.onReadState?.("outcome_unknown");
       if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error, approved.scope.visible);
       pending = approved;
       showState();

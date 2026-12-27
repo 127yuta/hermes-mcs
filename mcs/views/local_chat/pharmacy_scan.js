@@ -56,6 +56,9 @@ const RX_SCAN_BLOCK = {
   institution_code_unset: "事業所の設定で薬局の医療機関等コードを登録してください。",
   not_dispensed_here: "この薬局が調剤した記録ではありません。",
   not_own_pharmacy: "別の薬局が調剤した記録です。",
+  creator_unverified: "医療関係者が作成したと確認できないため、この記録は使えません。",
+  in_hospital: "院内で調剤した記録は使えません。",
+  pharmacy_unverified: "薬局コードなどがなく、調剤した薬局を確認できません。",
   too_many_lines: "処方の行数が上限を超えています。",
 };
 const RX_SCAN_ERROR = {
@@ -108,7 +111,7 @@ function openScan(patientId, onDraft, current, onClose) {
   const actions = el("div", null, "rx-scan-actions", controls, cancel);
   const panel = el("div", null, "rx-scan-panel", el("div", null, "", status, actions, registered, other), video);
   root.append(panel, area);
-  let scan = "", drafts = [], pending = null, closed = false, starting = false, denied = false;
+  let scan = "", drafts = [], pending = null, closed = false, starting = false, denied = false, queue = null;
   const names = new Map();
   const active = () => !closed && root.isConnected && current() && scope() && hc.resident && !hc.readOnly &&
     hc.actor === actor && hc.patient === patientId;
@@ -177,15 +180,17 @@ function openScan(patientId, onDraft, current, onClose) {
     observer?.disconnect();
     globalThis.removeEventListener?.("pagehide", leave);
     document.removeEventListener?.("visibilitychange", pause);
+    queue?.stop?.();
+    queue = null;
     clearScan();
     root.replaceChildren();
     root.remove();
     onClose(focus, method);
   }
   function exit(method) {
-    if (!active() || root.querySelector(".rx-workspace")?.holdEntry?.()) return;
+    if (!active() || document.hidden || queue?.hold?.()) return;
     if (method && (other.hidden || (method === "copy" ? copy : manual).getClientRects?.().length === 0)) return;
-    return leaveEditors(root, () => {if (active()) close(true, method);}, {closing: true});
+    return leaveEditors(root, () => close(true, method), {closing: true, current: active});
   }
   function leave(event) {
     if (event?.type === "pagehide") pending?.controller?.abort();
@@ -215,6 +220,11 @@ function openScan(patientId, onDraft, current, onClose) {
   root.refreshAlternatives = () => {
     if (!active()) return leave();
     copy.hidden = !root.closest(".rx-register")?.rxStart?.hasPrevious?.();
+  };
+  root.resume = () => {
+    if (!active()) return leave();
+    if (queue) queue.resume?.();
+    else focusAction();
   };
   refresh();
   function showRegistered(duplicate) {
@@ -278,11 +288,12 @@ function openScan(patientId, onDraft, current, onClose) {
       if (data.drafts.length !== data.prescription_count) throw new Error();
       parts.push("累計　処方" + data.prescription_count + "件・RP" + data.rp_count + "・薬品" + data.line_count + "行");
       parts.push(...new Set(data.drafts.filter(d => d.blocked).map(d => RX_SCAN_BLOCK[d.blocked] || "使えない処方があります。")));
-      const next = new Map();
+      const next = new Map(), ids = new Set();
       for (const draft of data.drafts) {
         if (draft.blocked === "already_registered") showRegistered(draft.duplicate);
         if (draft.blocked) continue;
-        if (!draft.record || !draft.read_id) throw new Error();
+        if (!draft.record || typeof draft.read_id !== "string" || !draft.read_id || ids.has(draft.read_id)) throw new Error();
+        ids.add(draft.read_id);
         // The server does not retain prescriber names. Restore only the same source in this scan.
         const ref = draft.source_ref;
         const saved = requested && draft.restore_prescriber && names.get(ref);
@@ -292,6 +303,10 @@ function openScan(patientId, onDraft, current, onClose) {
       }
       names.clear();
       for (const [ref, name] of next) names.set(ref, name);
+      if (data.drafts.some(d => d.source_kind === "rx") && drafts.length && drafts.every(d => d.source_kind === "techo")) {
+        parts.push("お薬手帳は参照用です。処方箋の登録状況を確認してください。");
+        drafts = [];
+      }
       if (!data.drafts.length) parts.push("処方の情報がありません。原本を確認してください。");
       else parts.push("同じ資料にほかのQRがあれば、続けて撮ってください。");
     }
@@ -350,7 +365,12 @@ function openScan(patientId, onDraft, current, onClose) {
       controls.hidden = true;
       names.clear();
       status.textContent = "";
-      onDraft(area, drafts, () => close(true), active);
+      queue = onDraft(area, drafts, () => close(true), () => {
+        if (active()) return true;
+        leave();
+        return false;
+      });
+      drafts = [];
       return;
     }
     const error = result.data?.error;
@@ -396,6 +416,146 @@ function openScan(patientId, onDraft, current, onClose) {
   };
   root.leave = leave;
   return root;
+}
+
+// A read ID never changes owner. Keep an opened form mounted while another draft
+// is in use: the rows, undo stack, selected products and pending checks belong to it.
+function rxReadQueue(area, drafts, close, active, patientId, reload) {
+  const book = draft => draft.source_kind ? draft.source_kind === "techo" : Boolean(draft.dispensed_on);
+  const paper = drafts.some(draft => !book(draft));
+  const pending = new Map(), references = [];
+  for (const draft of drafts) {
+    const {record, read_id: id} = draft;
+    const origin = book(draft) ? "お薬手帳" : "処方箋";
+    const date = book(draft) ? "調剤日 " + (draft.dispensed_on || "不明") : "交付日 " + (record.issued_on || "不明");
+    const source = [record.institution || "処方元の記載なし", record.department, record.prescriber].filter(Boolean).join("　");
+    const rps = draft.rp_count ?? new Set(record.lines.map(line => line.rp_no)).size;
+    const detail = [origin, date, `RP${rps}・薬品${draft.line_count ?? record.lines.length}行`];
+    if (paper && book(draft)) references.push([source, ...detail]);
+    else pending.set(id, {draft, source, detail, id, form: null, state: "", uncertain: false});
+  }
+  const list = el("div", null, "rx-read-queue");
+  const summary = el("p", "", "hc-caution", {role: "status", tabIndex: -1});
+  const choices = el("ol", null, "rx-read-choices");
+  list.append(summary, choices);
+  const parked = el("div", null, "", {hidden: true});
+  const editor = el("div");
+  area.replaceChildren(list, editor, parked);
+  const unavailable = {scan_expired: "期限切れ", read_registered: "登録済み", scan_unavailable: "読み取り停止中",
+    version_conflict: "患者情報か設定が変わったため入力できません"};
+  let current = null, deciding = false;
+  const live = entry => pending.get(entry.id) === entry && active();
+  const available = entry => !Object.hasOwn(unavailable, entry.state);
+  const remaining = () => [...pending.values()].filter(available).length;
+  const hold = () => deciding || current?.form.holdEntry();
+  const metadata = details => el("p", null, "hc-quiet rx-read-meta", details.map(text => el("span", text)));
+  function resume() {
+    if (!active() || document.hidden) return;
+    if (current) current.form.focusEntry();
+    else focusReadingStart(choices.querySelector(".rx-read-select") || summary, area.closest(".rx-scan") || list);
+  }
+  function stop() {
+    for (const entry of pending.values()) drop(entry);
+    current = null;
+  }
+  function drop(entry) {
+    trackEditor(entry.form || entry.row, false);
+    entry.form?.remove();
+    entry.row?.remove();
+    pending.delete(entry.id);
+  }
+  function discard(entry) {
+    if (!live(entry) || current || deciding || document.hidden) return;
+    deciding = true;
+    const allowed = () => live(entry) && !current && !document.hidden;
+    return leaveEditors(entry.form || entry.row, () => {
+      drop(entry);
+      showList("この下書きを破棄しました。");
+    }, {closing: true, current: allowed}).finally(() => {deciding = false;});
+  }
+  function showList(message = "", focus = true) {
+    if (!pending.size) return close();
+    if (current) parked.append(current.form);
+    current = null;
+    list.hidden = false;
+    const count = remaining();
+    summary.textContent = message + (count ? `未保存の処方が${count}件あります。入力する処方を選んでください。` :
+      "入力できる処方はありません。「やめる」で閉じてください。");
+    choices.replaceChildren();
+    for (const entry of pending.values()) {
+      const {source, detail, form, state} = entry;
+      const title = [source, ...detail].join("　");
+      const row = entry.row ||= el("li", null, "", {tabIndex: -1});
+      const note = unavailable[state] || (form ? "入力中" : "未保存");
+      row.replaceChildren(el("div", null, "rx-read-source", el("strong", source), metadata(detail)),
+        el("span", note));
+      const actions = el("div", null, "rx-scan-actions");
+      if (available(entry)) {
+        const label = form ? "入力に戻る" : "入力する";
+        actions.append(el("button", label, "button rx-read-select", {type: "button", "aria-label": label + "　" + title,
+          onclick: () => open(entry)}));
+      }
+      actions.append(el("button", "破棄", "text-button rx-read-discard", {type: "button",
+        "aria-label": "下書きを破棄　" + title, onclick: () => discard(entry)}));
+      row.append(actions);
+      choices.append(row);
+      if (!form) trackEditor(row, true, "処方の下書き　" + source);
+    }
+    if (focus) resume();
+  }
+  function update(entry, state) {
+    if (!live(entry)) return;
+    if (state === "outcome_unknown" || state === "ready") entry.uncertain = state === "outcome_unknown";
+    else if (state === "version_conflict" || state === "scan_unavailable") {
+      for (const other of pending.values()) if (available(other)) other.state = state;
+    } else entry.state = state;
+    if (!current) showList("", choices.contains(document.activeElement));
+    else describe(current);
+  }
+  function describe(entry) {
+    const {state, note, back} = entry;
+    const others = remaining() - Number(available(entry));
+    const label = entry.uncertain ? "登録結果を確認中" : unavailable[state] || "入力中";
+    note.textContent = label + (others ? `　ほかに未保存の処方が${others}件あります。` : "");
+    back.hidden = pending.size === 1;
+    back.disabled = entry.uncertain;
+  }
+  function open(entry) {
+    if (!live(entry) || current || deciding || document.hidden || !available(entry)) return;
+    current = entry;
+    list.hidden = true;
+    if (!entry.form) {
+      const {draft} = entry;
+      const saved = async rx => {
+        if (!live(entry) || current !== entry || rx?.patient_id !== patientId) return;
+        drop(entry);
+        current = null;
+        showList(entry.source + "の処方を登録しました。");
+        await reload?.(rx);
+      };
+      const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
+        canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
+        onReadState: state => update(entry, state)});
+      if (entry.row) trackEditor(entry.row, false);
+      const note = entry.note = el("span", "", "hc-quiet", {role: "status"});
+      const back = entry.back = el("button", "ほかの処方を選ぶ", "text-button rx-read-switch", {type: "button", onclick: () => {
+        if (current !== entry || !live(entry) || document.hidden || back.hidden || back.disabled || hold()) return;
+        showList();
+      }});
+      const context = form.querySelector(".rx-context");
+      if (pending.size > 1) context.append(note, back);
+      if (references.length === 1) context.append(metadata(["参照のみ", ...references[0]]));
+      if (references.length > 1) context.append(el("details", null, "hc-details",
+        el("summary", `お薬手帳${references.length}件（参照のみ）`), ...references.map(metadata)));
+    }
+    editor.append(entry.form);
+    describe(entry);
+    resume();
+  }
+  if (pending.size === 1) open(pending.values().next().value);
+  else showList();
+  return {resume, hold, stop};
 }
 
 function rxScanEntry(section, patientId, current, onDraft) {

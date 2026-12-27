@@ -64,7 +64,7 @@
   "setTimeout",
   "window"
  ],
- "max_mutual_needs": 77,
+ "max_mutual_needs": 76,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -6668,6 +6668,7 @@
     "RX_SCAN_ERROR",
     "RX_SCAN_PROBLEM",
     "openScan",
+    "rxReadQueue",
     "rxScanCamera",
     "rxScanEntry"
    ],
@@ -6681,11 +6682,15 @@
      "focusReadingStart"
     ],
     "record_forms.js": [
-     "leaveEditors"
+     "leaveEditors",
+     "trackEditor"
     ],
     "homecare.js": [
      "careScopeGuard",
      "hc"
+    ],
+    "pharmacy_editor.js": [
+     "rxForm"
     ]
    },
    "needs_at_load": {}
@@ -6699,7 +6704,6 @@
     "rxReadDrug",
     "rxReadMappings",
     "rxReadNotes",
-    "rxReadQueue",
     "rxReadText"
    ],
    "needs": {
@@ -6719,9 +6723,6 @@
     ],
     "pharmacy_drugs.js": [
      "rxDrugKey"
-    ],
-    "pharmacy_editor.js": [
-     "rxForm"
     ]
    },
    "needs_at_load": {}
@@ -7514,10 +7515,8 @@
      "rxPeriodText"
     ],
     "pharmacy_scan.js": [
+     "rxReadQueue",
      "rxScanEntry"
-    ],
-    "pharmacy_read_review.js": [
-     "rxReadQueue"
     ],
     "pharmacy_editor.js": [
      "RX_KINDS",

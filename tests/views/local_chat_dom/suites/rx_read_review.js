@@ -38,6 +38,9 @@ async function checkReadRegister() {
       {kind: "quantity", rp: 1, read: "2回分"}, {kind: "drug_conflict", line: 1, read: "合成薬A", master: "合成薬B"},
       {kind: "future", line: 1}];
     h.run("rxReadQueue")(area, [first, second], () => assert.fail("one draft remains"), () => true, 1);
+    assert.equal(area.querySelector("form"), null);
+    assert.equal(area.querySelectorAll(".rx-read-select").length, 2);
+    area.querySelector(".rx-read-select").click();
     await settle();
     const form = area.querySelector("form"), issued = form.querySelector('[name="issued_on"]');
     const day = issued.closest(".rx-kind-field");
@@ -88,7 +91,8 @@ async function checkReadRegister() {
     assert.equal(usage.getAttribute("aria-describedby"), null);
 
     // What could not be settled is left empty beside what the code said, and stops the way an empty typed field does.
-    button(area, "次の処方を開く（未保存 1件）").onclick();
+    assert.equal(area.querySelectorAll(".rx-read-select").length, 1);
+    area.querySelector(".rx-read-select").click();
     await settle();
     const next = area.querySelector("form"), row = next.grid.rows()[0];
     assert.equal(row.inputs.drug_name.value, "");
@@ -153,6 +157,8 @@ async function checkReadDrugChoice() {
     const item = draft(), text = h.run("rxReadText");
     const conflict = {kind: "drug_conflict", line: 1, read: "合成薬甲", master: "合成薬乙",
       code_type: "receipt", code: "690000002", unit: "g", master_unit: "錠", reason: "unit"};
+    assert.match(text({...conflict, reason: "generic_name", generic_name: "成分甲", master_generic_name: "成分乙"}),
+      /読取 合成薬甲.*一般名 成分甲.*マスター 合成薬乙.*一般名 成分乙.*一般名が違います/);
     for (const [reason, label] of [["name", "薬名"], ["unit", "単位"], ["form", "剤形"], ["strength", "規格"]]) {
       assert.equal(text({...conflict, reason}), `読取 合成薬甲　単位 g　マスター 合成薬乙　単位 錠（${label}が違います）`);
     }
@@ -260,6 +266,35 @@ async function checkReadRows() {
     assert.ok(!shown().has("外した薬"));
     h.type(form, "選び直した錠", a.inputs.drug_name);
     assert.match(shown().get("読み取った名前と違う薬"), /合成錠 → 選び直した錠/);
+  } finally {h.restore();}
+}
+
+async function checkReadRequiredRows() {
+  const h = rxWorkspaceHarness(), area = document.createElement("div");
+  try {
+    const item = draft("bare");
+    item.checks.push({kind: "creator_unavailable"}, {kind: "not_transcribed", record: "391", count: 2, read: "転記禁止"},
+      {kind: "not_transcribed", record: "601", count: 1, read: "転記禁止"});
+    h.run("rxReadQueue")(area, [item], () => assert.fail("not saved"), () => true, 1);
+    await settle();
+    const form = area.querySelector("form"), grid = form.grid;
+    const notes = content(form.querySelector(".rx-read-notices"));
+    assert.match(notes, /転記していない項目.*用法注意 2件、患者などの記入 1件/);
+    assert.match(notes, /作成者の欄がない旧形式/);
+    assert.doesNotMatch(notes, /転記禁止/);
+    const [original] = grid.rows();
+    grid.insertRow(grid.rpOf(original), original, null, rxElectronicLine("追加錠"));
+    for (const field of [...Object.values(original.inputs), ...Object.values(original.more)]) field.value = "";
+    const problems = () => Array.from(h.run("rxProblems")(form), problem => problem.text).join(" ");
+    assert.match(problems(), /この薬剤を外す/);
+    grid.removeRow(original);
+    assert.match(problems(), /読み取った薬をすべて外しています/);
+    await submit(form);
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.created().length, 0);
+    grid.undo();
+    assert.equal(form.readOriginal(original), true);
+    assert.doesNotMatch(problems(), /すべて外しています/);
   } finally {h.restore();}
 }
 
@@ -402,6 +437,7 @@ async function checkReadOriginLines() {
 }
 
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1604 checkReadRequiredRows", checkReadRequiredRows)),
   whenPharmacy(collected("1605 checkReadUsageChoice", checkReadUsageChoice)),
   whenPharmacy(collected("1605 checkReadDrugChoice", checkReadDrugChoice)),
   whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),

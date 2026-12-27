@@ -2124,6 +2124,25 @@ main:has(.ledger-index):has(.rx-workspace) { scroll-padding-block-start: 0; padd
 .rx-read-text { margin: var(--space-4) 0 0; font-size: var(--fs-sm); color: var(--ink-2); overflow-wrap: anywhere; }
 .rx-read-notices { display: grid; gap: var(--space-4); }
 .rx-read-notices > p { margin: 0; }
+.rx-read-choices { margin: 0; padding: 0; list-style: none; }
+.rx-read-choices li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4) var(--space-12);
+  padding-block: var(--space-8);
+  border-bottom: 1px solid var(--line);
+}
+.rx-read-source { min-width: 0; flex: 1 1 auto; }
+.rx-read-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-12);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.rx-read-discard { min-width: var(--size-44); }
+.rx-register:has(.rx-read-queue) .rx-record .rx-resume-entry { display: inline-flex; min-height: var(--size-44); }
 .rx-read-notices > p:empty, .rx-read-notices:not(:has(> p:not(:empty))) { display: none; }
 .rx-review-note { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-10); margin: var(--space-2) 0 0; font-size: var(--fs-xs); color: var(--warn-ink); }
 .rx-usage > :is(td, th) { background: var(--bg-soft); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line-strong); }

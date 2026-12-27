@@ -22,6 +22,9 @@ const RX_READ_TEXT = {
     return c.read || c.code ? `${rxReadDrug(c)}（${why}）` : why;
   },
   drug_conflict: c => {
+    if (c.reason === "generic_name") {
+      return `${rxReadDrug(c)}（一般名 ${c.generic_name}）　マスター ${c.master}（一般名 ${c.master_generic_name}）　一般名が違います`;
+    }
     const reason = {name: "薬名", strength: "規格", unit: "単位", form: "剤形"}[c.reason] || "規格";
     const unit = c.master_unit ? "　単位 " + c.master_unit : "";
     return `${rxReadDrug(c)}　マスター ${c.master}${unit}（${reason}が違います）`;
@@ -36,6 +39,12 @@ const RX_READ_TEXT = {
   form: c => ({"6": "読取 浸煎", "7": "読取 湯"})[c.read] || (c.name ? "読取 " + c.name : "剤形の記載が分かりません"),
   comment: () => "コメントが200字を超えています。「内訳」で短くしてください。",
   patient: () => "患者の氏名か生年月日を照合できませんでした。患者を見直してください。",
+  creator_unavailable: () => "作成者の欄がない旧形式です。薬と用法を原本で確認してください。",
+  not_transcribed: c => {
+    const label = {281: "薬品補足", 291: "薬品注意", 311: "用法補足", 391: "用法注意", 401: "服用注意",
+      411: "医療機関などの提供情報", 421: "残薬確認", 501: "備考", 601: "患者などの記入"}[c.record] || "その他の項目";
+    return label + " " + c.count + "件";
+  },
   unknown: c => `読み取れない項目が${c.count}件ありました。原本を見てください。`,
   same_paper: c => `${c.count}枚の写真をつないで読みました。別の紙のコードが混じっていないか見てください。`,
 };
@@ -66,7 +75,10 @@ function rxReadNotes(form, draft) {
   }
   if (draft.voided_before === true) top.append(el("p", "以前に登録して取り消した処方があります。", "hc-caution"));
   top.append(duplicated);
+  const omitted = draft.checks.filter(c => c.kind === "not_transcribed").map(rxReadText);
+  if (omitted.length) top.append(el("p", "転記していない項目　" + omitted.join("、") + "。原本を確認してください。", "hc-caution"));
   for (const c of draft.checks) {
+    if (c.kind === "not_transcribed") continue;
     const text = rxReadText(c);
     if (!text) continue;
     if (!c.line && !c.rp) {
@@ -93,17 +105,22 @@ function rxReadNotes(form, draft) {
   const names = lines.map((line, i) => drugChecks[i]?.read || line.drug_name);
   // What the staff should see once more before registering. The read name stands beside the drug that replaced it.
   const review = checked => {
-    const kept = new Set(grid.rows()), removed = [], renamed = [];
+    const kept = new Set(grid.rows()), removed = [], renamed = [], unchecked = [];
     originals.forEach((row, i) => {
       const now = row.inputs.drug_name.value.trim();
       if (!kept.has(row)) {
-        const label = names[i] || (drugChecks[i]?.code ? "コード " + drugChecks[i].code : "");
-        if (label) removed.push(label);
-      } else if (names[i] && rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
+        removed.push(names[i] || (drugChecks[i]?.code ? "コード " + drugChecks[i].code : `読取の${i + 1}行目（薬名なし）`));
+        return;
+      }
+      if (names[i] && rxDrugKey(names[i]) !== rxDrugKey(now)) renamed.push(`${names[i]} → ${now}`);
+      if (["drug", "drug_conflict", "material"].includes(drugChecks[i]?.kind)) {
+        unchecked.push(`読取の${i + 1}行目　${rxReadText(drugChecks[i])} → ${now}`);
+      }
     });
     return [["調剤日", draft.dispensed_on],
       ["重複の確認", checked.duplicate && `同じ処方元・交付日・薬の処方があります。数量が異なる場合もあります。交付日 ${checked.duplicate.issued_on}　処方ID ${checked.duplicate.prescription_id}`],
       ["外した薬", removed.join("、")], ["読み取った名前と違う薬", renamed.join("、")],
+      ["原本と照合する薬", unchecked.join("、")], ["転記していない項目", omitted.join("、")],
       ["次から自動で入る用法", (checked.remember || []).map(item => `${item.read} → ${item.usage}`).join("、")],
     ].filter(([, text]) => text);
   };
@@ -123,29 +140,6 @@ function rxReadNotes(form, draft) {
     }
   };
   return {top, duplicate, request, review, original: row => ids.has(row), remove};
-}
-
-function rxReadQueue(area, drafts, close, active, patientId, reload) {
-  const next = () => {
-    if (!active()) return;
-    const draft = drafts[0];
-    if (!draft) {close(); return;}
-    const count = el("p", drafts.length > 1 ? "この処方のほかに未保存の処方が" + (drafts.length - 1) + "件あります。" : "この処方は未保存です。", "state-note", {role: "status"});
-    const form = rxForm(patientId, draft.record, async saved => {
-      if (!active() || saved?.patient_id !== patientId) return;
-      drafts.shift();
-      area.replaceChildren(el("p", "処方を登録しました。", "state-note", {role: "status"}));
-      if (drafts.length) {
-        const more = el("button", "次の処方を開く（未保存 " + drafts.length + "件）", "button", {type: "button", onclick: next});
-        area.append(more);
-        more.focus();
-      } else close();
-      await reload?.(saved);
-    }, {origin: {kind: "read", label: draft.dispensed_on ? "お薬手帳" : "処方箋のコード"}, read: draft});
-    area.replaceChildren(count, form);
-    form.focusEntry();
-  };
-  next();
 }
 
 function rxReadMappings(current) {
