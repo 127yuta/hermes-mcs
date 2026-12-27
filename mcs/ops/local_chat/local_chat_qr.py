@@ -28,7 +28,7 @@ _RUNNING = threading.BoundedSemaphore(1)
 
 # 文字コードの解釈を経た payloadStringValue は使わない。payloadData の無い macOS では「unavailable」を返す。
 # 1 行 1 コード。payloadData の base64（無ければ -）に、構造的連接を調べる符号語の先頭 3 バイトの base64
-# （無ければ ?）を添える。payloadData 自体が誤り訂正後の符号語と一致する場合だけ、代わりに「v:型番」を添え、
+# （無ければ ?）を添える。payloadData 自体が誤り訂正後の符号語と一致する場合だけ、代わりに「v:型番:誤り訂正レベル」を添え、
 # 親で本文を取り出す。件数と出力の長さは、書き出す前に子の側でも数えて止める。
 _DETECT = r"""ObjC.import("Foundation");
 ObjC.import("Quartz");
@@ -41,7 +41,8 @@ function metadata(found, data) {
   if (!descriptor || descriptor.isNil() || !descriptor.isKindOfClass($.CIQRCodeDescriptor)) return "?";
   const words = descriptor.errorCorrectedPayload;
   if (!words || words.isNil()) return "?";
-  if (data && !data.isNil() && words.isEqualToData(data)) return "v:" + descriptor.symbolVersion;
+  if (data && !data.isNil() && words.isEqualToData(data))
+    return "v:" + descriptor.symbolVersion + ":" + String.fromCharCode(descriptor.errorCorrectionLevel);
   if (words.length < 3) return "?";
   return words.subdataWithRange($.NSMakeRange(0, 3)).base64EncodedStringWithOptions(0).js;
 }
@@ -124,12 +125,13 @@ def _unpack(value):
 def _symbol(raw, metadata):
     """子との通信の形式が不正なら写真ごと拒否し、復元できない QR は 1 個ずつ数える。"""
     if metadata.startswith("v:"):
-        version = metadata[2:]
-        if not version.isdecimal() or len(version) > 2 or version.startswith("0") or int(version) > 40:
+        version, _, level = metadata[2:].partition(":")
+        if (not version.isdecimal() or len(version) > 2 or version.startswith("0") or int(version) > 40
+                or len(level) != 1 or level not in "LMQH"):
             raise QrError("qr_failed")
         words = _unpack(raw)
         try:
-            return Symbol(*local_chat_qr_payload.decode(words, int(version)))
+            return Symbol(*local_chat_qr_payload.decode(words, int(version), level))
         except ValueError:
             return None
     append = UNKNOWN

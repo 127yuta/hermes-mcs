@@ -5,6 +5,7 @@ import base64
 from functools import reduce
 import hashlib
 import importlib.util
+import json
 from operator import xor
 from pathlib import Path
 import subprocess
@@ -90,12 +91,15 @@ def test_an_oversized_photo_is_refused_before_the_child_runs(child):
     ({"stdout": b"QUJD\n"}, "qr_failed"),  # 連接の欄が無い
     ({"stdout": b"QUJD ?"}, "qr_failed"),  # 最後の改行が無い＝途中で切れた
     ({"stdout": b"QUJD QUJDRA==\n"}, "qr_failed"),  # 先頭の符号語が 3 バイトでない
-    ({"stdout": b"QUJD ?\nQUJD v:0\n"}, "qr_failed"),  # 型番が壊れていれば写真ごと使わない
-    ({"stdout": b"QUJD v:41\n"}, "qr_failed"),
-    ({"stdout": b"QUJD v:01\n"}, "qr_failed"),
-    ({"stdout": b"QUJD v:?\n"}, "qr_failed"),
-    ({"stdout": b"- v:1\n"}, "qr_failed"),  # 符号語との一致を確認できない
-    ({"stdout": b"! v:1\n"}, "qr_failed"),
+    ({"stdout": b"QUJD ?\nQUJD v:0:H\n"}, "qr_failed"),  # 型番が壊れていれば写真ごと使わない
+    ({"stdout": b"QUJD v:1\n"}, "qr_failed"),
+    ({"stdout": b"QUJD v:1:X\n"}, "qr_failed"),
+    ({"stdout": b"QUJD v:1:LM\n"}, "qr_failed"),
+    ({"stdout": b"QUJD v:41:H\n"}, "qr_failed"),
+    ({"stdout": b"QUJD v:01:H\n"}, "qr_failed"),
+    ({"stdout": b"QUJD v:?:H\n"}, "qr_failed"),
+    ({"stdout": b"- v:1:H\n"}, "qr_failed"),  # 符号語との一致を確認できない
+    ({"stdout": b"! v:1:H\n"}, "qr_failed"),
     ({"stdout": "\u3042\n".encode()}, "qr_failed"),
     ({"stdout": b"A" * (qr.MAX_OUTPUT_BYTES + 1)}, "qr_failed"),
     ({"stdout": b"- ?\n" * (qr.MAX_CODES + 1)}, "qr_too_many"),
@@ -129,33 +133,53 @@ def test_the_structured_append_header_comes_with_each_code(child, head, append):
     assert qr.extract(PNG) == ([qr.Symbol(b"SYNTHETIC", append)], 0)
 
 
+def padded(data, size):
+    """終端子とバイト境界までの 0 を含む短い見本を、指定された容量まで埋める。"""
+    assert len(data) <= size
+    return data + (b"\xec\x11" * size)[:size - len(data)]
+
+
 @pytest.mark.parametrize("versions, encoded", [
-    ((1, 9), "20 19 cd b0 40 50 1c 24 01 04 82 e8 08 08 00 1a 14 34 00"),
-    ((10, 26), "20 06 73 6c 10 05 01 c2 40 04 12 0b a0 20 00 20 00 68 50 d0 00"),
-    ((27, 40), "20 01 9c db 04 00 50 1c 24 00 10 48 2e 80 80 00 80 01 a1 43 40"),
+    (((1, 19), (9, 232)), "20 19 cd b0 40 50 1c 24 01 04 82 e8 08 08 00 1a 14 34 00"),
+    (((10, 274), (26, 1370)), "20 06 73 6c 10 05 01 c2 40 04 12 0b a0 20 00 20 00 68 50 d0 00"),
+    (((27, 1468), (40, 2956)), "20 01 9c db 04 00 50 1c 24 00 10 48 2e 80 80 00 80 01 a1 43 40"),
 ])
 def test_corrected_words_restore_mixed_modes_in_each_version_group(child, versions, encoded):
     # 英数字 AB:（461, 44）、数字 00704（7, 4）、漢字 あ漾（288, 5952）、バイト NUL CR LF EOF。
     # 型番で変わるのは各モードの文字数のビット幅。期待値は文字の再変換をせず、元のバイト列で比べる。
     _, answer = child
-    for version in versions:
-        answer["stdout"] = lines(bytes.fromhex(encoded), head=f"v:{version}")
+    for version, capacity in versions:
+        answer["stdout"] = lines(padded(bytes.fromhex(encoded), capacity), head=f"v:{version}:L")
         assert qr.extract(PNG) == ([qr.Symbol(b"AB:00704\x82\xa0\xe0\x40\x00\r\n\x1a", None)], 0)
 
 
 def test_only_matching_corrected_words_are_decoded(child):
     _, answer = child
-    encoded = bytes.fromhex("40 14 10 ec 11 ec")  # A と終端、埋め草
-    answer["stdout"] = (lines(encoded, head="v:1") + lines(encoded, head=words(0x40, 0x14, 0x10))
+    encoded = padded(bytes.fromhex("40 14 10"), 9)  # A と終端、埋め草
+    answer["stdout"] = (lines(encoded, head="v:1:H") + lines(encoded, head=words(0x40, 0x14, 0x10))
                         + lines(encoded, None))
     assert qr.extract(PNG) == ([qr.Symbol(b"A", None), qr.Symbol(encoded, None), qr.Symbol(encoded, qr.UNKNOWN)], 1)
 
 
-def test_short_or_absent_terminator_when_the_last_byte_is_full(child):
+@pytest.mark.parametrize("level, capacity, count", [("L", 19, 41), ("M", 16, 34), ("Q", 13, 27), ("H", 9, 17)])
+def test_short_or_absent_terminator_when_the_last_byte_is_full(child, level, capacity, count):
     _, answer = child
-    answer["stdout"] = lines(bytes.fromhex("10 0c 07"), bytes.fromhex("10 08 08"), bytes.fromhex("10 04 40"),
-                             head="v:1")
-    assert qr.extract(PNG) == ([qr.Symbol(s, None) for s in (b"007", b"01", b"1")], 0)
+    # 1 の連なり。M・Q では終端子なし、L・H では最後の 0 が 1 ビットだけ。
+    digits = "1" * count
+    bits = "0001" + f"{count:010b}" + "".join(
+        f"{int(digits[i:i + 3]):0{(0, 4, 7, 10)[len(digits[i:i + 3])]}b}" for i in range(0, count, 3))
+    assert capacity * 8 - len(bits) in (0, 1)
+    code = int(bits.ljust(capacity * 8, "0"), 2).to_bytes(capacity, "big")
+    answer["stdout"] = lines(code, head=f"v:1:{level}")
+    assert qr.extract(PNG) == ([qr.Symbol(digits.encode(), None)], 0)
+
+
+def test_truncated_after_the_terminator_or_after_a_valid_pad_pair(child):
+    _, answer = child
+    full = padded(bytes.fromhex("40 14 10"), 19)
+    answer["stdout"] = (lines(full[:3], full[:5], full[:9], full, full + b"\xec", head="v:1:L")
+                        + lines(full[:9], head="v:1:H") + lines(full, head="v:2:L"))
+    assert qr.extract(PNG) == ([qr.Symbol(b"A", None)] * 2, 5)
 
 
 def test_maximum_byte_mode_payload_and_one_byte_too_many(child):
@@ -163,12 +187,12 @@ def test_maximum_byte_mode_payload_and_one_byte_too_many(child):
     data = b"A" * 2953
     # 型番 40 のバイトモード。4 ビットのモード、16 ビットの文字数、本文、4 ビットの終端子。
     codes = [bytes.fromhex(f"4{len(p):04x}{p.hex()}0") for p in (data, data + b"B")]
-    answer["stdout"] = lines(*codes, head="v:40")
+    answer["stdout"] = lines(*codes, head="v:40:L")
     assert qr.extract(PNG) == ([qr.Symbol(data, None)], 1)
 
 
 @pytest.mark.parametrize("encoded", [
-    "40 24 10",  # 2 バイトの途中で途切れる
+    "40 84 10",  # 8 バイトには足りない
     "40 00 00",  # 文字数 0
     "00 ec 11",  # 本文が空
     "40 14 17",  # 読める A の後に未対応の ECI
@@ -180,12 +204,12 @@ def test_maximum_byte_mode_payload_and_one_byte_too_many(child):
     "20 0d a0",  # 1 文字に 45
     "80 10 1f 80",  # Shift_JIS の後半が 7F
     "80 10 5e 80",  # Shift_JIS の後半が FD
-    "10 08 09",  # 短い終端子に 1 が混じる
+    "10 44 00 00 00 00 00 00 01",  # 17 桁の次の、1 ビットしかない終端子が 1
     "40 14 10 ec ec",  # 埋め草が交互でない
 ])
 def test_broken_or_unsupported_code_is_counted_without_using_any_prefix(child, encoded):
     _, answer = child
-    answer["stdout"] = lines(bytes.fromhex(encoded), bytes.fromhex("40 14 10"), head="v:1")
+    answer["stdout"] = lines(padded(bytes.fromhex(encoded), 9), padded(bytes.fromhex("40 14 10"), 9), head="v:1:H")
     assert qr.extract(PNG) == ([qr.Symbol(b"A", None)], 1)
 
 
@@ -196,14 +220,14 @@ def test_structured_append_can_split_a_shift_jis_character_and_needs_all_pieces(
     cut = original.index("合".encode("cp932")) + 1
     pieces = [original[:cut], original[cut:]]
     # 先頭 20 ビットに連接情報、次の 4 ビットにバイトモード、次の 16 ビットに文字数。
-    codes = [bytes((0x30 | i, 0x10 | (parity >> 4), (parity & 15) << 4 | 4))
-             + len(p).to_bytes(2, "big") + p + b"\x00\xec\x11" for i, p in enumerate(pieces)]
-    answer["stdout"] = lines(*reversed(codes), head="v:15")
+    codes = [padded(bytes((0x30 | i, 0x10 | (parity >> 4), (parity & 15) << 4 | 4))
+                    + len(p).to_bytes(2, "big") + p + b"\x00", 415) for i, p in enumerate(pieces)]
+    answer["stdout"] = lines(*reversed(codes), head="v:15:M")
     symbols, missing = qr.extract(PNG)
     assert missing == 0 and symbols == [qr.Symbol(pieces[i], (i, 2, parity)) for i in (1, 0)]
     report = tool.describe([s.data for s in symbols], missing, appends=[s.append for s in symbols])
     assert report["documents"] == [{"format": "techo", "read": True}]
-    answer["stdout"] = lines(codes[0], codes[1][:-4], head="v:15")
+    answer["stdout"] = lines(codes[0], codes[1][:-4], head="v:15:M")
     symbols, missing = qr.extract(PNG)
     assert missing == 1 and symbols == [qr.Symbol(pieces[0], (0, 2, parity))]
     report = tool.describe([symbols[0].data], missing, appends=[symbols[0].append])
@@ -236,6 +260,36 @@ def test_the_printable_samples_are_valid_complete_data(codes):
     assert result["missing"] == {} and result["rejected"] == 0
     parsed = [techo.parse(document) for document in result["documents"]]
     assert all(rx["pharmacy"]["code"] == "9000001" for item in parsed for rx in item["prescriptions"])
+
+
+def test_synthetic_round_trip_checks_both_bytes_and_documents(monkeypatch, capsys):
+    made = []
+
+    def png(data):
+        made.append(data)
+        return PNG
+
+    monkeypatch.setattr(tool, "_qr_png", png)
+    monkeypatch.setattr(qr, "extract", lambda _: ([qr.Symbol(made[-1], None)], 0))
+    assert tool.main(["self-test"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert len(made) == 11
+    assert [(r["format"], r["codes"], r["documents"]) for r in report] == [
+        ("techo", 1, 1), ("techo", 3, 2), ("techo", 6, 3), ("rx", 1, 1)]
+    assert report[-1]["checks"] == {"exact": True, "parsed": True, "fields": True, "mismatch_stopped": True}
+    assert "合成" not in repr(report)
+    monkeypatch.setattr(tool, "_documents", lambda *_: [])
+    assert tool.main(["self-test"]) == 1
+    assert all(r["checks"] == {"exact": True, "parsed": False} for r in json.loads(capsys.readouterr().out))
+
+
+def test_synthetic_round_trip_rejects_a_different_valid_prescription(monkeypatch, capsys):
+    monkeypatch.setattr(tool, "_qr_png", lambda data: data)
+    monkeypatch.setattr(qr, "extract", lambda data: ([qr.Symbol(data.replace(b"51,5081217", b"51,5081218"), None)], 0))
+    assert tool.main(["self-test"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert all(r["ok"] for r in report[:-1])
+    assert report[-1]["checks"] == {"exact": False, "parsed": True}
 
 
 def test_the_report_shows_shape_only():
