@@ -708,21 +708,31 @@ function noticeRow(card, row, undo) {
   if (!undo) noticeContact(line, info, actions, row, patient);
   act.onclick = async () => {
     if (act.disabled || card.saving) return;
-    const actor = hc.actor, scope = hc.scope;
-    if (!actor) {
+    if (!hc.actor) {
       outcome.textContent = "確認を記録する操作者を選んでください。";
       focusOperator();
       return;
     }
+    const sameReader = careScopeGuard();
     const choice = await (card.review = noticeReview(row, patient, undo));
-    if (!choice || !line.isConnected || actor !== hc.actor || scope !== hc.scope || card.saving) return;
+    if (!choice || !line.isConnected || !sameReader() || card.saving) return;
+    // A read started before this decision must not reopen the same action.
+    card.noticeReads?.cancel();
+    card.removeAttribute("aria-busy");
     card.saving = true;
+    act.recordOwner = sameReader;
+    act.disabled = true;
+    act.dataset.keepSnapshot = "notice";
+    outcome.classList.add("actor-restricted");
+    outcome.refreshActor = () => {
+      outcome.hidden = !sameReader();
+      card.closest(".hc-today")?.refreshRecordGuard?.();
+    };
+    outcome.hidden = false;
     outcome.textContent = "記録しています…";
     // Keep a neutral place to resume from while the submit button is disabled.
     outcome.tabIndex = -1;
     if (document.activeElement === act || document.activeElement === document.body) outcome.focus({preventScroll: true});
-    act.disabled = true;
-    act.dataset.keepSnapshot = "notice";
     try {
       const verify = data => {
         const record = data?.record;
@@ -737,19 +747,22 @@ function noticeRow(card, row, undo) {
         error.message || "記録できませんでした。";
       if (act.disabled) {
         const reload = el("button", "お知らせを更新する", "text-button");
-        reload.onclick = () => loadNotices(card, {showAcked: undo, from: line});
+        reload.onclick = () => sameReader() && loadNotices(card, {showAcked: undo, from: line});
         outcome.append(reload);
-        if (document.activeElement === outcome) reload.focus();
+        if (sameReader() && document.activeElement === outcome) reload.focus();
       }
       return;
     } finally {
       card.saving = false;
-      if (!act.disabled || actor !== hc.actor || scope !== hc.scope || !line.isConnected) delete act.dataset.keepSnapshot;
-      card.closest(".hc-today")?.refreshRecordGuard?.();
+      if (!act.disabled || !line.isConnected) delete act.dataset.keepSnapshot;
+      outcome.refreshActor();
     }
-    if (!line.isConnected || actor !== hc.actor || scope !== hc.scope) return;
     const message = undo ? `${patient}の確認を取り消しました。` : `${patient}の確認を記録しました。`;
-    await loadNotices(card, {showAcked: undo, message, from: line});
+    if (line.isConnected && sameReader()) await loadNotices(card, {showAcked: undo, message, from: line});
+    // A draft in a different row can keep this confirmed row on screen.
+    if (card.contains(line)) outcome.textContent = undo ? "確認を取り消しました。" : "確認を記録しました。";
+    delete act.dataset.keepSnapshot;
+    outcome.refreshActor();
   };
   return line;
 }
@@ -882,8 +895,26 @@ async function leaveOutListed(card, data, {showAcked, message, listed, current})
 }
 
 async function loadNotices(card, {showAcked = false, message = "", from = null, read = api, screenSignal} = {}) {
+  if (card.saving) return;
   const reads = card.noticeReads ||= panelReads(screenSignal);
   const {current, signal} = reads.begin();
+  const sameReader = careScopeGuard();
+  const preserve = (failed = false) => {
+    const reload = () => loadNotices(card, {showAcked, from: card});
+    const state = failed ? "最新のお知らせを取得できませんでした。" : "お知らせの更新を保留しました。";
+    const note = state + "入力中の連絡を保存するか、破棄して更新してください。";
+    if (!preserveEditors(card, reload, card.readName, failed, note)) return false;
+    const keep = card.querySelector(".draft-refresh");
+    const active = document.activeElement;
+    if (message && sameReader()) {
+      const receipt = el("span", message + " ");
+      keep.problemLabel.prepend(restrictToActor(receipt, sameReader));
+    }
+    if (from && from !== card && from.contains(active) && !active.closest("form")) {
+      focusReadingStart(keep.querySelector("button"), keep);
+    }
+    return true;
+  };
   card.setAttribute("aria-busy", "true");
   let keepFocus = false, resume = null;
   const replace = (...nodes) => {
@@ -898,6 +929,8 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     card.replaceChildren(...nodes);
   };
   try {
+    // Keep a contact in another row, even if editing begins during this read.
+    if (preserve()) return;
     // A list being read again is waited for: the visits it named before may have moved.
     const contacts = card.visitContacts;
     const [data] = await Promise.all([read("hc/notices", {acked: "1"}, {signal}), contacts?.listed && contacts.loaded]);
@@ -911,6 +944,8 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     const high = items.filter(row => row.priority === "high");
     const rows = [...high, ...items.filter(row => row.priority !== "high")];
     const partial = Boolean(Array.isArray(data.unavailable) && data.unavailable.length);
+    if (preserve(partial)) return;
+    if (!sameReader()) message = "";
     card.highCount?.(high.length, partial);
     const tools = noticeToolbar(card, partial ? `台帳のお知らせ（取得分 ${total}件）` : `台帳のお知らせ ${total}件`);
     const result = message && el("p", message, "notice-result", {role: "status", tabIndex: -1});
@@ -949,7 +984,8 @@ async function loadNotices(card, {showAcked = false, message = "", from = null, 
     if (contacts && !contacts.listed) void leaveOutListed(card, data, {showAcked, message, listed, current});
     return total;
   } catch {
-    if (!current()) return;
+    if (!current() || preserve(true)) return;
+    if (!sameReader()) message = "";
     // An unread count is unknown, not zero: the band goes away and the card says what failed.
     card.highCount?.(0);
     replace(noticeToolbar(card), readProblem(
@@ -1390,10 +1426,12 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   filter.value = hc.todayKind || "";
   // A retry must keep both a pending write and the control for checking an uncertain outcome.
   function pendingRecord() {
-    if (notices?.saving || notices?.querySelector('[data-keep-snapshot="notice"]')) {
+    // A local operator can be chosen after Today has already been displayed.
+    const marked = notices?.querySelectorAll('[data-keep-snapshot="notice"]');
+    if (marked?.length ? [...marked].some(act => act.recordOwner()) : notices?.saving && scope()) {
       return "「台帳のお知らせ」で記録の結果を確認してください。";
     }
-    if (host.querySelector('[data-keep-snapshot="record"]')) return "記録の結果を確認してください。";
+    if (scope() && host.querySelector('[data-keep-snapshot="record"]')) return "記録の結果を確認してください。";
     return "";
   }
   const holdNote = el("p", null, "state-note", {role: "status"});
@@ -1408,7 +1446,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (holdNote.isConnected && !holdForRecord(holdNote.parentElement)) holdNote.remove();
   };
   host.holdForRecord = () => {
-    if (!scope() || !holdForRecord(controls)) return false;
+    if (!holdForRecord(controls)) return false;
     holdNote.tabIndex = -1;
     focusReadingStart(holdNote);
     return true;

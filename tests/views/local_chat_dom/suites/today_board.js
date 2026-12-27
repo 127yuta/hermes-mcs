@@ -531,7 +531,55 @@ async function checkNoticesBeforeContacts() {
   });
 }
 
+async function checkNoticeDraft() {
+  await withBoard(async h => {
+    const row = id => ({notice_id: "test:" + id, patient_id: id, patient: "合成 " + id, label: "合成の連絡" + id});
+    h.answers["hc/notices"] = () => ({items: [row(1), row(2)], acked_items: []});
+    const review = sandbox.noticeReview, connected = connectByParent;
+    const panel = document.getElementById("panel-view"), mounted = panel.isConnected;
+    panel.isConnected = connectByParent = true;
+    try {
+      for (const failed of [false, true]) {
+        h.home.actor = null;
+        const page = await h.open(), card = page.querySelector(".hc-notices");
+        const [first, second] = card.querySelectorAll(".notice-row");
+        h.home.actor = 1;
+        const form = document.createElement("form"), memo = document.createElement("textarea");
+        first.append(form); form.append(memo);
+        sandbox.guardForm(form, "連絡を記録");
+        const type = () => {memo.value = "合成のメモ"; form.listeners.input({target: memo}); memo.focus();};
+        let posted = 0;
+        sandbox.noticeReview = async () => ({notice_id: "test:2", until: "", note: "合成"});
+        sandbox.hcPost = async () => {posted++; throw Object.assign(new Error(), {code: "outcome_unknown"});};
+        try {
+          if (!failed) type();
+          await second.querySelector(".notice-action").onclick();
+          assert.ok(page.querySelector(".hc-today").holdForRecord(), "the operator was chosen after opening Today");
+          h.home.actor = 2;
+          assert.equal(page.querySelector(".hc-today").holdForRecord(), false);
+          h.home.actor = 1;
+          const before = h.reads("hc/notices").length;
+          if (failed) h.answers["hc/notices"] = () => {type(); throw new Error("合成の取得失敗");};
+          await button(second, "お知らせを更新する").onclick();
+          assert.equal(h.reads("hc/notices").length - before, failed ? 1 : 0);
+          assert.equal(card.querySelector("textarea"), memo);
+          assert.equal(memo.value, "合成のメモ");
+          assert.ok(sandbox.hasEditors(card));
+          assert.ok(card.querySelector(".draft-refresh"));
+          if (failed) assert.equal(document.activeElement, memo);
+          assert.equal(posted, 1);
+        } finally {sandbox.trackEditor(form, false);}
+      }
+    } finally {
+      sandbox.noticeReview = review;
+      connectByParent = connected;
+      panel.isConnected = mounted;
+    }
+  });
+}
+
 module.exports = [
+  collected("today notice refresh keeps another contact draft", checkNoticeDraft),
   collected("today names an open contact once", checkOpenContactsNamedOnce),
   collected("today notices before the open contacts", checkNoticesBeforeContacts),
   collected("today board return to a waiting contact", checkContactReturn),

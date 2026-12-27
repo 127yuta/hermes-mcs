@@ -965,6 +965,7 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "hasEditors",
+     "preserveEditors",
      "restrictToActor",
      "staffLabel"
     ],
