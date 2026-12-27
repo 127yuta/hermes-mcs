@@ -4910,3 +4910,123 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .editor-draft { grid-column: 1 / -1; flex-basis: 100%; overflow-wrap: anywhere; }
 .editor-draft .text-button { min-block-size: var(--size-44); margin-inline-start: var(--space-4); }
 @media print { .editor-draft { display: none; } }
+/* Keep the three positions visible without another line for the active stage. */
+.visit-run-steps, .visit-run-rx .tabs { border-bottom: 1px solid var(--line); }
+.visit-run-body:has(> .visit-run-stage:not([hidden]) > h3:focus-visible) .visit-run-steps [aria-selected="true"] {
+  outline: var(--space-2) solid var(--focus); outline-offset: calc(-1 * var(--space-2));
+}
+.visit-run-steps { margin-block-end: var(--space-6); }
+.visit-run-steps .tab, .visit-run-rx .tab { flex: 1 1 auto; min-width: 0; padding-inline: var(--space-4); white-space: normal; }
+.visit-run-steps .tab[aria-disabled="true"] { color: var(--muted); cursor: default; }
+.visit-run-record { display: grid; min-width: 0; gap: var(--space-12) var(--space-16); }
+.visit-run-record > *, .visit-run-rx .tabbed-panel, .visit-run-rx .tabbed-panel > div { min-width: 0; }
+.visit-run-rx .tabbed-panels { gap: var(--space-6); }
+.visit-run-rx .note-group { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.visit-rx-pages { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-4); }
+.visit-run-rx .rx-table tr[hidden], .visit-rx-pages[hidden] { display: none; }
+.visit-run-rx .rx-table td.rx-rp-repeat .rx-rp-value { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+.visit-run-rx .rx-table td.rx-rp-repeat::after { content: none; }
+@container (width < 46rem) {
+  /* One line for the drug and amount, the next for how and when to take it. */
+  .visit-run-rx .rx-table tr { grid-template-columns: auto minmax(0, 10fr) minmax(0, 4fr) minmax(0, 12fr); align-items: baseline; padding-block: var(--space-4); }
+  .visit-run-rx .rx-table tr td:nth-child(n):not(.hc-none) { display: block; padding: 0 var(--space-4); }
+  .visit-run-rx .rx-table tr td:nth-child(n)::before { content: none; }
+  .visit-run-rx .rx-table td:first-child { grid-area: 1 / 1; color: var(--muted); }
+  .visit-run-rx .rx-table td:nth-child(2) { grid-area: 1 / 2 / 2 / 4; }
+  .visit-run-rx .rx-table td:nth-child(3) { grid-area: 1 / 4; }
+  .visit-run-rx .rx-table td:nth-child(4) { grid-area: 2 / 2; }
+  .visit-run-rx .rx-table td:nth-child(5) { grid-area: 2 / 3; }
+  .visit-run-rx .rx-table td:nth-child(6) { grid-area: 2 / 4; }
+  .visit-run-rx .rx-table td:nth-child(7) { grid-area: 2 / 1; }
+}
+@container (width < 24rem) {
+  .visit-run-rx .rx-table tr { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .visit-run-rx .rx-table td:nth-child(2) { grid-area: 1 / 2; }
+  .visit-run-rx .rx-table td:nth-child(3) { grid-area: 2 / 1 / 3 / 3; }
+  .visit-run-rx .rx-table td:nth-child(4) { grid-area: 3 / 1 / 4 / -1; }
+  .visit-run-rx .rx-table td:nth-child(5) { grid-area: 2 / 3; }
+  .visit-run-rx .rx-table td:nth-child(6) { grid-area: 4 / 1 / 5 / -1; }
+  .visit-run-rx .rx-table td:nth-child(7) { grid-area: 1 / 3; }
+}
+@media (max-width: 699px) {
+  .day-visits .visit-run-pharmacy { height: calc(100dvh - var(--mobile-nav-height) - var(--name-height) - var(--space-16)); }
+  .visit-run-pharmacy .visit-run-head > details { padding-block: 0; }
+}
+@container visit-body (width < 36rem) {
+  .visit-run-events { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4) var(--space-8); }
+  .visit-run-events > :is(.visit-run-options, .visit-run-fold[open]) { grid-column: 1 / -1; }
+  .visit-run-pharmacy .visit-run-stage .visit-run-events > .visit-run-fold { margin: 0; padding-block: var(--space-4); }
+  .visit-run-events .visit-run-fold > summary {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-4); font-size: var(--fs-sm); justify-items: start;
+  }
+  .visit-run-events .visit-run-fold > summary::before { grid-row: 1 / 3; }
+  .visit-run-pharmacy .visit-run-split > .record-result:empty { display: none; }
+  .visit-run-pharmacy .visit-run-side > h4 { margin: 0; }
+}
+@media (min-width: 900px) and (min-height: 501px) {
+  .day-board > .day-visits:has(.visit-run-pharmacy) { grid-column: 1 / -1; }
+  .visit-run.visit-run-pharmacy {
+    display: flex; max-width: none; height: calc(100dvh - var(--site-height) - var(--name-height) - var(--space-16));
+  }
+  .visit-run-pharmacy .visit-run-body { display: flex; flex-direction: column; }
+  .visit-run-pharmacy .visit-run-body > * { flex-shrink: 0; }
+  .visit-run-pharmacy .visit-run-body, .visit-run-pharmacy .visit-run-foot { padding-block: var(--space-4); }
+  .visit-run-pharmacy .visit-run-foot { min-height: var(--size-44); }
+  .visit-run.visit-run-pharmacy .visit-run-head {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr) minmax(0, 8fr) auto; align-items: center;
+    border-right: 0; column-gap: var(--space-12);
+  }
+  .visit-run-pharmacy .visit-run-head > :is(strong, div:first-of-type) { grid-column: 1; }
+  .visit-run-pharmacy .visit-run-head > button { grid-area: 1 / 4 / 3 / 5; }
+  .visit-run-pharmacy .visit-run-head > details {
+    grid-area: 1 / 2 / 3 / 3; padding-block: 0; border: 0;
+  }
+  .visit-run-pharmacy .visit-run-head > .visit-run-safety { grid-area: 1 / 3 / 3 / 4; }
+}
+@container visit-body (width >= 36rem) {
+  .visit-run-pharmacy .visit-run-split:not([hidden]) {
+    grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: auto; gap: var(--space-6) var(--space-12);
+  }
+  .visit-run-pharmacy .visit-run-split > :is(.visit-run-side,.visit-run-main,.record-result) { grid-area: auto / 1 / auto / -1; }
+  .visit-run-pharmacy .visit-run-split > .record-result:empty { display: none; }
+  .visit-run-pharmacy .visit-run-side > :is(.visit-run-events,.onsite-checks) { grid-column: 1 / -1; }
+  .visit-run-pharmacy .visit-run-side > .visit-carryovers { grid-column: 2; }
+  .visit-run-pharmacy .visit-run-main:has(.visit-run-record), .visit-run-pharmacy .visit-run-main > div:has(.visit-run-record),
+  .visit-run-pharmacy .visit-run-side:has(.visit-run-extras), .visit-run-pharmacy .visit-run-extras { display: contents; }
+  .visit-run-pharmacy .visit-run-main > div > .pharmacy-part, .visit-run-pharmacy .visit-run-main > div > details[open],
+  .visit-run-extras > :is(details[open], section:has(details[open])) { grid-column: 1 / -1; }
+  .visit-run-pharmacy .visit-run-main > div > details, .visit-run-extras > details,
+  .visit-run-pharmacy .visit-run-extras > .hc-section-body, .visit-run-extras > section > details { margin: 0; padding-block: 0; }
+  .visit-run-extras > section > details > summary { font-size: var(--fs-sm); }
+  .visit-run-extras > section:has(> details:not([open])):not(:has(p:not(:empty))) > h3 { display: none; }
+  .visit-run-events { display: grid; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 3fr)); gap: var(--space-8); align-items: start; }
+  .visit-run-pharmacy .visit-run-stage .visit-run-events > .visit-run-fold { margin: 0; padding-block: 0; border: 0; }
+  .visit-run-events > .visit-run-fold[open] { grid-column: 1 / -1; }
+  .visit-run-side:has(.visit-run-events) { grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-4) var(--space-10); }
+  .visit-run-side:has(.visit-run-events) > h4 { margin: 0; }
+}
+@container visit-body (width >= 46rem) {
+  .visit-run-stage:not([hidden]):has(> .visit-run-follow) { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+  .visit-run-follow { grid-area: 1 / 1 / span 2 / 2; }
+  .visit-run-stage:has(> .visit-run-follow) > .record-result:not(:empty) { grid-column: 1 / -1; }
+  .record-result:not(:empty) ~ .visit-run-follow { grid-row: 2 / span 2; }
+  .visit-run-follow ~ * { grid-column: 2; }
+  .visit-run-pharmacy .visit-run-split:not([hidden]):has(.visit-run-record) {
+    flex-grow: 1; grid-template-rows: auto minmax(min-content, 1fr) auto;
+  }
+  .visit-run-pharmacy .visit-run-split:not([hidden]):has(> .record-result:not(:empty)) { grid-template-rows: auto auto minmax(min-content, 1fr) auto; }
+  .visit-run-pharmacy .visit-run-main > div > .pharmacy-part:has(> .visit-run-record) { display: grid; align-self: stretch; }
+  .visit-run-record { grid-template-columns: minmax(0, 50%) minmax(0, 1fr); }
+  .visit-run-rx { grid-column: 1; grid-row: 1; padding-inline-end: var(--space-12); border-inline-end: 1px solid var(--line); }
+  .visit-run-record > :not(.visit-run-rx) { grid-column: 2; align-self: start; }
+  .visit-run-record .record-check-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--space-12); align-items: start; }
+  .visit-run-record .record-checklist { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-4); }
+  .visit-run-record .record-checklist > * { grid-column: 1 / -1; }
+  .visit-run-record .record-checklist > .record-check-head { grid-column: 1; align-self: center; }
+  .visit-run-record .record-checklist > .record-check-drafts:not([open]) { grid-area: 1 / 2; border: 0; }
+  .visit-run-record .record-check-drafts > summary { font-size: var(--fs-sm); }
+  .visit-run-record .record-check > summary { font-size: var(--fs-sm); gap: var(--space-4); }
+  .visit-run-record .record-check-rows .record-check > summary { line-height: 1.45; }
+  .visit-run-record .record-checklist > .hc-details, .visit-run-record .record-check { padding-block: 0; }
+  .visit-run-record .record-check[open] { grid-column: 1 / -1; padding-bottom: var(--space-8); }
+}

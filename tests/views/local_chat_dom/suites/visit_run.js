@@ -66,9 +66,20 @@ async function checkVisitRun() {
     assert.equal(box.querySelector(".contact-replies"), null);
     assert.match(content(box), /電話\s*000-1111/);
     assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);
+    const steps = box.querySelector(".visit-run-body").querySelector(".tabs");
+    assert.equal(steps.getAttribute("aria-label"), "訪問の工程");
+    const [prepare, onsite, followup] = steps.children;
+    assert.deepEqual([...steps.children].map(tab => tab.textContent), ["行く前", "訪問中", "終えたら"]);
+    assert.equal(prepare.getAttribute("aria-selected"), "true");
+    assert.equal(followup.getAttribute("aria-disabled"), "true");
+    followup.onclick();
+    assert.equal(prepare.getAttribute("aria-selected"), "true", "cannot jump over the onsite checks");
     button(box, "訪問中へ").onclick();
     assert.match(document.activeElement.textContent, /訪問中/);
+    assert.equal(onsite.getAttribute("aria-selected"), "true");
+    assert.equal(followup.getAttribute("aria-disabled"), "false");
     button(box, "訪問を終える").onclick();
+    assert.equal(followup.getAttribute("aria-selected"), "true");
     assert.equal(box.querySelector("form").hidden, true);
     hc.staff[0].qualifications.push("qualified");
     const form = box.querySelector("form");
@@ -956,6 +967,48 @@ async function checkVisitTodo() {
       host.append(box);
       await settle();
       assert.match(content(box), pattern);
+    }
+    const {rxPreviousRecord} = require("../rx_support");
+    const recent = rxPreviousRecord({patient_id: 3, prescription_id: 8});
+    const earlier = rxPreviousRecord({patient_id: 3, note: "合成の前回処方"});
+    const reads = [];
+    diff = {state: "ok", items: ["合成の変更C"], evidence: [recent, earlier]};
+    let response = recent;
+    sandbox.api = async (route, params) => {
+      assert.equal(params.patient, visit.patient_id);
+      if (route === "hc/pharmacy/previsit-sheet") return {sheet: {patient_id: 3, prescription_diff: diff}};
+      assert.equal(route, "hc/pharmacy/prescriptions");
+      reads.push(params.id ?? "history");
+      return {items: params.offset === 0 ? [recent, earlier] : [params.id === 7 ? earlier : response], more: false};
+    };
+    const panel = draw();
+    host.append(panel);
+    await settle();
+    const [now, before, history, differences] = panel.querySelector(".tabs").children;
+    assert.deepEqual(reads, [8]);
+    assert.equal(now.getAttribute("aria-selected"), "true");
+    assert.match(content(panel), /見本錠A/);
+    assert.doesNotMatch(content(panel), /合成の前回処方/);
+    before.onclick(); await settle();
+    assert.match(content(panel), /合成の前回処方/);
+    history.onclick(); await settle();
+    assert.equal(panel.querySelectorAll(".rx-record").length, 2);
+    differences.onclick();
+    const choice = panel.querySelector("input");
+    choice.checked = true; choice.onchange();
+    assert.match(input.value, /合成の変更C/);
+    now.onclick(); before.onclick(); differences.onclick(); await settle();
+    assert.equal(panel.querySelector("input"), choice);
+    assert.ok(choice.checked);
+    assert.deepEqual(reads, [8, 7, "history"], "changing panels preserves each loaded prescription and its place");
+    assert.equal(writes.length, 2);
+    for (const change of [{version: 4}, {patient_id: 4}, {prescription_id: 9}, {voided_at: 1}]) {
+      response = {...recent, ...change};
+      const changed = draw();
+      host.append(changed);
+      await settle();
+      assert.doesNotMatch(content(changed), /見本錠A/);
+      assert.match(content(changed), /処方が変わりました/);
     }
   } finally {
     Object.assign(hc, prior);
@@ -1966,6 +2019,11 @@ async function checkPharmacyRun() {
     await tap("記録せずに次へ");
     assert.ok(button(host, "到着を記録"));
     assert.equal(writes.length, priorWrites);
+    const tabs = host.querySelector(".visit-run-body").querySelector(".tabs").children;
+    await tabs[0].onclick();
+    await tabs[1].onclick();
+    assert.equal(tabs[1].getAttribute("aria-selected"), "true");
+    assert.equal(writes.length, priorWrites, "a tab change alone does not record departure or arrival");
     await tap("閉じる");
     // The arrival recorded on the day of the visit is offered as the actual start, without counting as unsaved input.
     run = {...sample, episode: {...sample.episode, onsite_at: Date.UTC(2026, 11, 23, 1, 15) / 1000}};

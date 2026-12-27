@@ -19,7 +19,7 @@ async function pharmacyVisitRun(row, current, stop) {
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
   // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
-  // Each stays folded beside the record, with what is recorded so far in its heading.
+  // Their headings show the latest answers next to the arrival action.
   const fold = title => {
     const state = chip("");
     const box = el("details", null, "hc-details visit-run-fold", el("summary", null, "", state, el("span", title)));
@@ -255,13 +255,14 @@ async function pharmacyVisitRun(row, current, stop) {
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
     stage(slot, go) {
       navigate = go;
-      if (slot === "onsite") return el("div", null, "", arrival, joining.box, pharmacyHomeObservations(row.patient_id, current, {visit: row}));
-      if (slot === "followup") return el("div", null, "", follow, gaps);
+      if (slot === "onsite") return el("div", null, "visit-run-events", arrival, joining.box, receiving.box);
+      if (slot === "followup") return el("div", null, "visit-run-follow", follow, gaps);
       return null;
     },
     after(slot) {
       if (slot !== "onsite") return null;
-      return el("div", null, "", receiving.box, visitProposals(row, current, changed));
+      return el("div", null, "visit-run-extras", pharmacyHomeObservations(row.patient_id, current, {visit: row}),
+        visitProposals(row, current, changed));
     },
     // The arrival recorded on the day of the visit is when the visit began, in the time of the office.
     times() {

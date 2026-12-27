@@ -91,6 +91,48 @@ function visitAccessLost(error) {
 
 // A visit has three parts for every profession: before leaving, at the patient's, and after.
 const VISIT_RUN_STEPS = [["prepare", "行く前"], ["onsite", "訪問中"], ["followup", "終えたら"]];
+
+// Only adjacent steps are reachable. Switching tabs is navigation, never a recorded departure.
+// Use the foot's handlers so pending saves and unsaved fields block the same transitions.
+function visitRunSteps(steps, stages, body) {
+  let index, actions;
+  const strip = tabs(steps, steps[0][0], slot => {
+    if (!strip.isConnected) return;
+    const target = stages.findIndex(stage => stage.slot === slot);
+    return actions[target - index]?.();
+  }, {label: "訪問の工程"});
+  strip.classList.add("visit-run-steps");
+  stages.forEach(({section, heading, slot}, i) => {
+    const tab = strip.children[i];
+    section.id = "visit-run-" + slot;
+    tab.id = section.id + "-tab";
+    tab.setAttribute("aria-controls", section.id);
+    section.setAttribute("role", "tabpanel");
+    section.setAttribute("aria-labelledby", tab.id);
+    heading.classList.add("sr-only");
+  });
+  body.prepend(strip);
+  return {
+    show(selected, back, next, skipping) {
+      index = selected;
+      actions = {"-1": back, 1: next};
+      [...strip.children].forEach((tab, i) => {
+        tab.tabIndex = i === index ? 0 : -1;
+        tab.setAttribute("aria-selected", String(i === index));
+        tab.setAttribute("aria-disabled", String(Math.abs(i - index) > 1));
+        if (skipping && i === index + 1) tab.setAttribute("aria-label", stages[i].label + "（出発を記録せずに移動）");
+        else tab.removeAttribute("aria-label");
+      });
+      return strip.contains(document.activeElement) ? strip.children[index] : stages[index].heading;
+    },
+    finish({section, heading}) {
+      strip.remove();
+      section.removeAttribute("role");
+      section.removeAttribute("aria-labelledby");
+      heading.classList.remove("sr-only");
+    },
+  };
+}
 // No editor or DOM node survives the trip to the post. The day board will verify the visit again.
 function visitRunReturn(place, current) {
   const {date, next} = place.run;
@@ -217,6 +259,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     const stop = text => {
       expired = true;
       settling?.disconnect();
+      body.querySelector(".visit-run-steps")?.remove();
       for (const part of body.querySelectorAll(".visit-run-stage")) part.inert = true;
       foot.replaceChildren(status);
       status.textContent = text + " 訪問予定を更新して開き直してください。";
@@ -249,6 +292,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       else if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
+    if (flow && row.kind.startsWith("pharmacy.")) root.classList.add("visit-run-pharmacy");
     const steps = flow?.steps || VISIT_RUN_STEPS;
     const stages = steps.map(([slot, label], i) => {
       const heading = el("h3", `${i+1} / ${steps.length}　${label}`, "", {tabIndex: -1});
@@ -257,6 +301,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       body.append(section);
       return {section, heading, label, slot};
     });
+    const navigation = visitRunSteps(steps, stages, body);
     const go = slot => show(stages.findIndex(stage => stage.slot === slot));
     let completion = null;
     const handovers = hc.meta.visit_purposes ? el("div") : null;
@@ -335,6 +380,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const finished = ({record, run}) => {
             row.version = record.version;
             completed = true;
+            navigation.finish(stages[index]);
             for (const other of stages) if (other.section !== section) other.section.remove();
             section.hidden = false;
             state.textContent = headingText + "実施済み";
@@ -356,26 +402,27 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       settling?.disconnect();
       status.textContent = "";
       flow?.shown(slot, section);
-      if (index) foot.append(el("button", "戻る", "button", {type: "button", onclick: () => show(index-1)}));
-      if (index === 0 && flow?.depart()) {
-        foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: () => show(1)}));
-      }
+      const backStep = index ? () => show(index-1) : null;
+      if (backStep) foot.append(el("button", "戻る", "button", {type: "button", onclick: backStep}));
+      const skip = index === 0 && flow?.depart() ? () => show(1) : null;
+      if (skip) foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: skip}));
       const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
+      const forward = () => settleDrafts(section, () => {
+        if (held(section)) {
+          // Showing the stage again also redraws the foot, so explain the reason after locating the field.
+          focusChangedEditor(editingControls(section));
+          status.textContent = unsaved;
+          clearWhenSaved(section);
+          return;
+        }
+        if (!active() || section.hidden) return;
+        if (!index && flow?.depart()) return flow.departNow(() => show(index+1));
+        show(index+1);
+      });
       if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
-        type: "button", onclick: () => settleDrafts(section, () => {
-          if (held(section)) {
-            // The input may sit inside a folded part of the stage. Showing it draws the stage again, so the reason comes after.
-            focusChangedEditor(editingControls(section));
-            status.textContent = unsaved;
-            clearWhenSaved(section);
-            return;
-          }
-          if (!active() || section.hidden) return;
-          if (!index && flow?.depart()) return flow.departNow(() => show(index+1));
-          show(index+1);
-        })}));
+        type: "button", onclick: forward}));
       body.scrollTop = 0;
-      heading.focus();
+      navigation.show(index, backStep, skip || forward, !!skip).focus({preventScroll: true});
     };
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
