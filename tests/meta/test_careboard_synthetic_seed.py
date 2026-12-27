@@ -103,6 +103,15 @@ class SyntheticSeed(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unexpected_seed_content"):
             seed.verify_public_seed(self.freeze())
 
+    def test_the_admission_example_is_bound_to_its_post_and_room(self):
+        self.db.deserialize(fixture.approved_seed())
+        self.assertEqual(self.db.execute("SELECT project_id, body_text FROM messages WHERE message_id=9").fetchall(),
+                         [(103, "テストさくらさんは入院中です。入院日は確認中です。")])
+        with self.db:
+            self.db.execute("UPDATE messages SET body_text='入院の予定はありません。' WHERE message_id=9")
+        with self.assertRaisesRegex(ValueError, "unexpected_seed_content"):
+            seed.verify_public_seed(self.freeze())
+
     def test_demo_omits_its_file_identity_and_rejects_any_roster_state(self):
         original = fixture.published_fixture()
         for project in (-1, -2, 101):

@@ -1,6 +1,7 @@
 """Run the shipped office through its own request handlers, once for each hard moment of the calendar."""
 import argparse
 from contextlib import closing
+from copy import deepcopy
 import datetime
 import gzip
 import hashlib
@@ -130,6 +131,7 @@ class Office:
         self.gateway = board_gateway.Gateway(folder / "demo", folder / "fictional.db",
                                              json.loads((app / "operations.json").read_bytes()))
         self.csrf = self.get("api/session")["csrf"]
+        self._conversation = self.gateway._conversation
         self._standard = sqlite3.connect(":memory:")
         with closing(sqlite3.connect(self.gateway.homecare)) as db:
             db.backup(self._standard)
@@ -137,6 +139,7 @@ class Office:
     def restore(self, now):
         """Every case starts from the standard office at the same moment."""
         self.clock.now = now
+        self.gateway._conversation = deepcopy(self._conversation)
         with closing(sqlite3.connect(self.gateway.homecare)) as db:
             self._standard.backup(db)
 
@@ -153,6 +156,18 @@ class Office:
         return self._answer(status, "POST", "api/hc/" + operation,
                             {"content-type": "application/json", "x-mcs-csrf": self.csrf},
                             json.dumps({"actor": self.gateway.actor, **body}))
+
+    def review(self, action="open", status=200, **values):
+        example = self.gateway.example
+        data = dict(example["conversation"], actor=self.gateway.actor, patient=example["patient"],
+                    visit=example["visit"], action=action)
+        headers = {"content-type": "application/json", "x-mcs-csrf": self.csrf}
+        reply = self.gateway.conversation(headers, json.dumps({**data, **values}))
+        equal(reply["status"], status, f"conversation {action}")
+        body = json.loads(reply["body"])
+        if status != 200:
+            equal(list(body), ["error"], "no source or candidate on refusal")
+        return body
 
     def rows(self, query):
         with closing(sqlite3.connect(self.gateway.homecare)) as db:
@@ -394,6 +409,19 @@ def linked_story(office):
     post = next(item for item in office.get("api/chats")["items"] if item["message_id"] == REQUEST)
     equal((post["project_id"], "残薬の確認をお願いします" in post["body_text"]), (101, True), "request in the conversation")
     visit = office.visit(1)
+    example = office.gateway.example
+    task = office.get(f'api/hc/task?actor={office.gateway.actor}&id={example["task"]}')["record"]
+    equal((task["status"], task["patient_id"], task["visit_id"], task["project_id"], task["mcs_message_id"]),
+          ("open", 1, visit["visit_id"], 101, REQUEST), "practice task and source")
+    handover = office.get(f'api/hc/message?actor={office.gateway.actor}&id={example["handover"]}')["record"]
+    equal((handover["patient_id"], handover["project_id"], handover["mcs_message_id"], handover["message_id"]),
+          (1, 101, REQUEST, task["source_message_id"]), "internal handover")
+    destinations = {"patient": 1, "visit": visit["visit_id"], "date": visit["visit_date"], "project": 101,
+                    "message": REQUEST, "task": task["task_id"], "handover": handover["message_id"]}
+    if "admission" in example:
+        destinations["admission"] = 3
+    destinations["conversation"] = {"sample": "visit-conversation", "version": 1}
+    equal(example, destinations, "practice destinations")
     office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
                 values={"cause": "core.cause.mcs_post", "cause_ref": f"mcs:101:{REQUEST}"})
     receipt = office.receipt(1, "みほん在宅クリニック")
@@ -412,6 +440,181 @@ def linked_story(office):
     equal([(item["quantity"], item["visit_id"]) for item in residuals], [(5, visit["visit_id"])], "residuals")
     equal(office.get("api/hc/pharmacy/receipts.pending")["items"], [], "pending")
     equal({item["patient_id"] for item in office.get("api/hc/pharmacy/dispensing.board")["items"]}, {1}, "dispensing")
+
+
+@case("practice-reply", "事業所内連絡・タスク", "申し送りへの返信と着手後も元のMCS投稿は変わらない")
+def practice_reply(office):
+    sample = office.gateway.example
+    actor = office.gateway.actor
+    before = office.get("api/chats")["items"]
+    reply = office.post("message.create", values={"parent_id": sample["handover"], "body": "訪問後に共有します。"})["record"]
+    equal((reply["patient_id"], reply["project_id"], reply["mcs_message_id"]), (1, 101, REQUEST), "reply source")
+    thread = office.get(f'api/hc/message?actor={actor}&id={sample["handover"]}')["record"]
+    equal([row["body"] for row in thread["replies"]], ["訪問後に共有します。"], "saved reply")
+    target = f'api/hc/task?actor={actor}&id={sample["task"]}'
+    task = office.get(target)["record"]
+    office.post("task.update", task_id=sample["task"], values={"status": "in_progress", "version": task["version"]})
+    changed = office.get(target)["record"]
+    equal((changed["status"], changed["source_message_id"]), ("in_progress", sample["handover"]), "task progress")
+    equal(office.get("api/chats")["items"], before, "source chat unchanged")
+
+
+@case("practice-draft", "残薬・提案", "残薬から作った提案は下書きのまま残り、他の患者には表示されない", since="1.5.2")
+def practice_draft(office):
+    previous = office.prescriptions(1)[0]["lines"][0]
+    item = office.post("pharmacy/residual.save", values={
+        "patient_id": 1, "drug_name": previous["drug_name"], "quantity": 5, "unit": "錠"})["record"]
+    values = {"patient_id": 1, "kind": "proposal", "category": "residual", "target_drug": previous["drug_name"],
+              "residual_item_key": item["item_key"], "content": "次回の日数を相談", "rationale": "5錠の残薬を確認",
+              "to_whom": "見本 医師", "channel": "phone"}
+    draft = office.post("pharmacy/inquiry.save", values=values)["record"]
+    [saved] = office.get("api/hc/pharmacy/inquiries?patient=1")["items"]
+    equal((saved["inquiry_id"], saved["residual_item_key"], saved["status"], saved["sent_at"]),
+          (draft["inquiry_id"], item["item_key"], "draft", None), "draft only")
+    equal(office.get("api/hc/pharmacy/inquiries?patient=2")["items"], [], "other patient")
+    equal(office.prescriptions(1)[0]["lines"][0], previous, "unchanged prescription")
+
+
+@case("practice-professional", "関係機関", "同姓同名の候補から選んだ1人だけが患者に紐づく")
+def practice_professional(office):
+    path = "api/hc/professional-candidates?patient=1"
+    candidates = office.get(path)["items"]
+    nurses = {item["sender_id"]: item for item in candidates if item["name"] == "訪問看護 デモ"}
+    equal(sorted(nurses), ["101", "102"], "different senders")
+    selected = office.post("patient-professional.link", patient=1, revision=nurses["101"]["revision"])["record"]
+    saved = office.get("api/hc/patient-organizations?patient=1&professionals=1")["professionals"]
+    equal([item["professional_id"] for item in saved], [selected["professional_id"]], "registered person")
+    equal([item["sender_id"] for item in office.get(path)["items"] if item["name"] == "訪問看護 デモ"],
+          ["102"], "other sender remains")
+    equal(office.get("api/hc/patient-organizations?patient=2&professionals=1")["professionals"], [], "other patient")
+
+
+def _admission(office):
+    equal(office.gateway.example["admission"], 3, "patient for the admission review")
+    equal(office.get("api/hc/suggestions?patient=1")["items"], [], "other patient")
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "before adoption")
+    item, = office.get("api/hc/suggestions?patient=3")["items"]
+    source = item["evidence"]
+    equal((item["patient_id"], item["kind"], item["source_current"], item.get("post_state"),
+           source["project_id"], source["post_id"], source["event_day"]),
+          (3, "core.absence_start_from_post", True, None, 103, 9, None), "undated post")
+    equal(item["payload"]["body"]["values"], {"patient_id": 3, "kind": "hospital"}, "no inferred date")
+    return {"id": item["suggestion_id"], "expected_version": item["version"], "patient_version": item["patient_version"]}
+
+
+@case("admission-accept", "入院の候補", "入院日は確認するまで空欄。採用した日付だけが1度反映される", since="1.5.3")
+def admission_accept(office):
+    pending = _admission(office)
+    visits = office.visits(3)
+    office.post("suggestion.accept", 400, **pending)
+    values = {"patient_id": 3, "kind": "hospital", "started_on": office.day(-2)}
+    office.post("suggestion.accept", 400, **pending, overrides={"values": {**values, "patient_id": 1}})
+    equal(_admission(office), pending, "refused decisions leave the candidate pending")
+    office.post("suggestion.accept", **pending, overrides={"values": values})
+    office.post("suggestion.accept", 409, **pending, overrides={"values": values})
+    equal(office.rows("SELECT patient_id,kind,started_on,ended_on FROM patient_absences"),
+          [(3, "hospital", office.day(-2), None)], "one corrected period")
+    equal(office.get("api/hc/suggestions?patient=3")["items"], [], "adopted")
+    equal(office.visits(3), visits, "unchanged visits")
+
+
+@case("admission-reject", "入院の候補", "不採用にした候補は入院期間にも訪問の変更にも反映されない", since="1.5.3")
+def admission_reject(office):
+    pending = _admission(office)
+    visits = office.visits(3)
+    office.post("suggestion.reject", 400, **pending)
+    office.post("suggestion.reject", **pending, reason="incorrect")
+    equal(office.get("api/hc/suggestions?patient=3")["items"], [], "rejected")
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "no period")
+    equal(office.visits(3), visits, "unchanged visits")
+
+
+@case("admission-unlinked", "入院の候補", "投稿の部屋と患者の対応を解除した後は採用できない", since="1.5.3")
+def admission_unlinked(office):
+    pending = _admission(office)
+    data = office.get("api/hc/patient?patient=3")
+    office.post("unlink", patient=3, project=103, expected_projects=[103],
+                expected_patient_version=data["patient"]["version"],
+                expected_history=data["history"][0]["link_id"] if data["history"] else 0)
+    values = {"patient_id": 3, "kind": "hospital", "started_on": office.day(-2)}
+    office.post("suggestion.accept", 409, **pending, overrides={"values": values})
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "no period for the old link")
+
+
+@case("conversation-review", "訪問会話・記録", "発言を原文と照合し、11欄から採用・訂正したものだけを再表示", since="1.5.2")
+def conversation_review(office):
+    view = office.review()
+    request = view["request"]
+    equal((view["consent"], view["saved"], view["result"]["request"]), (True, None, request), "fresh review")
+    clip, = view["transcript"]["recordings"]
+    rows = view["segments"]["items"]
+    equal((clip["playable"], clip["retryable"], clip["segment_count"], len(rows)), (False, False, 12, 12), "text only")
+    items = view["result"]["value"]["fields"]
+    equal([item["field"] for item in items],
+          ["adherence", "storage", "leftover", "concurrent", "condition_change", "support", "guidance",
+           "consultation", "points", "contact_physician", "contact_team"], "record fields")
+    equal(set(view["limits"]), {item["field"] for item in items}, "limits of the same fields")
+    equal((rows[2]["text"], items[2]["text"]), ("朝の薬は4錠残っています。", "いえ、朝の薬は5錠残っている。"), "correction")
+    equal(any(m["kind"] == "drug" and m["match"] for m in view["marks"]["1"]), True, "prescription match")
+    for item in items:
+        ref, = item["refs"]
+        row = rows[ref["segment"]]
+        equal((ref["audio_id"], ref["version"], ref["start_sample"], ref["quote"]),
+              (clip["audio_id"], clip["version"], row["start_sample"], row["text"][ref["start"]:ref["end"]]), "source")
+    fields = {"adherence": "accepted", "storage": "rejected", "leftover": "edited"}
+    values = {"adherence": items[0]["text"], "leftover": "朝の薬の残りは5錠。"}
+    for invalid in ({**values, "storage": items[1]["text"]}, {**values, "adherence": "別の文"},
+                    {**values, "leftover": ""}, {**values, "leftover": items[2]["text"]},
+                    {**values, "leftover": "例" * (view["limits"]["leftover"] + 1)}, {"adherence": items[0]["text"]}):
+        office.review("save", 400, request=request, fields=fields, values=invalid)
+    decision = dict(request=request, fields=fields, values=values)
+    saved = office.review("save", **decision)
+    equal((saved["result"], saved["saved"]), (None, {"fields": fields, "values": values}), "only approved text")
+    office.review("save", 409, **decision)
+    again = office.review()
+    equal((again["saved"], again["result"], again["segments"]), (saved["saved"], None, view["segments"]), "reopen")
+    for table in ("visit_audio", "visit_transcripts", "visit_transcript_segments", "audio_consents", "pharmacy_visit_records"):
+        equal(office.rows(f"SELECT count(*) FROM {table}"), [(0,)], table)
+
+
+@case("conversation-stop", "訪問会話・同意", "別患者や旧版に候補を返さず、破棄・同意撤回後は保存できない", since="1.5.2")
+def conversation_stop(office):
+    choice = dict(fields={"leftover": "rejected"}, values={})
+    for status, changed in ((409, {"patient": 2}), (409, {"visit": 2}), (403, {"actor": 2}),
+                            (409, {"version": 2}), (409, {"sample": "other"}), (400, {"text": "別の入力"})):
+        request = office.review()["request"]
+        office.review("open", status, **changed)
+        office.review("save", 409, request=request, **choice)
+    old = office.review()["request"]
+    request = office.review()["request"]
+    office.review("save", 409, request=old, **choice)
+    office.review("discard", request=request)
+    office.review("save", 409, request=request, **choice)
+    view = office.review()
+    revoked = office.review("revoke", request=view["request"])
+    equal((revoked["consent"], revoked["result"], revoked["saved"]), (False, None, None), "withdrawal")
+    office.review("save", 409, request=view["request"], **choice)
+    again = office.review()
+    equal((again["consent"], again["result"], again["segments"]), (False, None, view["segments"]), "existing text only")
+    office.review("save", 403, request=again["request"], **choice)
+    equal(office.rows("SELECT count(*) FROM audio_consents"), [(0,)], "practice does not grant consent")
+
+
+@case("conversation-reject", "訪問会話・記録", "全部見送りのときは判断だけが残り、記録の文は残らない", since="1.5.2")
+def conversation_reject(office):
+    view = office.review()
+    rejected = {item["field"]: "rejected" for item in view["result"]["value"]["fields"]}
+    saved = office.review("save", request=view["request"], fields=rejected, values={})
+    equal(saved["saved"], {"fields": rejected, "values": {}}, "rejected fields only")
+    equal(office.review()["saved"], saved["saved"], "no rejected text")
+
+
+@case("conversation-change", "訪問会話・処方", "処方が変わると前の処方で照合した候補は使えない", since="1.5.2")
+def conversation_change(office):
+    view = office.review()
+    office.post("pharmacy/prescription.create", values=office.doubled(1))
+    office.review("save", 409, request=view["request"], fields={"storage": "rejected"}, values={})
+    office.review("open", 409)
 
 
 def _version(tag):

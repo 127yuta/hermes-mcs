@@ -20,6 +20,8 @@ function watched(...sites) {
 test("a screen is expected from the release that introduced it", () => {
   assert.deepEqual(["v1.5.1", "v1.5.2", "v1.10.0", "HEAD"].map(tag => shows("search", tag)), [false, true, true, true]);
   assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("narrowLayout", tag)), [false, true, true]);
+  assert.deepEqual(["v1.5.2", "v1.5.3", "v1.10.0", "HEAD"].map(tag => shows("mcsChat", tag)), [false, true, true, true]);
+  assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("conversation", tag)), [false, true, true]);
 });
 
 test("only plain requests for published files have a name", () => {
@@ -83,7 +85,8 @@ function demoPage() {
     getBoundingClientRect: () => ({bottom: 0}),
   });
   const ids = Object.fromEntries(["demo-welcome", "demo-status", "demo-start", "demo-confirm", "demo-help", "demo-reset",
-    "demo-retry", "demo-open", "demo-close", "demo-notice", "demo-notice-action", "demo-notice-close", "demo-map"]
+    "demo-retry", "demo-open", "demo-close", "demo-notice", "demo-notice-action", "demo-notice-close", "demo-map",
+    "demo-course", "demo-guide", "demo-hint", "demo-prev", "demo-next", "demo-pause", "demo-omitted", "demo-download"]
     .map(id => [id, element()]));
   const listeners = new Map(), sent = [], counts = {reloads: 0, terminated: 0}, clock = {now: 0, tick: null};
   let worker;

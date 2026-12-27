@@ -2,6 +2,7 @@
 from base64 import b64encode
 from contextlib import closing
 from email.message import Message
+import hmac
 from io import BytesIO
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ import sqlite3
 import time
 
 import _mcs_path  # noqa: F401
+import conversation_practice
 import homecare_map_files
 import homecare_route
 import homecare_store
@@ -88,10 +90,14 @@ def _provide_octet_length():
     sqlite3.connect = compatible
 
 
+def _json(status, value):
+    return {"status": status, "headers": {"Content-Type": "application/json"}, "binary": False,
+            "body": json.dumps(value)}
+
+
 def _refused(status, code):
     # Never repeat anything from the request.
-    return {"status": status, "headers": {"Content-Type": "application/json"}, "binary": False,
-            "body": json.dumps({"error": code})}
+    return _json(status, {"error": code})
 
 
 class Gateway:
@@ -112,6 +118,13 @@ class Gateway:
         # The visitor can move the office before the roads arrive.
         with closing(self._ledger()) as db:
             self._office = homecare_map_files.office(db, self._server.homecare_registry)
+            db.execute("PRAGMA query_only=ON")
+            self._conversation, reason = conversation_practice.prepare(
+                db, self._server.homecare_registry, self.actor, self.example)
+            if self._conversation is None:
+                self.example["conversation_unavailable"] = reason
+            else:
+                self.example["conversation"] = dict(conversation_practice.SAMPLE)
 
     def _ledger(self):
         return homecare_store.connect(self.homecare, self._server.homecare_registry.modules, migrate=False)
@@ -119,7 +132,7 @@ class Gateway:
     def close(self):
         self._server.server_close()
 
-    def _refusal(self, method, target, headers, body):
+    def _refusal(self, method, target, headers, body, *, allowed):
         """The same checks and replies as request_gate.js, in the same order."""
         limits = self._limits
         if not all(isinstance(value, str) for value in (method, target, body)) or not isinstance(headers, dict):
@@ -133,7 +146,7 @@ class Gateway:
         if not _ROUTE.fullmatch(route):
             return _refused(400, "bad_request")
         operation = f"{method} {route}"
-        if operation not in self._allowed:
+        if operation not in allowed:
             return _refused(403, "demo_unavailable")
         if query.count("&") >= limits["query_fields"]:
             return _refused(400, "bad_request")
@@ -152,11 +165,27 @@ class Gateway:
         return None
 
     def request(self, method, target, headers, body):
-        refused = self._refusal(method, target, headers, body)
+        refused = self._refusal(method, target, headers, body, allowed=self._allowed)
         if refused:
             return refused
         try:
             return _Request(self._server, method, target, headers, body.encode()).response
+        except Exception:
+            return _refused(500, "demo_request_failed")
+
+    def conversation(self, headers, body):
+        """A worker-only exercise. It cannot dispatch a request to the application."""
+        refused = self._refusal("POST", "api/demo/conversation", headers, body, allowed={"POST api/demo/conversation"})
+        if refused:
+            return refused
+        if (not self._conversation or not self._server.csrf
+                or not hmac.compare_digest(headers.get("x-mcs-csrf", ""), self._server.csrf)):
+            return _refused(403, "demo_unavailable")
+        try:
+            with closing(homecare_store.connect_readonly(self.homecare)) as db:
+                return _json(*self._conversation.respond(db, body))
+        except (ValueError, RecursionError):
+            return _refused(400, "bad_request")
         except Exception:
             return _refused(500, "demo_request_failed")
 

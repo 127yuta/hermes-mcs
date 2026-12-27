@@ -13,6 +13,7 @@ import homecare_availability
 import homecare_catalog
 import homecare_facilities as facilities
 import homecare_mcs_import
+import homecare_messages
 import homecare_organizations
 import homecare_settings
 import homecare_visit_map
@@ -145,10 +146,18 @@ def _appointment(db, registry, actor, staff, clerk, patient, day, index):
                                                   "kind": "pharmacy.home_visit", "visit_date": day,
                                                   "start_time": time, "planned_minutes": 30,
                                                   "time_confirmed": index % 10 != 2, "note": action}, actor=actor)
-    if index % 10 < 3:
-        homecare_tasks.create(db, {"patient_id": patient, "assignee_staff_id": staff, "visit_id": visit["visit_id"],
-                                   "due_date": day, "due_time": time, "detail": NOTES[index % 10], "title": action},
-                              actor=clerk)
+    if index % 10 >= 3:
+        return None
+    values = {"patient_id": patient, "assignee_staff_id": staff, "visit_id": visit["visit_id"],
+              "due_date": day, "due_time": time, "detail": NOTES[index % 10], "title": action}
+    if index == 0:
+        # The fixed post in the approved chat fixture asks about the remaining tablets.
+        message = homecare_messages.create(db, {
+            "channel": "patient", "patient_id": patient, "project_id": 101, "mcs_message_id": 7,
+            "title": "訪問での残薬確認", "body": "朝の薬が何錠残っているか、訪問後にここへ返信してください。",
+        }, actor=clerk)
+        values.update(source_message_id=message["message_id"])
+    return homecare_tasks.create(db, values, actor=clerk)
 
 
 def _visit_points(db, registry, actor, points, dates):
@@ -162,6 +171,29 @@ def _visit_points(db, registry, actor, points, dates):
                 "confirmed": True, "purpose": "parking" if parking else "entrance", "position": _stop(site),
                 "walk_minutes": int(parking),
             }, registry=registry, allowed=None)
+
+
+def _admission_example(db, snapshot, today, actor, patient):
+    """Supply just the handwritten observation for the reviewed edition of post 9."""
+    stays = getattr(homecare_api, "absence_suggestions", None)
+    if stays is None:
+        return False
+    reader = local_chat_homecare.care_event_reader(db, snapshot, None)
+    options = {"upto_day": today.isoformat(), "patient_ids": {patient}}
+    observed = stays.observe(db, reader, **options)
+    posts = observed.get(patient, {}).get("posts", [])
+    if len(posts) != 1:
+        return False
+    post = posts[0]
+    if (post["project_id"] != 103 or post["id"] != 9
+            or post["content_hash"] != "623916e487d087507e776ea5e7a09e1e60d2ef159ce40e31ad05819ae33bcbe8"
+            or post["text"] != "テストさくらさんは入院中です。入院日は確認中です。"):
+        return False
+    # No model runs. The application still chooses the candidate and checks the source
+    # at adoption. The date of the post must never fill in the unknown start date.
+    post["events"] = [{"kind": "admission", "subject": "patient", "status": "current", "negated": False,
+                       "unverified": False, "event_day": None, "quote": post["text"]}]
+    return stays.generate(db, observed, actor=actor, **options)["made"] == 1
 
 
 def _records(db, registry, today, snapshot):
@@ -184,7 +216,7 @@ def _records(db, registry, today, snapshot):
     if result["created"] != 3 or result["deferred"]:
         raise ValueError("the three fictional rooms must identify three patients")
     linked = dict(db.execute("SELECT project_id,registered_patient_id FROM mcs_patient_channels"))
-    points, dates = {}, set()
+    points, dates, example = {}, set(), None
     for i, (site, stay) in enumerate(_destinations(db, actor, sites)):
         staff = actor if i % 2 == 0 else other
         group, number = divmod(i, 10)
@@ -205,11 +237,19 @@ def _records(db, registry, today, snapshot):
                              expected_assignments=[], actor=actor)
         _history(db, actor, patient, today, i)
         day = (today + timedelta(days=group)).isoformat()
-        _appointment(db, registry, actor, staff, clerk, patient, day, i)
+        task = _appointment(db, registry, actor, staff, clerk, patient, day, i)
+        if i == 0:
+            example = {"patient": task["patient_id"], "project": task["project_id"], "message": task["mcs_message_id"],
+                       "visit": task["visit_id"], "date": day, "task": task["task_id"],
+                       "handover": task["source_message_id"]}
         points[site["address"]] = site
         dates.add(day)
     _visit_points(db, registry, actor, points, dates)
-    return actor, linked[101], _stop(office)
+    if not example:
+        raise ValueError("missing practice appointment")
+    if _admission_example(db, snapshot, today, actor, linked[103]):
+        example["admission"] = linked[103]
+    return actor, example, _stop(office)
 
 
 def populate(root: Path, snapshot: Path):

@@ -21,8 +21,10 @@ const fetch = (() => {
   for (const name of ["BroadcastChannel", "Notification"])
     Object.defineProperty(globalThis, name, {value: undefined, configurable: true});
 
+  const size = bytes => `約${Math.ceil(bytes / 1e6)} MB`;
   let worker, example, mapBytes, sequence = 0, loaded = false, resetting = false, complete;
   const ready = new Promise(resolve => { complete = resolve; });
+  let conversation = null;
   const slow = setTimeout(() => {
     status.querySelector("span").textContent = "時間がかかっています。このまま待つか、再読み込みしてください。";
     byId("demo-retry").hidden = false;
@@ -59,6 +61,7 @@ const fetch = (() => {
     clearInterval(watch);
     watch = asked = 0;
     loaded = false;
+    conversation?.close();
     worker?.terminate();
     worker = null;
     complete(false);
@@ -70,6 +73,7 @@ const fetch = (() => {
     byId("demo-retry").hidden = false;
     byId("demo-open").hidden = true;
     byId("demo-close").hidden = true;
+    byId("demo-course").disabled = true;
     for (const button of choices) button.disabled = true;
     if (!welcome.open) welcome.showModal();
   }
@@ -79,7 +83,36 @@ const fetch = (() => {
     status.hidden = true;
     start.setAttribute("aria-busy", "false");
     help.disabled = false;
-    for (const button of choices) button.disabled = false;
+    // A new demo shell can also host a previous release of the board.
+    const supported = {
+      professionals: typeof officeSection === "function" && officeSection("professionals") === "professionals",
+      admission: Number.isSafeInteger(example.admission) && typeof STAY_CHANGES === "object" &&
+        STAY_CHANGES["core.absence_start_from_post"]?.op === "absence.start",
+      team: typeof professionalContacts === "function",
+      receipt: typeof pharmacyReceipts === "function",
+      medicine: typeof drugTimeline === "function",
+      residual: typeof pharmacyResiduals === "function",
+      inquiry: typeof pharmacyInquiries === "function",
+      conversation: example.conversation?.sample === "visit-conversation" && example.conversation.version === 1 &&
+        typeof visitRecordDraft === "function" && typeof visitTranscript === "function" &&
+        typeof patientVisitTarget === "function" && typeof PHARMACY_RECORD_FIELDS !== "undefined",
+    };
+    for (const button of choices) {
+      button.hidden = supported[button.dataset.path] === false;
+      button.disabled = button.hidden;
+    }
+    const omitted = [...choices].filter(button => button.hidden).map(button => button.querySelector("strong").textContent);
+    // A board without dated visit targets cannot confirm which memo is open.
+    course.hidden = course.disabled = typeof matchDayVisit !== "function" || typeof patientVisitTarget !== "function";
+    if (course.disabled) omitted.push("訪問の流れの案内");
+    const versionNote = byId("demo-omitted");
+    versionNote.hidden = omitted.length === 0;
+    versionNote.textContent = omitted.length ? "この版では次の操作を試せません。「" + omitted.join("」「") + "」" : "";
+    if (!supported.conversation) {
+      versionNote.textContent += example.conversation_unavailable === "transcription" || typeof visitTranscript !== "function"
+        ? "　訪問の会話を文字で読む機能がありません。" : "　会話から訪問記録の下書きを作る機能が見本に対応していません。";
+    }
+    byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
     byId("demo-retry").hidden = true;
     byId("demo-close").hidden = false;
     byId("demo-open").hidden = false;
@@ -162,7 +195,7 @@ const fetch = (() => {
     if (state === "loading") {
       label.textContent = "道路の地図を読み込んでいます…";
       const show = () => announce("map", "map-loading",
-        `道路の地図を読み込んでいます（約${Math.ceil(mapBytes / 1e6)} MB、初回だけ）。ほかの画面は使えます。`);
+        `道路の地図を読み込んでいます（${size(mapBytes)}）。ほかの画面は使えます。`);
       // A map kept on this device is ready before anyone could read this.
       if (mapFailed) show();
       else mapDelay = setTimeout(show, 400);
@@ -178,7 +211,7 @@ const fetch = (() => {
         announce("map", "map-missing", "体験版が更新されたため、地図を読み込めません。再読み込みすると使えます（入力は消えます）。",
           "再読み込み", () => location.reload());
       } else {
-        announce("map", "map-failed", "道路の地図を読み込めませんでした。予定とメモは使えます。", "もう一度", () => {
+        announce("map", "map-failed", `道路の地図（${size(mapBytes)}）を読み込めませんでした。予定とメモは使えます。`, "もう一度", () => {
           byId("demo-notice-close").focus();
           worker?.postMessage({type: "map"});
         });
@@ -191,8 +224,10 @@ const fetch = (() => {
   byId("demo-close").onclick = () => welcome.close();
   byId("demo-open").onclick = () => welcome.close();
   help.onclick = () => {
-    byId("demo-open").textContent = "画面に戻る";
+    course.hidden = course.disabled || step >= 0;
+    byId("demo-open").textContent = step >= 0 ? "案内に戻る" : "画面に戻る";
     welcome.showModal();
+    welcome.scrollTop = 0;
   };
   byId("demo-retry").onclick = () => location.reload();
   byId("demo-reset").onclick = () => { reset.returnValue = ""; reset.showModal(); };
@@ -213,14 +248,478 @@ const fetch = (() => {
     resetting = false;
     failed("stopped");
   });
-  for (const button of choices) {
-    button.onclick = () => {
-      welcome.close();
-      if (button.dataset.path === "patient") openNewHcPatient();
-      else if (button.dataset.path === "rx") pharmacyPatientOpen(example, "prescriptions")();
-      else setScreen("visits", {date: siteToday()});
+  // Use the same destinations and unsaved-input checks as the board. Shortcuts
+  // never submit a form. A new appointment must not change the memo we open.
+  function prescriptionPart(title) {
+    return setScreen("patients", {patient: example.patient, tab: "edit", section: "prescriptions", onShown() {
+      const section = hc.page?.querySelector('[data-register-section="prescriptions"]');
+      // Older releases have no section IDs for these disclosures.
+      const heading = [...(section?.querySelectorAll(":scope > details.rx-estimate-source > summary") || [])]
+        .find(node => node.textContent.trim() === title);
+      if (!heading) return unavailable();
+      heading.parentElement.open = true;
+      focusRegisterSection(section, heading);
+    }});
+  }
+  async function feed(path) {
+    const turn = state.patientRequest, {actor, scope, view} = hc;
+    const {patient, mcs, clinical_restricted} = await api("hc/patient", scopeParams({patient: example.patient}));
+    if (!loaded || turn !== state.patientRequest || view !== hc.view || actor !== hc.actor || scope !== hc.scope) return false;
+    if (patient?.patient_id !== example.patient || !scopeAllowsPatient(example.patient) || clinical_restricted ||
+        mcs?.kind !== "patient_room" || mcs.on_hold || !visibleChannel(mcs) || !channelIds(mcs).includes(example.project)) {
+      announce("unavailable", "unavailable", "見本の患者と元のMCS投稿の対応を確認できません。「患者の範囲」と患者情報の紐付けをご確認ください。");
+      return false;
+    }
+    return openBriefFeed(path, patient, path === "tasks" ? example.task : example.handover);
+  }
+  async function openMemo(landing) {
+    const {patient, visit, date} = example;
+    const onFound = row => {
+      if (row.visit_id !== visit || row.patient_id !== patient || row.visit_date !== date) return;
+      // The visit view focuses the matching row only after it has expanded.
+      // Move to its memo without opening a phone keyboard or stealing later input.
+      queueMicrotask(() => {
+        const toggle = document.activeElement;
+        if (hc.patient !== patient || !toggle?.matches(".hc-toggle[aria-expanded=true]")) return;
+        const title = toggle.closest("tr")?.nextElementSibling?.querySelector(".hc-memo .memo-heading");
+        if (!title || !hc.page?.contains(title)) return;
+        if (landing) {
+          landing.visit = row;
+          landing.memo = title.closest(".hc-memo").querySelector(".hc-memo-text");
+          landing.toggle = toggle;
+        }
+        title.tabIndex = -1;
+        title.focus({preventScroll: true});
+        title.scrollIntoView({block: "center"});
+      });
+    };
+    const opened = await setScreen("patients", {patient, tab: "visits", section: {visit, date, onFound}});
+    if (opened !== false && landing) await hc.page?.querySelector(".card")?.registerReady;
+    return opened;
+  }
+  // The ordinary visit must never receive a sample response. Only the components in the
+  // practice dialog use this non-ledger visit/run handle. No inference or audio job is started.
+  function sampleReader(token, base, data, current) {
+    const refused = () => Response.json({error: "stale"}, {status: 409});
+    const recording = data.transcript.recordings[0];
+    return (path, params, method, headers, body) => {
+      if (method === "POST" && (path === "api/hc/inference.start" || path === "api/hc/inference.cancel")) {
+        let input;
+        try { input = JSON.parse(body); } catch { return; }
+        if (input?.id !== token && input?.run !== token) return;
+        if (!current() || !data.consent || !data.result || input.patient !== base.patient || params.size ||
+            input.actor !== base.actor || headers["x-mcs-csrf"] !== hc.csrf) return refused();
+        if (path === "api/hc/inference.cancel") {
+          return input.run === token && Object.keys(input).length === 3 ? Response.json({ok: true}) : refused();
+        }
+        if (input.purpose !== "pharmacy.visit_conversation" || input.id !== token || Object.keys(input).length !== 4) return refused();
+        return Response.json({state: "running", run: token, request: data.request});
+      }
+      if (method !== "GET" || (params.get("visit") !== token && params.get("run") !== token)) return;
+      if (!current() || params.get("patient") !== String(base.patient)) return refused();
+      if (path === "api/hc/inference-run" && params.size === 3 && params.get("run") === token && data.consent && data.result &&
+          params.get("actor") === String(base.actor)) return Response.json({state: "done", run: token, ...data.result});
+      if (params.get("visit") !== token) return refused();
+      if (path === "api/hc/transcript" && params.size === 2) return Response.json(data.transcript);
+      if (params.size !== 4 || params.get("audio") !== String(recording.audio_id) ||
+          params.get("version") !== String(recording.version)) return refused();
+      if (path === "api/hc/transcript-segments") return Response.json(data.segments);
+      if (path === "api/hc/pharmacy/conversation-marks") return Response.json({marks: data.marks});
+      return refused();
     };
   }
+
+  const decisionNames = {accepted: "採用", edited: "訂正して採用", rejected: "見送り"};
+  function reviewConversation(area, visit, data, save, counter) {
+    const fields = new Map(), labels = new Map(), originals = new Map();
+    for (const [name, label] of PHARMACY_RECORD_FIELDS) {
+      const part = data.result.value.fields.find(item => item.field === name);
+      if (!part) continue;
+      originals.set(name, part.text);
+      labels.set(name, label);
+      fields.set(name, el("textarea", null, "", {name, rows: 2, maxLength: data.limits[name], autocomplete: "off", spellcheck: false}));
+    }
+    const draft = visitRecordDraft(visit, visit.patient_id, fields, {checked: false}, data.limits, true, true);
+    const list = draft.box.querySelector(".note-memo-options");
+    const editors = new Map();
+    function selection() {
+      const decision = draft.decision();
+      if (decision?.request !== data.request) return null;
+      const outcomes = {...decision.fields}, values = {};
+      for (const [name, state] of Object.entries(outcomes)) {
+        if (state === "rejected") continue;
+        const value = fields.get(name).value;
+        // The real editor can append to an existing line. Here a single candidate owns the whole field.
+        outcomes[name] = value === originals.get(name) ? "accepted" : "edited";
+        values[name] = value;
+      }
+      return {fields: outcomes, values};
+    }
+    function refresh() {
+      const picked = selection()?.fields || {};
+      for (const [name, note] of editors) {
+        const label = decisionNames[picked[name]] || "未選択";
+        if (note.textContent !== label) note.textContent = label;
+      }
+      const count = Object.keys(picked).length;
+      counter.textContent = `選択済み ${count} / ${fields.size} 欄`;
+      save.disabled = !count;
+    }
+    // Keep the original statement and the proposed text next to the field it actually inserts into.
+    const added = new MutationObserver(() => {
+      if (!list.childElementCount) return;
+      added.disconnect();
+      draft.box.querySelector(":scope > [role=status]").textContent =
+        "「元の発言」で前後を確認できます。「この欄に入れる」で採用し、文を直せます。";
+      for (const [name, input] of fields) {
+        const label = labels.get(name);
+        const item = [...list.children].find(node => node.querySelector("strong")?.textContent === label);
+        if (!item) continue;
+        item.dataset.field = name;
+        item.setAttribute("role", "group");
+        item.setAttribute("aria-label", label);
+        const note = item.querySelector('[role="status"]');
+        note.tabIndex = -1;
+        editors.set(name, note);
+        const editor = reviewField(label + "の採用内容", input, "直すときはここに入力します。空欄にすると見送ります。");
+        editor.hidden = true;
+        editor.classList.add("hc-field");
+        item.append(editor);
+        input.addEventListener("input", () => { editor.hidden = false; queueMicrotask(refresh); });
+        item.addEventListener("click", event => {
+          // Some touch browsers leave focus on the last field. Return to this candidate's source button.
+          if (editor.hidden && event.target.matches("button")) event.target.focus({preventScroll: true});
+        }, true);
+        item.addEventListener("click", event => {
+          refresh();
+          if (editor.hidden && event.target.disabled) note.focus({preventScroll: true});
+        });
+      }
+      refresh();
+    });
+    added.observe(list, {childList: true});
+    area.append(draft.box);
+    const start = draft.box.querySelector("button");
+    start.textContent = "要約の見本を開く";
+    draft.box.setAttribute("aria-label", "会話の要約の見本");
+    start.click();
+    return selection;
+  }
+
+  async function openConversation() {
+    const actor = await ready, scope = careScopeGuard(), landing = {};
+    if (hc.actor !== actor || hc.readOnly) {
+      announce("unavailable", "unavailable", "この見本は最初の担当薬剤師で開いてください。");
+      return false;
+    }
+    if (await openMemo(landing) === false) return false;
+    const {patient, visit, date} = example, row = landing.visit, visitVersion = row?.version;
+    const base = {actor, patient, visit, ...example.conversation};
+    const sameVisit = hcViewReads.follow(() => loaded && !resetting && scope() && scopeAllowsPatient(patient) &&
+      hc.mode === "patients" && hc.patient === patient && row?.visit_id === visit && row.patient_id === patient &&
+      row.visit_date === date && row.version === visitVersion && row.staff_id === actor && landing.toggle?.matches('[aria-expanded="true"]') &&
+      hc.page?.contains(landing.memo) && !landing.memo.closest("[hidden]"));
+    if (!sameVisit()) {
+      announce("unavailable", "unavailable", "見本の訪問日と担当を確認できません。初期化すると最初の予定に戻ります。");
+      return false;
+    }
+    announce("unavailable", null);
+    const title = el("h2", "会話と要約の見本", "", {id: "demo-conversation-title", tabIndex: -1, autofocus: true});
+    const close = el("button", "閉じる", "text-button", {type: "button"});
+    const area = el("div", null, "demo-conversation-content");
+    const save = el("button", "選んだ内容を確認済みにする", "button button-primary", {type: "button", hidden: true});
+    const counter = el("span", "会話の見本を開いています…", "hc-quiet", {role: "status"});
+    const panel = el("dialog", null, "demo-panel", {id: "demo-conversation", "aria-labelledby": title.id},
+      el("header", null, "", el("div", null, "demo-top", title, close), rxPatientHeading(patient)),
+      area, el("footer", null, "", counter, save));
+    const current = () => conversation?.panel === panel && panel.open && sameVisit();
+    const request = async payload => {
+      const reply = await workerReply({type: "conversation", headers: {"content-type": "application/json", "x-mcs-csrf": hc.csrf},
+        body: JSON.stringify({...base, ...payload})});
+      if (reply.status !== 200) throw Object.assign(new Error("practice"), {status: reply.status});
+      return JSON.parse(reply.body);
+    };
+    let active = null, saving = false;
+    const guard = new MutationObserver(() => {
+      if (!current()) return panel.close();
+      // The shared transcript reports unavailable recordings. This example never had any audio.
+      const recording = area.querySelector(".transcript-recording");
+      if (recording && !recording.dataset.sample) {
+        recording.dataset.sample = "true";
+        recording.setAttribute("aria-label", "訪問の会話の見本");
+        recording.querySelector(".transcript-recording-head").textContent = "文字起こしの見本（音声なし）";
+        recording.querySelector(".state-note")?.remove();
+      }
+    });
+    const discard = key => {
+      if (key && worker && loaded) request({action: "discard", request: key}).catch(() => {});
+    };
+    const review = {panel, close: () => panel.close(), read: () => null};
+    conversation = review;
+    panel.onclose = () => {
+      guard.disconnect();
+      if (conversation === review) conversation = null;
+      discard(active);
+      panel.remove();
+    };
+    close.onclick = () => panel.close();
+    panel.oncancel = event => { if (saving) event.preventDefault(); };
+    const check = event => {
+      if (current()) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      panel.close();
+    };
+    panel.addEventListener("click", check, true);
+    panel.addEventListener("input", check, true);
+    document.body.append(panel);
+    panel.showModal();
+    guard.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "aria-expanded"]});
+    async function apply(action, changes) {
+      if (!current() || saving) return;
+      saving = action !== "open";
+      area.inert = close.disabled = saving;
+      save.disabled = true;
+      if (saving) counter.textContent = "見本を更新しています…";
+      try {
+        const data = await request({action, ...(active && {request: active}), ...changes});
+        if (!current()) return discard(data.request);
+        const [recording] = data.transcript.recordings;
+        if (data.transcript.patient_id !== patient || data.transcript.visit_id !== visit ||
+            !Number.isSafeInteger(data.request) || data.request <= 0 || recording.version !== base.version ||
+            recording.playable !== false || recording.retryable !== false || data.transcript.recordings.length !== 1 ||
+            (data.result && (data.result.request !== data.request || !data.consent || data.saved))) throw new Error("practice");
+        active = data.request;
+        const token = "demo-conversation-" + ++sequence;
+        review.read = sampleReader(token, base, data, current);
+        const local = {visit_id: token, patient_id: patient};
+        area.replaceChildren(el("p", recordVisitLabel(row), "visit-context"),
+          el("p", "体験版の見本です。録音やAI処理は行いません。確認結果はこのタブだけに残り、訪問記録や文書には反映されません。"));
+        if (data.consent) {
+          area.append(el("details", null, "demo-consent",
+            el("summary", "会話の利用に同意済み（見本）"),
+            el("p", "取り消すと初期化か再読み込みまで要約を使えません。会話の文字と確認済みの内容は残ります。"),
+            el("button", "見本の同意を取り消す", "button", {type: "button", onclick: () => apply("revoke")})));
+        } else area.append(el("p", "同意を取り消しました。会話からの要約と採用はできません。", "state-note"));
+        save.hidden = !data.result;
+        if (data.result) {
+          area.append(el("p", "個人情報は入力しないでください。確認前に閉じると選択と入力は消えます。"));
+          counter.textContent = "採用または見送りを選んでください。";
+          const selection = reviewConversation(area, local, data, save, counter);
+          save.onclick = () => {
+            const chosen = selection();
+            if (chosen && active === data.request) apply("save", chosen);
+          };
+        } else {
+          save.onclick = null;
+          counter.textContent = data.saved ? "このタブで確認済みです。" : "会話の文字を確認できます。";
+          if (data.saved) {
+            area.append(el("h3", "確認済みの内容"));
+            for (const [name, label] of PHARMACY_RECORD_FIELDS) {
+              const state = data.saved.fields[name];
+              if (state) area.append(el("div", null, "note-memo-item", {"data-saved": name},
+                el("strong", label + "　" + decisionNames[state]),
+                state !== "rejected" ? el("p", data.saved.values[name], "hc-memo-old") : null));
+            }
+          }
+          area.append(visitTranscript(local, {patient_id: patient}).box);
+        }
+        area.scrollTop = 0;
+        title.focus({preventScroll: true});
+      } catch (error) {
+        if (!current()) return;
+        review.read = () => null;
+        save.hidden = true;
+        area.replaceChildren(el("p", error.status === 409 ?
+          "訪問や処方などが見本と変わりました。初期化すると最初の見本を試せます。" :
+          "見本を確認できませんでした。閉じて「試し方」から開き直してください。", "state-note", {role: "alert"}));
+        counter.textContent = "";
+      } finally {
+        saving = area.inert = close.disabled = false;
+      }
+    }
+    await apply("open");
+  }
+
+  function navigate(path, landing) {
+    const {patient, project, message, date} = example;
+    const subject = path === "admission" ? example.admission : patient;
+    if ((landing || !["patient", "visit", "today", "facilities", "professionals"].includes(path)) &&
+        (!scopeAllowsPatient(subject) || path === "request" && !scopeAllowsProject(project))) {
+      announce("unavailable", "unavailable", "見本の患者が表示範囲にいません。「患者の範囲」を「全体」に戻してからお試しください。");
+      return false;
+    }
+    switch (path) {
+      case "patient": return openNewHcPatient();
+      case "rx": return pharmacyPatientOpen(patient, "prescriptions")();
+      case "medicine": return pharmacyPatientOpen(patient, "drug-timeline")();
+      case "receipt": return prescriptionPart("処方箋の受取");
+      case "team": return setScreen("patients", {patient, tab: "edit", section: "organizations"});
+      case "inquiry": return prescriptionPart("提案・照会");
+      case "residual": return prescriptionPart("残薬");
+      case "summary": return setScreen("patients", {patient, tab: "sheet"});
+      case "visit": return setScreen("visits", landing ?
+        {date, focusHeading: true, todayTarget: {date, current: careScopeGuard(), allStaff: true}} : {date: siteToday()});
+      case "memo": return openMemo(landing);
+      case "conversation": return openConversation();
+      case "request": return openLinkedMessage(project, message,
+        {patient, room: {project_id: project, kind: "patient_room"}});
+      case "messages": case "tasks": return feed(path);
+      case "today": case "facilities": return setScreen(path);
+      case "professionals": return setScreen("office", {section: "professionals"});
+      case "admission": return setScreen("office", {section: "suggestions"});
+      default: throw new Error("unknown_demo_path");
+    }
+  }
+
+  // The visitor controls the pace. These hints never infer that a record was saved.
+  const course = byId("demo-course"), guide = byId("demo-guide");
+  const prev = byId("demo-prev"), next = byId("demo-next"), pause = byId("demo-pause");
+  const intro = course.textContent;
+  const steps = ["request", "summary", "rx", "visit", "memo"];
+  let step = -1, resume = 0, moving = false;
+  // Keep the hint only while the board still shows the exact item it opened.
+  // A paused guide may resume in place, even with a partially entered memo.
+  function destination(path, landing) {
+    const {patient, project, message, visit, date} = example;
+    if (!scopeAllowsPatient(patient)) return;
+    if (path === "request") {
+      const info = byId("message-info"), row = info?.initialRow;
+      if (hc.patient === patient && state.detailProject === project && row?.project_id === project &&
+          row.message_id === message && scopeAllowsProject(project)) return info.closest(".detail-section");
+    } else if (path === "visit") {
+      if (hc.mode !== "visits" || hc.day !== date) return;
+      const row = hc.page?.querySelector(`.day-entries .day-planned-target[data-visit-id="${visit}"]`);
+      if (row?.dayRecord?.patientId === patient && row.dayRecord.visitId === visit) return row;
+    } else if (hc.mode === "patients" && hc.patient === patient && hc.page) {
+      if (path === "summary") return hc.page.querySelector(".hc-sheet");
+      if (path === "rx") return hc.page.querySelector('[data-register-section="prescriptions"]');
+      if (path === "memo" && landing.memo && hc.page.contains(landing.memo)) return landing.memo;
+    }
+  }
+  let destinationView = null, guideWatch;
+  function sameTarget() {
+    return destinationView?.current() && destinationView.node.isConnected;
+  }
+  function onTarget() {
+    return sameTarget() && !destinationView.node.closest("[hidden]");
+  }
+  function resumeTarget() {
+    if (!sameTarget()) return false;
+    // The visit list only hides its form. Reopen the same row, keeping the editor and its draft.
+    const {node, toggle} = destinationView;
+    if (toggle?.matches('[aria-expanded="false"]') && toggle.closest("tr")?.nextElementSibling?.contains(node)) {
+      toggle.click();
+    }
+    return onTarget();
+  }
+  function checkDestination() {
+    if (!destinationView || onTarget()) return;
+    const closedPost = !moving && destinationView.post && destinationView.current() && !detail.classList.contains("open");
+    if (!sameTarget() || !destinationView.toggle) forgetTarget();
+    if (step >= 0) stopGuide(step, false);
+    if (closedPost && document.activeElement === document.body) help.focus({preventScroll: true});
+  }
+  function forgetTarget() {
+    guideWatch?.disconnect();
+    destinationView = null;
+  }
+  function follow(target, active, toggle) {
+    forgetTarget();
+    const area = target?.closest("#detail-content, #panel-view");
+    if (!area) return false;
+    destinationView = {current: hcViewReads.follow(active), node: target, post: area.id === "detail-content", toggle};
+    if (!onTarget()) { forgetTarget(); return false; }
+    guideWatch ??= new MutationObserver(checkDestination);
+    guideWatch.observe(area, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"]});
+    return true;
+  }
+  // A narrow post opens as a modal. Its siblings are inert until it closes,
+  // so the same controls must travel with it, including on rotation.
+  const detail = byId("detail");
+  function placeGuide() {
+    const inside = step === 0 && detail?.getAttribute("aria-modal") === "true";
+    const parent = inside ? detail : bar;
+    if (parent === guide.parentElement) return;
+    const focus = guide.contains(document.activeElement) && document.activeElement;
+    if (inside) detail.querySelector(".detail-heading").after(guide);
+    else bar.append(guide);
+    if (focus && !guide.hidden) focus.focus({preventScroll: true});
+  }
+  if (detail) new MutationObserver(placeGuide).observe(detail, {attributes: true, attributeFilter: ["aria-modal"]});
+  function showStep(index) {
+    step = index;
+    guide.hidden = step < 0;
+    placeGuide();
+    if (guide.hidden) {
+      byId("demo-hint").textContent = "";
+      return;
+    }
+    const item = start.querySelector(`[data-path="${steps[step]}"]`);
+    byId("demo-hint").textContent = `${step + 1} / ${steps.length}　${item.dataset.hint}`;
+    prev.disabled = step === 0;
+    next.textContent = step + 1 === steps.length ? "案内を終える" : "次へ";
+  }
+  function stopGuide(at = null, restore = true) {
+    if (at === null) forgetTarget();
+    resume = at ?? 0;
+    course.textContent = at === null ? intro : `訪問の流れを再開する（${at + 1} / ${steps.length}）`;
+    showStep(-1);
+    if (!restore) return;
+    if (detail?.getAttribute("aria-modal") === "true") byId("close-detail").focus({preventScroll: true});
+    else help.focus({preventScroll: true});
+  }
+  async function go(path, index = -1) {
+    if (moving || !loaded) return;
+    moving = help.disabled = true;
+    guide.setAttribute("aria-busy", "true");
+    const previous = step;
+    const keyboard = document.activeElement?.matches(":focus-visible");
+    welcome.close();
+    try {
+      if (index >= 0 && previous < 0 && index === resume && resumeTarget()) {
+        showStep(index);
+        next.focus({preventScroll: true});
+        return;
+      }
+      const landing = index < 0 ? null : {};
+      const active = landing && careScopeGuard();
+      if (await navigate(path, landing) === false || !loaded) return;
+      if (!landing) {
+        if (previous >= 0) stopGuide(previous, false);
+        return;
+      }
+      if (!follow(active() ? destination(path, landing) : null, active, landing.toggle)) {
+        stopGuide(index, false);
+        const text = path === "visit" || path === "memo" ?
+          "見本の訪問を確認できません。予定の日付と担当を確かめてから、「試し方」で再開してください。" :
+          "見本を確認できないため案内を中断しました。「試し方」で再開できます。";
+        announce("unavailable", "unavailable", text);
+        return;
+      }
+      announce("unavailable", null);
+      showStep(index);
+      if (keyboard && (canFocusCareTarget({allowPanel: true}) || document.activeElement === byId("close-detail") ||
+          guide.contains(document.activeElement) || document.activeElement?.matches(".memo-heading, h3"))) {
+        next.focus({preventScroll: true});
+      }
+    } catch {
+      if (loaded) announce("unavailable", "unavailable", "画面を開けませんでした。「試し方」からもう一度お試しください。");
+    } finally {
+      moving = false;
+      help.disabled = !loaded;
+      guide.setAttribute("aria-busy", "false");
+    }
+  }
+  for (const button of choices) button.onclick = () => go(button.dataset.path);
+  course.onclick = () => go(steps[resume], resume);
+  prev.onclick = () => go(steps[step - 1], step - 1);
+  next.onclick = () => {
+    if (moving) return;
+    if (step + 1 === steps.length) stopGuide();
+    else return go(steps[step + 1], step + 1);
+  };
+  pause.onclick = () => { if (!moving) stopGuide(step); };
 
   // Links to real MCS rooms, external sites and phone actions do not belong in the public demo.
   function guard(event) {
@@ -245,7 +744,13 @@ const fetch = (() => {
     }
     if (data.type === "map") return showMap(data);
     if (data.type === "progress") {
-      status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
+      if (data.stage === "download") {
+        const initial = size(data.initialBytes);
+        status.querySelector("span").textContent = `体験版と見本データ（${initial}）を読み込んでいます。地図は後から開けます。`;
+        byId("demo-download").textContent = `体験版と見本データは${initial}、道路の地図は${size(data.mapBytes)}です。ブラウザが保存したファイルを消した場合や版が変わったときは、必要な分を再取得します。`;
+      } else {
+        status.querySelector("span").textContent = "患者の記録と今日の予定を準備しています…";
+      }
       return;
     }
     if (data.type === "ready") {
@@ -275,6 +780,28 @@ const fetch = (() => {
   if (document.readyState === "complete") checkStyles();
   else addEventListener("load", checkStyles, {once: true});
 
+  async function workerReply(message, signal) {
+    const id = ++sequence;
+    const abort = () => {
+      waiting.get(id)?.reject(signal.reason);
+      waiting.delete(id);
+    };
+    try {
+      return await new Promise((resolve, reject) => {
+        waiting.set(id, {resolve, reject});
+        signal?.addEventListener("abort", abort, {once: true});
+        worker.postMessage({...message, id});
+        if (!watch) {
+          ticked = performance.now();
+          watch = setInterval(watchdog, PROBE);
+        }
+      });
+    } finally {
+      waiting.delete(id);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
   return async function localRequest(input, options = {}) {
     const url = new URL(input, base);
     const method = options.method || "GET";
@@ -291,27 +818,10 @@ const fetch = (() => {
     if (!loaded && target.split("?")[0] === "api/session") hc.actor = actor;
     const {signal} = options;
     signal?.throwIfAborted();
-    const id = ++sequence;
-    const abort = () => {
-      waiting.get(id)?.reject(signal.reason);
-      waiting.delete(id);
-    };
-    let reply;
-    try {
-      reply = await new Promise((resolve, reject) => {
-        waiting.set(id, {resolve, reject});
-        signal?.addEventListener("abort", abort, {once: true});
-        worker.postMessage({type: "request", id, method, target,
-          headers: Object.fromEntries(new Headers(options.headers)), body: options.body || ""});
-        if (!watch) {
-          ticked = performance.now();
-          watch = setInterval(watchdog, PROBE);
-        }
-      });
-    } finally {
-      waiting.delete(id);
-      signal?.removeEventListener("abort", abort);
-    }
+    const headers = Object.fromEntries(new Headers(options.headers));
+    const sample = conversation?.read(target.split("?")[0], url.searchParams, method, headers, options.body);
+    if (sample) return sample;
+    const reply = await workerReply({type: "request", method, target, headers, body: options.body || ""}, signal);
     if (reply.status === 403 && !reply.binary && typeof reply.body === "string") {
       let body;
       try { body = JSON.parse(reply.body); } catch {}
