@@ -94,6 +94,31 @@ def test_p03_p04_reassessment_only_links_an_explicit_current_use(db, events):
     assert _read(db, pid)["items"] == []
 
 
+def test_repeated_prn_uses_stay_pending_until_each_has_an_explicit_assessment(db, events):
+    _, pid, _, append = events
+
+    def pending():
+        data = pharmacy_api.read(db, "outcomes", {"patient": pid, "filter": "pending"}, allowed={11})
+        assert data["count"] == len(data["items"])
+        return data["count"]
+
+    first = append(0)
+    second = append(1, observed_at=NEXT + "T00:25")
+    assessment = dict(kind="assessment", result="better", item="痛み", value="0", observed_at=NEXT + "T00:40")
+    append(2, **assessment)
+    assert pending() == 1  # No use was specified.
+    append(3, **assessment, use_id=second)
+    append(4, source_kind="quote", use_id=first, observed_at=NEXT + "T01:05")
+    assert pending() == 1
+    linked = append(5, **dict(assessment, use_id=first, result="uncertain", value=""))
+    assert pending() == 0  # Evaluation was difficult, but it was recorded. A quote is not a third use.
+    append(6, **assessment, supersedes=linked, reason="合成の対象訂正")
+    assert pending() == 1
+    append(7, result="unused", supersedes=first, reason="合成の使用撤回")
+    assert pending() == 0
+    assert _read(db, pid)["summary"]["confirmed"] == 1
+
+
 def test_observation_and_post_coverage_are_independent_of_count(db):
     actor, pid = kit.staff_and_patient(db)
     homecare_links.link(db, pid, 11, actor=actor)

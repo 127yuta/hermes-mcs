@@ -119,11 +119,17 @@ def read(db, params, ctx):
         "unplanned": "NOT p.cancelled AND p.status!='rejected'",
         "undated": "NOT p.cancelled AND p.status!='rejected' AND NOT " + dated,
         "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
+        # A line-level assessment cannot stand in for any individual confirmed PRN use.
+        # A quote or second-hand account does not create another use awaiting assessment.
         "pending": """NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
-             EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
+             EXISTS (SELECT 1 FROM reviewable x LEFT JOIN pharmacy_prescription_lines l
+                 ON l.prescription_id=x.prescription_id AND l.position=x.position
+                 WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
                  SELECT 1 FROM reviewable a WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
-                 AND a.position IS x.position AND a.kind='assessment')))""",
+                 AND a.position IS x.position AND a.kind='assessment'
+                 AND CASE WHEN l.line_kind='prn' AND x.kind='use' AND x.result='used' AND x.source_kind='direct'
+                          THEN a.use_id=x.outcome_id ELSE 1 END)))""",
     }
     selected = params.get("filter", "all")
     condition = conditions.get(selected) if isinstance(selected, str) else None

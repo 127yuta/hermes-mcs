@@ -78,9 +78,18 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
   return panel;
 }
 
-function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromProblem = false) {
+function outcomeProgress(row) {
   const current = row.history.filter(outcomeLive);
   const uses = current.filter(e => e.kind === "use"), reviews = current.filter(e => e.kind === "assessment");
+  // Keep distinct uses of the same PRN line separate, even when the observation is on the next day.
+  const prn = new Set(row.lines.filter(line => line.line_kind === "prn").map(outcomeLineKey));
+  const individual = new Map();
+  for (const use of uses) {
+    if (use.result === "used" && use.source_kind === "direct" && prn.has(outcomeLineKey(use)))
+      individual.set(use.outcome_id, new Set());
+  }
+  for (const review of reviews) individual.get(review.use_id)?.add(outcomeResult(review));
+  const outstanding = [...individual.values()].filter(results => !results.size).length;
   const groups = new Map();
   for (const event of current) {
     const key = outcomeLineKey(event);
@@ -89,8 +98,18 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
   }
   const pending = !current.length || [...groups.values()].some(events => !events.some(e => e.kind === "assessment"));
   const useText = [...new Set(uses.map(outcomeResult))].join("・") || "実施の記録なし";
+  const unspecified = event => event.kind === "assessment" && !event.use_id && prn.has(outcomeLineKey(event));
+  const status = [outstanding ? `未評価の使用記録 ${outstanding}件` : pending && "未評価",
+    individual.size > outstanding && `再評価済み ${individual.size - outstanding}件`,
+    reviews.some(unspecified) && "使用回未特定の再評価あり",
+    ...new Set(reviews.filter(e => !prn.has(outcomeLineKey(e))).map(outcomeResult))].filter(Boolean).join("・");
+  const useIds = new Set(uses.map(e => e.outcome_id));
+  return {current, groups, individual, useIds, useText, status, unspecified};
+}
+
+function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromProblem = false) {
+  const {current, groups, individual, useIds, useText, status, unspecified} = outcomeProgress(row);
   const state = row.cancelled ? "取消済み" : inquiryState(row);
-  const status = [pending && "未評価", ...new Set(reviews.map(e => OUTCOME_RESULT.assessment[e.result]))].filter(Boolean).join("・");
   const content = el("div", null, "rx-content", el("p", outcomeCaption(row), "hc-note"));
   if (!single) {
     for (const [key, text] of [["提案", row.content], ["根拠", row.rationale], ["回答日時", row.answered_at?.replace("T", " ")],
@@ -101,9 +120,18 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
   }
   if (!groups.size) content.append(el("p", [state, useText, status].join("　")));
   for (const events of groups.values()) {
-    const states = ["scope", "use", "assessment"].map((kind, i) =>
+    const states = ["scope", "use"].map((kind, i) =>
       [...new Set(events.filter(e => e.kind === kind).map(outcomeResult))].join("・") ||
-        ["反映範囲未確認", "実施の記録なし", "未評価"][i]);
+        ["反映範囲未確認", "実施の記録なし"][i]);
+    const attempts = events.filter(e => individual.has(e.outcome_id));
+    const assessments = events.filter(e => e.kind === "assessment");
+    for (const use of attempts) {
+      states.push(`使用記録 ${use.outcome_id}　${[...individual.get(use.outcome_id)].join("・") || "未評価"}`);
+    }
+    const unlinked = assessments.filter(e => !individual.has(e.use_id));
+    if (unlinked.length) states.push((unspecified(unlinked[0]) ? "使用回未特定　" : "") +
+      [...new Set(unlinked.map(outcomeResult))].join("・"));
+    else if (!attempts.length) states.push("未評価");
     content.append(el("p", null, "hc-note visit-marks", el("strong", outcomeLineName(events[0])),
       states.map(text => el("span", text)),
       [...new Set(events.map(e => e.review_on).filter(Boolean))].sort().map(day => el("span", "確認予定日　" + day))));
@@ -111,8 +139,7 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
   if (row.reflected_prescription_id && row.reflected_version !== row.reflection_version) {
     content.append(el("p", "反映当時の処方と現在の版が一致しません。対象薬を再確認してください。", "state-note"));
   }
-  if (!fixedUse && uses.some(event => event.result === "used" && event.source_kind === "direct" &&
-    row.lines.some(line => line.line_kind === "prn" && outcomeLineKey(line) === outcomeLineKey(event)))) {
+  if (!fixedUse && individual.size) {
     content.append(el("button", "訪問前の1枚で頓用の経過を確認", "text-button", {type: "button", onclick: () => {
       if (valid()) setScreen("patients", {patient: row.patient_id, tab: "edit", section: "previsit"});
     }}));
@@ -128,16 +155,19 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
     }}));
   }
   const writable = () => !fromProblem && valid() && !row.cancelled && hc.resident && !hc.readOnly && rxProfession();
-  const action = (kind, old = null) => {
-    const label = old ? "記録" + old.outcome_id + "を訂正" : fixedUse ? "この使用回を再評価" : OUTCOME_LABEL[kind] + "を記録";
-    return rxPaperAction(label, () => outcomeForm(label, kind, row, plans, old, writable, reload, fixedUse));
+  const action = (kind, old = null, use = fixedUse) => {
+    const label = old ? "記録" + old.outcome_id + "を訂正" : use ? "この使用回を再評価" : OUTCOME_LABEL[kind] + "を記録";
+    return rxPaperAction(label, () => outcomeForm(label, kind, row, plans, old, writable, reload, use));
   };
   for (const event of [...row.history].reverse()) {
-    const linked = event.use_id && current.some(e => e.outcome_id === event.use_id);
+    const linked = useIds.has(event.use_id);
+    const assessed = individual.get(event.outcome_id);
     const plan = plans.find(p => p.carryover_id === event.carryover_id);
     const detail = el("details", null, "work-history",
-      el("summary", [outcomeLineName(event), OUTCOME_LABEL[event.kind], outcomeResult(event),
+      el("summary", [outcomeLineName(event), ...new Set([OUTCOME_LABEL[event.kind], outcomeResult(event)]),
         event.observed_at.replace("T", " ") || "日付不明", event.replaced_by ? "訂正前" : event.stale ? "要再確認" : "",
+        assessed && `使用記録 ${event.outcome_id}`, assessed && !assessed.size && "未評価",
+        linked && `対象の使用記録 ${event.use_id}`, outcomeLive(event) && unspecified(event) && "使用回未特定",
         event.use_id && !linked && "使用回を再確認"].filter(Boolean).join(" ・ ")),
       el("p", [`記録${event.outcome_id}`, event.evaluator, "提案 第" + event.inquiry_version + "版",
         event.target_version && "対象処方 第" + event.target_version + "版",
@@ -150,6 +180,7 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
     if (event.carryover_id) detail.append(el("p", "申し送り" + event.carryover_id + "　" +
       (plan ? plan.visit_date + "の訪問から　" + plan.body : "未確認の一覧から外れています。"), "hc-note"));
     if (event.supersedes) detail.append(el("p", `記録${event.supersedes}の訂正理由　${event.reason}`, "hc-note"));
+    if (assessed && !assessed.size && !fixedUse && writable()) detail.append(action("assessment", null, event));
     if (event.replaced_by) detail.append(el("p", "訂正後の記録　" + event.replaced_by));
     else if (writable() && (!fixedUse || event.kind === "assessment")) detail.append(action(event.kind, event));
     content.append(detail);
@@ -162,8 +193,9 @@ function outcomeEntry(row, plans, valid, reload, single, fixedUse = null, fromPr
   const dates = [...new Set(current.map(event => event.review_on).filter(Boolean))].sort();
   const schedule = dates.length ? "確認予定日　" + dates[0] + (dates.length > 1 ? ` ほか${dates.length - 1}日` : "") : "確認予定日なし";
   return el("details", null, "rx-record", el("summary", null, "rx-headline",
-    el("strong", outcomeCaption(row), "rx-main-date"), el("span", state, "rx-origin"),
-    el("span", useText), el("span", status), el("span", schedule)), content);
+    el("strong", outcomeCaption(row), "rx-main-date"),
+    el("span", null, "rx-origin previsit-lines", el("span", state), el("span", schedule)),
+    el("span", useText), el("span", status)), content);
 }
 
 function outcomeForm(label, kind, row, plans, old, current, reload, fixedUse) {

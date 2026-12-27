@@ -6386,6 +6386,7 @@
     "outcomeLineKey",
     "outcomeLineName",
     "outcomeLive",
+    "outcomeProgress",
     "outcomeResult",
     "proposalOutcomeList",
     "proposalOutcomes"
