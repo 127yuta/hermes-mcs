@@ -1,14 +1,15 @@
 "use strict";
 // A posted time, an observation and a human check are independent. Only the last one is written here.
 const stateMethods = {direct: "現認", self: "本人申告", family: "家族申告", staff: "職員申告", record: "記録照合"};
+const stateResolutions = {different_time: "別の時点", different_scope: "範囲が違う", corrected: "訂正を確認", unresolved: "未解決"};
 const stateScenes = {breakfast: "朝食", lunch: "昼食", dinner: "夕食", bedtime: "就寝時", waking: "起床時",
   daytime: "日中", daycare: "通所", other: "その他", unknown: "不明"};
 const stateRoles = {prepare: "準備", carry: "持参", remind: "声かけ", assist: "介助", check: "確認", none: "該当なし", unknown: "不明"};
 const stateButton = (label, run) => el("button", label, "text-button", {type: "button", onclick: run});
 const stateTime = stamp => Number.isFinite(stamp) ? fmt(stamp) : "不明";
-const stateWhen = row => row.confirmation?.observed_at?.replace("T", " ") || row.observed_day ||
+const stateWhen = row => (row.confirmation || row.witness)?.observed_at?.replace("T", " ") || row.observed_day ||
   (row.observed_text ? row.observed_text + "（日付不明）" : "観察日不明");
-const stateStatus = row => row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
+const stateStatus = row => row.counterpart_cancelled ? "比較先の取消を再確認" : row.witness ? row.source_label : row.recheck ? "支援の変更を要確認" : row.needs_review ? "原資料が変わりました。再確認が必要です。" : row.confirmation ?
   "確認 " + postTime(row.confirmation.at) + "・" + row.confirmation.method_label : "確認の記録なし";
 
 function stateDetails(row, rooms) {
@@ -169,18 +170,18 @@ function pharmacyStateReview(patientId, current) {
     const summary = el("summary", null, "", el("span", row.label + "　" + stateWhen(row)),
       el("span", stateStatus(row), "hc-quiet"));
     const node = el("details", null, "hc-details", summary, el("p", row.text), stateDetails(row, data.rooms), original(row));
-    if (data.available && edit()) node.append(action(row, stateConfirmation(row)));
+    if (data.available && edit() && !row.witness) node.append(action(row, stateConfirmation(row)));
     if (row.confirmation) {
       const target = el("div");
       node.append(stateButton("確認の履歴を見る", () => load({history: row.item}, target, result => {
         const history = result.history.filter(event => event.subject_key === row.key || event.scope.rows?.includes(row.key));
         target.replaceChildren(...history.map(event => el("p", [stateTime(event.created_at), event.actor_name,
-          stateMethods[event.decision] || "見直し", event.scope.premise?.day, event.reason].filter(Boolean).join("・"))));
+          stateMethods[event.decision] || stateResolutions[event.decision] || "見直し", event.scope.premise?.day, event.reason].filter(Boolean).join("・"))));
       })), target);
     }
     return node;
   }
-  function pairRow(pair, rows) {
+  function pairRow(pair, rows, available) {
     const columns = el("div", null, "state-comparison");
     for (const key of pair.rows) {
       const row = rows.get(key), checked = row.confirmation;
@@ -191,8 +192,21 @@ function pharmacyStateReview(patientId, current) {
         checked?.value ? el("p", checked.value + (checked.unit || "")) : null, original(row)));
     }
     const days = [...new Set(pair.rows.map(key => stateWhen(rows.get(key))))].join(" ／ ");
-    return el("details", null, "hc-details", el("summary", null, "",
-      el("span", pair.label + "　" + pair.reason), el("span", days, "hc-quiet")), columns);
+    const prior = pair.resolution;
+    const status = prior ? stateResolutions[prior.decision] : pair.pending ? "要確認" : "";
+    const box = el("details", null, "hc-details", el("summary", null, "",
+      el("span", [pair.label, pair.reason, status].filter(Boolean).join("　")), el("span", days, "hc-quiet")), columns);
+    if (prior) box.append(el("p", [stateTime(prior.created_at), prior.actor_name, prior.reason].join("・")));
+    if (available && edit()) {
+      const text = pair.rows.map(key => {
+        const row = rows.get(key);
+        return [stateWhen(row), row.source_label, row.text, "第" + row.source.revision + "版"].join("・");
+      }).join(" ／ ");
+      box.append(action({...pair, text}, {kind: "resolve", label: "この2件を整理", spec: [
+        ["decision", "整理結果（必須）", "select", {"": "選択してください", ...stateResolutions}],
+        ["reason", "理由（必須）", "textarea"]]}));
+    }
+    return box;
   }
   function basisRow(group, rows, available) {
     const chosen = group.active;
@@ -251,7 +265,7 @@ function pharmacyStateReview(patientId, current) {
     }
     if (data.pairs?.length) {
       nodes.push(el("h4", "観察の違い"));
-      for (const pair of data.pairs) nodes.push(pairRow(pair, rows));
+      for (const pair of data.pairs) nodes.push(pairRow(pair, rows, data.available));
     }
     if (data.baselines?.length) {
       nodes.push(el("h4", "普段の基準"));

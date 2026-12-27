@@ -12,6 +12,7 @@ import patient_state_sources
 import pharmacy_state_baselines as baselines
 import pharmacy_state_comparisons as comparisons
 import pharmacy_state_rechecks as rechecks
+import pharmacy_state_witnesses as witnesses
 from pharmacy_staff import require_pharmacist
 from site_time import JST
 from snapshot_access import table_exists
@@ -104,6 +105,7 @@ def _material(db, patient, ctx):
     confirmed = {event["subject_key"]: event for event in events if event["kind"] == "confirm"}
     prior = {(r["kind"], r["row_key"], r["source_id"], r["link"], e["item"]) for e in confirmed.values()
              for r in e["sources"]}
+    data["items"].extend(witnesses.observations(db, patient))
     for row in data["items"]:
         source = row["source"]
         _identify(row, patient, links.get(source["row_key"], 0))
@@ -115,9 +117,10 @@ def _material(db, patient, ctx):
         elif (source["kind"], source["row_key"], source["source_id"], source["link"], row["item"]) in prior:
             row["needs_review"] = True
     data["items"].sort(key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0, row["key"]), reverse=True)
-    pairs = comparisons.comparisons(data["items"])
+    witnesses.cancelled_pairs(db, patient, data["items"], events)
+    pairs = comparisons.comparisons(data["items"], events)
     data.update(patient_id=patient, available=available, pairs=pairs, reviews=[], changes=[],
-                conflicts=[pair for pair in pairs if pair["relation"] == "conflict"])
+                conflicts=[pair for pair in pairs if pair["pending"]])
     data["periods"] = baselines.periods(db, patient) if data["items"] else []
     data["reviews"] = rechecks.pending(data["items"], data["periods"], events)
     disputed = {key for pair in data["conflicts"] for key in pair["rows"]}
@@ -147,6 +150,8 @@ def read(db, params, ctx):
     data, _ = _material(db, patient, ctx)
     if "detail" in params:
         row = _selected(data["items"], params["detail"])
+        if "witness" in row:
+            return dict(patient_id=patient, key=row["key"], original=witnesses.original(db, patient, row["source"]))
         post = ctx.care_events.patient_read(patient, patient_state_sources.original, source=row["source"])
         if not post or row["text"] not in post["body_text"]:
             raise Conflict("version_conflict")
@@ -176,6 +181,10 @@ def _decision(data, body, kind):
     values, decision = body.get("values"), body.get("decision")
     if not isinstance(values, dict) or not isinstance(decision, str):
         raise records.InvalidFields(["values"])
+    if kind == "resolve":
+        pair = _selected(data["pairs"], body.get("key"))
+        records.require_same_version(pair, body.get("expected_version"))
+        return comparisons.resolve(pair, decision, values)
     if kind == "review":
         row = _selected(data["reviews"], body.get("key"))
         records.require_same_version(row, body.get("expected_version"))
@@ -188,6 +197,8 @@ def _decision(data, body, kind):
         raise ValueError("bad_request")
     row = _selected(data["items"], body.get("key"))
     records.require_same_version(row, body.get("expected_version"))
+    if "witness" in row:
+        raise records.InvalidFields(["key"])
     return row["item"], [row["source"]], _confirmation(row, values, decision)
 
 

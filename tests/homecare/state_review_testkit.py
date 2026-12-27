@@ -84,3 +84,36 @@ def life_change(world, kind, *, existing=None, status="confirmed", day="2026-01-
                                                   source="合成の確認", supporter_kind="unknown"))
     return save("life-exception.save", dict(rule_id=world.rule["rule_id"], rule_version=world.rule["version"],
                                             day=day, kind=kind, status=status, reason="合成の変更", starts_at="", ends_at=""))
+
+
+def home_case(world):
+    import homecare_visits
+    import pharmacy_prescriptions
+    from rx_testkit import line
+
+    db, actor, patient = world.db, world.actor, world.patient
+    visit = homecare_visits.create(db, REGISTRY, {"patient_id": patient, "staff_id": actor,
+                                  "kind": "pharmacy.home_visit", "visit_date": "2026-12-23"}, actor=actor)
+    pharmacy_prescriptions.create(db, {"patient_id": patient, "issued_on": "2026-12-21",
+        "institution": "合成医院", "lines": [line("合成錠", days=7, amount="1")]}, actor=actor)
+    data = homecare_api.read(db, "pharmacy/home-observations", dict(patient=patient), registry=REGISTRY, allowed=world.allowed)
+    fields = ("prescription_id", "prescription_version", "position", "item_key", "item_version", "digest")
+    return dict(patient_id=patient, visit_id=visit["visit_id"], visit_version=visit["version"], place_kind="calendar",
+                place="居間", timing="morning", starts_on="2026-12-21", ends_on="2026-12-23", result="set",
+                source="direct", precision="minute", observed_at="2026-12-23T10:00",
+                targets=[{k: t[k] for k in fields} for t in data["targets"]])
+
+
+def home_save(world, base, *, previous=None, cancel=False, **fields):
+    import time
+    import uuid
+
+    values = {**base, **fields}
+    if cancel:
+        values = {k: values[k] for k in ("patient_id", "visit_id", "visit_version")}
+    body = dict(actor=world.actor, values=values, request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+                expected_version=previous["version"] if previous else 0)
+    if previous:
+        body.update(supersedes=previous["observation_id"], reason="合成の訂正", cancelled=cancel)
+    return homecare_api.write(world.db, "pharmacy/home-observation.save", body, registry=REGISTRY, allowed=world.allowed,
+                              actor_context={"auth_method": "session", "staff_id": world.actor})["record"]

@@ -3,6 +3,7 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 import re
 
+import homecare_records as records
 from mcs_util import payload_hash
 
 REASONS = {"conflict": "同じ場面で異なる報告", "other_scope": "観察範囲が違います",
@@ -13,9 +14,13 @@ _UNOBSERVED = {"", "不明", "未確認", "未観察", "観察なし", "記録�
 _OPPOSITES = ({"あり", "なし"}, {"有", "無"}, {"set", "empty"}, {"設置", "空"}, {"服用", "未服用"})
 
 
+def scope(row):
+    return row.get("confirmation") or row.get("witness") or {}
+
+
 def moment(row):
     """Never supply an observation time from when the message arrived."""
-    return (row.get("confirmation") or {}).get("observed_at") or row.get("observed_day") or ""
+    return scope(row).get("observed_at") or row.get("observed_day") or ""
 
 
 def number(value):
@@ -28,7 +33,10 @@ def number(value):
 
 
 def comparable(row):
-    checked = row.get("confirmation") or {}
+    checked = scope(row)
+    if "witness" in row and (not checked["starts_on"] or checked["scene"] not in ("morning", "noon", "evening", "bedtime", "waking")
+                             or checked["method"] == "direct" and not checked["witnessed"]):
+        return False
     return bool(moment(row) and row["subject"] in ("patient", "family") and row["source_kind"] != "quoted"
                 and row["state"] not in ("plan", "unconfirmed") and not row["needs_review"]
                 and all(checked.get(key, "") not in _UNOBSERVED for key in
@@ -36,12 +44,12 @@ def comparable(row):
 
 
 def conditions(row):
-    fields = row.get("confirmation") or {}
+    fields = scope(row)
     return (row["item"], row["subject"], *(fields.get(key, "") for key in _CONDITIONS))
 
 
 def measured(row):
-    value = row.get("confirmation") or {}
+    value = scope(row)
     return (number(value.get("value")) is not None and all(value.get(k, "") not in _UNOBSERVED
             for k in ("scale", "unit", "denominator", "condition")))
 
@@ -54,7 +62,9 @@ def classify(first, second):
         return "unknown"
     if (first["subject"], first["item"]) != (second["subject"], second["item"]):
         return "other_scope"
-    a, b = (row.get("confirmation") or {} for row in (first, second))
+    if ("witness" in first) != ("witness" in second):
+        return "unknown"
+    a, b = scope(first), scope(second)
     for key in _CONDITIONS:
         left, right = a.get(key, ""), b.get(key, "")
         if left not in _UNOBSERVED and right not in _UNOBSERVED and left != right:
@@ -95,23 +105,61 @@ def _pairs(items):
                 if previous is not None:
                     yield previous, row
                 previous = row
-                slot = (conditions(row), moment(row), row["confirmation"].get("starts_on"),
-                        row["confirmation"].get("ends_on"))
+                slot = (conditions(row), moment(row), scope(row).get("starts_on"),
+                        scope(row).get("ends_on"))
                 first = slots.setdefault(slot, row)
                 if first is not row:
                     yield first, row
 
 
-def comparisons(items):
+def _identity(source):
+    return source["kind"], source["row_key"], source["source_id"], source.get("link", 0)
+
+
+def _with_previous(items, decisions):
+    yield from _pairs(items)
+    by_key = {row["key"]: row for row in items}
+    replaced = {row["replaces"]: row for row in items if row.get("replaces")}
+    for event in decisions.values():
+        found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation" else None)
+                 for key, src in zip(event["scope"]["rows"], event["sources"], strict=True)]
+        if all(found):
+            yield tuple(found)
+
+
+def comparisons(items, events=()):
+    decisions = {e["subject_key"]: e for e in events if e["kind"] == "resolve"}
+    prior = {tuple(sorted(_identity(s) for s in e["sources"])) for e in decisions.values()}
     result = {}
-    for a, b in _pairs(items):
+    for a, b in _with_previous(items, decisions):
         first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))
         refs = [first["key"], second["key"]]
-        key = payload_hash(["state-pair", sorted(refs)])
+        versions = [r.get("version", 1) for r in (first, second)]
+        key = payload_hash(["state-pair", sorted(zip(refs, versions))])
         if key in result:
             continue
         relation = classify(first, second)
         result[key] = dict(key=key, version=1, item=first["item"], label=first["label"], day=moment(second)[:10],
                            reason=REASONS[relation], relation=relation, rows=refs,
                            sources=[first["source"], second["source"]])
-    return sorted(result.values(), key=lambda pair: (pair["relation"] == "conflict", pair["day"], pair["key"]), reverse=True)
+        pair = result[key]
+        pair["versions"] = versions
+        event = decisions.get(key)
+        originals = [_identity(dict(r["source"], source_id=r.get("replaces") or r["source"]["source_id"]))
+                     for r in (first, second)]
+        reopened = tuple(sorted(originals)) in prior
+        if event and event["sources"] == pair["sources"]:
+            pair["version"] = event["version"] + 1
+            pair["resolution"] = {k: event[k] for k in ("decision", "actor", "actor_name", "created_at", "reason")}
+            pair["pending"] = event["decision"] == "unresolved"
+        else:
+            pair["pending"] = relation == "conflict" or reopened
+            if reopened:
+                pair["reason"] = "根拠の変更を再確認・" + pair["reason"]
+    return sorted(result.values(), key=lambda pair: (pair["pending"], pair["day"], pair["key"]), reverse=True)
+
+
+def resolve(pair, decision, values):
+    if values or decision not in ("different_time", "different_scope", "corrected", "unresolved"):
+        raise records.InvalidFields(["decision"])
+    return pair["item"], pair["sources"], {k: pair[k] for k in ("rows", "versions", "relation")}
