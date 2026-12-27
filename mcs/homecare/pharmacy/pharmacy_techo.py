@@ -313,10 +313,11 @@ def _drug(fields, version, *, required):
         raise TechoError("malformed", rule="drug_code_type")
     code = _value(fields[5], r"[0-9A-Za-z.\-]+", required=False, size=13)
     if version == "08":
-        _text(fields[7], 120, required=False)
+        generic_name = _text(fields[7], 120, required=False)
         _value(fields[8], r"[12]", required=False)
         _value(fields[9], r"[0-9A-Za-z.\-]+", required=False, size=12)
     return {"name": _text(fields[1], 120, required=True),
+            **({"generic_name": generic_name} if version == "08" and generic_name else {}),
             "amount": _value(fields[2], _DECIMAL.pattern, required=required, size=12),
             "unit": _text(fields[3], 12, required=required), "code_type": DRUG_CODE_TYPES[code_type],
             # 種別「コードなし」に値が入った例が付録 1 にある。種別に従い、値は使わない。
@@ -500,13 +501,14 @@ def _parse(document, where):
     if output_class == "2" and patient is None:
         raise TechoError("malformed", rule="patient_required")  # 表 3-8: 患者等から渡すデータでは患者情報が必須
     prescriptions = []
-    for dispensing in dispensings:
+    for dispensing_no, dispensing in enumerate(dispensings, 1):
         for part in dispensing["sections"]:
             if not part["rps"]:
                 continue
             if has_doctor and part["prescriber"] is None:
                 raise TechoError("malformed", rule="prescriber_required")  # 表 3-8 ※3: パターン 1 では全部の処方に医師が要る
-            prescriptions.append({"dispensed_on": dispensing["dispensed_on"], "pharmacy": dispensing["pharmacy"],
+            prescriptions.append({"dispensing_no": dispensing_no,
+                                  "dispensed_on": dispensing["dispensed_on"], "pharmacy": dispensing["pharmacy"],
                                   "institution": dispensing["institution"], "prescriber": part["prescriber"],
                                   "department": part["department"], "rps": part["rps"]})
     return {"version": version, "output_class": output_class, "patient": patient,

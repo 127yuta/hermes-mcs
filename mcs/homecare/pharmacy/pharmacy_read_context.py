@@ -1,0 +1,187 @@
+"""処方の読取元を短時間だけ保持する型。照合に不要な患者欄・保険欄・自由記載の備考を受け取らない。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import re
+import secrets
+from types import MappingProxyType
+
+
+@dataclass(frozen=True, slots=True)
+class Generation:
+    """写真を受ける前から確定まで同じでなければならない版。未保存の設定は版 0。"""
+    patient_version: int
+    enabled_version: int
+    code_version: int
+    institution_code: str | None
+    edition: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class SourceLine:
+    """元の RP・明細・数量。補正した台帳の行と混同せず、書かれていない値を推定しない。"""
+    position: int
+    rp_no: int
+    drug_name: str | None
+    code_type: str
+    drug_code: str | None
+    generic_name: str | None
+    strength: str | None
+    form: str | None
+    amount: str | None
+    amount_basis: str
+    unit: str | None
+    potency: bool | None
+    usage: str | None
+    usage_code_type: str | None
+    usage_code: str | None
+    quantity: int | None
+    quantity_unit: str | None
+    unknown_reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Read:
+    """登録時の照合条件。入力画面に返す辞書や写真と参照を共有しない。"""
+    staff_id: int
+    patient_id: int
+    allowed: frozenset | None
+    scan_id: str
+    generation: Generation
+    read_key: str
+    source_kind: str
+    source_version: str
+    source_position: int
+    dispensing_no: int | None
+    source_issued_on: str | None
+    dispensed_on: str | None
+    patient_match: str
+    source_institution: str | None
+    source_department: str | None
+    source_institution_code: str | None
+    source_lines: tuple[SourceLine, ...]
+    line_rps: tuple[int, ...]  # 画面の RP は処方ごとに 1 から振り直している。
+    usages: tuple[str, ...]
+    mapping_versions: MappingProxyType
+    expires: float
+
+    @property
+    def patient_version(self):
+        return self.generation.patient_version
+
+    @property
+    def edition(self):
+        return self.generation.edition
+
+    @property
+    def institution_code(self):
+        return self.generation.institution_code
+
+    @property
+    def date_basis(self):
+        return date_basis(self.source_kind)
+
+    @property
+    def own_pharmacy(self):
+        # 手帳は、自局と照合された区切りだけが Read になる。
+        return True if self.source_kind == "techo" else None
+
+    def origin(self):
+        """照合済みの処方を保存するサーバー内部の項目。画面や監査の項目とは分ける。"""
+        return {key: getattr(self, key) for key in (
+            "source_kind", "source_version", "date_basis", "source_position", "dispensing_no", "source_issued_on",
+            "dispensed_on", "patient_match", "own_pharmacy", "source_institution", "source_department",
+            "source_institution_code", "source_lines")}
+
+
+def date_basis(kind):
+    return "issued" if kind == "rx" else "dispensed"
+
+
+def institution_code(parsed, rx):
+    if parsed.get("format") == "rx":
+        return parsed["source"]["institution_code"]
+    institution = rx.get("institution") or {}
+    parts = tuple(institution.get(key) for key in ("prefecture", "table", "code"))
+    return "".join(parts) if all(parts) else None
+
+
+def _basis(usage):
+    form, unit, quantity = usage.get("form"), usage.get("unit"), usage.get("quantity")
+    if form == "1" and unit == "日分":
+        return "daily"
+    if form == "3" and unit == "回分":
+        return "single"
+    if form in ("2", "4", "5", "9", "10") and unit == "調剤" and quantity == 1:
+        return "total"
+    return "unknown"
+
+
+def source_lines(parsed, rx, draft):
+    """書かれた値を薬の選択前の位置で保持する。1処方内の位置と元の RP 番号は別々に数える。"""
+    blocks = parsed.get("source", {}).get("rps")
+    lines = []
+    for number, block in enumerate(rx["rps"], 1):
+        usage = block["usage"] or {}
+        original = blocks[number - 1] if blocks else usage
+        basis = _basis({**usage, "quantity": original.get("quantity")})
+        for drug in block["drugs"]:
+            position = len(lines) + 1
+            problems = [check["kind"] for check in draft["checks"]
+                        if (check.get("line") == position or check.get("rp") == number)
+                        and check["kind"] != "instruction" and not (check["kind"] == "usage" and check.get("source"))]
+            if basis == "unknown":
+                problems.append("amount_basis")
+            amount = drug.get("amount")
+            if not amount or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,5})?", amount):
+                amount = None
+                problems.append("amount")
+            lines.append(SourceLine(
+                position=position, rp_no=block.get("rp_no", number), drug_name=drug["name"] or None,
+                code_type=drug["code_type"], drug_code=drug["code"] or None, generic_name=drug.get("generic_name"),
+                strength=None, form=original.get("form"), amount=amount, amount_basis=basis,
+                unit=drug["unit"] or None, potency=drug.get("potency"), usage=usage.get("name") or None,
+                usage_code_type=original.get("code_type"), usage_code=original.get("code"),
+                quantity=original.get("quantity"), quantity_unit=usage.get("unit") or None,
+                unknown_reasons=tuple(dict.fromkeys(problems))))
+    return tuple(lines)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Draft:
+    """入力開始まで再表示できる初期値。毎回別の応答を作り、読取 ID や重複判定を使い回さない。"""
+    key: str
+    read: Read | None
+    shown: str
+    source_ref: str
+    had_prescriber: bool
+
+    @classmethod
+    def prepare(cls, key, read, draft, kind, version, match, rx):
+        # サーバーが作った初期値のうち画面に出す項目だけ。解析結果や患者レコードは丸ごと持たない。
+        record = draft["record"]
+        shown = {"record": {**record, "prescriber": ""} if record is not None else None,
+                 "checks": draft.get("checks", []), "blocked": draft["blocked"],
+                 "dispensed_on": draft.get("dispensed_on"), "source_kind": kind, "source_version": version,
+                 "date_basis": date_basis(kind), "patient": match, "rp_count": len(rx["rps"]),
+                 "line_count": sum(len(block["drugs"]) for block in rx["rps"])}
+        return cls(key, read, json.dumps(shown, ensure_ascii=False, separators=(",", ":")),
+                   secrets.token_urlsafe(24), bool(record and record["prescriber"]))
+
+    def display(self, prescribers):
+        # 医師の氏名もサーバーには残さない。再表示は同じ撮影内の同じ区切りだけを画面で参照できる。
+        draft = json.loads(self.shown)
+        draft.update(source_ref=self.source_ref, restore_prescriber=self.had_prescriber and self.key not in prescribers)
+        if draft["record"] is not None:
+            draft["record"]["prescriber"] = prescribers.get(self.key, "")
+        return draft
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Document:
+    """追加撮影で同じ資料を二度採用しないための識別子と照合済みの区切り。"""
+    digest: str
+    patient: str
+    blocked: str | None
+    drafts: tuple[Draft, ...]

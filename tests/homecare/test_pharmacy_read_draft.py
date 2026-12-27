@@ -45,6 +45,15 @@ def simple(*rps, patient=PATIENT, head="JAHISTC08,1", pharmacy=PHARMACY):
 
 
 @pytest.mark.parametrize("read, ledger, expected", [
+    ({"name": "ごうせい はなこ", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),
+    ({"name": "合成 ■子", "kana": "ゴウセイ ハナコ", "birth_date": "1955-01-01"}, LEDGER, ("unknown", ())),
+    ({"name": "合成 〓子", "birth_date": "1955-01-01"}, {**LEDGER, "name": "合成 〓子"}, ("unknown", ())),
+    ({"name": "合成 □子", "birth_date": "1954"}, LEDGER, ("mismatch", ("birth_date",))),
+    ({"name": "合成 花子", "birth_date": "1955"}, LEDGER, ("unknown", ())),
+    ({"name": "合成 花子", "birth_date": "1955-01"}, LEDGER, ("unknown", ())),
+    ({"name": "合成 花子", "birth_date": "1955-02"}, LEDGER, ("mismatch", ("birth_date",))),
+    ({"name": "合成 花子", "birth_date": "1955-01-02"}, {**LEDGER, "birth_date": "1955-01"}, ("unknown", ())),
+    ({"name": "合成 神子", "birth_date": "1955-01-01"}, {**LEDGER, "name": "合成 神子"}, ("mismatch", ("name",))),
     ({"name": "合成 花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),
     ({"name": "合成　花子", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),  # 全角の空白
     ({"name": "ｺﾞｳｾｲ ﾊﾅｺ", "kana": "", "birth_date": "1955-01-01"}, LEDGER, ("match", ())),  # 外字のため全部カナ

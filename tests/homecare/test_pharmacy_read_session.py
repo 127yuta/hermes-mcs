@@ -6,6 +6,7 @@ from functools import reduce
 import json
 from operator import xor
 from pathlib import Path
+from types import MappingProxyType
 
 import pytest
 
@@ -68,9 +69,12 @@ def world(db, tmp_path, monkeypatch):
 
 
 def _held(usages):
-    return read_session.Read(staff_id=1, patient_id=1, patient_version=1, allowed=None, scan_id="s", read_key="0" * 64,
-                             dispensed_on=None, edition="e", institution_code="",
-                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages), mapping_versions={},
+    return read_session.Read(staff_id=1, patient_id=1, allowed=None, scan_id="s", read_key="0" * 64,
+                             generation=read_session.context.Generation(1, 1, 1, OWN, "e"), patient_match="match",
+                             source_kind="techo", source_version="08", source_position=1, dispensing_no=1,
+                             source_issued_on=None, dispensed_on=None, source_institution=None, source_department=None,
+                             source_institution_code=None, source_lines=(), mapping_versions=MappingProxyType({}),
+                             line_rps=tuple(range(1, len(usages) + 1)), usages=tuple(usages),
                              expires=0.0)
 
 
@@ -318,6 +322,15 @@ def test_maximum_number_of_held_fragments_counts_before_assembly(world, count):
         assert scan(world, [encode(example())])["reason"] == "complete"
 
 
+def test_a_scan_is_refused_as_soon_as_its_minimum_size_exceeds_capacity(world):
+    first = encode([*example(), "911,12345678901234,64,1"])
+    waiting = scan(world, [first])
+    assert waiting["missing"] == [63]
+    impossible = scan(world, [encode(example(date="R061202"))], scan_id=waiting["scan_id"])
+    assert impossible["reason"] == "too_large" and impossible["missing"] == [] and not impossible["drafts"]
+    assert not world["store"]._scans and not world["store"]._reads
+
+
 @pytest.mark.parametrize("count", [59, 60, 61])
 @pytest.mark.parametrize("by_rp", [False, True])
 def test_rp_and_line_limits_are_per_prescription_and_never_crop_a_scan(world, count, by_rp):
@@ -417,6 +430,112 @@ def test_discard_and_sign_out_drop_parts_and_reads(world):
     assert store._scans == {} and store._reads == {}
     assert code_of(lambda: store.read(done["drafts"][0]["read_id"], staff_id=world["clerk"],
                                       patient_id=world["patient"], allowed=None)) == "scan_expired"
+
+
+def test_ten_minutes_close_photography_but_not_registration_and_thirty_minutes_expire_the_read(world):
+    store, clock = world["store"], world["clock"]
+    raw = encode(example())
+    started = scan(world, [raw])
+    scan_id, read_id = started["scan_id"], started["drafts"][0]["read_id"]
+    scope = {"staff_id": world["clerk"], "patient_id": world["patient"], "allowed": None}
+    expires = store.read(read_id, **scope).expires
+    clock.now += 599
+    assert store._scans[scan_id].completed
+    clock.now += 1
+    assert code_of(lambda: scan(world, [raw], scan_id=scan_id)) == "scan_expired"
+    assert store.read(read_id, **scope).expires == expires
+    assert not store._scans[scan_id].completed
+    clock.now = expires - 0.001
+    assert store.read(read_id, **scope).expires == expires
+    clock.now = expires
+    assert code_of(lambda: store.read(read_id, **scope)) == "scan_expired"
+    assert not store._reads and not store._scans
+    waiting = scan(world, [split(example(), 4)[0]])
+    clock.now += 600
+    assert code_of(lambda: scan(world, [raw], scan_id=waiting["scan_id"])) == "scan_expired"
+    assert not store._scans
+
+
+def test_additional_photos_replace_all_ids_and_preserve_the_first_expiry_per_read(world):
+    store, clock = world["store"], world["clock"]
+    raw = encode(example())
+    started = scan(world, [raw])
+    initial, = started["drafts"]
+    scan_id = started["scan_id"]
+    first_expiry = store._reads[initial["read_id"]].expires
+    clock.now += 599
+    first, last = split(example(date="R061202"), 4)
+    pending = scan(world, [first], scan_id=scan_id)
+    assert not store._reads and not pending["drafts"] and pending["missing"] == [1]
+    clock.now += 599
+    result = scan(world, [last], scan_id=scan_id)
+    old, new = result["drafts"]
+    assert result["logical_count"] == 3 and result["prescription_count"] == 2
+    assert initial["read_id"] not in store._reads
+    assert old["source_ref"] == initial["source_ref"] != new["source_ref"]
+    assert old["restore_prescriber"] and not old["record"]["prescriber"] and not new["restore_prescriber"]
+    assert store._reads[old["read_id"]].expires == first_expiry
+    assert store._reads[new["read_id"]].expires == clock.now + 1800
+    again = scan(world, [raw], scan_id=scan_id)
+    assert again["logical_count"] == 3 and not {old["read_id"], new["read_id"]} & store._reads.keys()
+    old, new = again["drafts"]
+    assert store._reads[old["read_id"]].expires == first_expiry
+    clock.now = first_expiry
+    scope = {"staff_id": world["clerk"], "patient_id": world["patient"], "allowed": None}
+    assert code_of(lambda: store.read(old["read_id"], **scope)) == "scan_expired"
+    assert store.read(new["read_id"], **scope).dispensed_on == "2024-12-02"
+    assert code_of(lambda: scan(world, [raw], scan_id=scan_id)) == "scan_expired"
+
+
+def test_a_late_continuation_cannot_revive_expired_initial_values(world):
+    raw = encode(example())
+    scan_id = scan(world, [raw])["scan_id"]
+    for seconds in (590, 590, 590):
+        world["clock"].now += seconds
+        assert scan(world, [raw], scan_id=scan_id)["drafts"]
+    first, last = split(example(date="R061202"), 4)
+    scan(world, [first], scan_id=scan_id)
+    world["clock"].now += 30
+    assert code_of(lambda: scan(world, [last], scan_id=scan_id)) == "scan_expired"
+    assert not world["store"]._reads and not world["store"]._scans
+
+
+@pytest.mark.parametrize("count", [63, 64, 65])
+def test_every_read_must_fit_in_the_shared_capacity_or_none_are_issued(world, count):
+    rows = example()[:6]
+    for number in range(1, count + 1):
+        rows.extend([f"55,合成医{number},,1", *oral_rp(number, name="合成薬", usage="合成用法")])
+    assert len(encode(rows)) < 8192
+    if count > 64:
+        assert code_of(lambda: scan(world, [encode(rows)])) == "scan_limit"
+        assert not world["store"]._reads and not world["store"]._scans
+        assert scan(world, [encode(example())])["reason"] == "complete"
+    else:
+        answer = scan(world, [encode(rows)])
+        assert len(answer["drafts"]) == len(world["store"]._reads) == count
+        if count == 64:
+            assert code_of(lambda: scan(world, [encode(example())], staff=world["admin"])) == "scan_limit"
+            assert set(world["store"]._reads) == {d["read_id"] for d in answer["drafts"]}
+
+
+def test_all_32_reservations_and_the_three_per_operator_are_bounded_and_released(world):
+    from contextlib import ExitStack
+
+    store = world["store"]
+    _, generation = read_session.gate(world["db"], REGISTRY, actor=world["clerk"], patient_id=world["patient"],
+                                      allowed=None)
+
+    def reserve(staff):
+        return store.reserve(None, staff_id=staff, patient_id=world["patient"], allowed=None, generation=generation)
+
+    with ExitStack() as stack:
+        for index in range(32):
+            stack.enter_context(reserve(1 + index // 3))
+            if index == 2:
+                assert code_of(lambda: stack.enter_context(reserve(1))) == "scan_limit"
+        assert len(store._scans) == 32
+        assert code_of(lambda: stack.enter_context(reserve(99))) == "scan_limit"
+    assert not store._scans
 
 
 def test_limits_per_staff_and_overall(world, monkeypatch):

@@ -1800,6 +1800,10 @@ def _write_prescription_scan(db, body, op, ctx):
     return read_session.scan(db, ctx.registry, body, actor=ctx.actor, staff_id=ctx.staff_id, allowed=ctx.allowed)
 
 
+def _write_prescription_scan_start(db, body, op, ctx):
+    return read_session.start(db, ctx.registry, body, staff_id=ctx.staff_id, allowed=ctx.allowed)
+
+
 def _write_prescription_scan_discard(db, body, op, ctx):
     return read_session.discard(body, staff_id=ctx.staff_id)
 
@@ -2004,6 +2008,8 @@ WRITES = {
     # 写真の処理は DB を開かずに済ませてから呼ぶ。片はプロセスの中だけに持ち、何も書かない。
     "prescription.scan": homecare_registry.write(_write_prescription_scan, transactional=False,
                                                  level="nonclinical_write"),
+    "prescription.scan-start": homecare_registry.write(_write_prescription_scan_start, actor="none",
+                                                       transactional=False, idempotent=True, level="nonclinical_write"),
     "prescription.scan-discard": homecare_registry.write(_write_prescription_scan_discard, actor="none",
                                                          transactional=False, idempotent=True,
                                                          level="nonclinical_write"),

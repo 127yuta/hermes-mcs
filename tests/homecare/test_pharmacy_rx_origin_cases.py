@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from copy import deepcopy
+from dataclasses import FrozenInstanceError, fields
 import json
 
 import pytest
@@ -167,6 +168,46 @@ def test_both_photo_orders_preserve_the_single_document_key(counter, name, basel
     assert count(counter) == count(counter, "pharmacy_dispensing_orders") == 0
 
 
+@pytest.mark.parametrize("name", ["paper", "book", "doctors", "encounters", "topical", "divided"])
+def test_read_keeps_only_immutable_source_positions_and_initial_values_until_input(counter, name):
+    case = CASES[name]
+    answer = _scan(counter, case.symbols)
+    scan = session.STORE._scans[answer["scan_id"]]
+    assert not scan.pieces
+    assert not any(hasattr(scan, key) for key in ("image", "symbols", "patient", "raw"))
+    doc, = scan.completed
+    for entry, draft in zip(doc.drafts, answer["drafts"], strict=True):
+        held = session.STORE._reads[draft["read_id"]]
+        assert entry.read is held and entry.display({})["record"]["prescriber"] == ""
+        _private_free(entry.shown)
+        assert not any(value in entry.shown for value in ("合成 花子", "1955-01-01", "ゴウセイ", "合成 医師"))
+        assert not ({"name", "kana", "birth_date", "patient", "prescriber", "insurance", "raw", "image"}
+                    & {field.name for field in fields(held)})
+        with pytest.raises(TypeError):
+            held.mapping_versions["合成"] = 999
+        for position, line in enumerate(held.source_lines, 1):
+            assert line.position == position
+            assert line.rp_no == (held.source_position if name == "doctors" else 1)
+            assert line.amount_basis == ("unknown" if name == "topical" else "daily")
+            assert line.amount == ("10" if name == "topical" else "2")
+            assert line.quantity == (3 if name == "topical" else 14 if case.format == "rx" else 10)
+            with pytest.raises(FrozenInstanceError):
+                line.amount = "999"
+        draft["record"]["lines"][0]["dosage"]["amount"] = "999"
+        assert entry.display({})["record"]["lines"][0]["dosage"]["amount"] != "999"
+
+
+@pytest.mark.parametrize("second", ["no_patient", "book", "paper", "book_mismatch"])
+def test_a_distinct_unverified_document_is_never_bulk_assigned_to_the_patient(counter, second):
+    book = CASES["no_patient"].symbols[0][0]
+    first = _scan(counter, [(book, None)])
+    assert first["drafts"][0]["patient"] == "unknown"
+    symbols = ([(book.replace(b"R081218", b"R081219"), None)] if second == "no_patient" else CASES[second].symbols)
+    answer = _scan(counter, symbols, first["scan_id"])
+    assert answer["blocked"] == ("patient_mismatch" if second == "book_mismatch" else "patient_unverified")
+    assert not answer["drafts"] and not session.STORE._reads and not session.STORE._scans
+
+
 def test_shared_complete_and_waiting_contract(desk):
     expected = json.loads(FIXTURE.read_text(encoding="utf-8"))
     normal = _scan(desk, [(encode(example()), None)])
@@ -179,8 +220,9 @@ def test_shared_complete_and_waiting_contract(desk):
         assert session.token(answer["scan_id"])
         answer["scan_id"] = expected[label]["scan_id"]
         if label == "complete":
-            assert session.token(answer["drafts"][0]["read_id"])
-            answer["drafts"][0]["read_id"] = expected[label]["drafts"][0]["read_id"]
+            for field in ("read_id", "source_ref"):
+                assert session.token(answer["drafts"][0][field])
+                answer["drafts"][0][field] = expected[label]["drafts"][0][field]
         assert answer == expected[label]
 
 
@@ -213,7 +255,8 @@ def test_nested_qr_append_in_a_911_notebook_and_an_unrelated_paper_wait_together
     first, last = CASES["book_split"].symbols
     head, tail = origin.joined(first[0])
     waiting = _scan(counter, [*CASES["paper"].symbols, last, tail])
-    assert waiting["missing"] == [1] and waiting["needs_head"] and waiting["reason"] == "needs_head"
+    assert waiting["missing"] == [] and waiting["missing_unknown"] and waiting["needs_head"]
+    assert waiting["reason"] == "needs_head"
     assert waiting["drafts"] == [] and not session.STORE._reads
     done = _scan(counter, [head], waiting["scan_id"])
     assert done["logical_count"] == 4 and done["prescription_count"] == 2
@@ -224,6 +267,27 @@ def test_nested_qr_append_in_a_911_notebook_and_an_unrelated_paper_wait_together
     assert again["missing"] == [1] and again["reason"] == "missing" and not again["drafts"]
     final = _scan(counter, [last], again["scan_id"])
     assert final["logical_count"] == 4 and len(final["drafts"]) == 2
+
+
+def test_remaining_append_may_itself_supply_the_missing_911_part(counter):
+    first, last = CASES["book_split"].symbols
+    head, tail = origin.joined(first[0])
+    waiting = _scan(counter, [head, last])
+    assert waiting["missing_unknown"] and not waiting["missing"] and not waiting["needs_head"]
+    assert waiting["reason"] == "missing" and not waiting["drafts"] and not session.STORE._reads
+    done = _scan(counter, [tail], waiting["scan_id"])
+    assert not done["missing_unknown"] and len(done["drafts"]) == 1
+    # 紙の処方箋と判別できた連接は、手帳の 911 の片ではない。
+    separate = _scan(counter, [CASES["paper_joined"].symbols[0], last])
+    assert not separate["missing_unknown"] and separate["missing"] == [1, 1]
+
+
+@pytest.mark.parametrize("orphan", ["book_split", "paper"])
+def test_missing_header_does_not_turn_orphaned_records_into_an_ignored_code(counter, orphan):
+    fragment = CASES[orphan].symbols[-1][0].split(b"\r\n", 1)[1]
+    answer = _scan(counter, [*CASES["book"].symbols, (fragment, None)])
+    assert answer["reason"] == "mixed" and answer["ignored"] == 0 and answer["unreadable"] == 1
+    assert not answer["drafts"] and not session.STORE._reads and not session.STORE._scans
 
 
 def test_duplicate_symbols_and_repartitioning_do_not_duplicate_prescriptions(counter):
@@ -295,6 +359,19 @@ def test_one_normal_review_per_prescription_and_saved_history(counter, name):
         before = db.total_changes
         checked = session.verify(db, REGISTRY, read, values, staff_id=counter["clerk"], allowed=None)
         _private_free(checked)
+        assert checked["source_kind"] == draft["source_kind"] == case.format
+        assert checked["source_version"] == draft["source_version"] == case.version
+        assert checked["source_position"] == index and checked["patient_match"] == draft["patient"] == case.patient
+        assert checked["date_basis"] == draft["date_basis"] == ("dispensed" if case.format == "techo" else "issued")
+        assert checked["source_issued_on"] == (None if case.format == "techo" else origin.ISSUED)
+        assert checked["own_pharmacy"] is (True if case.format == "techo" else None)
+        assert checked["source_institution_code"] == "1319100001"
+        assert len(checked["source_lines"]) == draft["line_count"] == len(record["lines"])
+        assert draft["rp_count"] == len(case.shape[index - 1])
+        if case.format == "techo":
+            assert checked["dispensing_no"] == (index if name == "encounters" else 1)
+        else:
+            assert checked["dispensing_no"] is None
         shown = preview(counter, values, read)
         assert db.total_changes == before
         assert shown["header"]["issued_on"] == origin.ISSUED
@@ -304,6 +381,7 @@ def test_one_normal_review_per_prescription_and_saved_history(counter, name):
         reopened, = history["items"]
         visible.extend([shown, saved, history])
         assert reopened["entry_method"] == "read"
+        assert reopened["read_source_kind"] == case.format and reopened["read_source_version"] == case.version
         assert reopened["issued_on"] == origin.ISSUED
         assert reopened["dispensed_on"] == (origin.DISPENSED if case.format == "techo" else None)
         assert _lines(shown["lines"]) == _lines(saved["record"]["lines"]) == _lines(reopened["lines"])
@@ -363,7 +441,8 @@ def test_0047_active_voided_and_manual_rows_survive_upgrade(tmp_path):
         assert _snapshot(db) == before
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
-        effective, voided = session._registered(db, [origin.legacy_key("legacy"), origin.legacy_key("book")])
+        effective, voided = session._registered(db, [origin.legacy_key("legacy"), origin.legacy_key("book")],
+                                                patient_id=ids["patient"])
         assert set(effective) == {origin.legacy_key("legacy")}
         assert effective[origin.legacy_key("legacy")]["shown"]["prescription_id"] == ids["active"]
         assert voided == {origin.legacy_key("book")}

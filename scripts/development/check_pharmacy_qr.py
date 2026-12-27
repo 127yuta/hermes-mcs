@@ -139,10 +139,12 @@ def _answer(kind, codes):
         order = {"institution": {"name": "合成診療所"}, "prescriber": "合成 医師", "department": "合成科",
                  "issued_on": "2026-12-17", "rps": [block], "instructions": [], "prep": []}
         return [{"format": "rx", "version": "11", "prescriptions": [order],
+                 "source": {"institution_code": "1219100003",
+                            "rps": [{"form": "1", "quantity": 8, "code_type": "1", "code": None}]},
                  "patient": {"name": "合成 空", "birth_date": "1998-08-17", "kana": ""}}]
 
     def book(date, hospital, doctor, rps, *, patient=True):
-        order = {"dispensed_on": date, "department": "内科", "prescriber": doctor, "rps": rps,
+        order = {"dispensed_on": date, "dispensing_no": 1, "department": "内科", "prescriber": doctor, "rps": rps,
                  "pharmacy": {"name": "合成薬局 本店", "prefecture": "13", "table": "4", "code": "9000001"},
                  "institution": {"name": hospital, "prefecture": "13", "table": "1", "code": "9100001"}}
         person = {"name": "合成 花子", "birth_date": "1955-01-01", "kana": "ゴウセイ ハナコ"}

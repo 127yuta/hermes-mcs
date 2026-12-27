@@ -165,6 +165,78 @@ def test_the_same_code_cannot_be_registered_twice(desk):
     assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
 
+def test_other_patient_registration_and_release_are_never_identified(desk):
+    rows = example()
+    data = encode([rows[0], *rows[2:]])  # 許容される患者情報の省略。別患者でも同じキーになる。
+    original = register(desk, *reviewed(desk, scanned(desk, data)))["record"]
+    other = patient(desk["db"], desk["pharmacist"], name="合成 次郎", kana="ゴウセイ ジロウ")["patient_id"]
+    other_desk = {**desk, "patient": other}
+    blocked = scanned(other_desk, data)
+    assert blocked["blocked"] == "check_original" and blocked["read_id"] is None and blocked["record"] is None
+    assert blocked["duplicate"] is None and not blocked["voided_before"]
+    write(desk, "prescription.void", {"id": original["prescription_id"], "kind": "entry_error",
+                                       "expected_version": original["version"]}, member=desk["pharmacist"])
+    released = scanned(other_desk, data)
+    assert released["read_id"] and not released["voided_before"] and released["duplicate"] is None
+    assert scanned(desk, data)["voided_before"] is True
+
+
+def test_start_requires_the_signed_in_operator_and_the_exact_current_set_and_allows_replay(desk):
+    rows = example()[:7] + oral_rp(1) + ["55,合成 皮膚科医,皮膚科,1"] + oral_rp(2)
+    photo = {"patient_id": desk["patient"], "symbols": [(encode(rows), None)]}
+    before = desk["db"].total_changes
+    answer = write(desk, "prescription.scan", photo)
+    ids = [d["read_id"] for d in answer["drafts"]]
+    body = {"patient_id": desk["patient"], "scan_id": answer["scan_id"], "read_ids": ids}
+    member = {"staff_id": desk["clerk"], "resident": True, "auth_method": "session"}
+
+    def start(payload, actor_context=member):
+        return homecare_api.write(desk["db"], "pharmacy/prescription.scan-start", payload,
+                                  registry=REGISTRY, allowed=None, actor_context=actor_context)
+
+    with pytest.raises(ValueError, match="actor_required"):
+        start({**body, "actor": desk["clerk"]}, {"resident": False})
+    with pytest.raises(ValueError, match="actor_required"):
+        start({**body, "actor": desk["pharmacist"]})
+    for invalid in (ids[:1], ids[:1] * 2, [*ids, ids[0]], [], ["x" * 32, ids[1]]):
+        with pytest.raises(ValueError, match="scan_expired"):
+            start({**body, "read_ids": invalid})
+    with pytest.raises(ValueError, match="scan_expired"):
+        start(body, {**member, "staff_id": desk["pharmacist"]})
+    assert start(body) == start({**body, "read_ids": ids[::-1]}) == {"ok": True}
+    with pytest.raises(ValueError, match="scan_expired"):
+        write(desk, "prescription.scan", {**photo, "scan_id": body["scan_id"]})
+    assert set(read_session.STORE._reads) == set(ids) and desk["db"].total_changes == before
+
+
+def test_legacy_preview_also_closes_the_scan_to_further_photos(desk):
+    photo = {"patient_id": desk["patient"], "symbols": [(encode(example()), None)]}
+    answer = write(desk, "prescription.scan", photo)
+    values, read = reviewed(desk, answer["drafts"][0])
+    digest = preview(desk, values, read)["digest"]
+    with pytest.raises(ValueError, match="scan_expired"):
+        write(desk, "prescription.scan", {**photo, "scan_id": answer["scan_id"]})
+    assert register(desk, values, read, digest=digest)["record"]["entry_method"] == "read"
+
+
+@pytest.mark.parametrize("setting,away,back", [(read_session.SETTING_ENABLED, False, True),
+                                                (read_session.SETTING_CODE, "1349000002", "1349000001")])
+def test_a_setting_changed_back_cannot_revive_the_read_on_save(desk, setting, away, back):
+    values, read = reviewed(desk, scanned(desk))
+    digest = preview(desk, values, read)["digest"]
+    with transaction(desk["db"]):
+        for version, value in enumerate((away, back), 1):
+            homecare_settings.update_tx(desk["db"], REGISTRY, desk["pharmacist"], [
+                {"key": setting, "value": value, "expected_version": version}],
+                reason="合成の理由", admin=True, resident=True)
+    with pytest.raises(Conflict, match="version_conflict"):
+        register(desk, values, read, digest=digest)
+    with pytest.raises(ValueError, match="scan_expired"):
+        preview(desk, values, read)
+    assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 0
+    assert count(desk, "pharmacy_read_usage_mappings") == 0
+
+
 def test_a_voided_read_can_be_registered_again_but_not_restored_beside_it(desk):
     draft = scanned(desk)
     values, read = reviewed(desk, draft)

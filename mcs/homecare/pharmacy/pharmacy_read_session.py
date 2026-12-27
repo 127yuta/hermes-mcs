@@ -13,13 +13,14 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import replace
 import hashlib
 import itertools
 import re
 import secrets
 import threading
 import time
+from types import MappingProxyType
 
 from homecare_document_contract import ContractError
 import homecare_links
@@ -28,7 +29,10 @@ import homecare_settings
 from homecare_store import Conflict, read_snapshot
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper
+import pharmacy_read_context as context
+from pharmacy_read_context import Read
 import pharmacy_read_draft as read_draft
+from pharmacy_read_sources import registered as _registered
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_rp as rp
@@ -49,48 +53,48 @@ MAX_READS = 64
 # 1 回の撮影で持つ片の数の上限（データの分割数の上限と同じ）。
 MAX_PARTS = techo.MAX_PARTS
 ERRORS = frozenset({"scan_unavailable", "scan_image_invalid", "scan_expired", "scan_limit",
+                    "scan_timeout", "scan_too_many", "scan_too_large",
                     "read_rows", "read_registered"})
 SETTING_ENABLED = "pharmacy.read.enabled"
 SETTING_CODE = "pharmacy.read.institution_code"
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{22,64}")
 _READ_KEYS = frozenset({"id", "row_ids", "excluded"})
-
-
-@dataclass(frozen=True)
-class Read:
-    """初期値 1 件を登録の時に確かめ直す条件。読んだ薬の名前・患者の氏名などは持たない。"""
-    staff_id: int
-    patient_id: int
-    patient_version: int
-    allowed: frozenset | None
-    scan_id: str
-    read_key: str
-    dispensed_on: str | None  # 処方箋のコードには調剤した日が無い
-    edition: str
-    institution_code: str
-    line_rps: tuple          # 下書きの明細ごとの RP 番号（1 から）
-    usages: tuple            # RP ごとの、対応表に覚える鍵にする用法の文字（覚えない文字は空。_memorable）
-    mapping_versions: dict   # その文字 → 撮った時の対応表の行の版
-    expires: float
+_RECORD = re.compile(rb"(?:\A|[\r\n])[ \t]*(?:JAHIS|[0-9]{1,3},)")
 
 
 _ORDER = itertools.count()
 
 
-class _Scan:
-    __slots__ = ("staff_id", "patient_id", "allowed", "pieces", "reads", "busy", "expires", "order")
+class _Reservation:
+    """復号を始めた処理だけが同じ撮影を引き継げる。"""
 
-    def __init__(self, staff_id, patient_id, allowed, now):
-        self.staff_id, self.patient_id, self.allowed = staff_id, patient_id, allowed
-        # 911 の内側が連接でも元の片の数で上限を守る。全組がそろうか、撮影を中止した時点で捨てる。
+    submitted = False
+
+
+class _Scan:
+    __slots__ = ("staff_id", "patient_id", "allowed", "generation", "pieces", "reads", "busy", "expires",
+                 "order", "completed", "fingerprints", "started")
+
+    def __init__(self, staff_id, patient_id, allowed, generation, now):
+        self.staff_id, self.patient_id, self.allowed, self.generation = staff_id, patient_id, allowed, generation
         self.pieces, self.reads, self.busy, self.expires = [], [], False, now + SCAN_SECONDS
+        self.completed, self.fingerprints, self.started = (), frozenset(), False
         self.order = next(_ORDER)
 
     def clear(self):
         self.pieces.clear()
+        self.completed, self.fingerprints = (), frozenset()
 
     def holding(self):
         return bool(self.pieces)
+
+    def start(self):
+        self.started = True
+        self.clear()
+
+    def owns(self, staff_id, patient_id, allowed):
+        return (type(staff_id) is int and type(patient_id) is int
+                and (self.staff_id, self.patient_id, self.allowed) == (staff_id, patient_id, allowed))
 
 
 class Store:
@@ -121,23 +125,47 @@ class Store:
             self._arm()
 
     def _purge(self, now):
-        for key in [key for key, scan in self._scans.items() if scan.expires <= now and not scan.busy]:
-            self._drop_scan(key)
-        for key in [key for key, read in self._reads.items() if read.expires <= now]:
-            del self._reads[key]
+        for key, scan in list(self._scans.items()):
+            for read_id in list(scan.reads):
+                if self._reads[read_id].expires <= now:
+                    scan.reads.remove(read_id)
+                    del self._reads[read_id]
+                    scan.start()  # 先に発行した分を、後から撮った分で復活させない。
+            if scan.started or now >= scan.expires:
+                if scan.reads:
+                    scan.start()  # 10分後も発行済みの ID は元の登録期限まで照合できる。
+                else:
+                    self._drop_scan(key)
+            elif scan.holding() and any(d.read and d.read.expires <= now
+                                       for doc in scan.completed for d in doc.drafts):
+                self._drop_scan(key)
+
+    def _revoke(self, scan):
+        for read_id in scan.reads:
+            self._reads.pop(read_id, None)
+        scan.reads.clear()
 
     def _drop_scan(self, scan_id):
         scan = self._scans.pop(scan_id, None)
         if scan is not None:
             scan.clear()
-            for read_id in scan.reads:
-                self._reads.pop(read_id, None)
+            self._revoke(scan)
+
+    def require_owner(self, scan_id, *, staff_id, patient_id, allowed):
+        """続きの患者を台帳で探す前に、撮影を始めた職員・患者・範囲と照合する。"""
+        with self._lock:
+            self._purge(self._clock())
+            scan = self._scans.get(token(scan_id))
+            scope = None if allowed is None else frozenset(allowed)
+            if scan is None or not scan.owns(staff_id, patient_id, scope):
+                raise ContractError("scan_expired")
 
     @contextmanager
-    def reserve(self, requested, *, staff_id, patient_id, allowed):
-        """復号の前に枠を取り、通常の書込み経路に渡す。受け渡し前の失敗では続きの片を残す。"""
+    def reserve(self, requested, *, staff_id, patient_id, allowed, generation):
+        """復号エラーなら、前の撮影の残り時間を延長せずに戻す。権限失効等で引き渡せなければ破棄する。"""
         scope = None if allowed is None else frozenset(allowed)
-        scan_id, scan = self.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope)
+        scan_id, scan = self.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope,
+                                   generation=generation, reserve=True)
         reservation = scan.busy
         try:
             yield scan_id, reservation
@@ -145,68 +173,86 @@ class Store:
             with self._lock:
                 if self._scans.get(scan_id) is scan and scan.busy is reservation:
                     scan.busy = False
-                    if requested is None:
+                    if requested is None or reservation.submitted:
                         self._drop_scan(scan_id)
 
-    def begin(self, scan_id, *, staff_id, patient_id, allowed, reservation=None):
-        """続きの撮影は同じ職員・患者・範囲のものだけを開く。新しい撮影は職員ごと・全体の数に上限がある。"""
+    def begin(self, scan_id, *, staff_id, patient_id, allowed, generation, reservation=None, reserve=False):
+        """復号の予約、または復号後の引き継ぎ。追加できるのは同一の撮影で入力を始めていない間だけ。"""
         with self._lock:
             now = self._clock()
             self._purge(now)
             if scan_id is not None:
                 scan = self._scans.get(scan_id)
-                if (scan is None or scan.reads
-                        or (scan.staff_id, scan.patient_id, scan.allowed) != (staff_id, patient_id, allowed)):
+                if scan is None or scan.started or not scan.owns(staff_id, patient_id, allowed):
                     raise ContractError("scan_expired")
                 if reservation is not None and scan.busy is not reservation:
                     raise ContractError("scan_expired")
                 if scan.busy and reservation is None:
                     raise ContractError("scan_limit")
-                scan.busy = object()
-                return scan_id, scan
-            own = sorted(((scan.expires, scan.order, key) for key, scan in self._scans.items()
-                          if scan.staff_id == staff_id and not scan.busy))
-            # 画面を閉じて残った撮影は、同じ職員の古いものから捨てる。
-            while own and sum(scan.staff_id == staff_id for scan in self._scans.values()) >= MAX_SCANS_PER_STAFF:
-                self._drop_scan(own.pop(0)[2])
-            if (len(self._scans) >= MAX_SCANS
-                    or sum(scan.staff_id == staff_id for scan in self._scans.values()) >= MAX_SCANS_PER_STAFF):
-                raise ContractError("scan_limit")
-            scan_id = secrets.token_urlsafe(24)
-            scan = _Scan(staff_id, patient_id, allowed, now)
-            scan.busy = object()
-            self._scans[scan_id] = scan
+                if scan.generation != generation:
+                    self._drop_scan(scan_id)
+                    raise Conflict("version_conflict")
+                if not reserve:
+                    self._revoke(scan)
+            else:
+                own = [(scan.expires, scan.order, key) for key, scan in self._scans.items()
+                       if scan.staff_id == staff_id and not scan.busy]
+                if sum(scan.staff_id == staff_id for scan in self._scans.values()) >= MAX_SCANS_PER_STAFF:
+                    if not own:
+                        raise ContractError("scan_limit")
+                    self._drop_scan(min(own)[2])
+                if len(self._scans) >= MAX_SCANS:
+                    raise ContractError("scan_limit")
+                scan_id = secrets.token_urlsafe(24)
+                scan = _Scan(staff_id, patient_id, allowed, generation, now)
+                self._scans[scan_id] = scan
+            scan.busy = _Reservation() if reserve else object()
             self._arm()
             return scan_id, scan
 
-    def finish(self, scan_id, scan, reads=()):
-        """撮影 1 枚の処理の終わり。初期値ができたら片を捨て、確かめ直す条件だけを残す。"""
+    def finish(self, scan_id, scan, reads=(), *, completed=()):
+        """撮影からの復帰。上限・取消・期限を一括確認してから、全処方の ID をまとめて発行する。"""
         with self._lock:
             now = self._clock()
+            self._purge(now)
+            if self._scans.get(scan_id) is not scan or scan.started or any(r.expires <= now for r in reads):
+                self._drop_scan(scan_id)
+                raise ContractError("scan_expired")
             scan.busy = False
             scan.expires = now + SCAN_SECONDS
-            if self._scans.get(scan_id) is not scan:
-                raise ContractError("scan_expired")
-            if reads:
-                scan.clear()
-            ids = []
+            if completed:
+                scan.completed = tuple(completed)
+                scan.fingerprints |= _fingerprints(scan.pieces)
+                scan.pieces.clear()
+            # 追加中で ID が止まっている初期値も、同じ保持上限に含める。
+            waiting = sum(d.read is not None for s in self._scans.values() if not s.reads and s.holding()
+                          for doc in s.completed for d in doc.drafts)
+            if len(self._reads) + len(reads) + waiting > MAX_READS:
+                self._drop_scan(scan_id)
+                raise ContractError("scan_limit")
             for read in reads:
-                if len(self._reads) >= MAX_READS:
-                    self._purge(now)
-                if len(self._reads) >= MAX_READS:
-                    # 確かめ直す条件を持てなければ初期値も出さない。
-                    self._drop_scan(scan_id)
-                    raise ContractError("scan_limit")
                 read_id = secrets.token_urlsafe(24)
                 self._reads[read_id] = read
                 scan.reads.append(read_id)
-                ids.append(read_id)
-            if reads:
-                scan.expires = now + READ_SECONDS
-            elif not scan.holding():
+            if not scan.reads and not scan.holding():
                 self._drop_scan(scan_id)
             self._arm()
-            return ids
+            return list(scan.reads)
+
+    def start(self, scan_id, read_ids, *, staff_id, patient_id, allowed, generation):
+        """画面で入力開始。全件の同じ要求は再送でき、古い撮影や一部の ID だけでは始められない。"""
+        with self._lock:
+            self._purge(self._clock())
+            scan = self._scans.get(scan_id)
+            if (scan is None or not scan.owns(staff_id, patient_id, allowed)
+                    or not scan.reads or Counter(scan.reads) != Counter(read_ids)):
+                raise ContractError("scan_expired")
+            if scan.busy:
+                raise ContractError("scan_limit")
+            if scan.generation != generation:
+                self._drop_scan(scan_id)
+                raise Conflict("version_conflict")
+            scan.start()
 
     def abort(self, scan_id, scan):
         """処理の途中で止まった撮影を捨てる。"""
@@ -230,13 +276,18 @@ class Store:
             for key in [key for key, read in self._reads.items() if read.staff_id == staff_id]:
                 del self._reads[key]
 
-    def read(self, read_id, *, staff_id, patient_id, allowed):
-        """登録・確認で使う条件。ほかの職員・患者・範囲や期限切れは ``scan_expired``。"""
+    def read(self, read_id, *, staff_id, patient_id, allowed, start=False):
+        """登録・確認の入り口でも撮影を締め切る。旧画面からの単票にも同じ制限を適用する。"""
         with self._lock:
             self._purge(self._clock())
             found = self._reads.get(read_id) if isinstance(read_id, str) else None
-            if found is None or (found.staff_id, found.patient_id, found.allowed) != (staff_id, patient_id, allowed):
+            scan = self._scans.get(found.scan_id) if found else None
+            if scan is None or not scan.owns(staff_id, patient_id, allowed):
                 raise ContractError("scan_expired")
+            if scan.busy:
+                raise ContractError("scan_limit")
+            if start:
+                scan.start()
             return found
 
     def consume(self, read_id):
@@ -265,14 +316,28 @@ def enabled(db, registry):
     return homecare_settings.value(db, registry, SETTING_ENABLED) is True
 
 
-def gate(db, registry, *, actor, patient_id):
-    """写真を処理する前と後の両方で通す検査: 有効な職員・患者の台帳・事業所の設定。範囲は呼び出す側が見る。"""
+def gate(db, registry, *, actor, patient_id, allowed, scan_id=None, store=None):
+    """復号前・復号後・入力開始・登録で同じ範囲と保存版を照合する。患者情報は呼び出し中だけ使う。"""
+    registry.module("pharmacy")
     require_actor(db, actor)
+    if scan_id is not None:
+        (STORE if store is None else store).require_owner(scan_id, staff_id=actor, patient_id=patient_id,
+                                                         allowed=allowed)
     if type(patient_id) is not int or patient_id <= 0:
         raise InvalidFields(["patient_id"])
-    if not enabled(db, registry):
+    homecare_links.require_patient_scope(db, patient_id, allowed)
+    settings = homecare_settings.read(db, registry, module="pharmacy")["settings"]
+    enabled, code = settings[SETTING_ENABLED], settings[SETTING_CODE]
+    if enabled["value"] is not True:
         raise ContractError("scan_unavailable")
-    return get(db, "patient", patient_id)
+    patient = get(db, "patient", patient_id)
+    return patient, context.Generation(patient["version"], enabled["version"], code["version"],
+                                       code["value"], master.EDITION)
+
+
+def _fingerprints(pieces):
+    """確定済みの片を撮り直しても重複計上しない。元のバイト列は持たない。"""
+    return frozenset((p.index, p.total, p.parity, hashlib.sha256(p.raw).digest()) for p in pieces)
 
 
 def read_key(document_digest, index):
@@ -294,15 +359,18 @@ def _memorable(text):
     return text if read_mappings.valid_source(text) and master.official_name(text) is None else ""
 
 
-def _read_of(scan_id, scan, parsed, index, draft, patient, code, versions, now):
-    """初期値 1 件を確かめ直す条件。読んだ用法の文字は対応表に覚える時の鍵としてだけ持つ。"""
-    usages = tuple(_memorable((block["usage"] or {}).get("name")) for block in parsed["prescriptions"][index]["rps"])
-    return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, patient_version=patient["version"],
-                allowed=scan.allowed, scan_id=scan_id, read_key=read_key(parsed["digest"], index),
-                dispensed_on=draft["dispensed_on"], edition=master.EDITION, institution_code=code,
+def _read_of(scan_id, scan, parsed, index, draft, match, versions, key, expires):
+    """照合に必要な元行と番号だけを保持し、保険・患者欄と備考本文は受け継がない。"""
+    rx = parsed["prescriptions"][index]
+    usages = tuple(_memorable((block["usage"] or {}).get("name")) for block in rx["rps"])
+    return Read(staff_id=scan.staff_id, patient_id=scan.patient_id, allowed=scan.allowed, generation=scan.generation,
+                scan_id=scan_id, read_key=key, source_kind=parsed.get("format", "techo"), source_version=parsed["version"],
+                source_position=index + 1, dispensing_no=rx.get("dispensing_no"), source_issued_on=rx.get("issued_on"),
+                dispensed_on=draft["dispensed_on"], patient_match=match,
+                source_institution=(rx["institution"] or {}).get("name") or None, source_department=rx["department"] or None,
+                source_institution_code=context.institution_code(parsed, rx), source_lines=context.source_lines(parsed, rx, draft),
                 line_rps=tuple(line["rp_no"] for line in draft["record"]["lines"]), usages=usages,
-                mapping_versions={text: versions.get(text) for text in usages if text},
-                expires=now + READ_SECONDS)
+                mapping_versions=MappingProxyType({text: versions.get(text) for text in usages if text}), expires=expires)
 
 
 def _parts(scan, symbols, result, failures):
@@ -315,7 +383,7 @@ def _parts(scan, symbols, result, failures):
             if piece is None:
                 if techo.is_techo(raw):
                     piece = jahis.Part(raw)
-                elif (not raw or raw.startswith(b"JAHIS")
+                elif (not raw or _RECORD.search(raw)
                       or (append == "unknown" and not raw.startswith((b"https://", b"http://")))):
                     raise jahis.JahisError("malformed")
                 else:
@@ -328,8 +396,8 @@ def _parts(scan, symbols, result, failures):
     # 一緒に撮り直せた片は、以前の写真に頼らず今回の写真だけで照合できる。
     held = {piece: piece for piece in scan.pieces}
     held.update((piece, replace(piece, photo=photo)) for piece in captured)
-    result["logical_count"] = len(held)
-    if len(held) > MAX_PARTS:
+    result["logical_count"] = len(scan.fingerprints | _fingerprints(held))
+    if result["logical_count"] > MAX_PARTS:
         failures["too_large"] += 1
     else:
         scan.pieces[:] = held.values()
@@ -346,6 +414,22 @@ def _failure_reason(failures, has_other):
     return "unreadable" if failures["unreadable"] or failures["encoding"] else "malformed"
 
 
+def _pending(pieces, book_missing):
+    """連接の残りが 911 の 1 片を兼ねる可能性を考慮して、追加が必要な QR の下限を求める。"""
+    linked = {}
+    for piece in pieces:
+        if piece.total > 1:
+            linked.setdefault((piece.parity, piece.total), {})[piece.index] = piece.raw
+    needed = possible_books = 0
+    for (_, total), members in linked.items():
+        if len(members) < total:
+            needed += total - len(members)
+            if jahis.identify(members.get(0)) != "rx":
+                possible_books += 1
+    # 完成した連接 1 組から読める 911 は多くても 1 片。まだ復元していない間は所属を断定しない。
+    return needed + max(0, book_missing - possible_books), bool(book_missing and possible_books)
+
+
 def _documents(scan, result, failures, captured):
     """連接を生バイトで復元してから手帳の 911 を行ごとに組む。全組がそろうまで処方は解析しない。"""
     collected = jahis.collect(scan.pieces)
@@ -358,11 +442,11 @@ def _documents(scan, result, failures, captured):
             if techo.is_techo(raw):
                 part = techo.read_part(raw, limit=techo.MAX_TEXT_BYTES)
                 parts.append(replace(part, photos=photos))
-            elif raw.startswith((b"https://", b"http://")):
+            elif raw.startswith((b"https://", b"http://")) and not _RECORD.search(raw):
                 # 連接の末尾だけでは対象外と分からなかった URL。開かず、保持もしない。
                 result["ignored"] += sum(captured[p] for p in members)
                 scan.pieces[:] = [p for p in scan.pieces if p not in members]
-                result["logical_count"] = len(scan.pieces)
+                result["logical_count"] = len(scan.fingerprints | _fingerprints(scan.pieces))
             else:
                 papers.append((paper.read_lines(raw), len(photos)))
         except jahis.JahisError as error:
@@ -372,14 +456,16 @@ def _documents(scan, result, failures, captured):
     failures["too_large"] += assembled["rejected_too_large"] + len(assembled["rejected_digests"])
     missing = [*assembled["missing"].values(), *collected["missing"].values()]
     needs_head = collected["needs_head"]
-    if (missing or needs_head) and len(scan.pieces) >= MAX_PARTS:
+    needed, unknown = _pending(scan.pieces, sum(assembled["missing"].values()))
+    if not failures.total() and result["logical_count"] + needed > MAX_PARTS:
         failures["too_large"] += 1
     if failures.total():
         result["unreadable"] = failures.total()
         result["reason"] = _failure_reason(failures, missing or needs_head or assembled["documents"] or papers)
         return []
     if missing or needs_head:
-        result.update(missing=missing, needs_head=needs_head, reason="needs_head" if needs_head else "missing")
+        result.update(missing=[] if unknown else missing, missing_unknown=unknown, needs_head=needs_head,
+                      reason="needs_head" if needs_head else "missing")
         return []
     if not (assembled["documents"] or papers):
         result["reason"] = "unrelated" if result["ignored"] else "no_codes"
@@ -452,17 +538,104 @@ def _snapshot(db):
     return nullcontext() if db.in_transaction else read_snapshot(db)
 
 
-def _combined(built):
-    """複数のデータを 1 回で撮ったとき: 1 つでも患者が合わなければ全部を止める。"""
-    order = {"mismatch": 0, "unknown": 1, "match": 2}
-    patient = min((item["patient"] for item in built), key=order.__getitem__, default=None)
-    mismatch = [key for key in ("name", "birth_date") if any(key in item["mismatch"] for item in built)]
-    if patient == "mismatch":
-        return patient, mismatch, "patient_mismatch"
-    blocked = next((item["blocked"] for item in built if item["blocked"]), None)
-    if any(item["drafts"] for item in built):
-        blocked = None
-    return patient, mismatch, blocked
+def _prepare(scan_id, held, item, outcome, versions, expires, prescribers):
+    """1 資料の照合済みの区切り。撮影を追加しても、前の資料の判断や発行期限は変更しない。"""
+    entries = []
+    for index, rx in enumerate(item["prescriptions"]):
+        key = read_key(item["digest"], index)
+        draft = ({"record": None, "blocked": outcome["blocked"]} if outcome["blocked"]
+                 else outcome["drafts"][index])
+        read = None
+        if draft["record"] is not None:
+            prescribers[key] = draft["record"]["prescriber"]
+            if item["photo_count"] > 1:
+                draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
+            read = _read_of(scan_id, held, item, index, draft, outcome["patient"], versions, key, expires)
+        entries.append(context.Draft.prepare(key, read, draft, item.get("format", "techo"), item["version"],
+                                             outcome["patient"], rx))
+    return context.Document(item["digest"], outcome["patient"], outcome["blocked"], tuple(entries))
+
+
+def _combine(held, built, result):
+    """患者の明示的な不一致を優先。未照合の資料は他の資料があれば一括採用しない。"""
+    matches = [doc.patient for doc in held.completed] + [outcome["patient"] for outcome in built]
+    blocked = None
+    if "mismatch" in matches:
+        result["patient"] = "mismatch"
+        result["mismatch"] = [key for key in ("name", "birth_date") if any(key in it["mismatch"] for it in built)]
+        blocked = "patient_mismatch"
+    elif "unknown" in matches:
+        result["patient"] = "unknown"
+        if len(matches) > 1:
+            blocked = "patient_unverified"
+    else:
+        result["patient"] = "match"
+    if not blocked and not held.completed and not any(it["drafts"] for it in built):
+        blocked = next((it["blocked"] for it in built if it["blocked"]), None)
+    if blocked:
+        result.update(reason=blocked, blocked=blocked, prescription_count=0, rp_count=0, line_count=0)
+        return False
+    return True
+
+
+def _responses(db, patient_id, completed, result, prescribers):
+    """既存の登録と候補の重なりは追加撮影のたびに引き直す。別患者の有効な登録の存在は開示しない。"""
+    entries = [entry for doc in completed for entry in doc.drafts]
+    registered, voided = _registered(db, [entry.key for entry in entries], patient_id=patient_id)
+    reads, drafts = [], []
+    for entry in entries:
+        draft = entry.display(prescribers)
+        record, done = draft["record"], registered.get(entry.key)
+        draft.update(read_id=None, duplicate=None, voided_before=False)
+        if record is not None and done is not None:
+            own = done["patient_id"] == patient_id
+            draft.update(record=None, checks=[], dispensed_on=None, restore_prescriber=False,
+                         blocked="already_registered" if own else "check_original",
+                         duplicate=done["shown"] if own else None)
+        elif record is not None:
+            reads.append(entry.read)
+            draft["voided_before"] = entry.key in voided
+            draft["duplicate"] = prescriptions.duplicate(db, patient_id, record["institution"], record["department"],
+                                                         record["issued_on"], record["lines"])
+        drafts.append(draft)
+    result.update(reason="complete", prescription_count=len(drafts), rp_count=sum(d["rp_count"] for d in drafts),
+                  line_count=sum(d["line_count"] for d in drafts), drafts=drafts)
+    return reads
+
+
+def _complete(db, registry, scan_id, held, parsed, result, store):
+    # 完了済みの同じ紙を撮り直した場合も、初回の発行時刻と元行を保つ。
+    existing = {doc.digest for doc in held.completed}
+    parsed = [item for item in parsed if item["digest"] not in existing]
+    known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
+    queries = [read_draft.candidate_queries(item) for item in parsed]
+    candidates = _candidate_lookup(set().union(*(codes for codes, _ in queries)),
+                                   set().union(*(names for _, names in queries)))
+    excluded = products.excluded_medicines()
+    texts = {(block["usage"] or {}).get("name") or "" for item in parsed for rx in item["prescriptions"]
+             for block in rx["rps"]} - {""}
+    with _snapshot(db):
+        patient, generation = gate(db, registry, actor=held.staff_id, patient_id=held.patient_id, allowed=held.allowed)
+        if generation != held.generation:
+            raise Conflict("version_conflict")
+        mappings, versions = read_mappings.for_scan(db, texts)
+        built = [paper.build(item, patient, known, mappings, excluded, candidates) if item.get("format") == "rx"
+                 else read_draft.build(item, patient, generation.institution_code, known, mappings, excluded, candidates)
+                 for item in parsed]
+        if not _combine(held, built, result):
+            held.clear()
+            store.finish(scan_id, held)
+            return result
+        expires = store.now() + READ_SECONDS
+        prescribers = {}
+        completed = (*held.completed, *(_prepare(scan_id, held, item, outcome, versions, expires, prescribers)
+                                        for item, outcome in zip(parsed, built)))
+        reads = _responses(db, held.patient_id, completed, result, prescribers)
+        ids = iter(store.finish(scan_id, held, reads, completed=completed))
+        for draft in result["drafts"]:
+            if draft["record"] is not None:
+                draft["read_id"] = next(ids)
+        return result
 
 
 def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
@@ -471,7 +644,7 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
     ``body`` は {``patient_id``, ``scan_id``（続きのとき）, ``symbols``: [(バイト列, 構造的連接)], ``unreadable``}。
     ``symbols`` は写真の読み取り器の結果で、JSON の要求からは作れない。片がそろうまで ``drafts`` は空。"""
     store = STORE if store is None else store
-    if type(staff_id) is not int or staff_id != actor:
+    if type(staff_id) is not int or type(actor) is not int or staff_id != actor:
         raise ValueError("actor_required")
     symbols = _symbols(body.get("symbols"))
     unreadable = body.get("unreadable", 0)
@@ -481,88 +654,25 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
     if requested is not None and token(requested) is None:
         raise ContractError("scan_expired")
     patient_id = body.get("patient_id")
-    with _snapshot(db):
-        gate(db, registry, actor=actor, patient_id=patient_id)
     scope = None if allowed is None else frozenset(allowed)
+    with _snapshot(db):
+        _, generation = gate(db, registry, actor=actor, patient_id=patient_id, allowed=scope,
+                             scan_id=requested, store=store)
     scan_id, held = store.begin(requested, staff_id=staff_id, patient_id=patient_id, allowed=scope,
-                                reservation=body.get("_reservation"))
+                                generation=generation, reservation=body.get("_reservation"))
     try:
-        result = {"scan_id": scan_id, "missing": [], "needs_head": False, "ignored": 0, "unreadable": 0,
+        result = {"scan_id": scan_id, "missing": [], "missing_unknown": False, "needs_head": False,
+                  "ignored": 0, "unreadable": 0,
                   "detected": len(symbols) + unreadable, "logical_count": 0, "prescription_count": 0,
                   "rp_count": 0, "line_count": 0, "blocked": None, "patient": None, "mismatch": [], "drafts": []}
         failures = Counter(unreadable=unreadable)
         captured = _parts(held, symbols, result, failures)
         parsed = _documents(held, result, failures, captured)
-        if not parsed:
-            if not (result["missing"] or result["needs_head"]):
-                held.clear()
-            store.finish(scan_id, held)
-            return result
-        known = products._lookup(set().union(*(read_draft.receipt_codes(item) for item in parsed)))
-        queries = [read_draft.candidate_queries(item) for item in parsed]
-        candidates = _candidate_lookup(set().union(*(codes for codes, _ in queries)),
-                                       set().union(*(names for _, names in queries)))
-        excluded = products.excluded_medicines()
-        texts = {(block["usage"] or {}).get("name") or "" for item in parsed for rx in item["prescriptions"]
-                 for block in rx["rps"]} - {""}
-        with _snapshot(db):
-            # 写真を処理している間に変わった設定・患者・対応表で作り直す（処理の間は DB を開いていない）。
-            # 起動の範囲も同じ一続きの中で確かめ直す（処理の間に患者の結び付けが外れたら何も返さない）。
-            patient = gate(db, registry, actor=actor, patient_id=patient_id)
-            homecare_links.require_patient_scope(db, patient_id, scope)
-            code = homecare_settings.value(db, registry, SETTING_CODE)
-            mappings, versions = read_mappings.for_scan(db, texts)
-            built = [paper.build(item, patient, known, mappings, excluded, candidates) if item.get("format") == "rx"
-                     else read_draft.build(item, patient, code, known, mappings, excluded, candidates)
-                     for item in parsed]
-            registered, voided = _registered(db, [read_key(item["digest"], index) for item in parsed
-                                                  for index in range(len(item["prescriptions"]))])
-            duplicates = {}
-            for item, outcome in zip(parsed, built):
-                for index, draft in enumerate(outcome["drafts"]):
-                    key = read_key(item["digest"], index)
-                    if draft["record"] is not None and key not in registered:
-                        record = draft["record"]
-                        duplicates[key] = prescriptions.duplicate(db, patient_id, record["institution"],
-                                                                  record["department"], record["issued_on"],
-                                                                  record["lines"])
-        result["patient"], result["mismatch"], result["blocked"] = _combined(built)
-        reads, drafts = [], []
-        if result["blocked"]:
-            result["reason"] = result["blocked"]
-            if result["blocked"] == "patient_mismatch":
-                result.update(prescription_count=0, rp_count=0, line_count=0)
-        else:
-            now = store.now()
-            for item, outcome in zip(parsed, built):
-                if outcome["blocked"]:
-                    # 資料そのものの破損とは別に、自局の処方として扱えない区切りを示す。
-                    outcome["drafts"] = [{"record": None, "blocked": outcome["blocked"]} for _ in item["prescriptions"]]
-                for index, draft in enumerate(outcome["drafts"]):
-                    key = read_key(item["digest"], index)
-                    if draft["record"] is None or key in registered:
-                        # 同じコードの同じ処方は 1 度だけ登録できる。別の患者の登録の番号は見せない。
-                        done = registered.get(key)
-                        drafts.append({"read_id": None, "record": None, "dispensed_on": None, "checks": [],
-                                       "blocked": draft["blocked"] or "already_registered",
-                                       "duplicate": done["shown"] if done and done["patient_id"] == patient_id
-                                       else None, "voided_before": False})
-                        continue
-                    # パリティが合っても、別の紙の片が混じっていないとは限らない。
-                    if item["photo_count"] > 1:
-                        draft["checks"].append({"kind": "same_paper", "count": item["photo_count"]})
-                    reads.append(_read_of(scan_id, held, item, index, draft, patient, code, versions, now))
-                    drafts.append({"read_id": None, "record": draft["record"], "dispensed_on": draft["dispensed_on"],
-                                   "checks": draft["checks"], "blocked": None, "duplicate": duplicates[key],
-                                   "voided_before": key in voided})
-        # そろったデータは初期値にしたので、片はここで捨てる（止めたときも撮り直しから）。
-        held.clear()
-        ids = store.finish(scan_id, held, reads)
-        ids = iter(ids)
-        for draft in drafts:
-            if draft["record"] is not None:
-                draft["read_id"] = next(ids)
-        result["drafts"] = drafts
+        if parsed or (held.completed and result["reason"] in ("no_codes", "unrelated")):
+            return _complete(db, registry, scan_id, held, parsed, result, store)
+        if not (result["missing"] or result["missing_unknown"] or result["needs_head"]):
+            held.clear()
+        store.finish(scan_id, held)
         return result
     except BaseException:
         # 途中で止まった撮影は片ごと捨てる。理由の符号は呼び出す側へそのまま返す。
@@ -570,18 +680,23 @@ def scan(db, registry, body, *, actor, staff_id, allowed, store=None):
         raise
 
 
-def _registered(db, keys):
-    """（読み取りの鍵 → 取り消していない登録済みの処方, 取り消した処方だけがある鍵）。
-
-    取り消した処方（誤った登録）は、同じコードで登録し直せる。画面はその旨を知らせる。"""
-    if not keys:
-        return {}, set()
-    rows = db.execute("SELECT read_key, patient_id, prescription_id, issued_on, voided_at FROM pharmacy_prescriptions "
-                      f"WHERE read_key IN ({','.join('?' * len(keys))})", keys).fetchall()
-    effective = {row["read_key"]: {"patient_id": row["patient_id"],
-                                   "shown": {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}}
-                 for row in rows if row["voided_at"] is None}
-    return effective, {row["read_key"] for row in rows if row["voided_at"] is not None} - set(effective)
+def start(db, registry, body, *, staff_id, allowed, store=None):
+    """入力に渡す撮影全体を固定する。登録確認の操作は増やさず、結果は何度でも照会できる。"""
+    store = STORE if store is None else store
+    actor = body.get("actor", staff_id)
+    if type(staff_id) is not int or type(actor) is not int or actor != staff_id:
+        raise ValueError("actor_required")
+    if set(body) - {"actor", "patient_id", "scan_id", "read_ids"}:
+        raise InvalidFields(["read"])
+    patient_id, scan_id, ids = body.get("patient_id"), token(body.get("scan_id")), body.get("read_ids")
+    if not scan_id or not isinstance(ids, list) or not 1 <= len(ids) <= MAX_READS or not all(map(token, ids)):
+        raise ContractError("scan_expired")
+    scope = None if allowed is None else frozenset(allowed)
+    with _snapshot(db):
+        _, generation = gate(db, registry, actor=staff_id, patient_id=patient_id, allowed=scope,
+                             scan_id=scan_id, store=store)
+        store.start(scan_id, ids, staff_id=staff_id, patient_id=patient_id, allowed=scope, generation=generation)
+    return {"ok": True}
 
 
 def _int_list(value, limit):
@@ -627,11 +742,15 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     if not isinstance(read, dict) or set(read) - _READ_KEYS or not isinstance(values, dict):
         raise InvalidFields(["read"])
     scope = None if allowed is None else frozenset(allowed)
-    held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"), allowed=scope)
-    patient = gate(db, registry, actor=staff_id, patient_id=held.patient_id)
-    if (patient["version"] != held.patient_version or master.EDITION != held.edition
-            or homecare_settings.value(db, registry, SETTING_CODE) != held.institution_code):
-        raise Conflict("version_conflict")
+    held = store.read(token(read.get("id")), staff_id=staff_id, patient_id=values.get("patient_id"),
+                      allowed=scope, start=True)
+    try:
+        _, generation = gate(db, registry, actor=staff_id, patient_id=held.patient_id, allowed=scope)
+        if generation != held.generation:
+            raise Conflict("version_conflict")
+    except ValueError:
+        store.discard(held.scan_id, staff_id=staff_id)
+        raise
     lines, row_ids = values.get("lines"), read.get("row_ids")
     excluded = read.get("excluded", [])
     _require_rows(held, lines, row_ids, excluded)
@@ -645,8 +764,7 @@ def verify(db, registry, read, values, *, staff_id, allowed, store=None):
     terms = {"row_ids": row_ids, "excluded": sorted(excluded), "dispensed_on": held.dispensed_on,
              # 同じ確認の内容でも、別の初期値（別のコード・処方）の確認として使い回させない。
              "read_key": held.read_key}
-    return {"id": read["id"], "terms": terms, "dispensed_on": held.dispensed_on, "read_key": held.read_key,
-            "remember": remember}
+    return {"id": read["id"], "terms": terms, **held.origin(), "read_key": held.read_key, "remember": remember}
 
 
 def consume(read_id, *, store=None):

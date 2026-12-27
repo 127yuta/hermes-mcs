@@ -75,12 +75,18 @@ def _same_name(read, ledger):
     """漢字の氏名が両方にあれば漢字だけで比べる。どちらかがカナだけ（表 3-10: 外字を含む氏名は全部カナで記録
     する）なら、カナ同士で比べる。比べる値が無ければ None。"""
     read_name, ledger_name = read.get("name") or "", ledger.get("name") or ""
+    # 代用記号に当たる文字は比較できない。別の照合項目（生年月日等）の矛盾は引き続き調べる。
+    if any(c in "■□〓�" for text in (read_name, ledger_name) for c in text):
+        return None
     if read_name and ledger_name and not _kana_only(read_name) and not _kana_only(ledger_name):
-        return _name_key(read_name) == _name_key(ledger_name)
+        # 薬名用の NFKC は一部の互換漢字を同字にしてしまう。漢字は異体字を保って空白だけを除く。
+        return "".join(read_name.split()) == "".join(ledger_name.split())
     # 読んだ側・台帳の側のカナ（氏名がカナだけならそれも）が、どれも同じときだけ合う。どれかが違えば合わない
     # （氏名とカナの欄が食い違うデータを、どちらかが合えばよいとは扱わない）。
     read_kana = {_name_key(read.get("kana")), _name_key(read_name) if _kana_only(read_name) else ""} - {""}
     ledger_kana = {_name_key(ledger.get("kana")), _name_key(ledger_name) if _kana_only(ledger_name) else ""} - {""}
+    if any(c in "■□〓�" for text in read_kana | ledger_kana for c in text):
+        return None
     return len(read_kana | ledger_kana) == 1 if read_kana and ledger_kana else None
 
 
@@ -95,9 +101,11 @@ def patient_match(read, ledger) -> tuple:
     results = {"name": _same_name(read, ledger)}
     if read.get("birth_date") and ledger.get("birth_date"):
         birth = read["birth_date"]
-        if not ledger["birth_date"].startswith(birth):
+        known = ledger["birth_date"]
+        width = min(len(known), len(birth))
+        if birth[:width] != known[:width]:
             results["birth_date"] = False
-        elif len(birth) == 10:
+        elif width == 10:
             results["birth_date"] = True
     differs = tuple(key for key, same in results.items() if same is False)
     if differs:
