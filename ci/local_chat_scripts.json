@@ -9185,6 +9185,7 @@
     ],
     "editor_drafts.js": [
      "bindEditorDraft",
+     "draftDigest",
      "retireEditorDraft"
     ],
     "record_forms.js": [
