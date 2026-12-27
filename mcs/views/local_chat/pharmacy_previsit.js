@@ -361,7 +361,7 @@ function previsitCarry(patientId, sheet, reload) {
   if (source) {
     const time = source.actual_start_time ? "実開始 " + source.actual_start_time :
       source.start_time ? "予定 " + source.start_time : "時刻未登録";
-    follow.append(el("p", [dayLabel(source.visit_date), time, kindLabel(source.visit_kind), VISIT_STATUS[source.visit_status],
+    follow.append(el("p", ["訪問日 " + dayLabel(source.visit_date), time, kindLabel(source.visit_kind), VISIT_STATUS[source.visit_status],
       source.staff_name && "担当 " + source.staff_name].filter(Boolean).join(" ・ "), "hc-quiet"));
     if (source.order_uncertain) follow.append(el("p", "同日の訪問が複数あり、実施順は未確認です。", "hc-caution"));
     if (carry.items.length) follow.append(kv(carry.items.map(item =>

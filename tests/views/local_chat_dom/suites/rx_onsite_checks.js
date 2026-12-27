@@ -32,6 +32,12 @@ async function group() {
     const first = node.querySelector("details");
     first.open = true;
     first.ontoggle();
+    assert.match(content(first.querySelector("summary")), /寝室の予備袋.*現物.*場所の確認/s);
+    assert.match(content(first), /観察.*2026-11-05.*確認済みにはなりません/s);
+    const mode = first.querySelector('[name="action"]');
+    mode.value = "checked";
+    mode.onchange();
+    assert.match(content(first), /下書きは未登録/);
     assert.equal(first.querySelector("input").disabled, true);
     assert.equal(calls.length, 1);
   });
@@ -68,11 +74,13 @@ async function reverseOrder() {
 
 async function partialReply() {
   await withVisit(async ({node, data}) => {
-    const item = {...data.items[0], revision: "d", phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
+    const item = {...data.items[0], revision: "d", reply: {status: "sent", candidates: {state: "ok", count: 1}}, phone: {valid: true, answer_kind: "partial", memo: "寝室だけ",
       recipient_name: "合成 家族", contacted_at: "2026-12-01T12:00"}};
     sandbox.api = async () => ({...data, items: [item]});
     await node.resumeChecks();
     assert.match(content(node), /一部の回答.*寝室だけ.*未確認/);
+    assert.match(content(node.querySelector("summary")), /照会の回答は未登録/);
+    assert.match(content(node), /未採用の回答候補 1件/);
     const first = node.querySelector("details");
     first.open = true;
     first.ontoggle();
@@ -80,11 +88,13 @@ async function partialReply() {
     note.value = "手入力の残り";
     const form = first.querySelector("form");
     form.dispatchEvent(new sandbox.Event("input"));
-    sandbox.api = async () => ({...data, items: [{...item, revision: "e", phone: {valid: false}}]});
+    sandbox.api = async () => ({...data, items: [{...item, revision: "e", phone: {valid: false},
+      reply: {status: "sent", answered_at: "2026-12-01", answer_source: "合成", answer: "返答あり"}}]});
     await node.resumeChecks();
     assert.equal(note.value, "手入力の残り");
     assert.match(content(node), /失効しました/);
-    assert.doesNotMatch(content(node), /寝室だけ/);
+    assert.doesNotMatch(content(node), /寝室だけ|照会の回答は未登録/);
+    assert.match(content(node), /返答あり.*今回の確認は別に記録/);
     sandbox.trackEditor(form, false);
   });
 }
@@ -239,6 +249,13 @@ async function previsitCount() {
       await ready;
       await settle();
       assert.match(content(box), /合成の元の用件/);
+      const sourceLink = panel.querySelectorAll("button").find(button => button.textContent === "元の申し送りと履歴");
+      sourceLink.onclick();
+      const back = box.querySelector(".onsite-return");
+      assert.equal(document.activeElement, back);
+      back.onclick();
+      assert.equal(document.activeElement, sourceLink);
+      assert.equal(box.querySelector(".onsite-return"), null);
       await panel.resumeChecks();
       assert.equal(reads, 1, "unchanged list does not trigger another request");
       source.state = "checked";

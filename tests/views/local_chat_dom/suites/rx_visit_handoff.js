@@ -45,6 +45,23 @@ async function reading() {
   });
 }
 
+async function priority() {
+  await scenario(async ({box, open, handoff, data, calls}) => {
+    handoff.changes = [{comparison: "same", label: "夕食後の介助", day: "2026-12-11"},
+      {comparison: "changed", label: "朝の準備", reason: "担当が変更", day: "2026-12-12"},
+      {comparison: "unconfirmed", label: "昼の介助", day: ""}];
+    handoff.wishes = [{subject: "patient", speaker: "patient", observed_on: "2026-12-03", quote: "自分で準備"}];
+    handoff.problems.items = [{title: "準備の支援", started_on: "2026-11"}];
+    data.items.push({source: "carryover", id: "7", key: "check", revision: "1", title: "予備の確認",
+      day: "2026-12-11", methods: ["present"], reason: "同席の家族に聞く"});
+    await open();
+    assert.match(content(box), /朝の準備.*変化あり.*対象日 2026-12-12.*担当が変更.*昼の介助.*未確認.*対象日 不明.*普段と同じ.*夕食後の介助/s);
+    assert.match(content(box), /予備の確認.*同席の家族に聞く.*発言日 2026-12-03.*自分で準備.*開始 2026-11/s);
+    assert.equal(calls.length, 1);
+    assert.equal(box.querySelector("form"), null);
+  });
+}
+
 async function revoked() {
   await scenario(async ({box, hc, visit, open, data}) => {
     let answer;
@@ -61,6 +78,7 @@ async function revoked() {
 }
 
 module.exports = [
+  whenPharmacy(collected("handoff prioritizes changes and labels dates without extra reads", priority)),
   whenPharmacy(collected("handoff uses one selected visit with distinct carrying and use", reading)),
   whenPharmacy(collected("handoff ignores a response after reassignment", revoked)),
 ];
