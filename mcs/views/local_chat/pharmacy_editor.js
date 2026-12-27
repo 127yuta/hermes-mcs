@@ -53,6 +53,8 @@ function rxSafetyBand(form, patientId, initial) {
 function rxSourceLabel(source) {return [source.name, source.department].filter(Boolean).join(" ・ ");}
 function rxSourcePicker(form, patientId) {
   const area = el("div", null, "rx-source-picker", {hidden: true});
+  // Only the applied institution and department belong to the draft, not this late-arriving picker.
+  area.dataset.noDraft = "true";
   const load = async () => {
     try {
       const data = await api("hc/pharmacy/sources", {patient: patientId, purpose: "entry"});

@@ -765,7 +765,8 @@ async function checkEditorDraftComposition() {
   document.body.append(form);
   const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
   try {
-    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, patient: 7, csrf: "synthetic", scope: "all"});
+    Object.assign(hc, {enabled: true, readOnly: false, actor: 1, patient: 7, csrf: "synthetic", scope: "all",
+      meta: {...hc.meta, write_level: "nonclinical_write"}});
     Object.assign(sandbox, {AbortController, TextEncoder, crypto: {subtle: {digest: async () => new Uint8Array(32)}},
       csrfPost: async (path, body) => {
         calls.push({path, ...body});
@@ -793,9 +794,14 @@ async function checkEditorDraftComposition() {
     emit("compositionend");
     await runTimers();
     assert.equal(calls.length, 2);
-    assert.deepEqual(calls[1], {path: "api/hc/editor-draft", actor: 1, key: calls[0].key, op: "save",
+    assert.deepEqual(calls[1], {path: "api/hc/editor-draft", actor: 1, key: calls[0].key, op: "save", write_level: "nonclinical_write",
       version: "a".repeat(64), value: JSON.stringify([[0, field.value]])});
     assert.match(content(form), /一時保存済み（未登録）/);
+    hc.meta.write_level = "read_only";
+    field.value = "権限変更後";
+    emit("input");
+    await runTimers();
+    assert.equal(calls.length, 2);
   } finally {
     form.remove();
     globalThis.connectByParent = initialConnect;

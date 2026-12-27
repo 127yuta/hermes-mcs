@@ -710,6 +710,9 @@
     "boot.js": [
      "livePostSearch"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "guardForm",
      "hasEditors",
@@ -1328,6 +1331,10 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft",
+     "clearEditorDraft"
+    ],
     "record_forms.js": [
      "canWriteNonclinical",
      "staffOptionLabel",
@@ -1685,6 +1692,9 @@
      "channelIds",
      "hashParams"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "directoryResults",
@@ -1788,6 +1798,9 @@
      "channelIds",
      "mcsIds"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "field",
      "formProblems",
@@ -1841,6 +1854,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "field",
@@ -1955,6 +1971,9 @@
     "app.js": [
      "api",
      "focusReadingStart"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -2207,6 +2226,9 @@
      "scopeParams",
      "timelineMatches"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
      "VISIT_ACTUAL_SPEC",
@@ -2317,6 +2339,9 @@
      "scopeParams",
      "state"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
@@ -2415,6 +2440,9 @@
      "chip",
      "el",
      "readProblem"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "directoryKey",
@@ -2549,6 +2577,9 @@
      "ITEM_KIND_LABELS",
      "itemKindLabel"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "field",
@@ -2620,6 +2651,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "field",
@@ -2763,6 +2797,9 @@
      "scopeParams",
      "shell"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "directoryResults",
@@ -2842,6 +2879,10 @@
      "closeDetail",
      "scopeParams",
      "shell"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft",
+     "clearEditorDraft"
     ],
     "record_forms.js": [
      "leaveEditors",
@@ -3406,6 +3447,9 @@
      "opsPost",
      "syncStampControls"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "changedField",
      "formProblems",
@@ -3561,6 +3605,9 @@
      "api",
      "scopeParams"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "guardForm",
@@ -3713,6 +3760,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "field",
@@ -3786,6 +3836,9 @@
      "reviewAction",
      "sectionRuntime"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "guardForm",
      "leaveEditors"
@@ -3850,6 +3903,9 @@
     ],
     "app.js": [
      "focusReadingStart"
+    ],
+    "editor_drafts.js": [
+     "clearEditorDraft"
     ],
     "record_forms.js": [
      "editingControls",
@@ -4060,6 +4116,9 @@
     ],
     "panels.js": [
      "revealTab"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
@@ -4761,6 +4820,9 @@
      "requestErrors",
      "runOpsCommand"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canWriteNonclinical",
      "field",
@@ -4824,6 +4886,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -5047,6 +5112,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "field",
@@ -5323,6 +5391,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
@@ -5445,6 +5516,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canWriteNonclinical",
      "formProblems",
@@ -5464,6 +5538,7 @@
      "documentIsVersion",
      "documentPaper",
      "documentPaperTitle",
+     "documentRecipientKey",
      "documentRecipientText"
     ],
     "document_editor.js": [
@@ -5800,6 +5875,10 @@
      "api",
      "shell"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft",
+     "clearEditorDraft"
+    ],
     "record_forms.js": [
      "guardForm",
      "leaveEditors",
@@ -5967,6 +6046,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canWriteNonclinical",
      "guardForm",
@@ -6116,6 +6198,9 @@
      "focusReadingStart",
      "scopeParams"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
      "afterSave",
@@ -6229,6 +6314,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "canWriteNonclinical",
@@ -6580,6 +6668,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canWriteNonclinical",
      "directoryKey",
@@ -6863,6 +6954,9 @@
      "fail",
      "postTime"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "field",
      "formProblems",
@@ -6953,6 +7047,9 @@
     "app.js": [
      "api",
      "scopeParams"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "field",
@@ -7200,6 +7297,9 @@
     "app.js": [
      "patientApi"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "field",
      "formValues",
@@ -7350,6 +7450,9 @@
     "panels.js": [
      "shownCount"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canConfirmClinical",
      "field",
@@ -7423,6 +7526,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "guardForm",
      "hasEditors"
@@ -7483,6 +7589,9 @@
      "el",
      "postTime",
      "sectionRuntime"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "guardForm",
@@ -7784,6 +7893,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
      "canChangeDoneVisit",
@@ -7921,6 +8033,9 @@
      "patientApi",
      "scopeParams"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
@@ -8041,6 +8156,9 @@
     "app.js": [
      "api"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
+    ],
     "record_forms.js": [
      "canConfirmClinical",
      "canWriteNonclinical",
@@ -8125,6 +8243,9 @@
     ],
     "app.js": [
      "api"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "canConfirmClinical",
@@ -8505,6 +8626,9 @@
      "api",
      "listContinuation",
      "shell"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "canConfirmClinical",
@@ -8891,6 +9015,10 @@
      "recordError",
      "recordToday"
     ],
+    "editor_drafts.js": [
+     "bindEditorDraft",
+     "clearEditorDraft"
+    ],
     "record_forms.js": [
      "directoryKey",
      "guardForm",
@@ -8969,6 +9097,7 @@
     "cancelCollabEdit",
     "clearCollabTab",
     "collabChanged",
+    "collabDraftTarget",
     "collabListReads",
     "collabReactionPeople",
     "collabRecordLinks",
@@ -9032,6 +9161,9 @@
      "scroller",
      "shell",
      "stampPeoplePreview"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",
@@ -9169,6 +9301,10 @@
      "api",
      "readerMoved",
      "scopeParams"
+    ],
+    "editor_drafts.js": [
+     "bindEditorDraft",
+     "clearEditorDraft"
     ],
     "record_forms.js": [
      "RESEND_WINDOW_MS",

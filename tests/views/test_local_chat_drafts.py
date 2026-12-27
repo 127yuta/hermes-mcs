@@ -42,7 +42,9 @@ class Drafts(unittest.TestCase):
 
     def call(self, op="read", version="", *, status=200, **data):
         self.handler.reset_mock()
-        drafts.handle(self.handler, {"actor": self.actor, "key": "a" * 64, "op": op, "version": version, **data})
+        level = "clinical_confirm" if self.server.tailnet_host else "nonclinical_write"
+        drafts.handle(self.handler, {"actor": self.actor, "key": "a" * 64, "op": op, "version": version,
+                                     "write_level": level, **data})
         if status != 200:
             self.handler._json.assert_not_called()
             self.handler._error.assert_called_once()
@@ -202,6 +204,26 @@ class Drafts(unittest.TestCase):
         for op, fields in (("read", {}), ("save", {"value": "{}"}), ("drop", {})):
             self.call(op, saved["version"], status=403, **fields)
 
+    def test_write_level_is_mandatory_and_must_match_even_before_the_first_read(self):
+        for op, fields in (("read", {}), ("save", {"value": "{}"}), ("drop", {})):
+            self.handler.reset_mock()
+            drafts.handle(self.handler, {"actor": self.actor, "key": "b" * 64, "op": op, "version": "", **fields})
+            self.handler._error.assert_called_once_with(400, "bad_request")
+            self.call(op, write_level="clinical_draft", status=403, **fields)
+            self.call(op, write_level="clinical_confirm", status=403, **fields)
+        self.assertFalse(self.store._entries)
+        self.db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_at,created_at) "
+                        "VALUES('core.security.normal_mode_write_level','core',?,1,1)", ('"clinical_draft"',))
+        self.call(status=403)
+        saved = self.save(write_level="clinical_draft")
+        for op, fields in (("read", {}), ("save", {"value": "{}"}), ("drop", {})):
+            self.call(op, saved["version"], status=403, **fields)
+        self.assertEqual(self.call(write_level="clinical_draft"), saved)
+        self.sign_in()
+        self.call(write_level="clinical_draft", status=403)
+        self.call(write_level="nonclinical_write", status=403)
+        self.assertIsNone(self.call()["value"])
+
     def test_recheck_before_returning_recovered_text(self):
         self.save()
         original = self.store.apply
@@ -255,7 +277,8 @@ class Drafts(unittest.TestCase):
     def test_dispatch_requires_csrf_and_does_not_replace_a_stale_actor(self):
         self.sign_in()
         self.handler._route.return_value = (drafts.ROUTE, "")
-        self.handler._read_json.return_value = dict(op="read", key="b" * 64, version="", actor=self.other)
+        self.handler._read_json.return_value = dict(op="read", key="b" * 64, version="", actor=self.other,
+                                                    write_level="clinical_confirm")
         self.handler._csrf_ok.return_value = False
         chat.ChatHandler.do_POST(self.handler)
         self.handler._send.assert_called_once_with(403)
@@ -270,7 +293,7 @@ class Drafts(unittest.TestCase):
         self.handler._audit.assert_not_called()
 
     def test_invalid_input_never_creates_a_slot_or_echoes_any_content(self):
-        for bad in ({"actor": True}, {"actor": 0}, {"key": "A" * 64}, {"key": "x"}, {"version": None},
+        for bad in ({"actor": True}, {"actor": 0}, {"write_level": None}, {"write_level": "other"}, {"key": "A" * 64}, {"key": "x"}, {"version": None},
                     {"op": "other"}, {"op": "drop", "value": "{}"}, {"op": "save"}, {"value": "[]"}):
             self.call(status=400, **bad)
         for value in (None, 3, {}, "[", "[NaN]", '{"a":1,"a":2}', "\ud800"):

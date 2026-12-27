@@ -124,7 +124,7 @@ class Store:
 STORE = Store()
 
 
-def _identity(handler, db, actor):
+def _identity(handler, db, actor, write_level):
     """Recheck authorization after reading the body, without opening any writable connection."""
     server = handler.server
     staff = db.execute("SELECT version,admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
@@ -140,6 +140,7 @@ def _identity(handler, db, actor):
         user = homecare_sessions.resolve(db, cookie, handler.login, peer=handler.verified_peer)
         if not user or user["staff_id"] != actor or user["admin"] != handler.user["admin"]:
             raise PermissionError
+        level = "clinical_confirm"
         session = hc.screen_id(cookie)
     else:
         # A selected operator on a local launch is not a signed-in session.
@@ -149,6 +150,9 @@ def _identity(handler, db, actor):
         version = db.execute("SELECT version FROM homecare_settings "
                              "WHERE key='core.security.normal_mode_write_level'").fetchone()
         session = ("local", level, version[0] if version else 0)
+    # An editor opened under a different policy cannot start a fresh draft here.
+    if write_level != level:
+        raise PermissionError
     # Hash the authority, not the entire medical ledger. Unrelated note edits do not revoke other editors.
     assignments = [tuple(row) for row in db.execute(
         "SELECT assignment_id,patient_id,role FROM care_team WHERE staff_id=? AND ended_at IS NULL "
@@ -164,14 +168,14 @@ def _identity(handler, db, actor):
                          assignments, links, review, allowed])
 
 
-def _scope(handler, actor):
+def _scope(handler, actor, write_level):
     server = handler.server
     if server.homecare is None or server.read_only:
         raise PermissionError
     path = Path(server.homecare)
     before = path.stat()
     with hc.directory_snapshot(path) as db:
-        identity = _identity(handler, db, actor)
+        identity = _identity(handler, db, actor, write_level)
     after = path.stat()
     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise _Conflict
@@ -183,10 +187,12 @@ def handle(handler, body):
     if not isinstance(body, dict):
         return handler._error(400, "bad_request")
     op, actor, key, version = (body.get(field) for field in ("op", "actor", "key", "version"))
-    fields = {"op", "actor", "key", "version"}
+    write_level = body.get("write_level")
+    fields = {"op", "actor", "key", "version", "write_level"}
     if op == "save":
         fields.add("value")
     if (op not in ("read", "save", "drop") or body.keys() != fields or not positive(actor)
+            or write_level not in ("nonclinical_write", "clinical_draft", "clinical_confirm")
             or not valid_hash(key) or version != "" and not valid_hash(version)):
         return handler._error(400, "bad_request")
     value = None
@@ -201,9 +207,9 @@ def handle(handler, body):
         except (ValueError, RecursionError):
             return handler._error(400, "bad_request")
     try:
-        scope = _scope(handler, actor)
+        scope = _scope(handler, actor, write_level)
         result = STORE.apply(actor, scope, key, op, version, value)
-        if op == "read" and result["value"] is not None and scope != _scope(handler, actor):
+        if op == "read" and result["value"] is not None and scope != _scope(handler, actor, write_level):
             raise _Conflict
     except _Conflict:
         return handler._error(409, "version_conflict")

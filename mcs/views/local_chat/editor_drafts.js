@@ -161,6 +161,8 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   function begin() {
     if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
     const {actor, patient, mode, scope, assignmentRevision, csrf} = hc;
+    const level = hc.meta?.write_level;
+    if (!["nonclinical_write", "clinical_draft", "clinical_confirm"].includes(level)) return;
     if (!canDraftClinical() && identity[0] === "record" &&
         !["patient", "staff", "organization", "organization-contact", "tag", "facility", "facility-contact",
           "office-calendar", "absence", "staff-event", "visit", "keyperson", "series"].includes(identity[1])) return;
@@ -171,7 +173,8 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     const signature = JSON.stringify(fields.map(draftFieldSignature));
     const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature,
       initial.map((v, i) => fields[i].hasAttribute("data-draft-clock") ? null : v)]));
-    const sameOwner = () => allowed() && permitted() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf;
+    const sameOwner = () => allowed() && permitted() && level === hc.meta?.write_level &&
+      patient === hc.patient && mode === hc.mode && csrf === hc.csrf;
     const structure = () => {
       const now = draftFields(form);
       return now.length === fields.length && fields.every((f, i) => now[i] === f) &&
@@ -180,7 +183,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     const request = async body => {
       const id = await key;
       if (!sameOwner()) throw new Error();
-      const result = await csrfPost("api/hc/editor-draft", {...body, actor, key: id}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
+      const result = await csrfPost("api/hc/editor-draft", {...body, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
