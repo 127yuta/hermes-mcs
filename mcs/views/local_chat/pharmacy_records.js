@@ -332,6 +332,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   index.append(jump("確認ボタンへ", check));
   actions.controls.append(check);
   form.append(actions.box);
+  let removals;
+  if (record && canConfirmClinical() && rxProfession()) {
+    removals = hearingRemovals(form, record, key => fields.get(key), () => !actions.controls.disabled);
+    actions.controls.prepend(hearingImpacts(patientId, {visit: record.visit_id, version: visitVersion},
+      () => form.isConnected && canConfirmClinical() && rxProfession(), removals));
+  }
   reset = guardForm(form, title, choiceData ? dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : record ? "下書き保存済み" : "";
   } : null);
@@ -343,10 +349,12 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
     event.preventDefault();
     lookup?.cancel();
     if (check.disabled) return;
+    const removal = removals?.request();
+    if (removal === null) {actions.message.textContent = "引用を外す欄か担当が変わりました。入力を確認してください。"; return;}
     const problems = [];
     const values = {leftover_none: Number(none.checked)};
     for (const [key, input] of fields) {
-      values[key] = input.value;
+      values[key] = removals ? removals.text(key, input) : input.value;
       if (correction && key === "patient_specific" && !input.value.trim())
         problems.push({input, text: "確定記録には患者個別の確認結果が必要です。"});
       if (key === "leftover" && none.checked && input.value.trim())
@@ -366,11 +374,13 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       actions.message.textContent = "変更された項目がありません。"; return;
     }
     const body = {values, expected_visit_version: visitVersion};
+    if (removal?.uses) body.removed_hearing_uses = removal.uses;
     if (choiceData) body.choices = JSON.parse(JSON.stringify(choices));
     if (decisions.length) body.inference_request = decisions;
     if (record) {body.id = record.record_id; body.expected_version = record.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
     const summary = recordOverview(patientId, visit, record);
+    if (removal?.uses) summary.push(["外す引用", removal.uses.length + "件"]);
     if (record && choiceChange.value) summary.push(["選択肢", "選択の変更も下書きに保存します。"]);
     if (correction && recordChanged) {
       body.reason = reason.value.trim();
@@ -392,8 +402,9 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
       description: correction ? "訂正前の記録と理由を残します。作成済みの報告の本文は変わりません。" : "この操作では確定しません。",
       accept: correction ? "訂正を保存" : "下書きを保存"};
     const acknowledge = reset.captureSubmitted();
+    const options = {guard: removal?.current};
     if (!timesChanged) return actions.submit({op, body, review, failure: error => "保存できていません。" + error.message,
-      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledge)});
+      onResult: pharmacyFollowupSaved(actions, reload, visit, saved, acknowledge)}, options);
     // The times go to the visit first. Its new version is what the record is then saved against.
     return actions.submit({op: "visit.update", body: {id: visit.visit_id, values: actual, expected_version: visitVersion},
       verify: ({record: row}) => row?.visit_id === visit.visit_id && row.patient_id === patientId && row.status === "done" &&
@@ -430,7 +441,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
         }
         const message = "実際の時刻を保存しました。" + (recordChanged ? saved : "");
         await pharmacyFollowupSaved(actions, reload, visit, message, acknowledge)(result);
-      }});
+      }}, options);
   };
   return form;
 }

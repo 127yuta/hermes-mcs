@@ -323,7 +323,6 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   }
   const notice = el("div", null, "document-notice", {role: "status"});
   const nodes = [head, notice];
-  if (draft && record.generated) nodes.push(documentReview.draft(record, here));
   if (record.status === "correcting" && record.correction_reason) {
     head.append(el("p", `訂正の理由　${record.correction_reason}`, "hc-quiet"));
   }
@@ -393,12 +392,18 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   }).filter(Boolean));
   missingJump.onclick = () => markMissing();
   if (editable && missing.length) nodes.push(missingJump);
+  let save = null;
+  const live = {record, saving: false, operating: false};
+  const removals = editable && record.kind === "pharmacy.visit_report" && typeof hearingRemovals === "function" &&
+    Object.values(record.evidence || {}).flat().some(([code]) => code === "pharmacy.hearing") ?
+    hearingRemovals(form, record, key => editors.get(key)?.input,
+      () => here() && live.record === record && !live.saving && !live.operating && !save?.disabled) : null;
+  if (draft && record.generated) nodes.push(documentReview.draft(record, here, removals));
   nodes.push(jump, layout);
 
   // What the operations and the save share: the latest record either has seen, and which of them is running.
   // While an operation reads or writes, the form and its save are held, so no input is typed into a draft that the
   // operation's answer then redraws; while a save runs, the operations wait.
-  const live = {record, saving: false, operating: false};
   const hold = flag => {live.operating = flag; form.inert = flag;};
   const dirty = () => form.dataset.unsaved === "true";
   const action = recordActions("文書の操作", () => {
@@ -412,12 +417,11 @@ function documentEditorParts(record, {load, onChanged, kept, suggestion, compare
   };
   const {onDirty, retireReview} = documentOperations(live, {action, readFresh, belongs, load, onDetached, markMissing, hold, dirty, suggestion, here, intent,
     editors, sources});
-  let save = null;
   if (editable && editors.size) {
     head.append(el("p", "書面に反映するには「変更を保存」を押してください。", "hc-quiet"));
     save = el("button", "変更を保存", "button button-primary", {type: "button"});
     form.append(save);
-    documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
+    documentSaving({live, form, editors, removals, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw});
   }
   nodes.push(action.box);
   // A document confirmed at least once can be printed and handed over, also while its next version is being written.
@@ -570,7 +574,7 @@ function documentSourceLink({item, details}, input = null) {
 
 // Saving sends only the items that changed. A newer version keeps the input; 「最新の記録と比べる」 shows each item
 // both sides changed and waits for a choice, then brings the latest values under the input.
-function documentSaving({live, form, editors, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw}) {
+function documentSaving({live, form, editors, removals, save, problems, outputs, load, onDirty, readFresh, here, intent, compared, redraw}) {
   const spec = [...editors.keys()].map(item => [item, documentLabel(editors.get(item).entry), "text"]);
   const shown = [...editors].map(([item, {entry}]) => [item, documentLabel(entry), text => documentChoiceText(entry, text)]);
   const message = el("p", null, "state-note", {role: "status", tabIndex: -1});
@@ -599,10 +603,12 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
     if (save.disabled || live.operating || live.saving) return;
     const issues = [...editors.values()].map(({entry, input}) => ({input, text: documentInputIssue(entry, input)})).filter(issue => issue.text);
     if (problems.show(issues)) return;
+    const removal = removals?.request();
+    if (removal === null) {message.textContent = "引用を外す欄か担当が変わりました。入力を確認してください。"; return;}
     const changed = {};
     // Compare stored values, not text: a trailing empty line or spaces around a list item change nothing.
     for (const [item, {entry, input}] of editors) {
-      const value = documentInputValue(entry, input.value);
+      const value = documentInputValue(entry, removals ? removals.text(item, input) : input.value);
       if (JSON.stringify(value) !== JSON.stringify(documentInputValue(entry, original[item]))) changed[item] = value;
     }
     if (!Object.keys(changed).length) {
@@ -631,7 +637,8 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
     live.saving = true; save.disabled = true; lock(true);
     message.textContent = "保存しています…";
     try {
-      await hcPost("document.save", {id: current.document_id, expected_version: current.version, values: changed},
+      await hcPost("document.save", {id: current.document_id, expected_version: current.version, values: changed,
+        ...removal?.uses ? {removed_hearing_uses: removal.uses} : {}},
         {quiet: true, verify: ({record: saved}) => saved?.document_id === current.document_id &&
           saved.patient_id === current.patient_id && documentMatches(saved, documentTarget(current)) && saved.version > current.version});
     } catch (error) {
@@ -639,6 +646,14 @@ function documentSaving({live, form, editors, save, problems, outputs, load, onD
       if (!retained()) return;
       message.dataset.tone = "warn";
       if (error.code === "version_conflict" || error.code === "outcome_unknown") {
+        if (removal?.uses) {
+          // A new document revision needs a fresh check of each quote, not a merge of the old offsets.
+          save.disabled = true;
+          message.replaceChildren("保存結果を確認できません。最新の文書で引用を選び直してください。",
+            el("button", "文書を読み直す", "text-button", {type: "button", onclick: () => leaveEditors(form, () => load({reconcile: true}))}));
+          message.focus();
+          return;
+        }
         compareBeforeSaving({form, spec, record: current, save, message, lock, fill, resetDraft: reset,
           uncertain: error.code === "outcome_unknown",
           compare: (held, draft, active) => {

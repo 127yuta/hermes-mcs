@@ -198,4 +198,124 @@ async function editionAndRecipient() {
   } finally {view.remove(); h.restore();}
 }
 
-module.exports = [compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+async function removeVisitQuote() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const value = "🍀手書き\n朝に支援\n職員の加筆\n夜に確認";
+  const row = {patient_id: 1, visit_id: 7, visit_version: 3, record_id: 11, version: 4, status: "confirmed",
+    visit_kind: "pharmacy.home_visit", visit_status: "done", visit_date: "2026-12-10", actual_start_time: null,
+    patient_specific: "合成の確認", guidance: value};
+  const source = (use_id, quote) => ({use_id, offset: [...value.slice(0, value.indexOf(quote))].length,
+    length: [...quote].length, visit_id: 7, fact_id: use_id, fact_version: 1, start: 0, end: [...quote].length,
+    source_kind: "memo", source_version: 1, source_id: 3, target_version: 2});
+  const impact = {patient_id: 1, purpose: "record", status: "confirmed", target_id: 11, version: 4, field: "guidance",
+    value, sources: [source(5, "朝に支援"), source(6, "夜に確認")], premises: [], prescriptions: [], reasons: ["撤回"]};
+  h.answers["hc/pharmacy/hearing-reuse"] = {patient_id: 1, visit: {visit_id: 7, version: 3}, items: [impact]};
+  h.answers["hc/visits"] = {items: [row]};
+  h.writes["pharmacy/visit-record.correct"] = () => ({ok: false, data: {error: "version_conflict"}});
+  const limits = Object.fromEntries(h.run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
+  const form = sandbox.visitRecordForm(1, row, row, limits, () => {});
+  document.body.append(form);
+  try {
+    const panel = form.querySelector(".hearing-impacts"), input = form.querySelector('[name="guidance"]');
+    const submit = () => form.onsubmit({preventDefault() {}});
+    const remove = () => button(panel, "この引用を外す").onclick();
+    panel.open = true;
+    await panel.ontoggle();
+    remove();
+    assert.equal(input.value, value, "the editor draft retains the unmodified field");
+    assert.ok(sandbox.hasEditors(form));
+    button(panel, "選択を取り消す").onclick();
+    assert.ok(!sandbox.hasEditors(form));
+    input.value += "加筆";
+    remove();
+    assert.equal(input.hidden, false);
+    input.value = value;
+    remove();
+    form.querySelector('[name="reason"]').value = "発言の訂正";
+    h.review(() => false);
+    await submit();
+    assert.equal(h.posts.length, 0);
+    assert.ok(sandbox.hasEditors(form));
+    h.review(() => {h.model.actor = 2; return true;});
+    await submit();
+    assert.equal(h.posts.length, 0);
+    h.model.actor = 1;
+    h.review(() => true);
+    await Promise.all([submit(), submit()]);
+    assert.equal(h.posts.length, 1);
+    const [op, body] = h.posts[0];
+    assert.equal(op, "api/hc/pharmacy/visit-record.correct");
+    assert.equal(body.values.guidance, "🍀手書き\n職員の加筆\n夜に確認");
+    assert.deepEqual(body.removed_hearing_uses, [5]);
+    assert.equal(body.expected_version, 4);
+    assert.equal(body.expected_visit_version, 3);
+    assert.equal(row.guidance, value);
+  } finally {sandbox.trackEditor(form, false); form.remove(); h.restore();}
+}
+
+async function removeReportQuote() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const value = "🍀手書き\n引用\n加筆\n引用";
+  const record = {patient_id: 1, document_id: 4, visit_id: 7, kind: "pharmacy.visit_report", version: 3,
+    values: {key_message: value}, recipient: {organization_id: 2, relation: "physician"}};
+  const form = sandbox.el("form"), input = sandbox.el("textarea", null, "", {value}), save = sandbox.el("button");
+  form.append(input, save);
+  document.body.append(form);
+  const entry = {item: "key_message", type: "multiline", label: "伝えたいこと", max_length: 500};
+  const editors = new Map([[entry.item, {input, entry, updateOrigin() {}}]]);
+  const removals = sandbox.hearingRemovals(form, record, key => editors.get(key)?.input, () => true);
+  sandbox.documentSaving({live: {record}, form, editors, removals, save, onDirty() {}, here: () => true,
+    intent: () => () => true, problems: {show: rows => rows.length}});
+  const row = {patient_id: 1, document_id: 4, target_id: 4, version: 3, recipient_organization_id: 2,
+    recipient_relation: "physician", purpose: "doctor", field: entry.item, value};
+  const source = {use_id: 7, visit_id: 7, offset: 5, length: 2, start: 0, end: 2, fact_id: 4};
+  const choice = (from, item) => removals.choice(from, item, () => true);
+  try {
+    assert.equal(choice({...row, confirmed_version: 1}, source), null);
+    assert.equal(choice({...row, status: "removed"}, source), null);
+    assert.equal(choice({...row, patient_id: 2}, source), null);
+    assert.equal(choice({...row, recipient_organization_id: 3}, source), null);
+    assert.equal(choice({...row, document_id: 5}, source), null);
+    assert.equal(choice({...row, version: 2}, source).querySelector("button"), null);
+    assert.equal(choice(row, {...source, offset: null}).querySelector("button"), null);
+    const first = choice(row, source), last = choice(row, {...source, use_id: 9, offset: 11});
+    form.append(first, last);
+    first.querySelector("button").onclick();
+    assert.equal(removals.text(entry.item, input), "🍀手書き\n加筆\n引用");
+    last.querySelector("button").onclick();
+    assert.equal(removals.text(entry.item, input), "🍀手書き\n加筆");
+    first.querySelector("button").onclick();
+    for (const [key, changed] of [["patient", 2], ["actor", 2], ["readOnly", true]]) {
+      const before = h.model[key];
+      h.model[key] = changed;
+      await save.onclick();
+      assert.equal(h.posts.length, 0);
+      h.model[key] = before;
+    }
+    h.writes["document.save"] = () => ({ok: false, data: {error: "version_conflict"}});
+    await Promise.all([save.onclick(), save.onclick()]);
+    assert.equal(h.posts.length, 1);
+    assert.deepEqual(h.posts[0][1].removed_hearing_uses, [9]);
+    assert.deepEqual(h.posts[0][1].values, {key_message: "🍀手書き\n引用\n加筆"});
+    assert.equal(input.value, value);
+    assert.equal(save.disabled, true);
+    assert.ok(button(form, "文書を読み直す"));
+  } finally {sandbox.trackEditor(form, false); form.remove(); h.restore();}
+}
+
+async function chooseRemovedAgain() {
+  await scenario(async ({h, view, data}) => {
+    const use = {status: "saved", purpose: "doctor", target_id: 4, field: "key_message", start: 6, end: 10};
+    data.history.push(use);
+    button(view, "引用する　朝に支援").onclick();
+    const save = button(view, "下書きに追記");
+    await save.onclick();
+    assert.equal(h.posts.length, 0);
+    use.removed = true;
+    h.review(() => false);
+    await save.onclick();
+    assert.equal(h.reviews.length, 1);
+  });
+}
+
+module.exports = [removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

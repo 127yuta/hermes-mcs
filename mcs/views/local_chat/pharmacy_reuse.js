@@ -190,7 +190,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
     function decide(decision) {
       if (!current() || pending || doubt) return;
       if (!range) {notice.textContent = "原文から使う部分を選んでください。"; source.focus(); return;}
-      const duplicate = (dataHistory || []).some(r => r.status === "saved" && r.purpose === target.purpose &&
+      const duplicate = (dataHistory || []).some(r => !r.removed && r.status === "saved" && r.purpose === target.purpose &&
         (target.purpose === "carryover" || r.target_id === target.target_id) && r.field === target.field &&
         r.start === range[0] && r.end === range[1]);
       if (duplicate) {notice.textContent = "この範囲はすでに保存済みです。"; return;}
@@ -227,7 +227,7 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
       const field = targets.find(t => t.purpose === row.purpose && t.field === row.field)?.label ||
         (row.field === "key_message" ? "一番伝えたいこと" : row.field);
       body.append(el("p", [labels[row.purpose], field, "番号 " + row.target_id, "第" + row.target_version + "版",
-        row.status === "saved" ? "保存済み" : "見送り"].join(" ・ "), "hc-quiet"));
+        row.removed ? "引用を外しました" : row.status === "saved" ? "保存済み" : "見送り"].join(" ・ "), "hc-quiet"));
     }
     if (targets.length) body.append(el("label", "使う欄", "hc-field", picker), editor);
     if (resume) {
@@ -292,8 +292,87 @@ function hearingReuse({patient, visit, fact, guard, invalidate, refresh, labels,
   return details;
 }
 
+// Keep proposed removals out of the editor draft. Only an explicit save sends both the text and its use IDs.
+function hearingRemovals(form, record, field, available) {
+  const selected = new Map(), marker = el("input", null, "", {type: "hidden", value: ""});
+  const owner = hearingRequestOwner(record.patient_id), version = record.version;
+  const valid = () => form.isConnected && owner() && rxProfession() && version === record.version;
+  const ids = () => [...selected.values()].flatMap(item => [...item.spans.keys()]);
+  const toggle = (row, source, input) => {
+    let item = selected.get(row.field);
+    if (!item) {
+      const preview = el("div", null, "state-note", {role: "status"});
+      input.after(preview);
+      input.hidden = true;
+      item = {input, preview, original: row.value, spans: new Map()};
+      selected.set(row.field, item);
+    }
+    if (item.spans.has(source.use_id)) item.spans.delete(source.use_id);
+    else item.spans.set(source.use_id, source);
+    if (!item.spans.size) {
+      input.hidden = false;
+      item.preview.remove();
+      selected.delete(row.field);
+    } else {
+      const chars = [...item.original];
+      for (const {offset, length} of [...item.spans.values()].sort((a, b) => b.offset - a.offset)) {
+        chars.splice(offset, length);
+        if (chars[offset] === "\n") chars.splice(offset, 1);
+        else if (chars[offset - 1] === "\n") chars.splice(offset - 1, 1);
+      }
+      item.text = chars.join("");
+      item.preview.replaceChildren(el("strong", "引用を外した後の内容（未保存）"), el("p", item.text || "未入力", "hc-memo-old"),
+        el("p", "この欄への加筆は保存後にできます。"));
+    }
+    marker.value = ids().join(",");
+    marker.dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  function choice(row, source, current) {
+    const doc = record.document_id, recipient = record.recipient;
+    if (source.visit_id !== record.visit_id || row.status === "removed" || row.confirmed_version || row.patient_id !== record.patient_id ||
+        (doc ? row.document_id !== doc || row.target_id !== doc || !["doctor", "care_manager"].includes(row.purpose) ||
+          row.recipient_organization_id !== recipient?.organization_id || row.recipient_relation !== recipient?.relation ||
+          (row.recipient_contact_id ?? null) !== (recipient?.contact_id ?? null) :
+          row.purpose !== "record" || row.target_id !== record.record_id)) return null;
+    const {offset, length, use_id: id} = source;
+    const input = field(row.field);
+    if (!input || row.version !== version || typeof row.value !== "string" || !Number.isSafeInteger(id) || id < 1 ||
+        !Number.isInteger(offset) || offset < 0 || !Number.isInteger(length) || length <= 0 || length !== source.end - source.start ||
+        offset + length > [...row.value].length)
+      return el("p", "引用の範囲を確認できません。元の記録とこの欄を見比べてください。", "state-note");
+    const quote = [...row.value].slice(offset, offset + length).join("");
+    const chosen = () => selected.get(row.field)?.spans.has(id);
+    const feedback = el("p", "", "hc-quiet", {role: "status"});
+    const button = el("button", "", "button", {type: "button", onclick: () => {
+      if (!current() || !valid() || !available() || !button.isConnected) return;
+      if (!chosen() && input.value !== row.value) {
+        feedback.textContent = "この欄の内容が変わりました。先に入力を保存してから、引用を確認してください。";
+        return;
+      }
+      toggle(row, source, input);
+      label();
+      feedback.textContent = chosen() ? "未保存です。下の入力欄で変更後の内容を確認してください。" : "選択を取り消しました。";
+    }});
+    const label = () => {
+      button.textContent = chosen() ? "選択を取り消す" : "この引用を外す";
+      button.setAttribute("aria-label", button.textContent + "（発言 " + source.fact_id + "・" + (source.start + 1) + "文字目から）");
+    };
+    label();
+    return el("div", null, "", el("p", quote, "hc-memo-old"), button, feedback);
+  }
+  form.append(marker);
+  return {choice, text: (key, input) => selected.get(key)?.text ?? input.value,
+    request() {
+      if (!selected.size) return {};
+      const uses = ids();
+      const current = () => valid() && marker.value === uses.join(",") &&
+        [...selected.values()].every(item => item.input.isConnected && item.input.value === item.original);
+      return current() ? {uses, current} : null;
+    }};
+}
+
 // These are prior adoptions, never material to include in the paper. Read them only when explicitly opened.
-function hearingImpacts(patient, target, current) {
+function hearingImpacts(patient, target, current, removals = null) {
   const documentId = target.document;
   const heading = documentId ? "この報告書に使った聞き取りと処方を確認" : "聞き取りを使った欄と宛先を確認";
   const names = {record: "訪問記録", profile: "患者情報", plan: "指導計画", carryover: "次回確認",
@@ -313,14 +392,15 @@ function hearingImpacts(patient, target, current) {
     for (const row of data.items) {
       if (row.patient_id !== patient || documentId && (row.document_id !== documentId ||
           (row.confirmed_version || null) !== (target.confirmed_version || null))) throw new Error();
-      const reasons = [...row.reasons, ...row.premises.map(text => "生活の前提が変わりました。 " + text)];
+      const reasons = [...row.reasons.filter(reason => !removals || row.sources.length < 2 ||
+        !row.sources.some(source => source.reason === reason)), ...row.premises.map(text => "生活の前提が変わりました。 " + text)];
       const number = row.confirmed_version ? "確定 第" + row.confirmed_version + "版" : row.document_id ?
         "下書き 第" + row.version + "版" : row.status === "confirmed" ? "確定済み" : "";
       const panel = el("section", null, "document-check", el("strong", [names[row.purpose], row.recipient, row.label,
         "番号 " + row.target_id, number].filter(Boolean).join(" ・ ")));
       for (const reason of reasons) panel.append(el("p", reason, "state-note"));
-      if (row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
-        panel.append(el("p", "引用を外す場合は、報告書でこの欄を空にして保存してから、必要な内容を書き直してください。"));
+      if (!removals && row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
+        panel.append(el("p", "報告書の下書きで、外す引用を選んでください。"));
       if (row.provided_on) panel.append(el("p", row.provided_on + " 提供済み。当時の宛先と版を確認してください。"));
       else if (row.confirmed_version) panel.append(el("p", "提供の記録なし。変更が必要な場合は訂正してください。"));
       if (row.copied_version) panel.append(el("p", "薬歴への転記印あり ・ 訪問記録 第" + row.copied_version + "版"));
@@ -328,9 +408,15 @@ function hearingImpacts(patient, target, current) {
         panel.append(el("p", [kinds[source.source_kind] + " " + source.source_id + " ・ 第" + source.source_version + "版",
           "発言 " + source.fact_id + " ・ 第" + source.fact_version + "版",
           (source.start + 1) + "〜" + source.end + "文字目", "反映先 第" + source.target_version + "版"].join("　"), "hc-quiet"));
+        const choice = removals?.choice(row, source, valid);
+        if (removals && source.reason && row.sources.length > 1) panel.append(el("p", source.reason, "hc-caution"));
+        if (choice) panel.append(choice);
       }
       if (row.edited) panel.append(el("p", "反映後に編集されています。手書きの内容も確認してください。"));
-      if (row.value) panel.append(el("p", row.value, "hc-memo-old"));
+      if (row.value) {
+        if (removals && row.sources.length) panel.append(el("strong", "保存済みの内容"));
+        panel.append(el("p", row.value, "hc-memo-old"));
+      }
       for (const rx of row.prescriptions) panel.append(rxChangeImpact(patient, rx.prescription_id, rx.current_version));
       const from = row.sources[0];
       if (from) {
