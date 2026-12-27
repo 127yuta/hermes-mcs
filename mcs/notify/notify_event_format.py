@@ -446,7 +446,9 @@ def _message_notice(ledger, ev, payload: dict, config):
                 selected_cfg = _RENDER_CONFIG.get()
                 if selected_cfg is _NO_RENDER_CONFIG:
                     selected_cfg = config()
-                summary_suffix = semantic_render.semantic_summary_block(ledger.db, r, selected_cfg)
+                block = semantic_render.semantic_summary_block(ledger.db, r, selected_cfg)
+                if block and semantic_send_gate.inline_summary_allowed(ledger.db, ev, [r["message_id"]]):
+                    summary_suffix = block
             except Exception:
                 pass  # A config/summary failure cannot break the base notice.
         out.append(_fmt_row(ledger, ev, att_map, r, indent, skipped, stamps=stamps,

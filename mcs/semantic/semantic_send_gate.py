@@ -987,6 +987,14 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
             raise _deferred("summary_unverified", in_progress)
 
 
+def inline_summary_allowed(db, ev, targets):
+    """Apply the same arrival hold to rendering and its pre-send snapshot."""
+    if "event_id" not in ev.keys():
+        return True  # Formatting preview, not a queued delivery.
+    from semantic_notice import delivery_hold_clear
+    return delivery_hold_clear(db, ev["project_id"], ev["event_id"], targets)
+
+
 def semantic_render_state(db, ev, cfg: dict) -> tuple:
     """Current identities of publishable summaries attached to a raw notice."""
     with semantic_transport.config_model_scope(cfg):
@@ -1021,7 +1029,7 @@ def _render_state(db, ev, cfg: dict) -> tuple:
             lambda r=root, m=mid: semantic_store.thread_bundle(
                 db, project_id, r, [m]),
             semantic_policy.policy_fingerprint(scfg))
-        if cur is None:
+        if cur is None or not inline_summary_allowed(db, ev, [mid]):
             continue
         state.append((mid, cur["artifact_id"], cur["meta"]["fingerprint"]))
     return tuple(state)
