@@ -85,6 +85,8 @@ function visitPreparationPosts(patientId, patient, active) {
   return posts;
 }
 
+// A visit has three parts for every profession: before leaving, at the patient's, and after.
+const VISIT_RUN_STEPS = [["prepare", "行く前"], ["onsite", "訪問中"], ["followup", "終えたら"]];
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 // ``recorded(record)`` redraws the row behind the editor once the visit is saved as done; the rows are read when it closes.
 function visitRunButton(visit, reload, patient = null, recorded = null) {
@@ -215,14 +217,16 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
-    const steps = flow?.steps || [["prepare", "準備"], ["onsite", "現地"], ["followup", "後工程"]];
+    const steps = flow?.steps || VISIT_RUN_STEPS;
     const stages = steps.map(([slot, label], i) => {
       const heading = el("h3", `${i+1} / ${steps.length}　${label}`, "", {tabIndex: -1});
-      const section = el("div", null, "visit-run-stage", heading);
+      // At the patient's, what is looked at and what is written are separate groups: a wide screen puts them side by side.
+      const section = el("div", null, slot === "onsite" ? "visit-run-stage visit-run-split" : "visit-run-stage", heading);
       body.append(section);
       return {section, heading, label, slot};
     });
     const go = slot => show(stages.findIndex(stage => stage.slot === slot));
+    let completion = null;
     const handovers = hc.meta.visit_purposes ? el("div") : null;
     const unsaved = "保存できていません。入力した内容を先に保存してください。";
     const held = section => hasEditors(section) || section.querySelector('[aria-busy="true"]');
@@ -252,16 +256,20 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const project = person.project_id || ledgerPatients().find(item => item.patient_id === row.patient_id)?.project_id;
           section.append(previsitCheck({patient_id: row.patient_id, name: row.patient_name}, row, project || undefined, active));
         }
+        const onsite = slot === "onsite";
+        const side = onsite ? el("div", null, "visit-run-side") : section;
+        const main = onsite ? el("div", null, "visit-run-main") : section;
         const part = flow?.stage(slot, go);
-        if (part) section.append(part);
-        if (slot === "onsite" && hc.meta.visit_purposes)
-          section.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
+        if (part) side.append(part);
+        if (onsite && hc.meta.visit_purposes) side.append(el("h4", "今日確かめること"), visitRunCarryovers(row, active));
         for (const module of modules) {
           const part = module[slot]?.(row, active, reload);
-          if (part) section.append(part);
+          if (part) main.append(part);
         }
         const last = flow?.after(slot);
-        if (last) section.append(last);
+        if (onsite) {
+          section.append(...[side, main, last && el("div", null, "visit-run-side", last)].filter(part => part?.children.length));
+        } else if (last) section.append(last);
         if (slot === "followup") {
           const tasks = visitWork()?.control(row, () => leaveEditors(root, reload), saved => {
             if (!active() || saved.visit_id !== row.visit_id || !(saved.version > row.version)) return;
@@ -288,9 +296,11 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
             recorded?.(record);
             heading.focus();
           };
-          section.append(visitRunCompletion(row, root, reload, flow, active, finished, setCompleting));
+          completion = visitRunCompletion(row, root, reload, flow, active, finished, setCompleting);
+          section.append(completion);
         }
       }
+      if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
       section.revealField = () => show(index);
@@ -302,7 +312,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (index === 0 && flow?.depart()) {
         foot.append(el("button", "記録せずに次へ", "text-button", {type: "button", onclick: () => show(1)}));
       }
-      if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || stages[index+1].label + "へ", "button button-primary", {
+      const onward = stages[index+1]?.slot === "followup" ? "訪問を終える" : stages[index+1]?.label + "へ";
+      if (index < stages.length-1) foot.append(el("button", flow?.next(slot) || onward, "button button-primary", {
         type: "button", onclick: () => settleDrafts(section, () => {
           if (held(section)) {
             status.textContent = unsaved;
@@ -388,6 +399,8 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   const staffSpec = ["staff_id", "実施した職員（必須）", "staff"];
   const staff = field(staffSpec, row.staff_id, "run");
   const times = visitActualGroup(VISIT_ACTUAL_SPEC.map(item => field(item, null, "run")));
+  const fromArrival = el("p", "", "hc-quiet", {role: "status"});
+  times.append(fromArrival);
   const submit = el("button", title, "button button-primary", {type: "submit"});
   const contact = visitRunContact(row, active);
   actions.controls.append(staff, times, ...(contact ? [contact.reason] : []), submit);
@@ -401,6 +414,15 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
   const reset = guardForm(form, title, dirty => {
     actions.message.textContent = dirty ? "保存できていません。" : "";
   });
+  // The recorded arrival is offered as the actual start. It never replaces a time someone entered, and it can be changed.
+  area.arrived = () => {
+    const start = input("actual_start_time"), time = flow?.times?.().actual_start_time;
+    if (!time || start.value || start.validity?.badInput || form.dataset.unsaved === "true" || actions.controls.disabled) return;
+    start.value = time;
+    fromArrival.textContent = "実際の開始は、到着の記録から入れました。違うときは直してください。";
+    reset();
+  };
+  input("actual_start_time").addEventListener("input", () => {fromArrival.textContent = "";});
   const record = () => {
     if (!active() || !allowed() || actions.controls.disabled) return;
     if (flow?.incomplete()) {

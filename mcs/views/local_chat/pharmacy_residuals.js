@@ -37,12 +37,13 @@ async function residualForm(patient, reload, row = {}, counter = null) {
       record.visit_id === counter.visit.visit_id && record.quantity === values.quantity &&
       record.unit === values.unit.trim() && record.drug_name === row.drug_name &&
       record.code_system === values.code_system && record.drug_code === values.drug_code,
-    saved: record => {row = record; return counter.refresh();},
+    saved: record => {row = record; return counter.refresh();}, quiet: counter.autosave,
   }} : {});
   const quantity = form.querySelector('[name="quantity"]');
   quantity.step = "any";
   if (counter) {
     residualStepper(form, quantity, row.drug_name);
+    if (counter.autosave) residualAutosave(form);
     return form;
   }
   const drug = form.querySelector('[name="drug_name"]');
@@ -53,6 +54,30 @@ async function residualForm(patient, reload, row = {}, counter = null) {
     if (item.code_system && item.code) {drug.dataset.code = item.code; drug.dataset.system = item.code_system;}
   });
   return form;
+}
+
+// During a visit a count is part of the draft: it is kept shortly after the last change, without a button of its own.
+// The form's own check still says why a count cannot be kept, such as a missing unit.
+function residualAutosave(form) {
+  let timer = null, composing = false;
+  form.dataset.autosave = "true";
+  const unsent = () => form.dataset.unsaved === "true";
+  const send = async () => {
+    clearTimeout(timer);
+    if (!form.isConnected || !unsent() || composing) return;
+    const held = form.contains(document.activeElement) ? document.activeElement : null;
+    await form.onsubmit({preventDefault() {}});
+    // Saving switches the fields off for a moment, which drops the focus of someone still counting.
+    if (held?.isConnected && !held.disabled && document.activeElement === document.body) held.focus({preventScroll: true});
+  };
+  form.needsSave = unsent;
+  form.saveNow = send;
+  form.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
+  form.addEventListener("compositionend", () => {composing = false; timer = setTimeout(send, RECORD_SAVE_DELAY);});
+  form.addEventListener("input", () => {
+    clearTimeout(timer);
+    if (!composing) timer = setTimeout(send, RECORD_SAVE_DELAY);
+  });
 }
 
 function residualDescription(row) {
@@ -273,7 +298,8 @@ async function residualLatestRx(patient, current) {
   }
 }
 
-function visitResiduals(visit, current) {
+// ``inDraft`` is the count inside the visit record's draft: it saves by itself, and "no leftovers" is the draft's own mark.
+function visitResiduals(visit, current, inDraft = false) {
   const patient = visit.patient_id;
   const read = offset => api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, offset});
   const checkOf = page => {
@@ -297,6 +323,8 @@ function visitResiduals(visit, current) {
       if (check.conflict) area.append(el("p", "薬歴と残薬の確認結果が一致しません。両方を確認してください。", "hc-caution"));
       const state = check.declared === "none" ? "unchecked" : "none";
       if (state === "none" && check.state === "present") return area;
+      // Without a separate result for this visit, the draft's mark is the one place to say there are none.
+      if (inDraft && !check.version) return area;
       const label = state === "none" ? "残薬なし" : "未確認に戻す";
       area.append(rxPaperForm(label, "residual.check", [], {}, reload, () => {
         if (hasEditors(counts)) return "入力した薬の数量を先に保存してください。";
@@ -316,13 +344,14 @@ function visitResiduals(visit, current) {
         if (!page.more) break;
         if (!page.items.length) throw new Error();
       }
-      const counter = {visit, refresh: status.refresh};
+      const counter = {visit, refresh: status.refresh, autosave: inDraft};
       const forms = await Promise.all(residualDrugRows(visit, rx, items).map(row =>
         row.taken_at ? residualDescription(row) : residualForm(patient, () => leaveEditors(counts, part.refresh), row, counter)));
       return {rx, forms};
     }, ({rx, forms}) => el("div", null, "",
       el("p", rx ? "直近の処方　" + rx.issued_on : "直近の処方が見つかりません。", "hc-quiet"),
-      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ、薬ごとに保存します。", "hc-quiet"), forms));
+      el("p", "未確認の薬は空欄のままにします。保存済みの未計数の薬は残薬ありに含めます。数えて残っていなければ0を入れ" +
+        (inDraft ? "ます。数は下書きと同じく自動で保存します。" : "、薬ごとに保存します。"), "hc-quiet"), forms));
     counts.append(part.box);
     box.append(counts, status.box);
   };

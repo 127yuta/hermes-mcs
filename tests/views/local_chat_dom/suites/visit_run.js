@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, sandbox, content, button, settle, realApi, reply, withoutTags} = require("../runtime");
+const {document, sandbox, content, button, settle, realApi, reply, withoutTags, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -60,9 +60,9 @@ async function checkVisitRun() {
     assert.match(content(box), /合成の申し送り/);
     assert.match(content(box), /電話\s*000-1111/);
     assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);
-    button(box, "現地へ").onclick();
-    assert.match(document.activeElement.textContent, /現地/);
-    button(box, "後工程へ").onclick();
+    button(box, "訪問中へ").onclick();
+    assert.match(document.activeElement.textContent, /訪問中/);
+    button(box, "訪問を終える").onclick();
     assert.equal(box.querySelector("form").hidden, true);
     hc.staff[0].qualifications.push("qualified");
     const form = box.querySelector("form");
@@ -97,7 +97,7 @@ async function checkVisitRun() {
     assert.equal(sent.values.actual_start_time, "09:30");
     assert.equal(form.querySelector('[name="actual_start_time"]').value, "09:30");
     button(box, "戻る").onclick();
-    assert.match(document.activeElement.textContent, /現地/);
+    assert.match(document.activeElement.textContent, /訪問中/);
     await button(box, "閉じる").onclick();
     assert.equal(document.activeElement, start);
     assert.equal(run("visitRunButton")({...visit, status: "done"}), null);
@@ -422,6 +422,7 @@ module.exports = [
   collected("the next visit of today for the same staff member", checkNextVisit),
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
+  whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
@@ -615,6 +616,82 @@ async function checkRunResiduals() {
     assert.equal(writes[2].op, "pharmacy/residual.check");
     assert.equal(writes[2].body.values.state, "none");
     assert.equal(writes[2].body.expected_version, 0);
+  } finally {
+    finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
+}
+
+// Inside the visit record's draft a count has no button and no review: it is kept like the rest of the draft.
+async function checkRunResidualsInDraft() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
+  const visit = {patient_id: 3, visit_id: 5, visit_date: "2026-12-20"};
+  const rx = {patient_id: 3, issued_on: "2026-12-19", lines: [{drug_name: "合成薬A", quantity_unit: "錠"}, {drug_name: "合成薬B"}]};
+  const writes = [];
+  let reviews = 0, version = 0, refuse = false;
+  const open = async () => {
+    const box = sandbox.visitResiduals(visit, () => true, true);
+    document.body.append(box);
+    box.open = true;
+    box.ontoggle();
+    await settle();
+    return box;
+  };
+  let box;
+  try {
+    hc.actor = 1;
+    sandbox.api = async route => route === "hc/pharmacy/prescriptions" ? {items: [rx]} :
+      {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version}};
+    sandbox.reviewAction = async () => {reviews++; return true;};
+    sandbox.hcPost = async (op, body, options) => {
+      writes.push({op, body});
+      if (refuse) throw Object.assign(new Error("合成の失敗"), {code: "unavailable"});
+      const answer = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
+      assert.ok(options.verify(answer));
+      return answer;
+    };
+    box = await open();
+    const [first, second] = box.querySelectorAll("form");
+    assert.equal(first.dataset.autosave, "true");
+    assert.equal(button(first, "残薬を保存").hidden, true, "there is no button to press for each medicine");
+    assert.equal(button(box, "残薬なし"), null, "the draft's own mark says there are none");
+    assert.match(content(box), /自動で保存します/);
+    assert.equal(first.needsSave(), false);
+    button(first, "＋").click();
+    button(first, "＋").click();
+    assert.equal(first.needsSave(), true);
+    assert.equal(writes.length, 0, "a count still being stepped is not sent for every press");
+    await runTimers();
+    assert.deepEqual([writes.length, reviews, writes[0].op, writes[0].body.values.quantity], [1, 0, "pharmacy/residual.save", 2]);
+    assert.equal(first.needsSave(), false);
+    assert.ok(!sandbox.hasEditors(box));
+    // The next count goes on from the saved one, as its next version.
+    button(first, "−").click();
+    await sandbox.settleDrafts(box, () => {});
+    assert.deepEqual([writes.length, writes[1].body.values.quantity, writes[1].body.expected_version, writes[1].body.item_key], [2, 1, 1, 9]);
+    // A count without a unit is not kept, and the form says why; leaving still asks.
+    button(second, "＋").click();
+    await runTimers();
+    assert.equal(writes.length, 2);
+    assert.match(content(second), /数量の単位を入力してください/);
+    assert.ok(sandbox.hasEditors(box));
+    const unit = second.querySelector('[name="unit"]');
+    unit.value = "包";
+    unit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    refuse = true;
+    await runTimers();
+    assert.equal(writes.length, 3);
+    assert.match(content(second), /保存できていません。合成の失敗/);
+    assert.ok(second.needsSave(), "a refused count stays unsaved");
+    refuse = false;
+    await second.saveNow();
+    assert.deepEqual([writes.length, writes[3].body.values.unit, second.needsSave()], [4, "包", false]);
+    assert.equal(reviews, 0);
+    box.remove();
+    // A result recorded apart from the draft keeps its own control.
+    version = 2;
+    box = await open();
+    assert.ok(button(box, "残薬なし"));
   } finally {
     finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
   }
@@ -887,7 +964,7 @@ async function checkRunRowsReadBack() {
     host.replaceChildren(...starts);
     return starts.map(wrap => wrap.firstChild);
   };
-  const depart = () => button(host, "出発を記録して次へ").onclick();
+  const depart = () => button(host, "出発を記録して訪問中へ").onclick();
   const close = () => button(host.querySelector(".visit-run"), "閉じる").onclick();
   try {
     Object.assign(hc, {readOnly: false, actor: 1, scope: "all", staff: [{staff_id: 1, active: true, qualifications: []}],
@@ -1026,9 +1103,15 @@ async function checkPharmacyRun() {
       return {run, record};
     };
     await open();
-    assert.match(document.activeElement.textContent, /3 .*現地/);
-    await tap("処方箋へ");
-    await tap("後工程へ");
+    assert.match(document.activeElement.textContent, /2 .*訪問中/);
+    // The visit has three parts. Going along and the prescription are folded beside the record, with their state.
+    const split = host.querySelector(".visit-run-split"), folds = [...host.querySelectorAll(".visit-run-fold")];
+    assert.ok(split.querySelector(".visit-run-side") && folds.length === 2);
+    assert.match(content(folds[0].querySelector("summary")), /往診への同行/);
+    assert.match(content(folds[1].querySelector("summary")), /未記録\s*処方箋の受け取り/);
+    assert.ok(!folds[1].open);
+    await tap("訪問を終える");
+    assert.equal(host.querySelector('[name="actual_start_time"]').value, "", "an arrival of another day is not this visit's start");
     const work = [...host.querySelectorAll(".visit-run-work")].map(node => [node.tagName, content(node)]);
     assert.ok(work.some(([tag, text]) => tag === "button" && /調剤・監査\s*まだ/.test(text)));
     const step = name => [...host.querySelectorAll(".visit-run-work")].find(node => content(node).trimStart().startsWith(name));
@@ -1063,13 +1146,14 @@ async function checkPharmacyRun() {
     await submit(form);
     assert.equal(writes.length, 0);
     await tap("処方箋を受け取ったか");
+    assert.ok(host.querySelectorAll(".visit-run-fold")[1].open, "the missing record is opened where it is entered");
     assert.equal(document.activeElement, button(host, "受け取りなし"));
     await Promise.all([tap("受け取りなし"), tap("受け取りなし")]);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].body.expected_episode_version, 4);
     assert.equal(writes[0].body.expected_visit_version, 3);
     await receiptChanged();
-    await tap("後工程へ");
+    await tap("訪問を終える");
     assert.equal(button(host, "実施として記録").disabled, false);
     await submit(form);
     assert.equal(writes[1].op, "pharmacy/visit-run.finish");
@@ -1084,8 +1168,7 @@ async function checkPharmacyRun() {
     hc.meta.documents = {"pharmacy.visit_report": [1]};
     run = {...sample, followup: sample.followup.map(item => item.kind === "report" ? {...item, ids: [12]} : item)};
     await open();
-    await tap("処方箋へ");
-    await tap("後工程へ");
+    await tap("訪問を終える");
     for (const enabled of [false, true]) {
       sandbox.documentOpener = () => enabled ? () => {} : null;
       await step("報告書").onclick();
@@ -1097,15 +1180,14 @@ async function checkPharmacyRun() {
       run = {...sample, followup: sample.followup.map(item => item.kind === "drug_history" ? {...item, ids} :
         item.kind === "report" ? {...item, ids: [9]} : item)};
       await open();
-      await tap("処方箋へ");
-      await tap("後工程へ");
+      await tap("訪問を終える");
       await step("報告書").onclick();
       assert.deepEqual(actions.pop(), ["patients", 7, "records"]);
       await tap("閉じる");
     }
     run = {...sample, episode: null, accompany: {...sample.accompany, state: "unknown"}};
     await open();
-    await tap("出発を記録して次へ");
+    await tap("出発を記録して訪問中へ");
     assert.equal(writes[2].body.expected_episode_version, null);
     assert.equal(writes[2].body.to, "departed");
     await tap("13:30 合成 医院の往診に同行する");
@@ -1125,7 +1207,7 @@ async function checkPharmacyRun() {
     assert.deepEqual(reloads.slice(read), [true], "the row that still shows the old progress is read again");
     run = {...sample, episode: {...sample.episode, phase: "departed"}};
     await open();
-    assert.match(document.activeElement.textContent, /2 .*同行/);
+    assert.match(document.activeElement.textContent, /2 .*訪問中/);
     // The refusal to move on with unsaved input goes away with the save it asked for.
     const watchers = [], waiting = /入力した内容を先に保存してください/;
     sandbox.MutationObserver = class {
@@ -1145,7 +1227,7 @@ async function checkPharmacyRun() {
       const joined = host.querySelector('[name="doctor"]');
       joined.value = "合成 二郎";
       joined.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
-      await tap("現地へ");
+      await tap("訪問を終える");
       assert.match(content(host), waiting);
       return joined.closest("form");
     };
@@ -1164,7 +1246,6 @@ async function checkPharmacyRun() {
     await settle();
     assert.doesNotMatch(content(host), waiting);
     assert.ok(watchers.every(watcher => !watcher.target));
-    await tap("現地へ");
     failure = "hold";
     const pending = tap("到着を記録");
     await tap("閉じる");
@@ -1174,14 +1255,30 @@ async function checkPharmacyRun() {
     const priorWrites = writes.length;
     await checkPreparationPosts(host, open);
     await tap("記録せずに次へ");
-    await tap("現地へ");
     assert.ok(button(host, "到着を記録"));
     assert.equal(writes.length, priorWrites);
     await tap("閉じる");
+    // The arrival recorded on the day of the visit is offered as the actual start, without counting as unsaved input.
+    run = {...sample, episode: {...sample.episode, onsite_at: Date.UTC(2026, 11, 23, 1, 15) / 1000}};
+    await open();
+    await tap("訪問を終える");
+    const begun = host.querySelector('[name="actual_start_time"]');
+    assert.equal(begun.value, "10:15");
+    assert.match(content(begun.closest("form")), /到着の記録から入れました/);
+    assert.ok(!sandbox.hasEditors(begun.closest("form")));
+    begun.value = "10:05";
+    begun.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await tap("戻る");
+    await tap("訪問を終える");
+    assert.equal(begun.value, "10:05", "a time someone entered is kept");
+    assert.doesNotMatch(content(begun.closest("form")), /到着の記録から入れました/);
+    begun.value = "";
+    begun.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await tap("閉じる");
     run = {supported: false, visit: sample.visit};
     await open();
-    assert.match(document.activeElement.textContent, /1 .*3.*準備/);
-    assert.ok(button(host, "現地へ"));
+    assert.match(document.activeElement.textContent, /1 .*3.*行く前/);
+    assert.ok(button(host, "訪問中へ"));
     await tap("閉じる");
     run = sample;
     const editor = await open();

@@ -13,8 +13,6 @@ const RECORD_CHECK_ROWS = [
   ["contact", "相談・連絡", ["consultation", "contact_physician", "contact_team"]],
   ["specific", "患者個別の確認結果・今後の留意点", ["patient_specific", "points"]],
 ];
-// Long enough to leave a sentence alone while it is typed; leaving a field saves at once.
-const RECORD_SAVE_DELAY = 1500;
 
 // ``extras`` puts a related part into a row ({leftover: node}), outside the fields this record saves.
 function visitRecordChecklist(patientId, visit, record, limits, reload, choiceData = null, extras = {}) {

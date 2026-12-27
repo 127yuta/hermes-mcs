@@ -1020,6 +1020,7 @@
     "DRAFT_SETTLE_WAIT",
     "RECORD_CHECKS",
     "RECORD_NAMES",
+    "RECORD_SAVE_DELAY",
     "RESEND_WINDOW_MS",
     "VISIT_ACTUAL_SPEC",
     "afterSave",
@@ -2167,6 +2168,7 @@
   {
    "name": "visit_run.js",
    "provides": [
+    "VISIT_RUN_STEPS",
     "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
@@ -6080,6 +6082,7 @@
     "RESIDUAL_REASONS",
     "RESIDUAL_STATES",
     "pharmacyResiduals",
+    "residualAutosave",
     "residualBase",
     "residualChecks",
     "residualDescription",
@@ -6102,6 +6105,7 @@
      "api"
     ],
     "record_forms.js": [
+     "RECORD_SAVE_DELAY",
      "hasEditors",
      "leaveEditors",
      "restrictToActor"
@@ -6814,6 +6818,9 @@
      "guardForm",
      "hasEditors"
     ],
+    "visit_run.js": [
+     "VISIT_RUN_STEPS"
+    ],
     "homecare.js": [
      "careRangeGuard",
      "explainPatientScope",
@@ -6945,7 +6952,6 @@
    "name": "pharmacy_record_checklist.js",
    "provides": [
     "RECORD_CHECK_ROWS",
-    "RECORD_SAVE_DELAY",
     "visitRecordChecklist"
    ],
    "needs": {
@@ -6958,6 +6964,7 @@
      "api"
     ],
     "record_forms.js": [
+     "RECORD_SAVE_DELAY",
      "changedField",
      "leaveEditors",
      "trackEditor"
