@@ -92,6 +92,30 @@ def _valid_job_key(key):
     return str(value) == key and value < 2**63
 
 
+def _record_revival(ledger):
+    """Validate the scheduler under the job's write lock and verify its new bookmark."""
+    from inference_version import is_current
+    from ledger import bump_semantic_job_state_epoch_tx
+
+    state, _ = _reservation_sched(ledger)
+    progress = state.get('inference_reprocess')
+    if not is_current(progress) or progress.get('phase') not in (
+            'seed', 'verify', 'verify_patients', 'waiting', 'complete'):
+        return
+    # SQLite json_set can match a NUL-terminated prefix in a different key.
+    # Never let that change another field while the real epoch stands still.
+    epoch = state.get('job_state_epoch', 0)
+    if (state.get('job_state_epoch_invalid')
+            or any(key.startswith('job_state_epoch\0') for key in state)
+            or type(epoch) is not int or not 0 <= epoch < 2**63 - 1):
+        raise ValueError('semantic_scheduler_invalid')
+    bump_semantic_job_state_epoch_tx(ledger.db)
+    # The bounded reader rejects growth past the size limit as well.
+    updated = _reservation_sched(ledger)[0].get('job_state_epoch')
+    if type(updated) is not int or updated != epoch + 1:
+        raise ValueError('semantic_scheduler_invalid')
+
+
 def _reservation_sched(ledger):
     row = ledger.db.execute(
         "SELECT job_id FROM fetch_jobs WHERE kind=? AND project_id=0 AND message_id=0",
@@ -124,7 +148,7 @@ def _reservation_sched(ledger):
             or not isinstance(value['p'], str) or len(value['p']) != 64
             or not isinstance(value['d'], str) or len(value['d']) != 64
             or type(value['t']) not in (int, float)
-            or not math.isfinite(value['t']) or not 0 <= value['t'] < 1e12
+            or not 0 <= value['t'] < 1e12
             or type(value['n']) is not int or not 0 <= value['n'] < 2**63 - 1
             for key, value in holds.items())):
         raise ValueError('semantic_scheduler_invalid')

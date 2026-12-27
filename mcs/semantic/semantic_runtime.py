@@ -245,16 +245,20 @@ class JobToken:
         )
 
 
+def _validate_intake_indexes(db, kind):
+    if kind == 'semantic':
+        import semantic_intake_hold
+        import semantic_intake_unstored
+        semantic_intake_hold.validate_indexes(db)
+        semantic_intake_unstored.unstored_unique_index(db)
+
+
 def job_matches(ledger, token: JobToken) -> bool:
     """Check the complete identity captured before external work."""
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
-    if token.kind == 'semantic':
-        import semantic_intake_hold
-        import semantic_intake_unstored
-        semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_unstored.unstored_unique_index(ledger.db)
+    _validate_intake_indexes(ledger.db, token.kind)
     row = ledger.db.execute(
         "SELECT job_id,kind,project_id,message_id,state,attempts,payload, "
         "CASE WHEN kind='semantic' AND EXISTS (SELECT 1 FROM main.artifacts "
@@ -331,6 +335,120 @@ def failure_reason_code(code) -> str:
     return "unclassified"
 
 
+def revival_scope_sql(kind, now):
+    """Keep failed-job selection and the conditional write on the same eligibility rule."""
+    from semantic_policy import QC_JOB_KIND
+    if kind != QC_JOB_KIND:
+        return _NO_INTAKE_HOLD, ()
+    from semantic_qc import qc_scope_sql
+    scope, params = qc_scope_sql(now)
+    return (" AND EXISTS (SELECT 1 FROM messages m WHERE m.message_id=fetch_jobs.message_id "
+            f"AND {scope})", params)
+
+
+@dataclass(frozen=True)
+class RevivalInput:
+    payload: dict
+    codec: str
+    legacy: bool
+
+
+def _legacy_revival_origin(ledger, row, payload):
+    """Require this exact source and every target, including a stored thread root."""
+    import semantic_notice
+
+    project, root = row['project_id'], row['message_id']
+    targets = payload.get('targets', [root])
+    if len(set(targets)) != len(targets):
+        return None
+    members = set(targets) | {root}
+    count = ledger.db.execute(
+        'SELECT count(*) FROM messages WHERE project_id=? AND '
+        '((message_id=? AND parent_id IS NULL) OR (message_id!=? AND parent_id=?)) '
+        'AND message_id IN (SELECT value FROM json_each(?))',
+        (project, root, root, root, json.dumps(list(members)))).fetchone()[0]
+    if count != len(members):
+        return None
+    # Keep every target for analysis. Only live members can prove an arrival.
+    history = semantic_notice.initial_history_ids(ledger.db, project, targets)
+    live = [mid for mid in targets if mid not in history]
+    origin = semantic_notice.unconsumed_arrival(ledger.db, project, live, for_revival=True,
+                                               recorded_origin=payload.get('origin'))
+    if origin is None:
+        return None
+    try:
+        source = ledger._semantic_source_generation(project, root)
+    except (TypeError, UnicodeError):
+        # Raw BLOBs in the persisted text fields cannot be serialized.
+        return None
+    except AttributeError as error:
+        if error.name == 'encode' and isinstance(error.obj, bytes):
+            return None
+        raise
+    return origin if source == payload['source_generation'] else None
+
+
+def _prepare_legacy_revival(ledger, row, payload):
+    """Prove an arrival outside the writer lock. Never reseed or reset its budget."""
+    import sqlite3
+    from inference_version import CURRENT_VERSION, VERSION_KEY
+    from semantic_notice import unreadable_text
+
+    db = ledger.db
+    if db.in_transaction:
+        return None
+    version = db.execute('PRAGMA data_version').fetchone()[0]
+    changes = db.total_changes
+    try:
+        origin = _legacy_revival_origin(ledger, row, payload)
+    except sqlite3.OperationalError as error:
+        if unreadable_text(error):
+            return None
+        raise
+    if origin is None:
+        return None
+    payload.update({VERSION_KEY: CURRENT_VERSION, 'generation': uuid.uuid4().hex,
+                    'origin': payload.get('origin', origin)})
+    return version, changes
+
+
+def revive_failed_tx(ledger, row, prepared: RevivalInput, now) -> bool:
+    """Apply the verified migration and retry in one conditional update."""
+    from mcs_util import canonical
+    from semantic_intake_hold import outside_targets_sql
+    from semantic_store import _REPROCESS_JOB_MAX_BYTES
+
+    _validate_intake_indexes(ledger.db, row['kind'])
+    if prepared.legacy:
+        proof = _prepare_legacy_revival(ledger, row, prepared.payload)
+        if proof is None:
+            return False
+    targets = prepared.payload.get('targets')
+    payload = canonical(prepared.payload).decode('utf-8')
+    if len(payload.encode(prepared.codec)) > _REPROCESS_JOB_MAX_BYTES:
+        return False
+    if prepared.legacy:
+        ledger.db.execute('BEGIN IMMEDIATE')
+        if (ledger.db.execute('PRAGMA data_version').fetchone()[0], ledger.db.total_changes) != proof:
+            return False
+    scope, params = revival_scope_sql(row['kind'], now)
+    if targets:
+        outside, args = outside_targets_sql(targets, row['project_id'], row['message_id'])
+        scope += f" AND NOT EXISTS ({outside})"
+        params = (*params, *args)
+    changed = ledger.db.execute(
+        "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,reason_code=NULL,updated_at=? "
+        "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? AND state='failed' "
+        "AND attempts IS ? AND updated_at IS ? AND typeof(payload)='text' "
+        "AND CAST(payload AS BLOB) IS ? AND CAST(reason_code AS BLOB) IS ?" + scope,
+        (payload, now, now, row['job_id'], row['kind'], row['project_id'], row['message_id'],
+         row['attempts'], row['updated_at'], row['payload'], row['reason'], *params)).rowcount
+    if changed:
+        from semantic_scheduler_state import _record_revival
+        _record_revival(ledger)
+    return changed == 1
+
+
 def transition_tx(ledger, token: JobToken, action: str,
                   retry_in: float = 300,
                   max_attempts: int = DEFAULT_ATTEMPT_LIMIT, *,
@@ -355,11 +473,7 @@ def transition_tx(ledger, token: JobToken, action: str,
     from inference_version import is_current
     if not is_current(parse_payload({'payload': token.payload_raw})):
         return False
-    if token.kind == 'semantic':
-        import semantic_intake_hold
-        import semantic_intake_unstored
-        semantic_intake_hold.validate_indexes(ledger.db)
-        semantic_intake_unstored.unstored_unique_index(ledger.db)
+    _validate_intake_indexes(ledger.db, token.kind)
     now = time.time()
     args = _where_args(token)
     if action == "done":

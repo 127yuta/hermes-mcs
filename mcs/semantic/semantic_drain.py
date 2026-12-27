@@ -131,6 +131,9 @@ from semantic_reprocess import (
     _LONG_DEFERS_SCAN_BYTES as _LONG_DEFERS_SCAN_BYTES,
 )
 from semantic_due_selection import (
+    _legacy_arrival,
+    _revival_keys,
+    _save_revival_cursor,
     _long_defers as _long_defers,
     _known_long_defer_generation as _known_long_defer_generation,
     _reserve_long_defer as _reserve_long_defer,
@@ -192,7 +195,7 @@ import math
 import sqlite3
 import time
 
-from mcs_util import load_config, loads_dict
+from mcs_util import load_config
 from inference_version import (is_current)
 import semantic_jev as jev
 import semantic_local_jev as local_judge_module
@@ -1260,15 +1263,21 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     """Give exhausted 'failed' semantic/QC jobs one more bounded attempt.
 
     Oldest failures first. With ``cfg`` only the kinds the drain runs
-    (``drain_kinds``) are revived; without it, semantic jobs only. The job
-    keeps its generation and accumulated attempts; ``auto_retry`` counts
+    (``drain_kinds``) are revived; without it, semantic jobs only. Retries
+    keep the source generation and accumulated attempts. Only a verified
+    legacy arrival gets a new job generation on migration; explicit execution
+    bindings stay failed on that path. ``auto_retry`` counts
     revivals of the current input so the per-input cap survives restarts,
     and ``retry_command_id`` fences a worker that captured the pre-revival
     payload (same mechanism as the human retry command). A revived job is
     pending again, so its failure ``reason_code`` is cleared; the next
     outcome writes its own. A job of a version the drain never selects
     (``selectable_version_sql``) would get no attempt: it stays failed with
-    its reason, and is counted in neither result."""
+    its reason, and is counted in neither result. skipped_cap counts
+    exhausted inputs in the inspected window. scan_pending indicates
+    the read budget ran out; the next pass resumes from the saved key.
+    skipped_scheduler_invalid means that a damaged scheduler stopped
+    the pass; revived still counts the attempts already committed."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     kinds, execution = (JOB_KIND,), None
@@ -1281,73 +1290,130 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
         if not kinds:
             return out
         execution = runtime.execution_generation(scfg)
-    for kind in kinds:
-        _revive_kind(ledger, kind, now, execution if kind == JOB_KIND else None, out)
+    try:
+        for kind in kinds:
+            _revive_kind(ledger, kind, now, execution if kind == JOB_KIND else None, out)
+    except ValueError as exc:
+        if exc.args != ("semantic_scheduler_invalid",):
+            raise
+        # The drain itself cannot start without its defer and hold records.
+        out["skipped_scheduler_invalid"] = True
     return out
 
 
-def _revive_kind(ledger, kind, now, execution, out) -> None:
-    """Revive up to REVIVE_MAX failed jobs of one kind (see revive_failed)."""
-    # capped jobs are excluded BEFORE the LIMIT — selecting them first
-    # let a capped prefix starve every eligible job behind it
-    capped = ("(CASE WHEN json_valid(payload) AND "
-              "json_type(payload,'$.auto_retry')='integer' "
-              "THEN json_extract(payload,'$.auto_retry') ELSE 0 END)")
-    # a capped job whose last revival ran under another execution generation
-    # (or under none recorded) is due one more revival
-    renewed = ("(? IS NOT NULL AND (CASE WHEN json_valid(payload) THEN "
-               f"json_extract(payload,'$.{REVIVE_EXECUTION_KEY}') END) IS NOT ?)")
-    where = ("WHERE kind=? AND state='failed' AND updated_at<=? "
-             "AND json_valid(payload) "
-             "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' "
-             f"AND {selectable_version_sql()} AND ")
-    params = (kind, now - REVIVE_COOLDOWN_S)
-    if kind == QC_JOB_KIND:
-        # an aged-out QC failure is never run again; it must not take the
-        # oldest-first slots of failures still inside the QC scope
-        scope, scope_params = semantic_qc.qc_scope_sql(now)
-        where += f"message_id IN (SELECT m.message_id FROM messages m WHERE {scope}) AND "
-        params += tuple(scope_params)
-    rows = ledger.db.execute(
-        "SELECT job_id,attempts,payload,updated_at FROM fetch_jobs " + where
-        + "(" + capped + "<? OR " + renewed + ") ORDER BY updated_at LIMIT ?",
-        (*params, REVIVE_PER_INPUT, execution, execution,
-         REVIVE_MAX * 4)).fetchall()
-    out["skipped_cap"] += ledger.db.execute(
-        "SELECT COUNT(*) FROM fetch_jobs " + where + capped + ">=? AND NOT " + renewed,
-        (*params, REVIVE_PER_INPUT, execution, execution)).fetchone()[0]
-    revived = 0
-    for row in rows:
-        if revived >= REVIVE_MAX:
-            break
-        pl = loads_dict(row["payload"] or "{}")
-        if pl is None:
-            continue
-        n = pl.get("auto_retry")
-        n = n if type(n) is int and n >= 0 else 0
-        if n >= REVIVE_PER_INPUT and (execution is None
-                                      or pl.get(REVIVE_EXECUTION_KEY) == execution):
+def _revival_input(kind, now):
+    """Recheck one indexed key and exclude held rows before attempting a write."""
+    query = (
+        "SELECT job_id,kind,project_id,message_id,attempts,updated_at,"
+        "CAST(payload AS BLOB) AS payload,CAST(reason_code AS BLOB) AS reason,"
+        + selectable_version_sql() + " AS selectable FROM fetch_jobs "
+        "WHERE job_id=? AND updated_at=? AND kind=? AND state='failed' "
+        "AND typeof(payload)='text' AND octet_length(payload)<=? "
+        "AND typeof(attempts)='integer' AND attempts>=0 AND attempts<? "
+        "AND typeof(project_id)='integer' AND typeof(message_id)='integer' "
+        "AND (reason_code IS NULL OR (typeof(reason_code)='text' AND octet_length(reason_code)<=256)) "
+        "AND reason_code IS NOT 'semantic_payload_invalid' AND reason_code IS NOT 'semantic_retired' ")
+    params = (kind, _REPROCESS_JOB_MAX_BYTES, runtime.MAX_SQL_INTEGER)
+    scope, scope_params = runtime.revival_scope_sql(kind, now)
+    return query + scope, params + scope_params
+
+
+def _revival_payload(db, row, codec, execution, now, out):
+    """Grant one more attempt only on a readable input with a verifiable retry budget."""
+    import semantic_intake_hold
+    if not row["selectable"]:
+        return None
+    try:
+        raw = row["payload"].decode(codec)
+    except UnicodeError:
+        return None
+    pl = semantic_intake_hold._validated_payload(db, raw, row["project_id"], row["message_id"])
+    if pl is None or (row["kind"] == JOB_KIND and _reprocess_execution_unverifiable(pl)):
+        return None
+    # SQLite may see a NUL-suffixed key as the real version or arrival flag.
+    # A legacy row must also pass the drain's exact-key adoption check.
+    legacy = not is_current(pl)
+    if legacy:
+        # Only semantic arrivals have a migration path. An old QC token
+        # cannot be committed by the processor, even if marked eligible.
+        if row["kind"] != JOB_KIND:
+            return None
+        # Do not turn a history import or a replay into an arrival. A job
+        # with an explicit execution contract belongs to the replay path.
+        if (not _legacy_arrival(pl) or pl.get("eligible") is not True
+                or not mcs_util.valid_hash(pl.get("source_generation"))
+                or any("\0" in key for key in pl)
+                or any(key in pl for key in ("execution_generation", "execution_contract",
+                                              "reprocess_reasons", "summary_redo_targets"))
+                or pl.get("reprocess_only", False) is not False
+                or pl.get("notification_free", False) is not False):
+            return None
+        if "origin" in pl:
+            origin = pl["origin"]
+            if (not isinstance(origin, dict) or origin.get("notification_free", False) is not False
+                    or not semantic_notice.arrival_source(origin.get("source"))
+                    or not mcs_util.positive(origin.get("event_id"))):
+                return None
+    n = pl.get("auto_retry", 0)
+    if type(n) is not int or not 0 <= n < runtime.MAX_SQL_INTEGER:
+        return None
+    if n >= REVIVE_PER_INPUT:
+        previous = pl.get(REVIVE_EXECUTION_KEY)
+        # A missing marker is a legacy row; a damaged one never renews the budget.
+        if (execution is None or previous == execution
+                or (REVIVE_EXECUTION_KEY in pl and not mcs_util.valid_hash(previous))):
             out["skipped_cap"] += 1
+            return None
+    pl["auto_retry"] = n + 1
+    if execution is not None:
+        pl[REVIVE_EXECUTION_KEY] = execution
+    pl["manual_attempt_limit"] = row["attempts"] + 1
+    pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
+    if row["kind"] == JOB_KIND:
+        semantic_unsent_defers.reset(pl)
+    return runtime.RevivalInput(pl, codec, legacy)
+
+
+def _revive_kind(ledger, kind, now, execution, out) -> None:
+    """Keep the scan bounded even when no failed input can be revived."""
+    import semantic_intake_hold
+    key = "revival_cursor_" + kind
+    expected = _reservation_sched(ledger)[0].get(key)
+    scan_limit = 1024
+    remaining = 8 * _REPROCESS_JOB_MAX_BYTES
+    keys, cutoff, position = _revival_keys(ledger.db, kind, now - REVIVE_COOLDOWN_S, expected, scan_limit + 1)
+    query, params = _revival_input(kind, now)
+    codec = semantic_intake_hold._codec(ledger.db)
+    quota = out["revived"] + REVIVE_MAX
+    # Arrival provenance can require walking a project's notification
+    # history. Only verify otherwise runnable legacy jobs, at most one batch.
+    legacy_left = REVIVE_MAX
+    for index, (updated_at, job_id) in enumerate(keys):
+        if out["revived"] >= quota or index >= scan_limit or remaining < _REPROCESS_JOB_MAX_BYTES:
+            # Freeze the cutoff until the end of this sweep: new failures
+            # cannot indefinitely postpone a second look at an earlier hold.
+            position = [*keys[index - 1], cutoff]
+            break
+        row = ledger.db.execute(query, (job_id, updated_at, *params)).fetchone()
+        if row is None:
             continue
-        attempts = int(row["attempts"] or 0)
-        pl["auto_retry"] = n + 1
-        if execution is not None:
-            pl[REVIVE_EXECUTION_KEY] = execution
-        # one more attempt per revival, never a refill up to an earlier limit
-        pl["manual_attempt_limit"] = attempts + 1
-        pl["retry_command_id"] = f"auto-{int(now)}-{row['job_id']}"
-        if kind == JOB_KIND:
-            semantic_unsent_defers.reset(pl)
+        remaining -= len(row["payload"])
+        prepared = _revival_payload(ledger.db, row, codec, execution, now, out)
+        if prepared is None:
+            continue
+        if prepared.legacy:
+            if not legacy_left:
+                position = [*keys[index - 1], cutoff]
+                break
+            legacy_left -= 1
         with ledger.db:
-            changed = ledger.db.execute(
-                "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,"
-                "reason_code=NULL,updated_at=? WHERE job_id=? AND state='failed' "
-                "AND attempts IS ? AND payload IS ? AND updated_at IS ?",
-                (json.dumps(pl, ensure_ascii=False, sort_keys=True),
-                 now, now, row["job_id"], row["attempts"], row["payload"],
-                 row["updated_at"])).rowcount
-        revived += changed
-    out["revived"] += revived
+            changed = runtime.revive_failed_tx(ledger, row, prepared, now)
+        out["revived"] += changed
+    if out["revived"] >= quota and expected is None:
+        return  # A full batch leaves the oldest remaining failures first.
+    _save_revival_cursor(ledger, key, expected, position)
+    if position and out["revived"] < quota:
+        out["scan_pending"] = True
 
 
 def main() -> int:
