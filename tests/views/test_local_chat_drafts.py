@@ -76,10 +76,40 @@ class Drafts(unittest.TestCase):
         self.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (self.other,))
         self.db.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('合成 乙',2,2)")
         self.call("read", saved["version"], audience=True, status=409)
-        self.call("drop", saved["version"], audience=True, status=409)
+        self.call("save", saved["version"], audience=True, value="[1]", status=409)
         self.assertIsNone(self.call(audience=True)["value"])
+        self.assertIsNone(self.call("drop", saved["version"], audience=True)["value"])
+        self.call("drop", saved["version"], audience=True, status=409)
         self.assertEqual(self.call()["version"], normal["version"])
         self.call(audience=1, status=400)
+
+    def test_directory_change_allows_only_exact_communication_retirement(self):
+        saved = self.save(audience=True)
+        version = saved["version"]
+        self.db.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('合成 追加',2,2)")
+        self.call("read", version, audience=True, status=409)
+        self.call("save", version, value="[]", audience=True, status=409)
+        newer = self.save("[2]", audience=True)
+        self.call("drop", version, status=409)
+        self.call("drop", version, actor=self.other, audience=True, status=409)
+        self.call("drop", version, key="b" * 64, audience=True, status=409)
+        self.server.allowed = frozenset({1})
+        self.call("drop", version, audience=True, status=409)
+        self.server.allowed = None
+        retired = self.call("drop", version, audience=True)
+        self.assertIsNone(retired["value"])
+        self.assertNotEqual(retired["version"], version)
+        self.call("drop", version, audience=True, status=409)
+        self.call("save", retired["version"], value="[3]", audience=True, status=409)
+        self.assertEqual(self.call(audience=True), newer)
+
+    def test_directory_change_cannot_retire_superseded_or_expired_revisions(self):
+        first = self.save(audience=True)
+        second = self.call("save", first["version"], value="[2]", audience=True)
+        self.db.execute("UPDATE staff SET name='合成 新名' WHERE staff_id=?", (self.other,))
+        self.call("drop", first["version"], audience=True, status=409)
+        self.now += drafts.TTL
+        self.call("drop", second["version"], audience=True, status=409)
 
     def test_two_tabs_cannot_both_retire_the_same_communication(self):
         first = self.save(audience=True)

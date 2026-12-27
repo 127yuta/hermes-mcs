@@ -89,12 +89,21 @@ class Store:
                     return
             raise _Full
 
-    def apply(self, actor, scope, key, op, version, value, *, audience=False):
-        ident = actor, scope, key
+    def apply(self, actor, scope, key, op, version, value, *, audience=False, directory=None):
+        owner = actor, scope, key, audience
+        ident = (*owner, directory)
         with self._lock:
             now = self._clock()
             self._purge(now)
             item = self._entries.get(ident)
+            # Retiring a communication never returns text. A changed roster alone must not
+            # prevent the final write from checking actual recipients. On a miss, match
+            # the exact live revision within the same authority and editor under this lock.
+            if audience and op == "drop" and version and (not item or item.version != version):
+                for candidate, draft in self._entries.items():
+                    if draft.version == version and candidate[:-1] == owner:
+                        ident, item = candidate, draft
+                        break
             if op == "read":
                 if version and (not item or version != item.version):
                     raise _Conflict
@@ -170,8 +179,9 @@ def _identity(handler, db, actor, write_level, audience):
     directory = [tuple(row) for row in db.execute(
         "SELECT staff_id,name FROM staff WHERE active=1 ORDER BY staff_id")] if audience else None
     # The resident CSRF secret may survive a relaunch. ChatServer.token never does.
-    return payload_hash([server.token, session, actor, tuple(staff), homecare_records.qualifications(db, actor),
-                         assignments, links, review, allowed, directory])
+    authority = payload_hash([server.token, session, actor, tuple(staff), homecare_records.qualifications(db, actor),
+                              assignments, links, review, allowed])
+    return authority, payload_hash(directory) if audience else None
 
 
 def _scope(handler, actor, write_level, audience):
@@ -181,11 +191,11 @@ def _scope(handler, actor, write_level, audience):
     path = Path(server.homecare)
     before = path.stat()
     with hc.directory_snapshot(path) as db:
-        identity = _identity(handler, db, actor, write_level, audience)
+        authority, directory = _identity(handler, db, actor, write_level, audience)
     after = path.stat()
     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise _Conflict
-    return payload_hash([before.st_dev, before.st_ino, identity])
+    return payload_hash([before.st_dev, before.st_ino, authority]), directory
 
 
 def handle(handler, body):
@@ -218,10 +228,11 @@ def handle(handler, body):
         except (ValueError, RecursionError):
             return handler._error(400, "bad_request")
     try:
-        scope = _scope(handler, actor, write_level, audience)
-        result = STORE.apply(actor, scope, key, op, version, value, audience=audience)
-        if op == "read" and result["value"] is not None and scope != _scope(handler, actor, write_level, audience):
-            raise _Conflict
+        scope, directory = _scope(handler, actor, write_level, audience)
+        result = STORE.apply(actor, scope, key, op, version, value, audience=audience, directory=directory)
+        if op == "read" and result["value"] is not None:
+            if (scope, directory) != _scope(handler, actor, write_level, audience):
+                raise _Conflict
     except _Conflict:
         return handler._error(409, "version_conflict")
     except _Full:
