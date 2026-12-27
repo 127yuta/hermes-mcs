@@ -1432,8 +1432,8 @@ def test_legacy_config_retries_unrelated_atomic_data_update(
     original = mcs_util._provider_artifact_present
     scans = []
 
-    def scan_then_update(fd):
-        present = original(fd)
+    def scan_then_update(fd, *names):
+        present = original(fd, *names)
         scans.append(True)
         if len(scans) == scan_number:
             _replace_runtime_file_for_retry(data, fd)
@@ -1452,7 +1452,7 @@ def test_legacy_config_tolerates_repeated_unrelated_data_changes(tmp_path, monke
     common, data, _ = tree(tmp_path)
     scans = []
 
-    def scan_then_update(fd):
+    def scan_then_update(fd, *names):
         scans.append(True)
         temp = data / 'synthetic-runtime.tmp'
         temp.write_text('synthetic')
@@ -1475,8 +1475,8 @@ def test_legacy_config_never_ignores_provider_state_created_during_scan(
     original = mcs_util._provider_artifact_present
     scans = []
 
-    def scan_then_create(fd):
-        present = original(fd)
+    def scan_then_create(fd, *names):
+        present = original(fd, *names)
         scans.append(True)
         if len(scans) == scan_number:
             if marker == 'provider_settings':

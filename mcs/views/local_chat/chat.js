@@ -4360,7 +4360,7 @@ function syncChatFlowBars({focus = false} = {}) {
   if (step.linkKind === "facility_group") bar.append(el("p", `${step.name}さんの訪問`, "chat-flow-whose"));
   const actions = el("div", null, "chat-flow-actions");
   const memo = el("button", "訪問メモを開く", "text-button chat-flow-memo", {type: "button"});
-  memo.title = `${step.name} の「訪問・業務」を開きます。${chatFlowWhen(step, chatFlow.date)}の訪問の行でメモを書けます`;
+  memo.title = `${step.name} の「訪問・業務」を開きます。${chatFlowWhen(step, chatFlow.date)}の訪問の行でメモを${canWriteNonclinical() ? "書けます" : "確認できます"}`;
   // The lead names the visit itself (its ID and day): the tab opens on that day with that visit's row
   // open, also when the patient has two visits that day (#1070).
   memo.onclick = () => {

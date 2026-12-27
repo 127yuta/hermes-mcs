@@ -1221,6 +1221,7 @@
      "api"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "staffOptionLabel",
      "trackEditor"
     ],
@@ -8064,6 +8065,7 @@
      "previewMcsPatients"
     ],
     "record_forms.js": [
+     "canWriteNonclinical",
      "hasEditors",
      "pageDrafts"
     ],

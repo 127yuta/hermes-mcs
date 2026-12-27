@@ -298,7 +298,10 @@ def prune_leftovers() -> int:
     def prune(patterns):
         nonlocal removed
         for pattern in patterns:
-            for path in glob.glob(pattern):
+            # Directory names are literal, including brackets in an installation path.
+            directory, filename = os.path.split(pattern)
+            for name in glob.glob(filename, root_dir=directory):
+                path = os.path.join(directory, name)
                 with suppress(OSError):
                     if os.stat(path).st_ctime < cutoff:
                         os.unlink(path)

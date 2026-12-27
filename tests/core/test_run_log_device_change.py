@@ -99,7 +99,7 @@ class RunLogDeviceChangeTests(unittest.TestCase):
 
     def test_source_or_backup_change_during_verification_is_rejected(self):
         for target in ('source_content', 'source_path', 'backup_content', 'backup_path',
-                       'source_same_tick', 'backup_same_tick'):
+                       'source_same_tick', 'backup_same_tick', 'source_retire_same_tick', 'backup_retire_same_tick'):
             with self.subTest(target=target), imported_log() as (data, source, state):
                 archived = data / run_log.BACKUPS / state['sources']['update.log']['backup']
                 expected = source if target.startswith('source') else archived
@@ -124,11 +124,57 @@ class RunLogDeviceChangeTests(unittest.TestCase):
                 before = [path.read_bytes() for path in files]
                 with patch.object(run_log, 'os', observed), patch.object(run_log, '_digest', racing_digest):
                     with self.assertRaises(run_log.RunLogError) as rejected:
-                        run_log.migrate(data, ['update.log'])
+                        if 'retire' in target:
+                            run_log.retire_drifted(data)
+                        else:
+                            run_log.migrate(data, ['update.log'])
                 self.assertTrue(changed)
                 if target.endswith('same_tick'):
+                    self.assertIs(type(rejected.exception), run_log.RunLogError)
                     self.assertEqual(str(rejected.exception), 'run_log_legacy_changed')
                 self.assertEqual([path.read_bytes() for path in files], before)
+
+    def test_manual_recovery_does_not_retire_a_concurrent_append(self):
+        for read in (1, 2):
+            with self.subTest(archive_read=read), imported_log() as (data, source, state):
+                # A genuinely missing file sorts before the one with a changed device.
+                missing = data / 'run.log'
+                missing.write_bytes(b'synthetic other\n')
+                missing.chmod(0o600)
+                run_log.migrate(data, [missing.name])
+                missing.unlink()
+                record = state['sources'][source.name]
+                archive = data / run_log.BACKUPS / record['backup']
+                before = (data / run_log.LOG).read_bytes()
+                digest = run_log._digest
+                reads = 0
+                tail = b'tail012\n'
+
+                def append_during_check(fd, end, start=0):
+                    nonlocal reads
+                    result = digest(fd, end, start)
+                    if os.path.samestat(os.fstat(fd), archive.stat()):
+                        reads += 1
+                        if reads == read:
+                            with source.open('ab') as stream:
+                                stream.write(tail)
+                    return result
+
+                with patch.object(run_log, '_digest', append_during_check):
+                    with self.assertRaisesRegex(run_log.RunLogError, '^run_log_legacy_changed$'):
+                        run_log.retire_drifted(data)
+                self.assertEqual(reads, read)
+                self.assertEqual((data / run_log.LOG).read_bytes(), before)
+                states = (data / run_log.STATE, data / run_log.BACKUPS / run_log.STATE)
+                for path in states:
+                    self.assertEqual(json.loads(path.read_bytes())['sources'], {source.name: record})
+                self.assertEqual(run_log.retire_drifted(data), [])
+                self.assertEqual((data / run_log.LOG).read_bytes(), before + tail)
+                self.assertEqual(run_log.migrate(data, [source.name])['imported'], [])
+                self.assertEqual((data / run_log.LOG).read_bytes(), before + tail)
+                for path in states:
+                    saved = json.loads(path.read_bytes())['sources'][source.name]
+                    self.assertEqual(saved['offset'], source.stat().st_size)
 
     def test_unfinished_pending_is_not_rebound(self):
         with imported_log() as (data, _source, state):

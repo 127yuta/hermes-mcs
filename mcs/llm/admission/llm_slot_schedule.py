@@ -129,29 +129,6 @@ def _cooling(directory) -> set:
     return out
 
 
-def _eligible(slots, realtime, reserve_realtime):
-    # A night borrower may hold slot zero. Leave another slot for arrivals.
-    if reserve_realtime and len(slots) <= 1:
-        return set()
-    if realtime or (not reserve_realtime and night()):
-        return slots
-    return slots - {0}
-
-
-def _usable_slots(directory, free, held_slots, realtime, reserve_realtime):
-    # held_slots takes a write transaction. Skip it and the health files
-    # when physical locks already rule out a turn.
-    if not _eligible(free.keys(), realtime, reserve_realtime):
-        return set()
-    available = free.keys() - _cooling(directory)
-    if held_slots is not None:
-        if not _eligible(available, realtime, reserve_realtime):
-            return set()
-        available.difference_update(held_slots())
-    # Recheck the day boundary and the reserve after I/O.
-    return _eligible(available, realtime, reserve_realtime)
-
-
 @contextmanager
 def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots=None,
          legacy_path=None, reserve_realtime=False):
@@ -186,18 +163,27 @@ def turn(directory, *, realtime, preferred, deadline=None, min_s=0.0, held_slots
                 free = {}
                 try:
                     free = _available(directory)
-                    usable = _usable_slots(directory, free, held_slots, realtime, reserve_realtime)
+                    # The broker takes a write lock. Only physical capacity is
+                    # stable across that wait, not cooldowns or the time of day.
+                    can_fit = len(free) > (1 if reserve_realtime else 0)
+                    unavailable = {*(held_slots() if can_fit and held_slots is not None else ()),
+                                   *_cooling(directory)}
                     rt_active = not _try(active)
                     rt_waiting = False
                     if not realtime:
                         rt_waiting = not _try(intent)
                         if not rt_waiting:
                             fcntl.flock(intent, fcntl.LOCK_UN)
+                    allowed = SLOTS if realtime or (night() and not reserve_realtime) else (1, 2)
                     ready = not rt_active if realtime else not rt_waiting or rt_active
                     order = (0, 1, 2) if realtime else tuple(
                         dict.fromkeys((preferred, 1, 2, 0)))
+                    # A night borrower may already hold slot zero. Leave another slot for arrivals.
+                    if reserve_realtime and len(free.keys() - unavailable) <= 1:
+                        ready = False
                     if ready:
-                        chosen = next((slot for slot in order if slot in usable), None)
+                        chosen = next((slot for slot in order
+                                       if slot in allowed and slot in free and slot not in unavailable), None)
                     if chosen is not None:
                         slot_fd = free.pop(chosen)
                 finally:
