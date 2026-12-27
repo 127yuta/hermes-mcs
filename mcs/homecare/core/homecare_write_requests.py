@@ -28,8 +28,13 @@ OPS = DOCUMENT_OUTPUTS | frozenset({
     "facility-contact.create", "handover.record", "keyperson.create", "meeting.create", "message.create",
     "notice.ack", "organization.create", "organization-contact.create", "patient.create", "received-document.record",
     "round.create", "series.create", "staff-event.create", "task.comment", "task.create", "visit.create",
-    "visit_carryover.add",
+    "visit_carryover.add", "contact.topics",
 })
+
+
+def uses_key(op, body):
+    """Bulk calls always need a receipt, including when a client forgets its key."""
+    return op == "contact.topics" or op in OPS and body.get("request_key") is not None
 
 
 def _digest(op, body, staff_id):
@@ -69,7 +74,7 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
 
     A module's op (``<module>/<op>``) is accepted when its route declares ``dated_request_key``, which ``registry``
     knows; its handler calls this itself, with its own authorization checks."""
-    dated = op in DOCUMENT_OUTPUTS or (registry is not None and op in registry.dated_ops)
+    dated = op in DOCUMENT_OUTPUTS or op == "contact.topics" or (registry is not None and op in registry.dated_ops)
     key = body.get("request_key")
     if ((op not in OPS and not dated) or not isinstance(key, str)
             or not 16 <= len(key) <= 120 or not key.isascii()):
@@ -92,6 +97,9 @@ def once(db, op, body, run, *, staff_id=None, allowed=None, registry=None):
                 links.require_patient_scope(db, patient, allowed)
                 if links.patient_of(db, answer["linked_project"]) != patient:
                     raise Conflict("version_conflict")
+            if op == "contact.topics":
+                records.require_actor(db, body.get("actor"))
+                links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             if op == "visit.create":
                 links.require_patient_scope(db, answer["record"]["patient_id"], allowed)
             if op == "visit_carryover.add":

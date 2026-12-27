@@ -1,18 +1,28 @@
 """同じ相手への確認候補と、通話単位の記録を完全合成の台帳で検証する。"""
 from contextlib import closing
+from datetime import datetime
 import json
+import sqlite3
+import time
 
 import pytest
 
 from contact_topic_testkit import Calls
+import homecare_carryovers
+import homecare_contact_topics
+import homecare_contacts
 import homecare_keypersons
 import homecare_organizations
 from homecare_store import Conflict, transaction
+import homecare_visits
+import homecare_write_requests
 import homecare_testkit as kit
 
 
 @pytest.fixture
-def calls(tmp_path):
+def calls(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 22, 10, tzinfo=homecare_visits.SITE_TIME)
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: now)
     with closing(kit.connect(tmp_path / "topics.db")) as db:
         yield Calls(db)
 
@@ -76,3 +86,150 @@ def test_inquiry_and_corresponding_contact_are_one_read_only_topic(calls):
     assert c.read()["items"] == []
     with pytest.raises(Conflict):
         c.read(thread=item["thread_id"], after=item["after"])
+
+
+REPLY = {"result": "replied", "answer_kind": "direct", "memo": "発送したと回答"}
+CALLBACK = {"result": "callback", "answer_kind": "none", "due_date": "2026-12-22", "due_time": "14:00"}
+
+
+def _counts(db):
+    return tuple(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                 for table in ("contact_logs", "contact_topic_links", "write_requests", "audit_events"))
+
+
+def test_partial_call_replay_and_one_reversal_keep_other_threads(calls):
+    c = calls
+    first = c.start()
+    sent = c.inquiry()
+    third = c.start()
+    body = c.call(REPLY, dict(CALLBACK, next_staff_id=c.actor))
+    initial = _counts(c.db)
+    saved = c.write("contact.topics", allowed={11}, **body)
+    one, two = saved["items"]
+    assert saved["group_id"] == one["contact_id"] and one["thread_id"] == first["thread_id"]
+    assert not one["due_date"] and one["next_staff_id"] is None
+    assert two["next_staff_id"] == c.actor and two["due_time"] == "14:00"
+    assert _counts(c.db) == tuple(n + delta for n, delta in zip(initial, (2, 2, 1, 2)))
+    assert c.write("contact.topics", allowed={11}, **body) == saved
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        c.write("contact.topics", allowed=set(), **body)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        c.write("contact.topics", allowed={11}, session=dict(c.session, staff_id=999), **body)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        c.write("contact.topics", allowed={11}, **dict(body, topics=body["topics"][:1]))
+    assert [r["contact_id"] for r in homecare_contacts.open_followups(c.db, kit.REGISTRY)["items"]] == [
+        two["contact_id"], third["contact_id"]]
+    assert not c.db.execute("SELECT 1 FROM contact_log_visits").fetchone()
+    assert tuple(c.db.execute("SELECT status,version,answered_at FROM pharmacy_inquiries").fetchone()) == ("sent", 2, None)
+    c.write("contact.reverse", id=one["contact_id"], reason="誤記")
+    assert c.write("contact.topics", allowed={11}, **body) == saved
+    assert {r["after"] for r in c.read()["items"]} == {first["contact_id"], two["contact_id"], third["contact_id"]}
+    c.write("pharmacy/inquiry.answer", id=sent["inquiry_id"], expected_version=2, answered_at="2026-12-20T09:45",
+            answer="合成の正式回答", answer_source="合成医")
+    assert {r["after"] for r in c.read()["items"]} == {first["contact_id"], third["contact_id"]}
+
+
+def test_clinical_answer_does_not_repeat_a_direct_phone_reply_or_settle_hearsay(calls):
+    c = calls
+    sent = c.inquiry()
+    c.start()
+    c.start()
+    body = c.call(REPLY, {"result": "waiting", "answer_kind": "hearsay", "memo": "家族の話"},
+                  {"result": "waiting", "answer_kind": "partial", "memo": "一部のみ"})
+    c.write("contact.topics", **body)
+    before = _counts(c.db)
+    c.write("pharmacy/inquiry.answer", id=sent["inquiry_id"], expected_version=2, answered_at="2026-12-20T09:45",
+            answer="合成の正式回答", answer_source="合成医")
+    assert _counts(c.db)[0] == before[0] and len(c.read()["items"]) == 2
+
+
+def test_failed_second_insert_stale_tail_and_recipient_change_leave_no_partial_call(calls):
+    c = calls
+    c.start()
+    tail = c.start()
+    body = c.call(REPLY, CALLBACK)
+    before = _counts(c.db)
+    for bad in ({"thread_id": body["topics"][0]["thread_id"]}, {"next_staff_id": 999}, {"source_stamp": "other"},
+                {"answer_kind": "direct"}, {"decision": "confirmed"}, {"visit_id": 99}):
+        with pytest.raises(ValueError):
+            c.write("contact.topics", **dict(body, topics=[body["topics"][0], dict(body["topics"][1], **bad)]))
+        assert _counts(c.db) == before
+    c.db.execute("CREATE TEMP TRIGGER second_fails BEFORE INSERT ON contact_topic_links WHEN NEW.group_id<>NEW.contact_id "
+                 "BEGIN SELECT RAISE(ABORT,'synthetic_failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match="synthetic_failure"):
+        c.write("contact.topics", **body)
+    c.db.execute("DROP TRIGGER second_fails")
+    assert _counts(c.db) == before
+    with transaction(c.db):
+        homecare_organizations.update_contact_tx(c.db, c.office, {"phone": "004"}, expected_version=1, actor=c.actor)
+    with pytest.raises(Conflict):
+        c.write("contact.topics", **body)
+    fresh = c.call(REPLY, CALLBACK)
+    newer = c.write("contact.record", patient=c.patient, after=tail["contact_id"],
+                    values={"channel": "phone", "direction": "in", "recipient_kind": "organization",
+                            "recipient_id": c.office, "result": "replied", "contacted_at": "2026-12-20T09:25"})
+    for _ in range(2):
+        before = _counts(c.db)
+        with pytest.raises(Conflict):
+            c.write("contact.topics", **fresh)
+        assert _counts(c.db) == before
+        if len(c.read()["items"]) == 1:
+            c.write("contact.reverse", id=newer["contact_id"], reason="合成の取消し")
+
+
+def test_call_needs_dated_key_and_expired_receipt_does_not_reopen(calls, monkeypatch):
+    c = calls
+    c.start()
+    body = c.call(REPLY)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        c.write("contact.topics", **{k: v for k, v in body.items() if k != "request_key"})
+    c.write("contact.topics", **body)
+    tomorrow = time.time() + homecare_write_requests.RETENTION_S + 1
+    assert homecare_write_requests.prune(c.db, now=tomorrow) == 1
+    monkeypatch.setattr(homecare_write_requests.time, "time", lambda: tomorrow)
+    with pytest.raises(ValueError, match="invalid_fields"):
+        c.write("contact.topics", **body)
+    assert _counts(c.db)[:3] == (2, 1, 0)
+
+
+def test_only_current_direct_phone_response_can_satisfy_a_matching_handover(calls):
+    c = calls
+    visit = homecare_visits.create(c.db, kit.REGISTRY, {"patient_id": c.patient, "staff_id": c.actor,
+        "kind": "pharmacy.home_visit", "visit_date": "2026-12-19", "start_time": "10:00", "status": "done"}, actor=c.actor)
+    for i in range(3):
+        homecare_carryovers.add(c.db, visit["visit_id"], {"body": "合成の確認" + str(i)}, actor=c.actor)
+        c.start()
+    body = c.call(REPLY, {"result": "waiting", "answer_kind": "hearsay", "memo": "伝聞"}, CALLBACK)
+    ids = []
+    for entry, carry in zip(body["topics"], c.read()["carryovers"]):
+        ids.append(carry["carryover_id"])
+        entry.update(carryover_id=carry["carryover_id"], source_version=carry["source_version"])
+    saved = c.write("contact.topics", **body)
+    answers = homecare_contact_topics.carryover_answers(c.db, c.patient, ids)
+    assert [answers[key]["confirmed"] for key in ids] == [True, False, False]
+    assert not homecare_contact_topics.carryover_answers(c.db, c.other, ids)
+    c.write("contact.reverse", id=saved["items"][0]["contact_id"], reason="合成の取消し")
+    current = homecare_contact_topics.carryover_answers(c.db, c.patient, ids)
+    assert not current[ids[0]]["valid"] and not current[ids[0]]["memo"] and current[ids[1]]["valid"]
+    assert not c.db.execute("SELECT 1 FROM visit_carryover_marks").fetchone()
+
+
+def test_topic_batch_cannot_include_a_visit_appointment(calls):
+    c = calls
+    c.start()
+    c.start()
+    planned = homecare_visits.create(c.db, kit.REGISTRY, {
+        "patient_id": c.patient, "staff_id": c.actor, "kind": "pharmacy.home_visit",
+        "visit_date": "2026-12-28", "start_time": "10:00"}, actor=c.actor)
+    c.write("visit-contact.record", visit=planned["visit_id"], expected_version=planned["version"], values={
+        "recipient_kind": "organization", "recipient_id": c.office, "channel": "phone", "direction": "out",
+        "result": "callback", "decision": "", "contacted_at": "2026-12-20T09:01"})
+    assert len(c.read()["items"]) == 2
+    hidden = c.db.execute("SELECT contact_id FROM contact_log_visits").fetchone()[0]
+    body = c.call(REPLY, CALLBACK)
+    body["topics"][1].update(thread_id=hidden, after=hidden)
+    before = _counts(c.db)
+    with pytest.raises(Conflict):
+        c.write("contact.topics", **body)
+    assert _counts(c.db) == before
+    assert homecare_visits.visit(c.db, planned["visit_id"])["version"] == planned["version"]

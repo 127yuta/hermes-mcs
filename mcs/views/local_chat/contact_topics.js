@@ -29,6 +29,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     version = "";
     opened = false;
     select.value = "";
+    select.disabled = false;
     toggle.textContent = label;
     toggle.setAttribute("aria-expanded", "false");
     result.textContent = "";
@@ -91,7 +92,19 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     }
     const list = el("div"), original = el("div", null, "topic-source");
     const counter = el("span", null, "", {role: "status"});
-    const updateCount = () => {counter.textContent = `今回聞く用件　${chosen.size}件（10件まで）`;};
+    const record = button("選んだ用件を記録", () => {
+      pending?.abort();
+      select.disabled = true;
+      const resume = () => {select.disabled = false; return load();};
+      const valid = () => guard() && opened && root.isConnected && hc.patient === id && canWriteNonclinical();
+      const form = topicCallForm(patient, data.choices, answer, [...chosen.values()], {valid, resume, saved, carryoverId});
+      content.replaceChildren(form);
+      form.querySelector("h4").focus();
+    }, "button button-primary");
+    const updateCount = () => {
+      counter.textContent = `今回聞く用件　${chosen.size}件（10件まで）`;
+      record.hidden = !chosen.size;
+    };
     const lines = el("div", null, "topic-columns", list, original);
     function evidence(item, trigger) {
       const retry = () => evidence(item, trigger);
@@ -136,7 +149,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     list.append(el("div", null, "card-actions",
       page ? button("前の25件", () => {page -= 25; return load();}) : null,
       answer.more ? button("次の25件", () => {page += 25; return load();}) : null));
-    const controls = el("div", null, "card-actions", counter, button("最新の用件を確認", load));
+    const controls = el("div", null, "card-actions", counter, record, button("最新の用件を確認", load));
     updateCount();
     content.replaceChildren(note([person.name, person.phone || "電話番号未登録", person.hours].filter(Boolean).join("　")),
       controls, lines, note("訪問日時の合意は訪問前の連絡で記録します。別の相手への用件は下の連絡履歴で確認できます。"));
@@ -147,4 +160,179 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   }
   if (carryoverId) toggle.onclick();
   return root;
+}
+
+// The common fields describe the call. Each result is chosen for one thread, never applied to the others.
+function topicCallForm(patient, choices, page, topics, {valid, resume, saved, carryoverId}) {
+  const person = page.recipient, id = patient.patient_id;
+  const labels = {replied: "返事があった", reached: "伝えた", callback: "折返し待ち", waiting: "返事待ち",
+    hearsay: "伝聞（確認を続ける）", partial: "一部回答（確認を続ける）", absent: "不在", voicemail: "留守電"};
+  const shared = [["contacted_at", "連絡した日時（必須）", "datetime-local"],
+    ["direction", "向き", "select", choices.directions], ["channel", "手段", "select", choices.channels]];
+  const initial = {contacted_at: siteDateTime(), direction: "out", channel: "phone"};
+  const fields = el("div", null, "work-fields", shared.map(item => field(item, initial[item[0]], "call")));
+  fields.querySelector('[name="contacted_at"]').setAttribute("data-draft-clock", "true");
+  const submit = el("button", "記録する内容を確認", "button button-primary", {type: "submit"});
+  const back = el("button", "用件を選び直す", "text-button", {type: "button", onclick: () => leaveEditors(form, resume)});
+  const actions = recordActions("用件別の連絡結果", reconcile);
+  const form = el("form", null, "contact-form", {autocomplete: "off"},
+    el("h4", person.name + "への連絡", "", {tabIndex: -1}),
+    el("p", "回答は用件ごとに選びます。受取や照会の回答、訪問日時の確定は各画面で記録してください。", "hc-quiet"),
+    actions.box);
+  const carryovers = new Map(page.carryovers.map(c => [c.carryover_id, c]));
+  const carryChoices = Object.fromEntries(page.carryovers.map(c => [c.carryover_id, c.visit_date + "　" + c.body]));
+  const items = topics.map(row => {
+    const spec = [["result", "結果（必須）", "select", {"": "選択してください", ...labels, skip: "聞かなかった（保存しない）"}],
+      ["memo", "回答・メモ（200文字まで）", "textarea"],
+      ["next_staff_id", "次の担当", "staff"], ["due_date", "期限の日", "date"], ["due_time", "期限の時刻", "time"]];
+    if (carryovers.size) spec.push(["carryover_id", "関連する申し送り", "select", {"": "指定しない", ...carryChoices}]);
+    const group = el("fieldset", null, "hc-details topic-outcome", el("legend", row.purpose_label),
+      row.subject ? el("p", row.subject) : null, spec.map(item =>
+        field(item, ["next_staff_id", "due_date", "due_time"].includes(item[0]) ? row[item[0]] : "", "call-item")));
+    const input = key => group.querySelector(`[name="${key}"]`);
+    input("result").value = "";
+    input("memo").maxLength = 200;
+    input("result").required = true;
+    input("result").setAttribute("data-draft-change", "true");
+    const update = () => {
+      const result = input("result").value;
+      const waiting = choices.open_results.includes(result) || ["partial", "hearsay"].includes(result);
+      for (const key of ["next_staff_id", "due_date", "due_time"]) input(key).closest(".hc-field").hidden = !waiting;
+      input("memo").required = ["partial", "hearsay", "replied"].includes(result);
+      for (const key of ["memo", "carryover_id"]) if (input(key)) input(key).closest(".hc-field").hidden = result === "skip";
+    };
+    input("result").addEventListener("change", update);
+    update();
+    const change = el("div", null, "state-note", {hidden: true});
+    group.prepend(change);
+    return {row, group, input, change, values: () => formValues(group, spec)};
+  });
+  const controls = el("div", null, "card-actions", submit, back);
+  actions.controls.append(fields);
+  if (carryovers.has(carryoverId)) actions.controls.append(
+    el("p", "訪問から開いた申し送り　" + carryovers.get(carryoverId).body + "。該当する用件で選んでください。"));
+  actions.controls.append(...items.map(item => item.group), controls);
+  const reset = guardForm(form, "用件別の連絡結果");
+  const bind = () => bindEditorDraft(form, ["contactTopics", id, patient.version, page.recipient_version,
+    items.map(({row}) => [row.thread_id, row.after, row.source_stamp]), page.carryovers.map(c => [c.carryover_id, c.source_version])], valid);
+  bind();
+  let sent = null, uncertain = false;
+  const reload = () => patientApi("hc/contact-topics", {patient: id, recipient_kind: person.kind, recipient_id: person.id,
+    selected: items.map(item => item.row.thread_id).join(",")});
+  async function reconcile() {
+    if (!valid() || !form.isConnected) return;
+    if (uncertain) {
+      // Do not auto-resubmit. The same frozen payload and receipt are offered only in this session.
+      actions.message.replaceChildren(el("p", "保存結果が不明です。内容を変えず、同じ受付番号で確認できます。"),
+        el("button", "同じ内容で再送して確認", "button", {type: "button", onclick: () => {
+          if (!valid() || !form.isConnected) return;
+          actions.controls.disabled = false;
+          return send(sent);
+        }}), el("button", "連絡履歴を確認", "text-button", {type: "button", onclick: () => leaveEditors(form, saved)}));
+      actions.message.focus();
+      return;
+    }
+    let latest;
+    try {latest = await reload();}
+    catch (error) {
+      if (patientScopeDenied(error)) invalidatePatient();
+      if (error.code === "version_conflict") {submit.disabled = true; return "連絡先が変わりました。画面を更新して相手を選び直してください。";}
+      return "用件を確認できませんでした。入力を残しています。画面を更新して確認してください。";
+    }
+    if (!valid() || !form.isConnected) return "";
+    if (latest.recipient_version !== page.recipient_version) {
+      submit.disabled = true;
+      return "連絡先が変わりました。画面を更新して相手を選び直してください。";
+    }
+    for (const item of items) {
+      const current = latest.selected.find(row => row.thread_id === item.row.thread_id);
+      const carry = Number(item.values().carryover_id);
+      const stale = carry && !latest.carryovers.some(c => c.carryover_id === carry &&
+        c.source_version === carryovers.get(carry)?.source_version);
+      if (!stale && current && current.source_stamp === item.row.source_stamp && current.after === item.row.after) continue;
+      item.change.hidden = false;
+      item.change.dataset.source = stale ? "carryover" : "thread";
+      const exclude = el("button", "この用件を今回は外す", "text-button", {type: "button", onclick: () => {
+        item.input("result").value = "skip";
+        item.input("result").dispatchEvent(new Event("change", {bubbles: true}));
+      }});
+      item.change.replaceChildren(el("p", stale ? "申し送りが変わりました。関連付けを選び直してください。" :
+        "別の記録があります。今回の入力は保存していません。"), exclude);
+      if (!stale && current) item.change.append(el("p", [contactWhen(current), current.result_label, current.subject].filter(Boolean).join("　")),
+        el("button", "最新の連絡に続けて記録", "button", {type: "button", onclick: async () => {
+          if (!await retireEditorDraft(form) || !valid()) return;
+          item.row = current;
+          item.change.hidden = true;
+          bind();
+          item.input("result").focus();
+        }}));
+    }
+    return "変更があったため全件未保存です。該当する用件だけ確認してください。";
+  }
+  function send(request) {
+    return actions.submit({op: "contact.topics", body: request.body, review: request.review,
+      verify: ({record}) => record?.patient_id === id && Number.isSafeInteger(record.group_id) &&
+        record.items?.length === request.body.topics.length && record.items.every((row, i) =>
+          row.thread_id === request.body.topics[i].thread_id && row.result === request.body.topics[i].result),
+      onReviewChanged: () => {uncertain = false; sent = null; return reconcile();},
+      failure: error => {
+        uncertain = error.code === "outcome_unknown";
+        if (!uncertain) sent = null;
+        return uncertain ? "保存結果が不明です。画面を更新して同じ受付番号で確認してください。" :
+          error.fields?.includes("request_key") ? "受付番号を使えません。連絡履歴で結果を確認してください。" :
+          "用件を保存できませんでした。各用件の日時、担当と回答を確認してください。";
+      },
+      onResult: async ({record}) => {
+        reset();
+        const due = record.items.filter(row => choices.open_results.includes(row.result));
+        const remaining = due.map(row => [items.find(i => i.row.thread_id === row.thread_id).row.purpose_label,
+          contactDue(row) || "期限未定", contactStaff(row)].join("　")).join("、");
+        showNotice(`${record.items.length}件を記録しました。` + (due.length ? `${person.name}への確認待ち　${remaining}` : ""), "done");
+        await saved();
+      }}, {guard: () => valid() && form.isConnected});
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (!valid() || event.isComposing || uncertain) return;
+    const alert = (text, input) => {actions.message.textContent = text; input.focus();};
+    const common = {...formValues(fields, shared), recipient_kind: person.kind, recipient_id: person.id,
+      recipient_version: page.recipient_version};
+    if (!common.contacted_at || common.contacted_at > siteDateTime()) return alert("連絡した日時を確認してください。", fields.querySelector("input"));
+    const rows = [], keys = new Set();
+    const review = [patientRef(patient), ["相手", person.name], ["日時", contactWhen(common)],
+      ["手段", choices.channels[common.channel]], ["向き", choices.directions[common.direction]]];
+    for (const {row, input, change, values} of items) {
+      const {result, memo, carryover_id, ...next} = values();
+      if (result === "skip") continue;
+      if (!change.hidden && (change.dataset.source !== "carryover" || carryover_id)) {
+        return alert("変更のあった用件を確認してください。", change.querySelector("button"));
+      }
+      if (!result || (common.direction === "missed" && (result !== "callback" || common.channel !== "phone"))) return alert("用件ごとの結果を選んでください。", input("result"));
+      if (common.contacted_at < row.contacted_at) return alert("最終連絡より後の日時を指定してください。", fields.querySelector("input"));
+      const kind = result === "replied" ? "direct" : ["hearsay", "partial"].includes(result) ? result : "none";
+      if (kind !== "none" && !memo.trim()) return alert("返事の内容をメモに入力してください。", input("memo"));
+      const entry = {thread_id: row.thread_id, after: row.after, source_stamp: row.source_stamp,
+        result: ["hearsay", "partial"].includes(kind) ? "waiting" : result, memo, answer_kind: kind};
+      if (choices.open_results.includes(entry.result)) {
+        if (next.due_time && !next.due_date) return alert("期限の日を入力してください。", input("due_date"));
+        Object.assign(entry, next);
+      }
+      const carry = carryovers.get(Number(carryover_id));
+      if (carry) {
+        if (keys.has(carry.carryover_id)) return alert("同じ申し送りを複数の用件には選べません。", input("carryover_id"));
+        keys.add(carry.carryover_id);
+        Object.assign(entry, {carryover_id: carry.carryover_id, source_version: carry.source_version});
+      }
+      rows.push(entry);
+      review.push([row.purpose_label, [row.subject, labels[result], memo, entry.next_staff_id && staffLabel(entry.next_staff_id),
+        contactDue(entry), carry?.body].filter(Boolean).join("　")]);
+    }
+    if (!rows.length) return alert("記録する用件を1件以上選んでください。", items[0].input("result"));
+    const key = newRequestKey();
+    if (!key) return alert("受付番号を作れませんでした。個別の連絡で記録してください。", back);
+    sent = {body: {patient: id, common, topics: rows, request_key: Date.now() + "-" + key},
+      review: {title: `選んだ${rows.length}件の連絡を記録しますか`, fields: review, accept: "記録する"}};
+    return send(sent);
+  };
+  return form;
 }

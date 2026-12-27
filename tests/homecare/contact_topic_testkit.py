@@ -52,3 +52,14 @@ class Calls:
         return homecare_api.read(self.db, "contact-topics",
                                  {"patient": self.patient, "recipient_kind": "organization", "recipient_id": self.office,
                                   **params}, allowed=allowed, registry=kit.REGISTRY, actor_context=self.session)
+
+    def call(self, *results):
+        import time
+        import uuid
+        listing = self.read()
+        return {"patient": self.patient, "request_key": f"{int(time.time()*1000)}-{uuid.uuid4()}",
+                "common": {"recipient_kind": "organization", "recipient_id": self.office, "channel": "phone",
+                           "direction": "out", "contacted_at": "2026-12-20T09:30",
+                           "recipient_version": listing["recipient_version"]},
+                "topics": [{**{k: row[k] for k in ("thread_id", "after", "source_stamp")}, **result}
+                           for row, result in zip(listing["items"], results, strict=False)]}

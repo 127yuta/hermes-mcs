@@ -21,3 +21,18 @@
   .topic-columns:has(.topic-source:not(:empty)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .topic-source { border-inline-start: 1px solid var(--line); padding-inline-start: var(--space-12); }
 }
+.contact-topics .contact-form { margin-block-start: var(--space-12); }
+.contact-topics .topic-outcome {
+  margin: 0;
+  padding-inline: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.contact-topics .topic-outcome legend {
+  font-weight: 700;
+  color: var(--ink);
+  padding: var(--space-8) 0 0;
+  border-top: 1px solid var(--line);
+  width: 100%;
+}
+.topic-source > h4 { margin-block-start: var(--space-8); }

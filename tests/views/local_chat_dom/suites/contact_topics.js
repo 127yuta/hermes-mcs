@@ -63,3 +63,56 @@ async function checkContactTopics() {
 }
 
 module.exports = [collected("1587 電話の相手と用件の版を分け、交代時は選択と遅延応答を破棄する", checkContactTopics)];
+
+async function checkGroupedContact() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc};
+  const methods = ["hcPost", "newRequestKey", "showNotice", "reviewAction", "patientApi"];
+  const saved = Object.fromEntries(methods.map(key => [key, sandbox[key]])), requests = [], notices = [];
+  const patient = {patient_id: 1, name: "合成 甲", version: 1};
+  const choices = {directions: {out: "こちらから"}, channels: {phone: "電話"}, open_results: ["waiting", "callback"]};
+  const page = {recipient: {kind: "organization", id: 1, name: "合成医院"}, recipient_version: "v1", carryovers: []};
+  const rows = [7, 8, 9].map(id => ({thread_id: id, after: id + 1, source_stamp: "tail" + id,
+    purpose_label: "用件" + id, due_date: "2026-12-22", due_time: "14:00", contacted_at: "2026-01-01T09:00"}));
+  let restored = 0;
+  Object.assign(hc, {patient: 1, actor: 1, staff: [], readOnly: false, editorDrafts: false, scope: "all"});
+  sandbox.newRequestKey = () => "synthetic-receipt-001";
+  sandbox.reviewAction = async () => true;
+  sandbox.showNotice = text => notices.push(text);
+  sandbox.hcPost = async (op, body) => {
+    requests.push({op, body});
+    if (requests.length === 1) throw Object.assign(Error(), {code: "outcome_unknown", fields: []});
+    return {record: {group_id: 41, patient_id: 1, items: body.topics}};
+  };
+  const options = {valid: () => hc.patient === 1 && hc.actor === 1, resume: () => {}, saved: () => restored++};
+  const form = sandbox.topicCallForm(patient, choices, page, rows, options);
+  document.body.append(form);
+  const field = (name, i) => form.querySelectorAll('[name="' + name + '"]')[i];
+  try {
+    field("contacted_at", 0).value = "2026-12-21T09:00";
+    field("result", 0).value = "replied";
+    field("memo", 0).value = "合成の返事";
+    field("result", 1).value = "callback";
+    field("result", 2).value = "skip";
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].op, "contact.topics");
+    const data = requests[0].body.topics;
+    assert.equal(data.length, 2);
+    assert.equal(data[0].answer_kind, "direct");
+    assert.equal(data[0].due_date, undefined);
+    assert.equal(data[1].due_time, "14:00");
+    assert.equal(data[1].memo, "");
+    button(form, "画面を更新する").onclick();
+    await settle();
+    assert.equal(requests.length, 1);
+    await button(form, "同じ内容で再送して確認").onclick();
+    assert.deepEqual(requests[0], requests[1]);
+    assert.equal(restored, 1);
+    assert.match(notices[0], /2件.*用件8.*14:00/);
+  } finally {
+    form.remove();
+    Object.assign(sandbox, saved);
+    Object.assign(hc, before);
+  }
+}
+module.exports.push(collected("1587 明示した2件だけ保存し、応答不明時は同じ受付番号で確認する", checkGroupedContact));
