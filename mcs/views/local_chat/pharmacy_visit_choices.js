@@ -25,6 +25,7 @@ function pharmacyChoiceField(key, title, input, data, choices) {
     if (selected.size) choices[key] = [...selected];
     else delete choices[key];
   };
+  let edit, choiceEvent;
   const apply = (next, notice = "") => {
     // Only remove an intact selected line. Edits, including additions to that line, belong to the writer.
     const remove = options.filter(item => selected.has(item.code) && !next.has(item.code));
@@ -47,16 +48,37 @@ function pharmacyChoiceField(key, title, input, data, choices) {
     selected.clear();
     for (const code of next) selected.add(code);
     input.value = text;
-    input.dispatchEvent(new Event("input", {bubbles: true}));
+    choiceEvent = new Event("input", {bubbles: true});
+    input.dispatchEvent(choiceEvent);
+    choiceEvent = null;
     message.textContent = notice;
   };
-  input.addEventListener("input", () => {
+  // A replacement can contain the very same line. Only retain codes for lines outside the edit
+  // whose prefix or suffix is still intact. Without a known range the prose belongs to the writer.
+  input.addEventListener("beforeinput", event => {
+    edit = selected.size && !event.inputType?.startsWith("history") ?
+      {text: input.value, start: input.selectionStart, end: input.selectionEnd} : null;
+  });
+  const untouched = (before, label) => {
+    if (!before) return false;
+    const start = `\n${before.text}\n`.indexOf(`\n${label}\n`);
+    const end = start + label.length;
+    // Include the boundary: "label + note" followed by a new "label" is a different line.
+    return start >= 0 && ((end <= before.start && (input.value + "\n").startsWith(before.text.slice(0, end) + "\n")) ||
+      (start >= before.end && ("\n" + input.value).endsWith("\n" + before.text.slice(start))));
+  };
+  input.addEventListener("input", event => {
+    const before = edit;
+    edit = null;
     const lines = input.value.split("\n");
     message.textContent = "";
     for (const item of options) {
-      if (!selected.has(item.code) || uniqueLine(lines, item.label) >= 0) continue;
+      if (!selected.has(item.code) || event === choiceEvent) continue;
+      const unique = uniqueLine(lines, item.label) >= 0;
+      if (unique && untouched(before, item.label)) continue;
       selected.delete(item.code);
-      if (lines.includes(item.label)) message.textContent = "同じ文が複数あるため、文を残して選択を外しました。";
+      if (lines.includes(item.label)) message.textContent = unique ? "入力した文を残して選択を外しました。" :
+        "同じ文が複数あるため、文を残して選択を外しました。";
     }
     sync();
   });
