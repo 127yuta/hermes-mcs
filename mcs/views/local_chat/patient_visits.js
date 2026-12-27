@@ -298,7 +298,7 @@ function carryoverActions(item, visit, update, current = () => true, openChecks 
         const open = el("button", "範囲ごとに確認する", "button", {type: "button",
           onclick: () => {if (valid() && open.isConnected) openChecks();}});
         group.append(restrictToActor(open, current));
-      } else group.append(el("p", "担当の薬剤師による範囲ごとの確認が必要です。", "hc-quiet"));
+      } else group.append(el("p", "担当者が範囲ごとに確認する必要があります。", "hc-quiet"));
       continue;
     }
     if (action === "carried" && item.marks?.some(mark =>
