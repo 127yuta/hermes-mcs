@@ -1,0 +1,5 @@
+.pharmacy-state { min-width: 0; overflow-wrap: anywhere; }
+.pharmacy-state .hc-details > summary { flex-wrap: wrap; }
+.pharmacy-state .observation-source { background: var(--bg-soft); padding: var(--space-12); }
+.pharmacy-state .observation-source p { white-space: pre-wrap; }
+.pharmacy-state fieldset { min-width: 0; }
