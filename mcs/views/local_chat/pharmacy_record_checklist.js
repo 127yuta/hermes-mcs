@@ -238,9 +238,10 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     describe();
     mark();
     if (stopped) return;
-    if (!unsent()) {
+    // With a result still unknown, going back to the old text is not saved yet: the usual save asks the ledger.
+    if (!unsent() && !doubt) {
       clearTimeout(timer);
-      if (!sending && !doubt) say(record ? "下書き保存済み" : "");
+      if (!sending) say(record ? "下書き保存済み" : "");
       return;
     }
     const problem = refusal();

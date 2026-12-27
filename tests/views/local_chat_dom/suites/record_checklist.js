@@ -285,7 +285,8 @@ async function checkLostAnswerIsReadBack() {
     await runTimers();
     h.type("support", "元の文", "change");
     await runTimers();
-    assert.doesNotMatch(h.status(), /下書き保存済み/);
+    assert.doesNotMatch(h.status(), /下書き保存済み|自動で保存します/);
+    assert.match(h.status(), /保存できたか確かめる/, "the way to check stays on the screen");
     assert.ok(sandbox.hasEditors(h.host), "leaving still asks");
     assert.equal(h.posts.length, 1);
     h.answer = null;
