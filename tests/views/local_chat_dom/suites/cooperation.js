@@ -296,7 +296,14 @@ async function checkModuleCheckRules() {
     }
     assert.equal(explain("pharmacy_weekly_limit"), `${run('dayLabel("2026-01-12")')}からの週に期間内で3件 ・ 目安 2件`);
     assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /医療保険の患者の週の回数は日曜〜土曜[\s\S]*期間内の訪問だけを数えます/);
-    assert.equal(explain("pharmacy_no_coverage"), "期間の初日の保険の別が分からず、訪問間隔を判定できません。");
+    assert.match(run('hc.modules.pharmacy.checkHelp({label: "薬局"})'), /訪問日ごとの保険の別や回数の例外/);
+    assert.equal(explain("pharmacy_no_coverage"), "訪問日の保険の別を確認してください。登録がないため、訪問間隔を判定できません。");
+    const revised = (unit, value) => run(`checkExplanation({rule: "pharmacy_spacing_care_six_days",
+      detail: {criterion: ${JSON.stringify({name: "care_six_days", unit, value, since: "2026-01-11", source: "合成"})}}}, {})`);
+    assert.equal(revised("week", 1), "週1回までが目安です。");
+    assert.equal(revised("gap", 8), "8日以上の間隔が目安です。");
+    assert.equal(revised("week", 0), "訪問の間隔と回数の目安を確認できません。");
+    assert.equal(revised("unknown", 1), "訪問の間隔と回数の目安を確認できません。");
     assert.equal(explain("pharmacy_spacing_medical_weekly"), "週1回までが目安です。");
     assert.equal(explain("pharmacy_spacing_exception"), "週2回までが目安です。");
     assert.equal(explain("pharmacy_spacing_care_six_days"), "6日以上の間隔が目安です。");
