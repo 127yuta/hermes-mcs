@@ -1,10 +1,77 @@
 """追加指示の対象と数量を、呼出元が確認した処方の版と許可した単位・意味に限定する。"""
+from __future__ import annotations
+
+from datetime import date
+
+from homecare_records import calendar_date
 import pharmacy_dosage as dosage
 import pharmacy_rp as rp
+
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_WEEKDAY_INDEX = {name: index for index, name in enumerate(WEEKDAYS)}
 
 
 class FieldValueError(ValueError):
     """Internal field validation error converted to InvalidFields by callers."""
+
+
+def clean_positive_int(raw, field, *, minimum=1, maximum=3650):
+    """Validate an integer in [minimum, maximum] without accepting bools or floats."""
+    if type(raw) is not int or not minimum <= raw <= maximum:
+        raise FieldValueError(field)
+    return raw
+
+
+def clean_choice(raw, field, allowed):
+    """Validate a string choice belonging strictly to allowed."""
+    if not isinstance(raw, str) or raw not in allowed:
+        raise FieldValueError(field)
+    return raw
+
+
+def clean_text(raw, field, *, max_length=100):
+    """Validate a non-empty bounded text field without control characters."""
+    if not isinstance(raw, str) or "\x00" in raw:
+        raise FieldValueError(field)
+    text = raw.strip()
+    if not text or len(text) > max_length:
+        raise FieldValueError(field)
+    return text
+
+
+def clean_dates(raw, field, *, max_items=60):
+    """Validate a non-empty list of unique calendar dates and return them sorted."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= max_items:
+        raise FieldValueError(field)
+    if any(not calendar_date(item) for item in raw) or len(set(raw)) != len(raw):
+        raise FieldValueError(field)
+    return sorted(raw)
+
+
+def clean_weekdays(raw, field):
+    """Validate a non-empty list of unique weekday codes and return them in Mon..Sun order."""
+    if not isinstance(raw, list) or not 1 <= len(raw) <= len(WEEKDAYS):
+        raise FieldValueError(field)
+    if any(not isinstance(day, str) or day not in _WEEKDAY_INDEX for day in raw) or len(set(raw)) != len(raw):
+        raise FieldValueError(field)
+    return sorted(raw, key=_WEEKDAY_INDEX.__getitem__)
+
+
+def calendar_span(starts_on, ends_on):
+    """Inclusive number of calendar days between two validated ISO dates."""
+    return (date.fromisoformat(ends_on) - date.fromisoformat(starts_on)).days + 1
+
+
+def count_weekdays(starts_on, ends_on, weekdays):
+    """Count how many calendar days in [starts_on, ends_on] match the validated weekday codes."""
+    first = date.fromisoformat(starts_on)
+    last = date.fromisoformat(ends_on)
+    span = (last - first).days + 1
+    full_weeks, remainder = divmod(span, 7)
+    start_wd = first.weekday()
+    wanted = {_WEEKDAY_INDEX[name] for name in weekdays}
+    extra = sum(1 for offset in range(remainder) if (start_wd + offset) % 7 in wanted)
+    return full_weeks * len(wanted) + extra
 
 
 def _target_count(scope, lines, groups, mixes):
