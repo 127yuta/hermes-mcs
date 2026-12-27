@@ -1,7 +1,8 @@
 {
   "category": "fixed",
   "title": "遅れて届いた処方箋の入力漏れと残薬の記録の食い違いを防止",
-  "summary": "訪問終了後に処方箋が届くと、未完の入力作業がなければ1件作ります。出発前に受取をすべて処方に結んだ場合は入力作業を作りません。薬歴や訪問の「残薬なし」と、未計数または残薬がある明細は同時に保存できません。受取と残薬には訪問番号と記録の版を表示します。患者や職員を切り替えた後に届いた候補は表示しません。",
+  "summary": "訪問終了後に処方箋が届くと、未完の入力作業がなければ1件作ります。",
+  "details": ["出発前に受取をすべて処方に結んだ場合は入力作業を作りません。", "薬歴や訪問の「残薬なし」と、未計数または残薬がある明細は同時に保存できません。", "受取と残薬には訪問番号と記録の版を表示します。", "患者や職員を切り替えた後に届いた候補は表示しません。"],
   "upgrade": "追加操作は不要です。以前の記録に食い違いがあるときは薬歴と残薬の明細を確認してください。",
   "refs": ["mcs/homecare/pharmacy/pharmacy_episodes.py", "mcs/homecare/pharmacy/pharmacy_receipts.py", "mcs/homecare/pharmacy/pharmacy_residuals.py", "mcs/homecare/pharmacy/pharmacy_records_reports.py", "mcs/views/local_chat/pharmacy_receipts.js", "mcs/views/local_chat/pharmacy_residuals.js"]
 }

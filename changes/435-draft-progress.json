@@ -1,7 +1,8 @@
 {
   "category": "fixed",
   "title": "訪問の下書きで追記が未保存の間は保存済みと表示しないように修正",
-  "summary": "訪問の9項目は下書きの記入状況を示します。先に入力した内容の保存が終わっても、追記があれば未保存と表示します。「今日」の出発・到着の記録では、保存結果に含まれる患者、担当、訪問の版と作成時刻も照合します。",
+  "summary": "訪問の9項目は下書きの記入状況を示します。",
+  "details": ["先に入力した内容の保存が終わっても、追記があれば未保存と表示します。", "「今日」の出発・到着の記録では、保存結果に含まれる患者、担当、訪問の版と作成時刻も照合します。"],
   "upgrade": "追加操作は不要です。薬歴の確定には引き続き患者個別の確認結果が必要です。",
   "refs": ["mcs/views/local_chat/pharmacy_record_checklist.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_visit_tasks.js", "mcs/views/local_chat/pharmacy_visit_run.js"]
 }
