@@ -50,7 +50,9 @@ def prior_scopes(items, confirmations):
         event = prior.get(source["fact_id"])
         # A correction can change the fact itself. Require an unambiguous replacement on both sides.
         if not event and key in single and len(prior) == 1:
-            event = next(iter(prior.values()))
+            candidate = next(iter(prior.values()))
+            if candidate.get("single_fact"):
+                event = candidate
         if event and any(event["sources"][0][field] != source[field] for field in ("source_version", "revision")):
             result[row["key"]] = event["scope"]
     return result

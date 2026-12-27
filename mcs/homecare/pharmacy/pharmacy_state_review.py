@@ -29,10 +29,14 @@ _FIELDS = {"target": 100, "place": 80, "scene": 20, "role": 20, "informant": 80,
 _REQUIRED = ("target", "place", "scene", "role", "informant")
 
 
-def _event(row):
+def _event(row, *, current):
     event = dict(row)
     for key in ("sources", "scope"):
         event[key] = json.loads(event[key])
+    if event["kind"] == "confirm":
+        single = event["scope"].pop("_single_fact", False)
+        if current:
+            event["single_fact"] = single
     return event
 
 
@@ -46,7 +50,7 @@ def _events(db, patient, *, history=None):
     else:
         sql += " AND r.item=?"
         args = (patient, history)
-    return [_event(r) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
+    return [_event(r, current=history is None) for r in db.execute(sql + " ORDER BY r.review_id DESC", args)]
 
 
 def _publication(db, patient, ctx, *, limit=None, detail=None, events=()):
@@ -318,7 +322,11 @@ def _decision(data, body, kind):
     records.require_same_version(row, body.get("expected_version"))
     if "witness" in row:
         raise records.InvalidFields(["key"])
-    return row["item"], [row["source"]], _confirmation(row, values, decision)
+    scope = _confirmation(row, values, decision)
+    # Only the full publication at confirmation time can establish that this was the sole fact.
+    identity = (comparisons.source_identity(row["source"]), row["item"])
+    scope["_single_fact"] = data["status"] == "ok" and identity in comparisons.post_replacements(data["items"])
+    return row["item"], [row["source"]], scope
 
 
 def write(db, body, op, ctx):
