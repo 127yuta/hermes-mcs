@@ -206,9 +206,11 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 | `reinstall` | `install_sh_changed`（install.sh 変更）・`standalone_requirements_changed`（独立モード SDK 固定版の変更）・`ocr_requirements_changed`（前回 `--with-yomitoku` を選択し、OCR の依存一覧・固定版一覧・導入スクリプト・モデルの定義のいずれかが変わった場合） |
 | `schema_bump` | 原本DB（ledger）の版変更。あれば事前バックアップからの復元が巻戻しに含まれる |
 | `restarts` | 更新後に必要な再起動（`gateway`・`lineworks_adapter`・`local_chat`） |
-| `recovery_tool_changed` | 独立復旧ツールの変更。`reinstall` 経路なら自動で反映（`--no-recovery` を付けた場合を除く）。`apply` 経路で導入済みのツールが旧版のままなら、適用後に承認を得て `./install.sh <opt-out> --no-services` を再実行する |
+| `recovery_tool_changed` | 独立復旧ツールに変更があるかを示します。v1.5.3以降の更新ツールを使う場合は、初回も適用前に導入済みの復旧ツールを照合します。`recovery_tool_unverified` で止まったら[更新前の照合手順](#recovery-before-update)に従ってください。v1.5.2の画面予約や導入済みのv1.5.2から始めた場合は適用後に照合します。 |
 | `install_args` | 前回の導入で省略した項目。設定の集約後は `~/.mcs/config.json` から読み取る。移行前だけ旧 `data/install_options.json` と照合する。`null` は未記録、読取不能、形式不正、または移行前の記録の不一致 |
 | `notes` | 現在版より新しく移行先までの各版の「更新時の注意」（CHANGELOG） |
+
+独立復旧ツールを使っている場合は、更新後に版を確認します。`reinstall` で再導入済みなら追加の操作は不要です。`apply` で旧版が残っている場合は、管理者の承認を得て、前回の導入形態と除外設定で `./install.sh <opt-out> --no-services` を再実行します。`--no-recovery` で独立復旧ツールを使っていない場合は新たに導入しません。
 
 1.0.13以降、macOS 標準 `/usr/bin/python3` の SQLite は WAL-reset 影響版のため、
 `update apply`・`services` は復旧 watchdog の実行 Python が安全と確認できるまで停止する
@@ -504,6 +506,8 @@ rm "$WORK/mcs_upgrade.py" && rmdir "$WORK"
 <a id="update-completion-hold"></a>
 
 `mcs update status` か独立復旧ツールの `--status` で `update_completion_pending` が有効な場合は、以下の復旧や巻き戻しを始めません。管理者が `MCS_ROOT/.update-completion.pending`、`data/update_state.json`、承認記録、現在のコミット、設定と常駐処理の稼働状況を照合してください。履歴が読めるようになっても、再起動や通知の有無を推測して再実行したり、保留記録を手で消したりしないでください。常駐処理の再起動を再試行したあと、更新履歴の保存を確認できないときも保留します。この保留を自動で解除する手順はありません。
+
+更新後の設定を照合できずに保留した場合は、`data/recovery_report.json` の `detail` で `apply_completion_unverified` に続く理由を確認してください。`provider_settings_migration_unverified` なら提供元設定の移行結果を、`install_options_unverified` なら導入設定を確認します。
 
 更新が中断し、更新記録の `applying` に導入設定の照合値（`install_options_base`）がある場合は、設定が一致するまで適用を確定しません。設定の移行中は、移行前の記録と移行後の選択を照合します。旧設定の退避直後に中断した場合は、クラウド予算の旧既定値を移行する前に、更新ツールが退避したファイルを照合します。元の場所に旧ファイルが残り、退避先のフォルダーもある場合は、中が空でも復旧を保留します。こうした場合や元の選択を確認できない場合は、設定や更新記録を手で直さず、管理者に確認してください。
 

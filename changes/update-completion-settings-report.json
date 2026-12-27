@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "更新後に照合できなかった設定を復旧報告に記録",
+  "summary": "更新後の設定を読み取れない場合や、読み直したときに内容が変わった場合に、管理者が復旧報告で提供元設定と導入設定のどちらを確認すべきか分かるようにしました。",
+  "upgrade": "追加の設定は不要です。更新の完了を確認できない場合は、保留記録と更新履歴を消さずに管理者に連絡してください。",
+  "details": [
+    "data/recovery_report.json の detail に、提供元設定の移行を確認できない場合は provider_settings_migration_unverified、導入設定を照合できない場合は install_options_unverified を記録します。",
+    "設定値や読み取りエラーの原文は報告に含めません。更新の確定を保留し、自動で巻き戻したり、完了を通知したりしません。"
+  ],
+  "refs": ["mcs/ops/update/update_apply.py", "docs/guides/UPGRADE_AGENT.md"]
+}

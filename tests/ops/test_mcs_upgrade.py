@@ -1132,7 +1132,14 @@ def test_apply_same_head_recopies_legacy_settings_after_prior_loss(updater, monk
     assert legacy.read_bytes() == before
 
 
-def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypatch, tmp_path):
+@pytest.mark.parametrize(("fault", "expected"), [
+    ("lost", "install_options_unverified"),
+    ("provider_changed", "provider_settings_migration_unverified"),
+    ("provider_io", "provider_settings_migration_unverified"),
+    ("selection_changed", "install_options_unverified"),
+    ("selection_io", "install_options_unverified"),
+])
+def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypatch, tmp_path, fault, expected):
     _apply_env(updater, monkeypatch)
     sha = _release(tmp_path / 'remote-work', tmp_path / 'remote.git', 'v1.2.0', {'f.txt': 'new'})
     monkeypatch.setattr(update_discovery, 'remote_tag_sha', lambda *_a, **_k: sha)
@@ -1143,9 +1150,30 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     original = legacy.read_bytes()
 
     journal_at_return = []
+    if fault != "lost":
+        # Enter the provider migration path, with a synthetic bridge between the two test commits.
+        monkeypatch.setattr(update_apply, "_provider_migration_needed", lambda: True)
+        monkeypatch.setattr(update_apply, "_provider_bridge_verified", lambda previous, target: target == sha)
+
+    def unreadable(*args, **kwargs):
+        raise OSError("synthetic private diagnostic")
+
     def old_writer_after_migration(_sha, *, run_lock_fd):
         journal_at_return.append(Path(updater.STATE_PATH).read_bytes())
-        config.write_text('{"unknown": {"keep": true}}')
+        if fault == "lost":
+            config.write_text('{"unknown": {"keep": true}}')
+            return
+        assert json.loads(journal_at_return[0])["applying"]["provider_settings_migration_required"] is True
+        if fault.startswith("provider"):
+            snapshots = iter([{"mode": "split", "snapshot": n} for n in (1, 2)])
+            reader = unreadable if fault == "provider_io" else lambda *a, **kw: next(snapshots)
+            monkeypatch.setattr(update_preflight.provider_settings, "read", reader)
+            monkeypatch.setattr(update_apply, "_provider_migration_needed", update_preflight._provider_migration_needed)
+        else:
+            monkeypatch.setattr(update_apply, "_provider_migration_needed", lambda: False)
+            snapshots = iter(("original", "changed"))
+            inspect = unreadable if fault == "selection_io" else lambda *a, **kw: next(snapshots)
+            monkeypatch.setattr(update_preflight.install_options, "inspect", inspect)
 
     monkeypatch.setattr(updater, '_run_post_merge', old_writer_after_migration)
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
@@ -1160,7 +1188,7 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     assert Path(updater.MARKER_PATH).exists()
     report = json.loads(Path(updater.REPORT_PATH).read_text())
     assert report["result"] == "recovery_incomplete"
-    assert report["detail"] == "apply_completion_unverified: install_options_unverified"
+    assert report["detail"] == "apply_completion_unverified: " + expected
     assert legacy.read_bytes() == original
 
 

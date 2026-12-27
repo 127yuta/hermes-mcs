@@ -630,10 +630,12 @@ class _ApplyRun:
         return None
 
     def _needs_provider_migration(self):
-        """Use the same refusal before backup and under run.lock."""
+        """A read failure after the child returns must hold the completed operation."""
         try:
             return _provider_migration_needed()
         except (OSError, ValueError, TypeError, KeyError, RecursionError, ImportError) as error:
+            if self.attempt.child_completed:
+                raise UpdateError("provider_settings_migration_unverified") from None
             if self._wait_for_settings(error):
                 raise UpdateError(update_developers.UNVERIFIED) from None
             raise UpdateError("provider_settings_unverified") from None
@@ -867,11 +869,15 @@ class _ApplyRun:
                 _POST_MERGE_LLM_FD.reset(llm_token)
                 _POST_MERGE_UPDATE_FD.reset(token)
             if self.provider_migration_needed:
-                if _provider_migration_needed():
+                if self._needs_provider_migration():
                     raise UpdateError("provider_settings_migration_unverified")
                 # The v2 base includes the retired rollback file. The v3
                 # snapshot validates the new authority and the same selection.
-                if _install_options_snapshot()[1] != self.options_before_merge:
+                try:
+                    _, selection = _install_options_snapshot()
+                except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                    raise UpdateError("install_options_unverified") from None
+                if selection != self.options_before_merge:
                     raise UpdateError("install_options_unverified")
             else:
                 _verify_install_options_base({"install_options_base": self.options_base})
