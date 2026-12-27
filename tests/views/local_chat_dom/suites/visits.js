@@ -1663,6 +1663,87 @@ async function checkVisitStateControls() {
     assert.equal(button(closed.suggestion, reject), null);
   } finally {home.scope = scope; restore();}
 }
+async function checkVisitSplitHistory() {
+  const run = code => vm.runInContext(code, sandbox), hc = run("hc"), before = {...hc}, restore = visitTimesSetup(run);
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey,
+    csrfPost: sandbox.csrfPost, navBadgesStale: sandbox.navBadgesStale, visitVoice: sandbox.visitVoice};
+  const patient = {patient_id: 4, name: "合成 花子"};
+  const visit = {visit_id: 17, patient_id: 4, visit_date: "2026-12-17", kind: "pharmacy.home_visit", status: "done",
+    staff_id: 2, version: 3, actual_start_time: "14:00", actual_end_time: "14:30"};
+  const carry = {patient_id: 4, from_visit_id: 1, from_visit_date: visit.visit_date, from_visit_version: 2, target_id: 17,
+    target_version: 3, order: "earlier", state: "open", body: "使い方を確認", separate_checks: true, carryover_id: 9, carried: 0};
+  const rows = ["31", "32"].map(key => ({title: carry.body, source: "carryover", id: "9", key, revision: key,
+    scope: {use_id: Number(key)}, multiple: true, order: "earlier", methods: ["self"], reason: "", version: 1}));
+  const host = document.createElement("div"), writes = [], reads = [];
+  document.body.append(host);
+  try {
+    Object.assign(hc, {user: {staff_id: 2}, resident: true, readOnly: false, scope: "all", patient: 4, patients: [patient]});
+    Object.assign(hc.meta, {modules: [{name: "pharmacy"}], visit_purposes: {a: "合成甲"}, write_level: "clinical_confirm"});
+    hc.staff[0].qualifications = ["pharmacy.pharmacist"];
+    sandbox.visitVoice = () => document.createElement("div");
+    sandbox.navBadgesStale = () => {};
+    sandbox.reviewAction = async () => true;
+    sandbox.newRequestKey = () => "synthetic-only";
+    sandbox.api = async (path, query) => {
+      reads.push(path);
+      if (path === "hc/visits") return {items: [visit, {...visit, visit_id: 1, carryovers: [{...carry}]}]};
+      if (path === "hc/visit-carryovers") return {items: [{...carry}]};
+      assert.equal(path, "hc/pharmacy/onsite-checks");
+      assert.deepEqual([query.patient, query.visit, query.actor, query.version], [4, 17, 2, 3]);
+      return {visit, items: carry.state === "open" ? rows.map(row => ({...row})) : [], missing: []};
+    };
+    sandbox.csrfPost = async (path, body) => {
+      writes.push([path, body.key, body.expected_visit_version, body.values.action]);
+      rows.find(r => r.key === body.key).action = "checked";
+      if (rows.every(r => r.action === "checked")) carry.state = "checked";
+      return {ok: true, data: {record: {patient_id: 4, visit_id: 17, action: "checked", version: 2, carryover_id: 9}}};
+    };
+    await sandbox.patientVisits(host, patient, () => {}, () => true, true, visit.visit_date, () => {});
+    const row = host.querySelector(".hc-open");
+    row.onclick({target: row});
+    await settle();
+    const form = find(host, n => n.classList?.contains("patient-visit-form")), open = "範囲ごとに確認する";
+    assert.equal(button(form, "確かめた"), null);
+    assert.deepEqual(reads, ["hc/visits", "hc/visit-carryovers"]);
+    const entry = button(form, open);
+    hc.actor = 3;
+    entry.onclick();
+    hc.actor = 2;
+    visit.version++;
+    entry.onclick();
+    visit.version--;
+    assert.equal(host.querySelector(".onsite-checks"), null);
+    entry.onclick();
+    await settle();
+    const checks = host.querySelector(".onsite-checks");
+    assert.equal(checks.closest("form"), null);
+    assert.equal(document.activeElement, checks);
+    for (const key of ["31", "32"]) {
+      const detail = find(checks, n => n.tagName === "summary" && n.textContent.includes("使用回" + key)).parentNode;
+      detail.open = true;
+      detail.ontoggle();
+      const mode = detail.querySelector('[name="action"]');
+      mode.value = "checked";
+      mode.onchange();
+      detail.querySelector('[name="note"]').value = "本人に確認 " + key;
+      await detail.querySelector("form").onsubmit({preventDefault() {}});
+      await settle();
+      assert.equal(!!button(form, open), key === "31");
+      assert.equal(host.querySelectorAll(".onsite-checks").length, 1);
+      if (key === "31") {
+        const count = reads.length;
+        row.onclick({target: row});
+        row.onclick({target: row});
+        await settle();
+        assert.deepEqual(reads.slice(count), ["hc/pharmacy/onsite-checks"]);
+        assert.match(content(checks), /使用回32/);
+      }
+    }
+    assert.deepEqual(writes, ["31", "32"].map(key => ["api/hc/pharmacy/onsite.save", key, 3, "checked"]));
+    assert.match(content(host.querySelectorAll(".hc-open")[1]), /使い方を確認（確認済み）/);
+  } finally {host.remove(); restore(); Object.assign(hc, before); Object.assign(sandbox, saved);}
+}
+
 async function checkVisitPurposeHistory() {
   const run = code => vm.runInContext(code, sandbox), restore = visitTimesSetup(run);
   const previous = sandbox.api, home = run("hc"), parts = visitParts();
@@ -4634,6 +4715,7 @@ module.exports = [
   whenPharmacy(collected("選択した訪問から記録を開始する", checkRecordFromSchedule)),
   whenPharmacy(collected("調剤から新しい訪問を予定して同じ指図へ戻る", checkScheduleFromOrder)),
   collected("状態の表にない訪問の操作を出さない", checkVisitStateControls),
+  whenPharmacy(collected("同日の実績確定後に履歴から使用回ごとに確認", checkVisitSplitHistory)),
   whenPharmacy(collected("訪問の目的と申し送り、印の読取り失敗", checkVisitPurposeHistory)),
   collected("V-4 checkVisitActualTimesDisplay", checkVisitActualTimesDisplay),
   direct(checkVisitTargetReads),

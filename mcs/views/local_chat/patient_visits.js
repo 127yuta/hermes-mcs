@@ -285,7 +285,7 @@ function visitRequestText(visit) {
   return [visit.request_on || "要請日は未記入", visit.request_note || "要請の内容は未記入"].join("　");
 }
 
-function carryoverActions(item, visit, update, current = () => true) {
+function carryoverActions(item, visit, update, current = () => true, openChecks = null) {
   const group = el("div", null, "schedule-buttons");
   const source = item.from_visit_id === visit.visit_id;
   const allowed = careScopeGuard(), patient = hc.patient, level = hc.meta?.write_level, version = visit.version;
@@ -294,7 +294,11 @@ function carryoverActions(item, visit, update, current = () => true) {
   let busy = false;
   for (const [action, label] of source ? [["withdrawn", "取り下げる"]] : [["checked", "確かめた"], ["carried", "持ち越す"]]) {
     if (action === "checked" && item.separate_checks) {
-      group.append(el("p", "訪問で確かめることを開き、範囲ごとに確認してください。", "hc-quiet"));
+      if (openChecks) {
+        const open = el("button", "範囲ごとに確認する", "button", {type: "button",
+          onclick: () => {if (valid() && open.isConnected) openChecks();}});
+        group.append(restrictToActor(open, current));
+      } else group.append(el("p", "担当の薬剤師による範囲ごとの確認が必要です。", "hc-quiet"));
       continue;
     }
     if (action === "carried" && item.marks?.some(mark =>
@@ -342,10 +346,28 @@ function previousCarryovers(form, patient, record, changed) {
   const sameVisit = () => record && day.value === record.visit_date && status.value === record.status &&
     !VISIT_ACTUAL_SPEC.some(([key]) => form.querySelector(`[name="${key}"]`)?.validity?.badInput) &&
     JSON.stringify(visitActualRead(form)) === JSON.stringify(visitActualValues(record));
-  let items = [];
+  let items = [], checks = null, turn = 0;
+  const assigned = () => record?.status === "done" && canConfirmClinical() &&
+    hc.modules.pharmacy?.onsiteAssigned?.(patient.patient_id, record);
+  const openChecks = () => {
+    if (!assigned() || !current() || !sameVisit()) return;
+    if (!checks) {
+      checks = hc.modules.pharmacy.onsiteChecks(patient, record, () => current() && sameVisit(), {
+        onSaved: (row, result) => {
+          if (row.source === "carryover" && result.action !== "plan") refresh();
+        },
+      });
+      if (!checks) return;
+      // Keep the clinical forms outside the visit editor. One panel serves all of its handovers.
+      checks.tabIndex = -1;
+      form.before(checks);
+    } else checks.resumeChecks();
+    checks.focus();
+  };
   function draw(feedback = "", next = null) {
     if (!current()) return;
     const same = sameVisit();
+    if (checks) checks.hidden = !same;
     const target = same ? record : {visit_date: day.value};
     const open = items.filter(item => item.state === "open");
     const candidates = open.filter(item => carryoverOrder(item, target) === "earlier");
@@ -377,7 +399,7 @@ function previousCarryovers(form, patient, record, changed) {
         panel.append(carryoverActions(item, record, text => {
           changed?.(item);
           draw(text, candidates[candidates.indexOf(item) + 1]);
-        }, () => current() && sameVisit()));
+        }, () => current() && sameVisit(), item.separate_checks && assigned() ? openChecks : null));
       }
     }
     if (unknown.length) {
@@ -390,13 +412,28 @@ function previousCarryovers(form, patient, record, changed) {
   }
   panel.append(message);
   message.textContent = "前回からの申し送りを読み込んでいます…";
-  readCarryovers(patient.patient_id, record).then(data => {
-    if (!current()) return;
-    items = data;
-    for (const input of [day, status, ...VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`))])
-      input?.addEventListener("change", () => draw());
-    draw();
-  }).catch(() => {if (current()) message.textContent = "前回からの申し送りを確認できませんでした。画面を更新してください。";});
+  async function refresh() {
+    const request = ++turn;
+    try {
+      const data = await readCarryovers(patient.patient_id, record, {includeClosed: request > 1});
+      if (request !== turn || !current()) return;
+      if (request === 1) {
+        for (const input of [day, status, ...VISIT_ACTUAL_SPEC.map(([key]) => form.querySelector(`[name="${key}"]`))])
+          input?.addEventListener("change", () => draw());
+      } else {
+        for (const item of data) changed?.(item);
+      }
+      items = data;
+      draw();
+    } catch {
+      if (request !== turn || !current()) return;
+      items = [];
+      panel.replaceChildren(message);
+      panel.hidden = false;
+      message.textContent = "前回からの申し送りを確認できませんでした。画面を更新してください。";
+    }
+  }
+  refresh();
 }
 
 function nextCarryoverForm(visit, saved) {
@@ -730,7 +767,9 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
           editor.refreshFlow();
         }
         return editor;
-      }, columns.length);
+      }, columns.length, open => {
+        if (open) row.nextElementSibling?.querySelector(".onsite-checks")?.resumeChecks();
+      });
     const row = pair.firstChild;
     if (target && !landing && visit.visit_id === target.visit && visit.patient_id === patientId && visit.visit_date === date &&
         (target.created == null || target.created === visit.created_at)) {
