@@ -132,6 +132,7 @@ def test_applied_is_actionable_without_status_command_or_service_health_claim():
     _assert_code(text, 'applied')
     assert '更新を適用しました' in text.splitlines()[0]
     assert '対応は不要' in text
+    assert '常駐処理の再起動はこの通知では確認できません。' in text
     assert 'mcs_update.py status' not in text and 'mcs update status' not in text
     assert '全サービス正常' not in text and 'すべて正常' not in text
     assert '全サービスが正常' not in text

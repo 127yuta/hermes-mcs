@@ -23,6 +23,7 @@ SQLite が必要で、このツール自身は版を確かめないため、標�
 更新の完了や在宅台帳に対応する版を確認できない場合も、理由は端末にだけ表示します。
 問題を調べるときは、まず --status と復旧結果の記録を確認してください。
 """
+from copy import deepcopy
 import ast as ast
 import errno as errno
 import fcntl as fcntl
@@ -936,6 +937,11 @@ def _lock_provider_editor():
         os.close(root_fd)
 
 
+def _unspent(state, cid):
+    """Manual operations have no command. A recorded outcome belongs to its original command."""
+    return cid is None or (isinstance(cid, str) and cid not in state.get("executed", {}))
+
+
 def _direction_clear(applying):
     """= update_journal.direction_clear, without importing the checkout during recovery."""
     tag, rollback = applying.get("tag"), applying.get("rollback", False)
@@ -1072,7 +1078,7 @@ class StandaloneRestart:
             check_owner()
             original = encode(before)
             receipt = ".update-completion.pending"
-            phase = "restart" if "standalone_restart" in before else "done"
+            phase = "restart" if "standalone_restart" in before else "applying" if before.get("applying") else "done"
             body = encode({"v": 1, "kind": "update-completion", "phase": phase,
                            "operation": uuid.uuid4().hex, "start_digest": hashlib.sha256(original).hexdigest(),
                            "root": list(root.target[:2]), "data": [info.st_dev, info.st_ino]}) + b"\n"
@@ -1199,16 +1205,14 @@ def _pending_restart(state, sha, rollback_tag=None):
                                   mcs_recovery_core.MARKER_PATH)
 
 
-def _finish_restart(state, result, plugin_changed, *, publish=None):
+def _finish_restart(state, result, plugin_changed, *, publish):
     pending = "standalone_restart" in state
     extra = {"restart_key": StandaloneRestart.key(state)} if pending else {}
     code = mcs_recovery_services._restart_services(
         result, mcs_recovery_core._runtime_mode() == "standalone" or bool(plugin_changed), **extra)
     if not code and pending:
         cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
-        if publish is None:
-            mcs_recovery_core._save_state(cleaned)
-        elif not publish(state, cleaned):
+        if not publish(state, cleaned):
             return _hold("update_completion_hold", 2, record=False)
     return code
 
@@ -1294,7 +1298,7 @@ def _recover_legacy(if_stale=False):
         if not applying and "done" in stages:
             # Match the main recovery tool: never spend or replace an earlier receipt.
             cid = (state.get("applied") or [{}])[-1].get("command_id")
-            if cid is not None and (not isinstance(cid, str) or cid in state.get("executed", {})):
+            if not _unspent(state, cid):
                 if not record:
                     return 0
                 record = False
@@ -1527,10 +1531,15 @@ def _recover_legacy(if_stale=False):
             if blocked is not None:
                 return blocked
             return _finish(state, "merge_aborted", removed)
-        if "done" in stages and not applying:
-            applied = state.get("applied") or []
-            target = applied[-1].get("sha") if applied else None
-            if (not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
+
+        def complete(previous, operation):
+            nonlocal record
+            applied = previous.get("applied") or []
+            entry = operation if operation is not None else (applied[-1] if applied else {})
+            target, cid = entry.get("sha"), entry.get("command_id")
+            if ("standalone_restart" in previous or previous.get("applying") != operation
+                    or not _unspent(previous, cid)
+                    or not isinstance(target, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", target)
                     or mcs_recovery_core._head() != target):
                 record = False
                 return _hold("update_completion_hold", 2, record=False)
@@ -1540,32 +1549,49 @@ def _recover_legacy(if_stale=False):
                     before, after, Path(mcs_recovery_core.DATA), (upd_fd, run_fd),
                     mcs_recovery_core._load_state, mcs_recovery_core._save_state)
 
-            previous = state
-            state = dict(previous)
-            cid = applied[-1].get("command_id")
+            final = deepcopy(previous)
+            result, rollback_tag = "applied", None
+            if operation is not None:
+                if operation.get("rollback"):
+                    rollback_tag = ""  # Never fall back to an earlier apply.
+                    if applied and applied[-1].get("sha") == operation.get("prev_sha"):
+                        rollback_tag = applied[-1].get("tag") or "?"
+                        _record_reverted(final, final["applied"], time.time())
+                    result = "rolled_back"
+                else:
+                    final.setdefault("applied", []).append(operation)
+                final["applying"] = None
+                final.pop("restore_consent", None)
             if cid:
-                state["executed"] = dict(previous.get("executed", {}))
-                state["executed"][cid] = {
-                    "result": "applied", "at": time.time(),
-                    # verified later by the main tree's daily check (the
-                    # recovery tool itself stays verification-free on purpose)
-                    "postcheck": "pending"}
-            _pending_restart(state, target)
-            if not publish(previous, state):
+                claim = {"result": result, "at": time.time()}
+                if operation is None:
+                    claim["postcheck"] = "pending"  # only a completed child's postcheck can be verified later
+                final.setdefault("executed", {})[cid] = claim
+            _pending_restart(final, target, rollback_tag)
+            if not publish(previous, final):
                 record = False
                 return _hold("update_completion_hold", 2, record=False)
             mcs_recovery_core._remove_marker()
-            plugin = applied[-1].get("plugin_changed")
-            pending = "standalone_restart" in state
+            outcome = "resumed_done" if operation is None else "resumed"
+            plugin = entry.get("plugin_changed")
+            pending = "standalone_restart" in final
             if pending:
-                code = _finish_restart(state, "resumed_done", plugin, publish=publish)
+                code = _finish_restart(final, outcome, plugin, publish=publish)
                 if code:
                     if code == 2:
                         record = False
                     return code
-            mcs_recovery_core._report("resumed_done", "completed bookkeeping after crash")
-            mcs_recovery_services._notify("[MCS] 中断された更新の後処理を完了しました")
-            return 0 if pending else _finish_restart(state, "resumed_done", plugin)
+            if operation is None:
+                mcs_recovery_core._report(outcome, "completed bookkeeping after crash")
+                text = "[MCS] 中断された更新の後処理を完了しました"
+            else:
+                mcs_recovery_core._report(outcome, "post-merge converged after crash")
+                text = "[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました"
+            mcs_recovery_services._notify(text)
+            return 0 if pending else _finish_restart(final, outcome, plugin, publish=publish)
+
+        if "done" in stages and not applying:
+            return complete(state, None)
         if not applying:
             # pre-'applying' remnant: nothing was ever mutated
             return _finish(state, "interrupted_pre_merge", removed)
@@ -1587,6 +1613,9 @@ def _recover_legacy(if_stale=False):
                             "target — refusing to classify")
         if not head:
             return git_failed("rev-parse HEAD")
+        if head == target and not _unspent(state, applying.get("command_id")):
+            record = False
+            return _hold("update_completion_hold", 2, record=False)
         clean = mcs_recovery_core._clean()
         if clean is None:
             return git_failed("status")
@@ -1724,29 +1753,7 @@ def _recover_legacy(if_stale=False):
             if problems:
                 return escalate("resume incomplete: "
                                 + ",".join(problems))
-            rollback_tag = None
-            if applying.get("rollback"):
-                rollback_tag = ""  # no matched rollback receipt must not fall back to an earlier apply
-                applied = state.get("applied") or []
-                if applied and applied[-1].get("sha") == applying.get("prev_sha"):
-                    rollback_tag = applied[-1].get("tag") or "?"
-                    _record_reverted(state, applied, time.time())
-                result = "rolled_back"
-            else:
-                state.setdefault("applied", []).append(applying)
-                result = "applied"
-            state["applying"] = None
-            _pending_restart(state, applying.get("sha"), rollback_tag)
-            state.pop("restore_consent", None)
-            cid = applying.get("command_id")
-            if cid:
-                state.setdefault("executed", {})[cid] = {
-                    "result": result, "at": time.time()}
-            mcs_recovery_core._save_state(state)
-            mcs_recovery_core._remove_marker()
-            mcs_recovery_core._report("resumed", "post-merge converged after crash")
-            mcs_recovery_services._notify("[MCS] 中断された更新の、プログラム切り替え後の処理を完了しました")
-            return _finish_restart(state, "resumed", applying.get("plugin_changed"))
+            return complete(state, applying)
         if prev and head == prev:
             if held():
                 # a held restore resolves ONLY through the head==target

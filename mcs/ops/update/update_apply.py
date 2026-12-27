@@ -900,8 +900,10 @@ class _ApplyRun:
             self._verify_terminal()
         if self.completion is not None and (rc == 0 or "standalone_restart" in self.state):
             self.completion.finish()
-        if notice_due and standalone and rc == 0:
-            _announce_applied(applied_entry[-1], _enqueue_notice)
+            # Only this parent knows the child deferred the first notice. A verified
+            # retry reservation also proves application, independently of host health.
+            if notice_due and standalone:
+                _announce_applied(applied_entry[-1], _enqueue_notice)
         return rc
 
     def _verify_terminal(self):

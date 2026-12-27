@@ -117,7 +117,10 @@ class RollbackPostcheck(unittest.TestCase):
                            restart_services=lambda *a, **kw: None),
             patch.object(update_recovery.mcs_util, "load_config", lambda: {}),
         ):
-            self.assertEqual(update_recovery._finish_resumed(self.state, applying), 0)
+            with (Path(self.path).with_name("update.lock").open("a+b") as upd,
+                  Path(self.path).with_name("run.lock").open("a+b") as run,
+                  patch.object(update_recovery, "_head_sha", lambda: OLD)):
+                self.assertEqual(update_recovery._finish_resumed(self.state, applying, (upd.fileno(), run.fileno())), 0)
 
     def test_internal_resume(self):
         self.resume(independent=False)

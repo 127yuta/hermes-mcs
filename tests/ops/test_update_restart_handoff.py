@@ -172,7 +172,7 @@ class RestartHandoff(unittest.TestCase):
             run.completion = receipts.CompletionReceipt(
                 self.data, update_journal.completion_digest(run.state), run.upd_fd, run.run_fd)
             run.completion.begin()
-            run.completion.notice_due = True
+            run.completion.notice_due = fault != "legacy"
             run.attempt.post_merge_started = run.attempt.child_completed = True
             return run._record_success()
 
@@ -189,6 +189,21 @@ class RestartHandoff(unittest.TestCase):
                 raise OSError("synthetic final publication failure")
 
         run._lock_update = complete
+        if fault in ("retry", "legacy"):
+            with (patch.object(service, "request_restart", side_effect=OSError),
+                  patch.object(update_apply, "_announce_applied") as announce,
+                  patch.object(update_services, "_enqueue_notice") as problem):
+                self.assertEqual(run._run_steps(), 1)
+                self.assertFalse(receipts.completion_pending(self.data))
+                self.assertEqual(problem.call_args.kwargs["notice_code"], "standalone_restart_failed")
+                self.assertIn("standalone_restart", self.load())
+                self.assertEqual(announce.call_count, int(fault == "retry"))
+                self.assertEqual(self.tool.recover(), 0)
+                self.assertEqual(update_recovery.recover_interrupted(), 0)
+                self.assertNotIn("standalone_restart", self.load())
+                self.assertEqual(announce.call_count, int(fault == "retry"))
+                problem.assert_called_once()
+            return
         with patch.object(update_journal, "save_state", publish), patch.object(
                 update_apply, "restart_services", return_value=True) as dispatch, patch.object(
                 update_apply, "_announce_applied") as announce:
@@ -201,6 +216,12 @@ class RestartHandoff(unittest.TestCase):
         self.assertEqual(Path(self.path).exists(), fault == "published")
         self.assertFalse(self.automatic.exists())
 
+    def test_only_parent_with_deferred_notice_announces_apply_on_saved_retry(self):
+        self.check_final_publication("retry")
+
+    def test_restart_retry_never_guesses_an_older_child_owes_a_notice(self):
+        self.check_final_publication("legacy")
+
     def test_final_restart_save_lost_history(self):
         self.check_final_publication("lost")
 
@@ -210,7 +231,20 @@ class RestartHandoff(unittest.TestCase):
     def test_final_restart_save_must_be_read_back(self):
         self.check_final_publication("silent")
 
-    def check_done_save(self, watchdog, failed_save):
+    def check_done_save(self, watchdog, failed_save, phase="done"):
+        if phase != "done":
+            state = self.load()
+            if phase == "rollback":
+                self.head = OLD
+                state["executed"]["C1"] = {"result": "applied", "at": 1}
+                active = dict(rollback=True, tag="rollback:v1.5.2", sha=OLD, prev_sha=NEW, command_id="C2",
+                              at=time.time() - 30, schema_bump=False)
+            else:
+                active = dict(state["applied"].pop(), homecare_backup=None)
+            state.update(applying=active, stages=[{"stage": "rollback" if phase == "rollback" else "merge"}])
+            if failed_save == "spent":
+                state["executed"][active["command_id"]] = {"result": "cancelled", "at": 1}
+            self.save(state)
         self.marker.write_text("synthetic")
         self.marker.chmod(0o600)
         events = []
@@ -228,18 +262,38 @@ class RestartHandoff(unittest.TestCase):
             self.assertFalse(receipts.completion_pending(self.data))
             events.append("notice")
 
+        def drain(*args, **kwargs):
+            if failed_save == "changed":
+                current = self.load()
+                current["executed"][active["command_id"]] = {"result": "cancelled", "at": 1}
+                save(self.path, current)
+            return []
+
         if watchdog:
             module, name, recover = self.tool.mcs_recovery_core, "_save_state", self.tool.recover
+            self.enterContext(patch.object(module, "_clean", lambda: True))
+            self.enterContext(patch.object(self.tool, "_notices_cancelled", lambda: True))
             self.enterContext(patch.multiple(self.tool.mcs_recovery_services, _notify=notice,
+                              _reconcile_membership=lambda *a: [], _restart_drainers=drain,
                               _restart_services=lambda *a, **k: events.append("restart") or 0))
         else:
             module, name, recover = update_journal, "save_state", update_recovery.recover_interrupted
+            self.enterContext(patch.object(update_recovery.update_migrations, "migrate_cloud_budget_defaults", lambda *a: None))
+            self.enterContext(patch.object(update_recovery.service_management, "retire_to_snapshot", lambda *a, **k: []))
             self.enterContext(patch.multiple(update_recovery, _enqueue_notice=notice,
+                              _tree_clean=lambda: True, _check_runtime_restore=lambda *_: None, _restore_runtime=lambda *_: None,
+                              _services_reconcile=lambda: None, restart_agents=drain, _postcheck=lambda *a: [],
+                              _enable_log_rotation=lambda: None, _cancel_unsent_notices=lambda: True,
+                              restart_services=lambda *a, **k: events.append("restart") or True,
                               _remove_marker=self.tool.mcs_recovery_core._remove_marker,
                               _gateway_restart_if_needed=lambda state: events.append("restart") or True))
         with patch.object(module, name, publish):
             self.assertEqual(recover(), 2 if failed_save else 0)
-        if failed_save:
+        if failed_save in ("spent", "changed"):
+            self.assertEqual(events, [])
+            self.assertEqual(self.load()["executed"][active["command_id"]]["result"], "cancelled")
+            self.assertTrue(self.marker.exists())
+        elif failed_save:
             self.assertTrue(receipts.completion_pending(self.data))
             self.assertEqual(self.marker.exists(), failed_save == 1)
             self.assertEqual(self.tool.recover(), 2)
@@ -250,6 +304,20 @@ class RestartHandoff(unittest.TestCase):
             self.assertEqual(events, ["save", "restart", "save", "notice"])
             self.assertNotIn("standalone_restart", self.load())
             self.assertEqual(self.load()["executed"]["C1"]["result"], "applied")
+            if phase == "rollback":
+                self.assertEqual(self.load()["executed"]["C2"]["result"], "rolled_back")
+
+    def test_applying_requires_matching_approval_and_both_verified_saves(self):
+        for watchdog in (True, False):
+            for phase in ("apply", "rollback"):
+                for failure in (None, 1, 2, "spent", "changed"):
+                    with self.subTest(watchdog=watchdog, phase=phase, failure=failure):
+                        case = RestartHandoff()
+                        try:
+                            case.setUp()
+                            case.check_done_save(watchdog, failure, phase)
+                        finally:
+                            case.doCleanups()
 
     def test_legacy_done_waits_for_both_verified_saves(self):
         for watchdog in (True, False):
@@ -398,8 +466,12 @@ class RestartHandoff(unittest.TestCase):
         self.head = OLD
         state["executed"] = {"C1": {"result": "applied", "at": 1000.0}}
         undo = {"rollback": True, "sha": OLD, "prev_sha": NEW, "command_id": "C2"}
-        with patch.object(update_recovery, "restart_services", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            update_recovery._finish_resumed(state, undo)
+        state.update(applying=undo, stages=[{"stage": "rollback"}])
+        self.save(state)
+        with (patch.object(update_recovery, "restart_services", side_effect=KeyboardInterrupt),
+              (self.data / "update.lock").open("a+b") as upd, (self.data / "run.lock").open("a+b") as run,
+              self.assertRaises(KeyboardInterrupt)):
+            update_recovery._finish_resumed(state, undo, (upd.fileno(), run.fileno()))
         saved = self.load()
         self.assertEqual(saved["applied"], [])
         self.assertEqual(saved["executed"]["C2"]["result"], "rolled_back")
