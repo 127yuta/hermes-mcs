@@ -4205,6 +4205,7 @@
     "keypersonsEditor",
     "patientDifferences",
     "patientFields",
+    "registerCore",
     "registerIndex",
     "registerReader",
     "registerReads",
@@ -4217,9 +4218,9 @@
      "card",
      "chip",
      "el",
-     "fail",
      "icon",
-     "reviewAction"
+     "reviewAction",
+     "watchActionFocus"
     ],
     "app.js": [
      "api",
