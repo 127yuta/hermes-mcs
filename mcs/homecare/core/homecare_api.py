@@ -402,6 +402,14 @@ def _read_team(db, params, ctx):
                   organization=organization, actor=actor, limit=limit, offset=records.page_offset(params))
     if actor is None or not records.actor_is_admin(db, actor):
         result.pop("metrics", None)
+    if "patient" not in params:
+        # The cross-patient list is read-only. Detailed histories, contact numbers
+        # and submission tokens belong only to the opened patient's comparison.
+        for item in result["items"]:
+            for key in ("phone", "contacts", "history", "actions", "revision", "proposal"):
+                item.pop(key, None)
+        result.pop("phone_warnings", None)
+        result.pop("rooms", None)
     return result
 
 
@@ -624,7 +632,7 @@ def _read_history_batch(db, params, ctx):
     return homecare_history.of_batch(db, _id(params.get("id")), patients=links.in_scope_patient_ids(db, ctx.allowed))
 
 
-def _attach_member_reviews(db, rows, ctx):
+def _attach_member_reviews(db, rows, ctx, params):
     """Resolve only registered contacts for the visible page in a single publication."""
     from homecare_team_view import member_review
     if not rows or ctx.professional_posts is None:
@@ -633,13 +641,13 @@ def _attach_member_reviews(db, rows, ctx):
     if not patients:
         return
     reviews = member_review(db, patients, allowed=ctx.allowed, observe=ctx.professional_posts,
-                            actor=(ctx.actor_context or {}).get("staff_id"))
+                            actor=(ctx.actor_context or {}).get("staff_id") or _opt_int(params, "actor"))
     for row in rows:
         if not row.get("manual_destination") and row["patient_id"] in reviews:
             row["member_review"] = reviews[row["patient_id"]]
 
 
-def _day_cards(db, items, day, ctx, *, schedule):
+def _day_cards(db, items, day, ctx, *, schedule, params):
     """Enrich only visible visits. The schedule needs display fields, not editable records."""
     scope = links.in_scope_patient_ids(db, ctx.allowed)
     if scope is not None:
@@ -663,7 +671,7 @@ def _day_cards(db, items, day, ctx, *, schedule):
         row.update(current_residency=residencies.get(pid), primary_condition=conditions.get(pid),
                    allergies=allergies.get(pid))
     items = visit_history.attach_tasks(db, items, ctx.registry)
-    _attach_member_reviews(db, items, ctx)
+    _attach_member_reviews(db, items, ctx, params)
     return items
 
 
@@ -680,14 +688,14 @@ def _read_visits(db, params, ctx):
         if visit_id is not None or "on" in params:
             raise ValueError("bad_request")
         items = homecare_schedule.visits_for_day(db, params["date"])
-        return {"items": _day_cards(db, items, params["date"], ctx, schedule=False)}
+        return {"items": _day_cards(db, items, params["date"], ctx, schedule=False, params=params)}
     patient_id = _id(params.get("patient"))
 
     def fetch(limit, offset):
         return visits.for_patient(db, patient_id, limit=limit, offset=offset, visit_id=visit_id, on=params.get("on"))
 
     result = visit_history.page(db, ctx.registry, patient_id, params, fetch, visit_id=visit_id)
-    _attach_member_reviews(db, result["items"], ctx)
+    _attach_member_reviews(db, result["items"], ctx, params)
     return result
 
 
@@ -723,7 +731,7 @@ def _read_sheet(db, params, ctx):
                    allowed=ctx.allowed, today=today, part=part)
     if part != "details" and not result.get("clinical_restricted"):
         summary = {"patient_id": patient_id}
-        _attach_member_reviews(db, [summary], ctx)
+        _attach_member_reviews(db, [summary], ctx, params)
         if "member_review" in summary:
             result["member_review"] = summary["member_review"]
     return result
@@ -947,7 +955,7 @@ def _read_schedule(db, params, ctx):
     if params.get("view") is not None:
         raise ValueError("bad_request")
     result = homecare_schedule.for_day(db, day)
-    result["visits"] = _day_cards(db, result["visits"], day, ctx, schedule=True)
+    result["visits"] = _day_cards(db, result["visits"], day, ctx, schedule=True, params=params)
     return result
 
 
@@ -1090,12 +1098,14 @@ def _read_patients(db, params, ctx):
     return result
 
 
-def _register_sections(db, ctx, patient_id, *, visits_only=False):
+def _register_sections(db, ctx, patient_id, *, visits_only=False, actor=None):
     """Only the sections mounted by the chosen tab, scoped to one confirmed patient."""
     patient = {"patient": str(patient_id)}
+    visit_query = {**patient, "actor": str(actor)} if actor is not None else patient
     if visits_only:
-        return homecare_registry.initial_reads(db, ctx, READS, {"visits": patient})
+        return homecare_registry.initial_reads(db, ctx, READS, {"visits": visit_query})
     requests = {key: patient for key in ("visits", "patient-preferences", "external-visits", "meetings", "series")}
+    requests["visits"] = visit_query
     requests["organizations"] = {}
     requests["patient-organizations"] = {**patient, "professionals": "1"}
     pages = homecare_registry.initial_reads(db, ctx, READS, requests)
@@ -1145,7 +1155,8 @@ def _read_patient(db, params, ctx):
     if params.get("register") == "1" or params.get("visits") == "1":
         # Keep the register on the same room identities used for this patient's channel.
         register_ctx = homecare_registry.context(**{**vars(ctx), "mcs_patients": lambda: list(scope.values())})
-        sections = _register_sections(db, register_ctx, patient_id, visits_only=params.get("register") != "1")
+        sections = _register_sections(db, register_ctx, patient_id, visits_only=params.get("register") != "1",
+                                      actor=(ctx.actor_context or {}).get("staff_id") or _opt_int(params, "actor"))
     return {"patient": row, **link_data,
             **({"register": sections} if sections is not None else {}),
             "team": team.current(db, patient_id),
@@ -2027,6 +2038,7 @@ def _write_patient_professional(db, body, op, ctx):
         return write(db, body, allowed=ctx.allowed, observe=ctx.professional_posts)
     if op == "patient-professional.link":
         return {"record": homecare_professionals.link(db, patient, body.get("revision"), actor=body.get("actor"),
+                                                       replace_previous=body.get("replace_previous", False),
                                                        allowed=ctx.allowed, observe=ctx.professional_posts)}
     homecare_professionals.end(db, patient, _id(body.get("id")), actor=body.get("actor"), allowed=ctx.allowed)
     return {"done": True}

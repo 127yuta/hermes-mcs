@@ -1220,8 +1220,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                      sheet_reader=sheet_reader(server.snapshot, server.allowed),
                                      professional_posts=professional_reader(
                                          db, server.snapshot, server.allowed,
-                                         record_access=record_access if route in ("sheet", "visits", "schedule") else None,
-                                         record_rooms=record_rooms if route in ("sheet", "visits", "schedule") else None),
+                                         record_access=record_access if route in ("sheet", "visits", "schedule", "patient") else None,
+                                         record_rooms=record_rooms if route in ("sheet", "visits", "schedule", "patient") else None),
                                      mcs_patients=lambda: mcs_patients(server.snapshot, server.allowed),
                                      identity_candidates=lambda: identity_candidates_for(db, server.snapshot, actor),
                                      followup_items=items,

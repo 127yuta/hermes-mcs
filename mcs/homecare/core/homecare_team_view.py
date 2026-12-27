@@ -68,16 +68,24 @@ def _posts(db, registrations, owners):
     # A publication from an older writer has no change boundaries or sender index.
     if not keys or not table_exists(db, "team_post_versions"):
         return {}
+    # The version survives deletion of the last post. Keep that boundary even
+    # when no usable labels remain, without reviving a deleted message.
     rows = db.execute("""
-        SELECT m.project_id,m.sender_id,m.sender_type,m.message_id,m.posted_at_ts,
+        WITH requested AS (
+            SELECT json_extract(value,'$[0]') AS project_id,json_extract(value,'$[1]') AS sender_id,
+                   json_extract(value,'$[2]') AS sender_type FROM json_each(?)
+        )
+        SELECT s.project_id,s.sender_id,s.sender_type,m.message_id,m.posted_at_ts,
                m.sender_name AS name,m.organization,m.profession,COALESCE(v.version,0) AS origin
-        FROM json_each(?) s CROSS JOIN messages m ON m.message_id=(
+        FROM requested s LEFT JOIN messages m ON m.message_id=(
             SELECT p.message_id FROM messages p
-            WHERE p.project_id=json_extract(s.value,'$[0]') AND p.sender_id=json_extract(s.value,'$[1]')
-              AND p.sender_type=json_extract(s.value,'$[2]') AND p.body_state IS NOT 'deleted'
+            WHERE p.project_id=s.project_id AND p.sender_id=s.sender_id AND p.sender_type=s.sender_type
+              AND p.body_state IS NOT 'deleted'
               AND typeof(p.posted_at_ts)='integer' AND p.posted_at_ts BETWEEN 1 AND 253402300799
             ORDER BY p.posted_at_ts DESC,p.message_id DESC LIMIT 1)
-        LEFT JOIN team_post_versions v USING(project_id,sender_id,sender_type)""", (json.dumps(keys),))
+        LEFT JOIN team_post_versions v ON v.project_id=s.project_id AND v.sender_id=s.sender_id
+          AND v.sender_type=s.sender_type
+        WHERE m.message_id IS NOT NULL OR v.version IS NOT NULL""", (json.dumps(keys),))
     return {(r["project_id"], r["sender_id"], r["sender_type"]): dict(r) for r in rows}
 
 
@@ -213,6 +221,13 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         suspended = {(change["id"], change["type"]) for change in observation.get("suspended_changes", ())
                      if change["kind"] == "facility" and min(change["occurred_at"], change["previous_at"])
                      >= patient["linked_at"]}
+        historical = observation["state"] != "compared"
+        changes = observation.get("historical_changes", []) if historical else observation["changes"]
+        # A returned person has no old facility to disambiguate concurrent
+        # registrations. Recheck each number independently, never merge them.
+        membership = {(c["id"], c["type"]): c["episode"] for c in changes
+                      if c["kind"] in {"missing", "returned"}
+                      and min(c["occurred_at"], c.get("previous_at", c["occurred_at"])) >= patient["linked_at"]}
         offices = defaultdict(set)
         for r in by_room[project]:
             offices[r["sender_id"], r["sender_type"]].add(r["organization"])
@@ -228,16 +243,17 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
             if eligible:
                 bound[sid, kind].append(r)
                 eligible_ids.add(r["professional_id"])
-            if post and (post["organization"] in stations or (len(offices[sid, kind]) > 1
+            version = post["origin"] if post else None
+            multiple = len(offices[sid, kind]) > 1
+            if post and (not post["message_id"] or post["organization"] in stations or (multiple
                          and post["organization"] != r["organization"])):
                 post = None
             item = _registration_item(patient, r, post, eligible)
-            item["_phone_basis"] = observation.get("basis_id")
+            item["_phone_basis"] = [observation.get("basis_id"), version,
+                                    membership.get((sid, kind)) if multiple else None]
             item["_phone_unavailable"] = uncertain or (sid, kind) in suspended or not eligible
             origin = post["origin"] if item["kind"] == "post" else None
             yield _seal(item, [origin, item["after"]], versions, attempt)
-        historical = observation["state"] != "compared"
-        changes = observation.get("historical_changes", []) if historical else observation["changes"]
         if (observation["previous_at"] or 0) < patient["linked_at"]:
             continue
         for change in changes:
@@ -271,6 +287,19 @@ def _metrics(rooms, now):
     known = sum(row.get("carryover") is True for row in rooms.values())
     unknown = sum(row.get("carryover") is None for row in rooms.values())
     result.update(carryover=None if unknown else known, carryover_known=known, carryover_unknown=unknown)
+    sweeps = {row.get("sweep_seconds") for row in rooms.values()}
+    result["sweep_seconds"] = sweeps.pop() if len(sweeps) == 1 else None
+    result["oldest"] = None
+    if rooms:
+        def freshness(pid):
+            last = rooms[pid].get("last_complete_at")
+            return last is not None, last or 0, pid
+
+        pid = min(rooms, key=freshness)
+        room = rooms[pid]
+        if room.get("patient_id"):
+            result["oldest"] = dict(project_id=pid, patient_id=room["patient_id"], patient_name=room["patient_name"],
+                                    last_complete_at=room.get("last_complete_at"))
     result["attempt_span_seconds"] = None
     if rooms and all(r.get("attempt_finished_at") is not None and r.get("attempted_at") is not None
                      for r in rooms.values()):
@@ -280,12 +309,11 @@ def _metrics(rooms, now):
 
 
 def _ordering(item):
-    # The profession only affects display order. It confers no authority and identifies no assignee.
+    # Prioritize only an explicit patient relationship, never infer it from a profession.
     rank = (0 if item["pending"] else 1 if not item["registered"] else
             2 if item["kind"] != "registered" else 3)
-    role = item["role"]
-    priority = next((i for i, title in enumerate(("医師", "看護師", "介護支援専門員", "ケアマネジャー"))
-                     if title in role), 4)
+    relation = (item.get("phone") or {}).get("relation")
+    priority = {"physician": 0, "nursing": 1, "caremanager": 2, "other": 3}.get(relation, 4)
     return (rank, item["next_visit"] or "9999-12-31", priority, item["patient_id"], item["project_id"],
             item["professional_id"] or 0, item["kind"], item["change_key"])
 
@@ -330,7 +358,8 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
     metrics = _metrics(observations, now)
     metrics.update(patients=len(set(owners.values())), pending=sum(r["pending"] for r in selected))
     expiry = _expiry(observations, now)
-    result = {"projects": sorted(owners), "items": page, "metrics": metrics, "organizations": sorted(choices),
+    page_revision = payload_hash([organization, sorted(owners), [item["revision"] for item in selected]])
+    result = {"page_revision": page_revision, "projects": sorted(owners), "items": page, "metrics": metrics, "organizations": sorted(choices),
               "total": len(selected), "offset": offset, "limit": limit, "more": offset + len(page) < len(selected),
               "valid_until": expiry, "valid_for_seconds": max(0, expiry - now)}
     if patients is not None and len(patients) == 1:
@@ -366,6 +395,9 @@ def _collect(db, owners, observe, now, *, review_people=None):
         owners = {p: owners[p] for p in sorted(visible) if owners[p] in people}
         observations = read_team(source, {p: rooms[p] for p in owners}, now=now,
                                  generation=profile.get("directory_generation"))
+        if review_people is None:
+            for project, patient in owners.items():
+                observations[project].update(patient_id=patient, patient_name=people[patient]["patient_name"])
         registrations = _registrations(db, owners, people)
         # Confirmation of a second source is separate from pending changes on a registration.
         sources = _linked_sources(db, owners, people) if review_people is None else None

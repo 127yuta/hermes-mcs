@@ -231,6 +231,75 @@ class TeamViewTest(unittest.TestCase):
         links.unlink(self.db, self.pid, 11, actor=self.actor)
         links.link(self.db, self.pid, 11, actor=self.actor)
         check(set())
+        # Same source, no secondary evidence: replacing one entry must leave the other untouched.
+        choice, = professionals.candidates(self.db, self.pid, allowed={11}, observe=self.observe)["items"]
+        self.assertTrue(choice["replace_previous"])
+        professionals.link(self.db, self.pid, choice["revision"], actor=self.actor, allowed={11},
+                           observe=self.observe, replace_previous=True)
+        check({"811"})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professionals WHERE ended_at IS NULL")
+                         .fetchone()[0], 2)
+
+    def test_relink_requires_fresh_explicit_replacement_of_all_visible_sources(self):
+        old = self.register(name="旧登録")
+        self.case.post(2, 22, name="旧出典")
+        secondary, = [i for i in self.read()["items"] if i["kind"] == "source"]
+        self.write(secondary, "link_source")
+        links.unlink(self.db, self.pid, 11, actor=self.actor)
+        links.link(self.db, self.pid, 11, actor=self.actor)
+        self.case.post(3, name="新しい表示")
+        self.case.post(4, 22, name="別室の表示")
+
+        def candidate(allowed=None):
+            data = homecare_api.read(self.db, "professional-candidates", {"patient": str(self.pid)},
+                registry=fixture.REGISTRY, allowed=allowed, professional_posts=self.observe)
+            item, = data["items"]
+            self.assertNotIn("旧登録", repr(item))
+            self.assertNotIn("旧出典", repr(item))
+            return item
+
+        def submit(item, allowed=None, **values):
+            return homecare_api.write(self.db, "patient-professional.link", {
+                "actor": self.actor, "patient": self.pid, "revision": item["revision"], **values},
+                registry=fixture.REGISTRY, allowed=allowed, professional_posts=self.observe)["record"]
+
+        original = candidate()
+        self.assertIs(original["replace_previous"], True)
+        with self.assertRaises(Conflict):
+            submit(original)
+        with self.assertRaises(ValueError):
+            submit(original, replace_previous=1)
+        for allowed in ({11}, {22}):
+            restricted = candidate(allowed)
+            self.assertNotIn("replace_previous", restricted)
+            with self.assertRaises(Conflict):
+                submit(restricted, allowed, replace_previous=True)
+            with self.assertRaises(Conflict):
+                submit(restricted, allowed)
+            with self.assertRaises(Conflict):
+                submit(original, allowed, replace_previous=True)
+        links.unlink(self.db, self.pid, 11, actor=self.actor)
+        links.link(self.db, self.pid, 11, actor=self.actor)
+        with self.assertRaises(Conflict):
+            submit(original, replace_previous=True)
+        current = candidate()
+        with patch.object(professionals, "audit", side_effect=[None, RuntimeError("rollback")]):
+            with self.assertRaisesRegex(RuntimeError, "rollback"):
+                submit(current, replace_previous=True)
+        self.assertIsNone(self.db.execute("SELECT ended_at FROM patient_professionals").fetchone()[0])
+        self.assertIsNone(self.db.execute("SELECT ended_at FROM patient_professional_sources").fetchone()[0])
+        record = submit(current, replace_previous=True)
+        self.assertNotEqual(old, record["professional_id"])
+        before, after = self.db.execute("SELECT * FROM patient_professionals ORDER BY professional_id")
+        self.assertEqual((before["professional_id"], before["ended_by"]), (old, self.actor))
+        self.assertEqual((after["name"], after["project_id"], after["ended_at"]), ("別室の表示", 22, None))
+        self.assertEqual(self.db.execute("SELECT ended_at FROM patient_professional_sources").fetchone()[0],
+                         before["ended_at"])
+        with self.assertRaises(Conflict):
+            submit(current, replace_previous=True)
+        self.assertEqual(professionals.candidates(self.db, self.pid, allowed=None, observe=self.observe)["items"], [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM patient_professionals WHERE ended_at IS NULL")
+                         .fetchone()[0], 1)
 
     def test_member_counts_open_only_registered_visible_patients_once(self):
         def counts(patients, allowed=None):

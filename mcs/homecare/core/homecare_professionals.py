@@ -142,6 +142,34 @@ def roles(db, patients, *, allowed, observe):
     return {**result, "projects": visible}
 
 
+def _candidate_registrations(db, patient_id, visible, linked_at):
+    """Separate current selections from old ones that can be replaced with explicit consent."""
+    existing, previous = set(), {}
+    rows = db.execute("""
+        SELECT p.professional_id,p.project_id,p.sender_id,p.sender_type,p.organization,p.linked_at,
+               s.source_id,s.project_id,s.organization,s.linked_at
+        FROM patient_professionals p LEFT JOIN patient_professional_sources s
+          ON s.professional_id=p.professional_id AND s.ended_at IS NULL
+        WHERE p.patient_id=? AND p.ended_at IS NULL ORDER BY p.professional_id,s.source_id""", (patient_id,))
+    for key, project, sender, kind, org, at, source_id, room, affiliation, confirmed in rows:
+        identity = (sender, kind, org)
+        if at >= linked_at:
+            if project in visible:
+                existing.add(identity)
+            if room in visible and confirmed >= linked_at:
+                existing.add((sender, kind, affiliation))
+        elif project in visible:
+            # Ending a registration also ends its secondary sources. Never offer this when
+            # any of them is inaccessible, and never return their identities to the client.
+            if source_id is not None and room not in visible:
+                previous[identity] = None
+            else:
+                proof = previous.setdefault(identity, [key, project, at])
+                if proof is not None and source_id is not None:
+                    proof.append([source_id, room, confirmed])
+    return existing, previous
+
+
 def candidates(db, patient_id, *, allowed, observe):
     """Offer one choice per observed sender and station within the patient's visible rooms."""
     patient = records.get(db, "patient", patient_id)
@@ -154,19 +182,13 @@ def candidates(db, patient_id, *, allowed, observe):
         latest = _latest_senders(posts, staff.union(own))
     # A registration from an inaccessible room cannot hide a visible observation.
     # Recheck uniqueness at insertion without disclosing the other source.
-    shown = set(visible)
-    existing = {(sender, kind, org) for sender, kind, org, project in db.execute(
-        "SELECT sender_id,sender_type,organization,project_id FROM patient_professionals "
-        "WHERE patient_id=? AND ended_at IS NULL", (patient_id,)) if project in shown}
-    existing.update((sender, kind, org) for sender, kind, org, project in db.execute(
-        "SELECT p.sender_id,p.sender_type,s.organization,s.project_id FROM patient_professional_sources s "
-        "JOIN patient_professionals p USING(professional_id) WHERE p.patient_id=? "
-        "AND p.ended_at IS NULL AND s.ended_at IS NULL", (patient_id,)) if project in shown)
+    decision = links.history(db, patient_id)[0]
+    existing, previous = _candidate_registrations(db, patient_id, set(visible), decision["at"])
     # Pin the patient, room decision and history of contact changes. An old dialog cannot
     # restore a removed contact or confirm a different person after a re-link.
     revision = db.execute("SELECT max(professional_id),count(ended_at) FROM patient_professionals "
                           "WHERE patient_id=?", (patient_id,)).fetchone()
-    state = [patient_id, patient["version"], links.history(db, patient_id)[0]["link_id"], visible, list(revision)]
+    state = [patient_id, patient["version"], decision["link_id"], visible, list(revision)]
     choices = []
     for (sender, kind), row in latest.items():
         name = _text(row["sender_name"])
@@ -177,24 +199,32 @@ def candidates(db, patient_id, *, allowed, observe):
                 continue
             item = {"name": name, "profession": _text(row["profession"]), "organization": org,
                     "sender_id": str(sender), "project_id": row["project_id"], "observed_at": row["posted_at_ts"]}
-            choices.append({**item, "sender_type": kind, "revision": payload_hash([state, kind, item])})
+            proof = previous.get((sender, kind, org))
+            if proof:
+                item["replace_previous"] = True
+            choices.append({**item, "sender_type": kind, "revision": payload_hash([state, kind, item, proof])})
     choices.sort(key=lambda item: (-(item["observed_at"] or 0), item["organization"], item["name"], item["sender_id"]))
     return {"projects": visible, "items": choices, "patient_version": patient["version"]}
 
 
-def link(db, patient_id, revision, *, actor, allowed, observe):
+def link(db, patient_id, revision, *, actor, allowed, observe, replace_previous=False):
     """Re-resolve the selected contact. No client-supplied name or station becomes a record."""
-    if not valid_hash(revision):
+    if not valid_hash(revision) or type(replace_previous) is not bool:
         raise ValueError("bad_request")
     with transaction(db):
         records.require_actor(db, actor)
         options = candidates(db, patient_id, allowed=allowed, observe=observe)
         choice = next((item for item in options["items"] if item["revision"] == revision), None)
-        if choice is None or db.execute(
-                "SELECT 1 FROM patient_professionals WHERE patient_id=? AND sender_id=? "
-                "AND sender_type=? AND organization=? AND ended_at IS NULL",
-                (patient_id, int(choice["sender_id"]), choice["sender_type"], choice["organization"])).fetchone():
+        if choice is None or choice.get("replace_previous", False) != replace_previous:
             raise Conflict("version_conflict")
+        old = db.execute(
+            "SELECT professional_id FROM patient_professionals WHERE patient_id=? AND sender_id=? "
+            "AND sender_type=? AND organization=? AND ended_at IS NULL",
+            (patient_id, int(choice["sender_id"]), choice["sender_type"], choice["organization"])).fetchone()
+        if (old is not None) != replace_previous:
+            raise Conflict("version_conflict")
+        if replace_previous:
+            end(db, patient_id, old[0], actor=actor, allowed=allowed)
         key = db.execute(
             "INSERT INTO patient_professionals(patient_id,project_id,sender_id,sender_type,name,profession,"
             "organization,linked_by,linked_at) VALUES(?,?,?,?,?,?,?,?,?)",

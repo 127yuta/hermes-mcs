@@ -417,3 +417,56 @@ class TeamSourceIntegrationTest(unittest.TestCase):
             self.assertEqual(world.check()["phone_warnings"], [])
             world.collect(person(org=org), person(52))
             self.assertEqual(world.check()["phone_warnings"], [])
+
+    def test_incomplete_or_deleted_post_cannot_restore_pre_change_confirmation(self):
+        from test_team_scenarios import TeamScenarios
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        link, contact = world.bind_phone()
+        warning = [{"link_id": link, "contact_id": contact}]
+        world.f.case.post(2, name="合成 花子", org="乙", kind="user")
+        self.assertEqual(world.check("post")["phone_warnings"], warning)
+        world.f.case.post(3, name="合成 花子", org=None, kind="user")
+        self.assertEqual(world.check()["phone_warnings"], warning)
+        self.assertFalse(world.check()["items"][0]["phone"]["person_verified"])
+        with world.source:
+            world.source.execute("UPDATE messages SET body_state='deleted'")
+        self.assertEqual(world.check()["phone_warnings"], warning)
+        world.f.case.post(4, name="合成 花子", org="甲", kind="user")
+        self.assertEqual(world.check()["phone_warnings"], warning)
+        world.write(world.check()["items"][0], "bind", link_id=link, contact_id=contact)
+        world.write(world.check()["items"][0], "verify_phone")
+        world.f.case.post(5, name="合成 花子", org="甲", kind="user")
+        self.assertEqual(world.check()["phone_warnings"], [])
+
+    def test_ambiguous_return_invalidates_each_affiliation_separately(self):
+        from test_team_scenarios import TeamScenarios, person
+
+        world = TeamScenarios()
+        self.addCleanup(world.doCleanups)
+        world.setUp()
+        world.collect(person(), person(52))
+        link, contact = world.bind_phone()
+        world.f.case.post(2, name="合成 花子", org="乙", kind="user")
+        world.write(world.check("post")["items"][0], "add")
+
+        def registrations():
+            return [i for i in world.f.read(patients={world.pid})["items"] if i["kind"] == "registered"]
+
+        def confirm(index):
+            world.write(registrations()[index], "bind", link_id=link, contact_id=contact)
+            world.write(registrations()[index], "verify_phone")
+
+        self.assertEqual(len(registrations()), 2)
+        confirm(0)
+        confirm(1)
+        self.assertTrue(all(row["phone"]["verified"] for row in registrations()))
+        world.collect(person(52))
+        world.collect(person(org="丙"), person(52))
+        self.assertTrue(all(not row["phone"]["person_verified"] for row in registrations()))
+        confirm(0)
+        self.assertFalse(registrations()[1]["phone"]["verified"])
+        confirm(1)
+        self.assertTrue(all(row["phone"]["verified"] for row in registrations()))
