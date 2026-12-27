@@ -131,6 +131,7 @@ from semantic_reprocess import (
     _LONG_DEFERS_SCAN_BYTES as _LONG_DEFERS_SCAN_BYTES,
 )
 from semantic_due_selection import (
+    _legacy_arrival,
     _revival_keys,
     _save_revival_cursor,
     _long_defers as _long_defers,
@@ -1327,6 +1328,12 @@ def _revival_payload(db, row, codec, execution, now, out):
     pl = semantic_intake_hold._validated_payload(db, raw, row["project_id"], row["message_id"])
     if pl is None or (row["kind"] == JOB_KIND and _reprocess_execution_unverifiable(pl)):
         return None
+    # SQLite may see a NUL-suffixed key as the real version or arrival flag.
+    # A legacy row must also pass the drain's exact-key adoption check.
+    if not is_current(pl):
+        aliases = (VERSION_KEY + "\0", "eligible\0", "notification_free\0")
+        if not _legacy_arrival(pl) or any(key.startswith(aliases) for key in pl):
+            return None
     n = pl.get("auto_retry", 0)
     if type(n) is not int or not 0 <= n < runtime.MAX_SQL_INTEGER:
         return None
@@ -1345,7 +1352,9 @@ def _revival_payload(db, row, codec, execution, now, out):
     if row["kind"] == JOB_KIND:
         semantic_unsent_defers.reset(pl)
     updated = mcs_util.canonical(pl).decode("utf-8")
-    return updated if len(updated.encode(codec)) <= _REPROCESS_JOB_MAX_BYTES else None
+    if len(updated.encode(codec)) > _REPROCESS_JOB_MAX_BYTES:
+        return None
+    return updated, pl.get("targets")
 
 
 def _revive_kind(ledger, kind, now, execution, out) -> None:

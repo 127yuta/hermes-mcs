@@ -105,7 +105,8 @@ def _record_revival(ledger):
     # SQLite json_set can match a NUL-terminated prefix in a different key.
     # Never let that change another field while the real epoch stands still.
     epoch = state.get('job_state_epoch', 0)
-    if (any(key.startswith('job_state_epoch\0') for key in state)
+    if (state.get('job_state_epoch_invalid')
+            or any(key.startswith('job_state_epoch\0') for key in state)
             or type(epoch) is not int or not 0 <= epoch < 2**63 - 1):
         raise ValueError('semantic_scheduler_invalid')
     bump_semantic_job_state_epoch_tx(ledger.db)

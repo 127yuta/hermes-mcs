@@ -461,3 +461,65 @@ class SemanticRevival(unittest.TestCase):
                 drain.revive_failed(self.ledger, self.now)
         self.assertEqual(self.rows(), before)
         self.assertNotIn("job_state_epoch", drain._sched_state(self.ledger))
+
+    def test_revival_rechecks_thread_membership_on_write_but_allows_an_edit(self):
+        from mcs_contract import Message
+
+        def message(mid, parent=None, body="synthetic"):
+            return Message(mid, 1, parent, 1, "s", "user", "", "", "2026-10-10T00:00:00+09:00",
+                           body, "full", False, 0)
+
+        self.ledger.save_messages([message(1), message(2, 1), message(3), message(4, 3)], project_id=1)
+        with self.db:
+            for root in (1, 3, 5):
+                self.fail_job(root, json.dumps({**self.version, "targets": [root + 1]}))
+        before = self.rows()
+        write = runtime.revive_failed_tx
+        with closing(Ledger(self.path)) as other:
+            def change_reply(ledger, row, prepared, now):
+                if row["message_id"] == 1:
+                    other.save_messages([message(2, 3), message(4, 3, "edited")], project_id=1)
+                return write(ledger, row, prepared, now)
+
+            with patch.object(runtime, "revive_failed_tx", side_effect=change_reply):
+                self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 2)
+        after = self.rows()
+        self.assertEqual(after[1], before[1])
+        self.assertEqual(after[3]["state"], "pending")
+        self.assertEqual(after[5]["state"], "pending")  # Missing targets are valid legacy input.
+
+    def test_invalid_epoch_marker_preserves_the_failure_and_the_bookmark(self):
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        state = drain._sched_state(self.ledger)
+        for marker in (True, 1, "invalid"):
+            state.update(job_state_epoch=8, job_state_epoch_invalid=marker)
+            drain._sched_write(self.ledger, state)
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+            self.assertEqual(self.rows(), before)
+            self.assertEqual(drain._sched_state(self.ledger), state)
+        state["job_state_epoch_invalid"] = False
+        drain._sched_write(self.ledger, state)
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 9)
+
+    def test_only_genuine_legacy_arrivals_pass_the_version_gate(self):
+        alias = {VERSION_KEY + "\0suffix": CURRENT_VERSION}
+        legacy = {VERSION_KEY: drain.LEGACY_VERSION}
+        blocked = [alias, {**alias, **legacy}, {**alias, **legacy, "eligible": 2},
+                   {**alias, **legacy, "eligible": True, "notification_free": True},
+                   {"eligible\0suffix": True},
+                   {"eligible": True, "notification_free\0suffix": False, "notification_free": True}]
+        allowed = [{"eligible": True}, {**legacy, "eligible": True}, {**self.version, "note\0suffix": True}]
+        with self.db:
+            for mid, data in enumerate(blocked + allowed, start=1):
+                self.fail_job(mid, json.dumps(data))
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], len(allowed))
+        for mid, row in self.rows().items():
+            if mid <= len(blocked):
+                self.assertEqual(row, before[mid])
+            else:
+                self.assertEqual(row["state"], "pending")

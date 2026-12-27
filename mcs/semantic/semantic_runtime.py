@@ -346,10 +346,16 @@ def revival_scope_sql(kind, now):
             f"AND {scope})", params)
 
 
-def revive_failed_tx(ledger, row, payload, now) -> bool:
-    """Fence a revival, including legacy arrivals, against changed jobs and new intake holds."""
+def revive_failed_tx(ledger, row, prepared, now) -> bool:
+    """Check the job, intake holds and current thread membership in the same write."""
+    from semantic_intake_hold import outside_targets_sql
+    payload, targets = prepared
     _validate_intake_indexes(ledger.db, row['kind'])
     scope, params = revival_scope_sql(row['kind'], now)
+    if targets:
+        outside, args = outside_targets_sql(targets, row['project_id'], row['message_id'])
+        scope += f" AND NOT EXISTS ({outside})"
+        params = (*params, *args)
     changed = ledger.db.execute(
         "UPDATE fetch_jobs SET state='pending',payload=?,next_try=?,reason_code=NULL,updated_at=? "
         "WHERE job_id=? AND kind=? AND project_id=? AND message_id=? AND state='failed' "

@@ -520,6 +520,12 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     return scope, json.dumps(sorted(excluded))
 
 
+def _legacy_arrival(payload):
+    """Only a notifiable arrival can migrate directly from a legacy job."""
+    return (read_version(payload) == LEGACY_VERSION and bool(payload.get('eligible'))
+            and not payload.get('notification_free'))
+
+
 def _adopt_pending_arrival(ledger, job, out=None):
     """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan.
 
@@ -528,8 +534,7 @@ def _adopt_pending_arrival(ledger, job, out=None):
     payload = runtime.parse_payload(job)
     if is_current(payload):
         return job
-    if (read_version(payload) != LEGACY_VERSION or job['state'] != 'pending'
-            or not payload.get('eligible') or payload.get('notification_free')):
+    if job['state'] != 'pending' or not _legacy_arrival(payload):
         return None
     targets = payload.get('targets', [job['message_id']])
     if not isinstance(targets, list) or not targets or any(type(mid) is not int for mid in targets):
