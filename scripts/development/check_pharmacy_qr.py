@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""お薬手帳の QR の読み取りを、導入先の Mac で確かめる道具（#1429 の実装前の準備）。
+"""お薬手帳と院外処方箋の QR の読み取りを、導入先の Mac で確かめる道具。
 
 ``page`` は完全に合成の内容の QR を A4 に 1・3・6 個並べた印刷用のページと、元のバイト列の指紋を作る。
 ``read`` は写真 1 枚の QR を macOS の標準機能で読み、版の行・レコードの番号ごとの件数と列の数・薬と用法の
@@ -11,8 +11,8 @@
     python3 scripts/development/check_pharmacy_qr.py read <写真> [--expect <フォルダ>/expected.json]
 
 導入先で確かめる項目（読み取りを有効にする前）:
-- 合成のページの全部のコードが ``matches_expected`` になり、``expected_not_read`` が空になる。
-- 漢字モード・混在モードのコードは、この道具では作れない。架空の患者をレセコンで印刷した薬剤情報提供書を撮り、
+- 合成のページを ``--expect`` 付きで読み、全件の ``matches_expected`` が true で、``expected_not_read`` が空になる。
+- この道具では QR の符号化モードを指定できない。レセコンで架空の患者の薬剤情報提供書を印刷して撮り、
   版の行が読め、レコードの件数がレセコンの画面と合い、``error`` が出ないことを確かめる。
 - 分割されたデータを撮った時、``split`` がそろい、``structured_append`` が ``unknown`` でないかを書き留める。
 """
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from collections import defaultdict, deque
 import hashlib
 import json
 from pathlib import Path
@@ -33,8 +34,7 @@ import pharmacy_jahis  # noqa: E402
 import pharmacy_jahis_rx  # noqa: E402
 import pharmacy_techo  # noqa: E402
 
-# 登録用の QR（mcs/ops/setup/remote_registration.py）と同じ描き方。CIQRCodeGenerator が作るのは
-# バイトモードのコードで、漢字モード・混在のコードはこの道具では作れない。
+# 登録用の QR（mcs/ops/setup/remote_registration.py）と同じ描き方。符号化モードは CIQRCodeGenerator が選ぶ。
 _GENERATE = r"""ObjC.import("AppKit");
 ObjC.import("Quartz");
 const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
@@ -187,20 +187,26 @@ def describe(payloads, unreadable, expected=None, appends=None):
     """読んだコードの形だけを並べる。中身の文字・コードの値は載せない。``appends`` は構造的連接（無ければ None）。"""
     report = {"codes": len(payloads) + unreadable, "without_raw_bytes": unreadable, "items": [],
               "documents": _documents(payloads, appends or [None] * len(payloads))}
+    # 同じ内容が複数あれば、読み取れた 1 個につき期待する番号を 1 つだけ使う。
+    remaining = defaultdict(deque)
+    for index, entry in enumerate(expected or (), 1):
+        remaining[entry["sha256"]].append(index)
     for payload in payloads:
-        if not pharmacy_techo.is_techo(payload):
-            report["items"].append({"techo": False, "bytes": len(payload)})
-            continue
-        try:
-            item = {"techo": True, **pharmacy_techo.summary(payload)}
-        except pharmacy_techo.TechoError as error:
-            item = {"techo": True, "bytes": len(payload), **_failure(error)}
+        item = {"techo": False, "bytes": len(payload)}
+        if pharmacy_techo.is_techo(payload):
+            try:
+                item = {"techo": True, **pharmacy_techo.summary(payload)}
+            except pharmacy_techo.TechoError as error:
+                item = {"techo": True, "bytes": len(payload), **_failure(error)}
         if expected is not None:
-            item["matches_expected"] = hashlib.sha256(payload).hexdigest() in {e["sha256"] for e in expected}
+            indexes = remaining.get(hashlib.sha256(payload).hexdigest())
+            if indexes is not None or pharmacy_jahis.identify(payload):
+                item["matches_expected"] = bool(indexes)
+            if indexes:
+                indexes.popleft()
         report["items"].append(item)
     if expected is not None:
-        found = {hashlib.sha256(p).hexdigest() for p in payloads}
-        report["expected_not_read"] = [i for i, e in enumerate(expected, 1) if e["sha256"] not in found]
+        report["expected_not_read"] = sorted(i for indexes in remaining.values() for i in indexes)
     return report
 
 

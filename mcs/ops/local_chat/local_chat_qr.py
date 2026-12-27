@@ -13,6 +13,8 @@ import sys
 from dataclasses import dataclass
 import threading
 
+import local_chat_qr_payload
+
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_PIXELS = 50_000_000
 MAX_CODES = 24
@@ -24,22 +26,23 @@ _HEIF_BRANDS = (b"heic", b"heix", b"mif1", b"msf1", b"hevc")
 # 同時に走らせるのは 1 つだけ。待たずに断り、撮り直してもらう。
 _RUNNING = threading.BoundedSemaphore(1)
 
-# 生のバイト列（payloadData、macOS 14 以降）だけを使う。文字列（payloadStringValue）は読み手の文字コードの
-# 解釈を経るので使わない。payloadData の無い macOS では何も読まずに「unavailable」を返す。
-# 1 行 1 コード: 「生のバイト列の base64（無ければ -）」「誤り訂正後の符号語の先頭 3 バイトの base64（無ければ ?）」。
-# 先頭の 3 バイトは構造的連接（JIS X 0510 のモード指示子 0011・何枚目 4 ビット・全体の枚数 4 ビット・パリティ 8 ビット）を
-# 見るためだけに使う。件数と出力の長さは、書き出す前に子の側でも数えて止める。
+# 文字コードの解釈を経た payloadStringValue は使わない。payloadData の無い macOS では「unavailable」を返す。
+# 1 行 1 コード。payloadData の base64（無ければ -）に、構造的連接を調べる符号語の先頭 3 バイトの base64
+# （無ければ ?）を添える。payloadData 自体が誤り訂正後の符号語と一致する場合だけ、代わりに「v:型番」を添え、
+# 親で本文を取り出す。件数と出力の長さは、書き出す前に子の側でも数えて止める。
 _DETECT = r"""ObjC.import("Foundation");
 ObjC.import("Quartz");
 ObjC.import("Vision");
 function write(text) {
   $.NSFileHandle.fileHandleWithStandardOutput.writeData($(text).dataUsingEncoding($.NSUTF8StringEncoding));
 }
-function head(found) {
+function metadata(found, data) {
   const descriptor = found.barcodeDescriptor;
   if (!descriptor || descriptor.isNil() || !descriptor.isKindOfClass($.CIQRCodeDescriptor)) return "?";
   const words = descriptor.errorCorrectedPayload;
-  if (!words || words.isNil() || words.length < 3) return "?";
+  if (!words || words.isNil()) return "?";
+  if (data && !data.isNil() && words.isEqualToData(data)) return "v:" + descriptor.symbolVersion;
+  if (words.length < 3) return "?";
   return words.subdataWithRange($.NSMakeRange(0, 3)).base64EncodedStringWithOptions(0).js;
 }
 function main() {
@@ -60,7 +63,7 @@ function main() {
     if (found.symbology.js !== "VNBarcodeSymbologyQR") continue;
     const data = found.payloadData;
     const raw = data === undefined || !data || data.isNil() ? "-" : data.base64EncodedStringWithOptions(0).js;
-    const line = raw + " " + head(found) + "\n";
+    const line = raw + " " + metadata(found, data) + "\n";
     total += line.length;
     if (lines.length >= %(codes)d || total > %(output)d) return "too_many\n";
     lines.push(line);
@@ -111,20 +114,34 @@ def _run(image):
     return done.stdout
 
 
-def _append(head):
-    """誤り訂正後の符号語の先頭 3 バイトから構造的連接を読む（JIS X 0510 の 8.3.1）。"""
-    if head == "?":
-        return UNKNOWN
+def _unpack(value):
     try:
-        words = base64.b64decode(head, validate=True)
+        return base64.b64decode(value, validate=True)
     except binascii.Error:
         raise QrError("qr_failed") from None
-    if len(words) != 3:
-        raise QrError("qr_failed")
-    if words[0] >> 4 != 0b0011:
-        return None
-    index, total, parity = words[0] & 0x0F, (words[1] >> 4) + 1, ((words[1] & 0x0F) << 4) | (words[2] >> 4)
-    return (index, total, parity) if index < total else UNKNOWN
+
+
+def _symbol(raw, metadata):
+    """子との通信の形式が不正なら写真ごと拒否し、復元できない QR は 1 個ずつ数える。"""
+    if metadata.startswith("v:"):
+        version = metadata[2:]
+        if not version.isdecimal() or len(version) > 2 or version.startswith("0") or int(version) > 40:
+            raise QrError("qr_failed")
+        words = _unpack(raw)
+        try:
+            return Symbol(*local_chat_qr_payload.decode(words, int(version)))
+        except ValueError:
+            return None
+    append = UNKNOWN
+    if metadata != "?":
+        words = _unpack(metadata)
+        if len(words) != 3:
+            raise QrError("qr_failed")
+        try:
+            append = local_chat_qr_payload.append_header(words)
+        except ValueError:
+            pass  # 連接の有無が不明なまま、従来どおり呼出元で形式ごとに判断する。
+    return None if raw == "-" else Symbol(_unpack(raw), append)
 
 
 def _decode(output):
@@ -146,17 +163,14 @@ def _decode(output):
         raise QrError("qr_too_many")
     symbols, unreadable = [], 0
     for line in lines:
-        raw, space, head = line.partition(" ")
-        if not space or " " in head:
+        raw, space, metadata = line.partition(" ")
+        if not space or " " in metadata:
             raise QrError("qr_failed")
-        append = _append(head)
-        if raw == "-":
+        symbol = _symbol(raw, metadata)
+        if symbol is None:
             unreadable += 1
-            continue
-        try:
-            symbols.append(Symbol(base64.b64decode(raw, validate=True), append))
-        except binascii.Error:
-            raise QrError("qr_failed") from None
+        else:
+            symbols.append(symbol)
     return symbols, unreadable
 
 
