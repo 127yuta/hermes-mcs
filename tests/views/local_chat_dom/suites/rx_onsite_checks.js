@@ -2,6 +2,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {sandbox, document, content, settle, button} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
+const {visitParts} = require("./visit_parts");
 
 async function withVisit(check) {
   const hc = vm.runInContext("hc", sandbox), previous = {...hc}, api = sandbox.api;
@@ -105,7 +106,7 @@ async function resumeVisitStage() {
     hc.meta.visit_purposes = {};
     hc.meta.visit_kinds = {};
     const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);
-    const host = sandbox.el("div", null, "", start);
+    const host = sandbox.el("div", null, "", start), parts = visitParts();
     document.body.append(host);
     const answers = [];
     sandbox.api = async route => {
@@ -115,6 +116,7 @@ async function resumeVisitStage() {
     };
     try {
       await start.onclick();
+      parts.keep(host.querySelector(".visit-voice"));
       const tap = async label => {await button(host, label).onclick(); await settle();};
       await tap("訪問中へ");
       assert.match(content(host), /寝室の予備袋/);
@@ -124,8 +126,8 @@ async function resumeVisitStage() {
       assert.doesNotMatch(content(host), /寝室の予備袋/);
       assert.match(content(document.activeElement), /訪問中/);
     } finally {
-      await button(host, "閉じる")?.onclick();
-      host.remove();
+      try {await button(host, "閉じる")?.onclick();}
+      finally {host.remove(); parts.close();}
     }
   });
 }
