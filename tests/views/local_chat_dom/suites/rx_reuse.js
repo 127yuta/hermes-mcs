@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const {sandbox, document, content, button} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
+const {visitParts} = require("./visit_parts");
 const {rxWorkspaceHarness} = require("../rx_support");
 
 async function scenario(test) {
@@ -236,7 +237,8 @@ async function removeVisitQuote() {
   h.answers["hc/visits"] = {items: [row]};
   h.writes["pharmacy/visit-record.correct"] = () => ({ok: false, data: {error: "version_conflict"}});
   const limits = Object.fromEntries(h.run("PHARMACY_RECORD_FIELDS").map(([key]) => [key, 500]));
-  const form = sandbox.visitRecordForm(1, row, row, limits, () => {});
+  const parts = visitParts();
+  const form = parts.keep(sandbox.visitRecordForm(1, row, row, limits, () => {}));
   document.body.append(form);
   try {
     const panel = form.querySelector(".hearing-impacts"), input = form.querySelector('[name="guidance"]');
@@ -273,7 +275,12 @@ async function removeVisitQuote() {
     assert.equal(body.expected_version, 4);
     assert.equal(body.expected_visit_version, 3);
     assert.equal(row.guidance, value);
-  } finally {sandbox.trackEditor(form, false); form.remove(); h.restore();}
+  } finally {
+    sandbox.trackEditor(form, false);
+    parts.close();
+    form.remove();
+    h.restore();
+  }
 }
 
 async function removeReportQuote() {
