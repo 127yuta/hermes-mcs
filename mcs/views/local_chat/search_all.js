@@ -483,8 +483,12 @@ function searchHitRow(item, terms, follow) {
   }
   const headline = el("span", null, "hit-top", lead ? searchResultText(name, words, "hit-title", true) : headingText);
   // A unit or contact opens its parent. The parent's ID distinguishes namesakes but isn't searched.
-  if (source === "facilities" && item.facility_id) headline.append(el("span", `施設ID ${item.facility_id}`, "hit-who"));
-  if (source === "organizations" && item.organization_id) headline.append(el("span", `事業所ID ${item.organization_id}`, "hit-who"));
+  const parent = source === "facilities" && item.facility_id ? `施設ID ${item.facility_id}` :
+    source === "organizations" && item.organization_id ? `事業所ID ${item.organization_id}` : "";
+  if (parent) {
+    if (excerpt) excerpt.prepend(el("span", parent + "　", "hit-who"));
+    else headline.append(el("span", parent, "hit-who"));
+  }
   if (stateLabel) headline.append(el("span", stateLabel, "hit-state"));
   const reason = {exact: "完全一致", id: "ID一致", alias: "別名・コード", name: "名前で一致"}[item.reason];
   if (reason) headline.append(el("span", reason, "hit-reason"));

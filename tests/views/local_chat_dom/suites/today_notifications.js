@@ -779,6 +779,11 @@ async function checkCareSearch() {
         assert.equal(row.querySelector(".hit-title").querySelector("mark").textContent, "4");
         assert.equal(row.querySelectorAll("mark").length, 1);
       }
+      const entry = renderHit({source, [field]: 4, title: "合成窓口", excerpt: "受付は4階"}, ["4"], () => {});
+      const line = entry.querySelector(".hit-excerpt");
+      assert.equal(line.querySelector(".hit-who")?.textContent.trim(), `${label} 4`);
+      assert.equal(line.querySelector("mark").textContent, "4");
+      assert.equal(entry.querySelectorAll("mark").length, 1);
       assert.doesNotMatch(content(renderHit(item, ["4"], () => {})), /施設ID|事業所ID/);
     }
     assert.doesNotMatch(content(renderHit({source: "staff", staff_id: 8, facility_id: 4, organization_id: 5}, [], () => {})), /施設ID|事業所ID/);
