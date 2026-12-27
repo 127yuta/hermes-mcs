@@ -403,6 +403,22 @@ class TeamViewTest(unittest.TestCase):
             self.assertIsNotNone(result)
         return self.read({11}, now=at + 1)
 
+    def test_waiting_follows_attempts_even_when_collection_fails(self):
+        self.assertEqual(self.read({11}, now=self.now)["metrics"]["waiting"], 1)
+        self.collect_directory(0, [{"id": 51, "type": "staff"}])
+        failed_at = self.now + 86400
+        client = SimpleNamespace(_get=lambda *a, **kw: {"users": [], "paginate": {
+            "has_next": False, "total_entries": 1}})
+        with patch.object(metadata, "time", SimpleNamespace(time=lambda: failed_at)):
+            complete, _ = metadata._directory_walk(self.case.store, client, 11, (71, "medical"),
+                                                   lambda: None, account_id=99)
+        self.assertFalse(complete)
+        for age, waiting, covered in ((3600, 0, 1), (86399, 0, 1), (86400, 1, 0)):
+            with self.subTest(age=age):
+                metrics = self.read({11}, now=failed_at + age)["metrics"]
+                self.assertEqual((metrics["failed"], metrics["waiting"]), (1, waiting))
+                self.assertEqual((metrics["complete_24h"], metrics["complete_48h"]), (0, covered))
+
     def test_blank_profession_keeps_missing_and_returned_for_one_external_registration(self):
         contact = self.register(kind="user", org="外部甲")
         for mid, uid in enumerate((52, 53, 54), 2):

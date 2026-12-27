@@ -303,7 +303,9 @@ def _metrics(rooms, now):
     for hours in (24, 48):
         result[f"complete_{hours}h"] = sum(1 for row in rooms.values()
             if row.get("last_complete_at") is not None and 0 <= now - row["last_complete_at"] < hours * 3600)
-    result["waiting"] = result["rooms"] - result["complete_24h"]
+    # Failed attempts also start the daily interval. Only coverage uses the last complete read.
+    result["waiting"] = sum(row.get("attempted_at") is None or now - row["attempted_at"] >= _DAY
+                            for row in rooms.values())
     known = sum(row.get("carryover") is True for row in rooms.values())
     unknown = sum(row.get("carryover") is None for row in rooms.values())
     result.update(carryover=None if unknown else known, carryover_known=known, carryover_unknown=unknown)
