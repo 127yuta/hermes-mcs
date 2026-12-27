@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 from homecare_records import InvalidFields, require_actor, text_field
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive, search_fold
 
 # Corporate forms and care-of words stripped only when pairing merge candidates; never merged automatically.
@@ -61,14 +61,37 @@ def get(db, source_id):
     return dict(row)
 
 
-def _spelling(db, keys):
+def _spellings(db, keys):
+    if not keys:
+        return {}
+    marks, args = in_values(keys)
+    return {row["fold_key"]: row for row in db.execute(
+        "SELECT fold_key,source_id,merged_into,name,department FROM pharmacy_rx_sources "
+        f"WHERE fold_key IN ({marks})", args)}
+
+
+def _matching_spelling(rows, keys):
     """An old joined key can refer to a different split between institution and department."""
     for key in keys:
-        row = db.execute("SELECT source_id, merged_into, name, department FROM pharmacy_rx_sources WHERE fold_key=?",
-                         (key,)).fetchone()
+        row = rows.get(key)
         if row and (key == keys[0] or fold_of(row["name"], row["department"]) == keys[0]):
             return row
     return None
+
+
+def _spelling(db, keys):
+    return _matching_spelling(_spellings(db, keys), keys)
+
+
+def find_many(db, spellings):
+    """Resolve all (institution, department) pairs in one read, including old spellings with a pipe."""
+    pairs = {pair: _spelling_keys(*pair) for pair in dict.fromkeys(spellings)}
+    rows = _spellings(db, sorted({key for keys in pairs.values() for key in keys}))
+    result = {}
+    for pair, keys in pairs.items():
+        found = _matching_spelling(rows, keys)
+        result[pair] = (found["merged_into"] or found["source_id"]) if found else None
+    return result
 
 
 def find(db, name, department=""):

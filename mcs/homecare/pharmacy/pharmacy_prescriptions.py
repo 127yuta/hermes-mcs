@@ -14,6 +14,7 @@ from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 import pharmacy_directions as directions
 import pharmacy_episodes as episodes
+import pharmacy_read_matches as read_matches
 import pharmacy_read_sources as read_sources
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
@@ -284,39 +285,16 @@ def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep, 
         raise InvalidFields(["expected_digest"])
 
 
-def _line_identity(line):
-    code = line.get("drug_code") or ""
-    return (line.get("code_system") or "", code) if code else ("name", (line.get("drug_name") or "").strip())
-
-
-def duplicate(db, patient_id, institution, department, issued_on, lines):
-    """同じ患者・処方元・交付日・薬の、取り消していない処方（#1429）。無ければ None。
-
-    処方元は登録と同じ処方元の記録（表記のそろえ方と統合）で比べる。薬はコードがあればコードで、無ければ薬の
-    名前で比べ、並び順・数量・用法は見ない。"""
-    wanted_source = sources.group_key(sources.find(db, institution, department), institution or "", department or "")
-    rows = db.execute(f"SELECT prescription_id, issued_on, source_id, institution, department FROM pharmacy_prescriptions "
-                      f"WHERE patient_id=? AND issued_on=? AND {EFFECTIVE} ORDER BY prescription_id DESC",
-                      (patient_id, issued_on)).fetchall()
-    wanted = Counter(_line_identity(line) for line in lines)
-    for row in rows:
-        if sources.group_key(sources.key_of(db, row), row["institution"], row["department"] or "") != wanted_source:
-            continue
-        stored = db.execute("SELECT code_system, drug_code, drug_name FROM pharmacy_prescription_lines "
-                            "WHERE prescription_id=?", (row["prescription_id"],))
-        if Counter(_line_identity(dict(line)) for line in stored) == wanted:
-            return {"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
-    return None
-
-
-def _read_terms(db, read, row, lines):
-    """確かめた読み取りの条件に、いまの重複の知らせを足す（確認と登録で同じ値）。"""
+def _read_terms(db, read, row, lines, *, documents=()):
+    """Keep previous-prescription selection separate from candidate lookup and from the legacy duplicate alert."""
     if read is None:
         return None, None, None
     fields = read_sources.prescription_fields(read, row["issued_on"])
-    found = duplicate(db, row["patient_id"], row["institution"], row["department"], row["issued_on"], lines)
-    return {**read["terms"], "origin": fields, "source_issued_on": read.get("source_issued_on"),
-            "duplicate": found}, found, fields
+    record = read_matches.from_read({**row, "lines": lines}, read)
+    result = read_matches.compare(db, row["patient_id"], record, documents=documents)
+    terms = {**read["terms"], "origin": fields, "source_issued_on": read.get("source_issued_on"),
+             "duplicate": result["duplicate"]}
+    return terms, result, fields
 
 
 def _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest):
@@ -701,7 +679,7 @@ def _check_carry_over(before, values, *, copying=False):
 
 
 def draft(db, values, *, prescription_id=None, expected_source_version=None, expected_previous_key=None,
-          expected_version=UNREVIEWED, read=None):
+          expected_version=UNREVIEWED, read=None, documents=()):
     """A prescription as a save would write it, through the same checks, with nothing written (no source either).
 
     ``prescription_id`` names the record being edited: its fields fill what the draft leaves out, as in an update.
@@ -728,13 +706,14 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
     source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-    terms, found, fields = _read_terms(db, read, row, lines)
+    terms, result, fields = _read_terms(db, read, row, lines, documents=documents)
     digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection, terms, before=before)
     if before is None:
         row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
     return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines,
             "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
-            "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection, "duplicate": found}
+            "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection,
+            "duplicate": result["duplicate"] if result else None, **(read_matches.display(result) if result else {})}
 
 
 def update(db, prescription_id, values, *, expected_version, actor,
@@ -762,24 +741,29 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
-def history_headers(db, patient_id):
+def history_headers(db, patient_id, *, issued_dates=None):
     """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
 
     Headers only: callers decide which courses to load in full."""
-    return headers_by_patient(db, (patient_id,))[patient_id]
+    return headers_by_patient(db, (patient_id,), issued_dates=issued_dates)[patient_id]
 
 
-def headers_by_patient(db, patient_ids):
+def headers_by_patient(db, patient_ids, *, issued_dates=None):
     """``history_headers`` of each patient, read in one query for all of them."""
     headers = {patient_id: [] for patient_id in patient_ids}
     if not headers:
         return headers
     marks, args = in_values(tuple(headers))
+    dated = ""
+    if issued_dates is not None:
+        days, extra = in_values(issued_dates)
+        dated = f" AND p.issued_on IN ({days})"
+        args += extra
     for row in db.execute(
             "SELECT p.patient_id, p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
             "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
             "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-            f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", args):
+            f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE}{dated} ORDER BY p.issued_on, p.prescription_id", args):
         headers[row["patient_id"]].append(row)
     return headers
 

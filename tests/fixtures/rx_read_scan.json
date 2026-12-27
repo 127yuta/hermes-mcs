@@ -139,6 +139,8 @@
         ],
         "blocked": null,
         "duplicate": null,
+        "matches": [],
+        "more_matches": false,
         "voided_before": false,
         "source_kind": "techo",
         "source_version": "08",

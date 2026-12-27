@@ -293,6 +293,8 @@ def test_the_answer_has_the_shape_of_the_shared_fixture(world):
     assert done["drafts"][0]["record"] == fixture["complete"]["drafts"][0]["record"]
     assert done["drafts"][0]["checks"] == fixture["complete"]["drafts"][0]["checks"]
     draft, = done["drafts"]
+    assert draft["matches"] == fixture["complete"]["drafts"][0]["matches"] == []
+    assert draft["more_matches"] is fixture["complete"]["drafts"][0]["more_matches"] is False
     assert (draft["source_kind"], draft["date_basis"]) == ("techo", "dispensed")
     assert draft["dispensed_on"] == "2024-12-01" and draft["record"]["issued_on"] == ""
     waiting = scan(world, [split(example(), 4)[0], b"not a techo code"])

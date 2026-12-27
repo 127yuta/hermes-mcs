@@ -654,9 +654,20 @@ def test_a_manual_duplicate_is_shown_and_bound_to_the_review(desk):
     saved = register(desk, values, read)["record"]
     second = scanned_fresh(desk)
     assert second["duplicate"] is None  # 手帳の調剤日から交付日の一致は判定しない
+    recent, = second["matches"]
+    assert (recent["kind"], recent["reason"], recent["conflict"]) == ("prescription", "recent_source", False)
+    assert recent["id"] == saved["prescription_id"] and recent["version"] == saved["version"]
+    assert recent["date_basis"] == "issued" and recent["issued_on"] == "2024-12-01"
+    assert not second["more_matches"] and set(second).isdisjoint({"source_key", "conflicts"})
+    assert set(recent) == {"kind", "reason", "conflict", "id", "version", "date_basis", "issued_on",
+                           "dispensed_on", "institution", "department", "differences"}
     values, read = reviewed(desk, second)
     shown = preview(desk, values, read)
     assert shown["duplicate"] == {"prescription_id": saved["prescription_id"], "issued_on": "2024-12-01"}
+    conflict, = shown["matches"]
+    assert conflict["reason"] == "same_source" and conflict["conflict"] is True
+    assert set(conflict) == set(recent) and set(shown).isdisjoint({"source_key", "conflicts"})
+    assert conflict["id"] == recent["id"] and conflict["differences"]["drug"] == "same"
     # 重複を見ないで作った digest は通らない
     write(desk, "prescription.void", {"id": saved["prescription_id"], "kind": "entry_error",
                                       "expected_version": saved["version"]}, member=desk["pharmacist"])

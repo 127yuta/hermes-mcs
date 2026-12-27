@@ -120,6 +120,29 @@ def saved_example(w):
     return _history(w, key)
 
 
+def test_scan_shows_only_current_dispensing_references_on_the_same_day(world):
+    w = world
+    key = _create(w, _scan(w))
+    _create(w, _scan(w, _book("R081219")))
+    changed = _book()
+    changed[-1] = "501,Q10SECOND,1"
+
+    def scanned():
+        draft, = scan(w, [encode(changed)], staff=w["actor"])["drafts"]
+        assert draft["read_id"] and not draft["record"]["issued_on"]
+        return draft["matches"]
+
+    count = w["db"].total_changes
+    visible, = scanned()
+    assert visible["id"] == key and visible["version"] == 1
+    assert visible["kind"] == "dispensing" and visible["date_basis"] == "dispensed"
+    assert visible["dispensed_on"] == "2026-12-18" and visible["issued_on"] is None
+    assert not visible["conflict"] and "lines" not in visible and "source_institution_code" not in visible
+    assert w["db"].total_changes == count
+    _append(w, key, 1, "voided")
+    assert scanned() == []
+
+
 @pytest.mark.parametrize("upgrade", [False, True])
 def test_original_sections_and_versioned_edges_survive_replacement_and_void(tmp_path, monkeypatch, upgrade):
     path = tmp_path / "synthetic.db"

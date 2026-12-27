@@ -33,6 +33,7 @@ import pharmacy_jahis_rx as paper
 import pharmacy_read_context as context
 from pharmacy_read_context import Read
 import pharmacy_read_draft as read_draft
+import pharmacy_read_matches as read_matches
 from pharmacy_read_sources import registered as _registered
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
@@ -701,7 +702,7 @@ def _responses(db, patient_id, completed, result, prescribers):
     """既存の登録と候補の重なりは追加撮影のたびに引き直す。別患者の有効な登録の存在は開示しない。"""
     entries = [entry for doc in completed for entry in doc.drafts]
     registered, voided = _registered(db, [entry.key for entry in entries], patient_id=patient_id)
-    reads, drafts = [], []
+    reads, drafts, eligible = [], [], []
     for entry in entries:
         draft = entry.display(prescribers)
         record, done = draft["record"], registered.get(entry.key)
@@ -714,10 +715,16 @@ def _responses(db, patient_id, completed, result, prescribers):
         elif record is not None:
             reads.append(entry.read)
             draft["voided_before"] = entry.key in voided
-            if record["issued_on"]:
-                draft["duplicate"] = prescriptions.duplicate(
-                    db, patient_id, record["institution"], record["department"], record["issued_on"], record["lines"])
+            eligible.append(draft)
         drafts.append(draft)
+    if eligible:
+        records = [read_matches.from_read(draft["record"], read.origin(), checks=draft["checks"])
+                   for draft, read in zip(eligible, reads, strict=True)]
+        owner = reads[0]
+        documents = read_matches.documents_for(db, patient_id, records, actor=owner.staff_id, allowed=owner.allowed)
+        results = read_matches.compare_many(db, patient_id, records, documents=documents)
+        for draft, found in zip(eligible, results, strict=True):
+            draft.update(duplicate=found["duplicate"], **read_matches.display(found))
     result.update(reason="complete", prescription_count=len(drafts), rp_count=sum(d["rp_count"] for d in drafts),
                   line_count=sum(d["line_count"] for d in drafts), drafts=drafts)
     return reads

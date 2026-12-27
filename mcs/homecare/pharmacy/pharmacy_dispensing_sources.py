@@ -10,7 +10,7 @@ import time
 from homecare_auth import require_level
 import homecare_links
 from homecare_records import InvalidFields, calendar_date, get, require_actor, require_same_version, require_write_target
-from homecare_store import Conflict, audit, read_snapshot
+from homecare_store import Conflict, audit, in_values, read_snapshot
 import pharmacy_dispensing as dispensing
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_context as context
@@ -276,15 +276,24 @@ def _access(db, patient_id, actor, allowed):
 
 def active_for_patient(db, patient_id, *, actor, allowed, dispensed_on=None):
     """Read all active candidates and lines for one scoped patient in two queries, with no display cap."""
+    days = None if dispensed_on is None else (dispensed_on,)
+    return active_for_days(db, patient_id, days, actor=actor, allowed=allowed)
+
+
+def active_for_days(db, patient_id, days, *, actor, allowed):
+    """Restrict a batch of readings to their dispensing dates. No records are needed for paper-only scans."""
     with nullcontext() if db.in_transaction else read_snapshot(db):
         _access(db, patient_id, actor, allowed)
         query = _HEADERS + " AND d.state!='voided' AND s.released_at IS NULL"
         args = [patient_id]
-        if dispensed_on is not None:
-            if not calendar_date(dispensed_on):
+        if days is not None:
+            if not days:
+                return []
+            if not all(calendar_date(day) for day in days):
                 raise InvalidFields(["dispensed_on"])
-            query += " AND d.dispensed_on=?"
-            args.append(dispensed_on)
+            marks, params = in_values(days)
+            query += f" AND d.dispensed_on IN ({marks})"
+            args.extend(params)
         return _with_lines(db, db.execute(query + " ORDER BY d.dispensed_on DESC,d.read_source_id DESC", args))
 
 

@@ -15,6 +15,7 @@ import pharmacy_rx_products as rx_products
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
+import pharmacy_read_matches as read_matches
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
@@ -1559,13 +1560,15 @@ def _write_prescription_preview(db, body, op, ctx):
     if body.get("read") is not None and prescription_id is not None:
         raise InvalidFields(["read"])
     read = _verified_read(db, body, values, ctx)
+    documents = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
+                 if read else ())
     draft = prescriptions.draft(db, values, prescription_id=prescription_id,
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
-                                expected_previous_key=body.get("expected_previous_key"), read=read)
+                                expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
     selection = draft["selection"]
     previous = selection["previous"]
-    shown = {} if read is None else {"duplicate": draft["duplicate"],
+    shown = {} if read is None else {"duplicate": draft["duplicate"], **read_matches.display(draft),
                                      "remember": read_mappings.upcoming(db, read["remember"])}
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
