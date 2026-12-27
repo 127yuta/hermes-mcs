@@ -1027,6 +1027,24 @@ _DAILY = {'done': 0, 'deferred': 1, 'selected': 1, 'send_stops': {'daily_cap': 1
 _EMPTY = {'done': 0, 'deferred': 0, 'selected': 0}
 
 
+def _observe_selection(ledger):
+    """A synthetic selector reports the actual history row before returning its result."""
+    import cloud_history_scope
+    import cloud_inference
+    import mcs_util
+    cfg = mcs_util.load_config()
+    cloud_history_scope.selection_row(ledger.db, owner=ledger, cfg=cfg,
+                                      settings=cloud_inference.resolve_cloud_settings(cfg))
+
+
+def _idle_clock(monkeypatch):
+    """Advance the worker's monotonic clock with its requested sleeps."""
+    waits = []
+    monkeypatch.setattr(backlog, "time", SimpleNamespace(
+        monotonic=lambda: sum(waits), time=backlog.time.time, sleep=waits.append))
+    return waits
+
+
 @pytest.mark.parametrize('results,expected', [
     ([_HELD] * 9, [2, 4, 8, 16, 32, 64, 128, 256, 300]),
     ([_LASTING] * 6, [2, 4, 8, 16, 30, 30]),                     # another row may still be served
@@ -1048,9 +1066,10 @@ def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, c
     import extract_llm
     import semantic_drain
     state, _ = carry_worker
-    left, waits = list(results), []
+    left = list(results)
 
     def run(*args, **kwargs):
+        _observe_selection(args[0])
         if len(left) == 1:
             state.alive = False
         return dict(left.pop(0))
@@ -1065,7 +1084,7 @@ def test_only_held_rows_left_lengthen_the_idle_wait(carry_worker, monkeypatch, c
         return steps[-1]
 
     monkeypatch.setattr(backlog, '_idle_step', step)
-    monkeypatch.setattr(backlog.time, 'sleep', waits.append)
+    waits = _idle_clock(monkeypatch)
     with legacy_cloud_routes():
         backlog.worker(991)
     assert [wait for wait, _next in steps] == expected
@@ -1092,6 +1111,7 @@ def test_a_turn_that_stops_running_cannot_extend_the_wait_indefinitely(
     step = backlog._idle_step
 
     def run(*args, **kwargs):
+        _observe_selection(args[0])
         if len(left) == 1:
             state.alive = False
         return dict(left.pop(0))
@@ -1116,6 +1136,7 @@ def test_a_turn_that_stops_running_cannot_extend_the_wait_indefinitely(
     monkeypatch.setattr(extract_llm_resident, "run_pending", run)
     monkeypatch.setattr(semantic_drain, "run_due", run)
     monkeypatch.setattr(backlog, "_idle_step", observe)
+    _idle_clock(monkeypatch)
     with legacy_cloud_routes():
         backlog.worker(991)
     assert not left and pauses == [2, 4, 8, 16, 32, 64, *expected_tail]
@@ -1132,6 +1153,7 @@ def test_a_semantic_turn_that_cannot_take_the_run_lock_ends_the_long_wait(carry_
     lock, real = writer_lock.acquire_run_lock, backlog._idle_step
 
     def run(*args, **kwargs):
+        _observe_selection(args[0])
         if len(left) == 1:
             state.alive = False
         return dict(left.pop(0))
@@ -1146,9 +1168,109 @@ def test_a_semantic_turn_that_cannot_take_the_run_lock_ends_the_long_wait(carry_
     # after six passes a semantic job keeps waiting (idle_cloud_pass stays None) behind a busy lock
     monkeypatch.setattr(writer_lock, 'acquire_run_lock', lambda: lock() if len(left) > 6 else None)
     monkeypatch.setattr(backlog, '_idle_step', step)
+    _idle_clock(monkeypatch)
     with legacy_cloud_routes():
         backlog.worker(991)
     assert not left and [wait for wait, _next in steps] == [2, 4, 8, 16, 32, 64, 128, 30, 30, 30, 30, 30]
+
+
+def test_backlog_observes_the_scope_of_each_real_selection(carry_worker, monkeypatch):
+    import extract_llm_selection
+    import semantic_due_selection
+    import semantic_transport
+    _, owner = carry_worker
+    cfg, settings = {"semantic": {"project_ids": [1]}}, {"provider": "anthropic"}
+    seen = []
+    owner._observe_backlog_scope = lambda row, config, resolved: seen.append((row[0], config, resolved))
+
+    def history():
+        with owner.db:
+            return owner.db.execute("INSERT INTO artifacts(kind,content) VALUES('cloud_history_scope','{}')").lastrowid
+
+    first = history()
+    extract_llm_selection._cloud_priority_identity(owner.db, settings, None, None, False, False, False,
+                                                   owner=owner, raw_cfg=cfg)
+    second = history()
+    monkeypatch.setattr(semantic_due_selection, "load_config", lambda: cfg)
+    monkeypatch.setattr(semantic_transport, "cloud_lane_admission", lambda *a, **kw: SimpleNamespace(
+        open=True, settings=settings, semantic=cfg["semantic"]))
+    monkeypatch.setattr(semantic_due_selection, "_cloud_selection_page", lambda *a: [])
+    semantic_due_selection._select_cloud_due(owner, "backlog", (), False, 1, isolated=True)
+    assert seen == [(first, cfg, settings), (second, cfg, settings)]
+
+
+@pytest.mark.parametrize("change,tail", [
+    ("stable", [810]), ("slow", [811]), ("history", [540]), ("during_selection", [540]),
+    ("scope", [540]), ("provider", [540]), ("unreadable", [540, 570]),
+    ("expired", [810, 840]), ("missing", [540, 570]), ("short_boundary", [30, 60]),
+    ("off", []), ("memory", []), ("budget", []), ("update_during_read", []),
+])
+def test_long_idle_rechecks_only_until_the_deadline(carry_worker, monkeypatch, change, tail):
+    import sqlite3
+    import cloud_history_scope
+    import cloud_inference
+    import extract_llm
+    import mcs_util
+    import semantic_drain
+    state, ledger = carry_worker
+    now, turns, checks = 0, [], []
+    starts = [0, 2, 6, 14] if change == "short_boundary" else [0, 2, 6, 14, 30, 62, 126, 254, 510]
+    real_read = cloud_history_scope.selection_row
+
+    def history():
+        with ledger.db:
+            ledger.db.execute("INSERT INTO artifacts(kind,content) VALUES('cloud_history_scope','{}')")
+
+    def read(db, **kw):
+        nonlocal now
+        if not kw.get("owner"):
+            checks.append(now)
+            if change == "unreadable" and now == 540:
+                raise sqlite3.OperationalError("synthetic")
+            if change == "update_during_read" and now == 540:
+                state.generation = (True, 2)
+            if change == "slow" and now == 780:
+                now += 31
+        return real_read(db, **kw)
+
+    def sleep(seconds):
+        nonlocal now
+        assert 0 < seconds <= 30 and now < 1200
+        now += seconds
+        if (change == "history" and now == 540) or (change == "expired" and now == 810):
+            history()
+
+    def run(*args, **kwargs):
+        turns.append(now)
+        if not (change == "missing" and now == 510):
+            _observe_selection(ledger)
+        if len(turns) == len(starts) and change in ("during_selection", "short_boundary"):
+            history()
+        if len(turns) > len(starts):
+            state.alive = len(turns) < len(starts) + len(tail)
+            return dict(_EMPTY)
+        return dict(_HELD)
+
+    monkeypatch.setattr(backlog, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now, sleep=sleep))
+    monkeypatch.setattr(cloud_history_scope, "selection_row", read)
+    monkeypatch.setattr(mcs_util, "load_config", lambda: {
+        "semantic": {"project_ids": [2] if change == "scope" and now >= 540 else [1]}})
+    monkeypatch.setattr(cloud_inference, "resolve_cloud_settings", lambda cfg: {
+        "mode": "off" if change == "off" and now >= 540 else "on", "max_concurrency": 4,
+        "provider": "openai" if change == "provider" and now >= 540 else "anthropic"})
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_routes", lambda *a, **kw: ("reextract", "semantic_backlog"))
+    monkeypatch.setattr(cloud_backlog_pool, "_backlog_admission", lambda *a: (None, None))
+    monkeypatch.setattr(cloud_backlog_pool, "capacity_reduced", lambda *a: change == "memory" and now >= 540)
+    monkeypatch.setattr(cloud_backlog_pool, "backlog_admits", lambda *a: change != "budget" or now < 540)
+    monkeypatch.setattr(extract_llm, "cloud_backlog_admissions", lambda *a: None)
+    monkeypatch.setattr(extract_llm, "run_pending", run)
+    monkeypatch.setattr(semantic_drain, "idle_cloud_pass", run)
+    backlog.worker(991, index=0)
+    assert turns == starts + tail and state.closed
+    assert not set(checks).intersection(starts)
+    assert all(t >= 60 and t < 810 for t in checks)
+    if change == "stable":
+        assert [t for t in checks if t > 510] == list(range(540, 810, 30))
 
 
 def test_a_long_idle_wait_ends_with_the_parent(carry_worker, monkeypatch):

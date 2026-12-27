@@ -11,6 +11,7 @@ import time
 from types import SimpleNamespace
 import inference_version as inference
 import cloud_policy
+import cloud_history_scope
 import cloud_profile_contract
 import cloud_inference
 import extract_llm_local_rebuild as local_rebuild
@@ -690,10 +691,10 @@ class _CloudSelectionIncomplete(Exception):
     """A cloud selection could not finish safely within the current pass."""
 
 
-def _cloud_priority_identity(db, cfg, admitted_ids, shard, oldest_first, archived_first, fair_oldest):
+def _cloud_priority_identity(db, cfg, admitted_ids, shard, oldest_first, archived_first, fair_oldest,
+                             *, owner=None, raw_cfg=None):
     """Identify one non-authoritative ordering walk without retaining receipt contents."""
-    scope = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_history_scope' "
-                       "ORDER BY artifact_id DESC LIMIT 1").fetchone()
+    scope = cloud_history_scope.selection_row(db, owner=owner, cfg=raw_cfg, settings=cfg)
     control = db.execute("SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_control' "
                          "ORDER BY artifact_id DESC LIMIT 1").fetchone()
     receipt = scoped_control = None
@@ -1043,7 +1044,8 @@ def _select_pending_impl(ledger, limit: int, admitted_ids: set | None,
         owner = ledger._cloud_state_owner
         identity = (ledger._cloud_db_identity,
                     _cloud_priority_identity(ledger.db, cfg, admitted_ids, shard,
-                                             oldest_first, archived_first, fair_oldest))
+                                             oldest_first, archived_first, fair_oldest,
+                                             owner=owner, raw_cfg=raw_cfg))
         state = getattr(owner, '_cloud_priority_progress', None)
         if not isinstance(state, dict) or state.get('identity') != identity:
             upper = ledger.db.execute('SELECT message_id FROM messages ORDER BY message_id DESC LIMIT 1').fetchone()

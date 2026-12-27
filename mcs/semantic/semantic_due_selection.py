@@ -4,6 +4,7 @@ import os
 import hashlib
 import mcs_util
 import semantic_store
+import cloud_history_scope
 import semantic_transport
 import patient_priority
 from patient_read_scope import read_snapshot
@@ -922,7 +923,8 @@ def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None
                 reader.row_factory = sqlite3.Row
                 if deadline is not None:
                     reader.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-                return _select_cloud_due(SimpleNamespace(db=reader), lane, kinds, qc_active,
+                reader_ledger = SimpleNamespace(db=reader, _cloud_state_owner=ledger)
+                return _select_cloud_due(reader_ledger, lane, kinds, qc_active,
                     max_jobs, long_defers, excluded=excluded, turns=turns, held_after=held_after,
                     deadline=deadline)
             finally:
@@ -957,9 +959,8 @@ def _select_cloud_due(ledger, lane, kinds, qc_active, max_jobs, long_defers=None
                 identity = (os.path.realpath(path), stat.st_dev, stat.st_ino)
             except OSError:
                 raise _CloudSelectionIncomplete('reader_unavailable')
-    scope_row = ledger.db.execute(
-        "SELECT artifact_id,content,meta FROM artifacts WHERE kind='cloud_history_scope' "
-        "ORDER BY artifact_id DESC LIMIT 1").fetchone()
+    scope_row = cloud_history_scope.selection_row(
+        ledger.db, owner=getattr(ledger, "_cloud_state_owner", ledger), cfg=cfg, settings=settings)
     scope_identity = mcs_util.payload_hash(tuple(scope_row)) if scope_row else None
     binding = (identity, scope_identity, lane, tuple(kinds),
                mcs_util.payload_hash({'cloud': settings, 'semantic': semantic_settings}))
