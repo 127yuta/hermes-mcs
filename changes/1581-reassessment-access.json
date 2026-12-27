@@ -1,0 +1,11 @@
+{
+  "category": "fixed",
+  "title": "再評価を保存できないときの権限確認と再照会を修正",
+  "summary": "今日や訪問予定から再評価を保存する際、閲覧権限や職種の制限で拒否された場合は、作業欄の患者情報と入力を画面から消します。",
+  "details": [
+    "通信が途切れて保存結果が分からない場合は、保存に失敗したと断定せず、記録を確認するよう案内します。",
+    "保存結果が分からない場合や、ほかの職員が先に記録を更新した場合は、「画面を更新する」から最新の記録を確認できます。入力の破棄を取りやめると、内容は画面に残ります。保存を自動でやり直すことはありません。"
+  ],
+  "upgrade": "更新時の追加操作は不要です。保存結果が分からない場合は、再入力の前に画面を更新してください。",
+  "refs": ["mcs/views/local_chat/homecare.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_receipts.js", "mcs/views/local_chat/pharmacy_wishes.js"]
+}

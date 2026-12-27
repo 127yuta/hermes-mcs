@@ -120,6 +120,7 @@ async function hcPost(op, body, {quiet = false, verify = null, signal = null} = 
     const code = data.error === "invalid_fields" && data.fields?.includes?.("mention_target") ? "mention_target" : data.error;
     const error = new Error(HC_ERRORS[code] || failureTexts(op)[0]);
     error.fields = Array.isArray(data.fields) ? data.fields : [];
+    error.status = status;
     error.batchIndex = data.batch_index; error.code = data.error; error.requestKeyUnused = data.request_key_unused === true;
     throw error;
   }
@@ -300,8 +301,12 @@ function recordActions(label, reload, refreshScope = null) {
   const controls = el("fieldset", null, "record-actions", {"aria-label": label});
   const message = el("div", null, "record-result", {role: "status", tabIndex: -1});
   const box = el("div", null, "record-operations", controls, message);
-  const readBack = (label = "画面を更新する") => {
-    message.append(el("button", label, "text-button", {type: "button", onclick: () => refreshAfterWrite(readCurrent, false)}));
+  const readBack = (label = "画面を更新する", request = null) => {
+    const current = careScopeGuard(), owner = request?.readBackRoot;
+    const read = () => refreshAfterWrite(request?.onReadBack || readCurrent, false);
+    const active = () => box.isConnected && current() && owner.contains(box);
+    message.append(el("button", label, "text-button", {type: "button", onclick: () =>
+      owner ? leaveEditors(owner, read, {current: active, reloading: true}) : read()}));
     message.focus();
   };
   let busy = false, refused = null;
@@ -376,6 +381,12 @@ function recordActions(label, reload, refreshScope = null) {
           return;
         }
         if (!box.isConnected || actor !== hc.actor) return;
+        if (request.onDenied && (request.readBackRoot?.contains(box) || allowed()) && request.onDenied(error)) {
+          // The owner has retired this editor. An access denial is not a draft discard request.
+          const form = box.closest("form");
+          if (form) trackEditor(form, false);
+          return;
+        }
         if (request.onReviewChanged && ["version_conflict", "check_required"].includes(error.code)) {
           const notice = await request.onReviewChanged();
           if (!box.isConnected || actor !== hc.actor) return;
@@ -391,7 +402,7 @@ function recordActions(label, reload, refreshScope = null) {
           error.code === "invalid_fields" && error.fields.includes("expected_digest") || Boolean(request.isStale?.(error));
         message.textContent = stale ? request.staleNotice || "確認中に内容が変わりました。変更は保存していません。画面を更新して最新の記録を確認してください。" :
           failure ? failure(error) : error.message;
-        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : request.unknownAction);
+        if (stale || error.code === "outcome_unknown") readBack(stale ? request.staleAction : request.unknownAction, request);
         else {
           refused = {key, notes, reason: asked.reason && typeof choice === "string" ? choice : ""};
           controls.disabled = false;

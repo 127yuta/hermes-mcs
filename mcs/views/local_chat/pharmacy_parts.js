@@ -363,11 +363,25 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     clear();
     if (!panel.open) return;
     const request = turn, same = careScopeGuard(), selected = hc.patient;
-    const valid = () => request === turn && panel.isConnected && panel.open && current() && same() &&
+    const owned = () => request === turn && panel.isConnected && current() && same() &&
       selected === hc.patient && scopeAllowsPatient(patient);
+    const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
     body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    // A save and a late read can retire only their own mounted panel, never a replacement.
+    const refresh = () => reload();
+    refresh.readBackRoot = panel;
+    refresh.onDenied = error => {
+      if (!owned() || !pharmacyReferenceDenied(error)) return false;
+      panel.onReferenceInvalid?.(error);
+      if (owned()) {
+        clear();
+        body.append(el("p", "記録を表示できません。職員と閲覧権限を確認してください。", "state-note", {role: "alert"}));
+        summary.focus();
+      }
+      return true;
+    };
     // Rechecking an original can invalidate the surrounding counts and excerpts as well.
     const original = async (route, params) => {
       if (!valid()) throw new Error(WRITE_GUARD_MOVED);
@@ -376,23 +390,19 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
         if (!valid()) throw new Error(WRITE_GUARD_MOVED);
         return data;
       } catch (error) {
-        if (valid() && (patientScopeDenied(error) || error?.code === "version_conflict")) {
-          summary.focus();
-          if (patientScopeDenied(error)) panel.refreshActorRead();
-          else await reload();
+        if (valid() && !refresh.onDenied(error) && error?.code === "version_conflict") {
+          panel.onReferenceInvalid?.(error);
+          if (valid()) {summary.focus(); await reload();}
         }
         throw error;
       }
     };
     try {
-      const node = await render(reload, valid, summary, original);
+      const node = await render(refresh, valid, summary, original);
       if (valid()) body.replaceChildren(node);
     } catch (error) {
-      // A nested original may already have closed itself on scope loss. Retire its enclosing
-      // summary as well, but never signal a replacement screen or a different operator.
-      if (panel.isConnected && same() && (pharmacyReferenceDenied(error) || error?.code === "version_conflict")) {
-        panel.onReferenceInvalid?.();
-      }
+      if (!valid() || refresh.onDenied(error)) return;
+      if (valid() && error?.code === "version_conflict") panel.onReferenceInvalid?.(error);
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
     }
   };

@@ -58,7 +58,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       if (input) input.dataset.noDraft = "true";
     }
     if (clock) grid.querySelector('[name="' + clock + '"]').dataset.draftClock = "true";
-    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)]);
+    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], inline?.current);
   }
   form.onsubmit = event => {
     event.preventDefault();
@@ -80,13 +80,15 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
       onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
-      failure: inline ? error => "保存できていません。" + error.message : failure,
+      onDenied: reload?.onDenied, readBackRoot: reload?.readBackRoot,
+      failure: inline ? error => error.code === "outcome_unknown" ?
+        "保存結果を確認できませんでした。画面を更新してください。" : "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {
         reset();
         actions.message.textContent = "保存しました。";
         if (inline.once) actions.controls.disabled = true;
         const result = inline.saved(record);
-        if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()]);
+        if (typeof draft === "function") bindEditorDraft(form, ["rxPaper", op, ...draft()], inline?.current);
         return result;
       } : null,
       verify: ({record}) => record?.version === (body.expected_version || 0) + 1 &&

@@ -30,6 +30,7 @@ function clinicalReferenceForm(patient, {op, label, spec, defaults = {}, prepare
     const {body, review} = choice;
     return actions.submit({op: "pharmacy/" + op, body: {patient, ...body},
       review: {title: label, fields: [rxPatient(patient), ...review], accept: label},
+      onDenied: reload.onDenied, readBackRoot: reload.readBackRoot,
       verify: ({record}) => record?.patient_id === patient && record.actor === hc.actor && verify(record),
       onResult: ({record}) => {reset(); actions.controls.disabled = true; return reload(record);}},
     {guard: () => valid() && wishAccess() && form.isConnected});
