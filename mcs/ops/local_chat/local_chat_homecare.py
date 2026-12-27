@@ -714,7 +714,37 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
     def content_hash(project, message):
         return content_hashes([(project, message)]).get((project, message))
 
-    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes)
+    def patient_read(patient, reader, *, with_config=True, **options):
+        """One checked publication for a patient's linked personal rooms, including when saving a choice."""
+        import homecare_professionals
+        from mcs_util import load_config
+
+        signature = _snapshot_signature(snapshot, allowed)
+        with closing(View(snapshot)) as view:
+            rooms = local_chat_view.patient_names(view, allowed)
+            requested = set(homecare_links.projects_of(db, patient))
+            owners = homecare_professionals.verified_owners(
+                db, {patient}, requested, allowed=allowed, mcs_patients=lambda: rooms)
+            if not owners:
+                return None
+            for project in owners:
+                if record_access and not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+            result = reader(view, tuple(sorted(owners)), cfg=load_config() if with_config else None, **options)
+        if signature != _snapshot_signature(snapshot, allowed):
+            raise homecare_store.Conflict("version_conflict")
+        return result
+
+    def patient_posts(patient, pairs=None, *, full=False):
+        import patient_post_matching
+        try:
+            result = patient_read(patient, patient_post_matching.posts, pairs=pairs, full=full)
+        except (OSError, sqlite3.Error):
+            result = None
+        return result or {"state": "missing", "posts": []}
+
+    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes,
+                           patient_posts=patient_posts, patient_read=patient_read)
 
 
 def identity_candidates(snapshot):
@@ -1325,6 +1355,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "pharmacy/problem": frozenset({"patient", "id", "version", "order", "kind", "from", "to", "offset", "history", "actor"}),
+    "pharmacy/problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
     "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
@@ -1332,7 +1364,7 @@ _READ_FIELDS = {
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
-    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare"}),
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-directory": frozenset({"scope", "actor"}),
@@ -1393,9 +1425,14 @@ def _read_params(route, query):
 
 
 @contextmanager
-def _team_publication(server, db, route):
-    """Do not commit a contact decision across an atomic snapshot replacement."""
-    if route not in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}:
+def _team_publication(server, db, route, body=None):
+    """Keep decisions that refer to a post on one snapshot until commit."""
+    linked_answer = route == "pharmacy/inquiry.answer" and isinstance(body, dict) and "reply_evidence" in body
+    post_link = (route == "pharmacy/problem.link" and isinstance(body, dict) and isinstance(body.get("source"), dict)
+                 and body["source"].get("kind") == "post")
+    if not linked_answer and not post_link and route not in {
+            "patient-professional.review", "patient-professional.link", "patient-professional.end",
+            "pharmacy/matching.review", "pharmacy/matching.link"}:
         yield
         return
     with homecare_store.transaction(db):
@@ -1457,12 +1494,12 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context,
-                                     care_events=care_event_reader(db, server.snapshot, server.allowed))
+                                     care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
             return (with_room_facts(db, registry, server.snapshot, server.allowed, result)
                     if route == "link-candidates" else result)
         if resident and route == "patient-professional.review":
             body = {**body, "actor": session_member}
-        with _team_publication(server, db, route):
+        with _team_publication(server, db, route, body):
             result = homecare_api.write(
                 db, route, body, registry=registry, allowed=server.allowed,
                 sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),

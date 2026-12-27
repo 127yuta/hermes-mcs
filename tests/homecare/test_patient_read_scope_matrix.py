@@ -130,6 +130,9 @@ def _seed(db, actor, patient_id, facility_id, text):
     pharmacy_api.write(db, "prep-default.save", {"patient": patient_id, "expected_revision": 0,
                                                 "effective_on": "2020-01-01", "values": {"note": text}}, actor=actor)
     homecare_carryovers.add(db, visit, {"body": text}, actor=actor)
+    problem = pharmacy_api.write(db, "problem.create", {"patient_id": patient_id, "values": {
+        "title": text, "assessment": text, "precision": "unknown", "assignee": actor}},
+        actor=actor, registry=REGISTRY)["record"]["problem_id"]
     rx = historical(db, {"patient_id": patient_id, "issued_on": TODAY, "institution": text, "prescriber": text,
                          "prescription_kind": "regular",
                          "lines": [{"drug_name": text, "days": 7}]}, actor=actor)["prescription_id"]
@@ -197,7 +200,7 @@ def _seed(db, actor, patient_id, facility_id, text):
     episodes.create_episode(db, {"visit_id": visit}, actor=actor)
     letter = _seed_letter(db, actor, patient_id, organization, text)
     recording = _seed_transcript(db, actor, patient_id, visit, text)
-    return {"patient": patient_id, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
+    return {"patient": patient_id, "problem": problem, "residual": residual, "visit": visit, "rx": rx, "absence": absence, "external": outside_visit,
             "record": record, "report": report, "plan": plan, "case": case, "letter": letter, "order": order,
             "audio": recording, "facility": facility_id}
 
@@ -225,6 +228,10 @@ def _named(route, ids):
     """The parameters with which a screen asks ``route`` about the patient of ``ids``."""
     if route in ("pharmacy/inquiries.of-prescription", "pharmacy/receipts.of-prescription"):
         return {"patient": str(ids["patient"]), "prescription": str(ids["rx"])}
+    if route == "pharmacy/problem":
+        return {"patient": str(ids["patient"]), "id": str(ids["problem"])}
+    if route == "pharmacy/problem-sources":
+        return {"patient": str(ids["patient"]), "kind": "prescription"}
     if route == "pharmacy/conversation-marks":
         return {k: str(ids[k]) for k in ("patient", "visit", "audio")} | {"version": "1"}
     if route == "pharmacy/visit-run":

@@ -182,7 +182,8 @@ def read(db, route, params, *, registry, mcs_patients=_empty_list, identity_cand
         module, _, sub_route = route.partition("/")
         if sub_route:
             return registry.module(module).api.read(db, sub_route, params, registry=registry,
-                                                    mcs_patients=visible_rooms, allowed=allowed, actor_context=actor_context)
+                                                    mcs_patients=visible_rooms, allowed=allowed, actor_context=actor_context,
+                                                    care_events=care_events)
         raise ValueError("bad_request")
 
 
@@ -929,23 +930,38 @@ def _read_patient_workspace(db, params, ctx):
     return result
 
 
-def _brief_comparison(db, ctx, patient_id, channel, compare):
-    """Recompute the optional start on every request. Never accept a caller-provided date."""
-    candidates = (read(db, patient_id, module) for module in ctx.registry.modules
-                  if (read := getattr(module.api, "guidance_visit", None)) is not None)
+def _brief_comparison(db, ctx, patient_id, channel, compare, *, before=None):
+    """Choose the previous confirmed guidance for preparation, preserving the generic last visit."""
+    readers = [(module, read) for module in ctx.registry.modules
+               if (read := getattr(module.api, "guidance_visit", None)) is not None]
+    if not readers or channel["since"] is None:
+        if compare not in ("visit", "guidance"):
+            raise homecare_store.Conflict("version_conflict")
+        return
+    candidates = (read(db, patient_id, module, before=before) for module, read in readers)
     visit = max((row for row in candidates if row), key=visits.started_at, default=None)
-    if visit and visits.started_at(visit) < channel["since"]:
-        # Bind the choice to both visits, the confirmed record version and the currently visible rooms.
-        source = (patient_id, links.history_heads(db, patient_id=patient_id).get(patient_id),
-                  channel["project_id"], channel.get("project_ids"), channel["kind"], channel["since_visit"], visit)
-        key = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+    # Bind the continuation to both visits, the confirmed record version and the currently visible rooms.
+    source = (patient_id, links.history_heads(db, patient_id=patient_id).get(patient_id),
+              channel["project_id"], channel.get("project_ids"), channel["kind"], channel["since_visit"], visit,
+              channel.get("comparison_visit"))
+    key = hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()
+    differs = not visit or visits.started_at(visit) != channel["since"]
+    if differs:
         channel["guidance_key"] = key
-        if compare == key:
-            channel.update(from_guidance=True, since=visits.started_at(visit),
-                           since_visit={field: visit[field] for field in _SINCE_VISIT})
-            return
-    if compare != "visit":
+    if not visit:
+        channel["guidance_unavailable"] = True
+    if compare == "visit":
+        return
+    if compare not in ("guidance", key):
         raise homecare_store.Conflict("version_conflict")
+    channel["comparison_key"] = key
+    if visit:
+        channel.update(from_guidance=True, since=visits.started_at(visit),
+                       since_visit={field: visit[field] for field in _SINCE_VISIT})
+    else:
+        # A delivery with no confirmed guidance cannot silently shorten the first-view window.
+        channel.update(guidance_missing=True, since=None)
+        channel.pop("since_visit", None)
 
 
 def _read_sheet_brief(db, params, ctx):
@@ -956,19 +972,34 @@ def _read_sheet_brief(db, params, ctx):
         raise ValueError("bad_request")
     if project not in projects or ctx.allowed is not None and project not in ctx.allowed:
         raise ValueError("project_not_allowed")
+    compare = params.get("compare")
+    target = None
+    if "visit" in params:
+        if not compare or "patient" not in params:
+            raise ValueError("bad_request")
+        visit_id = _id(params["visit"])
+        links.require_row_patient_scope(db, "visits", "visit_id", visit_id, ctx.allowed)
+        target = visits.visit(db, visit_id)
+        if target["patient_id"] != patient_id or visits.is_errand(target["kind"]) or target["status"] == "cancelled":
+            raise ValueError("not_found")
+    before = visits.comparison_limit(target) if compare else None
     with ctx.sheet_reader(projects) as (rooms, render):
-        channel = _sheet_channel(db, patient_id, rooms, visits.done(db, patient_id, limit=1), ctx.allowed)
+        recent = visits.done(db, patient_id, limit=1, before=before)
+        channel = _sheet_channel(db, patient_id, rooms, recent, ctx.allowed)
         if channel.get("project_id") != project:
             raise ValueError("project_not_allowed")
         if "compare" in params:
-            if "patient" not in params or not params["compare"]:
+            if "patient" not in params or not compare:
                 raise ValueError("bad_request")
-            if channel["since"] is not None:
-                _brief_comparison(db, ctx, patient_id, channel, params["compare"])
-            elif params["compare"] != "visit":
-                raise homecare_store.Conflict("version_conflict")
+            if target:
+                channel["comparison_visit"] = {field: target[field] for field in ("visit_id", "version")}
+            _brief_comparison(db, ctx, patient_id, channel, compare, before=before)
         page = _sheet_page(params["page"]) if "page" in params else None
         data = render(channel, section=params.get("section"), page=page)
+        if page is None and compare:
+            for module in ctx.registry.modules:
+                if (supplement := getattr(module.api, "brief_supplement", None)) is not None:
+                    supplement(db, ctx, patient_id, channel, data)
         return {"patient_id": patient_id, "mcs": channel, "data": data, "snapshot": data["snapshot"]}
 
 
@@ -1755,7 +1786,8 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     with homecare_auth.bounded(level):
         homecare_auth.require_level(entry["level"])
         return registry.module(module).api.write(db, sub_op, body, actor=body.get("actor"), registry=registry,
-                                                 staff_id=(actor_context or {}).get("staff_id"), allowed=allowed)
+                                                 staff_id=(actor_context or {}).get("staff_id"), allowed=allowed,
+                                                 care_events=care_events)
 
 
 def _write_declaration(registry, op):

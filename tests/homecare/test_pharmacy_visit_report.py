@@ -1321,3 +1321,64 @@ def test_next_visit_uses_the_earliest_pharmacist_visit(world, kind):
     _, _, document = drafted(world, guidance="次回訪問予定日は12/13。次回訪問は12/14。")
     issue, = reviewed(world, document)["issues"]
     assert issue["found"] == "12/14" and "次回訪問日 2026-12-13" in issue["against"]
+
+
+def test_preparation_and_problem_closure_do_not_adopt_references_into_the_report(world):
+    """#926/#1415: previsit guidance and the report period are deliberately different."""
+    from contextlib import contextmanager
+
+    import homecare_api
+    import homecare_suggestions
+    import pharmacy_api
+    import pharmacy_evidence
+
+    db, actor, patient = world.db, world.pharmacist, world.pid
+    links.link(db, patient, 11, actor=actor)
+    guidance = world.visit("2026-11-20")
+    world.record(guidance, guidance="合成検索結果のみ")
+    world.rx("2026-11-24")
+    world.record(world.visit(PREVIOUS_VISIT), guidance="")
+    delivery = world.visit("2026-12-03", kind="pharmacy.delivery")
+    current = world.rx("2026-12-01", line("合成薬B錠", days=7))
+    visit = world.visit()
+    draft = world.record(visit, confirm=False, guidance="合成の確認済み事項")
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        yield [{"project_id": 11, "patient_name": "合成 花子"}], lambda link, **_: {
+            "snapshot": {}, "sections": [{"key": "changes", "items": [{"quotes": ["合成参照のみ"]}]}]}
+
+    with homecare_store.transaction(db):
+        homecare_suggestions.propose_tx(db, "pharmacy.medication_mention", patient, {"text": "合成未採用候補"},
+                                        {"post_id": 17}, "synthetic-review", actor=actor)
+    brief = homecare_api.read(db, "sheet-brief", {"patient": patient, "project": 11, "compare": "guidance",
+                                                "visit": visit["visit_id"]}, registry=REGISTRY, sheet_reader=reader)
+    assert brief["mcs"]["since_visit"]["visit_id"] == guidance["visit_id"]
+    assert "合成参照のみ" in str(brief["data"])
+    latest = homecare_api.read(db, "sheet-brief", {"patient": patient, "project": 11, "compare": "visit",
+                                                 "visit": visit["visit_id"]}, registry=REGISTRY, sheet_reader=reader)
+    assert latest["mcs"]["since_visit"]["visit_id"] == delivery["visit_id"]
+    compared = pharmacy_api.read(db, "previsit-sheet", {"patient": patient}, registry=REGISTRY)
+    assert compared["sheet"]["prescription_diff"]["evidence"][0]["prescription_id"] == current["prescription_id"]
+    matches = list(pharmacy_evidence.rows(db, patient, "records", "2026-11-01", VISIT_DAY, (), detail=False))
+    assert "合成検索結果のみ" in str(matches)
+    assert "合成の確認済み事項" not in str(matches)
+
+    problem = pharmacy_api.write(db, "problem.create", {"patient_id": patient, "values": {
+        "title": "合成課題のみ", "assessment": "合成評価のみ", "precision": "unknown", "assignee": actor}},
+        actor=actor, registry=REGISTRY)["record"]
+    pharmacy_api.write(db, "problem.close", {"patient_id": patient, "id": problem["problem_id"],
+                                            "expected_version": problem["version"], "reason": "合成終了理由"},
+                       actor=actor, registry=REGISTRY)
+    assert db.execute("SELECT status FROM pharmacy_visit_records WHERE record_id=?", (draft["record_id"],)).fetchone()[0] == "draft"
+    assert not db.execute("SELECT 1 FROM documents").fetchone()
+    with homecare_store.transaction(db):
+        records_reports.confirm_tx(db, REGISTRY, draft["record_id"], expected_version=draft["version"], actor=actor)
+    document = world.generate(world.open(visit))
+    assert document["status"] == "draft"
+    assert visit_report.visit_prescriptions(db, patient, VISIT_DAY) == {
+        "state": "since_previous", "previous_visit_on": PREVIOUS_VISIT, "prescription_ids": [current["prescription_id"]]}
+    assert "合成の確認済み事項" in str(document["values"])
+    for excluded in ("合成参照のみ", "合成未採用候補", "合成検索結果のみ", "合成課題のみ", "合成評価のみ", "合成終了理由"):
+        assert excluded not in str(document["values"])

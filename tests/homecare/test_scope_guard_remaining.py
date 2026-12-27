@@ -112,7 +112,9 @@ def test_every_write_op_carries_a_scope_decision():
     a record id in ``_WRITE_ROW_REFS``), office-wide and refused in a restricted launch, or reference data
     with no patient rows at all. Registering a new op fails this test until the decision is made."""
     import pharmacy_api
-    direct = {"building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
+    direct = {"discharge.save", "matching.review", "problem.create", "problem.update", "problem.close",
+              "problem.reopen", "problem.link", "problem.unlink",
+              "building.confirm", "care-plan.create", "count-exception.create", "coverage.create",
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
               "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",

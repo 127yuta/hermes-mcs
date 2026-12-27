@@ -25,6 +25,12 @@ import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_inquiries as inquiries
+import pharmacy_discharge
+import pharmacy_symptoms
+import pharmacy_matching
+import pharmacy_brief_digest
+import pharmacy_outcomes
+import pharmacy_problems as problems
 import pharmacy_dispensing as dispensing
 import pharmacy_usage_master as usage_master
 import pharmacy_usage_presets as usage_presets
@@ -71,7 +77,13 @@ import pharmacy_visit_tasks as visit_tasks
 
 # One mapping for every inference purpose of this module: a second assignment would drop the earlier ones.
 INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation,
-                                                          pharmacy_report_shorten)}
+                                                          pharmacy_report_shorten, pharmacy_brief_digest)}
+brief_supplement = pharmacy_brief_digest.supplement
+
+
+def prepare_brief_digest(db, registry, cfg, root, deadline):
+    import pharmacy_brief_night
+    return pharmacy_brief_night.prepare(db, registry, cfg, root, deadline)
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -171,7 +183,8 @@ def search_providers(search):
     return pharmacy_search.providers(search)
 
 
-def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, actor_context=None):
+def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, actor_context=None,
+         care_events=None):
     """GET api/hc/pharmacy/<route>; one registry entry per route (#933).
 
     ``allowed`` is the launch's set of visible MCS rooms (None for the whole office), as in the core's reads."""
@@ -180,7 +193,7 @@ def read(db, route, params, *, registry=None, mcs_patients=None, allowed=None, a
         if spec["subject"] != "self":
             homecare_links.require_params_in_scope(db, allowed, params)
         ctx = homecare_registry.context(registry=registry, mcs_patients=mcs_patients, allowed=allowed,
-                                        actor_context=actor_context)
+                                        actor_context=actor_context, care_events=care_events)
         return spec["handler"](db, params, ctx)
     raise ValueError("bad_request")
 
@@ -279,7 +292,7 @@ def _read_expected_next(db, params, ctx):
     patient_id = _id(patient_id)
     _whole, readings = pharmacy_expected.reception_many(db, [patient_id])[patient_id]
     # The patient-wide reading speaks for the newest issue day alone; the lists also count the other sources.
-    return {"expected": pharmacy_expected.expected_with_width(db, patient_id),
+    return {"patient_id": patient_id, "expected": pharmacy_expected.expected_with_width(db, patient_id),
             "correctable": pharmacy_expected.correctable(db, patient_id),
             "earliest_runout": pharmacy_expected.earliest_runout(readings)}
 
@@ -891,6 +904,13 @@ def _read_drug_timeline_inquiries(db, params, ctx):
 
 
 READS = {
+    **pharmacy_matching.READS,
+    "symptoms": homecare_registry.read(pharmacy_symptoms.read, subject="patient"),
+    "discharge": homecare_registry.read(pharmacy_discharge.read, subject="patient"),
+    "outcomes": homecare_registry.read(pharmacy_outcomes.read, subject="patient"),
+    "problems": homecare_registry.read(problems.list_problems, subject="patient"),
+    "problem": homecare_registry.read(problems.detail, subject="patient"),
+    "problem-sources": homecare_registry.read(problems.sources, subject="patient"),
     "dispensing.board": homecare_registry.read(dispensing.board, subject="office"),
     "dispensing.order": homecare_registry.read(dispensing.detail, subject="patient"),
     "dispensing.by-visits": homecare_registry.read(dispensing.by_visits, subject="office"),
@@ -973,11 +993,12 @@ READS = {
 
 
 
-def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None):
+def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, care_events=None):
     """POST api/hc/pharmacy/<op>; one registry entry per op (#933)."""
     spec = WRITES.get(op)
     if spec is not None:
-        ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed)
+        ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed,
+                                        care_events=care_events)
         # Preview is a read with a POST body. Keep the scope check and the comparison on one snapshot.
         if op == "prescription.preview" and not db.in_transaction:
             with read_snapshot(db):
@@ -1006,6 +1027,10 @@ _INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
 _RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
 _USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
 _WRITE_ROW_REFS = {
+    "matching.link": (_INQUIRY_REF,),
+    "outcome.record": (_INQUIRY_REF, ("supersedes", "pharmacy_intervention_outcomes", "outcome_id", False),
+                       ("carryover_id", "visit_carryovers", "carryover_id", False),
+                       ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
     "residual.preview": _USE_REFS,
     "residual.use": _USE_REFS,
     "residual.cancel-use": _USE_REFS,
@@ -1547,6 +1572,8 @@ def _write_inquiry(db, body, op, ctx):
     contact = body.get("contact") if op == "inquiry.send" else None
     fields = {key: value for key, value in body.items() if key != "contact" or op != "inquiry.send"}
     with transaction(db):
+        if op == "inquiry.answer" and "reply_evidence" in fields:
+            fields = pharmacy_matching.verified_answer(db, fields, ctx)
         record = inquiries.write_tx(db, op, fields, actor=ctx.actor, registry=ctx.registry)
         if contact is not None:
             if not isinstance(contact, dict) or contact.keys() != {"recipient_kind", "recipient_id"}:
@@ -1787,6 +1814,11 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {
+    **pharmacy_matching.WRITES,
+    "discharge.save": homecare_registry.write(pharmacy_discharge.write, level="nonclinical_write"),
+    "outcome.record": homecare_registry.write(pharmacy_outcomes.write, level="clinical_confirm"),
+    **{"problem." + action: homecare_registry.write(problems.write, level="clinical_confirm")
+       for action in ("create", "update", "close", "reopen", "link", "unlink")},
     "dispensing.create": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.step": homecare_registry.write(dispensing.write, level="nonclinical_write"),
     "dispensing.schedule": homecare_registry.write(dispensing.write, level="nonclinical_write"),
@@ -1922,7 +1954,7 @@ def register_sections(db, ctx, patient_id, *, focus=None):
     return homecare_registry.initial_reads(db, ctx, READS, requests)
 
 
-def guidance_visit(db, patient_id, module):
+def guidance_visit(db, patient_id, module, *, before=None):
     """Only a completed care visit with a confirmed, filled guidance field can anchor a comparison."""
     kinds, args = in_values(module.record_kinds)
     rows = db.execute(
@@ -1930,8 +1962,9 @@ def guidance_visit(db, patient_id, module):
         "r.version AS record_version,r.guidance FROM pharmacy_visit_records r "
         "JOIN visits v ON v.patient_id=r.patient_id AND v.visit_id=r.visit_id "
         f"WHERE r.patient_id=? AND r.status='confirmed' AND v.status='done' AND v.kind IN ({kinds}) "
-        "AND r.guidance<>'' ORDER BY v.visit_date DESC,COALESCE(v.actual_start_time,v.start_time) DESC,"
-        "v.visit_id DESC", (patient_id, *args))
+        "AND r.guidance<>''" + visits.BEFORE_VISIT +
+        "ORDER BY v.visit_date DESC,COALESCE(v.actual_start_time,v.start_time) DESC,v.visit_id DESC",
+        (patient_id, *args, *(before or visits.comparison_limit())))
     for row in rows:
         visit = dict(row)
         if visit.pop("guidance").strip():
