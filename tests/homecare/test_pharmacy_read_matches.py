@@ -55,6 +55,47 @@ def test_the_notebook_finds_the_prescribed_brand_before_entry_and_only_the_last_
     assert item["id"] == first["id"] and set(item["differences"].values()) == {"unknown"}
 
 
+def test_the_oldest_same_day_match_is_ranked_before_limiting_notebook_results(desk):
+    db, _, pid, saved = desk
+    expected = saved(_drug(), date=origin.DISPENSED)
+    for _ in range(5):
+        saved(_drug("690000012"), date=origin.DISPENSED)
+    answer = matching.compare(db, pid, {**_record(_drug(), date=""), "dispensed_on": origin.DISPENSED})
+    assert not answer["conflicts"] and answer["more_matches"] and len(answer["matches"]) == 5
+    assert answer["matches"][0]["id"] == expected["prescription_id"]
+    assert answer["matches"][0]["reason"] == "recent_source"
+
+
+@pytest.mark.parametrize("a,b", [
+    ({"per_day": 1}, {"per_day": 2}),
+    ({"interval_days": 1}, {"interval_days": 2}),
+    ({"timings": ["morning"]}, {"timings": ["evening"]}),
+])
+def test_comparison_keeps_the_duration_with_the_actual_schedule(desk, a, b):
+    db, _, pid, saved = desk
+    first, second = {**_drug(days=14), **a}, {**_drug(days=7), **b}
+    saved(first, second)
+
+    def status(*rows):
+        return matching.compare(db, pid, _record(*rows))["matches"][0]["differences"]
+
+    assert status(second, first) == {"drug": "same", "usage": "same", "days": "same"}
+    assert status({**first, "days": 7}, {**second, "days": 14}) == {
+        "drug": "same", "usage": "same", "days": "different"}
+    assert status({**first, **b}, second)["usage"] == "different"
+    assert status(_drug(days=14), second)["usage"] == "unknown"
+
+
+def test_mixed_code_systems_with_equal_totals_do_not_prove_a_brand_change():
+    a, b = _drug(), _drug("690000012")
+    yj_a = {**a, "code_system": "yj", "drug_code": "1234567F9000"}
+    yj_b = {**b, "code_system": "yj", "drug_code": "1234567F9001"}
+    old = matching._facts([a, yj_b])
+    assert matching._differences(matching._facts([yj_a, b]), old)["drug"] == "unknown"
+    assert matching._differences(matching._facts([yj_b, b]), old)["drug"] == "different"
+    assert matching._differences(matching._facts([yj_b, a]), old)["drug"] == "same"
+
+
 def test_conflicts_include_every_same_source_and_missing_department_beyond_the_display_cap(desk):
     db, actor, pid, saved = desk
     entries = [saved(_drug("690000012")) for _ in range(6)]

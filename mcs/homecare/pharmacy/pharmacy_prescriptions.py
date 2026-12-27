@@ -741,14 +741,14 @@ def effective_for_patient(db, patient_id, *, limit=20, offset=0):
         "ORDER BY issued_on DESC, prescription_id DESC LIMIT ? OFFSET ?", (patient_id, limit, offset)), for_review=True)
 
 
-def history_headers(db, patient_id, *, issued_dates=None):
+def history_headers(db, patient_id, *, issued_dates=None, for_matching=False):
     """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
 
     Headers only: callers decide which courses to load in full."""
-    return headers_by_patient(db, (patient_id,), issued_dates=issued_dates)[patient_id]
+    return headers_by_patient(db, (patient_id,), issued_dates=issued_dates, for_matching=for_matching)[patient_id]
 
 
-def headers_by_patient(db, patient_ids, *, issued_dates=None):
+def headers_by_patient(db, patient_ids, *, issued_dates=None, for_matching=False):
     """``history_headers`` of each patient, read in one query for all of them."""
     headers = {patient_id: [] for patient_id in patient_ids}
     if not headers:
@@ -759,10 +759,31 @@ def headers_by_patient(db, patient_ids, *, issued_dates=None):
         days, extra = in_values(issued_dates)
         dated = f" AND p.issued_on IN ({days})"
         args += extra
+    fields = joins = ""
+    if for_matching:
+        # Only the immutable origin can attest to the institution. Never borrow the code of a
+        # later reconciliation or follow an old link to a different prescription or edition.
+        fields = """,target.name AS merged_institution,
+            CASE WHEN d.state='pending' OR v.prescription_id IS NOT NULL
+                 THEN d.source_institution_code END AS source_institution_code"""
+        joins = """
+            LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL
+            LEFT JOIN pharmacy_read_prescriptions b ON b.prescription_id=p.prescription_id
+                AND p.read_source_kind='techo' AND p.entry_method='read'
+            LEFT JOIN pharmacy_read_sources r ON r.read_source_id=b.read_source_id AND r.patient_id=p.patient_id
+                AND r.read_key=p.read_key AND r.read_source_kind=p.read_source_kind
+                AND r.read_source_version=p.read_source_version AND r.released_at IS NULL
+            LEFT JOIN pharmacy_dispensing_sources d ON d.read_source_id=r.read_source_id AND d.patient_id=p.patient_id
+                AND d.dispensed_on=p.dispensed_on AND d.source_institution=p.institution
+                AND coalesce(d.source_department,'')=coalesce(p.department,'')
+            LEFT JOIN pharmacy_dispensing_source_versions v ON d.state='linked' AND v.state='linked'
+                AND v.read_source_id=d.read_source_id AND v.version=d.version
+                AND v.prescription_id=p.prescription_id AND v.prescription_version=p.version
+            """
     for row in db.execute(
             "SELECT p.patient_id, p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
-            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+            f"COALESCE(s.merged_into, p.source_id) AS source_key{fields} FROM pharmacy_prescriptions p "
+            f"LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id {joins}"
             f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE}{dated} ORDER BY p.issued_on, p.prescription_id", args):
         headers[row["patient_id"]].append(row)
     return headers

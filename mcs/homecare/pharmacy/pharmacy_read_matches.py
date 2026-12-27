@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import nullcontext
 from itertools import groupby
+import json
 from operator import itemgetter
 import re
 
@@ -30,7 +31,7 @@ def _line_identity(line):
     return (line.get("code_system") or "", code) if code else ("name", (line.get("drug_name") or "").strip())
 
 
-def _facts(lines, checks=()):
+def _facts(lines, checks=(), *, include_schedule=True):
     """処方と調剤資料の比較できる列だけをそろえる。日数へ回数や全量を流用しない。"""
     uncertain = {item["line"] for item in checks if item.get("kind") in _UNCERTAIN_DRUG and "line" in item}
     drugs, usages, days = [], [], []
@@ -51,7 +52,16 @@ def _facts(lines, checks=()):
         if (direction or usage_code is not None) and not (isinstance(usage_code, str) and usage_code):
             usable = False
         code = usage_code if usage_code and usage_code != DUMMY_CODE else None
-        usages.append((text, supplements, code) if usable else None)
+        usage = (text, supplements, code)
+        if include_schedule:
+            errors = []
+            timing = line.get("timings")
+            timings = rp.clean_timings([] if timing is None else timing, errors)
+            count, interval = line.get("per_day"), line.get("interval_days")
+            if errors or any(value is not None and not positive(value) for value in (count, interval)):
+                usable = False
+            usage += (count, interval, tuple(timings) or None)
+        usages.append(usage if usable else None)
         duration = line.get("days")
         if "quantity" in line:
             duration = line["quantity"] if line.get("quantity_unit") == "日分" else None
@@ -66,17 +76,20 @@ def _status(left, right):
 
 
 def _usage_status(drugs, usages, old_drugs, old_usages):
-    """同じ表記でもコードの相違を残す。片側にしかコードのない用法は一致と決めない。"""
+    """同じ表記でも回数や間隔を区別する。片側だけに残る情報から一致や相違を決めない。"""
     if None in usages or None in old_usages:
         return "unknown"
     left, right = Counter(zip(drugs, usages)), Counter(zip(old_drugs, old_usages))
     if left == right:
         return "same"
-    if any(usage[-1] is None for _, usage in (left - right) | (right - left)):
-        text = Counter((drug, usage[:2]) for drug, usage in left.elements())
-        if text == Counter((drug, usage[:2]) for drug, usage in right.elements()):
-            return "unknown"
-    return "different"
+    # 同一の行を除外してから、双方で判別できる項目を組にして比べる。
+    a, b = left - right, right - left
+    indexes = [i for i in range(len(usages[0])) if all(usage[i] is not None for _, usage in a | b)]
+
+    def comparable(rows):
+        return Counter((drug, tuple(usage[i] for i in indexes)) for drug, usage in rows.elements())
+
+    return "unknown" if comparable(a) == comparable(b) else "different"
 
 
 def _differences(current, previous):
@@ -84,9 +97,11 @@ def _differences(current, previous):
     drugs, usages, days = current
     old_drugs, old_usages, old_days = previous
     drug = _status(drugs, old_drugs)
-    if (drug == "different" and len(drugs) == len(old_drugs)
-            and Counter(system for system, _ in drugs) != Counter(system for system, _ in old_drugs)):
-        drug = "unknown"  # 異なるコード体系を変換できないときは銘柄差としない。
+    if drug == "different" and len(drugs) == len(old_drugs):
+        left, right = Counter(drugs), Counter(old_drugs)
+        # コード体系ごとの件数が同じでも、薬ごとに体系が入れ替わった可能性がある。
+        if len({system for system, _ in (left - right) | (right - left)}) > 1:
+            drug = "unknown"
     usage = duration = "unknown"
     if drug == "same":
         usage = _usage_status(drugs, usages, old_drugs, old_usages)
@@ -140,7 +155,9 @@ def _source_reason(current, stored):
         code = current.get("source_institution_code")
         confirmed = (isinstance(code, str) and code[:2] in techo.PREFECTURES
                      and re.fullmatch(r"[0-9]{2}[13][0-9]{7}", code) and code == stored.get("source_institution_code"))
-        if (first and first == second) or confirmed:
+        names = {first, search_fold(current.get("merged_institution") or "")}
+        others = {second, search_fold(stored.get("merged_institution") or "")}
+        if (names & others) - {""} or confirmed:
             return "same_institution"
     return None
 
@@ -160,9 +177,9 @@ def _candidates(record, headers):
             reason = _source_reason(record, header)
             if not issued and reason:
                 recent += 1
-                if recent <= _LIMIT:
+                if same_day or recent <= _LIMIT:
                     selected.append((header, "recent_source"))
-                elif not same_day:
+                else:
                     break
                 continue
             if same_day:
@@ -177,7 +194,7 @@ def _courses(db, ids):
     marks, args = in_values(ids)
     rows = db.execute(f"""
         SELECT p.prescription_id,p.dispensed_on,l.position,l.drug_name,l.code_system,l.drug_code,
-               l.usage,l.direction,l.line_kind,l.days,l.times
+               l.usage,l.direction,l.line_kind,l.days,l.times,l.per_day,l.interval_days,l.timings
         FROM pharmacy_prescriptions p LEFT JOIN pharmacy_prescription_lines l USING(prescription_id)
         WHERE p.prescription_id IN ({marks}) ORDER BY p.prescription_id,l.position""", args)
     courses = {}
@@ -188,6 +205,11 @@ def _courses(db, ids):
                 continue
             line = dict(row)
             directions.read_line(line, allow_unreadable=True)
+            if line["timings"] is not None:
+                try:
+                    line["timings"] = json.loads(line["timings"])
+                except (ValueError, TypeError, RecursionError):
+                    line["unreadable_direction"] = True
             lines.append(rp.prn_times(line))
         courses[rx_id] = {"dispensed_on": day, "facts": _facts(lines),
                           "identities": Counter(map(_line_identity, lines))}
@@ -268,13 +290,14 @@ def compare_many(db, patient_id, records, *, documents=()):
               and positive(d.get("read_source_id")) and positive(d.get("version"))]
     scoped.sort(key=lambda d: d["read_source_id"], reverse=True)
     with nullcontext() if db.in_transaction else read_snapshot(db):
-        keys = sources.find_many(db, map(_spelling, records))
+        identities = sources.match_identities(db, map(_spelling, records))
         issued = {r.get("issued_on") for r in records}
         # A completed draft only needs headers for its actual issue dates. A handbook with no
         # issue date may refer to an earlier entry in the same institution.
         dates = sorted(issued) if all(calendar_date(day) for day in issued) else None
-        headers = [dict(row) for row in prescriptions.history_headers(db, patient_id, issued_dates=dates)]
-        inputs = [{**record, "source_key": keys[_spelling(record)]} for record in records]
+        headers = [dict(row) for row in prescriptions.history_headers(
+            db, patient_id, issued_dates=dates, for_matching=True)]
+        inputs = [{**record, **identities[_spelling(record)]} for record in records]
         plans = [_candidates(record, headers) for record in inputs]
         ids = sorted({header["prescription_id"] for selected, _ in plans for header, _ in selected})
         courses = _courses(db, ids)

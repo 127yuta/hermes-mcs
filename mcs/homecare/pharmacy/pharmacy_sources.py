@@ -61,13 +61,16 @@ def get(db, source_id):
     return dict(row)
 
 
-def _spellings(db, keys):
+def _spellings(db, keys, *, merged_names=False):
     if not keys:
         return {}
     marks, args = in_values(keys)
+    name = ",target.name AS merged_institution" if merged_names else ""
+    join = ("LEFT JOIN pharmacy_rx_sources target ON target.source_id=s.merged_into AND target.merged_into IS NULL "
+            if merged_names else "")
     return {row["fold_key"]: row for row in db.execute(
-        "SELECT fold_key,source_id,merged_into,name,department FROM pharmacy_rx_sources "
-        f"WHERE fold_key IN ({marks})", args)}
+        f"SELECT s.fold_key,s.source_id,s.merged_into,s.name,s.department{name} FROM pharmacy_rx_sources s "
+        f"{join}WHERE s.fold_key IN ({marks})", args)}
 
 
 def _matching_spelling(rows, keys):
@@ -83,15 +86,21 @@ def _spelling(db, keys):
     return _matching_spelling(_spellings(db, keys), keys)
 
 
-def find_many(db, spellings):
-    """Resolve all (institution, department) pairs in one read, including old spellings with a pipe."""
+def match_identities(db, spellings):
+    """Resolve each exact spelling and its active merge target in one read, without inferring reverse aliases."""
     pairs = {pair: _spelling_keys(*pair) for pair in dict.fromkeys(spellings)}
-    rows = _spellings(db, sorted({key for keys in pairs.values() for key in keys}))
+    rows = _spellings(db, sorted({key for keys in pairs.values() for key in keys}), merged_names=True)
     result = {}
     for pair, keys in pairs.items():
         found = _matching_spelling(rows, keys)
-        result[pair] = (found["merged_into"] or found["source_id"]) if found else None
+        result[pair] = {"source_key": (found["merged_into"] or found["source_id"]) if found else None,
+                        "merged_institution": found["merged_institution"] if found else None}
     return result
+
+
+def find_many(db, spellings):
+    """Resolve all (institution, department) pairs in one read, including old spellings with a pipe."""
+    return {pair: item["source_key"] for pair, item in match_identities(db, spellings).items()}
 
 
 def find(db, name, department=""):
