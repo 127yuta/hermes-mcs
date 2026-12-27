@@ -826,6 +826,7 @@ module.exports = [
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
+  whenPharmacy(collected("申し送りを手動で再確認した項目だけを最新の取得成功時に解除する", checkCarryoverReadIntent)),
   whenPharmacy(collected("配達の申し送りは保存中の復帰を最後の保存後に一度だけ反映する", checkSavingCarryovers)),
   whenPharmacy(collected("the visible stage refreshes handovers through a single reader", checkReturningCarryovers)),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
@@ -963,6 +964,82 @@ async function checkReturningCarryovers() {
     document.querySelectorAll = query;
     if (!Object.hasOwn(before, "readOnly")) delete hc.readOnly;
     finishRun(host, () => {Object.assign(hc, before); Object.assign(sandbox, previous);});
+  }
+}
+
+async function checkCarryoverReadIntent() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, old = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    Object.assign(hc, {actor: 1, readOnly: false, patient: 7, meta: {write_level: "clinical_confirm"}});
+    const visit = {visit_id: 5, patient_id: 7, version: 3, kind: "pharmacy.delivery", visit_date: "2026-12-23"};
+    for (const mode of ["busy", "conflict", "retry", "overtake", "both"]) {
+      const items = [8, 9, 10, 11].map(id => ({patient_id: 7, from_visit_id: 4, from_visit_date: "2026-12-22",
+        from_visit_version: 2, version: 1, carryover_id: id, state: "open", target_id: 5, target_version: 3,
+        order: "earlier", body: "合成の申し送り" + id}));
+      const writes = [];
+      let reads = 0, release;
+      sandbox.api = async () => {
+        reads++;
+        if (reads === 2 && mode === "retry") throw new Error("合成の通信断");
+        if (reads === 2 && mode === "overtake") return new Promise(resolve => {release = resolve;});
+        return {items: items.map(item => ({...item}))};
+      };
+      sandbox.hcPost = (op, data) => new Promise((resolve, reject) => {
+        writes.push(code => {
+          if (code) return reject(Object.assign(new Error("合成の保存結果"), {code}));
+          items.find(item => item.carryover_id === data.carryover).state = "checked";
+          resolve();
+        });
+      });
+      const box = sandbox.visitRunCarryovers(visit, () => true);
+      host.replaceChildren(box);
+      await settle();
+      const mark = input => {input.checked = true; return input.onchange();};
+      const [a, , c, d] = box.querySelectorAll("input");
+      const first = mark(a), last = mark(c), another = mark(d);
+      items[1].state = "checked";
+      writes[0](mode === "conflict" ? "version_conflict" : "outcome_unknown");
+      writes[2]("version_conflict");
+      await Promise.all([first, another]);
+      const update = "申し送りの表示を更新する";
+      const stale = button(box, update);
+      if (mode === "retry" || mode === "overtake") {
+        writes[1](); await last;
+        const manual = stale.onclick();
+        if (mode === "overtake") {
+          await box.resumeCarryovers();
+          release({items: []});
+        }
+        await manual;
+        if (mode === "retry") await button(box, "もう一度読み込む").onclick();
+        assert.equal(reads, 3);
+      } else {
+        await box.resumeCarryovers();
+        await stale.onclick();
+        if (mode === "both") await box.querySelectorAll("button")[1].onclick();
+        assert.equal(reads, 1);
+        writes[1](); await last;
+        assert.equal(reads, 2);
+      }
+      assert.doesNotMatch(content(box), /合成の申し送り(9|10)/);
+      const [ready, other] = box.querySelectorAll("input");
+      assert.ok(!ready.disabled, mode);
+      assert.equal(Boolean(other.disabled), mode !== "both", mode);
+      assert.equal(writes.length, 3);
+      const next = mark(ready);
+      writes[3]("outcome_unknown");
+      await next;
+      await stale.onclick();
+      await box.resumeCarryovers();
+      assert.equal(box.querySelector("input").disabled, true, "a later failure needs a new review");
+      assert.equal(writes.length, 4);
+    }
+  } finally {
+    host.remove();
+    Object.assign(sandbox, old);
+    Object.assign(hc, before);
   }
 }
 

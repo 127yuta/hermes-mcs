@@ -574,7 +574,7 @@ function visitRunCarryovers(visit, current, preview = false) {
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   const failures = new Map();
   let turn = 0, refreshPending = false;
-  const load = async (reviewed = null) => {
+  const load = async () => {
     if (turn && !valid()) {
       turn++;
       box.replaceChildren();
@@ -584,6 +584,7 @@ function visitRunCarryovers(visit, current, preview = false) {
       refreshPending = true;
       return;
     }
+    const reviewed = [...failures.values()].find(failure => failure.reviewRequested);
     const focused = (refreshPending || reviewed) && box.contains(document.activeElement);
     const key = reviewed?.id || focused && document.activeElement.closest("label")?.dataset.onsiteCarryover;
     refreshPending = false;
@@ -607,7 +608,9 @@ function visitRunCarryovers(visit, current, preview = false) {
         return;
       }
       const editable = new Set(open.filter(item => !item.separate_checks).map(item => item.carryover_id));
-      if (reviewed && failures.get(reviewed.id) === reviewed && editable.has(reviewed.id)) failures.delete(reviewed.id);
+      for (const [id, failure] of failures) {
+        if (failure.reviewRequested && editable.has(id)) failures.delete(id);
+      }
       status.textContent = [...editable].some(id => !failures.get(id)?.locked) ?
         "申し送りに印を付けると、その場で「確かめた」と記録します。" : open.length ? "" :
         unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
@@ -633,7 +636,12 @@ function visitRunCarryovers(visit, current, preview = false) {
           input.disabled = failure.locked;
           const note = el("p", failure.message, "hc-quiet", {role: "alert"});
           if (failure.locked) note.append(el("button", "申し送りの表示を更新する", "text-button", {
-            type: "button", onclick: () => {if (latest() && label.isConnected) return load(failure);}
+            type: "button", onclick: () => {
+              if (!latest() || !label.isConnected || failures.get(id) !== failure) return;
+              // Review belongs to this failed write, not to a read that may be deferred or superseded.
+              failure.reviewRequested = true;
+              return load();
+            }
           }));
           label.after(note);
           return note;
