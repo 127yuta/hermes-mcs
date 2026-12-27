@@ -487,7 +487,14 @@ class _ApplyRun:
                 if not self.terminal:
                     self.rollback_failed = True
                     _hold_after_interrupt(e)
-                detail = "apply_completion_unverified: " + type(e).__name__
+                # A completed child's settings failure belongs in the report,
+                # not a write to the unconfirmed journal. Never include raw errors.
+                cause = type(e).__name__
+                if self.attempt.child_completed and isinstance(e, UpdateError):
+                    code = str(e).partition(":")[0]
+                    if code in ("install_options_unverified", "provider_settings_migration_unverified"):
+                        cause = code
+                detail = "apply_completion_unverified: " + cause
                 if any(note.startswith("update_marker_restore_failed:") for note in getattr(e, "__notes__", ())):
                     detail += " update_marker_restore_failed"
                 _report("recovery_incomplete", detail)

@@ -1142,18 +1142,25 @@ def test_postmerge_lost_settings_do_not_record_update_success(updater, monkeypat
     legacy.write_text('{"v": 1, "install_args": ["--no-llm"]}')
     original = legacy.read_bytes()
 
+    journal_at_return = []
     def old_writer_after_migration(_sha, *, run_lock_fd):
+        journal_at_return.append(Path(updater.STATE_PATH).read_bytes())
         config.write_text('{"unknown": {"keep": true}}')
 
     monkeypatch.setattr(updater, '_run_post_merge', old_writer_after_migration)
     monkeypatch.setattr(update_apply, '_run_post_merge', updater._run_post_merge)
-    monkeypatch.setattr(updater, '_rollback_tree', lambda *_a, **_k: None)
+    monkeypatch.setattr(updater, '_rollback_tree', lambda *_a, **_k: pytest.fail('completed child must not roll back'))
     monkeypatch.setattr(update_apply, '_rollback_tree', updater._rollback_tree)
     monkeypatch.setattr(update_recovery, '_rollback_tree', updater._rollback_tree)
     assert updater.apply('v1.2.0', sha, None) == 1
     state = updater.journal_store.load_state(updater.STATE_PATH)
     assert not state.get('applied')
-    assert 'install_options_unverified' in state['attempts']['v1.2.0']['detail']
+    assert journal_at_return == [Path(updater.STATE_PATH).read_bytes()]
+    assert settings_migration_receipt.completion_pending(updater.DATA)
+    assert Path(updater.MARKER_PATH).exists()
+    report = json.loads(Path(updater.REPORT_PATH).read_text())
+    assert report["result"] == "recovery_incomplete"
+    assert report["detail"] == "apply_completion_unverified: install_options_unverified"
     assert legacy.read_bytes() == original
 
 

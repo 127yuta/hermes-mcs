@@ -12,6 +12,8 @@ import service_runtime_gate
 import update_discovery
 import runtime_inspection
 from contextlib import closing
+from dataclasses import replace
+import plistlib
 import hashlib
 import json
 import os
@@ -154,6 +156,15 @@ class _Objects:
         return subprocess.CompletedProcess(args, rc, out, "")
 
 
+def _compatible_watchdog(recovery):
+    """Stage the updater's actual entry and pinned helpers without executing installed code."""
+    source = Path(__file__).resolve().parents[2] / "deployment/recovery"
+    for path in source.glob("mcs_recover*.py"):
+        target = recovery / path.name
+        shutil.copyfile(path, target)
+        target.chmod(0o700 if path.name == "mcs_recover.py" else 0o600)
+
+
 def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
     origin = ORIGINS[path["source"]]
     source = _historical(tmp_path / "source", origin)
@@ -169,6 +180,21 @@ def _world(tmp_path, monkeypatch, updater, path, *, install=False, schema=None):
                        path.get("target", MANIFEST["target"]["version"]),
                        ledger.SCHEMA_VERSION if schema is None else schema)
     patch_updater(monkeypatch, "HOME", str(root))
+    # The schema fixture supplies the Python selection only. Complete its
+    # installed job so plan and apply run the real watchdog compatibility gate.
+    recovery = tmp_path.resolve() / "mcs-recovery"
+    recovery.mkdir(mode=0o700)
+    _compatible_watchdog(recovery)
+    paths = replace(updater._service_paths(), recovery_dir=str(recovery))
+    patch_updater(monkeypatch, "_service_paths", lambda: paths)
+    (recovery / "repo_path").write_text(str(paths.checkout) + "\n")
+    (recovery / "repo_path").chmod(0o600)
+    plist = Path(paths.agents_dir, service_contract.RECOVERY_LABEL + ".plist")
+    python = plistlib.loads(plist.read_bytes())["ProgramArguments"][0]
+    plist.write_bytes(plistlib.dumps({
+        "Label": service_contract.RECOVERY_LABEL,
+        "ProgramArguments": [python, str(recovery / "mcs_recover.py"), "--if-stale"]}))
+    plist.chmod(0o600)
     monkeypatch.setattr(mcs_util, 'load_config', lambda: cfg)
     patch_updater(monkeypatch, "_git", objects.run)
     monkeypatch.setattr(update_discovery, "git", objects.run)
@@ -620,7 +646,6 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
         tmp_path, monkeypatch, updater, install):
     """v1.0.12 rendered org.mcs.recovery with /usr/bin/python3 (synthetic
     stand-in here: Python 3.9.6 / SQLite 3.51.0, no WAL-reset fix)."""
-    import plistlib
     import sys
     from types import SimpleNamespace
     from test_runtime_compatibility import _facts
@@ -628,8 +653,7 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     objects, _, _, _, _ = _world(tmp_path, monkeypatch, updater, path, install=install)
     cfg = mcs_util.load_config()
     old, desired = "/synthetic/system/python3", str(tmp_path / "recovery-runtime/bin/python3")
-    recovery = tmp_path / "mcs-recovery"
-    recovery.mkdir(mode=0o700)
+    recovery = Path(updater._service_paths().recovery_dir)
     (recovery / "mcs_recover.py").write_text("# synthetic v1.0.12 recovery tool\n")
     (recovery / "mcs_recover.py").chmod(0o700)
     (recovery / "repo_path").write_text(str(Path(mcs_setup.REPO_ROOT).resolve()) + "\n")
@@ -641,7 +665,6 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     plist.chmod(0o600)
     monkeypatch.setattr(mcs_setup, "RECOVERY_DIR", str(recovery))
     # Synthetic Git tree and loaded service source are separate in this fixture.
-    from dataclasses import replace
     service_paths = replace(updater._service_paths(), recovery_dir=str(recovery),
                             checkout=str(mcs_setup.REPO_ROOT))
     patch_updater(monkeypatch, "_service_paths", lambda: service_paths)
@@ -666,8 +689,16 @@ def test_v1012_plist_with_unsafe_python_blocks_before_merge_and_owner_repair_app
     def merged():
         return [c for c in objects.calls if c[0] == "merge"]
 
-    # The unchanged default watchdog is a pre-merge blocker naming the step.
+    # An old entry cannot honor an uncertain completion. Replacing it is
+    # separate from fixing the unsafe interpreter selected by the old plist.
+    assert "recovery_tool_unverified" in updater.plan(objects.target)["blockers"]
+    assert updater.apply(objects.target, objects.after, None, reinstall=install) == 2
+    assert not merged() and objects.head == objects.before
+    assert not Path(updater.STATE_PATH).exists()
+    _compatible_watchdog(recovery)
+
     result = updater.plan(objects.target)
+    assert "recovery_tool_unverified" not in result["blockers"]
     assert result["route"] == "blocked"
     assert "recovery_runtime: 実行環境のPythonの版が対応範囲外です" in result["blockers"]
     assert any("recovery_python" in note for note in result["notes"])
