@@ -358,7 +358,7 @@ function dtDetail(view) {
   box.append(el("p", "棒や印を選ぶと、ここに用量・用法・処方元・期間の根拠を表示します。", "hc-quiet"));
   let origin = null;
   box.addEventListener("keydown", event => {
-    if (event.key === "Escape" && origin?.isConnected) {event.preventDefault(); view.move(origin);}
+    if (event.key === "Escape" && !event.isComposing && !hasEditors(box) && origin?.isConnected) {event.preventDefault(); view.move(origin);}
   });
   const show = (title, rows, actions = []) => {
     const list = el("dl", null, "kv");
@@ -367,6 +367,7 @@ function dtDetail(view) {
     box.focus();
   };
   view.showDetail = (row, item, bar) => {
+    if (hasEditors(box)) return leaveEditors(box, () => view.showDetail(row, item, bar), {current: view.current});
     origin = bar;
     view.move(bar);
     const {rx, line} = dtLine(view, item);
@@ -395,8 +396,10 @@ function dtDetail(view) {
       ["変化のきっかけ", (view.data.causes || []).filter(cause => cause.prescription_id === item.prescription_id)
         .map(cause => dtCauseName(view, cause)).join("\n")],
     ], [open, ...dtLinkAction(view, row, item)]);
+    if (rx?.version) box.append(rxChangeReasons(view.patientId, item.prescription_id, rx.version, item.position));
   };
   view.showGap = (row, gap, label, mark) => {
+    if (hasEditors(box)) return leaveEditors(box, () => view.showGap(row, gap, label, mark), {current: view.current});
     origin = mark;
     view.move(mark);
     show(row.name, [["期間", label],
@@ -550,7 +553,11 @@ function dtChanges(view) {
         fresh.forEach(text => said.add(text));
         const what = item.added ? ["この処方元で新しく出た薬", ...fresh] : fresh;
         if (item.switched_from && !item.changes?.length) what.push(`${item.switched_from.name} から ${item.drug_name} へ切り替え`);
-        if (what.length) list.append(el("li", `${item.drug_name || row.name}：${what.join("、")}`));
+        if (what.length) {
+          const change = el("li", `${item.drug_name || row.name}：${what.join("、")}`);
+          if (rx.version) change.append(rxChangeReasons(view.patientId, item.prescription_id, rx.version, item.position));
+          list.append(change);
+        }
       }
       entry.append(list);
     } else entry.append(el("p", "この期間の年表では、前回からの違いは見つかりません。", "hc-quiet"));
@@ -669,6 +676,8 @@ function dtCauseEntry(view, cause) {
   const name = dtCauseName(view, cause);
   const item = el("div", null, "dt-candidate dt-cause");
   item.append(el("p", `${name}（結んだ人 ${cause.created_by_name || "不明"}・${postTime(cause.created_at)}）`));
+  if (cause.prescription_version == null) item.append(el("small", "当時の版未記録", "hc-quiet"));
+  else item.append(el("small", "関連付け時　処方第" + cause.prescription_version + "版・根拠第" + cause.target_version + "版", "hc-quiet"));
   if (cause.kind === "visit") {
     const go = el("button", "訪問を開く", "text-button", {"aria-label": `${name} を開く`});
     go.type = "button";
@@ -907,7 +916,7 @@ function dtBody(view, reload) {
   const detail = dtDetail(view);
   const grid = dtGrid(view);
   const panels = tabbedPanels([
-    ["timeline", "年表", [grid, detail, ...dtLinks(view), dtEvents(view), dtOnDay(view), dtLegend()]],
+    ["timeline", "年表", [el("div", null, "rx-change-view", grid, detail), ...dtLinks(view), dtEvents(view), dtOnDay(view), dtLegend()]],
     ["changes", "変化のあった回", [dtChanges(view)]],
     ["compare", "回ごとに比べる", [dtCompare(view)]],
   ], "timeline", {label: "年表の表示"});

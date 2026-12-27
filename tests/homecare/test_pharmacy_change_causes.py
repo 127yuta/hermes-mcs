@@ -308,7 +308,9 @@ def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
     prescriptions.update(db, changed["prescription_id"], {"lines": lines[::-1], "mixes": [], "prep_groups": []},
                          expected_version=1, actor=pharmacist)
     assert read(version=2, position=1)["items"] == [] and read(version=2, position=2)["items"] == []
+    assert read(version=2, position=1)["earlier"]
     assert read(version=2)["items"][0]["state"] == "historical"
+    assert read(version=2)["current_lines"][0]["line"]["drug_name"] == "合成薬A錠10mg"
     assert read(position=1)["items"][0]["pair"]["after"]["line"]["drug_name"] == "合成薬A錠5mg"
     with transaction(db):
         inquiries.write_tx(db, "inquiry.answer", {"id": inquiry["inquiry_id"], "expected_version": 3,
@@ -377,3 +379,35 @@ def test_pre_reason_link_has_no_invented_version_after_upgrade_and_reopen(tmp_pa
             assert db.execute("PRAGMA foreign_key_check").fetchall() == []
         finally:
             db.close()
+
+
+def test_reason_timeline_separates_reported_use_and_assessment_by_line(world):
+    db, actor, _, patient, _ = world
+    day = "2026-10-03"
+    rx = prescriptions.create(db, {"patient_id": patient, "issued_on": day,
+                              "lines": [line("合成薬5mg", days=7), line("合成薬10mg", days=7, drug_code="690000002")]},
+                              actor=actor)
+    key = rx["prescription_id"]
+
+    def post(op, **values):
+        return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **values}, registry=REGISTRY,
+                                  actor_context={**SIGNED, "staff_id": actor})["record"]
+
+    qid = post("inquiry.save", values={"patient_id": patient, "prescription_id": key, "kind": "proposal",
+               "category": "other", "channel": "phone", "content": "合成の提案", "rationale": "合成の検討",
+               "to_whom": "合成医師"})["inquiry_id"]
+    post("inquiry.send", id=qid, expected_version=1, sent_at=day + "T10:00")
+    post("inquiry.answer", id=qid, expected_version=2, answered_at=day + "T11:00", answer="合成の回答", answer_source="電話")
+    use = dict(kind="use", result="used", source_kind="reported", observed_at=day + "T14:00", precision="minute",
+               informant="合成の家族", evidence="合成の伝聞", position=1, prescription_id=key)
+    assessment = dict(use, kind="assessment", result="uncertain", source_kind="direct",
+                      observed_at="2026-10-04T10:00", item="眠気")
+    for index, values in enumerate((use, assessment)):
+        post("outcome.record", patient=patient, id=qid, inquiry_version=3, target_version=1,
+             reflection_version=None, expected_version=index, values=values)
+    read, _ = _reason_api(db, actor, patient, rx)
+    before = db.total_changes
+    one = read(position=1)
+    assert not one["items"] and not one["sources"] and not read(position=2)["observations"]
+    assert [(e["source_kind"], e["result"]) for e in one["observations"]] == [("reported", "used"), ("direct", "uncertain")]
+    assert db.total_changes == before
