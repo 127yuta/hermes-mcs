@@ -879,6 +879,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
                     "contact_skip_reasons": dict(homecare_contacts.SKIP_REASONS),
                     "meeting_reasons": dict(meetings.REASONS), "meeting_attendance": dict(meetings.ATTENDANCE),
                     "specified_labels": dict(facilities.SPECIFIED_LABELS),
+                    "night_nursing_labels": dict(facilities.NIGHT_NURSING_LABELS),
                     "specified_kinds": list(facilities.SPECIFIED_KINDS),
                     "request_key_ops": sorted(homecare_write_requests.OPS)}
     assert homecare_api.error_body(records.InvalidFields(["phone"])) == {"error": "invalid_fields", "fields": ["phone"]}
