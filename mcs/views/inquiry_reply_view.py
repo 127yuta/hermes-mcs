@@ -49,7 +49,7 @@ def _addresses(inquiry, sender, folded):
 def _replies(view, root, inquiry, orgs, cfg, others):
     project, mid, stamp = root["project_id"], root["message_id"], root["posted_at_ts"]
     minimum = datetime.fromisoformat(inquiry["sent_at"]).replace(tzinfo=JST).timestamp()
-    where, params = inquiry_reply_filter(project, mid, stamp, orgs)
+    where, params = inquiry_reply_filter(project, mid, stamp, orgs, same_second_direct=True)
     other, extra = _self_author_pred(orgs, "reply")
     # Reserve the bounded window for direct replies first, then restore chronological display.
     rows = view.db.execute(
