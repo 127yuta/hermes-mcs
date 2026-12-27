@@ -1,0 +1,15 @@
+{
+  "category": "fixed",
+  "title": "代行の引き継ぎでは訪問日に有効な希望と目標を表示します",
+  "summary": "別の日に予定を開いても、訪問日に合わせて本人の希望と関連する目標を確認できます。訪問日には終わっている希望は表示しません。",
+  "upgrade": "操作の変更はありません。",
+  "details": [
+    "開始日と終了日はどちらも適用期間に含めます。",
+    "過去の訪問を開いた場合も、すでに撤回された希望と、それに基づく目標は引き継ぎに表示しません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_visit_handoff.py",
+    "mcs/homecare/pharmacy/pharmacy_wishes.py",
+    "mcs/homecare/pharmacy/pharmacy_goals.py"
+  ]
+}

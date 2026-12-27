@@ -127,23 +127,23 @@ def _entries(db, patient, offset=0, ident=None):
     return {"items": [_snapshot(row, facts, today) for row in raw[:25]], "more": len(raw) > 25}
 
 
-def current(db, patient, ctx, *, purpose="profile"):
+def current(db, patient, ctx, *, purpose="profile", on_day=None):
     """Active wishes only. The caller still owns any subsequent delivery, export or document decision."""
     reader(db, patient, ctx)
-    return applicable(db, patient, purpose)
+    return applicable(db, patient, purpose, on_day=on_day)
 
 
-def applicable(db, patient, purpose):
-    """Current statements for callers which already checked the actor and patient."""
+def applicable(db, patient, purpose, *, on_day=None):
+    """Apply dates to current, authorized statements only. An earlier visit cannot revive a withdrawal."""
     rows = db.execute(f"SELECT w.* FROM pharmacy_wishes w WHERE w.patient_id=? AND {_LATEST} "
                       "AND w.response='stated' ORDER BY w.wish_id DESC", (patient,)).fetchall()
     facts = _hearing_rows(db, patient, [row["fact_id"] for row in rows]) if rows else {}
     if purpose != "profile":
         facts = {k: f for k, f in facts.items() if purpose in f["purposes"]}
-    today = site_today()
+    day = site_today() if on_day is None else on_day
     active = []
     for row in rows:
-        entry = _snapshot(row, facts, today)
+        entry = _snapshot(row, facts, day)
         if entry["active"] and (purpose == "profile" or purpose in entry["purposes"]):
             active.append(entry)
     return active

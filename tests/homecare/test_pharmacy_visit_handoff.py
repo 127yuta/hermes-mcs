@@ -107,6 +107,28 @@ def test_caution_time_does_not_advance_with_an_unrelated_edit_and_missing_suppor
     assert "support" in current["unavailable"] and "support" not in current
 
 
+def test_handoff_uses_visit_day_for_both_wishes_and_goals_without_reviving_withdrawals(db):
+    with patch.object(pharmacy_visit_handoff.pharmacy_wishes, "site_today", return_value=DAY):
+        world = GoalWorld(db)
+        visit = _visit(db, world.actor, world.patient)
+        fact = world.hear("訪問当日の希望", starts_on=DAY, ends_on=DAY)
+        world.wish_id = world.wish(fact, sharing="internal", purposes=["plan"])
+        goal = world.goal()
+    with patch.object(pharmacy_visit_handoff.pharmacy_wishes, "site_today", return_value="2026-12-20"):
+        previous = world.wish(world.hear("前日までの希望", ends_on="2026-12-20"), sharing="internal",
+                              purposes=["plan"])
+        handoff = _read(db, visit)["handoff"]
+        ids = {wish["wish_id"] for wish in handoff["wishes"]}
+        assert world.wish_id in ids and previous not in ids
+        assert [item["goal_id"] for item in handoff["goals"]] == [goal]
+    with patch.object(pharmacy_visit_handoff.pharmacy_wishes, "site_today", return_value="2026-12-22"):
+        assert _read(db, visit)["handoff"]["wishes"] == handoff["wishes"]
+        world.wish(None, world.wish_id, response="withdrawn")
+        after = _read(db, visit)["handoff"]
+        assert world.wish_id not in {wish["wish_id"] for wish in after["wishes"]}
+        assert not after["goals"] and after["revision"] != handoff["revision"]
+
+
 def test_medication_timing_is_not_proof_of_carrying_or_use(db):
     staff, patient = kit.staff_and_patient(db)
     visit = _visit(db, staff, patient)

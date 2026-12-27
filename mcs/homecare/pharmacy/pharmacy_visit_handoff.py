@@ -46,18 +46,19 @@ def _support(db, patient, day, ctx):
     return dict(rules=rules, items=items, unmatched=len(data["unmatched"]), revision=data["revision"])
 
 
-def _wishes(db, patient, ctx):
+def _wishes(db, patient, ctx, day):
     return [_take(row, "wish_id", "version", "subject", "subject_name", "speaker", "speaker_name", "certainty",
                   "observed_on", "quote", "summary", "starts_on", "ends_on")
-            for row in pharmacy_wishes.current(db, patient, ctx, purpose="profile")]
+            for row in pharmacy_wishes.current(db, patient, ctx, purpose="profile", on_day=day)]
 
 
-def _goals(db, patient, ctx, wishes):
+def _goals(db, patient, ctx, wishes, day):
     visible = {(row["wish_id"], row["version"]) for row in wishes}
     if not visible:
         return []
     return [_take(row, "goal_id", "version", "wish_id", "goal", "review_on")
-            for row in pharmacy_goals.current(db, patient, ctx) if (row["wish_id"], row["wish_version"]) in visible]
+            for row in pharmacy_goals.current(db, patient, ctx, on_day=day)
+            if (row["wish_id"], row["wish_version"]) in visible]
 
 
 def read(db, visit, ctx, support):
@@ -78,8 +79,8 @@ def read(db, visit, ctx, support):
             unavailable.append(field)
 
     collect("allergies", lambda: _safety(db, patient))
-    collect("wishes", lambda: _wishes(db, patient, ctx))
-    collect("goals", lambda: _goals(db, patient, ctx, body.get("wishes", [])))
+    collect("wishes", lambda: _wishes(db, patient, ctx, visit["visit_date"]))
+    collect("goals", lambda: _goals(db, patient, ctx, body.get("wishes", []), visit["visit_date"]))
     collect("problems", lambda: pharmacy_problems.list_problems(db, {"patient": patient, "status": "tracking"}, ctx))
     collect("support", lambda: _support(db, patient, visit["visit_date"], ctx))
     body["unavailable"] = unavailable

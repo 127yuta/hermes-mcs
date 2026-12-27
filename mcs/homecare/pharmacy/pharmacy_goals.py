@@ -11,8 +11,8 @@ import pharmacy_outcomes
 import pharmacy_wishes as wishes
 
 
-def _choices(db, patient):
-    goals = {w["wish_id"]: w for w in wishes.applicable(db, patient, "plan")
+def _choices(db, patient, *, on_day=None):
+    goals = {w["wish_id"]: w for w in wishes.applicable(db, patient, "plan", on_day=on_day)
              if w["subject"] == w["speaker"] == "patient" and w["certainty"] == "direct"}
     problems = {row["problem_id"]: dict(row) for row in db.execute(
         "SELECT problem_id,version,title,status FROM pharmacy_problems WHERE patient_id=? ORDER BY problem_id DESC", (patient,))}
@@ -73,10 +73,10 @@ def history_for_impact(db, patient, ctx):
             if not row.get("unavailable") and not row["withdrawn"] and not row["replaced_by"]]
 
 
-def current(db, patient, ctx):
+def current(db, patient, ctx, *, on_day=None):
     """Open goals only. No statement or report becomes a plan field."""
     wishes.reader(db, patient, ctx)
-    return _rows(db, patient, _choices(db, patient))
+    return _rows(db, patient, _choices(db, patient, on_day=on_day))
 
 
 def read(db, params, ctx):
