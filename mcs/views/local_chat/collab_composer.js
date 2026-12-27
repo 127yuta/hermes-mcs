@@ -661,8 +661,12 @@ function buildComposer(kind, {onCreated, preset = null}) {
     }
     refresh();
     if (quick && task && result.record?.assignee_staff_id === null) {
-      const id = result.record.task_id;
-      showActionToast("未割当で作成しました", "担当を決める", () => setScreen("collab", {section: "tasks", id}), {expires: 0});
+      const id = result.record.task_id, actor = hc.actor;
+      showActionToast("未割当で作成しました", "担当を決める", () => leaveNotificationPrefs($("notif-drawer"), () => {
+        if (actor !== hc.actor) return false;
+        if (notifState.open) dismissNotifDrawer(true);
+        return setScreen("collab", {section: "tasks", id});
+      }), {expires: 0});
     } else if (quick) showNotice(notice, "info");
     notifState.pollEtag = "";
     broadcastNotifSync();
