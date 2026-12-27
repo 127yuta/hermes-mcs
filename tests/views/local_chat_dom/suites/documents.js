@@ -2010,6 +2010,67 @@ async function checkDocumentBundlePrint() {
 
 // Provisions list each record by day, method name and version; a wrong one is reversed. Recording asks for the method
 // and a day up to today, and sends the confirmed version shown.
+async function checkLegacyReportPrint() {
+  const preview = sandbox.showPrintPreview, prior = {window: sandbox.window, location: sandbox.location};
+  await withDelivery(async h => {
+    const hc = run("hc"), actor = hc.actor;
+    const report = {patient_id: 3, report_id: 7, version: 2, record_id: 8, visit_id: 5, status: "confirmed"};
+    const visit = {visit_id: 5, visit_date: "2026-12-15", status: "done", version: 1};
+    const doc = {...report, title: "合成の報告", fields: [["患者", "合成 花子"]], source_version: 3,
+      source_changed: false, digest: "a".repeat(64), visit};
+    const host = sandbox.reportDetails(report, {}, doc, () => {});
+    document.body.append(host);
+    const notices = [];
+    let prints = 0, reads = 0, answer;
+    h.routes["hc/pharmacy/report-document"] = params => {
+      reads++;
+      assert.deepEqual({...params}, {id: 7, version: 2, patient_id: 3});
+      return answer();
+    };
+    const open = async () => {
+      answer = () => ({document: doc});
+      await button(host, "書面を確認").onclick();
+      assert.equal(hc.printSheet.dataset.printAllowed, "no");
+      return button(hc.printSheet, "印刷する");
+    };
+    try {
+      sandbox.window = {print() {prints++;}, addEventListener() {}, removeEventListener() {}};
+      sandbox.location = {};
+      sandbox.showPrintPreview = preview;
+      sandbox.showNotice = text => notices.push(text);
+      const again = await open();
+      await again.onclick();
+      await again.onclick();
+      assert.equal(reads, 3);
+      assert.equal(prints, 2);
+      assert.equal(hc.printSheet.dataset.printAllowed, "no");
+      answer = () => {throw Object.assign(new Error(), {code: "evidence_missing"});};
+      await again.onclick();
+      assert.equal(hc.printSheet, null);
+      assert.match(notices.at(-1), /印刷を中止/);
+      assert.doesNotMatch(notices.at(-1), /出力の記録/);
+      for (const change of [{digest: ""}, {digest: "b".repeat(64)}, {source_version: 4}, {version: 3},
+        {patient_id: 2}, {visit: {...visit, version: 2}}, {fields: [["患者", "合成の変更"]]}]) {
+        const print = await open();
+        answer = () => ({document: {...doc, ...change}});
+        await print.onclick();
+        assert.equal(hc.printSheet, null);
+      }
+      const print = await open();
+      answer = () => {hc.actor = 2; return {document: doc};};
+      await print.onclick();
+      assert.equal(hc.printSheet, null);
+      assert.equal(prints, 2);
+      assert.deepEqual(h.posts, []);
+    } finally {
+      hc.actor = actor;
+      hc.printSheet?.shut({navigating: true});
+      host.remove();
+      Object.assign(sandbox, prior);
+    }
+  });
+}
+
 async function checkWithdrawnReport() {
   const preview = sandbox.showPrintPreview, prior = {window: sandbox.window, location: sandbox.location};
   await withDelivery(async h => {
@@ -5106,6 +5167,7 @@ module.exports = [
   whenPharmacy(each(checkVisitReportSetRecordsEachProvision)),
   whenPharmacy(each(checkVisitReportOpensTheCitedRow)),
   each(checkDocumentPrintRecordsThenOpens),
+  whenPharmacy(each(checkLegacyReportPrint)),
   whenPharmacy(each(checkWithdrawnReport)),
   each(checkDocumentBundlePrint),
   each(checkDocumentProvisions),

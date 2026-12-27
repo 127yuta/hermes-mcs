@@ -187,6 +187,15 @@ async function readReportDocument(report) {
   }
   return doc;
 }
+async function readSameReport(report, doc) {
+  const fresh = await readReportDocument(report);
+  if (JSON.stringify(fresh.visit) !== JSON.stringify(doc.visit))
+    throw new Error("訪問が変わりました。表示を更新して日時と状態を確認してください。");
+  if (fresh.source_version !== doc.source_version || fresh.source_changed !== doc.source_changed ||
+      fresh.digest !== doc.digest || fresh.title !== doc.title || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
+    throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。表示を更新して内容を確認してください。");
+  return fresh;
+}
 function reportDetails(report, data, doc, reload, reread) {
   const guard = reportScope(report.patient_id);
   const box = el("div", null, "note-confirm");
@@ -225,18 +234,22 @@ function reportDetails(report, data, doc, reload, reread) {
       if (print.disabled || !guard()) return;
       print.disabled = true;
       result.textContent = "書面を読み込んでいます…";
+      const current = careScopeGuard(), {view, patient} = hc, level = hc.meta?.write_level;
+      const valid = () => current() && guard() && hc.view === view && hc.patient === patient &&
+        hc.meta?.write_level === level && print.isConnected && box.closest("details")?.open !== false;
       try {
-        const fresh = await readReportDocument(report);
-        if (!box.isConnected || box.closest("details")?.open === false || !guard()) {
+        const fresh = await readSameReport(report, doc);
+        if (!valid()) {
           result.replaceChildren();
           return;
         }
-        if (Object.keys(doc.visit || fresh.visit || {}).some(key => fresh.visit?.[key] !== doc.visit?.[key]))
-          throw new Error("訪問が変わりました。表示を更新して日時と状態を確認してください。");
-        if (fresh.source_version !== doc.source_version || JSON.stringify(fresh.fields) !== JSON.stringify(doc.fields))
-          throw new Error("元の訪問記録、患者名、事業所の注記のいずれかが変わりました。表示を更新して内容を確認してください。");
         result.replaceChildren();
-        pharmacyDocument(fresh, print);
+        const sheet = pharmacyDocument(fresh, print);
+        sheet?.requirePrintCheck?.(async () => {
+          if (!valid() || !fresh.visit || !/^[a-f0-9]{64}$/.test(fresh.digest)) return false;
+          await readSameReport(report, fresh);
+          return valid();
+        }, "印刷を中止しました。元の記録と共有範囲を確認し、書面を開き直してください。");
       } catch (error) {
         if (box.isConnected && guard()) result.replaceChildren(readProblem("書面を開けませんでした。", error,
           error.code === "version_conflict" ? reload : reread || reload));

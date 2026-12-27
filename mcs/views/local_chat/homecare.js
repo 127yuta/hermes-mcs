@@ -1437,7 +1437,7 @@ function showPrintPreview(label, trigger, ...parts) {
   const again = el("button", "印刷する", "button button-primary"), close = el("button", "閉じる", "button");
   again.type = close.type = "button"; again.onclick = () => window.print();
   // A recorded output can outlive the permission to print it. Never reuse a successful check.
-  sheet.requirePrintCheck = check => {
+  sheet.requirePrintCheck = (check, failure = "この版の出力条件を確認できないため、印刷を中止しました。元の記録と共有範囲を確認してください。出力の記録は残ります。") => {
     sheet.dataset.printAllowed = "no";
     again.onclick = async () => {
       if (again.disabled || hc.printSheet !== sheet) return;
@@ -1447,7 +1447,7 @@ function showPrintPreview(label, trigger, ...parts) {
       if (hc.printSheet !== sheet || !sheet.isConnected) return;
       if (verified !== true) {
         sheet.shut();
-        showNotice("この版の出力条件を確認できないため、印刷を中止しました。元の記録と共有範囲を確認してください。出力の記録は残ります。");
+        showNotice(failure);
         return;
       }
       sheet.dataset.printAllowed = "yes";
