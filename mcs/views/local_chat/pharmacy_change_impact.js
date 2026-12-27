@@ -14,7 +14,13 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
       try {data = await api("hc/pharmacy/" + route, {patient, prescription, version, ...options}, {signal});}
       catch (error) {
         if (current() && patientScopeDenied(error)) panel.refreshActorRead();
-        if (error?.code === "version_conflict") throw new Error("処方か参照先が変わりました。画面を更新してください。");
+        if (error?.code === "version_conflict") {
+          if (current() && (options.detail || options.offset || options.choices)) {
+            summary.focus();
+            await reload();
+          }
+          throw new Error("処方か参照先が変わりました。画面を更新してください。");
+        }
         throw error;
       }
       if (!current() || data.patient_id !== patient || data.prescription_id !== prescription || data.version !== version) {
@@ -39,23 +45,87 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
 }
 
 const RX_IMPACT_KIND = {order: "調剤指図", residual: "残薬の活用", inquiry: "提案・照会", cause: "関連する出来事",
-  prescription: "関連する処方"};
+  prescription: "関連する処方", home: "患者宅の現物", problem: "薬学的課題", intervention: "介入", plan: "計画と目標",
+  document: "訪問報告書", draft: "訪問報告書の下書き"};
 const RX_IMPACT_WHY = {changed: "処方の内容が変わりました", voided: "処方は取消済み", unrecorded: "当時の内容を照合できません",
   same: "処方の内容は一致", missing: "元の記録を照合できません", cancelled: "取消済み", remand: "差し戻し",
-  successor: "差し替え後の処方", predecessor: "差し替え前の処方"};
+  basis: "関連する根拠に変更あり", successor: "差し替え後の処方", predecessor: "差し替え前の処方"};
 const RX_IMPACT_STEP = {input: "入力", packaging: "一包化", audit: "監査", stapling: "ホチキス止め", set: "セット"};
 
 function rxImpactLabel(row) {
-  const step = row.kind === "order" && (row.status === "ready" ? "セット済み" : RX_IMPACT_STEP[row.step]);
+  const step = row.kind === "order" && (row.status === "ready" ?
+    (row.ready ? "セット済み" : "変更前にセット") : RX_IMPACT_STEP[row.step]);
   const target = row.kind === "inquiry" && (row.status === "partial" ? "一部反映" :
     row.roles.includes("reflected") ? "反映先" : "照会元");
-  return [RX_IMPACT_KIND[row.kind], step, target, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
+  const attached = row.kind === "home" ? homeObservationText(row) :
+    row.kind === "intervention" ? OUTCOME_LABEL[row.stage] : row.kind === "plan" ? "計画" + row.plan_id + "・第" + row.plan_version + "版" : "";
+  const document = row.document_id && [row.recipient, row.confirmed_version &&
+    ("第" + row.confirmed_version + "版" + (row.confirmed_version < row.latest ? "（旧版）" : "")),
+    row.output_at && "出力済み", row.provided_on && "提供の記録 " + row.provided_on, row.message,
+    row.hearing_fields && "聞き取りの再確認"].filter(Boolean).join("　");
+  return [RX_IMPACT_KIND[row.kind], step, target, attached, document, row.reasons.map(reason => RX_IMPACT_WHY[reason]).join("・"),
     row.saved_version && "第" + row.saved_version + "版を参照", row.position && row.position + "行目"].filter(Boolean).join("　");
+}
+
+function rxImpactDocument(area, item, detail, patient, current, reload) {
+  const doc = detail.document, number = item.confirmed_version;
+  if (doc.patient_id !== patient || doc.document_id !== item.document_id || doc.version !== item.version ||
+      (number && doc.confirmed_version !== number) || doc.recipient?.organization_id !== item.recipient_organization_id ||
+      doc.recipient?.contact_id !== item.recipient_contact_id || doc.recipient?.relation !== item.recipient_relation) {
+    throw new Error("報告書の宛先と版を照合できません。画面を更新してください。");
+  }
+  const evidence = item.hearing_fields || {};
+  const fields = new Set([...Object.keys(item.fields), ...Object.keys(evidence)]);
+  area.append(kv(Array.from(fields, key => {
+    const title = item.fields[key] || doc.form.find(entry => entry.item === key)?.label || "聞き取りの欄";
+    return [title, [item.fields[key] && RX_IMPACT_WHY[item.reasons[0]], ...(evidence[key] || [])].filter(Boolean).join("・")];
+  })));
+  for (const entry of detail.provisions) {
+    const status = entry.reverses ? "提供記録を打ち消し" : entry.reversed ? "提供記録（打ち消し済み）" : "提供の記録";
+    area.append(el("p", [status, entry.provided_on, documentRecipientText(entry.recipient), postTime(entry.created_at)].join("　")));
+  }
+  for (const chart of detail.charts) {
+    const status = !chart.mark ? "写した記録が見つかりません" : chart.changed ? "写した後に変更あり" : "写した記録あり";
+    area.append(el("p", "訪問記録" + chart.record_id + "・第" + chart.version + "版　薬歴への転記　" + status, "hc-note"));
+  }
+  area.append(documentPaper(doc));
+  const changed = el("button", "変更後の一覧を確認", "button", {type: "button", hidden: true, onclick: reload});
+  const edit = pharmacyReadPanel(patient, "この宛先の現在の文書を開く", () =>
+    documentEditor(doc.document_id, {patientId: patient, ...documentTarget(doc), onChanged: () => {
+      if (current()) changed.hidden = false;
+    }}), {current});
+  area.append(edit, changed);
+}
+
+function rxImpactClinical(area, item, detail, patient, current) {
+  if (detail.home) {
+    if (detail.home.patient_id !== patient || detail.home.observation_id !== item.id) throw new Error(WRITE_GUARD_MOVED);
+    area.append(homeObservationBasis(detail.home), pharmacyHomeObservations(patient, current, {observation: item.id}));
+  }
+  if (detail.problem) {
+    const p = detail.problem;
+    area.append(kv([["課題", p.title], ["薬剤師の評価", p.assessment], ["状態", p.status === "closed" ? "追跡終了" : "追跡中"]]),
+      wishGoals(patient, {problem: p.problem_id, version: p.problem_version}));
+  }
+  if (detail.plan) {
+    const {plan, goal, review_on} = detail.plan;
+    area.append(kv([["計画", goalPlanLabel(plan)], ["本人の目標", goal], ["見直し予定", review_on]]),
+      wishGoals(patient, {revision: plan.revision_id, version: plan.version}));
+  }
+  if (detail.intervention) {
+    const event = detail.intervention;
+    if (event.patient_id !== patient || event.outcome_id !== item.id) throw new Error(WRITE_GUARD_MOVED);
+    area.append(kv([["記録", outcomeResult(event)], ["確認日時", event.observed_at?.replace("T", " ") || "不明"],
+      ["対象", event.drug_name], ["出所", event.informant], ["根拠", event.evidence], ["記録者", event.evaluator]]),
+      proposalOutcomes({patient_id: patient, inquiry_id: item.inquiry_id, version: item.inquiry_version}));
+  }
 }
 
 function rxImpactEvidence(result, reload, current, renderRx) {
   const {item, detail, patient_id: patient, prescription_id: prescription} = result;
   const area = el("div", null, "rx-impact-source");
+  if (detail.document) rxImpactDocument(area, item, detail, patient, current, reload);
+  rxImpactClinical(area, item, detail, patient, current);
   if (detail.order) {
     const row = detail.order;
     if (row.order_id !== item.id || row.version !== item.version || row.patient_id !== patient ||
@@ -65,7 +135,8 @@ function rxImpactEvidence(result, reload, current, renderRx) {
     area.append(kv(row.events.map(e => [RX_IMPACT_STEP[e.step], [postTime(e.at), labels[e.action],
       staffLabel(e.actor_staff_id), e.reason].filter(Boolean).join("　")])),
       el("button", "調剤ボードでこの指図を開く", "button", {type: "button", onclick: () => current() &&
-        pharmacyDispensingTarget({patient, prescription, order: row.order_id, orderKind: row.kind})}));
+        pharmacyDispensingTarget({patient, prescription, order: row.order_id, orderKind: row.kind,
+          impact: {patient, prescription, version: result.version, kind: item.kind, id: item.id, current: careScopeGuard()}})}));
   }
   if (detail.inquiry?.patient_id === patient) {
     const entry = inquiryEntry(detail.inquiry, reload);
@@ -82,7 +153,11 @@ function rxImpactEvidence(result, reload, current, renderRx) {
   if (detail.linked?.patient_id === patient) area.append(renderRx(detail.linked));
   const compare = el("div", null, "rx-change-pair");
   for (const [rx, heading] of [[detail.saved, "当時の処方"], [detail.current, "現在の処方"]]) {
-    if (!rx) {compare.append(el("p", "当時の処方は確認できません。", "hc-quiet")); continue;}
+    if (!rx) {
+      compare.append(el("p", detail.document ? "報告書に当時の処方の版番号は残っていません。紙面の記載を確認してください。" :
+        "当時の処方は確認できません。", "hc-quiet"));
+      continue;
+    }
     if (rx.patient_id !== patient || rx.prescription_id !== prescription ||
         rx.version !== (rx === detail.current ? result.version : item.saved_version)) throw new Error("処方を照合できません。");
     compare.append(el("section", null, "", el("h5", heading + "　第" + rx.version + "版"), renderRx(rx)));
@@ -91,9 +166,10 @@ function rxImpactEvidence(result, reload, current, renderRx) {
   return area;
 }
 
-function rxImpactPanel(patient, prescription, version, renderRx) {
+function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const label = "処方の変更で見直す箇所";
-  return rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary) => {
+  const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
+  const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary) => {
     const data = await read({});
     const event = {create: "登録", update: "訂正", void: "取消し", restore: "取消しを戻した処方",
       "confirm-periods": "服用期間の確認", metadata: "調剤内容の変更なし", unknown: "変更履歴を照合できません"};
@@ -114,12 +190,31 @@ function rxImpactPanel(patient, prescription, version, renderRx) {
           }
           return rxImpactEvidence(result, reload, () => valid() && current(), renderRx);
         }, {current, failure: "参照先を確認できませんでした。"});
+        const toggle = evidence.ontoggle;
+        const resume = restore() && place.kind === row.kind && place.id === row.id;
+        evidence.ontoggle = () => {
+          if (current() && evidence.open) {
+            place = {patient, prescription, version, kind: row.kind, id: row.id, current: careScopeGuard()};
+            if (resume && evidence.isConnected) {
+              const target = evidence.querySelector("summary");
+              target.focus({preventScroll: true});
+              target.scrollIntoView({block: "nearest"});
+            }
+          } else if (current() && place?.kind === row.kind && place.id === row.id) place = null;
+          return toggle();
+        };
         groups[row.group].append(evidence);
+        if (resume) evidence.open = true;
         if (row.reflected_scope) groups[row.group].append(el("p", "反映範囲　" + row.reflected_scope, "hc-note"));
       }
     };
     append(data.items);
-    if (!data.items.length) area.append(el("p", "この処方に結び付く記録は見つかりません。"));
+    for (const code of data.unavailable || []) {
+      area.append(el("p", RX_IMPACT_KIND[code] + "の根拠を照合できませんでした。", "hc-caution"));
+      if (code === "document") area.append(el("button", "この患者の文書を探す", "button", {
+        type: "button", onclick: () => current() && pharmacyOpenRegister({patient}, "documents")}));
+    }
+    if (!data.items.length && !data.unavailable?.length) area.append(el("p", "この処方に結び付く記録は見つかりません。"));
     if (data.more) {
       let offset = data.items.length;
       const more = el("button", "続きを表示", "button", {type: "button"});
@@ -141,4 +236,8 @@ function rxImpactPanel(patient, prescription, version, renderRx) {
     }
     return area;
   });
+  const reset = panel.refreshActorRead;
+  panel.refreshActor = panel.refreshActorRead = () => {place = null; reset();};
+  if (restore()) panel.open = true;
+  return panel;
 }

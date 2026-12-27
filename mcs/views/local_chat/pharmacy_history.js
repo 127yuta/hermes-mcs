@@ -159,8 +159,8 @@ function rxEntryInfo(rx) {
   if (rx.prescription_kind === "temporary") details.push("次回の見込み日には含めません");
   return el("p", details.join(" ／ "), "rx-entry-info hc-quiet");
 }
-function rxChangeImpact(patient, prescription, version) {
-  return rxImpactPanel(patient, prescription, version, rxSummary);
+function rxChangeImpact(patient, prescription, version, place) {
+  return rxImpactPanel(patient, prescription, version, rxSummary, place);
 }
 function rxSummary(rx) {
   const box = el("div", null, "rx-summary"), head = el("div", null, "rx-head");
@@ -592,7 +592,8 @@ function rxEntry(rx, reload, initial = "read", invalidate = null, current = null
       const action = readable && !rx.voided_at && el("button", writable ? "この処方で調剤" : "調剤ボードを見る",
         "button", {type: "button", onclick: dispense});
       const view = rxReadView(rx, action);
-      view.append(rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version), rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
+      view.append(rxChangeImpact(rx.patient_id, rx.prescription_id, rx.version, current?.workTarget?.impact),
+        rxInquiryLinks(rx), rxPaperList("この処方の受取", "receipts.of-prescription", rx.patient_id,
         () => true, receiptEntry, null, {prescription: rx.prescription_id}));
       if (readable && !rx.voided_at && !rx.period_confirmed_at) view.append(rxConfirmation(rx.patient_id, rx, reload, view, null, openLatest));
       return view;

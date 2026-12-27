@@ -47,7 +47,42 @@ async function oldPatient() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function deliveredVersion() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  const row = {id: 7, kind: "document", patient_id: 1, document_id: 4, version: 6, confirmed_version: 1, latest: 2,
+    fields: {prescription_changes: "処方の変更"}, hearing_fields: {prescription_changes: ["発言が撤回されました"]},
+    recipient_organization_id: 9, recipient_contact_id: null, recipient_relation: "physician", recipient: "合成医院",
+    provided_on: "2026-10-04", output_at: 1796000000, group: "review", reasons: ["changed"]};
+  const doc = {patient_id: 1, document_id: 4, version: 6, confirmed_version: 1, current: false,
+    kind: "pharmacy.visit_report", recipient: {organization_id: 9, contact_id: null, relation: "physician"},
+    confirmed_at: 1796000000, header: {recipient: {organization: "合成医院"}}, values: {prescription_changes: ["合成薬5mg"]},
+    form: [{item: "prescription_changes", label: "処方の変更", type: "lines"}]};
+  document.body.append(panel);
+  try {
+    h.answers[route] = params => params.detail ? {...ref, item: row, detail: {
+      document: doc, current: {...ref, name: "合成薬10mg"}, charts: [], provisions: []}} :
+      {...page, items: [row], unavailable: ["home"]};
+    await open(panel);
+    assert.match(content(panel), /第1版（旧版）.*提供の記録.*患者宅の現物の根拠を照合できません/s);
+    assert.doesNotMatch(content(panel), /合成薬5mg/);
+    await open(panel.querySelector("details"));
+    assert.match(content(panel), /処方の内容が変わりました・発言が撤回されました.*合成薬5mg.*合成薬10mg/s);
+    assert.equal(h.reads.length, 2);
+    assert.deepEqual(h.posts, []);
+    const returned = sandbox.rxImpactPanel(1, 2, 3, () => {}, {
+      patient: 1, prescription: 2, version: 3, id: 7, kind: "document", current: () => true});
+    panel.append(returned);
+    assert.equal(returned.open, true);
+    await returned.ontoggle();
+    assert.equal(returned.querySelector("details").open, true);
+    returned.refreshActor();
+    await open(returned);
+    assert.ok(!returned.querySelector("details").open);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),
   whenPharmacy(collected("1586 two steps to the original order and prescription", orderEvidence)),
   whenPharmacy(collected("1586 no delayed impact after switching charts", oldPatient)),
 ];
