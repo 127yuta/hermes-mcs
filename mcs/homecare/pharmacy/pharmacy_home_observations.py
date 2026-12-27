@@ -62,7 +62,7 @@ def _catalog(db, patients, refs=None):
 def _rows(db, where, args, *, include_old=False):
     condition = "" if include_old else f" AND o.cancelled=0 AND {_LIVE}"
     rows = [dict(r) for r in db.execute(f"""
-        SELECT o.*,s.name AS actor_name,v.visit_date,v.status='cancelled' AS visit_cancelled,
+        SELECT o.*,s.name AS actor_name,v.visit_date,v.version AS current_visit_version,v.status='cancelled' AS visit_cancelled,
                ({_LIVE} AND o.cancelled=0) AS current
         FROM pharmacy_home_observations o JOIN visits v USING(patient_id,visit_id)
         JOIN staff s ON s.staff_id=o.actor_staff_id
@@ -111,6 +111,13 @@ def current(db, patient, observation_id, version):
     return rows[0]
 
 
+def needs_review(row, day):
+    """訪問の変更後も記録時の日付で判定する。不明な日付を新しい予定日で補わない。"""
+    if row["witnessed"] or row["visit_cancelled"] or not row["current"]:
+        return False
+    return not day or all(not value or value <= day for value in (row["recorded_visit_date"], row["starts_on"]))
+
+
 def pending_counts(db, patients, *, day=None, current=None):
     """呼出元が閲覧範囲を確認した患者だけを一括照会。申告や旧版は現認に繰り上げない。"""
     ids = [records.record_id(p) for p in patients]
@@ -121,9 +128,9 @@ def pending_counts(db, patients, *, day=None, current=None):
     if day is not None:
         if not records.calendar_date(day):
             raise records.InvalidFields(["day"])
-        where += " AND v.visit_date<=? AND o.starts_on<=?"
-        args.extend((day, day))
-    rows = [r for r in _rows(db, where, args) if not r["witnessed"]]
+        where += " AND o.starts_on<=?"
+        args.append(day)
+    rows = [r for r in _rows(db, where, args) if needs_review(r, day)]
     if current is not None:
         # A stale reference still needs review, but its instructions cannot follow a different date or drug.
         current.update((r["patient_id"], str(r["observation_id"]), str(r["version"])) for r in rows if not r["stale"])

@@ -206,3 +206,58 @@ def test_discharge_counts_reopen_after_the_observation_visit_moves(db):
         assert detail["counts"]["pending"] == expected
         assert pharmacy_discharge.counts_many(db, [patient])[patient]["pending"] == expected
         assert next(item for item in detail["items"] if item["transition_id"])["stale"] == expected
+
+
+def test_moved_visit_keeps_recheck_on_original_day_in_schedule_and_onsite(db):
+    import homecare_api
+    import test_pharmacy_onsite_checks as onsite
+
+    request = _case(db)
+    actor, values = request["actor"], request["values"]
+    patient, origin = values["patient_id"], values["visit_id"]
+    values["targets"] = values["targets"][:1]
+    _write(db, request)
+
+    def check(day, expected):
+        visit = homecare_visits.create(db, kit.REGISTRY, dict(patient_id=patient, staff_id=actor,
+                                        visit_date=day, kind="pharmacy.home_visit"), actor=actor)
+        params = dict(patient=patient, actor=actor, visit=visit["visit_id"], version=visit["version"], scope="all")
+        page = homecare_api.read(db, "schedule", {"date": day}, **onsite._context(params))
+        card = next(v for v in page["visits"] if v["visit_id"] == visit["visit_id"])
+        items = [r for r in onsite._read(db, params)["items"] if r["source"] == "observation"]
+        assert (card["visit_history"]["work"]["physical"], len(items)) == (expected, expected)
+        if items:
+            row, = items
+            assert row["stale"] and row["origin"] == origin and row["origin_day"] == "2026-12-23"
+            assert row["current_visit_day"] == "2026-12-25" and row["current_visit_version"] == 2
+            assert not row.get("action")
+
+    check("2026-12-24", 0)
+    changed = homecare_visits.update(db, kit.REGISTRY, origin, {"visit_date": "2026-12-25"},
+                                     expected_version=values["visit_version"], actor=actor)
+    check("2026-12-22", 0)
+    check("2026-12-23", 1)
+    check("2026-12-24", 1)
+    check("2026-12-25", 1)
+    active = set()
+    assert home.pending_counts(db, [patient], day="2026-12-24", current=active) == {patient: 1}
+    assert not active
+    homecare_visits.update(db, kit.REGISTRY, origin, {"status": "cancelled"},
+                           expected_version=changed["version"], actor=actor)
+    check("2026-12-24", 0)
+
+
+def test_unknown_original_visit_day_is_not_replaced_by_the_current_day(db):
+    import pharmacy_onsite_sources as sources
+
+    request = _case(db)
+    _write(db, request)
+    row, = home.history(db, request["values"]["patient_id"])
+    row.update(recorded_visit_date=None, stale=True, witnessed=False, visit_date="2026-12-26")
+    assert not home.needs_review(row, "2026-12-20")
+    assert home.needs_review(row, "2026-12-24")
+    items = list(sources._observations([row], "2026-12-24"))
+    assert len(items) == 2 and all(item["origin_day"] is None for item in items)
+    row.update(recorded_visit_date="2026-12-25", visit_date="2026-12-22")
+    assert not home.needs_review(row, "2026-12-24")
+    assert not list(sources._observations([row], "2026-12-24"))

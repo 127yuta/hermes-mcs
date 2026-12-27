@@ -159,6 +159,27 @@ function onsiteEditor(row, {params, valid, reload, latest}) {
   return form;
 }
 
+function onsiteMovedVisit(row, {params, valid, retireIfLost}) {
+  const label = "現在の訪問を確認　" + row.current_visit_day;
+  return pharmacyReadPanel(params.patient, label, async (_reload, current, _summary, original) => {
+    let data;
+    try {
+      data = await original("hc/visits", {visit: row.origin});
+    } catch (error) {
+      if (valid()) retireIfLost(error);
+      throw error;
+    }
+    const visit = data.items?.length === 1 && data.items[0];
+    if (!current() || !visit || visit.visit_id !== row.origin || visit.patient_id !== params.patient ||
+        visit.version !== row.current_visit_version || visit.visit_date !== row.current_visit_day ||
+        !["planned", "done"].includes(visit.status)) {
+      return el("p", "該当する訪問を確認できません。画面を更新してください。", "state-note", {role: "status"});
+    }
+    return kv([["訪問", visitWhen(visit) + " ・ 訪問 " + visit.visit_id + " ・ 第" + visit.version + "版"],
+      ["状態", VISIT_STATUS[visit.status]], ["目的", visit.purpose_note || "未記入"], ["結果", visit.outcome || "未記入"]]);
+  }, {current: valid});
+}
+
 function onsiteDetail(row, context) {
   const {params, valid, fallback, writable} = context;
   const more = el("details", null, "hc-details", el("summary", onsiteSubject(row)),
@@ -172,7 +193,11 @@ function onsiteDetail(row, context) {
       const data = await original("hc/pharmacy/state-review", {});
       return pharmacyStateBrief(params.patient, data, current);
     }, {current: valid}));
-  if (row.origin) more.append(carryoverSource(params.patient, {from_visit_id: row.origin, from_visit_date: row.origin_day || row.day}, valid));
+  if (row.source === "observation" && row.origin && row.current_visit_day && row.current_visit_day !== row.origin_day) {
+    more.append(el("p", "記録時の訪問日　" + (row.origin_day || "不明"), "hc-quiet"), onsiteMovedVisit(row, context));
+  } else if (row.origin) {
+    more.append(carryoverSource(params.patient, {from_visit_id: row.origin, from_visit_date: row.origin_day || row.day}, valid));
+  }
   if (row.source === "carryover" && fallback && !context.handoff) {
     const original = el("button", "元の申し送りと履歴", "text-button", {type: "button"});
     original.onclick = () => {
@@ -340,7 +365,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
           row.answered ? "電話で回答済み" :
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
-        const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff,
+        const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost,
           writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");

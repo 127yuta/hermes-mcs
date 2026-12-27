@@ -47,19 +47,22 @@ def _carryovers(db, patient, visit):
 
 def _observations(observations, day):
     for row in observations:
-        if row["witnessed"] or row["visit_cancelled"] or row["visit_date"] > day:
+        if not pharmacy_home_observations.needs_review(row, day):
             continue
-        if row["starts_on"] and row["starts_on"] > day:
-            continue
+        moved = row["recorded_visit_date"] != row["visit_date"]
         when = TIMING_WORDS.get(row["timing"], "頓用" if row["timing"] == "prn" else "時点未確認")
         for target in row["targets"] or [None]:
             scope = {k: row[k] for k in ("place", "place_kind", "starts_on", "ends_on", "timing")}
+            if moved:
+                # A check made before the change cannot close this review.
+                scope["visit_version"] = row["current_visit_version"]
             scope["target"] = {key: target.get(key) for key in (
                 "digest", "prescription_id", "prescription_version", "position", "item_key", "item_version")} if target else None
             label = "　".join(filter(None, (row["place"], when, target and target["drug_name"])))
             yield _question("observation", row["observation_id"], row["version"], label, row["note"],
                             row["observed_at"], scope=scope, physical=True, actor_name=row["actor_name"],
-                            origin=row["visit_id"], origin_day=row["visit_date"], stale=row["stale"],
+                            origin=row["visit_id"], origin_day=row["recorded_visit_date"], stale=row["stale"],
+                            current_visit_day=row["visit_date"], current_visit_version=row["current_visit_version"],
                             reported_by=row["source"], result=row["result"])
 
 

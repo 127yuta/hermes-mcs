@@ -143,7 +143,47 @@ async function fallbackRefresh() {
   });
 }
 
+async function movedVisit() {
+  await withVisit(async ({node, data, calls}) => {
+    const row = {...data.items[0], origin: 12, origin_day: "2026-11-05", current_visit_day: "2026-12-03",
+      current_visit_version: 2, revision: "after-move", stale: true};
+    data.items = [row];
+    await node.resumeChecks();
+    const outer = node.querySelector("details");
+    outer.open = true;
+    outer.ontoggle();
+    assert.match(content(outer), /記録時の訪問日.*2026-11-05.*現在の訪問を確認.*2026-12-03/s);
+    const reference = outer.querySelector("details");
+    assert.equal(calls.length, 2);
+    const visit = {visit_id: 12, patient_id: 5, version: 2, visit_date: row.current_visit_day, status: "planned",
+      purpose_note: "合成の訪問目的"};
+    for (const mismatch of [{visit_id: 13}, {patient_id: 6}, {version: 3}, {visit_date: "2026-12-04"}, {status: "cancelled"}, null]) {
+      sandbox.api = async (route, args) => {
+        assert.equal(route, "hc/visits");
+        assert.deepEqual({...args}, {patient: 5, visit: 12});
+        return {items: [{...visit, ...mismatch}]};
+      };
+      reference.open = true;
+      await reference.ontoggle();
+      if (mismatch) {
+        assert.match(content(reference), /該当する訪問を確認できません/);
+        assert.doesNotMatch(content(reference), /合成の訪問目的/);
+      } else assert.match(content(reference), /合成の訪問目的/);
+      reference.open = false;
+      await reference.ontoggle();
+      assert.equal(outer.open, true);
+      assert.doesNotMatch(content(outer), /合成の訪問目的/);
+    }
+    sandbox.api = async () => {throw Object.assign(new Error(), {status: 403, code: "project_not_allowed"});};
+    reference.open = true;
+    await reference.ontoggle();
+    assert.doesNotMatch(content(node), /合成の訪問目的|寝室の予備袋|2026-12-03/);
+    assert.match(content(node), /担当や訪問の内容を確認できません/);
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),
   whenPharmacy(collected("onsite partial reads restore unresolved carryovers and protect split checks", fallbackRefresh)),
   whenPharmacy(collected("onsite reply reversal wins over old response", reverseOrder)),
   whenPharmacy(collected("onsite partial reply keeps evidence and typed residuals", partialReply)),
