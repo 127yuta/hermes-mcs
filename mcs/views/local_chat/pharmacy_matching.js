@@ -129,15 +129,49 @@ function inquiryReplyEvidence(row) {
   });
 }
 
-function inquiryReplyPicker(row, reload, context, spec) {
+function inquiryReplyPicker(row, reload, context, spec, showSaved) {
   const patient = row.patient_id;
   const request = {inquiry: row.inquiry_id, version: row.version};
   const base = {id: row.inquiry_id, expected_version: row.version};
-  return matchingPanel(patient, "MCSの返事を確認", async (read, refresh, current) => {
+  return matchingPanel(patient, "MCSの返事を確認", async (read, refresh, current, original) => {
     if (!hc.resident || !hc.actor) return el("p", "投稿の照合には職員のサインインが必要です。回答は手入力できます。");
-    const data = await read(request);
+    const savedAnswer = async reset => {
+      const data = await original("hc/pharmacy/inquiries", {id: row.inquiry_id});
+      const saved = data.items?.[0];
+      if (data.items?.length !== 1 || saved?.patient_id !== patient || saved.inquiry_id !== row.inquiry_id ||
+          !(saved.version > row.version) || !saved.answered_at || !saved.answer || !saved.answer_source) return null;
+      if (!current()) return null;
+      reset?.();
+      const notice = el("p", "すでに回答が記録されています。候補は保存していません。", "state-note", {role: "status"});
+      if (showSaved(saved, notice)) return notice;
+      // Preserve any separate manual edit that still belongs to this entry.
+      return el("div", null, "", notice, el("p", saved.answered_at.replace("T", " ") + "　" + saved.answer_source),
+        el("p", saved.answer, "post-body"));
+    };
+    let data;
+    try {data = await read(request);}
+    catch (error) {
+      if (current() && error.code === "version_conflict") {
+        const saved = await savedAnswer();
+        if (saved) return saved;
+      }
+      throw error;
+    }
     if (data.inquiry_id !== row.inquiry_id || data.version !== row.version) throw new Error("照会が更新されました。");
     const result = el("div");
+    const onReviewChanged = async reset => {
+      try {
+        const saved = await savedAnswer(reset);
+        if (!current()) return WRITE_GUARD_MOVED;
+        if (saved) {
+          result.replaceChildren(saved);
+          return "";
+        }
+      } catch {
+        if (!current()) return WRITE_GUARD_MOVED;
+      }
+      return "確認中に内容が変わりました。保存していません。画面を更新してください。";
+    };
     if (data.state === "missing") return el("p", "本人の部屋または自事業所の投稿を確認できませんでした。");
     if (data.state === "changed") result.append(el("p", "元の投稿を照合できません。投稿を選び直してください。"));
     if (data.state === "partial") result.append(el("p", "未取得・未解析または表示範囲外の投稿があります。"));
@@ -177,7 +211,7 @@ function inquiryReplyPicker(row, reload, context, spec) {
           {answered_at: item.answered_at, answer_source: item.answer_source}, reload, values => {
             if (!current()) return WRITE_GUARD_MOVED;
             return {...base, ...values, reply_evidence: {patient_id: patient, key: item.key}};
-          }, context, {guard: current});
+          }, context, {guard: current, onReviewChanged});
         for (const name of ["answered_at", "answer_source"]) form.querySelector('[name="' + name + '"]').readOnly = true;
         return form;
       }));

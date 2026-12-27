@@ -117,7 +117,46 @@ async function heldMedication() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function phoneAnswerRace() {
+  for (const timing of ["select", "submit"]) {
+    const h = rxWorkspaceHarness({pharmacist: true});
+    const host = document.createElement("div"), root = sandbox.inquiryEntry(row, () => {});
+    root.open = true;
+    host.append(root);
+    document.body.append(host);
+    try {
+      const panel = root.querySelector(".review-evidence");
+      let phone = false;
+      h.answers[route] = params => {
+        if (phone) throw Object.assign(new Error(), {code: "version_conflict"});
+        return params.key ? {patient_id: 1, inquiry_id: 5, item} : linked;
+      };
+      h.answers["hc/pharmacy/inquiries"] = {items: [{...row, version: 3, answer: "合成の電話回答",
+        answered_at: "2026-02-03T10:31", answer_source: "電話"}]};
+      panel.open = true;
+      await panel.ontoggle();
+      if (timing === "select") phone = true;
+      button(panel, pick).click();
+      await settle();
+      if (timing === "submit") {
+        const form = panel.querySelector("form");
+        h.type(form, "合成の未保存要点", form.querySelector('[name="answer"]'));
+        h.writes["pharmacy/inquiry.answer"] = () => ({ok: false, data: {error: "version_conflict"}});
+        phone = true;
+        await form.onsubmit({preventDefault() {}});
+      }
+      assert.equal(host.querySelector(".rx-record").open, true);
+      assert.match(content(host), /合成の電話回答/);
+      assert.match(content(host), /第3版/);
+      assert.doesNotMatch(content(host), /合成の未保存要点|合成薬Ａを減量|回答の記録なし/);
+      assert.equal(host.querySelector("form"), null);
+      assert.equal(h.posts.length, timing === "select" ? 0 : 1);
+    } finally {host.remove(); h.restore();}
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("717 current phone answer replaces late candidate", phoneAnswerRace)),
   whenPharmacy(collected("715 held evidence without adoption", heldMedication)),
   whenPharmacy(collected("717 reply source and chart guard", replyForm)),
   whenPharmacy(collected("715 717 stale medication and reply evidence", matchingDelayedResult)),

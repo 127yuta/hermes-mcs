@@ -163,7 +163,20 @@ function inquiryEntry(row, reload) {
       ["answer_source", "回答者・確認方法（必須）"]];
     if (row.answered_at) spec.push(["reason", "訂正理由（必須）"]);
     action(row.answered_at ? "回答を訂正" : "回答を記録", "answer", spec, {...row, answered_at: row.answered_at || rxReceivedNow()});
-    if (!row.answered_at && row.channel === "ict") node.append(inquiryReplyPicker(row, reload, context, spec));
+    if (!row.answered_at && row.channel === "ict") {
+      const showSaved = (saved, notice) => {
+        if (!node.isConnected || hasEditors(node)) return false;
+        const next = inquiryEntry(saved, reload), heading = next.querySelector("summary");
+        next.open = node.open;
+        heading.after(notice);
+        const focused = node.contains(document.activeElement);
+        node.after(next);
+        node.remove();
+        if (focused) heading.focus({preventScroll: true});
+        return true;
+      };
+      node.append(inquiryReplyPicker(row, reload, context, spec, showSaved));
+    }
     if (row.answered_at) node.append(clinical(rxPaperAction("結果を確定", () => inquiryResolution(row, reload, context))));
   }
   if (contactsEnabled() && canWriteNonclinical() && ["draft", "sent"].includes(row.status)) {
