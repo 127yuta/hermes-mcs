@@ -537,6 +537,20 @@ async function checkRunResiduals() {
     await submit(first);
     assert.equal(writes.length, 0);
     const decrease = button(first, "−");
+    const nativeKey = (key, options = {}) => input.dispatchEvent(Object.assign(
+      new sandbox.Event("keydown", {bubbles: true, cancelable: true}), {key, ...options}));
+    assert.equal(nativeKey("ArrowDown"), false, "down must not turn an unknown quantity into a counted zero");
+    assert.equal(nativeKey("ArrowDown", {repeat: true}), false);
+    assert.ok(nativeKey("ArrowUp"));
+    assert.ok(nativeKey("ArrowDown", {isComposing: true}));
+    assert.ok(nativeKey("ArrowDown", {keyCode: 229}));
+    input.validity = {badInput: true};
+    assert.equal(nativeKey("ArrowDown"), false);
+    assert.equal(nativeKey("ArrowUp"), false, "preserve a partially typed decimal");
+    assert.ok(nativeKey("ArrowLeft"));
+    button(first, "＋").click();
+    assert.equal(input.value, "");
+    input.validity = {badInput: false};
     for (let i = 0; i < 10; i++) decrease.click();
     assert.equal(input.value, "", "a medicine that has not been counted must stay blank");
     assert.equal(document.activeElement, input);
@@ -546,6 +560,8 @@ async function checkRunResiduals() {
     assert.equal(writes.length, 0);
     button(first, "＋").click();
     assert.equal(input.value, "1");
+    assert.ok(nativeKey("ArrowDown"), "allow a counted quantity to reach zero");
+    assert.ok(nativeKey("ArrowUp"));
     decrease.click();
     assert.equal(input.value, "0");
     button(second, "＋").click();

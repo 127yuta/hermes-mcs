@@ -223,11 +223,16 @@ function residualStepper(form, quantity, name) {
   quantity.inputMode = "decimal";
   const label = quantity.closest(".hc-field");
   label.before(label.firstChild);
+  const canStep = delta => !quantity.validity?.badInput && (delta > 0 || quantity.value !== "");
+  quantity.addEventListener("keydown", event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if ((event.key === "ArrowDown" && !canStep(-1)) || (event.key === "ArrowUp" && !canStep(1))) event.preventDefault();
+  });
   const step = delta => {
     const button = el("button", delta > 0 ? "＋" : "−", "button", {type: "button",
       "aria-label": name + (delta > 0 ? "を1増やす" : "を1減らす")});
     button.onclick = () => {
-      if (quantity.validity?.badInput || (delta < 0 && quantity.value === "")) {quantity.focus(); return;}
+      if (!canStep(delta)) {quantity.focus(); return;}
       const value = Math.max(0, Number((Number(quantity.value) + delta).toPrecision(15)));
       if (value > 9999) return;
       quantity.value = String(value);
