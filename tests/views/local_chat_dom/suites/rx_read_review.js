@@ -238,7 +238,45 @@ async function checkPrescriptionCode() {
   } finally {h.restore();}
 }
 
-module.exports = [whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),
+// The paper and handbook readers share this answer key. A repeated medicine in another
+// RP is a separate line, even when the product code and name are identical.
+async function checkReadOriginLines() {
+  const expected = require("../../../fixtures/rx_origin_lines.json");
+  const h = rxWorkspaceHarness(), area = document.createElement("div");
+  try {
+    const item = draft("repeated");
+    const productA = {selection_digest: "a".repeat(64)};
+    item.record.lines = [
+      rxElectronicLine("合成薬A錠５ｍｇ", {...productA, amount: "2", days: 14}),
+      rxElectronicLine("合成薬B錠５ｍｇ", {amount: "2", days: 14, drug_code: "690000002", selection_digest: "b".repeat(64)}),
+      rxElectronicLine("合成薬A錠５ｍｇ", {...productA, rp_no: 2}),
+    ];
+    item.record.product_units = {"1": "錠", "2": "錠", "3": "錠"};
+    item.checks = [];
+    h.run("rxReadQueue")(area, [item], () => {}, () => true, 1);
+    await settle();
+    const form = area.querySelector("form");
+    const compare = lines => assert.deepEqual(Array.from(lines, ({rp_no, drug_name, drug_code, days, dosage}) =>
+      ({rp_no, drug_name, drug_code, days, dosage: {amount: dosage.amount, unit: dosage.unit}})), expected.lines);
+    compare(form.grid.collect().lines);
+    assert.deepEqual(Array.from(h.run("rxProblems")(form), ({prefix, text}) => prefix + text), []);
+    h.writes["pharmacy/prescription.create"] = ({values}) => saved(values, {rp_numbers: [1, 2]});
+    await submit(form);
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 1);
+    const [, request] = h.created()[0];
+    compare(request.values.lines);
+    assert.deepEqual(request.read.row_ids, [1, 2, 3]);
+    const [first, second, last] = request.values.lines;
+    for (const wrong of [[{...first, drug_name: "別規格"}, second, last], [second, first, last], [first, second]]) {
+      assert.throws(() => compare(wrong), assert.AssertionError);
+    }
+  } finally {h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1429 checkReadMappings", checkReadMappings)),
   whenPharmacy(collected("1424 checkPrescriptionCode", checkPrescriptionCode)),
   whenPharmacy(collected("1429 checkReadRegister", checkReadRegister)),
   whenPharmacy(collected("1429 checkReadFailure", checkReadFailure)),
