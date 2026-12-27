@@ -83,7 +83,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
     partial = False
     found = {}
     for project in projects:
-        page = drug_timeline.timeline(view, project, since=since, limit=50, cfg=cfg)
+        page = drug_timeline.timeline(view, project, since=since, limit=50, cfg=cfg, page_only=True)
         coverage = page["coverage"]
         partial |= bool(page["next_cursor"] or any(coverage.get(k) for k in (
             "incomplete_bodies", "incomplete_reply_roots", "no_current_extraction", "failed_fetch_jobs",
