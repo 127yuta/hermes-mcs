@@ -74,31 +74,32 @@ def _visit_day(db, visit_id):
 _CONTENT_LINE_FIELDS = tuple(field for field in prescriptions.LINE_FIELDS if field not in ("started_on", "ended_on"))
 
 
+def prescription_contents(db, ids):
+    """書面に関わる保存列だけを処方ごとにまとめる。メモ、服用期間の確定、書面の組立ては含めない。"""
+    if not ids:
+        return {}
+    args = (json.dumps(sorted(ids)),)
+    scope = "WHERE prescription_id IN (SELECT value FROM json_each(?))"
+    result = {}
+    for row in db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at,"
+                          f"institution,department,prescriber FROM pharmacy_prescriptions {scope}", args):
+        head = [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
+                row["institution"], row["department"], row["prescriber"]]
+        result[row["prescription_id"]] = (row["patient_id"], row["issued_on"],
+                                           {"head": head, "lines": [], "groups": [], "members": [], "mixes": []})
+    for field, table, columns, order in (
+            ("lines", "lines", ",".join(_CONTENT_LINE_FIELDS), "position"),
+            ("groups", "prep_groups", "group_no,kind,label,timings,note", "group_no"),
+            ("members", "prep_members", "group_no,position", "group_no,position"),
+            ("mixes", "mixes", "mix_no,rp_no,ratio_text,note", "mix_no")):
+        for row in db.execute(f"SELECT prescription_id,{columns} FROM pharmacy_prescription_{table} "
+                              f"{scope} ORDER BY prescription_id,{order}", args):
+            result[row[0]][2][field].append(list(row[1:]))
+    return result
+
+
 def _prescription_content(db, prescription_id):
-    """処方の保存されている列のうち、書面に関わるもの（処方日・処方元・定期と臨時の別・取消し・薬の行・調剤の指示）。
-
-    画面や書面の組立ての文面は入れない。文面の書き換えで確定済みの報告が「変わった」にならないようにする。
-    メモと服用期間の確定は入れない。"""
-    row = db.execute("SELECT patient_id,issued_on,source_id,prescription_kind,voided_at,institution,department,"
-                     "prescriber FROM pharmacy_prescriptions WHERE prescription_id=?", (prescription_id,)).fetchone()
-    if row is None:
-        return None
-
-    def rows(sql):
-        return [list(found) for found in db.execute(sql, (prescription_id,))]
-
-    content = {
-        "head": [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
-                 row["institution"], row["department"], row["prescriber"]],
-        "lines": rows(f"SELECT {','.join(_CONTENT_LINE_FIELDS)} FROM pharmacy_prescription_lines "
-                      "WHERE prescription_id=? ORDER BY position"),
-        "groups": rows("SELECT group_no,kind,label,timings,note FROM pharmacy_prescription_prep_groups "
-                       "WHERE prescription_id=? ORDER BY group_no"),
-        "members": rows("SELECT group_no,position FROM pharmacy_prescription_prep_members WHERE prescription_id=? "
-                        "ORDER BY group_no,position"),
-        "mixes": rows("SELECT mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes WHERE prescription_id=? "
-                      "ORDER BY mix_no")}
-    return row["patient_id"], row["issued_on"], content
+    return prescription_contents(db, [prescription_id]).get(prescription_id)
 
 
 def _visit_purpose(db, visit_id):

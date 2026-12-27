@@ -143,3 +143,80 @@ def test_page_and_detail_recheck_snapshot_actor_and_patient(case):
     with pytest.raises(ValueError, match="project_not_allowed"):
         read(detail="inquiry", id=1, revision=first["revision"])
     assert "合成の照会" not in json.dumps(first, ensure_ascii=False)
+
+
+def test_only_a_linked_problem_use_and_plan_follow_the_changed_prescription(db):
+    from wish_testkit import GoalWorld
+
+    w = GoalWorld(db)
+    key = rx.create(db, dict(patient_id=w.patient, issued_on="2026-12-10", lines=[line(days=7)]),
+                    actor=w.actor)["prescription_id"]
+    w.problem = w.save("problem.link", id=w.problem["problem_id"], expected_version=w.problem["version"],
+                       patient_id=w.patient, relation="prescription",
+                       source=dict(kind="prescription", source_id=key, row_key=1, source_version="1"))
+    w.scope.update(version=w.problem["version"])
+    use = w.outcome(w.proposal(rid=key), prescription=key, position=1)
+    w.goal(use)
+    for version, group in ((1, "history"), (2, "review")):
+        if version == 2:
+            rx.update(db, key, dict(lines=[line(days=8)], mixes=[], prep_groups=[]), expected_version=1, actor=w.actor)
+        result = w.read("change-impact", prescription=key, version=version)
+        rows = {r["kind"]: r for r in result["items"] if r["kind"] != "inquiry"}
+        assert set(rows) == {"plan", "intervention", "problem"}
+        for kind, row in rows.items():
+            assert row["group"] == group
+            assert w.read("change-impact", prescription=key, version=version, revision=result["revision"],
+                          detail=kind, id=row["id"])["detail"][kind]
+    w.wish(None, w.wish_id, response="withdrawn")
+    assert "plan" not in {r["kind"] for r in w.read("change-impact", prescription=key, version=2)["items"]}
+
+
+def test_missing_paper_evidence_does_not_hide_the_order(case, monkeypatch):
+    import sqlite3
+
+    db, actor, patient, key, _, write, read = case
+    order = _order(write, key)
+
+    def unavailable(*args):
+        raise sqlite3.OperationalError("synthetic read conflict")
+
+    monkeypatch.setattr(impact.documents, "impacts", unavailable)
+    before = db.total_changes
+    result = read()
+    assert result["unavailable"] == ["document"] and result["items"][0]["id"] == order["order_id"]
+    assert db.total_changes == before
+
+
+def test_corrected_hearing_stays_in_the_selected_field_and_recipient(db, monkeypatch):
+    from test_pharmacy_reuse import BODY, choice, post, reports, save, session
+
+    world, args, docs = reports(db, monkeypatch)
+    actor, patient, visit, ident = args
+    key = world.rx("2026-12-10")["prescription_id"]
+    for doc in docs:
+        world.generate(doc)
+    save(db, choice(db, args, "doctor", start=BODY.index("来月")))
+    for doc in docs:
+        world.generate(doc)
+    post(db, actor, patient, visit, op="withdraw", id=ident, expected_version=1, reason="合成の撤回")
+    rx.update(db, key, dict(lines=[line(days=8)], mixes=[], prep_groups=[]), expected_version=1, actor=actor)
+    before = db.total_changes
+    result = homecare_api.read(db, "pharmacy/change-impact", dict(patient=patient, prescription=key, version=2),
+                               registry=kit.REGISTRY, actor_context=session(actor))
+    assert len(result["items"]) == 2 and all(x["group"] == "review" for x in result["items"])
+    by_role = {x["recipient_relation"]: x for x in result["items"]}
+    assert "hearing_fields" not in by_role["caremanager"]
+    assert by_role["physician"]["hearing_fields"] == {"key_message": ["発言が撤回されました"]}
+    assert all("prescription_list" in x["fields"] for x in result["items"])
+    assert db.total_changes == before and BODY not in json.dumps(result, ensure_ascii=False)
+
+
+def test_one_document_field_keeps_two_reasons_without_copying_another_edition():
+    shared = dict(patient_id=1, document_id=2, version=3, confirmed_version=1, recipient_organization_id=4,
+                  recipient_contact_id=None, recipient_relation="physician")
+    row = dict(shared, fields={"prescription_changes": "処方の変更"}, reasons=["changed"], group="review")
+    hearing = dict(shared, field="prescription_changes", reason="発言の変更")
+    impact.documents.combine([row], [hearing, hearing, dict(hearing, confirmed_version=2, reason="別の版"),
+                                     dict(hearing, recipient_contact_id=5, reason="別の宛先")])
+    assert row["reasons"] == ["changed"]
+    assert row["hearing_fields"] == {"prescription_changes": ["発言の変更"]}

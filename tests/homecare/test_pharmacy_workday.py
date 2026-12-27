@@ -632,3 +632,83 @@ def test_a_day_without_posts_and_a_day_the_collection_stopped_are_told_apart(des
     assert (running["collection_state"], stopped["collection_state"]) == ("ok", "failed")
     # 止まった日は、最後に取得できた時刻が進まない。
     assert running["collected_at"] == stopped["collected_at"] == COLLECTED
+
+
+def test_impact_preserves_each_recipient_the_observed_range_and_the_original_report(desk):
+    import uuid
+
+    import pharmacy_change_documents as bindings
+
+    w = desk
+    owner = {"auth_method": "session", "resident": True, "staff_id": w.pharmacist}
+    rx = register(w)
+    key = rx["prescription_id"]
+    order = dispense(w, rx)
+    visit, record = record_visit(w)
+    doctor = confirm(w, prepare(w, visit, record))
+    provided = deliver(w, doctor)
+    manager = w.generate(w.open(visit, "caremanager"))
+    frozen = w.db.execute("SELECT * FROM document_versions").fetchall()
+
+    def impact(version, **opts):
+        before = w.db.total_changes
+        data = homecare_api.read(w.db, "pharmacy/change-impact",
+                                 dict(patient=w.pid, prescription=key, version=version, **opts),
+                                 registry=REGISTRY, allowed={11}, actor_context=owner)
+        assert before == w.db.total_changes
+        return data
+
+    def correct(version, days):
+        return w.post("pharmacy/prescription.update", id=key, expected_version=version,
+                      values={"lines": [line("合成薬B錠", days=days, drug_code="690000002")], "prep_groups": [], "mixes": []})
+
+    assert all(item["group"] == "history" for item in impact(rx["version"])["items"])
+    changed = correct(rx["version"], 7)
+    targets = w.read("pharmacy/home-observations", patient=w.pid)["targets"]
+    selected, = [t for t in targets if t["prescription_id"] == key]
+    target = {k: selected[k] for k in ("prescription_id", "prescription_version", "position", "digest")}
+    w.post("pharmacy/home-observation.save", actor=w.pharmacist, expected_version=0,
+           request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+           values=dict(patient_id=w.pid, visit_id=visit["visit_id"], visit_version=visit["version"], targets=[target],
+                       place_kind="calendar", place="合成居間", timing="morning", starts_on=DAY, ends_on="2026-12-12",
+                       result="set", source="direct", precision="minute", observed_at=DAY + "T11:00"))
+    page = impact(changed["version"])
+    home, = [r for r in page["items"] if r["kind"] == "home"]
+    assert home["witnessed"] and home["ends_on"] == "2026-12-12" and home["timing"] == "morning"
+    assert not bindings.stale_documents(w.db, set())
+    reasons = bindings.stale_documents(w.db, {w.pid})
+    assert {r["document_id"] for r in reasons} == {doctor["document_id"], manager["document_id"]}
+    assert all(r["prescription_version"] is None and r["current_version"] == changed["version"] for r in reasons)
+    assert all(bool(r["provided_on"]) == (r["recipient_relation"] == "physician") for r in reasons)
+    w.post("document.correct", id=doctor["document_id"], actor=w.pharmacist, expected_version=doctor["version"],
+           reason="合成の訂正")
+    latest = correct(changed["version"], 8)
+    version = latest["version"]
+    page = impact(version)
+    assert len(page["items"]) == 5 and all(r["group"] == "review" for r in page["items"])
+    assert not next(r for r in page["items"] if r["kind"] == "home")["witnessed"]
+    assert {r["recipient_relation"] for r in page["items"] if r["kind"] == "draft"} == {"physician", "caremanager"}
+    old, = [r for r in page["items"] if r["kind"] == "document"]
+    assert old["provided_on"] == DAY and old["output_at"] and old["confirmed_version"] == 1
+    source = impact(version, detail="document", id=old["id"], revision=page["revision"])["detail"]
+    assert source["document"]["values"] == doctor["values"] and source["charts"][0]["record_id"] == record["record_id"]
+    with pytest.raises(ValueError, match="version_conflict"):
+        w.post("document.output", id=doctor["document_id"], expected_version=doctor["version"], confirmed_version=1,
+               expected_digest=doctor["digest"])
+    current = w.read("pharmacy/dispensing.order", id=order["order_id"])["record"]
+    assert current["stale"] and not current["ready"]
+    restarted = w.post("pharmacy/dispensing.step", id=current["order_id"], actor=w.pharmacist, step=current["step"],
+                       action="restart", expected_version=current["version"], expected_digest=current["current_digest"])
+    assert restarted["step"] == "input" and not restarted["ready"]
+    w.post("pharmacy/dispensing.step", id=current["order_id"], step="input", action="done", expected_version=restarted["version"])
+    assert dispense(w, latest)["ready"]
+    refreshed = impact(version)
+    assert next(r for r in refreshed["items"] if r["kind"] == "order")["group"] == "history"
+    w.post("document.provision-reverse", id=provided["provision_id"])
+    with pytest.raises(ValueError, match="version_conflict"):
+        impact(version, detail="document", id=old["id"], revision=refreshed["revision"])
+    after = impact(version)
+    assert not next(r for r in after["items"] if r["kind"] == "document")["provided_on"]
+    detail = impact(version, detail="document", id=old["id"], revision=after["revision"])["detail"]
+    assert detail["provisions"][0]["reversed"] and detail["provisions"][1]["reverses"] == provided["provision_id"]
+    assert frozen == w.db.execute("SELECT * FROM document_versions").fetchall()

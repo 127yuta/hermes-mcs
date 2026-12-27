@@ -21,7 +21,8 @@ def _period(params):
     return start, end
 
 
-def _state(row):
+def state(row):
+    """報告書の状態と、出力・提供の記録について表示する案内。"""
     if row["status"] is None:
         return "missing", "報告書が見つかりません"
     if row["status"] in ("draft", "correcting"):
@@ -76,12 +77,12 @@ def read(db, params, ctx):
     """, (visit_report.KIND, start, end, *args))
     items, missing = [], set()
     for row in rows:
-        state, message = _state(row)
+        status, message = state(row)
         if message:
             missing.add(row["visit_id"])
         item = dict(row)
         at = item.pop("copied_at")
         item["chart_copied"] = at is not None if copies else None
         item["chart_copied_on"] = datetime.fromtimestamp(at, SITE_TIME).date().isoformat() if at is not None else None
-        items.append({**item, "state": state, "message": message})
+        items.append({**item, "state": status, "message": message})
     return {"from": start, "to": end, "items": items, "missing_visit_count": len(missing)}

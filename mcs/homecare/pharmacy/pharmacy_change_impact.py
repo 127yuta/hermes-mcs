@@ -2,15 +2,23 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 
+from homecare_document_context import ContextError
 from homecare_records import page, page_offset, record_id
 from homecare_store import Conflict
 from mcs_util import loads_dict, payload_hash
 import pharmacy_change_causes as causes
+import pharmacy_change_documents as documents
 import pharmacy_dispensing as dispensing
+import pharmacy_goals as goals
+import pharmacy_home_observations as home
 import pharmacy_inquiries as inquiries
+import pharmacy_outcomes as outcomes
 import pharmacy_prescriptions as prescriptions
+import pharmacy_problem_sources as problem_sources
 import pharmacy_residuals as residuals
+import pharmacy_reuse as reuse
 from pharmacy_staff import require_pharmacist
 
 _EVENTS = ("create", "update", "void", "restore", "confirm-periods")
@@ -141,6 +149,90 @@ def _links(db, rx):
                    inquiry_id=cause["inquiry_id"], visit_id=cause["visit_id"])
 
 
+def _observations(db, rx):
+    key = rx["prescription_id"]
+    for entry in home.history(db, rx["patient_id"], prescription=key):
+        targets = [t for t in entry["targets"] if t["prescription_id"] == key]
+        versions = {t["prescription_version"] for t in targets}
+        saved = next(iter(versions)) if len(versions) == 1 else None
+        reasons, group = _compare(rx, saved, any(t["stale"] for t in targets))
+        if entry["stale"] and group == "history":
+            reasons, group = ["basis"], "review"
+        row = _row("home", entry["observation_id"], entry["version"], entry["created_at"], saved, reasons, group,
+                   **{k: entry[k] for k in ("place", "place_kind", "source", "starts_on", "ends_on", "timing", "result",
+                                              "witnessed", "stale", "current", "visit_id")})
+        yield row, entry
+
+
+def _problems(db, rx):
+    patient, key = rx["patient_id"], rx["prescription_id"]
+    refs = [dict(r) for r in db.execute(
+        "SELECT l.*,p.title,p.status,p.assessment,p.version AS problem_version "
+        "FROM pharmacy_problem_links l JOIN pharmacy_problems p USING(problem_id) "
+        "WHERE p.patient_id=? AND l.kind='prescription' AND l.source_id=? AND l.removed_at IS NULL", (patient, key))]
+    for link, (source, changed) in zip(refs, problem_sources.resolve(db, patient, None, refs)):
+        saved = int(link["source_version"]) if link["source_version"].isdecimal() else None
+        reasons, group = _compare(rx, saved, bool(changed))
+        if not source and not changed and not rx["voided_at"]:
+            reasons, group = ["missing"], "unknown"
+        row = _row("problem", link["link_id"], link["version"], link["created_at"], saved, reasons, group,
+                   position=link["row_key"], problem_id=link["problem_id"], problem_version=link["problem_version"],
+                   status=link["status"])
+        yield row, {k: link[k] for k in ("problem_id", "title", "assessment", "relation", "status", "problem_version")}
+
+
+def _interventions(db, rx):
+    key = rx["prescription_id"]
+    for proposal in outcomes.for_prescription(db, rx["patient_id"], key):
+        for event in proposal["history"]:
+            if event["replaced_by"] or event["prescription_id"] != key:
+                continue
+            saved = event["target_version"] if proposal["prescription_id"] == key else event["reflection_version"]
+            reasons, group = _compare(rx, saved, saved != rx["version"])
+            if group == "history" and event["stale"]:
+                reasons, group = ["basis"], "review"
+            row = _row("intervention", event["outcome_id"], event["version"], event["created_at"], saved, reasons,
+                       group, position=event["position"], inquiry_id=proposal["inquiry_id"],
+                       inquiry_version=proposal["inquiry_version"], stage=event["kind"])
+            yield row, event
+
+
+def _plans(db, rx, ctx, rows):
+    # A plan follows a goal's explicitly chosen use or the evidence attached to its chosen problem at that time.
+    uses = {row["id"]: row for row in rows if row["kind"] == "intervention"}
+    links = [row for row in rows if row["kind"] == "problem"]
+    if not uses and not links:
+        return
+    for goal in goals.history_for_impact(db, rx["patient_id"], ctx):
+        anchors = [link for link in links if link["problem_id"] == goal["problem_id"] and link["at"] <= goal["created_at"]]
+        if goal["use_id"] in uses:
+            anchors.append(uses[goal["use_id"]])
+        if not anchors or not goal["plan"]:
+            continue
+        versions = {r["saved_version"] for r in anchors}
+        saved = next(iter(versions)) if len(versions) == 1 else None
+        reasons, group = _compare(rx, saved, saved != rx["version"])
+        if goal["stale"] and group == "history":
+            reasons, group = ["basis"], "review"
+        row = _row("plan", goal["goal_id"], goal["version"], goal["created_at"], saved, reasons, group,
+                   plan_id=goal["plan"]["plan_id"], plan_version=goal["plan_version"])
+        yield row, {k: goal[k] for k in ("plan", "goal", "review_on", "stale", "problem_id", "use_id")}
+
+
+def _clinical(db, rx, ctx, rows, params, gaps):
+    selected = {}
+    for kind, entries in (("home", _observations(db, rx)), ("problem", _problems(db, rx)),
+                          ("intervention", _interventions(db, rx)), ("plan", _plans(db, rx, ctx, rows))):
+        try:
+            for row, detail in entries:
+                rows.append(row)
+                if params.get("detail") == kind and str(params.get("id")) == str(row["id"]):
+                    selected[kind] = detail
+        except (sqlite3.OperationalError, json.JSONDecodeError):
+            gaps.add(kind)
+    return selected
+
+
 def _saved_prescription(db, rx, version):
     if version == rx["version"]:
         return rx
@@ -159,11 +251,15 @@ def _saved_prescription(db, rx, version):
     return None
 
 
-def _detail(db, rx, row, ctx):
+def _detail(db, rx, row, ctx, selected):
     """Only a current row may open its own source and the specific prescription version it used."""
     patient, key, kind = rx["patient_id"], row["id"], row["kind"]
     detail = {"saved": _saved_prescription(db, rx, row["saved_version"]), "current": rx}
-    if kind == "order":
+    if kind in selected:
+        detail.update(selected)
+    elif kind in ("document", "draft"):
+        detail.update(documents.detail(db, row, ctx))
+    elif kind == "order":
         order = dispensing.detail(db, {"id": key}, ctx)["record"]
         detail["order"] = order
         # An audit gap or digest mismatch must not silently substitute another edition.
@@ -191,8 +287,19 @@ def read(db, params, ctx):
         raise Conflict("version_conflict")
     digest = dispensing.content_digest(rx)
     rows = [*_orders(db, rx), *_uses(db, rx, digest), *_inquiries(db, rx, digest), *_links(db, rx)]
+    gaps = set()
+    selected = _clinical(db, rx, ctx, rows, params, gaps)
+    try:
+        papers = list(documents.impacts(db, rx["patient_id"], rx["prescription_id"], gaps))
+        rows.extend(papers)
+        if papers:
+            reasons = reuse.document_reasons(db, rx["patient_id"], {row["document_id"] for row in papers},
+                                             history=True, allowed=ctx.allowed)
+            documents.combine(papers, reasons)
+    except (sqlite3.OperationalError, json.JSONDecodeError, ContextError):
+        gaps.add("document")
     rows.sort(key=lambda row: (_BUCKET[row["group"]], -row["at"], row["kind"], row["id"]))
-    revision = payload_hash([rx["patient_id"], rx["prescription_id"], rx["version"], rows])
+    revision = payload_hash([rx["patient_id"], rx["prescription_id"], rx["version"], rows, sorted(gaps)])
     if ("revision" in params or "detail" in params or page_offset(params)) and params.get("revision") != revision:
         raise Conflict("version_conflict")
     if "detail" in params:
@@ -200,6 +307,6 @@ def read(db, params, ctx):
         row = next((r for r in rows if r["kind"] == params["detail"] and r["id"] == ident), None)
         if not row:
             raise ValueError("not_found")
-        return {**_header(rx), "item": row, "detail": _detail(db, rx, row, ctx)}
-    return {**_header(rx), "origin": _event(db, rx), "revision": revision,
+        return {**_header(rx), "item": row, "detail": _detail(db, rx, row, ctx, selected)}
+    return {**_header(rx), "origin": _event(db, rx), "revision": revision, "unavailable": sorted(gaps),
             **page(lambda limit, offset: rows[offset:offset + limit], params, size=50)}
