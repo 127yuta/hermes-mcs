@@ -1,10 +1,11 @@
 """聞き取った言葉の範囲、話者、時期と用途。原文は既存の訪問・メモ・連絡からその都度照合する。"""
-import hashlib
 import json
 import time
+from collections import defaultdict
 from contextlib import nullcontext
 
 import homecare_links
+import pharmacy_hearing_origins as origins
 import pharmacy_hearing_spans as spans
 from homecare_auth import require_level
 from homecare_records import (InvalidFields, calendar_date, qualifications, record_id, require_actor, require_same_version,
@@ -59,18 +60,9 @@ def overlapping_facts(db, patient, ids):
         yield dict(row) | {"purposes": json.loads(row["purposes"])}
 
 
-def _digest(data):
-    return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-
-
-def record_matches(fact, body):
-    """A later record version can still carry the exact field that was classified earlier."""
-    return fact["source_digest"] == _digest(["record", fact["source_id"], fact["source_version"], fact["field"], body])
-
-
 def _source(kind, ident, version, field, body, visit, recorded, confirmed=False):
     return dict(source_kind=kind, source_id=ident, source_version=version, field=field, body=body, visit_id=visit,
-                source_digest=_digest([kind, ident, version, field, body]), recorded_at=recorded, confirmed=confirmed,
+                source_digest=origins.digest([kind, ident, version, field, body]), recorded_at=recorded, confirmed=confirmed,
                 label=LABELS[field] if kind == "record" else {"memo": "訪問メモ", "contact": "連絡", "observation": "現物の記録"}[kind])
 
 
@@ -89,7 +81,12 @@ def _sources(db, patient, visits, kinds):
             "SELECT * FROM pharmacy_visit_records WHERE patient_id=? AND visit_id IN (SELECT value FROM json_each(?))",
             args)}
         held = spans.reserved(records, spans.record_uses(db, records))
+        memos = defaultdict(list)
+        for fact in origins.classified(db, records, memos_only=True):
+            memos[fact["record_id"]].append(fact)
         for key, row in records.items():
+            for _, field, ranges, _ in origins.protected(memos[key], row):
+                held[key, field].extend(ranges)
             for field in TEXT_LIMITS:
                 if row[field]:
                     source = _source("record", key, row["version"], field, row[field], row["visit_id"],
@@ -326,7 +323,7 @@ def _append(db, ctx, patient, visit, values, original=None):
                 supplements=record_id(supplements) if supplements is not None else None,
                 withdrawn=int(withdrawal), version=before["version"] + 1 if previous is not None else 1, reason=reason)
     # Purpose changes must be explicit corrections, not duplicate selections with wider permission.
-    key = _digest({k: v for k, v in data.items() if k not in ("purposes", "reason", "visit_version")})
+    key = origins.digest({k: v for k, v in data.items() if k not in ("purposes", "reason", "visit_version")})
     existing = db.execute(f"SELECT * FROM {_TABLE} WHERE identity_key=?", (key,)).fetchone()
     if existing:
         if (existing["reason"] != reason or existing["purposes"] != data["purposes"] or

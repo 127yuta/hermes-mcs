@@ -3,14 +3,13 @@ import json
 from collections import defaultdict
 
 import homecare_links
+import pharmacy_hearing_origins as origins
 import pharmacy_hearing_spans as spans
 from pharmacy_hearing_spans import adopted, digest as digest
 import pharmacy_hearings as hearings
 import pharmacy_wishes as wishes
 from homecare_document_context import EvidenceReader, Observation
 from homecare_store import Conflict
-from mcs_util import fold_map
-from snapshot_access import table_exists
 
 RELATIONS = {"physician": "doctor", "caremanager": "care_manager"}
 
@@ -40,60 +39,11 @@ def require_record_current(db, record):
             raise Conflict("version_conflict")
 
 
-def _direct(db, key):
-    # Corrections and withdrawals must never release the original text to automatic copying.
-    if not table_exists(db, "pharmacy_hearing_facts"):
-        return []
-    return db.execute(
-        "SELECT f.fact_id,f.version AS fact_version,f.visit_id,f.visit_date,f.source_id,f.source_version,"
-        "f.source_digest,f.field,f.start,f.end,"
-        "(SELECT json_extract(v.snapshot_json,'$.'||f.field) FROM pharmacy_visit_record_revisions v "
-        "WHERE v.record_id=f.source_id AND v.version>=f.source_version ORDER BY v.version LIMIT 1) AS archived "
-        "FROM pharmacy_hearing_facts f JOIN pharmacy_visit_records r ON r.record_id=f.source_id "
-        "AND r.patient_id=f.patient_id AND r.visit_id=f.visit_id "
-        "WHERE f.source_kind='record' AND f.source_id=? AND f.withdrawn=0", (key,)).fetchall()
-
-
-def _protected_parts(fact, value):
-    """Remove the whole sentence, including any negation, never an isolated fragment of a statement."""
-    if hearings.record_matches(fact, value):
-        ranges = [(fact["start"], fact["end"])]
-    else:
-        # A reasoned correction keeps the preceding edition. A draft edit alone is no proof
-        # that a reference has disappeared. Never release words from an unverified version.
-        original = fact["archived"]
-        if not original or not hearings.record_matches(fact, original):
-            yield 0, len(value)
-            return
-        ranges = []
-        body, starts, ends = fold_map(value)
-        for part in hearings.sentences(original):
-            a, b = max(fact["start"], part["start"]), min(fact["end"], part["end"])
-            if a >= b:
-                continue
-            quote = fold_map(original[a:b].strip("。、，．！？!? "))[0]
-            if not quote:
-                yield 0, len(value)
-                return
-            # Protect every occurrence, even when the writer moved the quote or split it over lines.
-            pos = body.find(quote)
-            while pos >= 0:
-                ranges.append((starts[pos], ends[pos + len(quote) - 1]))
-                pos = body.find(quote, pos + 1)
-    for part in hearings.sentences(value):
-        if any(part["start"] < end and part["end"] > start for start, end in ranges):
-            yield spans.cut(value, part["start"], part["end"])
-
-
 def _filtered(source, facts, uses):
     result = dict(source)
     hidden = defaultdict(list)
-    for fact in facts:
-        field = fact["field"]
-        value = result.get(field)
-        if not value:
-            continue
-        hidden[field].extend(_protected_parts(fact, value))
+    for _, field, ranges, _ in origins.protected(facts, result):
+        hidden[field].extend(spans.cut(result[field], start, end) for start, end in ranges)
     for use in uses:
         field = use["field"]
         value = result.get(field)
@@ -114,7 +64,7 @@ def _filtered(source, facts, uses):
 
 def report_fields(db, key, source):
     """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
-    return _filtered(source, _direct(db, key), record_uses(db, key))
+    return _filtered(source, origins.classified(db, [key]), record_uses(db, key))
 
 
 def _safe_excerpt(value, safe):
@@ -125,7 +75,7 @@ def _safe_excerpt(value, safe):
 
 def _exposed(source, facts, uses, values):
     safe = _filtered(source, facts, uses)
-    for field in {f["field"] for f in facts}:
+    for field in {f["field"] for f in facts if f["source_kind"] == "record"}:
         value = values.get(field)
         if field == "leftover" and source["leftover_none"] and value:
             value = value.removeprefix("残薬なし").removeprefix("　")
@@ -154,35 +104,50 @@ def _disclosed_source(db, key, patient, source_version, saved):
     return saved[source_version]
 
 
+def _impact(fact, field, restricted, uncertain):
+    keys = ("fact_id", "fact_version", "visit_id", "visit_date", "source_kind", "source_id", "source_version",
+            "start", "end")
+    return {k: fact[k] for k in keys} | dict(field=field, source_field=fact["field"],
+                                           restricted=restricted, uncertain=uncertain)
+
+
 def disclosure_impacts(db, key, patient, relation, values, *, cache=None, source_version=None):
     """Locate automatic copies without returning any words. A supplied cache lives for one read snapshot only."""
     saved = {} if cache is None else cache.setdefault((patient, key), {})
     if "facts" not in saved:
-        saved["facts"] = _direct(db, key)
-    facts = [f for f in saved["facts"] if values.get(f["field"]) or values.get(f["field"] + "_excerpt")]
+        rows = origins.classified(db, [key])
+        if any(row["patient_id"] != patient for row in rows):
+            raise Conflict("version_conflict")
+        saved["facts"] = rows
+    memos = [f for f in saved["facts"] if f["source_kind"] == "memo"]
+    # Memo placements were never explicit adoptions to this recipient. Inspect the frozen values too,
+    # including legacy reports without a visit-record version. A later correction cannot release them.
+    automatic = {(f["fact_id"], field): _impact(f, field, True, uncertain)
+                 for f, field, _, uncertain in origins.protected(memos, values, excerpts=True)}
+    impacts = list(automatic.values())
+    facts = [f for f in saved["facts"] if f["source_kind"] == "record"
+             and (values.get(f["field"]) or values.get(f["field"] + "_excerpt"))]
     if not facts:
-        return []
+        return impacts
     source = _disclosed_source(db, key, patient, source_version, saved)
     uses = saved["uses"]
-    fields = set(_exposed(source, facts, uses, values))
+    fields = set(_exposed(source, facts + memos, uses, values))
     if not fields:
-        return []
+        return impacts
     purpose = RELATIONS.get(relation)
     if purpose and purpose not in saved:
-        current = hearings.available(db, patient, purpose, ids=[f["fact_id"] for f in saved["facts"]])
+        ids = [f["fact_id"] for f in saved["facts"] if f["source_kind"] == "record"]
+        current = hearings.available(db, patient, purpose, ids=ids)
         valid = [f for f in current if f["confirmed"] and applicable(f, f["visit_date"])]
         saved[purpose] = wishes.allowed_facts(db, patient, purpose, valid)
     allowed = saved.get(purpose, set())
-    impacts = []
-    for fact in facts:
-        if fact["field"] not in fields or not any(_exposed(source, [fact], uses, values)):
-            continue
-        item = {k: fact[k] for k in ("fact_id", "fact_version", "visit_id", "visit_date", "source_id", "source_version",
-                                     "field", "start", "end")}
-        item.update(source_kind="record", source_field=fact["field"],
-                    uncertain=not hearings.record_matches(fact, source[fact["field"]] or ""),
-                    restricted=fact["fact_id"] not in allowed)
-        impacts.append(item)
+    for field in sorted(fields):
+        candidates = [f for f in facts if f["field"] == field]
+        matched = [f for f in candidates if any(_exposed(source, [f, *memos], uses, values))]
+        # Two indistinguishable copies may be safe in isolation but not when both are withheld.
+        for fact in matched or candidates:
+            uncertain = not matched or not origins.matches(fact, source[field] or "")
+            impacts.append(_impact(fact, field, fact["fact_id"] not in allowed, uncertain))
     return impacts
 
 

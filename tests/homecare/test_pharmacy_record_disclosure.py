@@ -227,3 +227,102 @@ def test_new_finding_can_replace_a_private_finding_without_releasing_the_previou
                                     "合成の私 事Ａは報告しない。" + finding), 3):
         record = corrected(version, text)
         assert evidence.report_fields(db, key, record)["patient_specific"] == finding
+
+
+def test_memo_placement_keeps_the_classified_sentence_internal_in_every_automatic_copy(world):
+    import homecare_store as store
+    import pharmacy_memo_draft as memo
+    import pharmacy_records_reports as records
+    from test_pharmacy_visit_report import RECORD
+
+    world.setting("core.office.name", "合成 薬局")
+    visit = world.visit()
+    world.coverage()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    row = homecare_memos.add(db, vid, TEXT, actor=actor)
+    src, = sources(db, patient, vid)["sources"]
+    pos = TEXT.index(QUOTE)
+    fact, = post(db, actor, patient, vid, facts=[select(src, pos, pos + len(QUOTE), purposes=["record", "doctor"])])
+    answer = {"items": [{"number": n, "fields": ["consultation"]} for n in (1, 2, 3)]}
+    parts = memo.accept({"memo": TEXT}, answer)["consultation"]
+    placed = "\n".join(s["text"] for s in parts)
+    safe = "\n".join(s["text"] for s in parts if QUOTE not in s["text"])
+    with store.transaction(db):
+        store.audit(db, actor, "inference.request", row["memo_id"], None, {"purpose": memo.CODE})
+        ref = db.execute("SELECT last_insert_rowid()").fetchone()[0]
+        store.audit(db, actor, "inference.result", row["memo_id"], None, {"request": ref, "state": "done"})
+        record = records.create_tx(db, dict(RECORD, patient_id=patient, visit_id=vid, consultation=placed),
+                                   actor=actor, inference_request=[{"request": ref, "fields": {"consultation": "accepted"}}])
+        key = record["record_id"]
+        records.confirm_tx(db, kit.REGISTRY, key, expected_version=1, actor=actor)
+    original = next(s for s in sources(db, patient, vid)["sources"] if s["field"] == "consultation")
+    start = placed.index(QUOTE)
+    assert original["body"] == placed and original["reserved"] == [[start, placed.index("\n", start)]]
+    new = select(original, start, start + len(QUOTE), purposes=["record", "care_manager"])
+    with pytest.raises(Conflict, match="version_conflict"):
+        post(db, actor, patient, vid, facts=[new])
+    inputs, _ = shorten.collect(db, {"id": key})
+    assert inputs["consultation"] == safe and shorten.PURPOSE.cloud_read(db, patient, key) == inputs
+    world.setting("pharmacy.report.document_form", False)
+    for relation in ("physician", "caremanager"):
+        fields = dict(paper(world, legacy(world, key, relation))["fields"])
+        assert safe in fields.values() and QUOTE not in str(fields)
+    world.setting("pharmacy.report.document_form", True)
+    for relation in ("physician", "caremanager"):
+        doc = world.confirm(world.generate(world.open(visit, relation)))
+        assert doc["values"]["consultation"] == safe and QUOTE not in str(doc["values"])
+    post(db, actor, patient, vid, op="withdraw", id=fact, expected_version=1, reason="合成の撤回")
+    homecare_memos.add(db, vid, "合成の別のメモ", actor=actor)
+    assert shorten.collect(db, {"id": key})[0] == inputs
+    another = world.record(world.visit(day="2026-12-11"), consultation=placed)
+    assert shorten.collect(db, {"id": another["record_id"]})[0]["consultation"] == placed
+
+
+def test_classifying_a_memo_after_delivery_locates_only_its_own_visit_and_frozen_field(world, monkeypatch):
+    from homecare_store import transaction
+    from pharmacy_records_reports import correct_tx
+    from test_pharmacy_reuse import impacts
+    from test_pharmacy_visit_report import RECORD
+
+    world.setting("core.office.name", "合成 薬局")
+    visit = world.visit()
+    world.coverage()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    row = homecare_memos.add(db, vid, TEXT, actor=actor)
+    src, = sources(db, patient, vid)["sources"]
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    world.setting("pharmacy.report.document_form", True)
+    key = world.record(visit, consultation=TEXT)["record_id"]
+    doc = world.confirm(world.generate(world.open(visit, "caremanager")))
+    write(world, "document.provided", id=doc["document_id"], expected_version=doc["version"],
+          confirmed_version=1, values=dict(method="hand", provided_on=TODAY))
+    with transaction(db):
+        correct_tx(db, key, dict(RECORD, consultation=SAFE), reason="合成の訂正", expected_version=2, actor=actor)
+    pos = TEXT.index(QUOTE)
+    fact, = post(db, actor, patient, vid, facts=[select(src, pos, pos + len(QUOTE), purposes=["record"])])
+    held, = impacts(db, actor, patient, visit=vid, version=visit["version"])
+    assert held["document_id"] == doc["document_id"] and held["provided_on"] == TODAY
+    assert held["purpose"] == "care_manager" and held["field"] == "consultation" and held["reasons"]
+    origin, = held["sources"]
+    assert origin["fact_id"] == fact and origin["source_kind"] == "memo" and origin["source_id"] == row["memo_id"]
+    assert origin["field"] == "body" and TEXT[origin["start"]:origin["end"]] == QUOTE and QUOTE not in str(held)
+    with pytest.raises(Conflict, match="evidence_missing"):
+        write(world, "document.output", **output_entry(doc))
+    assert not evidence.shareable(db, key, patient, "physician", {"consultation_excerpt": QUOTE})
+    assert evidence.shareable(db, key, patient, "physician", {"consultation": SAFE})
+    assert not db.execute("SELECT 1 FROM pharmacy_hearing_uses").fetchone()
+
+
+def test_duplicate_sentences_are_not_both_released_as_the_other_copy(world):
+    visit = world.visit()
+    db, actor, patient, vid = world.db, world.pharmacist, world.pid, visit["visit_id"]
+    line = QUOTE + "。"
+    key = world.record(visit, consultation=line * 2)["record_id"]
+    src = next(s for s in sources(db, patient, vid)["sources"] if s["field"] == "consultation")
+    ids = post(db, actor, patient, vid, facts=[select(src, i, i + len(line), purposes=["record"])
+                                              for i in (0, len(line))])
+    rows = evidence.disclosure_impacts(db, key, patient, "physician", {"consultation": line})
+    assert {row["fact_id"] for row in rows} == set(ids)
+    assert all(row["restricted"] and row["uncertain"] for row in rows)
+    assert not evidence.shareable(db, key, patient, "physician", {"consultation": line})
+    assert evidence.shareable(db, key, patient, "physician", {"consultation": ""})
