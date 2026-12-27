@@ -1215,6 +1215,8 @@ async function checkTeamDirectory() {
     assert.match(content(team()), /24時間未満の取得率.*50\.0%.*48時間未満の取得率.*75\.0%.*判定できず 2室/s);
     assert.match(content(team()), /取得失敗率.*25\.0%（1 \/ 4室）.*未取得の部屋.*合成 ひかり（患者ID 8）.*MCS ID 11.*前回の全室一巡.*63分2秒/s);
     const coverage = run("teamCoverage");
+    const uncertain = coverage({...metrics, waiting: null, waiting_known: 0, waiting_unknown: 1});
+    assert.match(content(uncertain), /取得待ち.*確認分 0室 ・ 判定できず 1室/s);
     const latest = coverage({...metrics, sweep_seconds: null, oldest: {...oldest, last_complete_at: now / 1000}});
     assert.match(content(latest), /最終取得が最も古い部屋.*最終取得 12\/18.*時間を確認できません/s);
     for (const room of [null, {...oldest, patient_id: 9}, {...oldest, project_id: 12}]) {

@@ -1153,17 +1153,17 @@ function teamOldestRoom(room) {
 function teamCoverage(metrics) {
   const rate = value => metrics.rooms ? `${(value * 100 / metrics.rooms).toFixed(1)}%（${value} / ${metrics.rooms}室）` : "対象なし";
   const seconds = n => !Number.isFinite(n) ? "記録なし" : n > 0 && n < 1 ? "1秒未満" : batchDuration(n * 1000, false);
-  const carry = metrics.carryover == null ?
-    `確認分 ${metrics.carryover_known}室 ・ 判定できず ${metrics.carryover_unknown}室` : `${metrics.carryover}室`;
+  const roomCount = key => metrics[key] == null ?
+    `確認分 ${metrics[key + "_known"]}室 ・ 判定できず ${metrics[key + "_unknown"]}室` : `${metrics[key]}室`;
   const box = el("details", null, "hc-details", el("summary", "名簿の取得状況（閲覧範囲全体）"),
     el("p", "取得率は名簿の全ページを取得できた部屋の割合です。比較を保留した部屋も含みます。失敗率は対象室のうち、直近の取得に失敗した部屋の割合です。", "hc-quiet"),
     kv([["紐付け済み", `${metrics.patients}人 ・ ${metrics.rooms}室`],
       ["24時間未満の取得率", rate(metrics.complete_24h)], ["48時間未満の取得率", rate(metrics.complete_48h)],
       ["直近の取得失敗率", rate(metrics.failed)],
-      ["取得待ち", `${metrics.waiting}室（24時間以上・未取得）`],
+      ["取得待ち", `${roomCount("waiting")}（前回の試行から24時間以上・未試行）`],
       teamOldestRoom(metrics.oldest) || ["取得を待つ部屋", metrics.rooms ? "特定できません" : "対象なし"],
       ["前回の全室一巡", metrics.sweep_seconds == null ? "時間を確認できません" : seconds(metrics.sweep_seconds)],
-      ["直近の巡回から繰越", carry],
+      ["直近の巡回から繰越", roomCount("carryover")],
       ["最新試行の時間差", seconds(metrics.attempt_span_seconds)],
       ["未取得・期限切れ", `未取得 ${metrics.unknown}室 ・ 期限切れ ${metrics.stale}室`],
       ["比較の状況", `比較済み ${metrics.compared}室 ・ 初回 ${metrics.baseline}室 ・ 保留 ${metrics.held}室`]]));

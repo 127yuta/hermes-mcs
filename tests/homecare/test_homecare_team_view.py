@@ -187,9 +187,9 @@ class TeamViewTest(unittest.TestCase):
 
     def test_coverage_separates_partial_round_and_attempt_span(self):
         rooms = {11: dict(state="failed", last_complete_at=500, attempted_at=1500, attempt_finished_at=1510,
-                          carryover=False, round_at=1490, round_seconds=20),
+                          waiting=False, carryover=False, round_at=1490, round_seconds=20),
                  22: dict(state="stale", last_complete_at=100, attempted_at=100, attempt_finished_at=104,
-                          carryover=True, round_at=1490, round_seconds=20)}
+                          waiting=True, carryover=True, round_at=1490, round_seconds=20)}
         metrics = team._metrics(rooms, 86400 + 100)
         self.assertEqual((metrics["complete_24h"], metrics["complete_48h"]), (1, 2))
         self.assertEqual(metrics["attempt_span_seconds"], 1410)
@@ -199,6 +199,8 @@ class TeamViewTest(unittest.TestCase):
         metrics = team._metrics(rooms, 86400 + 100)
         self.assertEqual((metrics["carryover_known"], metrics["carryover_unknown"]), (1, 1))
         self.assertIsNone(metrics["carryover"])
+        self.assertIsNone(metrics["waiting"])
+        self.assertEqual((metrics["waiting_known"], metrics["waiting_unknown"]), (1, 1))
         self.assertIsNone(metrics["attempt_span_seconds"])
 
     def test_existing_patient_routes_verify_primary_room_before_returning_contacts(self):
@@ -418,6 +420,47 @@ class TeamViewTest(unittest.TestCase):
                 metrics = self.read({11}, now=failed_at + age)["metrics"]
                 self.assertEqual((metrics["failed"], metrics["waiting"]), (1, waiting))
                 self.assertEqual((metrics["complete_24h"], metrics["complete_48h"]), (0, covered))
+
+    def test_restart_keeps_only_the_scheduling_interval_for_the_same_visible_room(self):
+        import member_epoch
+        from member_observations import account_generation
+
+        self.collect_directory(0, [{"id": 51, "type": "staff", "station": {"name": "合成旧事業所"}}])
+        member_epoch.invalidate(self.case.path)
+        member_epoch.synchronize(self.source, enabled=False)
+        member_epoch.invalidate(self.case.path)
+        member_epoch.synchronize(self.source, enabled=True)
+        self.assertTrue(member_epoch.matches(self.source, self.case.path))
+
+        def check(age, expected):
+            result = self.read({11}, patients={self.pid}, now=self.now + age)
+            m = result["metrics"]
+            self.assertEqual((m["waiting"], m["waiting_known"], m["waiting_unknown"]),
+                             (expected, expected or 0, int(expected is None)))
+            self.assertEqual((m["unknown"], m["complete_24h"], m["complete_48h"]), (1, 0, 0))
+            room, = result["rooms"]
+            self.assertIsNone(room["attempted_at"])
+            self.assertIsNone(room["last_success_at"])
+            self.assertNotIn("waiting", room)
+            self.assertEqual(result["items"], [])
+            self.assertNotIn("合成旧事業所", repr(result))
+
+        for generation in ("", account_generation(98)):
+            self.profile["directory_generation"] = generation
+            check(3600, None)
+        self.profile["directory_generation"] = account_generation(99)
+        for age in (3600, 86399, 86400):
+            previous = metadata._directory_attempts(self.source, 11)[11][1]
+            check(age, int(self.now + age - previous >= metadata.CLINICAL_REFRESH_S))
+        other = self.read({22}, now=self.now + 3600)
+        self.assertEqual(other["projects"], [22])
+        self.assertEqual(other["metrics"]["waiting"], 1)
+        with self.source:
+            self.source.execute("UPDATE patients SET karte_id=72 WHERE project_id=11")
+        # A reassigned room no longer proves the earlier attempt belongs to this patient.
+        from member_observations import read_team
+        rebound = {11: dict(project_id=11, project_type="medical", karte_id=72)}
+        self.assertIsNone(read_team(self.source, rebound, now=self.now + 3600)[11]["waiting"])
 
     def test_blank_profession_keeps_missing_and_returned_for_one_external_registration(self):
         contact = self.register(kind="user", org="外部甲")

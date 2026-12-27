@@ -277,6 +277,25 @@ def _read_heads(db, ids):
             WHERE p.project_id IN ({marks})""", (CARE_TEAM_DIRECTORY_KIND, *chunk))
 
 
+def _retired_waiting(content, pid, scope, now):
+    """After opt-out the collector still honours the last attempt. Recover only its due flag."""
+    try:
+        record = strict_json(content)
+        if (not isinstance(record, dict) or record["contract"] != "project-metadata/1"
+                or record["scope"] != "project" or record["dataset"] != "care_team"
+                or record["scheduled"] is not True or record["names_retained"] is not False
+                or record["item_id"] is not None or not positive(record["entity_id"]) or record["entity_id"] != pid
+                or record["acquisition_version"] != _VERSION or not positive(record["karte_id"])
+                or _scope(record) != scope or record.get("reason") == "forbidden" or record.get("http_status") == 403):
+            return None
+        attempted = record["attempted_at"]
+        if type(attempted) in (int, float) and 0 <= attempted <= now:
+            return now - attempted >= _DAY
+    except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
+        pass
+    return None
+
+
 def verified_heads(db, rooms, *, generation, now, round_info=None):
     """Return current, scope-verified heads only. An invalid head masks all earlier successes."""
     db = getattr(db, "db", db)
@@ -293,6 +312,9 @@ def verified_heads(db, rooms, *, generation, now, round_info=None):
                 and room["project_type"] in ("medical", "patient")):
             continue
         scopes[pid] = [actual, room["project_type"], room["karte_id"]]
+        if round_info is not None:
+            # An authorised room without any acquisition record has never been attempted.
+            round_info[pid]["waiting"] = True
         marker = latest.get("rooms", {}).get(str(pid))
         if (marker and latest["generation"] == actual and marker[:2] == scopes[pid][1:]
                 and 0 <= now - latest["started"] < _DAY):
@@ -308,6 +330,9 @@ def verified_heads(db, rooms, *, generation, now, round_info=None):
     for pid, aid, raw, digest, evidence in _read_heads(db, list(scopes)):
         data = _load(pid, aid, raw, digest)
         record = _evidence(evidence, data["evidence"]) if data.get("scope") == scopes[pid] else None
+        if round_info is not None:
+            # A present but mismatched comparison is not a source of scheduling evidence.
+            round_info[pid]["waiting"] = _retired_waiting(evidence, pid, scopes[pid], now) if raw is None else None
         yield pid, data if record is not None else None, record
 
 
@@ -315,7 +340,7 @@ def read_team(db, rooms, *, now, generation=None):
     """Read verified latest observations for caller-authorized, currently linked rooms only."""
     db = getattr(db, "db", db)
     result = {pid: dict(state="unknown", reason=None, attempt_id=None, attempted_at=None, previous_at=None,
-                        last_success_at=None, gap=False, changes=[], rows=[], carryover=None, round_at=None,
+                        last_success_at=None, gap=False, changes=[], rows=[], waiting=None, carryover=None, round_at=None,
                         round_seconds=None, sweep_seconds=None, attempt_finished_at=None, last_failed_at=None, last_complete_at=None,
                         basis_id=None, historical_changes=[], suspended_changes=[])
               for pid in rooms}
@@ -331,6 +356,7 @@ def read_team(db, rooms, *, now, generation=None):
             row.update(state="held", reason="clock_changed")
             continue
         row.update({key: data[key] for key in ("state", "reason", "attempt_id", "attempted_at", "gap")})
+        row["waiting"] = age >= _DAY
         row["previous_at"] = data.get("previous_at")
         row["attempt_finished_at"] = finished
         row["last_complete_at"] = data["last_complete_at"]
