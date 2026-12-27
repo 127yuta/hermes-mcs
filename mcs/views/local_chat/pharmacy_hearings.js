@@ -111,6 +111,42 @@ function hearingSelection(src, start, end, prior, operation, remove) {
   return selected;
 }
 
+function hearingEntry(card, src, start, end) {
+  const number = el("strong"), who = el("span", "", "hc-quiet"), uses = el("span", "", "hc-quiet");
+  const brief = el("span", null, "hearing-brief", number, el("span", hearingQuote(src, start, end)), who, uses);
+  const context = el("div", null, "hearing-context");
+  const entry = el("details", null, "hc-details hearing-entry", el("summary", null, "", brief),
+    el("div", null, "hearing-pair", context, el("div", null, "hearing-input", card)));
+  entry.open = true;
+  const describe = () => {
+    const values = card.values();
+    who.textContent = hearingInfo(values);
+    uses.textContent = card.querySelector(".hearing-scope").textContent;
+  };
+  entry.ontoggle = () => {if (!entry.open) describe();};
+  entry.renumber = (i, total) => {
+    number.textContent = i + 1 + "件目";
+    if (total === 1) entry.open = true;
+    if (!entry.open) describe();
+  };
+  entry.showOriginal = original => {
+    context.replaceChildren();
+    if (!original || hearingReserved(original, start, end)) return;
+    // Keep only the continuous text around this choice. Never bridge a reserved quotation.
+    const chars = [...original.body];
+    let from = 0, to = chars.length;
+    for (const [a, b] of original.reserved || []) {
+      if (b <= start) from = Math.max(from, b);
+      if (a >= end) to = Math.min(to, a);
+    }
+    context.append(el("strong", original.label + "の原文"),
+      el("p", null, "hc-note", (from ? "…" : "") + chars.slice(from, start).join(""),
+        el("mark", chars.slice(start, end).join("")), chars.slice(end, to).join("") + (to < chars.length ? "…" : "")));
+  };
+  entry.showOriginal(src);
+  return entry;
+}
+
 // Textarea offsets count UTF-16 units. The API and the existing sentence splitter count Unicode code points.
 function hearingOrigin(src, choose) {
   const source = el("textarea", null, "hc-memo-text", {value: src.body, readOnly: true, rows: 4,
@@ -165,6 +201,7 @@ function hearingWork(data, guard, refresh, invalidate) {
   const form = el("form", null, "visit-task-form hearing-work"), options = el("div", null, "hearing-originals"),
     selections = el("div", null, "hearing-selections"), existing = el("div");
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
+  const problems = formProblems(form);
   const save = el("button", "使い道を保存", "button button-primary", {type: "submit", hidden: true});
   const chooseAgain = el("p", "", "hc-quiet", {role: "status"});
   const resume = hearingButton("未保存の入力に戻る", () => {
@@ -172,7 +209,12 @@ function hearingWork(data, guard, refresh, invalidate) {
   });
   resume.hidden = true;
   let target = null, pending = false, uncertain = false;
-  const cards = () => [...selections.children];
+  const cards = () => [...selections.querySelectorAll(".hearing-selection")];
+  const renumber = () => {
+    problems.clear();
+    const entries = [...selections.children];
+    entries.forEach((entry, i) => entry.renumber(i, entries.length));
+  };
   const reasons = () => [...existing.querySelectorAll("input")].filter(input => input.value);
   const resumeState = () => {
     const editors = editingControls(form);
@@ -205,11 +247,14 @@ function hearingWork(data, guard, refresh, invalidate) {
     if (cards().length >= 50) {status.textContent = "一度に選べるのは50件までです。"; return;}
     const card = hearingSelection(src, start, end, selection?.row, selection?.op, node => {
       if (pending || uncertain) return;
-      node.remove();
+      node.closest(".hearing-entry").remove();
+      renumber();
       dirty();
       options.querySelector("summary")?.focus();
     });
-    selections.append(card);
+    for (const previous of selections.children) previous.open = false;
+    selections.append(hearingEntry(card, src, start, end));
+    renumber();
     target = null;
     for (const detail of options.querySelectorAll(".hearing-source")) detail.open = false;
     chooseAgain.replaceChildren();
@@ -240,11 +285,17 @@ function hearingWork(data, guard, refresh, invalidate) {
     const originals = data.sources.map(src => hearingOrigin(src, choose));
     options.replaceChildren(chooseAgain, ...originals);
     if (originals.length === 1 && !activeRows.length) originals[0].open = true;
+    for (const entry of selections.children) {
+      const values = entry.querySelector(".hearing-selection").values();
+      entry.showOriginal(data.sources.find(src => hearingSame(values, src)));
+    }
   }
   function blocked(facts) {
     for (const [i, fact] of facts.entries()) {
       const src = data.sources.find(s => hearingSame(fact, s));
       if (src && !hearingReserved(src, fact.start, fact.end)) continue;
+      selections.children[i].showOriginal(null);
+      selections.children[i].open = true;
       status.textContent = (i + 1) + "件目の選択を外してください。" + (src ? HEARING_RESERVED : "元の記録が変わりました。");
       status.focus();
       return true;
@@ -290,6 +341,7 @@ function hearingWork(data, guard, refresh, invalidate) {
     target = null;
     for (const input of reasons()) input.value = "";
     selections.replaceChildren();
+    problems.clear();
     dirty();
     status.textContent = "保存しました。";
     return refresh();
@@ -305,15 +357,21 @@ function hearingWork(data, guard, refresh, invalidate) {
     if (!row && !cards().length) return;
     const facts = cards().map(c => c.values());
     if (blocked(facts)) return;
+    const errors = [];
     for (const [i, fact] of facts.entries()) {
       const missing = fact.supersedes && !fact.reason.trim();
       if (missing || fact.starts_on && fact.ends_on && fact.ends_on < fact.starts_on) {
-        status.textContent = missing ? "訂正理由を入力してください。" : "適用終了日は開始日以降の日付を選んでください。";
+        const text = missing ? "訂正理由を入力してください。" : "適用終了日は開始日以降の日付を選んでください。";
         const input = cards()[i].querySelector(missing ? '[name="reason"]' : '[name="ends_on"]');
-        changedField.set(form, input);
-        input.focus();
-        return;
+        errors.push({input, text, prefix: facts.length > 1 ? i + 1 + "件目　" : ""});
       }
+    }
+    if (problems.show(errors)) {
+      const first = errors[0].input;
+      first.closest(".hearing-entry").open = true;
+      changedField.set(form, first);
+      first.focus();
+      return;
     }
     const review = row ? [["撤回する記録", row.quote || "記録 " + row.fact_id], ["理由", reason.value.trim()]] :
       cards().map(c => c.review());
@@ -350,7 +408,7 @@ function hearingWork(data, guard, refresh, invalidate) {
     selections.addEventListener("input", event => {
       if (!pending && !uncertain && selections.contains(event.target)) changedField.set(form, event.target);
     });
-    form.append(resume, el("div", null, "hearing-compare", options, selections), save);
+    form.append(resume, el("div", null, "hearing-compare", options, selections), problems.summary, save);
   }
   form.onsubmit = event => submit(event);
   form.append(status, existing);
