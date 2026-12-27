@@ -677,7 +677,8 @@ async function draftDuringWorkRead(mode, schedule = false) {
         const result = {ok: true, data: {value, version: "a".repeat(64)}};
         if (mode === "restore" && h.posts.length === 2) return new Promise(resolve => {finish = () => resolve(result);});
         if (body.op === "save" && ++saves === 1) return new Promise(resolve => {finish = () => resolve(result);});
-        if (body.op === "drop" && ["discard-pending", "erase-again", "erase-first", "erase-retype"].includes(mode)) {
+        if (body.op === "drop" && (mode.startsWith("sent-") ||
+            ["discard-pending", "erase-again", "erase-first", "erase-retype"].includes(mode))) {
           return new Promise(resolve => {finishDrop = () => resolve(result);});
         }
         return result;
@@ -780,6 +781,25 @@ async function draftDuringWorkRead(mode, schedule = false) {
         finishDrop(); await settle();
         assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
         assert.ok(!sandbox.hasEditors(group));
+        return;
+      }
+      if (mode.startsWith("sent-")) {
+        finish(); await settle();
+        field.value = "";
+        emit("input");
+        await settle();
+        assert.ok(finishDrop);
+        const blur = () => {emit("change"); emit("focusout");};
+        if (mode !== "sent-late-blur") blur();
+        const refresh = readAgain(mode === "sent-failed" ? "failed" : "revised");
+        if (mode === "sent-late-blur") blur();
+        if (mode === "sent-first") {finishDrop(); await settle();}
+        release(); await refresh;
+        if (mode !== "sent-first") finishDrop();
+        await settle();
+        assert.deepEqual(h.posts.map(([, body]) => body.op), ["read", "save", "drop"]);
+        assert.ok(!sandbox.hasEditors(group));
+        assert.doesNotMatch(content(form), /削除を待って/);
         return;
       }
       if (mode.startsWith("waiting-")) {
@@ -951,7 +971,8 @@ for (const mode of ["verified", "revised", "failed", "actor", "patient", "staff"
 for (const schedule of [false, true]) {
   for (const mode of ["restore-pending", "late", "pending", "queued", "pending-revised", "discard-pending",
     "erase-verified", "erase-late", "erase-failed", "erase-revised", "erase-retake", "erase-again", "erase-first",
-    "restore-erase", "erase-actor", "erase-retype", "waiting-early", "waiting-verified", "waiting-revised", "waiting-failed"]) {
+    "restore-erase", "erase-actor", "erase-retype", "waiting-early", "waiting-verified", "waiting-revised", "waiting-failed",
+    "sent-first", "sent-failed", "sent-revised", "sent-late-blur"]) {
     module.exports.push(whenPharmacy(collected("1588 再照合中の追記 " + (schedule ? "予定 " : "今日 ") + mode,
       () => draftDuringWorkRead(mode, schedule))));
   }

@@ -4,6 +4,16 @@
 function editorDraftTransport({request, status, live, restored, audience = false}) {
   let opening, tail, stored, desired, idle, limit, last, uncertainSave, version = "";
   let revision = 0, stopped = false, held = false, retireOnly = false, needsRead = false;
+  let queuedEdit, sending;
+  // Only automatic edits wait for worklist verification. The serialized
+  // stream knows exactly when a request leaves the queue.
+  function editState() {
+    return {
+      queued: queuedEdit === revision && desired !== undefined,
+      removing: sending === null && desired === null,
+      ownsCopy: !held && (stored != null || sending != null || uncertainSave !== undefined),
+    };
+  }
   function cancel() {
     clearTimeout(idle);
     clearTimeout(limit);
@@ -98,9 +108,14 @@ function editorDraftTransport({request, status, live, restored, audience = false
     tail = tail.then(async () => {
       if (!current() || needsRead || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
+      queuedEdit = undefined;
       if (desired !== stored) {
         show("saving");
-        if (!current() || revision !== at || !await send(desired === null ? "drop" : "save", desired)) return false;
+        if (!current() || revision !== at) return false;
+        sending = desired;
+        try {
+          if (!await send(sending === null ? "drop" : "save", sending)) return false;
+        } finally {sending = undefined;}
         // An older acknowledgement advances the version but cannot mark newer input as saved.
         if (!current() || revision !== at) return false;
       }
@@ -118,6 +133,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     desired = value;
     revision++;
     if (held) return;
+    queuedEdit = revision;
     clearTimeout(idle);
     idle = setTimeout(flush, 500);
     limit ??= setTimeout(flush, 3000);
@@ -146,8 +162,10 @@ function editorDraftTransport({request, status, live, restored, audience = false
     show("cleared");
     return true;
   }
-  function clear({leaving = false, discard = false} = {}) {
+  function clear({leaving = false, discard = false, automatic = false} = {}) {
     if (!current()) return Promise.resolve(false);
+    // input and the later change on blur can describe the same empty field.
+    if (automatic && desired === null) return tail;
     cancel();
     revision++;
     if (!audience && retireOnly && !leaving && !discard) return Promise.resolve(false);
@@ -159,6 +177,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     }
     // Returning to the initial form forgets pending input, not an unchosen restored draft.
     desired = held || !version ? undefined : null;
+    if (automatic && desired === null) queuedEdit = revision;
     const clearing = flush();
     // Leaving abandons the current input only. A prior draft still awaiting a choice belongs to neither action.
     return leaving ? clearing.then(ok => ok || current() && held) : clearing;
@@ -194,7 +213,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     });
     return tail;
   }
-  return {start, change, flush, clear, stop, pause, verify, retire};
+  return {start, change, flush, clear, stop, pause, verify, retire, editState};
 }
 
 // Keep recovery separate from the ledger. Only explicitly bound editors can send a draft.
@@ -346,7 +365,7 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
         signature === JSON.stringify(now.map(draftFieldSignature));
     };
     const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
-    let id, refreshChoice, queued = false, deferred = false, ownCopy = false, pendingRemoval = false;
+    let id, refreshChoice, deferred = false, pendingRemoval = false;
     const request = async body => {
       // Only the first read awaits the key. Dispatch an already verified
       // change in the same turn as its final ownership check.
@@ -354,8 +373,6 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (!sameOwner()) throw new Error();
       // An obsolete version may still need an explicit read and drop of its own draft.
       if (body.op === "save" && !editable()) throw Object.assign(new Error(), {code: "version_conflict"});
-      if (body.op === "save") ownCopy = true;
-      if (body.op === "drop") queued = false;
       const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
@@ -428,13 +445,10 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       display(message, el("div", null, "editor-draft-actions", restore, discard));
     }
     const stream = editorDraftTransport({request, live: sameOwner, restored, audience: audience.audience, status: code => {
-      if (code === "saved") ownCopy = true;
       if (code === "cleared") {
-        ownCopy = false;
         if (pendingRemoval) form.retainDraftRemoval?.(false);
         pendingRemoval = false;
       }
-      queued = code === "pending";
       refreshChoice = null;
       display(states[deferred && code === "ready" ? "unverified" : code] || "");
     }});
@@ -443,12 +457,13 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
     function retainRemoval(empty) {
       // Returning to the original fields removes the ordinary edit guard. A
       // saved or in-flight copy still needs this form and its original key.
-      pendingRemoval = ownCopy && empty && Boolean(form.retainDraftRemoval);
+      pendingRemoval = empty && Boolean(form.retainDraftRemoval) && stream.editState().ownsCopy;
       if (pendingRemoval) form.retainDraftRemoval(true);
     }
     function deferEdit() {
-      deferred = true;
       retainRemoval(!incomplete() && !changes().length);
+      if (pendingRemoval && stream.editState().removing) return;
+      deferred = true;
       stream.pause(pendingRemoval ? "pendingRemoval" : "unverified");
       refreshChoice?.();
     }
@@ -468,20 +483,15 @@ function bindEditorDraft(form, identity, permitted = () => true, editable = () =
       if (invalid) {stream.pause(); return false;}
       retainRemoval(!values.length);
       if (values.length) stream.change(JSON.stringify(values));
-      else {
-        // A removal queued behind a save is still an unsent edit. Verification
-        // can pause it until the save returns and the same task is confirmed.
-        queued = pendingRemoval;
-        stream.clear();
-      }
+      else stream.clear({automatic: true});
       return true;
     }
     active = {stream, sameOwner, edit, clean: () => structure() && !changes().length,
-      composing: () => refreshChoice?.(), cancelDeferred() {queued = deferred = false;}};
+      composing: () => refreshChoice?.(), cancelDeferred() {deferred = false;}};
     form.refreshDraftAvailability = () => {
       if (bound.signal.aborted || active?.stream !== stream || !sameOwner()) return;
       if (!editable()) {
-        if (queued) deferEdit();
+        if (stream.editState().queued) deferEdit();
         else refreshChoice?.();
         return;
       }

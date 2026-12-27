@@ -1,0 +1,14 @@
+{
+  "category": "fixed",
+  "title": "再評価の下書きを削除した後に未保存の表示が残る問題を修正",
+  "summary": "「今日」と予定表で再評価の入力を消してから入力欄を離れても、下書きの削除が済むと削除待ちの表示が消えます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "一覧の更新と重なっても、送信済みの削除はその結果を待ちます。まだ送っていない削除は同じ作業の版と確認できるまで保留します。",
+    "削除の応答を待つ間に書き直した内容は消えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/editor_drafts.js",
+    "tests/views/local_chat_dom/suites/change_worklist.js"
+  ]
+}
