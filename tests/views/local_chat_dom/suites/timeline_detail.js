@@ -171,18 +171,24 @@ async function checkReplyDetailSelection() {
   panel.getBoundingClientRect = () => ({top: 0, bottom: 600, height: 600});
   sandbox.innerHeight = 600;
   try {
-    for (const mode of ["post", "selected", "scrolled"]) {
+    for (const mode of ["post", "selected", "scrolled", "empty", "both"]) {
       const selected = mode !== "post", scrolled = mode === "scrolled";
-      let files, replies, tries = 0;
+      const empty = mode === "empty" || mode === "both";
+      let files, replies, tries = 0, fileReads = 0;
       sandbox.api = async kind => {
         if (kind === "evidence") return {message: root};
-        if (kind === "attachments") return new Promise(resolve => {files = resolve;});
+        if (kind === "attachments") {
+          if (++fileReads === 1 && mode === "both") throw new Error("合成の添付取得エラー");
+          return new Promise(resolve => {files = resolve;});
+        }
         assert.equal(kind, "thread");
         if (++tries === 1) throw new Error("合成の返信取得エラー");
         return new Promise(resolve => {replies = resolve;});
       };
       const opening = run("openDetail")(selected ? row(41) : root);
       await tick();
+      const info = byId("message-info");
+      const fileRetry = mode === "both" ? button(info, "もう一度読み込む").onclick() : null;
       const retry = button(detail, "もう一度読み込む");
       panel.scrollTop = 100; panel.scrollHeight = 700;
       const retrying = retry.onclick(), waiting = document.activeElement;
@@ -192,19 +198,27 @@ async function checkReplyDetailSelection() {
       if (scrolled) {
         for (const handler of [...listeners.wheel]) handler({type: "wheel", target: panel});
       }
-      const info = byId("message-info");
       waiting.getBoundingClientRect = () => {
         const extra = content(info).includes("合成の添付") ? 180 : 0;
         const top = 400 + extra - panel.scrollTop;
         return {top, bottom: top + 22};
       };
+      if (empty) {
+        replies({items: [row(41)]});
+        await retrying;
+        assert.match(content(waiting), /ほかに保存済みの返信はありません/);
+      }
       panel.scrollHeight += 180;
       files({items: [{name: "合成の添付", state: "failed", attachment_id: 7}]});
-      await opening;
+      await Promise.all([opening, fileRetry]);
+      assert.equal(fileReads, mode === "both" ? 2 : 1);
       assert.equal(waiting.getBoundingClientRect().top, scrolled ? 480 : 300, "keep the retry in place until the reader scrolls");
-      replies({items: [row(41), row(42)]});
-      await retrying;
-      if (scrolled) {
+      if (!empty) {
+        replies({items: [row(41), row(42)]});
+        await retrying;
+      }
+      if (empty) assert.equal(document.activeElement, waiting);
+      else if (scrolled) {
         assert.equal(document.activeElement, waiting);
         assert.equal(content(waiting).trim(), "返信の読み込みが終わりました。");
         assert.equal(panel.scrollTop, 100);

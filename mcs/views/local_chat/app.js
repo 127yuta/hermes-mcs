@@ -2230,7 +2230,7 @@ function replySection({source, project, current, render, read = api, selected = 
   if (!inline && source.reply_count > source.stored_replies) thread.append(el("p", "未取得の返信があります。", "state-note"));
   // While another part of the detail is still arriving, follow a visible target
   // only until the reader scrolls, selects text or takes another action.
-  let held = null, infoPending = detail;
+  let held = null, pendingInfo = 0;
   function watchReply(target) {
     held?.finish();
     held = target && {target, top: scrollPanel().scrollTop,
@@ -2294,7 +2294,7 @@ function replySection({source, project, current, render, read = api, selected = 
         fragment.append(entry);
       }
       const restore = reader?.();
-      if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
+      if (retry && stillReading()) arrival = first?.firstElementChild || (page.next_cursor ? older : waiting);
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
@@ -2318,20 +2318,27 @@ function replySection({source, project, current, render, read = api, selected = 
     } finally {
       older.disabled = false;
       if (arrival && current() && document.activeElement === waiting && !readerMoved(waiting)) {
-        if (arrival === older || feedback.contains(arrival)) arrival.focus();
-        else focusReplyTarget(arrival, "start");
-        if (infoPending) watchReply(arrival);
+        // With no new replies, keep the existing focus and guard the result against a late attachment.
+        if (arrival !== waiting) {
+          if (arrival === older || feedback.contains(arrival)) arrival.focus();
+          else focusReplyTarget(arrival, "start");
+        }
+        if (pendingInfo) watchReply(arrival);
       } else if (retry && current() && document.activeElement === feedback && !feedback.firstChild) {
         // Scrolling or selecting text keeps focus here. Do not leave an empty Tab stop.
         feedback.append(el("p", "返信の読み込みが終わりました。", "side-note"));
       }
     }
   };
-  function infoReady() {
-    infoPending = false;
-    if (!older.disabled) watchReply(null);
+  // Attachments and context can also be retried separately, in either order.
+  function startInfo() {
+    pendingInfo++;
+    return () => {
+      pendingInfo--;
+      if (!pendingInfo && !older.disabled) watchReply(null);
+    };
   }
-  return {thread, readReplies, holdReply, infoReady};
+  return {thread, readReplies, holdReply, startInfo};
 }
 // A post, its parent, and the evidence used before recording a review must
 // identify the exact room and message requested, including after a link change.
@@ -2390,6 +2397,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       detail: true, render: reply => detailReply(reply, access, info, false)});
     if (replies) {
       access.holdReply = replies.holdReply;
+      access.startInfo = replies.startInfo;
       content.replaceChildren(original, replies.thread);
       const jump = $("detail-replies");
       jump.hidden = false;
@@ -2408,8 +2416,7 @@ async function openDetail(row, {expandOriginal = false, fromEvidence = false, hi
       focusSearchTarget(position);
     } else if (selected && !match && !focusAttachments) selected.scrollIntoView({block: "nearest"});
     await Promise.all([replies?.readReplies(null, opening),
-      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, {...access, focusAttachments})
-        .finally(replies?.infoReady)]);
+      showMessageInfo(selected ? row : source, request, true, isOcrHit(match) ? match : null, {...access, focusAttachments})]);
     return current();
   } catch (error) {
     if (current()) content.replaceChildren(readProblem("投稿を取得できませんでした。", error, () => current() &&
@@ -2475,6 +2482,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     const focus = document.activeElement, top = detail.scrollTop;
     const follow = () => (hit || fromCard || continuing) && focus === document.activeElement && Math.abs(detail.scrollTop - top) < 2;
     let restoreReply;
+    const finish = access?.startInfo?.();
     try {
       const empty = !cursor && !hit && Array.isArray(row.attachments) && !row.attachments.length;
       const page = empty ? {items: []} : await read("attachments", {project: source, message: row.message_id, cursor});
@@ -2534,6 +2542,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
     } finally {
       more.disabled = false;
       restoreReply?.();
+      finish?.();
     }
   };
   // The timeline, thread and evidence normally include the same scoped context.
@@ -2544,6 +2553,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       return;
     }
     const target = el("div"); info.append(target);
+    const finish = access?.startInfo?.();
     let restoreReply;
     try {
       const original = await readEvidence(source, row.message_id, read);
@@ -2557,6 +2567,7 @@ async function showMessageInfo(row, request, withContext = true, hit = null, acc
       target.replaceChildren(readProblem(`${label}の背景情報を取得できませんでした。`, error, () => {target.remove(); return readContext();}));
     } finally {
       restoreReply?.();
+      finish?.();
     }
   };
   const jump = access?.focusAttachments && !hit && document.activeElement === $("close-detail") && detail.scrollTop < 2;
