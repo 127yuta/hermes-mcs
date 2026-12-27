@@ -4,15 +4,40 @@ from __future__ import annotations
 import json
 import re
 
-from homecare_records import InvalidFields
+from homecare_records import InvalidFields, calendar_date
 from homecare_store import Conflict
 
 _KEY = re.compile(r"[0-9a-f]{64}")
 _EDITIONS = {"techo": ("02", "03", "04", "05", "06", "07", "08"), "rx": ("11",)}
 
 
-def prescription_fields(read):
-    """Only the server's verified Read supplies provenance. Pre-provenance Reads have no edition."""
+def check_issue_date(issued_on, dispensed_on):
+    """処方の交付日は、同じ資料の調剤日まで。交付日の必須・実在日は処方の通常検査で確かめる。"""
+    if dispensed_on is not None and (not calendar_date(dispensed_on) or issued_on > dispensed_on):
+        raise InvalidFields(["issued_on"])
+
+
+def _issue_basis(read, issued_on):
+    """日付が一致しただけでは、手帳の調剤日を使う操作をしたとはみなさない。"""
+    kind, dispensed = read.get("source_kind"), read["dispensed_on"]
+    same = read.get("use_dispensed_on", False)
+    if type(same) is not bool or same and (kind != "techo" or issued_on != dispensed):
+        raise InvalidFields(["issued_on"])
+    check_issue_date(issued_on, dispensed)
+    if kind == "techo":
+        if not dispensed:
+            raise InvalidFields(["read"])
+        return "same_as_dispensed" if same else "manual"
+    if kind == "rx":
+        original = read.get("source_issued_on")
+        if not calendar_date(original) or dispensed is not None:
+            raise InvalidFields(["read"])
+        return "rx_51" if issued_on == original else "corrected"
+    return None
+
+
+def source_fields(read):
+    """処方と調剤資料で共通の読取元。由来を記録していなかった旧行の形式と版は補わない。"""
     kind, edition = read.get("source_kind"), read.get("source_version")
     key, version, legacy = read.get("read_key"), read.get("read_key_version"), read.get("legacy_read_key")
     if ((kind, edition) != (None, None) and (not isinstance(kind, str) or edition not in _EDITIONS.get(kind, ()))
@@ -21,8 +46,14 @@ def prescription_fields(read):
                 kind != "rx" or type(version) is not int or version != 2
                 or not isinstance(legacy, str) or not _KEY.fullmatch(legacy))):
         raise InvalidFields(["read"])
-    return {"read_source_kind": kind, "read_source_version": edition, "dispensed_on": read["dispensed_on"],
+    return {"read_source_kind": kind, "read_source_version": edition,
             "read_key": key, "read_key_version": version, "legacy_read_key": legacy}
+
+
+def prescription_fields(read, issued_on):
+    """処方を登録する場合だけ、確認した交付日と原本を照合する。"""
+    return {**source_fields(read), "dispensed_on": read["dispensed_on"],
+            "issued_on_basis": _issue_basis(read, issued_on)}
 
 
 def _matches(db, requested):

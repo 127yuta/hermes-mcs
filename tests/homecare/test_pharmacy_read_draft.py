@@ -412,9 +412,12 @@ def test_a_quantity_in_another_unit_is_flagged():
     assert (item["record"]["lines"][0]["days"], item["record"]["lines"][0]["times"]) == (None, None)
 
 
-def test_the_issue_date_starts_as_the_dispensing_date():
-    item = one(example())
-    assert item["record"]["issued_on"] == item["dispensed_on"] == "2024-12-01"
+@pytest.mark.parametrize("given, dispensed", [
+    ("R061201", "2024-12-01"), ("H310430", "2019-04-30"), ("R010501", "2019-05-01")])
+def test_the_notebook_has_no_issue_date_even_after_era_conversion(given, dispensed):
+    item = one(example(date=given))
+    # 手帳の 5 は調剤日。原本を見て選ぶまで、同じ日でも交付日を決められない。
+    assert item["record"]["issued_on"] == "" and item["dispensed_on"] == dispensed
     assert "dispensed_on" not in item["record"]
 
 

@@ -714,8 +714,9 @@ def _responses(db, patient_id, completed, result, prescribers):
         elif record is not None:
             reads.append(entry.read)
             draft["voided_before"] = entry.key in voided
-            draft["duplicate"] = prescriptions.duplicate(db, patient_id, record["institution"], record["department"],
-                                                         record["issued_on"], record["lines"])
+            if record["issued_on"]:
+                draft["duplicate"] = prescriptions.duplicate(
+                    db, patient_id, record["institution"], record["department"], record["issued_on"], record["lines"])
         drafts.append(draft)
     result.update(reason="complete", prescription_count=len(drafts), rp_count=sum(d["rp_count"] for d in drafts),
                   line_count=sum(d["line_count"] for d in drafts), drafts=drafts)

@@ -249,14 +249,19 @@ def test_the_corrections_keep_their_rows_and_gain_an_empty_count(tmp_path):
     before = kit.through(pharmacy, "supply_adjustment_observations", tmp_path / "before", before=True)
     with closing(homecare_store.connect(path, [core, before])) as db:
         actor, pid = _staff_and_patient(db, REGISTRY)
-        rx = prescriptions.create(db, {"patient_id": pid, "issued_on": "2026-01-05", "institution": "合成医院",
-                                       "lines": [line("合成薬", days=14, started_on="2026-01-05")]}, actor=actor)
+        # Build the source with the columns of 0050, before the issue-date basis introduced in 0076.
+        with homecare_store.transaction(db):
+            rx_id = kit.old_row(db, "pharmacy_prescriptions", patient_id=pid, issued_on="2026-01-05",
+                                institution="合成医院", entry_method="manual")
+            db.execute("INSERT INTO pharmacy_prescription_lines"
+                       "(prescription_id,position,rp_no,line_kind,drug_name,days,started_on,ended_on)"
+                       " VALUES(?,1,1,'regular','合成薬',14,'2026-01-05','2026-01-18')", (rx_id,))
         visit = kit.visits.create(db, REGISTRY, {"patient_id": pid, "staff_id": actor, "kind": "pharmacy.home_visit",
                                                  "visit_date": "2026-01-05", "status": "done"}, actor=actor)
         count = kit.old_row(db, "pharmacy_supply_observations", patient_id=pid, visit_id=visit["visit_id"],
-                            basis_prescription_id=rx["prescription_id"], basis_version=1, remaining_days=7,
+                            basis_prescription_id=rx_id, basis_version=1, remaining_days=7,
                             includes_visit_day=1, covers="previous", recorded_by=actor)
-        common = {"patient_id": pid, "reason": "合成", "basis_prescription_id": rx["prescription_id"], "created_by": actor}
+        common = {"patient_id": pid, "reason": "合成", "basis_prescription_id": rx_id, "created_by": actor}
         live = kit.old_row(db, table, kind="next", adjusted_on="2026-01-20", **common)
         kit.old_row(db, table, kind="runout", adjusted_on="2026-01-18", cancelled_at=2, cancelled_by=actor, version=2, **common)
         db.commit()
@@ -265,6 +270,10 @@ def test_the_corrections_keep_their_rows_and_gain_an_empty_count(tmp_path):
             closing(homecare_store.connect(tmp_path / "fresh.db", REGISTRY.modules)) as fresh:
         assert len(old) == 2 and _rows(db, table) == [row + (None, None) for row in old]
         assert len(counts) == 1 and _rows(db, "pharmacy_supply_observations") == counts
+        previous = prescriptions.prescription(db, rx_id)
+        assert previous.get("issued_on_basis") is None
+        assert previous["issued_on"] == "2026-01-05"
+        assert [(row["drug_name"], row["days"]) for row in previous["lines"]] == [("合成薬", 14)]
         assert not db.execute("PRAGMA foreign_key_check").fetchall()
         assert contract.schema_dump(db) == contract.schema_dump(fresh)
         # 記録の番号と版はそろって入り、ない記録は指せない。

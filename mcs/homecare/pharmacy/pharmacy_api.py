@@ -1528,11 +1528,21 @@ def _register_prescription(db, body, ctx, sample):
         return _prescription_result(db, record)
 
 
+def _use_dispensed_on(body):
+    """同日ボタンの操作だけを受け取る。交付日の由来は原本と入力からサーバーが決める。"""
+    same = body.get("use_dispensed_on", False)
+    if "issued_on_basis" in body or type(same) is not bool or same and body.get("read") is None:
+        raise InvalidFields(["issued_on"])
+    return same
+
+
 def _verified_read(db, body, values, ctx):
+    same = _use_dispensed_on(body)
     read = body.get("read")
     if read is None:
         return None
-    return read_session.verify(db, ctx.registry, read, values, staff_id=ctx.staff_id, allowed=ctx.allowed)
+    verified = read_session.verify(db, ctx.registry, read, values, staff_id=ctx.staff_id, allowed=ctx.allowed)
+    return {**verified, "use_dispensed_on": same}
 
 
 def _write_prescription_preview(db, body, op, ctx):
@@ -1558,7 +1568,8 @@ def _write_prescription_preview(db, body, op, ctx):
     shown = {} if read is None else {"duplicate": draft["duplicate"],
                                      "remember": read_mappings.upcoming(db, read["remember"])}
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
-            "header": {field: draft[field] for field in prescriptions.HEADER_FIELDS}, "digest": draft["digest"],
+            "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
+                       if field in draft}, "digest": draft["digest"],
             "rp_numbers": draft["rp_numbers"], "unverified_products": draft["unverified_products"],
             "expected_next": None if draft["prescription_kind"] == "temporary"
             else pharmacy_expected.expected_after(draft["lines"], draft["issued_on"]),
@@ -1578,6 +1589,7 @@ def _prescription_review(body):
 def _write_prescription_update(db, body, op, ctx):
     if "read" in body:
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
+    _use_dispensed_on(body)
     with transaction(db):
         before = prescriptions.prescription(db, _id(body.get("id")))
         record = prescriptions.update_tx(db, before["prescription_id"], body.get("values"),

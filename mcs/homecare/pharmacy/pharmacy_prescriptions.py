@@ -256,28 +256,31 @@ def _draft_comparison(db, prescription_id, row, lines, prep):
     return source_id, selection
 
 
-def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None):
+def _review_digest(prescription_id, copied_from, row, lines, prep, selection, read=None, *, before=None):
     """Bind the normalized draft and the products still needing manual verification to one review.
 
-    ``read`` is the reviewed conditions of a registration from a medication-notebook code (#1429), with the
-    duplicate warning shown; a draft without one keeps the digest it always had."""
+    Include the origin and the duplicate warning for a new read. Corrections also bind the previous dates
+    and their provenance, without copying source fields into editable values."""
     previous = selection["previous"]
     partner = [previous["prescription_id"], previous["version"]] if previous else None
     reviewed = [prescription_id, copied_from, row, lines, prep, selection["state"], partner,
                 selection["differences"], selection["unchosen"]]
     if read is not None:
         reviewed.append(read)
+    elif before is not None:
+        reviewed.append({key: before.get(key) for key in ("issued_on", "issued_on_basis", "dispensed_on",
+                                                          "read_source_kind", "read_source_version")})
     return hashlib.sha256(json.dumps(reviewed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep, read=None):
+def _review_draft(db, expected, prescription_id, copied_from, row, lines, prep, read=None, *, before=None):
     if expected is UNREVIEWED:
         if read is not None:
             # 読み取りからの登録は、確かめた条件と重複の知らせを必ず確認の digest で受ける。
             raise InvalidFields(["expected_digest"])
         return
     _, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-    if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection, read):
+    if expected != _review_digest(prescription_id, copied_from, row, lines, prep, selection, read, before=before):
         raise InvalidFields(["expected_digest"])
 
 
@@ -310,9 +313,10 @@ def _read_terms(db, read, row, lines):
     """確かめた読み取りの条件に、いまの重複の知らせを足す（確認と登録で同じ値）。"""
     if read is None:
         return None, None, None
-    fields = read_sources.prescription_fields(read)
+    fields = read_sources.prescription_fields(read, row["issued_on"])
     found = duplicate(db, row["patient_id"], row["institution"], row["department"], row["issued_on"], lines)
-    return {**read["terms"], "origin": fields, "duplicate": found}, found, fields
+    return {**read["terms"], "origin": fields, "source_issued_on": read.get("source_issued_on"),
+            "duplicate": found}, found, fields
 
 
 def _review_patient(db, patient_id, expected_patient_version, expected_allergies_digest):
@@ -411,6 +415,8 @@ def create_tx(db, values, *, actor, expected_source_version=None, expected_patie
     if fields is not None:
         read_source_id = read_sources.acquire_tx(db, row["patient_id"], fields, now=now)
         row.update(fields)
+    else:
+        row["issued_on_basis"] = "manual"
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     prescription_id = db.execute(
         f"INSERT INTO pharmacy_prescriptions({','.join(row)},source_id,copied_from,created_at,updated_at) VALUES"
@@ -445,7 +451,7 @@ def update_tx(db, prescription_id, values, *, expected_version, actor,
     before = _reviewed_prescription(db, prescription_id, expected_version, expected_patient_id, expected_patient_version,
                                     expected_allergies_digest=expected_allergies_digest)
     row, lines, prep = _clean_correction(db, before, values)
-    _review_draft(db, expected_digest, prescription_id, None, row, lines, prep)
+    _review_draft(db, expected_digest, prescription_id, None, row, lines, prep, before=before)
     source_id = sources.link_or_create_tx(db, row["institution"], row["department"])
     db.execute(f"UPDATE pharmacy_prescriptions SET {','.join(f'{field}=?' for field in row)},source_id=?,"
                "version=version+1,updated_at=? WHERE prescription_id=? AND version=?",
@@ -652,6 +658,11 @@ def _clean_correction(db, before, values):
     """Only a correction with explicit rows can transfer their one-pack marks."""
     _check_carry_over(before, values)
     row, lines, prep = _clean(db, {field: before[field] for field in FIELDS} | values)
+    read_sources.check_issue_date(row["issued_on"], before.get("dispensed_on"))
+    if row["issued_on"] != before["issued_on"]:
+        row["issued_on_basis"] = "corrected"
+    elif "issued_on_basis" in before:
+        row["issued_on_basis"] = before["issued_on_basis"]
     if "lines" not in values and _pack_members(prep["prep_groups"]) != _pack_members(before["prep_groups"]):
         raise ValueError("stale_client")
     return row, lines, prep
@@ -717,8 +728,10 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
     copied_from = _check_copy_source(db, row["patient_id"], values, expected_source_version=expected_source_version,
                                      expected_previous_key=expected_previous_key)
     source_id, selection = _draft_comparison(db, prescription_id, row, lines, prep)
-    terms, found, _ = _read_terms(db, read, row, lines)
-    digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection, terms)
+    terms, found, fields = _read_terms(db, read, row, lines)
+    digest = _review_digest(prescription_id, copied_from, row, lines, prep, selection, terms, before=before)
+    if before is None:
+        row["issued_on_basis"] = fields["issued_on_basis"] if fields is not None else "manual"
     return {**row, "prescription_id": prescription_id, "source_id": source_id, "lines": lines,
             "prep_groups": prep["prep_groups"], "mixes": prep["mixes"], "unverified_products": prep["unverified_products"],
             "rp_numbers": rp.rp_numbers(lines), "digest": digest, "selection": selection, "duplicate": found}

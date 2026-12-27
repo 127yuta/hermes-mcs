@@ -131,7 +131,8 @@ def _values(pid):
 
 
 def _paper(key, legacy=None):
-    held = {"read_key": key, "dispensed_on": None, "terms": {}, "source_kind": "rx", "source_version": "11"}
+    held = {"read_key": key, "dispensed_on": None, "terms": {}, "source_kind": "rx", "source_version": "11",
+            "source_issued_on": origin.ISSUED}
     if legacy is not None:
         held.update(read_key_version=2, legacy_read_key=legacy)
     return held
@@ -224,6 +225,12 @@ def test_verified_origin_is_bound_to_review_and_only_public_fields_are_replayed(
         for name in (*ADDED, "read_key", "read_source_id", "dispensed_on"):
             with pytest.raises(InvalidFields):
                 prescriptions.draft(db, {**values, name: None}, read=held)
+        # 同じ日へ訂正しても、紙の 51 が違えば同じ確認として扱わない。
+        corrected = {**values, "issued_on": "2026-12-15"}
+        first = prescriptions.draft(db, corrected, read=held)
+        other = prescriptions.draft(db, corrected, read={**held, "source_issued_on": "2026-12-16"})
+        assert first["issued_on_basis"] == other["issued_on_basis"] == "corrected"
+        assert first["digest"] != other["digest"]
         digest = prescriptions.draft(db, values, read=held)["digest"]
         with pytest.raises(InvalidFields) as refused, store.transaction(db):
             prescriptions.create_tx(db, values, actor=actor, read=_paper("a" * 64, "b" * 64), expected_digest=digest)
@@ -243,10 +250,11 @@ def test_verified_origin_is_bound_to_review_and_only_public_fields_are_replayed(
         record = first["record"]
         rid = record["prescription_id"]
         assert record["read_source_kind"] == "rx" and record["read_source_version"] == "11"
-        assert record["dispensed_on"] is None
+        assert record["dispensed_on"] is None and record["issued_on_basis"] == "rx_51"
         assert prescriptions.for_ids(db, [rid])[rid] == record
         edited = prescriptions.update(db, rid, {"note": "合成の訂正"}, actor=actor, expected_version=1)
         assert edited["read_source_kind"] == "rx" and edited["read_source_version"] == "11"
+        assert edited["issued_on_basis"] == "rx_51"
         assert dispensing.content_digest(edited) == dispensing.content_digest(record)
         prescriptions.void(db, rid, "entry_error", "", expected_version=2, actor=actor)
         restored = prescriptions.restore(db, rid, "合成の理由", expected_version=3, actor=actor)
@@ -279,14 +287,29 @@ def test_failure_after_acquisition_or_audit_leaves_nothing_and_is_not_a_duplicat
         assert _create(db, actor, pid, _paper(PAPER))["version"] == 1
 
 
+def test_an_unknown_legacy_date_basis_stays_unknown_until_the_date_is_corrected(tmp_path):
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor, pid = staff_and_patient(db)
+        old = _create(db, actor, pid, {"read_key": PAPER, "dispensed_on": None, "terms": {}})
+        rid = old["prescription_id"]
+        edited = prescriptions.update(db, rid, {"note": "合成"}, actor=actor, expected_version=1)
+        assert "issued_on_basis" not in old and "issued_on_basis" not in edited
+        fixed = prescriptions.update(db, rid, {"issued_on": "2026-12-16"}, actor=actor, expected_version=2)
+        assert fixed["issued_on_basis"] == "corrected" and "read_source_kind" not in fixed
+
+
 def test_origin_constraints_cover_edition_date_key_and_patient_binding(tmp_path):
     with closing(connect(tmp_path / "homecare.db")) as db:
         actor, pid = staff_and_patient(db)
         other = patient(db, actor)["patient_id"]
         held = {"terms": {}, "source_kind": "techo", "source_version": "08",
                 "dispensed_on": origin.DISPENSED, "read_key": BOOK}
+        assert sources.source_fields({"source_kind": "techo", "source_version": "08", "read_key": BOOK}) == {
+            "read_source_kind": "techo", "read_source_version": "08", "read_key": BOOK,
+            "read_key_version": None, "legacy_read_key": None}
         record = _create(db, actor, pid, held)
         assert record["dispensed_on"] == origin.DISPENSED and record["issued_on"] == origin.ISSUED
+        assert record["issued_on_basis"] == "manual"
         assert record["read_source_kind"] == "techo" and record["read_source_version"] == "08"
         for extra in ({"read_source_kind": "other", "read_source_version": "08"},
                       {"read_source_kind": "rx", "read_source_version": "08"}, {"read_source_version": "11"},

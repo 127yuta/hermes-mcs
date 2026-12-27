@@ -18,7 +18,7 @@
       {
         "read_id": "SyntheticRead000000000000000001",
         "record": {
-          "issued_on": "2024-12-01",
+          "issued_on": "",
           "prescription_kind": "",
           "institution": "合成医療法人 合成病院",
           "department": "内科",

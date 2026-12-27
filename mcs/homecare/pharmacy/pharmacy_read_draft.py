@@ -340,8 +340,8 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=
                           "days": quantity if quantity_field == "days" else None,
                           "times": quantity if quantity_field == "times" else None,
                           "comment": comment})
-    # 交付日はコードに無い（#1429）。調剤した日を初期値に置き、画面が処方日のそばでそのことを知らせる。
-    record = {"issued_on": rx["dispensed_on"], "prescription_kind": "",
+    # 手帳の 5 は調剤日だけを表す。紙の処方箋は呼出元で 51 の交付日を入れる。
+    record = {"issued_on": "", "prescription_kind": "",
               "institution": (rx["institution"] or {}).get("name") or "",
               "department": rx["department"] or "", "prescriber": rx["prescriber"] or "",
               "lines": lines, "product_units": units}

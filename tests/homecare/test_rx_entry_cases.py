@@ -133,7 +133,7 @@ def _read_same_day(desk, name, member):
     values = {k: record[k] for k in ("institution", "department", "prescriber", "lines")}
     # 別紙で同日と確認して明示する。旧画面の初期値に依存しない。
     assert CASES[name]["expected"]["issued_on_basis"] == "same_as_dispensed"
-    assert draft["dispensed_on"] == "2026-12-20"
+    assert draft["dispensed_on"] == "2026-12-20" and record["issued_on"] == ""
     values.update(patient_id=desk["patient"], issued_on=draft["dispensed_on"], received_at="2026-12-20T10:15")
     lines = values["lines"]
     if name == "B":
@@ -151,7 +151,8 @@ def _read_same_day(desk, name, member):
             row["mix_no"] = 1
         values.update(prep_groups=[{"group_no": 1, "kind": "one_pack", "positions": [1]}],
                       mixes=[{"mix_no": 1, "rp_no": 30, "ratio_text": "1:1"}])
-    return {"values": values, "read": {"id": draft["read_id"], "row_ids": list(range(1, len(lines) + 1)), "excluded": []}}
+    return {"values": values, "use_dispensed_on": True,
+            "read": {"id": draft["read_id"], "row_ids": list(range(1, len(lines) + 1)), "excluded": []}}
 
 
 def _manual_or_previous(desk, name, member):
@@ -182,6 +183,7 @@ def test_same_day_manual_and_previous_register_the_expected_prescription_once(co
     previous = request["values"].get("copied_from")
     assert count(desk) == int(previous is not None) and count(desk, "pharmacy_dispensing_orders") == 0
     shown = write(desk, "prescription.preview", request, member=member)
+    assert shown["header"]["issued_on_basis"] == expected["issued_on_basis"]
     _assert_oral(expected, shown)
     assert count(desk) == int(previous is not None) and count(desk, "pharmacy_dispensing_orders") == 0
     body = dict(request, expected_digest=shown["digest"], request_key=key())
@@ -196,7 +198,7 @@ def test_same_day_manual_and_previous_register_the_expected_prescription_once(co
         assert record["period_confirmed_at"] is record["period_confirmed_by"] is None
         for field in ("issued_on", "received_at", "institution", "department", "prescriber"):
             assert record[field] == ORAL[field]
-        for field in ("entry_method", "dispensed_on"):
+        for field in ("entry_method", "dispensed_on", "issued_on_basis"):
             assert record[field] == expected[field]
     if previous:
         original = prescriptions.prescription(desk["db"], previous)
@@ -268,12 +270,14 @@ def test_j_corrects_an_existing_record_without_another_order(counter, monkeypatc
     assert case["edit"] == ["issued_on"] and expected["issued_on_basis"] == "corrected"
     edit = {"id": rx_id, "expected_version": before["version"], "values": {"issued_on": expected["issued_on"]}}
     preview = write(counter, "prescription.preview", edit, member=member)
+    assert preview["header"]["issued_on_basis"] == expected["issued_on_basis"]
     assert prescriptions.prescription(counter["db"], rx_id)["issued_on"] == before["issued_on"]
     amended = write(counter, "prescription.update", dict(edit, expected_digest=preview["digest"]), member=member)
     stored = prescriptions.prescription(counter["db"], rx_id)
     for row in (amended["record"], stored):
         assert row["prescription_id"] == rx_id and row["version"] == before["version"] + changes["version_delta"]
         assert row["issued_on"] == expected["issued_on"] and row["received_at"] == previous["received_at"]
+        assert row["issued_on_basis"] == expected["issued_on_basis"]
         assert row["entry_method"] == before["entry_method"] == expected["entry_method"]
         assert row["dispensed_on"] == expected["dispensed_on"] is None
         _assert_oral(expected, row)

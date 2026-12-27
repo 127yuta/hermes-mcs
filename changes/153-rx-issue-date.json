@@ -1,0 +1,16 @@
+{
+  "category": "fixed",
+  "title": "お薬手帳の調剤日と処方箋の交付日を分けました",
+  "summary": "お薬手帳を読み取ると、交付日を入れる前に登録済みの処方を確認できます。新しい処方として入力する場合は、原本の交付日を入力してください。同じ日なら「調剤日を使う」ボタンで指定できます。",
+  "upgrade": "更新前に在宅業務の台帳と添付を一緒に退避してください。従来の記録で交付日をどう決めたか分からない場合は、由来を補いません。",
+  "details": [
+    "処方箋のコードに交付日があるときは、その日付を表示します。",
+    "同じ日を手入力した場合と、調剤日を使う操作をした場合を区別して保存します。日付を訂正しても元の調剤日は変わりません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "tests/homecare/test_pharmacy_read_register.py",
+    "#1608"
+  ]
+}

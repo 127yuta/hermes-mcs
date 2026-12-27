@@ -353,7 +353,9 @@ def test_one_normal_review_per_prescription_and_saved_history(counter, name):
     for index, draft in enumerate(answer["drafts"], 1):
         record = draft["record"]
         values = {k: record[k] for k in ("institution", "department", "prescriber", "lines")}
-        # 交付日は別の合成原本で確認して手入力。手帳の旧初期値（調剤日）はQ09で空欄になる。
+        # 手帳の5から交付日は決めず、別の合成原本で確認して手入力。紙は51で初期化済み。
+        assert record["issued_on"] == ("" if case.format == "techo" else origin.ISSUED)
+        basis = "manual" if case.format == "techo" else "rx_51"
         values.update(patient_id=counter["patient"], issued_on=origin.ISSUED)
         read = {"id": draft["read_id"], "row_ids": list(range(1, len(record["lines"]) + 1)), "excluded": []}
         before = db.total_changes
@@ -381,6 +383,8 @@ def test_one_normal_review_per_prescription_and_saved_history(counter, name):
         reopened, = history["items"]
         visible.extend([shown, saved, history])
         assert reopened["entry_method"] == "read"
+        for stage in (shown["header"], saved["record"], reopened):
+            assert stage["issued_on_basis"] == basis
         assert reopened["read_source_kind"] == case.format and reopened["read_source_version"] == case.version
         assert reopened["issued_on"] == origin.ISSUED
         assert reopened["dispensed_on"] == (origin.DISPENSED if case.format == "techo" else None)
