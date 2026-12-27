@@ -67,5 +67,94 @@ async function distinguishPatientsAndDeadlines() {
   assert.equal(picked[0].patient, 2);
   assert.equal(picked[0].detail, 9);
 }
+async function positionInReview(mode) {
+  const h = rxWorkspaceHarness({pharmacist: true}), wide = h.model.officeWide;
+  h.model.officeWide = true;
+  const view = sandbox.myInterventions(summary.end), elsewhere = sandbox.el("button", "別の作業");
+  document.body.append(view, elsewhere);
+  try {
+    const panel = view.querySelector("details");
+    panel.open = true;
+    panel.ontoggle();
+    const current = panel.querySelector("form"), queries = [];
+    let release, failure = null;
+    h.answers[route] = p => {
+      queries.push(p);
+      const page = {...data, total: 21, count: 21, counts: {...data.counts, assessed: 21}, offset: p.offset || 0,
+        more: !p.offset, items: p.offset ? [row] : Array.from({length: 20}, (_, i) => ({...row, round_id: 100 + i}))};
+      if (failure === "delay") return new Promise(resolve => {release = () => resolve(page);});
+      if (failure === "wrong-version") return {...page, revision: 24,
+        detail: {...row, name: "別版の患者", reasons: [], history: [], goals: []}};
+      if (failure) throw Object.assign(new Error(), failure);
+      return p.detail ? {...page, detail: {...row, reasons: [], history: [], goals: []}} : page;
+    };
+    const press = node => {node.focus(); return node.onclick();};
+    const submit = form => {form.querySelector("button").focus(); return form.onsubmit({preventDefault() {}});};
+    if (mode === "date") {
+      failure = "delay";
+      const pending = submit(current);
+      const date = current.querySelector('[name="to"]');
+      date.focus();
+      release();
+      await pending;
+      assert.ok(!current.hidden && document.activeElement === date);
+      return;
+    }
+    await submit(current);
+    const filter = panel.querySelector(".round-filter").querySelector("form");
+    filter.querySelector('[name="filter"]').value = "assessed";
+    await submit(filter);
+    if (mode === "focus") assert.match(content(document.activeElement), /絞り込み結果[\s\S]*21回のうち 1〜20回目/);
+    if (mode === "moved" || mode === "period") {
+      failure = "delay";
+      const pending = press(button(panel, "次の20回"));
+      if (mode === "moved") elsewhere.focus();
+      else press(button(panel, "実施期間・基準日を変更"));
+      release();
+      await pending;
+      if (mode === "moved") assert.ok(document.activeElement === elsewhere);
+      else {
+        assert.equal(current.hidden, false);
+        assert.ok(document.activeElement === current.querySelector("input"));
+        assert.equal(panel.querySelector(".round-item"), null);
+      }
+      return;
+    }
+    await press(button(panel, "次の20回"));
+    if (mode === "focus") assert.match(content(document.activeElement), /21〜21回目/);
+    else failure = {offline: {code: "connection_failed"}, changed: {code: "version_conflict", status: 409},
+      forbidden: {status: 403}, "wrong-version": "wrong-version"}[mode];
+    await press(panel.querySelector(".round-item"));
+    if (failure) {
+      const retry = button(panel, "もう一度読み込む");
+      assert.ok(document.activeElement === retry);
+      assert.doesNotMatch(content(panel), /合成 患者|別版の患者/);
+      failure = null;
+      await press(retry);
+      await settle();
+      const request = queries.at(-1);
+      assert.equal(request.filter, "assessed");
+      if (mode !== "offline") {
+        for (const key of ["patient", "detail", "revision", "offset"]) assert.equal(request[key], undefined);
+        return;
+      }
+      assert.equal(request.patient, 1);
+      assert.equal(request.detail, 8);
+      assert.equal(request.revision, 23);
+      assert.equal(request.offset, 20);
+    }
+    await press(button(panel, "絞り込んだ一覧に戻る"));
+    assert.ok(document.activeElement === panel.querySelector(".round-item"));
+    assert.equal(queries.at(-1).offset, 20);
+    assert.equal(panel.querySelector('[name="filter"]').value, "assessed");
+  } finally {
+    view.remove(); elsewhere.remove(); h.model.officeWide = wide; h.restore();
+    assert.deepEqual(h.posts, []);
+  }
+}
 module.exports = [whenPharmacy(collected("1598 separates aggregate, named review and staff change", individualReview)),
   whenPharmacy(collected("1598 same name, distinct IDs, pending deadlines and closures", distinguishPatientsAndDeadlines))];
+for (const mode of ["focus", "moved", "period", "date", "offline", "changed", "forbidden", "wrong-version"]) {
+  module.exports.push(whenPharmacy(collected("1598 絞り込んだ介入のページと移動先を区別する " + mode,
+    () => positionInReview(mode))));
+}
