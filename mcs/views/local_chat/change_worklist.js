@@ -310,7 +310,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       else for (const action of box.querySelectorAll(".change-action")) action.verified = false;
     } else if (box.isConnected && date && !screenSignal?.aborted) {
       // Do not link a revised deadline to a button bound to an earlier entry of the same thread.
-      return load(siteToday(), false, contacts?.reread());
+      return load(siteToday(), false, contacts?.reread({verify: true}));
     }
   }
   document.addEventListener?.("visibilitychange", visible);
