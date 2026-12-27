@@ -1089,6 +1089,11 @@ async function showProfessionalDirectory() {
     const list = el("div", null, "staff-rows");
     const more = el("button", "続きを表示", "text-button", {type: "button"});
     const entries = data.items.map(row => ({row, keys: [row.organization, row.name, row.profession].map(directoryKey)}));
+    const types = new Map(), repeatedIds = new Set();
+    for (const {row} of entries) {
+      if (types.has(row.sender_id) && types.get(row.sender_id) !== row.sender_type) repeatedIds.add(row.sender_id);
+      types.set(row.sender_id, row.sender_type);
+    }
     const filter = () => {
       const key = directoryKey(search.value);
       const matches = key ? entries.filter(item => item.keys.some(value => value.includes(key))) : entries;
@@ -1107,7 +1112,8 @@ async function showProfessionalDirectory() {
           }
           const when = row.observed_at == null ? "投稿日時未取得" : "投稿 " + postTime(row.observed_at);
           const title = el("div", null, "professional-name", el("strong", row.name), chip(row.profession || "職種未取得"));
-          const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + "（" + row.sender_type + "）", "hc-quiet");
+          const kind = repeatedIds.has(row.sender_id) ? "（種別 " + row.sender_type + "）" : "";
+          const details = el("span", when + " ・ MCS送信者ID " + row.sender_id + kind, "hc-quiet");
           const item = el("li", null, "professional-entry", title, details);
           groups.get(row.organization).append(item);
           first ||= item;
