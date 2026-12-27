@@ -118,14 +118,14 @@ def unconsumed_arrival(db, project_id, message_ids, *, for_revival=False, record
         raise
 
 
-# SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
-# defer decoding progress until the notice is known to be relevant.
-_ORIGIN_FIELDS = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
-                  "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
-                  "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
-                  "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
-                  "typeof(progress)='text' AS progress_text,"
-                  "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
+def _origin_fields():
+    """Project bounded origin data and defer progress decoding until targets overlap."""
+    return ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
+            "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
+            "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
+            "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
+            "typeof(progress)='text' AS progress_text,"
+            "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
 
 
 def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_only=False):
@@ -141,7 +141,7 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
     # for the same message. A correction can have a separately recorded origin.
     unavailable = set()
     for row in db.execute(
-            f"SELECT {_ORIGIN_FIELDS} FROM notify_outbox "
+            f"SELECT {_origin_fields()} FROM notify_outbox "
             f"WHERE project_id=? AND {restriction}", (project_id,)):
         payload = _origin_payload(row)
         ids = _notice_targets(payload)
@@ -216,7 +216,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
     if recorded_origin is not None:
         match, params = " AND event_id=?", (project_id, recorded_origin["event_id"])
     for r in db.execute(
-            f"SELECT event_id,{_ORIGIN_FIELDS} FROM notify_outbox "
+            f"SELECT event_id,{_origin_fields()} FROM notify_outbox "
             "WHERE kind='new_messages' AND project_id=? "
             f"AND state IS NOT 'suppressed'{match} "
             "ORDER BY event_id DESC", params):
