@@ -10,6 +10,8 @@ import homecare_scope
 import homecare_stats
 from homecare_store import Conflict, read_snapshot
 from homecare_visits import site_today
+import pharmacy_change_reasons
+import pharmacy_goals
 import pharmacy_outcomes as outcomes
 import pharmacy_rounds as rounds
 from pharmacy_staff import require_pharmacist
@@ -31,9 +33,16 @@ def _period(params):
     return start, end, cutoff
 
 
-def _mine(db, allowed, actor, period):
+def _mine(db, allowed, actor, period, scope, focus=None):
     start, end, cutoff = period
-    clause, args = homecare_links.scope_clause(db, allowed, "r.patient_id")
+    patients = homecare_links.in_scope_patient_ids(db, allowed)
+    if scope != "all":
+        selected = homecare_scope.scope_patients(db, scope, actor=actor)
+        patients = selected if patients is None else patients & selected
+    clause, args = homecare_links.patients_clause(patients, "r.patient_id")
+    if focus:
+        clause += " AND r.round_id=? AND r.patient_id=?"
+        args = (*args, *focus)
     # Select the revision in force first. Filtering the performer before this point could
     # bring back an assignment that was explicitly handed to another pharmacist.
     result = {}
@@ -102,6 +111,49 @@ def _summary(rows, grouped, period):
     return {k: counts[k] for k in (*CATEGORIES, *DUE, *OUTSIDE, "partial", "planned", "closed_after", "after_period")}, items
 
 
+def _page(items, params):
+    category, reason = params.get("filter", ""), params.get("closure", "")
+    if category not in ("", *CATEGORIES, *DUE) or reason not in ("", *rounds.CLOSURES):
+        raise ValueError("bad_request")
+    selected = [r for r in items if (not category or category in (r["category"], r["due"]))
+                and (not reason or r["closure"] == reason)]
+    offset = 0 if "detail" in params else records.page_offset(params)
+    return selected[offset:offset + PAGE], len(selected), offset
+
+
+def _brief(row):
+    return {k: row[k] for k in ("round_id", "version", "inquiry_id", "inquiry_version", "patient_id", "name", "state",
+                                 "purpose", "implemented_on", "next_day", "closed_on", "closure", "category", "due", "after_period")}
+
+
+def _detail(db, ctx, row, events, cutoff):
+    patient = row["patient_id"]
+    source = db.execute("SELECT content,rationale,prescription_id,reflected_prescription_id FROM pharmacy_inquiries "
+                        "WHERE patient_id=? AND inquiry_id=? AND version=?",
+                        (patient, row["inquiry_id"], row["inquiry_version"])).fetchone()
+    if not source:
+        raise Conflict("version_conflict")
+    goals = []
+    for goal in pharmacy_goals.current(db, patient, ctx):
+        if goal["use_id"] not in row["use_ids"] or goal["wish"]["observed_on"] > cutoff:
+            continue
+        reports = [{k: r[k] for k in ("observed_on", "respondent", "respondent_name", "words", "author")}
+                   for r in goal["reports"] if r["observed_on"] <= cutoff]
+        goals.append(dict(use_id=goal["use_id"], goal=goal["goal"], quote=goal["wish"]["quote"],
+                          stated_on=goal["wish"]["observed_on"], reports=reports))
+    history, targets = [], set()
+    for event in events:
+        rx = event["prescription_id"]
+        version = event["target_version"] if rx == source["prescription_id"] else event["reflection_version"]
+        if rx and event["kind"] == "use":
+            targets.add((rx, version, event["position"]))
+        history.append(dict(event, prescription_version=version))
+    reasons = pharmacy_change_reasons.for_intervention(db, patient, row["inquiry_id"], targets)
+    reasons = [r for r in reasons if not r["stated_on"] or r["stated_on"] <= cutoff]
+    return dict(_brief(row), goals=goals, history=history, reasons=reasons, rationale=source["rationale"], proposal=source["content"],
+                reason=row["reason"], effective_on=row["effective_on"])
+
+
 def read(db, params, ctx):
     session = ctx.actor_context or {}
     actor = records.record_id(params.get("actor"))
@@ -110,13 +162,27 @@ def read(db, params, ctx):
     period = _period(params)
     with nullcontext() if db.in_transaction else read_snapshot(db):
         require_pharmacist(db, actor, ctx.registry)
-        rows = _mine(db, ctx.allowed, actor, period)
+        anonymous = params.get("aggregate") == "1" or not session.get("resident")
+        revision = None if anonymous else homecare_scope.ledger_version(db)
+        focus = None
+        if not anonymous:
+            if "revision" in params and str(params["revision"]) != str(revision):
+                raise Conflict("version_conflict")
+            if "detail" in params:
+                focus = records.record_id(params["detail"]), records.record_id(params.get("patient"))
+            if (focus or records.page_offset(params)) and "revision" not in params:
+                raise Conflict("version_conflict")
+        rows = _mine(db, ctx.allowed, actor, period, params.get("scope", "all"), focus)
         grouped = _events(db, rows, period[-1])
         counts, items = _summary(rows, grouped, period)
-        result = dict(start=period[0], end=period[1], as_of=period[2], total=len(items), counts=counts)
-        if params.get("aggregate") == "1" or not session.get("resident"):
-            return result
-        revision = homecare_scope.ledger_version(db)
-        if "revision" in params and str(params["revision"]) != str(revision):
-            raise Conflict("version_conflict")
-        return dict(result, actor=actor, revision=revision)
+        dates = dict(start=period[0], end=period[1], as_of=period[2])
+        if anonymous:
+            return dict(dates, total=len(items), counts=counts)
+        page, count, offset = _page(items, params)
+        if focus:
+            if not page:
+                raise Conflict("version_conflict")
+            detail = _detail(db, ctx, page[0], grouped[focus[0]], period[-1])
+            return dict(dates, actor=actor, revision=revision, detail=detail)
+        return dict(dates, actor=actor, revision=revision, count=count, offset=offset, more=count > offset + len(page),
+                    items=[_brief(r) for r in page], total=len(items), counts=counts)

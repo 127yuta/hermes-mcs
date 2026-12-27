@@ -1,0 +1,6 @@
+{
+  "category": "added",
+  "title": "介入ごとに本人の言葉と職員の評価を確認",
+  "summary": "自分の介入を評価や期限、追跡終了の理由で絞り込めます。本人の言葉と職員の評価は別々に時系列で並び、元の使用回・目標・処方変更の理由を確認できます。閲覧や絞り込みで評価や達成を記録しません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_round_summary.py", "mcs/views/local_chat/pharmacy_interventions.js"]
+}

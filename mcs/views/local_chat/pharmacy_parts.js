@@ -381,6 +381,12 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       const node = await render(reload, valid, summary, original);
       if (valid()) body.replaceChildren(node);
     } catch (error) {
+      // A nested original may already have closed itself on scope loss. Retire its enclosing
+      // summary as well, but never signal a replacement screen or a different operator.
+      if (panel.isConnected && same() && (patientScopeDenied(error) ||
+          ["version_conflict", "auth_required", "pharmacist_required", "actor_required"].includes(error?.code))) {
+        panel.onReferenceInvalid?.();
+      }
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
     }
   };
