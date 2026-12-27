@@ -633,6 +633,13 @@ async function loadModelPanel(panel, current) {
   }
 }
 
+function llmStatusPanel(current) {
+  return buildLlmStatusPanel(current, {
+    el, chip, postTime, acquisitionLabel, ageText, modelObservationPanel,
+    LLM_CLOUD_STATES, LLM_PROVIDERS, llmKeyControls, llmPolicySummary,
+  });
+}
+
 async function showLocalAI() {
   if (!localAIAllowed()) return showOffice({section: "settings"});
   const current = hcScreen();
