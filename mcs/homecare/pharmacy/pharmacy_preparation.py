@@ -44,17 +44,17 @@ def _stage(visit, papers, orders, phase):
         if visit["latest"] is None:
             return "no_record"
         return "import_unknown" if visit["latest"] == "import" else "receipt_unknown"
+    # A fax can be tied to the prescription rather than the appointment. A receipt
+    # recorded on another visit of the same patient is not evidence for this one.
+    received = papers | {order["prescription_id"] for order in orders if order["office_receipt"]}
+    if ordered - received:
+        return "no_receipt" if visit["no_receipt"] and not received else "receipt_unknown"
     # A recorded step describes the order alone. It cannot attest to receipt or delivery.
     pending = [order["step"] for order in orders if order["status"] == "open"]
     if pending:
         return min(pending, key=dispensing.STEPS.index)
     if any(not order["content_version"] for order in orders):
         return "unavailable"
-    # A fax can be tied to the prescription rather than the appointment. A receipt
-    # recorded on another visit of the same patient is not evidence for this one.
-    received = papers | {order["prescription_id"] for order in orders if order["office_receipt"]}
-    if ordered - received:
-        return "no_receipt" if visit["no_receipt"] and not received else "receipt_unknown"
     return {"blocked": "delivery_blocked", "open": "delivery", "done": "delivery_done"}.get(
         visit["delivery"], "delivery_unknown")
 
@@ -63,8 +63,10 @@ def _read(db, ids, progress, episodes):
     marks, args = in_values(ids)
     papers = defaultdict(set)
     for visit_id, rx in db.execute(
-            "SELECT v.visit_id,r.prescription_id FROM visits v CROSS JOIN pharmacy_rx_receipts r "
+            "SELECT v.visit_id,p.prescription_id FROM visits v CROSS JOIN pharmacy_rx_receipts r "
             "ON r.patient_id=v.patient_id AND r.visit_id=v.visit_id "
+            "LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=r.prescription_id "
+            "AND p.patient_id=v.patient_id AND p.voided_at IS NULL "
             f"WHERE v.visit_id IN ({marks}) AND r.cancelled_at IS NULL", args):
         papers[visit_id].add(rx)
     # Keep visits without episodes, including delivery-only appointments. These IDs stay server-side.
