@@ -130,7 +130,68 @@ async function withdrawPastReason() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function deniedImpact() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
+  document.body.append(panel);
+  try {
+    let invalid = 0, reject;
+    panel.onReferenceInvalid = () => invalid++;
+    h.answers[route] = {...data, earlier: false, items: [old]};
+    h.answers["hc/pharmacy/change-impact"] = () => new Promise((_ok, fail) => {reject = fail;});
+    const impact = () => panel.querySelectorAll("details").find(node => content(node).includes("処方の変更で見直す箇所"));
+    const denied = () => reject(Object.assign(new Error(), {code: "project_not_allowed"}));
+    await open(panel);
+    panel.querySelector(".rx-change-original").open = true;
+    const stale = open(impact());
+    await open(panel);
+    denied();
+    await stale;
+    assert.equal(invalid, 0);
+    assert.match(content(panel), /合成の理由で開始/);
+    const current = open(impact());
+    denied();
+    await current;
+    assert.equal(invalid, 1);
+    assert.equal(panel.open, false);
+    assert.doesNotMatch(content(panel), /合成医師|合成の理由|合成薬|変更理由を追加/);
+    assert.equal(panel.querySelector(".rx-change-original"), null);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
+async function applicationSite() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxChangeReasons(1, 2, 3, 1);
+  document.body.append(panel);
+  try {
+    const injection = {usage: "合成用法", route: "intravenous", administration: "合成指示", timings: [], per_day: 2};
+    assert.match(sandbox.rxReasonUsage(injection), /経路 .*投与方法 合成指示.*1日2回/);
+    assert.equal(sandbox.rxReasonUsage({...injection, unreadable_direction: true}), "用法を読み取れません");
+    const cream = text => ({drug_name: "合成軟膏", usage: "1日1回 塗布", line_kind: "topical", dosage: {amount: "10", unit: "g"},
+      direction: {form: "3", supplements: [{kind: "6", text}]}});
+    const before = {...past, line: cream("左上腕")}, after = {...selected, line: cream("右上腕")};
+    h.answers[route] = {...data, selected: after, items: [{...old, change_kind: "direction", pair: {before, after}}],
+      choices: [{...before, ...before.line}]};
+    await open(panel);
+    assert.match(content(panel.querySelector(".rx-change-directions")), /変更前.*部位 左上腕.*変更後.*部位 右上腕/s);
+    button(panel, "変更理由を追加").click();
+    await settle();
+    const form = panel.querySelector("form");
+    for (const [key, value] of Object.entries({change_kind: "direction", previous: "2:1:1",
+      reason_kind: "unknown", confirmation: "pending"})) form.querySelector('[name="' + key + '"]').value = value;
+    form.querySelector('[name="previous"]').onchange();
+    assert.match(content(form), /部位 左上腕/);
+    h.review(() => false);
+    await form.onsubmit({preventDefault() {}});
+    const review = Object.fromEntries(h.reviews[0].fields);
+    assert.match(review["変更前"], /部位 左上腕/);
+    assert.match(review["変更後"], /部位 右上腕/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1596 a denied impact retires its reason and original", deniedImpact)),
+  whenPharmacy(collected("1596 compare and review topical sites", applicationSite)),
   whenPharmacy(collected("1596 compare lines and return from the exact original", originalReturn)),
   whenPharmacy(collected("1596 withdraw only the selected historical reason", withdrawPastReason)),
   whenPharmacy(collected("1596 exact prior line, observation and quote", pastReason)),

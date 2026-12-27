@@ -490,3 +490,32 @@ def test_withdrawal_rechecks_both_prescriptions_for_wrong_patient(world):
     with pytest.raises(ValueError, match="not_found"):
         write("remove", id=created["reason_id"], expected_version=1, withdrawal="合成の訂正")
     assert db.total_changes == before
+
+
+def test_reason_comparison_keeps_sites_and_administration_for_each_edition(world):
+    db, actor, _, patient, _ = world
+
+    def cream(site):
+        return line("合成軟膏", form="3", unit="g", usage="合成の塗布指示", amount="10",
+                    supplements=[{"kind": "6", "text": site}])
+
+    injection = line("合成注", 2, form="5", unit="袋", route="intravenous", administration="合成指示", drug_code="690000002")
+    prior = prescriptions.create(db, dict(patient_id=patient, issued_on="2026-10-01",
+                                          lines=[cream("左上腕"), injection]), actor=actor)
+    current = prescriptions.create(db, dict(patient_id=patient, issued_on="2026-10-02", lines=[cream("右上腕")]), actor=actor)
+    read, write = _reason_api(db, actor, patient, current)
+    key = current["prescription_id"]
+    data = read(position=1, choices="1")
+    first, second = data["choices"]
+    assert first["direction"]["supplements"] == [{"kind": "6", "text": "左上腕"}]
+    assert (second["route"], second["administration"]) == ("intravenous", "合成指示")
+    assert data["selected"]["line"]["direction"]["supplements"] == [{"kind": "6", "text": "右上腕"}]
+    write(prescription_id=key, prescription_version=1, position=1, change_kind="direction",
+          previous_id=prior["prescription_id"], previous_version=1, previous_position=1,
+          reason_kind="unknown", confirmation="pending", expected_head=0)
+    pair = read(position=1)["items"][0]["pair"]
+    assert [pair[side]["line"]["direction"]["supplements"][0]["text"] for side in ("before", "after")] == ["左上腕", "右上腕"]
+    prescriptions.update(db, key, dict(lines=[cream("左上腕")], mixes=[], prep_groups=[]), expected_version=1, actor=actor)
+    old = read(version=2, position=1, choices="1")["choices"][0]
+    assert old["prescription_id"] == key and old["version"] == 1
+    assert old["direction"]["supplements"] == [{"kind": "6", "text": "右上腕"}]

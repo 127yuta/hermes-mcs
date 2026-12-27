@@ -8,12 +8,23 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
     controller = new AbortController();
     const {signal} = controller;
     const current = () => valid() && allowed() && !signal.aborted;
+    const invalidate = () => {
+      if (!current()) return;
+      panel.refreshActorRead();
+      panel.onReferenceInvalid?.();
+    };
     const read = async options => {
       if (!current()) throw new Error(WRITE_GUARD_MOVED);
       let data;
       try {data = await api("hc/pharmacy/" + route, {patient, prescription, version, ...options}, {signal});}
       catch (error) {
-        if (current() && patientScopeDenied(error)) panel.refreshActorRead();
+        if (!current()) throw new Error(WRITE_GUARD_MOVED);
+        if (pharmacyReferenceDenied(error)) {
+          invalidate();
+          // A denied read may originate outside the panel render (pagination or editing).
+          // The enclosing reference has already been notified for this request.
+          throw new Error(WRITE_GUARD_MOVED);
+        }
         if (error?.code === "version_conflict") {
           if (current() && (options.detail || options.offset || options.choices)) {
             summary.focus();
@@ -28,7 +39,7 @@ function rxChangePanel(patient, prescription, version, route, title, render) {
       }
       return data;
     };
-    return render(read, reload, current, summary);
+    return render(read, reload, current, summary, invalidate);
   }, {current: allowed});
   const reset = panel.refreshActorRead, toggle = panel.ontoggle;
   panel.hidden = !allowed();
@@ -179,7 +190,7 @@ function rxImpactEvidence(result, reload, current, renderRx) {
 function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
   const label = "処方の変更で見直す箇所";
   const restore = () => place?.patient === patient && place.prescription === prescription && place.version === version && place.current();
-  const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary) => {
+  const panel = rxChangePanel(patient, prescription, version, "change-impact", label, async (read, reload, current, summary, invalidate) => {
     const data = await read({});
     const event = {create: "登録", update: "訂正", void: "取消し", restore: "取消しを戻した処方",
       "confirm-periods": "服用期間の確認", metadata: "調剤内容の変更なし", unknown: "変更履歴を照合できません"};
@@ -198,7 +209,9 @@ function rxImpactPanel(patient, prescription, version, renderRx, place = null) {
           if (!valid() || result.item.id !== row.id || result.item.kind !== row.kind || result.item.version !== row.version) {
             throw new Error("参照先が変わりました。画面を更新してください。");
           }
-          return rxImpactEvidence(result, reload, () => valid() && current(), renderRx);
+          const source = rxImpactEvidence(result, reload, () => valid() && current(), renderRx);
+          for (const child of source.querySelectorAll(".actor-restricted")) child.onReferenceInvalid = invalidate;
+          return source;
         }, {current, failure: "参照先を確認できませんでした。"});
         const toggle = evidence.ontoggle;
         const resume = restore() && place.kind === row.kind && place.id === row.id;

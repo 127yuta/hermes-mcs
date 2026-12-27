@@ -7,18 +7,19 @@ const RX_REASON_FIELD = {answer: "回答", content: "照会・提案の内容", 
 const RX_REASON_CHECK = {pending: "確認中", confirmed: "確認済み"};
 const rxReasonName = source => source.visit_id ? "訪問" + source.visit_id + "　" + source.visit_date :
   "照会・提案" + source.inquiry_id + "　" + (source.sent_at || "").replace("T", " ");
+function rxReasonUsage(line) {
+  const usage = line.unreadable_direction ? ["用法を読み取れません"] : [line.usage, ...rxUsageDetails(line)];
+  return [...usage, rxLineCount(line)].filter(Boolean).join("　");
+}
 const rxChangeLine = row => [row.issued_on, row.institution, "処方" + row.prescription_id + "・第" + row.version + "版",
-  row.position + "行目", row.line.drug_name, rxDose(row.line), row.line.unreadable_direction ? "用法を確認できません" : row.line.usage,
-  rxLineCount(row.line)].filter(Boolean).join("　");
+  row.position + "行目", row.line.drug_name, rxDose(row.line), rxReasonUsage(row.line)].filter(Boolean).join("　");
 
 function rxReasonForm(data, reload, valid) {
   const {patient_id: patient, prescription_id: prescription, version, selected, choices, sources} = data;
   const previous = {"": "開始・中止は片側のみ"};
   const basis = {"": "選択してください"}, fields = new Map();
   const keyOf = row => [row.prescription_id, row.version, row.position].join(":");
-  for (const row of choices) previous[keyOf(row)] =
-    [row.issued_on, row.institution, "処方" + row.prescription_id + "・第" + row.version + "版", row.position + "行目",
-      row.drug_name, rxDose(row), row.unreadable_direction ? "用法を確認できません" : row.usage, rxLineCount(row)].filter(Boolean).join("　");
+  for (const row of choices) previous[keyOf(row)] = rxChangeLine({...row, line: row});
   for (const source of sources) {
     if (source.state === "unavailable") continue;
     const name = rxReasonName(source) + "・第" + source.version + "版";
@@ -110,7 +111,7 @@ function rxReasonSide(label, row, absent) {
   }
   const line = row.line;
   side.append(el("div", null, "", el("strong", [line.drug_name, rxDose(line)].filter(Boolean).join("　")),
-    el("span", [line.unreadable_direction ? "用法を確認できません" : line.usage, rxLineCount(line)].filter(Boolean).join("　")),
+    el("span", rxReasonUsage(line)),
     el("div", [row.issued_on, row.institution, "処方" + row.prescription_id + "・第" + row.version + "版",
       row.position + "行目"].filter(Boolean).join("　"), "hc-quiet")));
   return side;
@@ -195,7 +196,7 @@ function rxReasonHistory(data, rows, valid, reload, canWithdraw) {
 
 function rxChangeReasons(patient, prescription, version, position, inquiry) {
   const params = {...(position ? {position} : {}), ...(inquiry ? {inquiry} : {})};
-  return rxChangePanel(patient, prescription, version, "change-reasons", "薬の変更理由とその後の経過", async (read, reload, valid) => {
+  return rxChangePanel(patient, prescription, version, "change-reasons", "薬の変更理由とその後の経過", async (read, reload, valid, _summary, invalidate) => {
     const data = await read(params);
     const area = el("div", null, "rx-change-reasons");
     if (data.voided || data.current_version !== version) area.append(el("p",
@@ -210,7 +211,9 @@ function rxChangeReasons(patient, prescription, version, position, inquiry) {
       if (prior.current_version !== data.current_version || prior.head !== data.head) throw new Error("画面を更新してください。");
       return rxReasonHistory(prior, prior.items.filter(row => row.prescription_version !== version), visible, reload, canWithdraw);
     }, {current: valid}));
-    area.append(rxChangeImpact(patient, prescription, data.current_version));
+    const impact = rxChangeImpact(patient, prescription, data.current_version);
+    impact.onReferenceInvalid = invalidate;
+    area.append(impact);
     if (editable) area.append(rxPaperAction("変更理由を追加", async () => {
       const choices = await read({...params, choices: "1"});
       if (!valid() || choices.head !== data.head || choices.selected?.position !== position) throw new Error("画面を更新してください。");

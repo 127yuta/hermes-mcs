@@ -9,7 +9,6 @@ from homecare_records import (InvalidFields, calendar_date, record_id, require_s
 from homecare_store import Conflict, audit, transaction
 from mcs_util import payload_hash
 from pharmacy_change_impact import archived_prescriptions, prescription_for
-import pharmacy_directions
 import pharmacy_outcomes
 import pharmacy_prescriptions as prescriptions
 from pharmacy_staff import require_pharmacist
@@ -290,21 +289,26 @@ def _history(db, rx, sources, version, position, inquiry):
 def _choices(db, rx):
     # This is requested only when opening the form. Selection stays explicit even for the same name and date.
     editions = _prior_editions(db, rx)
-    fields = ("position", "drug_name", "dose", "usage", "days", "dosage", "direction", "line_kind", "times")
-    choices = [dict(prescription_id=rx["prescription_id"], version=version, issued_on=edition["issued_on"],
-                    institution=edition["institution"], **{k: line.get(k) for k in fields})
-               for version, edition in sorted(editions.items(), reverse=True) for line in edition["lines"]]
+    fields = ("position", "drug_name", "dose", "usage", "days", "dosage", "direction", "line_kind", "times",
+              "route", "administration", "timings", "per_day", "interval_days", "daily_quantity", "quantity_unit",
+              "total_quantity", "total_unit")
+
+    def choice(edition, version, line):
+        data = {key: line.get(key) for key in fields}
+        if line.get("unreadable_direction"):
+            data["unreadable_direction"] = True
+        return dict(data, prescription_id=edition["prescription_id"], version=version, issued_on=edition["issued_on"],
+                    institution=edition["institution"])
+
+    choices = [choice(edition, version, line) for version, edition in sorted(editions.items(), reverse=True)
+               for line in edition["lines"]]
     for row in db.execute(
-            "SELECT p.prescription_id,p.version,p.issued_on,p.institution,l." + ",l.".join(fields) +
+            "SELECT p.prescription_id,p.version,p.issued_on,p.institution,l.one_pack,l.mixing,l." + ",l.".join(fields) +
             " FROM pharmacy_prescriptions p JOIN pharmacy_prescription_lines l USING(prescription_id) "
             "WHERE p.patient_id=? AND p.prescription_id<>? AND p.issued_on<=? AND p.voided_at IS NULL "
             "ORDER BY p.issued_on DESC,p.prescription_id DESC,l.position",
             (rx["patient_id"], rx["prescription_id"], rx["issued_on"])):
-        choice = dict(row)
-        pharmacy_directions.read_line(choice, allow_unreadable=True)
-        if choice["dosage"] is not None:
-            choice["dosage"] = json.loads(choice["dosage"])
-        choices.append(choice)
+        choices.append(choice(row, row["version"], prescriptions._line(row, for_review=True)))
     return choices
 
 

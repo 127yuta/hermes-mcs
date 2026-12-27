@@ -115,7 +115,38 @@ async function originalInquiry() {
   } finally {panel.remove(); h.restore();}
 }
 
+async function deniedSibling() {
+  const h = rxWorkspaceHarness({pharmacist: true}), panel = sandbox.rxImpactPanel(1, 2, 3, rx => sandbox.el("p", rx.name));
+  document.body.append(panel);
+  try {
+    let finish;
+    const items = [item, {...item, id: 9}, {...item, id: 10}];
+    h.answers[route] = params => {
+      if (!params.detail) return {...page, items};
+      const entry = items.find(r => r.id === params.id);
+      const result = {...ref, item: entry, detail: {saved: {...ref, version: 1, name: "合成薬5mg"},
+        current: {...ref, name: "合成薬10mg"}, order: {...ref, order_id: entry.id, version: 2, events: []}}};
+      if (entry.id === 9) return new Promise(resolve => {finish = () => resolve(result);});
+      if (entry.id === 10) throw Object.assign(new Error(), {code: "pharmacist_required"});
+      return result;
+    };
+    await open(panel);
+    const [first, delayed, last] = panel.querySelectorAll("details");
+    await open(first);
+    assert.match(content(panel), /合成薬5mg/);
+    const waiting = open(delayed);
+    await open(last);
+    assert.equal(panel.open, false);
+    assert.doesNotMatch(content(panel), /合成薬|合成医院|調剤指図/);
+    finish();
+    await waiting;
+    assert.doesNotMatch(content(panel), /合成薬|合成医院|調剤指図/);
+    assert.deepEqual(h.posts, []);
+  } finally {panel.remove(); h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("1586 qualification loss clears sibling and delayed comparisons", deniedSibling)),
   whenPharmacy(collected("1586 transmitted edition belongs to the original prescription", originalInquiry)),
   whenPharmacy(collected("1586 linked visit changed independently", correctedVisit)),
   whenPharmacy(collected("1586 delivery history and independent source failures", deliveredVersion)),

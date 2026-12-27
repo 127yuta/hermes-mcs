@@ -337,6 +337,12 @@ function pharmacyEvidence(label, read, refresh) {
   return details;
 }
 
+function pharmacyReferenceDenied(error) {
+  return patientScopeDenied(error) || [401, 403].includes(error?.status) ||
+    ["auth_required", "pharmacist_required", "actor_required", "actor_mismatch", "not_qualified", "staff_inactive",
+      "role_not_allowed", "forbidden", "session_expired"].includes(error?.code);
+}
+
 // Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the
 // same summary when closing. A form with unsaved changes is kept until the page's leave guard runs.
 function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label,
@@ -384,8 +390,7 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     } catch (error) {
       // A nested original may already have closed itself on scope loss. Retire its enclosing
       // summary as well, but never signal a replacement screen or a different operator.
-      if (panel.isConnected && same() && (patientScopeDenied(error) ||
-          ["version_conflict", "auth_required", "pharmacist_required", "actor_required"].includes(error?.code))) {
+      if (panel.isConnected && same() && (pharmacyReferenceDenied(error) || error?.code === "version_conflict")) {
         panel.onReferenceInvalid?.();
       }
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));
