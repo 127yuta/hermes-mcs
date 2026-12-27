@@ -328,6 +328,9 @@ def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
     missing, = read()["items"]
     assert missing["state"] == "unavailable" and "source_quote" not in missing and "speaker" not in missing
     write("remove", id=created["reason_id"], expected_version=1, withdrawal="合成の撤回")
+    assert [row[0] for row in db.execute(
+        "SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.change-reason.%' ORDER BY rowid")] == [
+        "pharmacy.change-reason.create", "pharmacy.change-reason.remove"]
     assert read()["items"][0]["state"] == "withdrawn"
     with pytest.raises(Conflict):
         write("remove", id=created["reason_id"], expected_version=1, withdrawal="二重送信")

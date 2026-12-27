@@ -25,6 +25,23 @@ import pharmacy_supply_observations as supply_observations
 import pharmacy_receipts as receipts
 import pharmacy_residuals as residuals
 import pharmacy_inquiries as inquiries
+from pharmacy_contact_topics import inquiries_for_contacts as inquiries_for_contacts
+import pharmacy_change_impact
+import pharmacy_change_reasons
+import pharmacy_change_worklist
+import pharmacy_hearings
+import pharmacy_goals
+import pharmacy_hearing_organize
+import pharmacy_home_observations
+import pharmacy_life
+import pharmacy_life_timeline
+import pharmacy_onsite_checks
+import pharmacy_problem_candidates
+import pharmacy_reuse
+import pharmacy_rounds
+import pharmacy_state_review
+import pharmacy_statistics
+import pharmacy_wishes
 import pharmacy_discharge
 import pharmacy_symptoms
 import pharmacy_matching
@@ -77,13 +94,24 @@ import pharmacy_visit_tasks as visit_tasks
 
 # One mapping for every inference purpose of this module: a second assignment would drop the earlier ones.
 INFERENCES = {purpose.CODE: purpose.PURPOSE for purpose in (pharmacy_memo_draft, pharmacy_conversation,
-                                                          pharmacy_report_shorten, pharmacy_brief_digest)}
-brief_supplement = pharmacy_brief_digest.supplement
+                                                          pharmacy_report_shorten, pharmacy_brief_digest,
+                                                          pharmacy_hearing_organize)}
+
+
+def brief_supplement(db, ctx, patient, channel, data):
+    """Only the authorized snapshot may contribute data to the current patient's brief."""
+    pharmacy_brief_digest.supplement(db, ctx, patient, channel, data)
+    pharmacy_state_review.supplement(db, ctx, patient, channel, data)
 
 
 def prepare_brief_digest(db, registry, cfg, root, deadline):
     import pharmacy_brief_night
     return pharmacy_brief_night.prepare(db, registry, cfg, root, deadline)
+
+
+def prepare_hearing_organize(db, registry, cfg, root, deadline):
+    import pharmacy_hearing_night
+    return pharmacy_hearing_night.prepare(db, registry, cfg, root, deadline)
 
 
 def visit_prescription_exists(db, patient_id, prescription_id):
@@ -924,6 +952,22 @@ def _read_drug_timeline_inquiries(db, params, ctx):
 
 
 READS = {
+    "change-impact": homecare_registry.read(pharmacy_change_impact.read, subject="patient"),
+    "change-reasons": homecare_registry.read(pharmacy_change_reasons.read, subject="patient"),
+    "change-worklist": homecare_registry.read(pharmacy_change_worklist.read, subject="office"),
+    "my-interventions": homecare_registry.read(pharmacy_statistics.interventions, subject="office"),
+    "hearings": homecare_registry.read(pharmacy_hearings.read, subject="patient"),
+    "hearing-reuse": homecare_registry.read(pharmacy_reuse.read, subject="patient"),
+    "intervention-rounds": homecare_registry.read(pharmacy_rounds.read, subject="patient"),
+    "hearing-organization": homecare_registry.read(pharmacy_hearing_organize.read, subject="patient"),
+    "home-observations": homecare_registry.read(pharmacy_home_observations.read, subject="patient"),
+    "life-support": homecare_registry.read(pharmacy_life.read, subject="patient"),
+    "life-timeline": homecare_registry.read(pharmacy_life_timeline.read, subject="patient"),
+    "onsite-checks": homecare_registry.read(pharmacy_onsite_checks.read, subject="patient"),
+    "problem-candidates": homecare_registry.read(pharmacy_problem_candidates.read, subject="patient"),
+    "state-review": homecare_registry.read(pharmacy_state_review.read, subject="patient"),
+    "wishes": homecare_registry.read(pharmacy_wishes.read, subject="patient"),
+    "wish-goals": homecare_registry.read(pharmacy_goals.read, subject="patient"),
     **pharmacy_matching.READS,
     "symptoms": homecare_registry.read(pharmacy_symptoms.read, subject="patient"),
     "discharge": homecare_registry.read(pharmacy_discharge.read, subject="patient"),
@@ -1047,6 +1091,34 @@ _INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
 _RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
 _USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
 _WRITE_ROW_REFS = {
+    "goal.record": (("supersedes", "pharmacy_wish_goals", "goal_id", False),
+                    ("wish_id", "pharmacy_wishes", "wish_id", True),
+                    ("problem_id", "pharmacy_problems", "problem_id", True),
+                    ("use_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
+    "goal.report": (("goal_id", "pharmacy_wish_goals", "goal_id", False),),
+    "change-reason.create": (("prescription_id", "pharmacy_prescriptions", "prescription_id", False),
+                             ("previous_id", "pharmacy_prescriptions", "prescription_id", False),
+                             ("cause_id", "pharmacy_change_causes", "cause_id", False)),
+    "change-reason.remove": (("id", "pharmacy_change_reasons", "reason_id", False),),
+    "life-rule.save": (("supersedes", "pharmacy_life_rules", "rule_id", False),),
+    "life-event.save": (("supersedes", "pharmacy_life_events", "event_id", False),
+                        ("prescription_id", "pharmacy_prescriptions", "prescription_id", True),
+                        ("rule_id", "pharmacy_life_rules", "rule_id", True),
+                        ("outcome_id", "pharmacy_intervention_outcomes", "outcome_id", True)),
+    "life-exception.save": (("supersedes", "pharmacy_life_exceptions", "exception_id", False),
+                            ("rule_id", "pharmacy_life_rules", "rule_id", True)),
+    "onsite.save": (("visit", "visits", "visit_id", False),),
+    "problem.decide": (("problem", "pharmacy_problems", "problem_id", False),),
+    "round.record": (("inquiry", "pharmacy_inquiries", "inquiry_id", False),
+                     ("supersedes", "pharmacy_intervention_rounds", "round_id", False)),
+    "wish.record": (("supersedes", "pharmacy_wishes", "wish_id", False),
+                    ("fact_id", "pharmacy_hearing_facts", "fact_id", True)),
+    "hearing.save": (("visit", "visits", "visit_id", False),),
+    "hearing.withdraw": (("visit", "visits", "visit_id", False), ("id", "pharmacy_hearing_facts", "fact_id", False)),
+    "hearing-reuse.save": (("visit", "visits", "visit_id", False),
+                           ("id", "pharmacy_hearing_facts", "fact_id", False)),
+    "home-observation.save": (("visit_id", "visits", "visit_id", True),
+                              ("supersedes", "pharmacy_home_observations", "observation_id", False)),
     "matching.link": (_INQUIRY_REF,),
     "outcome.record": (_INQUIRY_REF, ("supersedes", "pharmacy_intervention_outcomes", "outcome_id", False),
                        ("carryover_id", "visit_carryovers", "carryover_id", False),
@@ -1850,6 +1922,28 @@ DOCUMENT_REVIEWS = {visit_report.KIND: pharmacy_report_review.inputs}
 
 
 WRITES = {
+    "goal.record": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm"),
+    "goal.report": homecare_registry.write(pharmacy_goals.write, level="clinical_confirm"),
+    "problem.decide": homecare_registry.write(pharmacy_problem_candidates.write, level="clinical_confirm"),
+    "round.record": homecare_registry.write(pharmacy_rounds.write, level="clinical_confirm"),
+    "change-reason.create": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm"),
+    "change-reason.remove": homecare_registry.write(pharmacy_change_reasons.write, level="clinical_confirm"),
+    "life-rule.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write",
+                                              dated_request_key=True),
+    "life-event.save": homecare_registry.write(pharmacy_life_timeline.write, level="nonclinical_write",
+                                               dated_request_key=True),
+    "life-exception.save": homecare_registry.write(pharmacy_life.write, level="nonclinical_write",
+                                                   dated_request_key=True),
+    **{"state." + action: homecare_registry.write(pharmacy_state_review.write, level="clinical_confirm")
+       for action in ("confirm", "baseline", "review", "resolve")},
+    "onsite.save": homecare_registry.write(pharmacy_onsite_checks.write, level="clinical_confirm",
+                                          dated_request_key=True),
+    "wish.record": homecare_registry.write(pharmacy_wishes.write, level="clinical_confirm"),
+    "hearing.save": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
+    "hearing.withdraw": homecare_registry.write(pharmacy_hearings.write, level="clinical_draft"),
+    "hearing-reuse.save": homecare_registry.write(pharmacy_reuse.write, level="clinical_draft"),
+    "home-observation.save": homecare_registry.write(pharmacy_home_observations.write, level="nonclinical_write",
+                                                      dated_request_key=True),
     **pharmacy_matching.WRITES,
     "discharge.save": homecare_registry.write(pharmacy_discharge.write, level="nonclinical_write"),
     "outcome.record": homecare_registry.write(pharmacy_outcomes.write, level="clinical_confirm"),

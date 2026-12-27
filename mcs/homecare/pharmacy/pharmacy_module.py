@@ -76,7 +76,8 @@ MODULE = Module(
     importers={"pharmacy.cooperation_import": "在宅協力薬局のMCS取込"},
     system_actors={"pharmacy.cooperation_import": SystemActor(
         "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",)),
-        "pharmacy.brief_digest": SystemActor("訪問前の引用照合", ("inference.request", "inference.result"))},
+        "pharmacy.brief_digest": SystemActor("訪問前の引用照合", ("inference.request", "inference.result")),
+        "pharmacy.hearing_organize": SystemActor("聞き取りの整理", ("inference.request", "inference.result"))},
     # 訪問薬剤管理 done is a pharmacist's clinical record; clerks plan it, enter prescriptions and deliver.
     # Staff may handle collection, contract and delivery. Clinical follow-up requires a pharmacist.
     done_requires={kind: ("pharmacy.pharmacist",) for kind in

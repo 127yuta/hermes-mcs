@@ -184,11 +184,14 @@ def write(db, body, op, ctx):
         patient = record_id(body.get("patient"))
         if op == "change-reason.create":
             before, key = None, _create(db, patient, body, ctx.actor)
-        else:
+        elif op == "change-reason.remove":
             before = _remove(db, patient, body, ctx.actor)
             key = before["reason_id"]
+        else:
+            raise ValueError("bad_arguments")
         after = _get(db, patient, key)
-        audit(db, ctx.actor, "pharmacy." + op, key, before, after)
+        audit(db, ctx.actor, "pharmacy.change-reason.create" if before is None else "pharmacy.change-reason.remove",
+              key, before, after)
         result = {k: after[k] for k in ("reason_id", "version", "patient_id", "prescription_id",
                                         "prescription_version", "position", "cancelled_at")}
         return {"record": dict(result, actor=ctx.actor)}
