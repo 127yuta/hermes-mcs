@@ -8368,6 +8368,8 @@
     ],
     "record_forms.js": [
      "canConfirmClinical",
+     "editingControls",
+     "focusChangedEditor",
      "hasEditors"
     ],
     "absences.js": [

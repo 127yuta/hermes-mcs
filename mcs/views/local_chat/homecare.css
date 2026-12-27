@@ -1493,16 +1493,35 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .problem-history.hc-table td { vertical-align: top; }
 [data-register-section="problems"] :is(button, input, select) { min-height: var(--size-44); }
 .problem-edit .record-actions { display: grid; gap: var(--space-12); }
-.symptom-comparison { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
-.symptom-comparison > header { position: sticky; top: var(--ledger-after-index, 0); z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); }
-.symptom-comparison > header p { margin-block: var(--space-4); }
+.symptom-comparison { grid-template-columns: minmax(0, 1fr); gap: var(--space-8); overflow-wrap: anywhere; }
+.symptom-comparison :is(.button, .text-button, input, select, summary) { min-block-size: var(--control); }
+.symptom-comparison > header { position: sticky; top: var(--ledger-after-index, 0); z-index: 3; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2) var(--space-14); padding-block: var(--space-4); background: var(--bg); border-bottom: 1px solid var(--line); }
+.symptom-comparison > header :is(h3, h4, p) { margin: 0; }
+.symptom-comparison > :is(.state-note, .hc-quiet):empty { display: none; }
+.symptom-comparison .symptom-controls { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-8) var(--space-16); }
+.symptom-comparison :is(.symptom-period, .symptom-filters) { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-8); }
+.symptom-comparison :is(.symptom-period, .symptom-filters) .hc-field { flex: 1 1 auto; min-width: 0; }
+.symptom-comparison .symptom-summary { display: grid; gap: var(--space-4); padding: var(--space-8) var(--space-12); background: var(--bg-soft); border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.symptom-comparison .symptom-summary p { margin: 0; }
+.symptom-comparison .symptom-summary-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-12); }
+.symptom-comparison .symptom-review { border-color: var(--warn-line); background: var(--warn-bg); }
+.symptom-comparison .symptom-review > summary { color: var(--warn-ink); }
 .symptom-comparison .period-fields { align-items: end; }
-.symptom-comparison .hc-table > tbody > tr > th { white-space: normal; vertical-align: top; width: 30%; }
+.symptom-comparison .hc-table > tbody > tr > th { white-space: normal; vertical-align: top; width: 20%; }
+.symptom-comparison .hc-table :is(th, td) { padding: var(--space-6) var(--space-8); }
 .symptom-comparison .hc-table > tbody > tr > td { vertical-align: top; }
+.symptom-comparison .hc-table td p { margin: 0; }
+.symptom-comparison .hc-table td > .previsit-lines { gap: var(--space-4); }
+.symptom-comparison .symptom-row-actions { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-4) var(--space-12); }
+.symptom-comparison .symptom-row-actions > details { margin: 0; border: 0; padding: 0; }
+.symptom-comparison .symptom-row-actions > details[open] { flex-basis: 100%; }
 .symptom-comparison,
 .hc-section-body:has(> .visit-records),
 [data-register-section="problems"] > .hc-section-body,
 [data-register-section="cooperation"] > .hc-section-body { container: register-rows / inline-size; }
+@container register-rows (min-width: 45rem) {
+  .symptom-comparison :is(.symptom-period, .symptom-filters) .hc-field { flex: 0 1 auto; }
+}
 @container register-rows (max-width: 45rem) {
   .hc-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
   .hc-table, .hc-table tbody { display: block; }
