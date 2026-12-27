@@ -269,6 +269,8 @@ def _reason_api(db, pharmacist, patient, rx):
 
 
 def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
+    from pharmacy_change_reasons import for_intervention
+
     db, pharmacist, _, a, b = world
     day = "2026-10-03"
     prior = _rx(db, pharmacist, a, day)
@@ -301,6 +303,12 @@ def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
             write(**{**body, "expected_head": head})
     before = db.total_changes
     assert read(position=2)["items"] == []
+    target = (changed["prescription_id"], 1, 1)
+    direct, = for_intervention(db, a, answered["inquiry_id"], {target})
+    assert direct["source_quote"] == body["source_quote"]
+    assert not for_intervention(db, a, answered["inquiry_id"], {(target[0], 1, 2)})
+    assert not for_intervention(db, a, answered["inquiry_id"] + 1, {target})
+    assert not for_intervention(db, b, answered["inquiry_id"], {target})
     item, = read(position=1, inquiry=answered["inquiry_id"])["items"]
     assert item["state"] == "current" and item["source_quote"] == body["source_quote"]
     assert item["pair"]["after"]["line"]["drug_name"] == "合成薬A錠5mg"
@@ -308,6 +316,7 @@ def test_reasons_keep_the_exact_line_version_and_only_an_explicit_quote(world):
     prescriptions.update(db, changed["prescription_id"], {"lines": lines[::-1], "mixes": [], "prep_groups": []},
                          expected_version=1, actor=pharmacist)
     assert read(version=2, position=1)["items"] == [] and read(version=2, position=2)["items"] == []
+    assert not for_intervention(db, a, answered["inquiry_id"], {target})
     assert read(version=2, position=1)["earlier"]
     assert read(version=2)["items"][0]["state"] == "historical"
     assert read(version=2)["current_lines"][0]["line"]["drug_name"] == "合成薬A錠10mg"

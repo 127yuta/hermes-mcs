@@ -32,7 +32,7 @@ function rxReasonForm(data, reload, valid) {
     ["change_kind", "変更の種類（必須）", "select", {"": "選択してください", ...RX_CHANGE_TYPE}],
     ["previous", "変更前の処方行", "select", previous],
     ["reason_kind", "理由の区分（必須）", "select", {"": "選択してください", ...RX_REASON_TYPE}],
-    ["basis", "結んだ訪問・照会と該当欄", "select", basis],
+    ["basis", "関連する訪問・照会（評価のみの場合は任意）", "select", basis],
     ["source_quote", "理由を述べた箇所（原文のまま）", "textarea"], ["speaker", "理由を述べた人"],
     ["stated_on", "発言日", "date"], ["assessment", "薬剤師の評価", "textarea"],
     ["confirmation", "確認状態（必須）", "select", {"": "選択してください", ...RX_REASON_CHECK}]];
@@ -49,12 +49,12 @@ function rxReasonForm(data, reload, valid) {
       Object.assign(body, {previous_id: prior.prescription_id, previous_version: prior.version, previous_position: prior.position});
       review.splice(1, 0, ["変更前", previous[values.previous]]);
     }
-    if (["explicit", "related"].includes(reason)) {
+    if (["explicit", "related"].includes(reason) || (reason === "assessment" && values.basis)) {
       const [id, key] = values.basis.split(":");
       const source = sources.find(row => row.cause_id === Number(id));
       if (!source) return "年表の「変化のあった回」で訪問か照会を結び、根拠を選んでください。";
       Object.assign(body, {cause_id: source.cause_id, target_version: source.version});
-      review.push(["根拠", basis[values.basis]]);
+      review.push(["根拠", reason === "explicit" ? basis[values.basis] : basis[source.cause_id + ":"]]);
       if (reason === "explicit") {
         if (!key || !values.source_quote.trim() || !fields.get(values.basis)?.includes(values.source_quote.trim())) {
           return "該当欄を選び、理由が分かる部分を原文のまま入力してください。";
@@ -84,7 +84,7 @@ function rxReasonForm(data, reload, valid) {
     input("previous").parentNode.hidden = ["start", "stop"].includes(input("change_kind").value);
     input("assessment").parentNode.hidden = reason !== "assessment";
     for (const key of ["source_quote", "speaker", "stated_on"]) input(key).parentNode.hidden = reason !== "explicit";
-    input("basis").parentNode.hidden = !["explicit", "related"].includes(reason);
+    input("basis").parentNode.hidden = !["explicit", "related", "assessment"].includes(reason);
     sourceText.textContent = fields.get(input("basis").value) ||
       (!sources.length ? "「変化のあった回」で訪問か照会を先に結んでください。" : "");
   };

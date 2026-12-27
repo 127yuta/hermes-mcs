@@ -26,12 +26,12 @@ _SOURCES = """
     FROM pharmacy_change_causes c
     LEFT JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
     LEFT JOIN pharmacy_inquiries i ON i.inquiry_id=c.inquiry_id AND i.patient_id=c.patient_id
-    WHERE c.patient_id=? AND c.prescription_id=? ORDER BY c.cause_id"""
+    WHERE c.patient_id=? AND c.prescription_id IN (SELECT value FROM json_each(?)) ORDER BY c.cause_id"""
 
 
-def _sources(db, patient, key):
+def _sources(db, patient, keys):
     result = {}
-    for row in db.execute(_SOURCES, (patient, key)):
+    for row in db.execute(_SOURCES, (patient, json.dumps(sorted(keys)))):
         if row["cancelled_at"] is not None:
             continue
         visit = row["visit_id"] is not None
@@ -109,7 +109,7 @@ def _evidence(db, patient, key, body):
         bad.append("cause_id")
     if cause is not None:
         cause = record_id(cause)
-        source = _sources(db, patient, key).get(cause)
+        source = _sources(db, patient, [key]).get(cause)
         if not source or source["state"] == "unavailable":
             raise Conflict("version_conflict")
         require_same_version(source, version)
@@ -194,6 +194,37 @@ def write(db, body, op, ctx):
         return {"record": dict(result, actor=ctx.actor)}
 
 
+def _available(item, source):
+    return (source and source["state"] != "unavailable" and source["version"] == item["target_version"]
+            and (not item["source_quote"] or item["source_quote"] in source["fields"].get(item["source_field"], "")))
+
+
+def for_intervention(db, patient, inquiry_id, targets):
+    """権限確認済みの介入で明示的に選ばれた処方行のうち、その照会に直接結んだ確認済みの理由だけ。"""
+    if not targets:
+        return []
+    keys = {key for key, version, position in targets}
+    sources = _sources(db, patient, keys)
+    result = []
+    for item in db.execute(
+            "SELECT r.prescription_id,r.prescription_version AS version,r.position,r.reason_kind,r.cause_id,"
+            "r.target_version,r.source_field,r.stated_on,r.source_quote,r.speaker,r.assessment "
+            "FROM pharmacy_change_reasons r JOIN pharmacy_prescriptions p USING(patient_id,prescription_id) "
+            "JOIN pharmacy_prescription_lines l ON l.prescription_id=p.prescription_id AND l.position=r.position "
+            "LEFT JOIN pharmacy_prescriptions b ON b.prescription_id=r.previous_id AND b.patient_id=r.patient_id "
+            "WHERE r.patient_id=? AND r.prescription_id IN (SELECT value FROM json_each(?)) "
+            "AND p.version=r.prescription_version AND p.voided_at IS NULL AND r.cancelled_at IS NULL "
+            "AND r.confirmation='confirmed' AND r.reason_kind IN ('explicit','assessment') "
+            "AND (r.previous_id IS NULL OR (b.version=r.previous_version AND b.voided_at IS NULL)) ORDER BY r.reason_id",
+            (patient, json.dumps(sorted(keys)))):
+        source = sources.get(item["cause_id"])
+        if ((item["prescription_id"], item["version"], item["position"]) in targets
+                and _available(item, source) and source["inquiry_id"] == inquiry_id):
+            result.append({k: item[k] for k in ("prescription_id", "version", "position", "reason_kind",
+                                                "stated_on", "source_quote", "speaker", "assessment")})
+    return result
+
+
 def _history(db, rx, sources, version, position, inquiry):
     # A previous version never lends its line numbers to a later prescription.
     result, earlier = [], False
@@ -217,9 +248,7 @@ def _history(db, rx, sources, version, position, inquiry):
         row = {k: item[k] for k in ("reason_id", "version", "created_at", "recorder", "change_kind", "reason_kind",
                                      "prescription_version", "position", "cause_id", "target_version", "confirmation")}
         row["pair"] = json.loads(item["snapshot_json"])
-        missing = item["cause_id"] and (
-            not source or source["state"] == "unavailable" or source["version"] != item["target_version"]
-            or item["source_quote"] and item["source_quote"] not in source["fields"].get(item["source_field"], ""))
+        missing = item["cause_id"] and not _available(item, source)
         if item["cancelled_at"] is not None:
             row.update(state="withdrawn", cancelled_at=item["cancelled_at"])
         elif missing:
@@ -260,7 +289,7 @@ def read(db, params, ctx):
     inquiry = record_id(params["inquiry"]) if "inquiry" in params else None
     if version > rx["version"] or rx["void_kind"] == "wrong_patient":
         raise Conflict("version_conflict")
-    sources = _sources(db, patient, key)
+    sources = _sources(db, patient, [key])
     history, earlier = _history(db, rx, sources, version, position, inquiry)
     if inquiry:
         sources = {k: v for k, v in sources.items() if v["inquiry_id"] == inquiry}
