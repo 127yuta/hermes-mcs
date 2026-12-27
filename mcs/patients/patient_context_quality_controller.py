@@ -1769,6 +1769,11 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
     if (evidence_out is not None and isinstance(response, dict) and response.get("status") == 200
             and isinstance(response.get("text"), str)):
         evidence_out.append((prompt, response["text"]))
+    if (provider is None and schema_name == "patient_context_scan" and response
+            and response.get("status") in local_llm.FORMAT_REJECT_STATUSES
+            and response.get("rejection") == "context_overflow"):
+        # Reuse the scan planner's pre-send capacity path for server token limits.
+        raise ValueError("patient_context_prompt_capacity")
     acceptance = local_llm.acceptance_error(response)
     if acceptance == "length_stop":
         raise ValueError("patient_context_length_stop")
