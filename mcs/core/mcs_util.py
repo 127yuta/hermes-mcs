@@ -293,7 +293,9 @@ def _load_config(path, *, allow_provider_unavailable=False, provider=None, wait=
                 or (also_normalized and _check_provider_config(path, final=True))):
             raise ProviderSettingsUnreadable("provider_settings_changed")
     if isinstance(raw, dict) and "provider_settings" in raw:
-        if os.path.basename(os.path.abspath(path)) == "config.json":
+        # The initial probe may have read a different file through link/..
+        # so the inline key alone is no evidence of an interrupted save.
+        if not also_normalized and os.path.basename(os.path.abspath(path)) == "config.json":
             raise ProviderSettingsUnreadable("provider_settings_changed")
         raise ProviderSettingsUnreadable("provider_authority_missing")
     return raw if isinstance(raw, dict) else None

@@ -170,6 +170,19 @@ def test_compare_the_input_and_its_own_data_after_a_link_and_dotdot(linked_confi
         mcs_util._load_config(config)
 
 
+@pytest.mark.parametrize("relative", [False, True])
+def test_stable_inline_only_at_link_target_is_not_an_interrupted_save(linked_config, tmp_path, monkeypatch, relative):
+    linked_config.write_bytes(INLINE)
+    monkeypatch.chdir(tmp_path)
+    path = str(linked_config.relative_to(tmp_path) if relative else linked_config)
+    for reader in (mcs_util._load_config, mcs_util.load_config_marked):
+        with pytest.raises(mcs_util.ProviderSettingsUnreadable, match="^provider_authority_missing$") as error:
+            reader(path)
+        assert error.value.__cause__ is None and not mcs_util.provider_read_interrupted(error.value)
+    assert mcs_util.load_config_checked(path, missing_ok=True) is None
+    assert mcs_util.config_read_state(path) == ({}, "unreadable")
+
+
 @pytest.mark.parametrize("marker", [PENDING, BACKUP, "inline"])
 def test_link_and_dotdot_still_check_the_normalized_parent(linked_config, tmp_path, monkeypatch, marker):
     monkeypatch.chdir(tmp_path)
