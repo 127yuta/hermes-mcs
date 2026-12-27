@@ -140,7 +140,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
     # for the same message. A correction can have a separately recorded origin.
     unavailable = set()
     # SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
-    # defer decoding the receipt until its message IDs prove it relevant.
+    # defer decoding progress until the notice is known to be relevant.
     fields = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
               "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
               "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
@@ -153,6 +153,10 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
         payload = _origin_payload(row)
         ids = _notice_targets(payload)
         if not ids:
+            return None
+        # A held payload may have lost a target. Only its matching receipt
+        # can establish that this notice belongs to another message.
+        if row["held_notice"] and not held_receipt_matches(db, project_id, payload):
             return None
         if want.isdisjoint(ids):
             continue
@@ -167,7 +171,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
                 original = _arrival_targets(db, project_id, event_id, strict=True)
             except ValueError:
                 return None
-            if not original.issuperset(ids) or not held_receipt_matches(db, project_id, payload):
+            if not original.issuperset(ids):
                 return None
             unavailable.update((event_id, mid) for mid in ids if mid in want)
             continue
