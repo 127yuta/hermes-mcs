@@ -18,6 +18,7 @@ _DEVELOPER_LOGIN = ("the parent is the update.developers entry of config.json, m
 _APPLIED_INDEX_NAMES = "index names predate the naming rule and are already applied to deployed ledgers"
 
 TABLES = {
+    "contact_topic_links": Table(APPEND_ONLY),
     # The operational audit trail itself.
     "audit_events": Table(AUDIT),
     # Versioned, audited entities.
@@ -212,6 +213,7 @@ BACKUP_TABLES = {
     "contact_log_visits": 80,
     "patient_team_reviews": 81,
     "patient_professional_sources": 81,
+    "contact_topic_links": 83,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the

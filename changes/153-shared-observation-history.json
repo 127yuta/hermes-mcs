@@ -1,0 +1,7 @@
+{
+  "category": "changed",
+  "title": "聞き取りや訪問先で確認した内容を履歴とともに保存する準備",
+  "summary": "聞き取りの出所、状態の確認、本人や家族の希望、訪問先の現物、同じ通話で扱った用件を、それぞれ別の履歴として保存できるようにしました。バックアップ時には各履歴の件数も照合します。",
+  "upgrade": "台帳の更新時に記録先を追加します。既存の薬歴や投稿から確認済みの情報を自動で作ることはありません。",
+  "refs": ["mcs/homecare/core/migrations/0083_contact_topics.sql", "mcs/homecare/pharmacy/migrations/0057_hearing_facts.sql", "mcs/homecare/pharmacy/migrations/0058_state_reviews.sql", "mcs/homecare/pharmacy/migrations/0059_wishes.sql", "mcs/homecare/pharmacy/migrations/0060_home_observations.sql"]
+}
