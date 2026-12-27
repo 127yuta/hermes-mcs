@@ -151,7 +151,7 @@ function openScan(patientId, onDraft, current, onClose) {
   }
   function live(job) {
     if (!active()) leave();
-    return job === pending && !document.hidden;
+    return job === pending && !document.hidden && !controls.hidden;
   }
   function finish(job) {
     if (!live(job)) return false;
@@ -197,15 +197,22 @@ function openScan(patientId, onDraft, current, onClose) {
     close(false);
   }
   function pause() {
-    if (!document.hidden || controls.hidden) return;
-    if (pending?.controller) {
-      clearScan();
-      status.textContent = "読み取りを中断しました。最初から撮り直してください。";
-    } else {
-      pending = null;
-      lens.stop();
-      refresh();
+    if (document.hidden) {
+      if (controls.hidden) return;
+      if (pending?.controller) {
+        clearScan();
+        status.textContent = "読み取りを中断しました。最初から撮り直してください。";
+      } else {
+        pending = null;
+        lens.stop();
+        refresh();
+      }
+      return;
     }
+    // Re-evaluate patient, operator, permissions and validity upon returning from an interruption.
+    if (!active()) {leave(); return;}
+    if (queue) queue.resume?.();
+    else {refresh(); focusAction();}
   }
   const observer = typeof MutationObserver === "function" ? new MutationObserver(() => {if (!active()) leave();}) : null;
   observer?.observe(document.body, {childList: true, subtree: true});
@@ -275,7 +282,8 @@ function openScan(patientId, onDraft, current, onClose) {
       if (data.drafts.length) discard(data.scan_id);
       clearScan(false);
       parts.push(RX_SCAN_PROBLEM[data.reason] || RX_SCAN_PROBLEM.mixed);
-      if (["unsupported_version", "malformed"].includes(data.reason)) suggestManual(parts.join("　"));
+      if (["unsupported_version", "malformed", "no_codes", "unreadable", "unrelated", "mixed", "too_large", "too_many_lines"]
+          .includes(data.reason)) suggestManual(parts.join("　"));
       else status.textContent = parts.join("　");
       return;
     }
