@@ -1295,9 +1295,17 @@ _OVERFLOW_CODE = re.compile(r"exceed_context_size|context_length_exceeded", re.I
 _FORMAT_REFUSAL = re.compile(
     r"grammar|gbnf|schema|response.?format|json_object|structured.?output|guided|"
     r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
+# Length and quota complaints can concern unrelated fields. Require a
+# context bound or a prompt/input length complaint before splitting the input.
+_CONTEXT_BOUND = r"(?:context (?:size|length|window|limit)|n_ctx)"
 _OVERFLOW_TEXT = re.compile(
-    r"context.{0,20}(?:size|length|window|limit|overflow)|too long|too many tokens|"
-    r"exceed|n_ctx|prompt.*length|input.*length", re.I)
+    r"\b(?:context overflow|(?:maximum|max) context (?:length|size) (?:is |of )?\d+ tokens?|"
+    rf"{_CONTEXT_BOUND}(?: is| was| has been)? exceeded|"
+    rf"exceed(?:s|ed)? (?:the )?(?:model's )?(?:available |maximum |max )?{_CONTEXT_BOUND}|"
+    r"(?:input|prompt)(?: length| token count)?(?: is)? too long|"
+    r"(?:input|prompt) (?:length|token count) exceeds? (?:the )?(?:max(?:imum)?|limit|\d+ tokens?)(?! per)|"
+    r"too many (?:input|prompt) tokens(?! per)|too many tokens (?:in|for) (?:the )?(?:input|prompt|context))\b",
+    re.I)
 
 
 def _rejection_kind(status, raw) -> str | None:

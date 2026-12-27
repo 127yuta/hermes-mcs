@@ -131,6 +131,7 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
     assert response["status"] == 400 and response["rejection"] == "http_rejection"
 
 
+@pytest.mark.parametrize("status", [400, 404, 422])
 @pytest.mark.parametrize("error,expected", [
     # llama.cpp, current and older wording
     ({"code": 400, "type": "exceed_context_size_error",
@@ -144,6 +145,20 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
      "context_overflow"),
     ({"code": "context_length_exceeded", "message": "messages and response schema are over the limit"},
      "context_overflow"),
+    ({"message": "prompt is too long"}, "context_overflow"),
+    ({"message": "input length exceeds 8192 tokens"}, "context_overflow"),
+    ({"message": "too many input tokens"}, "context_overflow"),
+    ({"message": "too many tokens in the prompt"}, "context_overflow"),
+    ({"message": "request exceeds the model's context window"}, "context_overflow"),
+    ({"message": "context window exceeded"}, "context_overflow"),
+    ({"message": "request exceeds n_ctx"}, "context_overflow"),
+    # Neither an invalid field nor a rate limit can be fixed by splitting the prompt.
+    ({"message": "model name is too long"}, "http_rejection"),
+    ({"message": "quota exceeded"}, "http_rejection"),
+    ({"message": "invalid n_ctx"}, "http_rejection"),
+    ({"message": "input length must be positive"}, "http_rejection"),
+    ({"message": "too many tokens per minute"}, "http_rejection"),
+    ({"message": "input token count exceeds limit per minute"}, "http_rejection"),
     # refused formats that also speak of limits, length or context
     ({"code": 400, "message": "Failed to initialize samplers: failed to parse grammar"}, "http_rejection"),
     ({"code": 400, "message": "number of repetitions exceeds sane defaults, please reduce the number of repetitions"},
@@ -155,8 +170,8 @@ def test_chat_keeps_other_plain_rejections_distinct_from_context_overflow():
     ({"code": 400, "message": "complexity limit exceeded"}, "http_rejection"),
     ({"code": 400, "message": "this field is not allowed in this context"}, "http_rejection"),
 ])
-def test_context_overflow_is_never_read_from_a_refused_format(error, expected):
-    response = local_llm.chat("合成の本文", request_fn=_fake_request({"error": error}, status=400))
+def test_context_overflow_is_never_read_from_a_refused_format(status, error, expected):
+    response = local_llm.chat("合成の本文", request_fn=_fake_request({"error": error}, status=status))
     assert response["rejection"] == expected
 
 

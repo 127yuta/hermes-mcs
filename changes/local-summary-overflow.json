@@ -4,8 +4,8 @@
   "summary": "ローカルAIが入力上限の超過をHTTP 404や422で知らせたときも、同じ内容で要約をやり直さず、事実候補を分けて要約します。分割できない場合は、入力が長すぎることを示して確認を求めます。",
   "upgrade": "追加操作は不要です。過去の解析結果は変わりません。",
   "details": [
-    "HTTP 400と同じ既存の分割処理を使い、投稿本文や前後のやりとりを切り捨てません。入力上限の超過とは関係のないHTTP 404や422の扱いは変わりません。"
+    "HTTP 400と同じ既存の分割処理を使い、投稿本文や前後のやりとりを切り捨てません。モデル名が長すぎる場合や利用枠を超えた場合は、入力の長さが原因と誤って判断して分割しないようにしました。"
   ],
   "meaning_contract": "unchanged",
-  "refs": ["mcs/semantic/semantic_transport.py"]
+  "refs": ["mcs/semantic/semantic_transport.py", "mcs/llm/transport/local_llm.py"]
 }
