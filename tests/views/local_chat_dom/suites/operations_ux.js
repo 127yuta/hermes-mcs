@@ -843,6 +843,10 @@ async function checkEditorDraftComposition() {
         return {ok: true, data: {version: "a".repeat(64), value: body.op === "read" ? '[[0,"以前の合成記録"]]' : null}};
       }});
     globalThis.connectByParent = true;
+    hc.editorDrafts = false;
+    sandbox.bindEditorDraft(form, ["record", "patient", 7]);
+    assert.equal(form.dataset.draftBound, undefined);
+    delete hc.editorDrafts;
     sandbox.bindEditorDraft(form, ["record", "patient", 7]);
     assert.equal(calls.length, 0);
     emit("focusin");

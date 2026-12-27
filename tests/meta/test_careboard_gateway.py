@@ -76,6 +76,16 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
 
+    def test_the_demo_disables_private_drafts_and_context_review(self):
+        found = self.answers(["GET", "api/session", None, ""],
+                             ["POST", "api/hc/editor-draft", None, "{}"],
+                             ["POST", "api/ops/context-recheck.preview", None, "{}"],
+                             ["POST", "api/ops/context-recheck.confirm", None, "{}"])
+        session, *private = found["replies"]
+        self.assertIs(json.loads(session["body"])["editor_drafts"], False)
+        self.assertEqual(found["dispatched"], ["GET api/session"])
+        self.assertEqual([reply["status"] for reply in private], [403, 403, 403])
+
     def test_the_board_answers_and_keeps_its_own_checks_without_a_listener(self):
         memo = json.dumps({"actor": 1, "visit": 1, "body": "見本のメモ", "expected_memo_id": 0})
         found = self.answers(

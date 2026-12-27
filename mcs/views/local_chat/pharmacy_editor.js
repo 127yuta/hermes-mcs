@@ -647,7 +647,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     main.insertBefore(read.top, grid.legend);
   }
   starts.dataset.noDraft = "true";
-  const rowDraft = globalThis.crypto?.subtle ? rxDraftRows(form, grid) : null;
+  const rowDraft = hc.editorDrafts !== false && globalThis.crypto?.subtle ? rxDraftRows(form, grid) : null;
   const reset = guardForm(form, "処方");
   band.dataset.draftAnchor = "true";
   if (!record?.prescription_id) received.dataset.draftClock = "true";

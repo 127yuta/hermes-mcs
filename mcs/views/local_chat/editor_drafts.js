@@ -234,7 +234,7 @@ async function retireEditorDraft(form) {
   return true;
 }
 function bindEditorDraft(form, identity, permitted = () => true) {
-  if (!globalThis.crypto?.subtle || !form?.addEventListener) return;
+  if (hc.editorDrafts === false || !globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
   const listen = (name, listener) => form.addEventListener(name, listener, {signal: bound.signal});

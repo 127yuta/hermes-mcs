@@ -3051,6 +3051,7 @@ async function initHomecare() {
     hc.routeState = session.route_state;
     hc.tenantAdmin = session.staff_admin === true;
     hc.localAI = session.local_ai === true;
+    hc.editorDrafts = session.editor_drafts !== false;
     hc.stamps = session.stamps; hc.vocabulary = session.vocabulary || {}; hc.summary = session.summary;
     hc.roundBatch = session.round_batch;
     if (hc.resident && session.authenticated === false) {closeResidentScreen(); return;}

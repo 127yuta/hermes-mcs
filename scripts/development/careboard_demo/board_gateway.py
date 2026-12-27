@@ -60,7 +60,7 @@ class _Request(board.ChatHandler):
             self.do_POST()
 
     def _session(self):
-        return {**super()._session(), "stamps": False, "local_ai": False, "summary": False}
+        return {**super()._session(), "editor_drafts": False, "stamps": False, "local_ai": False, "summary": False}
 
     def _send(self, status, data=b"", mime="text/plain; charset=utf-8", headers=()):
         binary = not (mime.startswith("application/json") or "charset=utf-8" in mime.lower())
