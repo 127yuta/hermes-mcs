@@ -190,6 +190,9 @@ def read_part(raw, *, limit=MAX_PART_BYTES) -> Part:
                 raise TechoError("split", rule="split_values", record="911")
             if int(total) > MAX_PARTS:
                 raise TechoError("too_large", rule="split_count", record="911")
+            # 版と制御行だけでは、欠落した続きがそろったと判定できない。
+            if not index:
+                raise TechoError("split", rule="split_empty", record="911")
             split = (data_id, int(total), int(seq))
             body.pop()
     digest = hashlib.sha256(bytes(raw)).hexdigest()

@@ -89,6 +89,16 @@ def test_a_split_data_set_reads_like_the_whole_only_when_every_part_is_there():
         assert result["missing"] == {} and result["rejected"] == 0 and parsed == [whole]
 
 
+@pytest.mark.parametrize("seq", [1, 2])
+def test_a_control_record_cannot_replace_a_missing_part(seq):
+    pieces = split(example(), 9)
+    assert read(*pieces)[1] == [only(encode(example()))]
+    pieces[seq - 1] = encode([example()[0], f"911,12345678901234,2,{seq}"])
+    with pytest.raises(techo.TechoError) as caught:
+        read(*pieces)
+    assert (caught.value.reason, caught.value.rule, caught.value.record) == ("split", "split_empty", "911")
+
+
 def test_conflicting_parts_reject_the_whole_set():
     first, second = split(example(), 8)
     changed = second.replace(b"14,\x93\xfa\x95\xaa", b"28,\x93\xfa\x95\xaa")
