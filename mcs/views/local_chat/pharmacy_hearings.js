@@ -31,14 +31,32 @@ function hearingSelection(src, start, end, prior, operation, remove) {
     {kind: "statement", speaker: "unknown", subject: "unknown", certainty: "unknown"};
   const fields = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const uses = el("fieldset", null, "hc-checks hc-field", el("legend", "使える範囲（選ばなければ記録の閲覧のみ）"));
+  const correcting = operation === "supersedes";
+  const previous = correcting && !prior.stale ? prior.purposes : null;
+  const unchanged = previous && hearingSame(prior, src) && start === prior.start && end === prior.end;
+  const names = keys => keys.map(key => HEARING_USES[key]).join("、") || "閲覧のみ";
   const checks = [];
   for (const [key, text] of Object.entries(HEARING_USES)) {
     if (!clinical && ["doctor", "care_manager", "plan", "organize"].includes(key)) continue;
     const checkbox = el("input", null, "", {type: "checkbox", name: "purpose", value: key});
+    checkbox.checked = Boolean(unchanged && previous.includes(key));
     checks.push(checkbox);
     uses.append(el("label", null, "", checkbox, el("span", text)));
   }
-  const title = operation === "supersedes" ? "訂正" : operation ? "追記" : "選択した箇所";
+  if (correcting) {
+    const before = el("p", previous ? "訂正前の使い道　" + names(previous) : "訂正前の使い道を照合できません。", "hc-quiet");
+    const notice = el("p", "", "hc-caution", {role: "status"});
+    const reset = () => {
+      for (const input of checks) input.checked = false;
+      notice.textContent = "訂正後に使える範囲を選び直してください。選ばずに保存すると閲覧のみになります。";
+    };
+    if (!unchanged) reset();
+    for (const [key] of spec) {
+      if (key !== "reason") fields.querySelector('[name="' + key + '"]').addEventListener("input", reset);
+    }
+    fields.append(before, notice);
+  }
+  const title = correcting ? "訂正" : operation ? "追記" : "選択した箇所";
   selected.append(el("legend", title + " ・ " + src.label), el("p", quote, "hc-memo-old"), fields, uses,
     hearingButton("選択を外す", () => remove(selected)));
   selected.values = () => ({...Object.fromEntries(HEARING_ORIGIN.map(k => [k, src[k]])), start, end,
@@ -46,8 +64,18 @@ function hearingSelection(src, start, end, prior, operation, remove) {
     ...(operation ? {[operation]: prior.fact_id, expected_version: prior.version} : {})});
   selected.review = () => {
     const value = selected.values();
-    return [hearingInfo(value), [quote, value.purposes.map(k => HEARING_USES[k]).join("、") || "閲覧のみ",
-      value.reason].filter(Boolean).join("　")];
+    const lines = [quote];
+    if (correcting) {
+      lines.push("訂正前の使い道　" + (previous ? names(previous) : "照合できません"));
+      lines.push("訂正後の使い道　" + names(value.purposes));
+      if (previous) {
+        const removed = previous.filter(key => !value.purposes.includes(key));
+        const added = value.purposes.filter(key => !previous.includes(key));
+        if (removed.length) lines.push("外す使い道　" + names(removed));
+        if (added.length) lines.push("追加する使い道　" + names(added));
+      }
+    } else lines.push(names(value.purposes));
+    return [hearingInfo(value), [...lines, value.reason].filter(Boolean).join("　")];
   };
   return selected;
 }

@@ -155,5 +155,34 @@ async function foldedUncertainSave() {
   });
 }
 
-module.exports = [pickTwo, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
+async function correctionPurposes() {
+  await withHearing(async ({h, source, form}) => {
+    const prior = {...source, version: 2, fact_id: 11, start: 1, end: 9, speaker: "family", subject: "patient",
+      certainty: "direct", kind: "statement", purposes: ["record", "doctor"]};
+    const make = (start, operation = "supersedes") => {
+      const card = sandbox.hearingSelection(source, start, 9, prior, operation, () => {});
+      form.append(card);
+      return card;
+    };
+    const card = make(1);
+    assert.deepEqual([...card.values().purposes], prior.purposes);
+    assert.match(content(card), /訂正前.*訪問記録、医師への報告/s);
+    change(card.querySelector('[name="reason"]'), "日付の確認");
+    assert.deepEqual([...card.values().purposes], prior.purposes);
+    for (const input of card.querySelectorAll('[name="purpose"]')) input.checked = ["record", "plan"].includes(input.value);
+    assert.match(card.review()[1], /外す使い道.*医師への報告/s);
+    assert.match(card.review()[1], /追加する使い道.*計画書/s);
+    change(card.querySelector('[name="speaker"]'), "patient");
+    assert.deepEqual([...card.values().purposes], []);
+    assert.match(card.review()[1], /閲覧のみ/);
+    assert.match(card.review()[1], /外す使い道.*訪問記録、医師への報告/s);
+    assert.deepEqual([...make(2).values().purposes], []);
+    assert.deepEqual([...make(1, "supplements").values().purposes], []);
+    h.model.staff[0].qualifications = ["core.clerk"];
+    assert.deepEqual([...make(1).values().purposes], ["record"]);
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+module.exports = [pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));
