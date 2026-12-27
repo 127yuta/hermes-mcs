@@ -191,11 +191,22 @@ def test_requests_carry_the_post_time_that_splits_them_at_the_last_visit(tmp_pat
     assert times[1] < since < times[2]
 
 
-def test_verified_guidance_label_stays_with_the_reader_across_pages(snapshot, monkeypatch):
+def test_verified_guidance_label_stays_with_the_reader_across_pages(led, tmp_path, monkeypatch):
+    import ledger
     import local_chat_homecare
     import mcs_util
 
     monkeypatch.setattr(mcs_util, "load_config", lambda: {})
+    # One change between visits, then more than a full page after the delivery. Patient 2 is out of scope.
+    with led.db:
+        for mid in range(1, 36):
+            at = 1768006900 if mid == 1 else 1768454500
+            led.db.execute("INSERT INTO messages(message_id,project_id,posted_at_ts,body_state,content_hash) "
+                           "VALUES(?,?,?,'deleted','gone')", (mid, 2 if mid == 35 else 1, at - 2))
+            led.db.executemany("INSERT INTO message_revisions(message_id,seq,content_hash,prev_content_hash,"
+                               "body_state,observed_at) VALUES(?,?,?,?,?,?)",
+                               [(mid, 1, "a", None, "full", at - 1), (mid, 2, "gone", "a", "deleted", at)])
+    snapshot = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
     with local_chat_homecare.sheet_reader(snapshot, {1})([1]) as (_, render):
         for guided, since, label in ((True, 1768006800, "前回の指導記録"), (False, 1768454400, "前回の訪問")):
             link = {"project_id": 1, "since": since, "from_guidance": guided}
@@ -208,4 +219,8 @@ def test_verified_guidance_label_stays_with_the_reader_across_pages(snapshot, mo
             expected = next(line for line in first["head"] if line.startswith(label + ": "))
             assert expected in following["panel"]["head"]
             assert expected in next(card for card in returned["sections"] if card["key"] == "changes")["head"]
-            assert "非対象" not in str((initial, following, returned))
+            assert first["total"] == following["panel"]["total"] == (34 if guided else 33)
+            assert following["panel"]["page"] == 1 and following["panel"]["items"]
+            ids = {row["message_id"] for row in first["items"]}
+            assert ids.isdisjoint(row["message_id"] for row in following["panel"]["items"])
+            assert first == next(card for card in returned["sections"] if card["key"] == "changes")
