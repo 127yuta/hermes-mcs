@@ -145,6 +145,7 @@ def _answer(kind, codes):
 
     def book(date, hospital, doctor, rps, *, patient=True):
         order = {"dispensed_on": date, "dispensing_no": 1, "department": "内科", "prescriber": doctor, "rps": rps,
+                 "creator_verified": True, "omitted": {},
                  "pharmacy": {"name": "合成薬局 本店", "prefecture": "13", "table": "4", "code": "9000001"},
                  "institution": {"name": hospital, "prefecture": "13", "table": "1", "code": "9100001"}}
         person = {"name": "合成 花子", "birth_date": "1955-01-01", "kana": "ゴウセイ ハナコ"}

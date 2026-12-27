@@ -812,12 +812,13 @@ def draft(db, values, *, prescription_id=None, expected_source_version=None, exp
 
 
 def update(db, prescription_id, values, *, expected_version, actor,
-           expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED):
+           expected_patient_id=None, expected_patient_version=None, expected_allergies_digest=UNREVIEWED,
+           expected_digest=UNREVIEWED):
     """Replace a prescription's fields and lines; it stays with the patient it was recorded for."""
     with transaction(db):
         return update_tx(db, prescription_id, values, expected_version=expected_version, actor=actor,
                          expected_patient_id=expected_patient_id, expected_patient_version=expected_patient_version,
-                         expected_allergies_digest=expected_allergies_digest)
+                         expected_allergies_digest=expected_allergies_digest, expected_digest=expected_digest)
 
 
 def for_patient(db, patient_id, *, limit=20, offset=0):
