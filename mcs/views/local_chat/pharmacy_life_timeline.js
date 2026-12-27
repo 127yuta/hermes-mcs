@@ -51,6 +51,8 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
     const refreshOutcomes = outcomeTimelineSave(patient, summary, valid, reload);
     const data = await original("hc/pharmacy/life-timeline", day ? {day} : {});
     if (data.patient_id !== patient || day && data.day !== day || data.items.some(r => r.day !== data.day)) throw new Error();
+    refreshOutcomes.compare(data.outcome_revision);
+    if (!valid()) return;
     day = data.day;
     const list = el("div", null, "life-panel");
     const pick = field(["scene", "場面", "select", {"": "すべての場面", ...LIFE_ORDER}], scene, "timeline");

@@ -164,6 +164,8 @@ function pharmacySymptoms(patient, current) {
     if (!valid() || data.patient_id !== patient || !data.timeline || !Array.isArray(data.items) ||
       (period.from && (period.from !== data.from || period.to !== data.to)) ||
       data.items.some(r => r.patient_id != null && r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
+    saved.compare(data.outcome_revision);
+    if (!valid()) return;
     period = {from: data.from, to: data.to};
     const box = el("section", null, "previsit-lines symptom-comparison"), result = el("div", null, "previsit-lines");
     const original = async row => {

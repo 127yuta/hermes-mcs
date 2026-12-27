@@ -30,20 +30,37 @@ function outcomeOldBasis(row) {
 function outcomeTimelineSave(patient, summary, valid, reload) {
   const panel = summary.parentNode;
   const peers = () => Array.from(panel.parentNode?.children || []).filter(other => other !== panel && other.refreshOutcome);
-  panel.refreshOutcome = (id, denied = false) => {
-    if (id !== patient) return;
-    if (denied) {panel.refreshActorRead(); return;}
-    if (!valid() || preserveEditors(panel.querySelector(".pharmacy-evidence"), reload, summary.textContent)) return;
+  let revision = null;
+  const mismatch = "使用・再評価の記録が変わりました。両方の表示を更新してから確認してください。";
+  panel.refreshOutcome = (id, action, otherRevision) => {
+    if (id !== patient || !reload.ownsPanel()) return;
+    if (action === "denied") {panel.refreshActorRead(); return;}
+    if (action === "compare") {
+      if (!revision || revision === otherRevision) return;
+      revision = null;
+      reload.hold(mismatch);
+      return true;
+    }
+    revision = null;
+    if (preserveEditors(panel.querySelector(".pharmacy-evidence"), reload, summary.textContent) || !valid()) return;
     // Each panel renders or reports its own failure. Never hold a save open for another pending read.
     void reload();
   };
   reload.onAccessLost = () => {
-    for (const peer of peers()) peer.refreshOutcome(patient, true);
+    for (const peer of peers()) peer.refreshOutcome(patient, "denied");
   };
   const saved = () => {
     if (!valid()) return;
     summary.focus();
     for (const owner of [panel, ...peers()]) owner.refreshOutcome(patient);
+  };
+  saved.compare = value => {
+    if (!value || !valid()) return;
+    revision = value;
+    if (peers().some(peer => peer.refreshOutcome(patient, "compare", value))) {
+      revision = null;
+      reload.hold(mismatch);
+    }
   };
   return Object.assign(saved, {onDenied: reload.onDenied, onReadBack: saved});
 }
@@ -64,6 +81,7 @@ function proposalOutcomeList(patient, current, plans = null, original = null) {
     returnTo = null;
     const pharmacist = rxProfession(), resident = hc.resident;
     const valid = () => active() && pharmacist === rxProfession() && resident === hc.resident;
+    valid.ownsWrite = active.ownsWrite;
     const query = {patient, filter};
     if (original) query.id = original.inquiry_id;
     if (plans) query.planned = "previsit";
@@ -173,6 +191,7 @@ function outcomeProgress(row) {
       !individual.size && (results || (reviewed > 0 && `再評価済みの使用記録 ${reviewed}件`))];
   }
   if (reviews.some(unspecified)) status.push("使用回未特定の再評価あり");
+  if (results) status.unshift("評価対象　" + outcomeLineName(direct[0]));
   return {current, groups, individual, matchesUse, useText, status: status.filter(Boolean).join("・"), unspecified};
 }
 
@@ -247,6 +266,7 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
     }}));
   }
   const writable = () => !fromProblem && valid() && !row.cancelled && hc.resident && !hc.readOnly && rxProfession();
+  writable.ownsWrite = valid.ownsWrite;
   const action = (kind, old = null, use = fixedUse) => {
     const label = old ? "記録" + old.outcome_id + "を訂正" : use ? "この使用回を再評価" : OUTCOME_LABEL[kind] + "を記録";
     return rxPaperAction(label, () => outcomeForm(label, kind, row, plans, old, writable, actions, use));
@@ -284,7 +304,11 @@ function outcomeEntry(row, plans, valid, actions, single, fixedUse = null, fromP
   if (writable()) {
     if (!fixedUse) {
       const rounds = interventionRounds(row, writable, actions.saved);
-      rounds.onReferenceInvalid = actions.reload.onDenied;
+      rounds.onReferenceInvalid = error => {
+        if (!actions.reload.onDenied(error) && error.code === "version_conflict") {
+          actions.reload.hold("介入回か使用・評価の記録が変わりました。提案を読み直してください。");
+        }
+      };
       if (actions.resume === row.inquiry_id) rounds.open = true;
       content.append(rounds);
     }

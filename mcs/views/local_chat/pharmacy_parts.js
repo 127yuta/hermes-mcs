@@ -376,7 +376,18 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     // A worklist can suspend a retained form while checking its row. A reply still belongs
     // to that form, even when it is temporarily barred from displaying or submitting data.
     const owner = panel.writeOwner;
-    const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() : current());
+    // A collapsed ancestor can retain the submitted form. Its visibility restricts new
+    // actions, not a rejection of that same write. Replaced generations stay isolated.
+    const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() :
+      (current.ownsWrite || current)());
+    valid.ownsWrite = refresh.ownsPanel = ownsWrite;
+    refresh.hold = (message, retry = reload) => {
+      if (!ownsWrite() || preserveEditors(body, retry, label, false, message)) return;
+      const focus = body.contains(document.activeElement);
+      clear();
+      body.append(readProblem(message, null, retry));
+      if (focus && panel.open) summary.focus();
+    };
     if (owner) {
       refresh.ownsDraft = ownsWrite;
       refresh.onReadBack = () => {
@@ -387,9 +398,11 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
       if (!ownsWrite() || !pharmacyReferenceDenied(error)) return false;
       refresh.onAccessLost?.();
       panel.onReferenceInvalid?.(error);
-      if (owned()) {
+      if (ownsWrite()) {
         clear();
-        body.append(el("p", "記録を表示できません。職員と閲覧権限を確認してください。", "state-note", {role: "alert"}));
+        const notice = "記録を表示できません。職員と閲覧権限を確認してください。";
+        if (panel.open) body.append(el("p", notice, "state-note", {role: "alert"}));
+        else summary.textContent = label + "　" + notice;
         summary.focus();
       }
       return true;
