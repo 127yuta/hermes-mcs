@@ -6101,7 +6101,8 @@
      "matchingPanel"
     ],
     "pharmacy_state.js": [
-     "pharmacyStateBrief"
+     "pharmacyStateBrief",
+     "stateReferenceInvalid"
     ]
    },
    "needs_at_load": {}
@@ -8403,6 +8404,7 @@
     "stateDetails",
     "stateEdition",
     "stateMethods",
+    "stateReferenceInvalid",
     "stateResolutions",
     "stateRoles",
     "stateScenes",
@@ -8433,6 +8435,7 @@
      "leaveEditors"
     ],
     "homecare.js": [
+     "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
      "patientScopeDenied",
