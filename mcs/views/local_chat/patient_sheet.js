@@ -251,7 +251,8 @@ function sheetOverview(data, current) {
   const alerts = patientAlerts(patient, sections, reported);
   if (alerts) grid.append(alerts);
   const flow = visitWork()?.patientFlow?.(patient.patient_id, current);
-  if (flow) grid.append(flow);
+  const toolbar = el("div", null, "sheet-toolbar");
+  if (flow) toolbar.append(flow);
   // Jump within the checked patient sheet without starting any more reads.
   const jumps = el("nav", null, "sheet-jumps", {"aria-label": "患者情報内の移動"});
   const jump = (label, target) => {
@@ -265,7 +266,8 @@ function sheetOverview(data, current) {
     };
     jumps.append(button);
   };
-  grid.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
+  toolbar.append(el("div", null, "sheet-navigation", jumps, sheetStamp(patient.patient_id, current)));
+  grid.append(toolbar);
   grid.append(...patientProfileSections(patient, sections, reported));
   const overview = el("div", null, "sheet-overview");
   const go = (section, label) => el("button", label, "text-button",
@@ -312,12 +314,13 @@ function completeSheet({grid, overview, go, jump}, data, current, pending, colla
     actionHelp("担当と連携", "訪問担当は訪問ごとに表示します。主治医・訪問看護・ケアマネジャーは「関係機関」で確認できます。"),
   ]}));
   const conversations = mcsCard(data.mcs, current, patient.patient_id, pending);
-  grid.append(conversations);
+  const updates = el("div", null, "sheet-updates", conversations);
+  grid.append(updates);
   if (conversations.querySelector(".sheet-brief")) jump("MCSの変化", conversations);
   jump("訪問", visitCard);
   if (typeof patientCollabCard === "function") {
     const collab = patientCollabCard(patient, current, collabRead);
-    if (collab) grid.append(collab);
+    if (collab) updates.append(collab);
   }
   const related = el("div", null, "sheet-related");
   for (const [name, part] of Object.entries(data.modules)) {

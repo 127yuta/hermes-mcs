@@ -1,0 +1,8 @@
+{
+  "category": "changed",
+  "title": "患者情報の同じ画面で連絡先や次の訪問を確認しやすく",
+  "summary": "画面幅に合わせて薬局業務と移動のボタンを並べ、広い画面ではMCSのやりとりと連絡・タスクを左右に表示します。これまでの情報をメニューに隠さず、スクロールする前に読める範囲を広げました。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["文字が大きい場合や幅が足りない場合は操作欄を折り返します。患者の注意事項と本人確認の表示、読込条件、編集権限は変わりません。"],
+  "refs": ["mcs/views/local_chat/patient_profile.css", "mcs/views/local_chat/patient_sheet.js", "mcs/views/local_chat/homecare.css"]
+}

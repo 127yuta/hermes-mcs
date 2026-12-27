@@ -48,8 +48,22 @@
   .page-head:has(#snapshot-update:not([hidden])) #patient-edit:not([hidden]) + #board-expand span { display: none; }
 }
 /* Keep the patient's shortcuts and reading time together unless the status needs another line. */
-.hc-sheet > .pharmacy-flow { margin-block-end: 0; }
+.cards.hc-sheet { gap: var(--space-6); }
+.sheet-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6) var(--space-12); min-width: 0;
+}
+.sheet-toolbar > .pharmacy-flow {
+  display: flex; flex-wrap: wrap; align-items: center; flex: 1 1 max-content; margin: 0;
+  container-type: normal;
+}
+.sheet-toolbar .pharmacy-flow-context { padding: var(--space-4) var(--space-8); }
+.sheet-toolbar .pharmacy-flow-links {
+  display: flex; flex: 1 1 max-content; flex-wrap: wrap; padding: var(--space-2); gap: var(--space-4);
+}
+.sheet-toolbar .pharmacy-flow-links > * { flex: 1 1 auto; min-width: var(--size-44); }
+
 .sheet-navigation {
+  flex: 1 1 max-content; min-width: 0;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--space-8);
 }
 .sheet-navigation .sheet-stamp { column-gap: var(--space-4); }
