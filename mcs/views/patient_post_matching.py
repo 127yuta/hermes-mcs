@@ -58,22 +58,60 @@ def _observed(item):
     return True
 
 
+def _assertions(med):
+    """Only the named medication's own verified assertion, never another fact or the whole post."""
+    if med.get("validation_status") != "verified" or med.get("name_state") != "grounded":
+        return
+    for quote in med.get("evidence_quotes", ()):
+        span = clinical_scope.source_assertion_span(quote, med["name"])
+        if span:
+            yield quote[span[0]:span[1]]
+
+
 def _route_mentioned(med):
     """A verified route reference may block comparison. Never assign a route from a quote."""
     if med.get("route"):
         return True
-    if med.get("validation_status") != "verified" or med.get("name_state") != "grounded":
-        return False
-    name = med["name"]
-    for quote in med.get("evidence_quotes", ()):
-        span = clinical_scope.source_assertion_span(quote, name)
-        if span:
-            # A formulation in the product name is not an administration instruction.
-            text = quote[span[0]:span[1]].replace(name, "")
-            if any(clinical_medication_text.medication_attribute_supported("route", route, text)
-                   for route in _RX_ROUTES):
-                return True
+    for assertion in _assertions(med):
+        # A formulation in the product name is not an administration instruction.
+        text = assertion.replace(med["name"], "")
+        if any(clinical_medication_text.medication_attribute_supported("route", route, text) for route in _RX_ROUTES):
+            return True
     return False
+
+
+# An explicit single dose is distinct from a daily amount, a strength and a remaining count.
+# Match only quantities directly following the named product. Retain their literal spelling.
+_AMOUNT = r"[0-9０-９]+(?:[.．][0-9０-９]+)?\s*(?:錠|包|枚|カプセル|[mｍ][gｇlｌ]|[gｇ]|㎎)"
+_COURSE = re.compile(
+    rf"(?:[1１]回(?:量)?\s*(?P<dose>{_AMOUNT})\s*)?"
+    r"(?:を?\s*(?P<days>[0-9０-９]+\s*日(?:分|間))\s*)?"
+    r"(?:(?:で|を|に)?(?:開始|追加|変更|増量|減量)(?:しました|した|です)?)?[。．.]?\s*", re.I)
+_QUANTITY = re.compile(rf"(?:[0-9０-９]+\s*(?:日|回)|{_AMOUNT})", re.I)
+
+
+def _course_mention(med):
+    """Compare a literal course, never turn a fact's untyped quantity into a dose."""
+    if med["action"] == "stop" or med.get("days") or med.get("dose"):
+        return med
+    courses = set()
+    for assertion in _assertions(med):
+        suffix = assertion.partition(med["name"])[2]
+        text = re.sub(r"^\s*(?:を|は|が|[:：])?\s*", "", suffix)
+        if not _QUANTITY.match(text):
+            continue
+        match = _COURSE.fullmatch(text)
+        if not match:
+            return {**med, "course_unknown": True}
+        dose, days = match.groups()
+        if dose and (not re.search(r"[1-9１-９]", dose) or not clinical_medication_text.medication_attribute_supported(
+                "dose", dose, assertion, surface=med["name"])):
+            return {**med, "course_unknown": True}
+        courses.add((dose, days))
+    if len(courses) != 1:
+        return {**med, "course_unknown": True} if courses else med
+    dose, days = courses.pop()
+    return {**med, "dose": dose, "days": days}
 
 
 def _reason(med, matches, date):
@@ -98,7 +136,9 @@ def _reason(med, matches, date):
                         (comparison["observed"]["strength"] is None) != (comparison["reference"]["strength"] is None))
     if med["action"] == "stop":
         return "strength_unknown" if strength_unknown else "stop"
-    if med.get("dose") and line["dose"] and drug_map.fold(str(med["dose"])) != drug_map.fold(str(line["dose"])):
+    if med.get("course_unknown"):
+        return "details_unknown"
+    if med.get("dose") and line.get("dose") and drug_map.fold(str(med["dose"])) != drug_map.fold(str(line["dose"])):
         return "dose"
     if med.get("days"):
         days = re.fullmatch(r"([0-9]{1,4})日(?:間|分)?", drug_map.fold(str(med["days"])))
@@ -106,6 +146,8 @@ def _reason(med, matches, date):
             return "days_unknown"
         if int(days[1]) != line["days"]:
             return "days"
+    if med.get("dose") and not line.get("dose"):
+        return "details_unknown"
     if strength_unknown:
         return "strength_unknown"
     return None if med["action"] == "start" else "details_unknown"
@@ -127,7 +169,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
         for item in page["items"]:
             if not _observed(item) or item.get("source_kind") == "attachment_ocr":
                 continue
-            med, change = item["mention"], item["change"]
+            med, change = _course_mention(item["mention"]), item["change"]
             day = datetime.fromtimestamp(item["posted_at_ts"], JST).date().isoformat()
             event = absolute_date(change.get("event_time"))
             if event and event > day:
