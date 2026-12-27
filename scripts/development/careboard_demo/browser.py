@@ -27,5 +27,9 @@ def conversation(headers, body):
     return json.dumps(_gateway.conversation(json.loads(headers), body), ensure_ascii=False)
 
 
+def qr_practice(headers, body):
+    return json.dumps(_gateway.qr_practice(json.loads(headers), body), ensure_ascii=False)
+
+
 def install_map(region):
     _gateway.install_map(json.loads(region), ROOT / "map.sqlite")

@@ -151,6 +151,16 @@ def settings(folder=HERE):
     return site
 
 
+def preview_isolation_check(worker_name: str, preview_url: str, folder=HERE) -> dict:
+    """Ensure a preview target never shares the production Worker name or public URL."""
+    prod = settings(folder)
+    if worker_name == prod["worker"] or (
+        prod.get("url") and preview_url.rstrip("/") == prod["url"].rstrip("/")
+    ):
+        raise Stop("refused", "production_isolation_violation")
+    return prod
+
+
 def _mode(env):
     """The owner's switch counts in Actions. A person at a terminal has already decided."""
     if env.get("GITHUB_ACTIONS") != "true":

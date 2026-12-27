@@ -14,8 +14,32 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 if __package__:
     from .agent_control import REQUIRED_JOBS, evidence, full_ci_requested, is_agent_branch
+    from .rate_limit import (
+        RATE_LIMIT_DEFERRED,
+        RateLimitDeferred,
+        check_api_quota,
+        check_remaining_quota,
+        deferred_result,
+        is_rate_limit_error,
+        log_deferred,
+        min_remaining_threshold,
+        parse_rate_limit_payload,
+        rate_limit_headers,
+    )
 else:
     from agent_control import REQUIRED_JOBS, evidence, full_ci_requested, is_agent_branch
+    from rate_limit import (
+        RATE_LIMIT_DEFERRED,
+        RateLimitDeferred,
+        check_api_quota,
+        check_remaining_quota,
+        deferred_result,
+        is_rate_limit_error,
+        log_deferred,
+        min_remaining_threshold,
+        parse_rate_limit_payload,
+        rate_limit_headers,
+    )
 
 
 API_VERSION = "2022-11-28"
@@ -46,6 +70,18 @@ class GitHubAPIError(RuntimeError):
     """An authenticated GitHub REST request failed."""
 
 
+class GitHubRateLimitError(GitHubAPIError, RateLimitDeferred):
+    """GitHub refused a request due to primary/secondary rate limiting or low quota."""
+
+    def __init__(self, message: str, *, remaining: int | None = None,
+                 reset_at: int | None = None, retry_after: int | None = None,
+                 status: int | None = None):
+        RateLimitDeferred.__init__(
+            self, message, remaining=remaining, reset_at=reset_at,
+            retry_after=retry_after, status=status,
+        )
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, request, response, code, message, headers, new_url):
         return None
@@ -57,21 +93,50 @@ class _NoProxy(ProxyHandler):
 
 
 class GitHubAPI:
-    def __init__(self, token: str, repo: str):
+    def __init__(self, token: str, repo: str, *, min_remaining: int | None = None):
         self.token = token
         self.repo = repo
         self.opener = build_opener(_NoProxy, _NoRedirect)
         # Per controller only. Keep bytes, not a dictionary a caller could mutate.
         self._validators: dict[str, tuple[str, bytes]] = {}
+        self.min_remaining = min_remaining_threshold() if min_remaining is None else max(0, min_remaining)
+        self.rate_limit_remaining: int | None = None
+        self.rate_limit_reset: int | None = None
+
+    def _record_rate_limit(self, headers) -> None:
+        remaining, reset_at, _ = rate_limit_headers(headers)
+        if remaining is not None:
+            self.rate_limit_remaining = remaining
+        if reset_at is not None:
+            self.rate_limit_reset = reset_at
+
+    def check_rate_limit(self, *, threshold: int | None = None, probe: bool = False) -> None:
+        floor = self.min_remaining if threshold is None else max(0, threshold)
+        if probe and self.rate_limit_remaining is None:
+            payload = self.get("rate_limit")
+            remaining, reset_at = parse_rate_limit_payload(payload)
+            if remaining is not None:
+                self.rate_limit_remaining = remaining
+            if reset_at is not None:
+                self.rate_limit_reset = reset_at
+        deferred = check_remaining_quota(self.rate_limit_remaining, threshold=floor, reset_at=self.rate_limit_reset)
+        if deferred is not None:
+            raise GitHubRateLimitError(
+                deferred.reason, remaining=deferred.remaining, reset_at=deferred.reset_at,
+            )
 
     def request(self, method: str, path: str, body: dict | None = None):
         path = path.lstrip("/")
         if path == "graphql":
             url = f"{API_ROOT}/graphql"
+        elif path == "rate_limit" and method == "GET":
+            url = f"{API_ROOT}/rate_limit"
         elif path.startswith(f"repos/{self.repo}/"):
             url = f"{API_ROOT}/{path}"
         else:
             raise GitHubAPIError("REST path escaped the configured repository")
+        if path != "rate_limit":
+            self.check_rate_limit()
         data = None if body is None else json.dumps(body).encode("utf-8")
         request = Request(
             url,
@@ -94,16 +159,25 @@ class GitHubAPI:
             with self.opener.open(request, timeout=30) as response:
                 payload = response.read()
                 headers = response.headers
+                self._record_rate_limit(headers)
         except HTTPError as exc:
             # Every read still goes to GitHub, including the checks immediately
             # before a merge or retry. Only a validated 304 can reuse an answer.
             with exc:
                 headers = exc.headers
+                self._record_rate_limit(headers)
                 if exc.code == 304 and saved and headers is not None and headers.get("ETag", saved[0]) == saved[0]:
                     payload = saved[1]
                 else:
                     message = exc.read().decode("utf-8", errors="replace")
-                    raise GitHubAPIError(f"GitHub REST {method} {path}: HTTP {exc.code}: {message}") from exc
+                    full = f"GitHub REST {method} {path}: HTTP {exc.code}: {message}"
+                    if is_rate_limit_error(full, status=exc.code, headers=headers):
+                        remaining, reset_at, retry_after = rate_limit_headers(headers)
+                        raise GitHubRateLimitError(
+                            full, remaining=remaining, reset_at=reset_at,
+                            retry_after=retry_after, status=exc.code,
+                        ) from exc
+                    raise GitHubAPIError(full) from exc
         except URLError as exc:
             raise GitHubAPIError(f"GitHub REST {method} {path}: {exc}") from exc
         if not payload:
@@ -506,6 +580,8 @@ def merge_pr(api, repo: str, default_branch: str, number: int, target_head: str 
             {"sha": head_sha, "merge_method": "merge"},
         )
     except Exception as exc:
+        if is_rate_limit_error(exc):
+            raise
         return {"pr": number, "action": "error", "reason": str(exc)}
     if not isinstance(response, dict) or response.get("merged") is not True:
         return {"pr": number, "action": "skip", "reason": "GitHub did not confirm the merge"}
@@ -811,6 +887,8 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
     try:
         jobs = _run_jobs(api, repo, run_id)
     except Exception as exc:
+        if is_rate_limit_error(exc):
+            raise
         _notification(api, repo, pr_number, run, attempt, f"CI job 結果を取得できません: {exc}")
         return {"pr": pr_number, "action": "stop", "reason": "failed job results unavailable", "run": run_id}
     try:
@@ -860,6 +938,8 @@ def _retry_failed_run(api, repo: str, default_branch: str, pr: dict, *,
             return {"pr": pr_number, "action": "skip", "reason": "head or latest CI run changed before retry", "run": run_id}
         api.post(_repo_path(repo, f"actions/runs/{run_id}/rerun-failed-jobs"))
     except Exception as exc:
+        if is_rate_limit_error(exc):
+            raise
         try:
             _notification(api, repo, pr_number, run, attempt, f"再試行の要求に失敗しました: {exc}", failed)
         except Exception:
@@ -876,6 +956,14 @@ def run_controller(api, repo: str, default_branch: str, *, automation_enabled: b
         return {"state": "disabled", "reason": "AUTOMATION_ENABLED is not true"}
     if target_head and not HEAD_SHA.fullmatch(target_head):
         return {"state": "skipped", "reason": "target head is not a full commit id"}
+    try:
+        check_api_quota(api)
+    except RateLimitDeferred as exc:
+        return deferred_result(
+            "auto_merge", exc.reason, remaining=exc.remaining,
+            reset_at=exc.reset_at, retry_after=exc.retry_after,
+            extra={"prs_scanned": 0, "results": []},
+        )
     source_reason = ""
     if allow_retry:
         if source_run_id is None or source_head is None:
@@ -884,10 +972,29 @@ def run_controller(api, repo: str, default_branch: str, *, automation_enabled: b
             try:
                 _, source_reason = _wait_for_source_run(api, repo, source_run_id, source_head)
             except GitHubAPIError as exc:
+                if is_rate_limit_error(exc):
+                    return deferred_result(
+                        "auto_merge", str(exc),
+                        remaining=getattr(exc, "remaining", None),
+                        reset_at=getattr(exc, "reset_at", None),
+                        retry_after=getattr(exc, "retry_after", None),
+                        extra={"prs_scanned": 0, "results": []},
+                    )
                 source_reason = f"source CI run unavailable: {exc}"
         if source_reason:
             allow_retry = False
-    pulls = _api_list(api, _repo_path(repo, f"pulls?state=open&base={quote(default_branch, safe='')}"))
+    try:
+        pulls = _api_list(api, _repo_path(repo, f"pulls?state=open&base={quote(default_branch, safe='')}"))
+    except Exception as exc:
+        if is_rate_limit_error(exc):
+            return deferred_result(
+                "auto_merge", str(exc),
+                remaining=getattr(exc, "remaining", None),
+                reset_at=getattr(exc, "reset_at", None),
+                retry_after=getattr(exc, "retry_after", None),
+                extra={"prs_scanned": 0, "results": []},
+            )
+        raise
     target_numbers = None if target_prs is None else set(target_prs)
     results = []
     for listed in pulls:
@@ -899,6 +1006,7 @@ def run_controller(api, repo: str, default_branch: str, *, automation_enabled: b
         if target_head and _sha(listed) != target_head:
             continue
         try:
+            check_api_quota(api)
             current = api.get(_repo_path(repo, f"pulls/{number}"))
             if (not eligible_pr(current, repo, default_branch)
                     or (target_head and _sha(current) != target_head)):
@@ -921,6 +1029,14 @@ def run_controller(api, repo: str, default_branch: str, *, automation_enabled: b
                 result = merge_pr(api, repo, default_branch, number, target_head=target_head)
                 results.append(result)
         except Exception as exc:
+            if is_rate_limit_error(exc):
+                return deferred_result(
+                    "auto_merge", str(exc),
+                    remaining=getattr(exc, "remaining", None),
+                    reset_at=getattr(exc, "reset_at", None),
+                    retry_after=getattr(exc, "retry_after", None),
+                    extra={"prs_scanned": len(pulls), "results": results},
+                )
             results.append({"pr": number, "action": "error", "reason": str(exc)})
     result = {"state": "complete", "prs_scanned": len(pulls), "results": results}
     if source_reason:
@@ -953,6 +1069,7 @@ def main(argv=None) -> int:
         parser.error("GITHUB_TOKEN, GITHUB_REPOSITORY, and DEFAULT_BRANCH are required")
     api = GitHubAPI(token, args.repo)
     try:
+        check_api_quota(api)
         withdrawn = (withdraw_inherited_reservations(api, args.repo, args.default_branch)
                      if withdraw_requested else [])
         if args.withdraw_inherited_only:
@@ -967,9 +1084,31 @@ def main(argv=None) -> int:
                 source_head=args.source_head or None, target_prs=args.pr, target_head=args.target_head or None,
             )
         result["auto_merge_withdrawals"] = withdrawn
-    except GitHubAPIError as exc:
+    except (GitHubAPIError, RateLimitDeferred) as exc:
+        if is_rate_limit_error(exc):
+            result = deferred_result(
+                "auto_merge", str(exc),
+                remaining=getattr(exc, "remaining", None),
+                reset_at=getattr(exc, "reset_at", None),
+                retry_after=getattr(exc, "retry_after", None),
+            )
+            log_deferred(
+                "auto_merge", str(exc),
+                remaining=getattr(exc, "remaining", None),
+                reset_at=getattr(exc, "reset_at", None),
+                retry_after=getattr(exc, "retry_after", None),
+            )
+            print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return 0
         print(f"controller API error: {exc}", file=sys.stderr)
         return 1
+    if result.get("state") == RATE_LIMIT_DEFERRED:
+        log_deferred(
+            "auto_merge", result.get("reason", ""),
+            remaining=result.get("remaining"),
+            reset_at=result.get("reset_at"),
+            retry_after=result.get("retry_after"),
+        )
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0
 

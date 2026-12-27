@@ -50,9 +50,11 @@ if not job["broken"]:
 replies = []
 for method, target, headers, body in job["requests"]:
     if headers is None:
-        headers = {"content-type": "application/json", "x-mcs-csrf": csrf} if method in ("POST", "conversation") else {}
+        headers = {"content-type": "application/json", "x-mcs-csrf": csrf} if method in ("POST", "conversation", "qr_practice") else {}
     if method == "conversation":
         replies.append(gateway.conversation(headers, body))
+    elif method == "qr_practice":
+        replies.append(gateway.qr_practice(headers, body))
     else:
         replies.append(gateway.request(method, target, headers, body))
 gateway.close()
@@ -124,6 +126,104 @@ class GatewayTest(unittest.TestCase):
 
     def test_a_changed_record_schema_disables_the_example(self):
         self._unsupported("summary")
+
+    def test_synthetic_qr_review_and_document_draft_handoff_refuse_real_delivery(self):
+        base = {"sample": "rx-qr-review", "version": 1, "actor": 1, "patient": 1}
+        opened = self.answers(
+            ["qr_practice", "", None, json.dumps({**base, "action": "open"})],
+            ["qr_practice", "", {"content-type": "application/json"}, json.dumps({**base, "action": "open"})],
+            ["POST", "api/demo/qr-practice", None, json.dumps({**base, "action": "open"})],
+            ["qr_practice", "", None, json.dumps({**base, "patient": 2, "action": "open"})],
+        )
+        self.assertEqual([r["status"] for r in opened["replies"]], [200, 403, 403, 409])
+        self.assertEqual(opened["opened"], [])
+        self.assertEqual(opened["dispatched"], [])
+        self.assertEqual(opened["example"]["qr_practice"], {"sample": "rx-qr-review", "version": 1})
+        first = json.loads(opened["replies"][0]["body"])
+        self.assertFalse(first["delivery_allowed"])
+        self.assertIn("体験版", first["watermark"])
+        self.assertEqual([c["kind"] for c in first["candidates"]], ["prescription_qr", "notebook_qr", "prescription_qr"])
+
+        # Drive a full multi-step review in one isolated gateway session:
+        # open -> reject-all -> draft fails (409) -> adopt+edit+reject -> draft succeeds with watermark -> deliver refused (403).
+        flow = """
+import json, sys
+from pathlib import Path
+repo, folder = map(Path, sys.argv[1:3])
+sys.path[:0] = [str(repo / "mcs"), str(repo)]
+sys.path.append(str(repo / "scripts/development/careboard_demo"))
+opened = []
+sys.addaudithook(lambda event, args: event.startswith(("socket.", "_thread.start", "subprocess.")) and opened.append(event))
+import board_gateway
+job = json.load(sys.stdin)
+gw = board_gateway.Gateway(folder / "demo-flow", folder / "fictional.db", job["operations"])
+csrf = json.loads(gw.request("GET", "api/session", {}, "")["body"])["csrf"]
+headers = {"content-type": "application/json", "x-mcs-csrf": csrf}
+base = {"sample": "rx-qr-review", "version": 1, "actor": 1, "patient": 1}
+r_open = gw.qr_practice(headers, json.dumps({**base, "action": "open"}))
+d_open = json.loads(r_open["body"])
+req = d_open["request"]
+# Reject all -> draft must be refused with 409 no_adopted_facts.
+r_rej = gw.qr_practice(headers, json.dumps({**base, "action": "save", "request": req,
+    "fields": {"rx_primary": "rejected"}, "values": {}}))
+d_rej = json.loads(r_rej["body"])
+r_empty_draft = gw.qr_practice(headers, json.dumps({**base, "action": "draft", "request": d_rej["request"],
+    "doc_kind": "pharmacy.report"}))
+# Save accepted + edited + rejected -> only accepted and edited enter draft.
+c0 = d_open["candidates"][0]["proposed_text"]
+r_save = gw.qr_practice(headers, json.dumps({**base, "action": "save", "request": d_rej["request"],
+    "fields": {"rx_primary": "accepted", "notebook_dispensing": "edited", "rx_caution": "rejected"},
+    "values": {"rx_primary": c0, "notebook_dispensing": "見本訂正: 朝カレンダーで確認済み"}}))
+d_save = json.loads(r_save["body"])
+r_draft = gw.qr_practice(headers, json.dumps({**base, "action": "draft", "request": d_save["request"],
+    "doc_kind": "pharmacy.plan"}))
+d_draft = json.loads(r_draft["body"])
+r_deliver = gw.qr_practice(headers, json.dumps({**base, "action": "deliver", "request": d_draft["request"]}))
+r_send = gw.qr_practice(headers, json.dumps({**base, "action": "send", "request": d_draft["request"]}))
+r_final = gw.qr_practice(headers, json.dumps({**base, "action": "finalize", "request": d_draft["request"]}))
+gw.close()
+print(json.dumps({
+    "opened": opened,
+    "empty_draft": r_empty_draft,
+    "draft_status": r_draft["status"],
+    "draft": d_draft["draft"],
+    "refusals": [r_deliver, r_send, r_final],
+}))
+"""
+        (self.folder / "demo-flow").mkdir(mode=0o700, exist_ok=True)
+        snapshot = self.folder / "fictional.db"
+        snapshot.write_bytes(fixture.approved_seed())
+        snapshot.chmod(0o600)
+        table = fixture.operations.load()
+        known = {row for name in ("read", "write", "simulate", "replay", "deny") for row in table[name]}
+        ops = fixture.operations.select(known, table)[0]
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.folder), "TMPDIR": str(self.folder),
+               "MCS_ROOT": str(self.folder / "demo-flow")}
+        proc = subprocess.run([sys.executable, "-IB", "-c", flow, str(REPO), str(self.folder)],
+                              env=env, cwd=self.folder, input=json.dumps({"operations": ops}),
+                              capture_output=True, text=True, check=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["opened"], [])
+        self.assertEqual(out["empty_draft"]["status"], 409)
+        self.assertEqual(json.loads(out["empty_draft"]["body"])["error"], "no_adopted_facts")
+        self.assertEqual(out["draft_status"], 200)
+        draft = out["draft"]
+        self.assertEqual(draft["doc_kind"], "pharmacy.plan")
+        self.assertTrue(draft["is_demo"])
+        self.assertFalse(draft["confirmed"])
+        self.assertFalse(draft["finalized"])
+        self.assertFalse(draft["delivery_allowed"])
+        self.assertIn("体験版", draft["watermark"])
+        self.assertIn("体験版", draft["preview_text"])
+        self.assertIn("見本訂正: 朝カレンダーで確認済み", draft["preview_text"])
+        self.assertNotIn("見本錠Ｂ １０ｍｇ", draft["preview_text"])
+        self.assertEqual(draft["excluded_count"], 1)
+        for reply in out["refusals"]:
+            self.assertEqual(reply["status"], 403)
+            body = json.loads(reply["body"])
+            self.assertEqual(body["error"], "demo_delivery_refused")
+            self.assertFalse(body["delivery_allowed"])
 
     def test_the_board_answers_and_keeps_its_own_checks_without_a_listener(self):
         memo = json.dumps({"actor": 1, "visit": 1, "body": "見本のメモ", "expected_memo_id": 0})

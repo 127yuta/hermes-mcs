@@ -33,6 +33,7 @@ const fetch = (() => {
     network: "体験版を読み込めませんでした。通信を確かめて、再読み込みしてください。",
     missing: "体験版が更新されました。再読み込みしてください。",
     integrity: "体験版を正しく読み込めませんでした。再読み込みしてください。",
+    auth: "認証の有効期限が切れたか、プレビューが失効しました。再ログインして開き直してください。",
     runtime: "体験版を起動できませんでした。新しいブラウザで再読み込みしてください。",
     stopped: "体験版が止まりました。再読み込みすると、初期のデータで始められます。",
   };
@@ -96,6 +97,7 @@ const fetch = (() => {
       conversation: example.conversation?.sample === "visit-conversation" && example.conversation.version === 1 &&
         typeof visitRecordDraft === "function" && typeof visitTranscript === "function" &&
         typeof patientVisitTarget === "function" && typeof PHARMACY_RECORD_FIELDS !== "undefined",
+      qr: example.qr_practice?.sample === "rx-qr-review" && example.qr_practice.version === 1,
     };
     for (const button of choices) {
       button.hidden = supported[button.dataset.path] === false;
@@ -111,6 +113,9 @@ const fetch = (() => {
     if (!supported.conversation) {
       versionNote.textContent += example.conversation_unavailable === "transcription" || typeof visitTranscript !== "function"
         ? "　訪問の会話を文字で読む機能がありません。" : "　会話から訪問記録の下書きを作る機能が見本に対応していません。";
+    }
+    if (!supported.qr) {
+      versionNote.textContent += "　合成QR解析と文書ドラフトの見本に対応していません。";
     }
     byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
     byId("demo-retry").hidden = true;
@@ -541,6 +546,195 @@ const fetch = (() => {
     await apply("open");
   }
 
+  async function openQrPractice() {
+    const actor = await ready, scope = careScopeGuard();
+    if (hc.actor !== actor || hc.readOnly) {
+      announce("unavailable", "unavailable", "この見本は最初の担当薬剤師で開いてください。");
+      return false;
+    }
+    if (!example.qr_practice) {
+      unavailable();
+      return false;
+    }
+    const {patient} = example;
+    const base = {actor, patient, ...example.qr_practice};
+    const samePatient = hcViewReads.follow(() => loaded && !resetting && scope() && scopeAllowsPatient(patient));
+    if (!samePatient()) {
+      announce("unavailable", "unavailable", "見本の患者が表示範囲にいません。「患者の範囲」を「全体」に戻してからお試しください。");
+      return false;
+    }
+    announce("unavailable", null);
+    const title = el("h2", "合成QR解析と文書ドラフトの見本", "", {id: "demo-qr-title", tabIndex: -1, autofocus: true});
+    const close = el("button", "閉じる", "text-button", {type: "button"});
+    const area = el("div", null, "demo-qr-content");
+    const save = el("button", "選んだ内容を確認済みにする", "button button-primary", {type: "button", disabled: true});
+    const counter = el("span", "合成QR解析の見本を開いています…", "hc-quiet", {role: "status"});
+    const panel = el("dialog", null, "demo-panel", {id: "demo-qr", "aria-labelledby": title.id},
+      el("header", null, "", el("div", null, "demo-top", title, close),
+        typeof rxPatientHeading === "function" ? rxPatientHeading(patient) : el("p", `患者ID ${patient}`)),
+      area, el("footer", null, "", counter, save));
+    const current = () => panel.open && samePatient();
+    const request = async payload => {
+      const reply = await workerReply({
+        type: "qr_practice",
+        headers: {"content-type": "application/json", "x-mcs-csrf": hc.csrf},
+        body: JSON.stringify({...base, ...payload}),
+      });
+      return {status: reply.status, body: JSON.parse(reply.body)};
+    };
+    let active = null, busy = false, refusalNote = "";
+    const discard = key => {
+      if (key && worker && loaded) request({action: "discard", request: key}).catch(() => {});
+    };
+    panel.onclose = () => {
+      discard(active);
+      panel.remove();
+    };
+    close.onclick = () => panel.close();
+    panel.oncancel = event => { if (busy) event.preventDefault(); };
+    document.body.append(panel);
+    panel.showModal();
+
+    function renderReview(data) {
+      active = data.request;
+      const selections = new Map(), editors = new Map(), badges = new Map();
+      const nodes = [
+        el("p", data.synthetic_notice),
+        el("p", "実際に処理していない範囲: " + data.not_executed.join("・"), "hc-quiet"),
+      ];
+      const refresh = () => {
+        const count = selections.size;
+        counter.textContent = `確認済み選択 ${count} / ${data.candidates.length} 件`;
+        save.disabled = !count || busy;
+      };
+      for (const item of data.candidates) {
+        const existingState = data.saved?.fields?.[item.id];
+        const existingText = data.saved?.values?.[item.id] ?? item.proposed_text;
+        if (existingState) selections.set(item.id, existingState);
+        const badge = el("span", existingState ? decisionNames[existingState] : "未確認", "hc-quiet", {role: "status"});
+        badges.set(item.id, badge);
+        const input = el("textarea", null, "", {
+          rows: 2, maxLength: data.text_limit, autocomplete: "off", spellcheck: false,
+          "aria-label": item.label + "の採用内容",
+        });
+        input.value = existingText;
+        input.hidden = existingState !== "edited";
+        editors.set(item.id, input);
+        const setChoice = state => {
+          selections.set(item.id, state);
+          input.hidden = state !== "edited";
+          if (state === "accepted") input.value = item.proposed_text;
+          badge.textContent = decisionNames[state];
+          refresh();
+        };
+        input.addEventListener("input", () => {
+          const state = input.value === item.proposed_text ? "accepted" : "edited";
+          selections.set(item.id, state);
+          badge.textContent = decisionNames[state];
+          refresh();
+        });
+        const card = el("div", null, "demo-qr-card", {"data-qr-id": item.id},
+          el("strong", `${item.kind_label} — ${item.label}`),
+          el("p", `出典（見本QR文字列）: ${item.source_quote}`, "hc-quiet"),
+          el("p", `候補内容: ${item.proposed_text}`),
+          el("div", null, "demo-qr-actions",
+            el("button", "採用", "button", {type: "button", onclick: () => setChoice("accepted")}),
+            el("button", "訂正", "button", {type: "button", onclick: () => { setChoice("edited"); input.focus(); }}),
+            el("button", "見送り", "button", {type: "button", onclick: () => setChoice("rejected")}),
+            badge),
+          input);
+        nodes.push(card);
+      }
+
+      const adopted = data.saved?.adopted_facts || [];
+      const handoff = el("section", null, "demo-qr-draft", {"aria-label": "文書基盤ドラフトへの受け渡し"},
+        el("h3", "文書基盤（体験版ドラフト）への受け渡し"),
+        el("p", "記録に採用した事実だけを下書きへ渡します。見送り・未確認の候補は含まれません。作成・確定・出力は分離され、正式確定や実配送はできません。"));
+      if (adopted.length) {
+        const docSelect = el("select", null, "", {"aria-label": "体験版ドラフトの種類"},
+          el("option", "報告書ドラフト（体験版）", "", {value: "pharmacy.report"}),
+          el("option", "計画書ドラフト（体験版）", "", {value: "pharmacy.plan"}));
+        if (data.draft?.doc_kind) docSelect.value = data.draft.doc_kind;
+        const makeDraft = el("button", "採用した事実で体験版ドラフトを作成", "button button-primary", {
+          type: "button",
+          onclick: () => apply("draft", {doc_kind: docSelect.value}),
+        });
+        handoff.append(el("div", null, "demo-qr-actions", docSelect, makeDraft));
+      } else {
+        handoff.append(el("p", "1件以上「採用」または「訂正」して確認済みにすると、体験版ドラフトを作成できます。", "hc-quiet"));
+      }
+      if (data.draft) {
+        const deliverButton = el("button", "実配送・実送信を試す（拒否を確認）", "button", {
+          type: "button",
+          onclick: () => apply("deliver", {}),
+        });
+        handoff.append(
+          el("div", data.draft.watermark, "demo-watermark", {"data-watermark": "demo"}),
+          el("p", data.draft.disclaimer, "hc-quiet"),
+          el("pre", data.draft.preview_text, "demo-qr-preview-text"),
+          el("div", null, "demo-qr-actions", deliverButton),
+        );
+      }
+      if (refusalNote) {
+        handoff.append(el("p", refusalNote, "demo-refusal", {role: "alert"}));
+      }
+      nodes.push(handoff);
+      area.replaceChildren(...nodes);
+      refresh();
+
+      save.onclick = () => {
+        const fields = {}, values = {};
+        for (const [id, state] of selections) {
+          if (state === "rejected") {
+            fields[id] = "rejected";
+            continue;
+          }
+          const text = editors.get(id).value;
+          if (!text.trim()) {
+            fields[id] = "rejected";
+            continue;
+          }
+          const candidate = data.candidates.find(item => item.id === id);
+          fields[id] = text === candidate.proposed_text ? "accepted" : "edited";
+          values[id] = text;
+        }
+        if (Object.keys(fields).length) apply("save", {fields, values});
+      };
+    }
+
+    async function apply(action, changes) {
+      if (!current() || busy) return;
+      busy = action !== "open";
+      area.inert = close.disabled = busy;
+      save.disabled = true;
+      try {
+        const reply = await request({action, ...(active && {request: active}), ...changes});
+        if (!current()) return;
+        if (action === "deliver" && reply.status === 403 && reply.body?.error === "demo_delivery_refused") {
+          refusalNote = reply.body.message || "体験版では実配送・実送信・正式確定はできません。";
+          const refreshed = await request({action: "open"});
+          if (refreshed.status === 200) renderReview(refreshed.body);
+          return;
+        }
+        if (reply.status !== 200) {
+          throw Object.assign(new Error("qr_practice"), {status: reply.status});
+        }
+        if (action === "save" || action === "draft") refusalNote = "";
+        renderReview(reply.body);
+      } catch (error) {
+        if (!current()) return;
+        save.disabled = true;
+        area.replaceChildren(el("p", error.status === 409 ?
+          "患者や処方が見本と変わりました。初期化すると最初の見本を試せます。" :
+          "合成QR解析の見本を確認できませんでした。閉じて「試し方」から開き直してください。", "state-note", {role: "alert"}));
+        counter.textContent = "";
+      } finally {
+        busy = area.inert = close.disabled = false;
+      }
+    }
+    await apply("open", {});
+  }
+
   function navigate(path, landing) {
     const {patient, project, message, date} = example;
     const subject = path === "admission" ? example.admission : patient;
@@ -562,6 +756,7 @@ const fetch = (() => {
         {date, focusHeading: true, todayTarget: {date, current: careScopeGuard(), allStaff: true}} : {date: siteToday()});
       case "memo": return openMemo(landing);
       case "conversation": return openConversation();
+      case "qr": return openQrPractice();
       case "request": return openLinkedMessage(project, message,
         {patient, room: {project_id: project, kind: "patient_room"}});
       case "messages": case "tasks": return feed(path);
@@ -764,10 +959,11 @@ const fetch = (() => {
     }
   }
   try {
-    worker = new Worker(new URL(assets.worker, base), {type: "module", credentials: "omit"});
+    const previewMode = assets.preview === "true";
+    worker = new Worker(new URL(assets.worker, base), {type: "module", credentials: previewMode ? "same-origin" : "omit"});
     worker.onerror = () => failed(loaded ? "stopped" : "network");
     worker.onmessage = receive;
-    worker.postMessage({type: "start", manifest: assets.manifest});
+    worker.postMessage(previewMode ? {type: "start", manifest: assets.manifest, preview: true} : {type: "start", manifest: assets.manifest});
   } catch { failed("runtime"); }
   // The page cannot work without its scripts and styles. A style sheet may have failed before this ran.
   const required = 'script[src], link[rel="stylesheet"]';
