@@ -373,6 +373,14 @@ def unlink(db, patient_id, project_id, *, actor, reason=""):
         unlink_tx(db, patient_id, project_id, actor=actor, reason=reason)
 
 
+def room_history_heads(db, *, projects=None):
+    """Last staff action per room, so a temporary link cannot restore an old preview."""
+    where = "" if projects is None else " WHERE project_id IN (SELECT value FROM json_each(?))"
+    args = () if projects is None else (json.dumps(list(projects)),)
+    return dict(db.execute("SELECT project_id,max(link_id) FROM patient_mcs_links" + where +
+                           " GROUP BY project_id", args))
+
+
 def history_heads(db, *, patient_id=None):
     """Latest link or unlink (including initial imports) for each patient with a decision."""
     where = "" if patient_id is None else " WHERE patient_id=?"

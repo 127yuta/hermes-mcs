@@ -43,8 +43,8 @@ function levelFields(first) {
 }
 // One reviewed change for every listed room. The confirmation is built from the server's preview, so it shows
 // each room that the command holds. Returns {state, text}; state is applied, unsent, rejected or unknown.
-async function changeRoomLevels(body, outcome, live, canApprove = live) {
-  let run;
+async function changeRoomLevels(body, outcome, live, canApprove = live, recheck = null) {
+  let run, stale = false;
   try {
     run = await runOpsCommand("notify-level-batch", body, async preview => {
       const {payload, rooms} = preview, ids = rooms?.map(room => room.project_id) || [];
@@ -59,9 +59,12 @@ async function changeRoomLevels(body, outcome, live, canApprove = live) {
             `MCS ID ${room.project_id}\n${notifyLevelLabel(room.notify_level)} → ${next}`])],
         description: notifyImmediateNotice + "理由と操作者が記録に残ります。MCSの部屋はアーカイブしません。",
         accept: `${rooms.length}室を変更`});
-      return ok && canApprove();
+      if (!ok || !canApprove()) return false;
+      if (recheck && !await recheck()) {stale = true; return false;}
+      return canApprove();
     });
   } catch (error) {return {state: "rejected", text: requestErrorText(error)};}
+  if (stale) return {state: "stale", text: "訪問予定や部屋の状況を確認できませんでした。通知レベルは変更していません。一覧を更新してください。"};
   if (!run) return {state: "unsent", text: "通知レベルは変更していません。"};
   if (!live()) return {state: "unknown", text: ""};
   outcome.textContent = "通知レベルの記録を確認しています…";
@@ -112,6 +115,19 @@ function acceptRoomForm(room, patients, current) {
   const who = field(["patient", "結ぶ患者（必須）", "select", Object.fromEntries([["", "患者を選択"], ...patients.map(row => [row.patient_id,
     [`${row.name}（患者ID ${row.patient_id}）`, row.birth_date && `${row.birth_date}生`].filter(Boolean).join(" ")])])], "", "intake");
   const patient = who.querySelector("select");
+  const selected = () => target.value === "existing" && patients.find(row => String(row.patient_id) === patient.value);
+  const comparison = el("div", null, "patient-difference difference-choices", {role: "status"});
+  function compare() {
+    const person = selected();
+    comparison.hidden = !person;
+    comparison.replaceChildren();
+    if (!person) return;
+    const column = (label, lines) => el("div", null, "", el("strong", label), el("span", lines.filter(Boolean).join("\n")));
+    comparison.append(column("MCSの部屋", [roomTitle(room), room.first_seen_at != null && `初回取得 ${shortDate(room.first_seen_at)}`]),
+      column("選んだ患者", [ledgerIdentity(person.name, person.patient_id), person.kana,
+        person.birth_date ? `${person.birth_date}生` : "生年月日は確認できません"]));
+  }
+  patient.addEventListener("change", compare);
   const fresh = [["name", "氏名（必須）", "text"], ["kana", "フリガナ", "text"], ["phone", "本人の電話番号（必須）", "tel"]]
     .map(spec => field(spec, spec[0] === "name" ? room.patient_name || "" : "", "intake"));
   const [name, kana, phone] = fresh.map(node => node.querySelector("input"));
@@ -128,6 +144,8 @@ function acceptRoomForm(room, patients, current) {
   const sync = () => {
     const existing = target.value === "existing";
     who.hidden = !existing;
+    patient.value = "";
+    compare();
     for (const node of fresh) node.hidden = existing;
     patient.required = existing; name.required = phone.required = !existing;
   };
@@ -140,7 +158,7 @@ function acceptRoomForm(room, patients, current) {
     staff.value = "";
   };
   target.addEventListener("change", sync); role.addEventListener("change", syncStaff); sync(); syncStaff();
-  form.append(problems.summary, choice, who, ...fresh, roleBox, staffBox, ...(levels ? levels.nodes : []),
+  form.append(problems.summary, choice, who, comparison, ...fresh, roleBox, staffBox, ...(levels ? levels.nodes : []),
     reviewField("理由（通知レベルを変えるときは必須）", reason),
     el("p", levels ? notifyImmediateNotice : "通知レベルは、職員としてログインすると変更できます。", "hc-note"), submit, results, outcome);
   const resetDraft = guardForm(form, "部屋の受け入れ");
@@ -166,21 +184,29 @@ function acceptRoomForm(room, patients, current) {
     results.replaceChildren(); outcome.textContent = "保存しています…";
     try {
       if (plan.create) {
-        const {record} = await hcPost("patient.create", plan.create, {quiet: true, verify: data => data.record?.patient_id});
+        const retry = Boolean(pending);
+        const {record} = await hcPost("patient.create", plan.create, {quiet: true,
+          verify: data => data.record?.patient_id && data.linked_project === room.project_id});
         if (!live()) return;
         pending = null; changed = true;
-        person = {patient_id: record.patient_id, name: record.name, expected_patient_version: record.version, expected_history: 0};
+        person = record;
         say(label, `${ledgerIdentity(person.name, person.patient_id)}を登録しました。`);
+        say("対応付け", "対応付けました。");
+        // A replay confirms the original transaction, not the current team or notification choices.
+        if (retry && (plan.role || plan.level)) {
+          outcome.textContent = "登録時の対応付けを確認しました。担当と通知レベルは変更していません。最新の内容を確認してください。";
+          return finish();
+        }
+      } else {
+        label = "対応付け";
+        const linked = await hcPost("link.bulk", {reason: plan.reason, rows: [{patient: person.patient_id, project: room.project_id,
+          expected_room: room.revision, expected_history: person.expected_history,
+          expected_patient_version: person.expected_patient_version}]}, {quiet: true, verify: data => typeof data.results?.[0]?.ok === "boolean"});
+        if (!live()) return;
+        if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "表示を更新して確かめてください。");
+        changed = true;
+        say(label, "対応付けました。");
       }
-      if (!canContinue()) return finish(true);
-      label = "対応付け";
-      const linked = await hcPost("link.bulk", {reason: plan.reason, rows: [{patient: person.patient_id, project: room.project_id,
-        expected_room: room.revision, expected_history: person.expected_history,
-        expected_patient_version: person.expected_patient_version}]}, {quiet: true, verify: data => typeof data.results?.[0]?.ok === "boolean"});
-      if (!live()) return;
-      if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "表示を更新して確かめてください。");
-      changed = true;
-      say(label, "対応付けました。");
       if (plan.role) {
         if (!canContinue()) return finish(true);
         label = "担当";
@@ -231,7 +257,11 @@ function acceptRoomForm(room, patients, current) {
     if (problems.show(refused.map(([input, text]) => ({input, text})))) return;
     const problem = levels?.problem();
     if (problem) {outcome.textContent = problem; return;}
-    const existing = target.value === "existing" && patients.find(row => String(row.patient_id) === patient.value);
+    const existing = selected(), reviewed = careScopeGuard();
+    if (!room.revision || !existing && target.value !== "create") {
+      outcome.textContent = "候補を更新して、患者と部屋を選び直してください。";
+      return;
+    }
     const plan = {actor, reason: why, role: role.value, staff: Number(staff.value), assignments: [], level: values?.level ? values : null};
     let holders = [];
     if (existing) {
@@ -242,24 +272,26 @@ function acceptRoomForm(room, patients, current) {
         catch (error) {if (live()) {lock(false); outcome.textContent = `いまの担当を確認できませんでした。${error.message}`;} return;}
         if (!live()) return;
         lock(false);
+        if (!reviewed() || existing !== selected()) {outcome.textContent = "担当をもう一度確認してください。"; return;}
         plan.assignments = holders.map(row => row.assignment_id);
       }
     } else {
-      plan.create = {values: {name: name.value.trim(), kana: kana.value.trim(), phone: halfWidthNumber(phone.value.trim())}};
+      plan.create = {values: {name: name.value.trim(), kana: kana.value.trim(), phone: halfWidthNumber(phone.value.trim()),
+        intake_room: {project: room.project_id, expected_room: room.revision, reason: why}}};
       const key = hc.meta?.request_key_ops?.includes?.("patient.create") && newRequestKey();
       if (key) plan.create.request_key = key;
     }
     const handover = roles[plan.role]?.single && holders.length;
     const ok = await reviewAction({title: "部屋の受け入れを確認", fields: [["MCSの部屋", roomTitle(room)],
-      ["患者", existing ? [ledgerIdentity(existing.name, existing.patient_id), existing.birth_date && `${existing.birth_date}生`].filter(Boolean).join("\n")
+      ["患者", existing ? [ledgerIdentity(existing.name, existing.patient_id), existing.kana, existing.birth_date && `${existing.birth_date}生`].filter(Boolean).join("\n")
         : `新しく登録\n${[name.value, kana.value, plan.create.values.phone].filter(Boolean).join("\n")}`],
       ["担当", plan.role ? `${roleLabel(plan.role)}　${staffLabel(plan.staff)}` : "今は決めない"],
       ["いまの担当", holders.map(teamMemberLabel).join("、")],
       ["通知レベル", plan.level ? `${notifyLevelLabel(plan.level.level)}（次の画面でもう一度確認します）` : "変更しない"], ["理由", why]],
-      description: (handover ? "いまの担当を外して交代します。" : "") + "上から順に保存します。途中で止まったときは、保存できた項目が残ります。",
+      description: (handover ? "いまの担当を外して交代します。" : "") + "患者と部屋の対応付けを保存してから、担当、通知レベルの順に進みます。途中で止まっても、保存済みの内容は残ります。",
       accept: "受け入れる"});
     if (!ok || !live()) return;
-    if (hc.actor !== actor) {outcome.textContent = "操作者が変わったため、受け入れを中止しました。"; return;}
+    if (!reviewed() || existing !== selected()) {outcome.textContent = "操作者、表示範囲または患者が変わったため、受け入れを中止しました。"; return;}
     return perform(plan);
   };
   return form;
@@ -361,11 +393,21 @@ function quietCard(quiet, current) {
     const problem = levels.problem();
     if (problem) {outcome.textContent = problem; return;}
     lock(true);
-    const result = await changeRoomLevels({...levels.values(), project_ids: chosen(), reason: reason.value.trim()}, outcome, live);
+    const reviewed = careScopeGuard();
+    const selected = checks.filter(({box}) => box.checked).map(({room}) => room);
+    const recheck = async () => {
+      const latest = (await api("hc/link-candidates", {quiet_only: "1"})).quiet;
+      if (latest?.days !== quiet.days || !Array.isArray(latest.rooms)) return false;
+      const rooms = new Map(latest.rooms.map(room => [room.project_id, room]));
+      const facts = room => JSON.stringify([roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.patient_name, room.notify_levels]);
+      return selected.every(room => rooms.has(room.project_id) && facts(rooms.get(room.project_id)) === facts(room));
+    };
+    const result = await changeRoomLevels({...levels.values(), project_ids: chosen(), reason: reason.value.trim()},
+      outcome, live, () => live() && reviewed(), recheck);
     if (!live()) return;
     outcome.textContent = result.text;
     // An uncertain change stays locked: only a fresh read can say which level each room has now.
-    if (["applied", "unknown"].includes(result.state)) {
+    if (["applied", "unknown", "stale"].includes(result.state)) {
       resetDraft();
       if (result.state === "applied") outcome.dataset.state = "applied";
       offerReload(submit, "一覧を更新する");

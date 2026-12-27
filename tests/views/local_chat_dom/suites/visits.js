@@ -96,12 +96,14 @@ async function checkRoomIntake() {
   const {api, fetch, reviewAction, opsPost} = sandbox, posted = [], reviews = [];
   sandbox.__intakeMeta = run("hc.meta"); sandbox.__intakeStaff = run("hc.staff");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []; hc.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications: ["synthetic.role"]}]; hc.meta = {roles: {"synthetic.lead": {label: "合成担当", requires: ["synthetic.role"], single: true}}}');
-  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [],
+  const choices = [8, 9].map(patient_id => ({patient_id, name: "合成 花子", kana: "ゴウセイ ハナコ",
+    birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: []}));
+  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: choices,
     rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
     waiting: [{project_ids: [21, 22, 23], patient_name: "合成 太郎", reason: "duplicate_rooms", first_seen_at: null, notify_levels: {21: "reduced"}}],
-    quiet: null} : {items: [], next_cursor: null};
+    quiet: null} : kind === "hc/patient" ? {team: []} : {items: [], next_cursor: null};
   sandbox.reviewAction = async review => {reviews.push(review); return true;};
-  const answers = {"patient.create": {record: {patient_id: 9, name: "合成 花子", version: 1}},
+  const answers = {"patient.create": {linked_project: 11, record: {patient_id: 10, name: "合成 花子", version: 1}},
     "link.bulk": {results: [{patient: 9, project: 11, ok: true}], linked: 1}, "team.assign": null};
   sandbox.fetch = async (path, init) => {
     const op = path.split("/hc/").at(-1);
@@ -129,8 +131,9 @@ async function checkRoomIntake() {
     input("staff").value = "1";
     await form.onsubmit({preventDefault() {}});
     assert.equal(reviews.length, 1);
-    assert.deepEqual(posted.map(([op]) => op), ["patient.create", "link.bulk", "team.assign"]);
-    assert.equal(posted[1][1].rows[0].expected_room, "seen");
+    assert.deepEqual(posted.map(([op]) => op), ["patient.create", "team.assign"]);
+    assert.deepEqual(posted[0][1].values.intake_room, {project: 11, expected_room: "seen", reason: ""});
+    assert.equal(posted[1][1].patient, 10);
     assert.match(content(form), /患者の登録：[\s\S]*対応付け：対応付けました[\s\S]*担当：できませんでした/);
     assert.match(content(form), /登録した内容は残っています/);
     // Reading again draws the page anew: the focus continues at its first heading, or at the retry.
@@ -159,7 +162,22 @@ async function checkRoomIntake() {
       };
       button(view, "受け入れる").onclick();
       const intake = view.querySelector(".notify-level-form");
-      intake.querySelector('[name="phone"]').value = "000";
+      if (after === "link.bulk") {
+        const target = intake.querySelector('[name="target"]'), patient = intake.querySelector('[name="patient"]');
+        const choose = (node, value) => {node.value = value; node.dispatchEvent(new StubEvent("change"));};
+        choose(target, "existing");
+        assert.equal(patient.value, "");
+        choose(patient, "8");
+        const evidence = intake.querySelector(".difference-choices");
+        assert.match(content(evidence), /MCS ID 11[\s\S]*患者ID 8[\s\S]*1968-01-02/);
+        choose(target, "create");
+        assert.equal(content(evidence), "");
+        choose(target, "existing");
+        await intake.onsubmit({preventDefault() {}});
+        assert.deepEqual(posted, [], "switching back requires a new selection");
+        choose(patient, "9");
+        assert.doesNotMatch(content(evidence), /1968-01-02/);
+      } else intake.querySelector('[name="phone"]').value = "000";
       const role = intake.querySelector('[name="role"]');
       role.value = "synthetic.lead"; role.dispatchEvent(new StubEvent("change"));
       intake.querySelector('[name="staff"]').value = "1";
@@ -167,14 +185,16 @@ async function checkRoomIntake() {
       if (after === "scope") {
         assert.deepEqual(posted.map(([op]) => op), ["patient.create"]);
         assert.match(content(view), /全体に切り替えて候補を見る/);
-        assert.doesNotMatch(content(view), /合成 花子|患者ID 9/);
+        assert.doesNotMatch(content(view), /合成 花子|患者ID 9|患者ID 10/);
         run('hc.scope = "all"');
         break;
       }
-      const expected = after === "patient.create" ? ["patient.create"] : ["patient.create", "link.bulk"];
+      const expected = [after];
       assert.deepEqual(posted.map(([op, body]) => [op, body.actor]), expected.map(op => [op, 1]));
-      assert.match(content(intake), /登録しました[\s\S]*操作者/);
-      if (after === "link.bulk") assert.match(content(intake), /対応付けました/);
+      assert.match(content(intake), /対応付けました[\s\S]*操作者/);
+      if (after === "patient.create") assert.match(content(intake), /登録しました/);
+      else assert.deepEqual(posted[0][1].rows, [{patient: 9, project: 11, expected_room: "seen",
+        expected_history: 2, expected_patient_version: 3}]);
       run("hc.actor = 1");
       await intake.onsubmit({preventDefault() {}});
       await button(intake, "候補を更新する").onclick();
@@ -242,6 +262,21 @@ async function checkQuietRooms() {
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
     assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
+    // A new planned visit removes the room between the initial list and approval.
+    calls.length = 0;
+    await run("showLinkReview()");
+    const stale = view.querySelector("form");
+    button(stale, "すべて選ぶ").onclick();
+    stale.querySelector('[name="reason"]').value = "合成の理由";
+    const original = sandbox.api;
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/link-candidates"); assert.equal(params.quiet_only, "1");
+      return {quiet: {...quiet, rooms: quiet.rooms.slice(1)}};
+    };
+    await stale.onsubmit({preventDefault() {}});
+    sandbox.api = original;
+    assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
+    assert.match(content(stale), /通知レベルは変更していません/);
     // Intake checks the reviewed operator again after the extra notification confirmation.
     const approved = run("careScopeGuard()");
     sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};

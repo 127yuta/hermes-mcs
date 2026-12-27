@@ -167,12 +167,20 @@ def quiet(office, tmp_path):
         local_chat_homecare.refresh_import(server)
         return local_chat_homecare.answer(server, "GET", "link-candidates", "")
 
-    yield SimpleNamespace(add=add, read=read, store=store)
+    yield SimpleNamespace(add=add, read=read, store=store, generated_at=now)
     store.close()
 
 
 def listed(result):
     return [row["project_id"] for row in result["quiet"]["rooms"]]
+
+
+def test_exact_quiet_threshold_includes_sixty_days_without_rounding(office, quiet):
+    for project, days in enumerate((59, 60, 61), start=1):
+        quiet.add(project, age=days)
+    view = SimpleNamespace(db=quiet.store.db, meta={"generated_at": quiet.generated_at})
+    result = local_chat_homecare.quiet_rooms(office.db, view, None, days=60)
+    assert [row["project_id"] for row in result["rooms"]] == [3, 2]
 
 
 def test_only_rooms_past_sixty_days_with_nothing_planned_are_listed(office, quiet):
