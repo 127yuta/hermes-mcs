@@ -5956,6 +5956,7 @@
     "RX_MAX_LINES",
     "RX_PREP",
     "RX_ROW_ACTIONS",
+    "rxDraftRows",
     "rxGrid",
     "rxInstructionReview",
     "rxLabeled",
@@ -5986,6 +5987,7 @@
     "pharmacy_lines.js": [
      "RX_EP_FORMS",
      "RX_EP_KINDS",
+     "RX_EP_SUPPLEMENTS",
      "RX_PACK_EXCLUSIONS",
      "RX_PREP_KINDS",
      "RX_ROUTES",
@@ -6266,6 +6268,7 @@
     ],
     "pharmacy_rp_table.js": [
      "RX_MAX_LINES",
+     "rxDraftRows",
      "rxGrid",
      "rxLabeled",
      "rxMenu",
