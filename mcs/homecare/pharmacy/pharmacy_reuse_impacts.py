@@ -7,10 +7,12 @@ import homecare_documents as documents
 import homecare_profiles as profiles
 import homecare_records as records
 import pharmacy_change_documents as changes
+import pharmacy_hearing_evidence as evidence_checks
 import pharmacy_hearing_spans as spans
 import pharmacy_hearings as hearings
 import pharmacy_plan_hearings as plan_hearings
 import pharmacy_state_review as state
+import pharmacy_visit_report as reports
 import pharmacy_wishes as wishes
 from homecare_store import Conflict
 from pharmacy_hearing_evidence import HEARING, RELATIONS, adopted, digest
@@ -52,18 +54,61 @@ def _reason(use):
     return "元の記録の版、引用範囲、利用許可を再確認してください"
 
 
-def _documents(db, patient, ids, uses, *, history, allowed=None):
+def _record_keys(db, patient, visit=None):
+    # A fact may have been registered after a report was delivered. Keep withdrawn entries too.
+    return {r[0]: r[1] for r in db.execute(
+        "SELECT DISTINCT r.record_id,r.visit_id FROM pharmacy_hearing_facts f "
+        "JOIN pharmacy_visit_records r ON r.patient_id=f.patient_id AND r.visit_id=f.visit_id "
+        "WHERE f.patient_id=? AND (f.source_kind='memo' OR (f.source_kind='record' AND f.source_id=r.record_id))"
+        + (" AND r.visit_id=?" if visit else ""),
+        (patient, visit) if visit else (patient,))}
+
+
+def _automatic(db, key, values, target, cache, source_version=None):
+    relation = target["recipient_relation"]
+    facts = evidence_checks.disclosure_impacts(db, key, target["patient_id"], relation, values,
+                                               cache=cache, source_version=source_version)
+    for fact in facts:
+        reason = ""
+        if fact["uncertain"]:
+            reason = "元の発言の範囲を特定できません。訪問記録と報告書を照合してください。"
+        elif fact["restricted"]:
+            reason = "この宛先への共有許可を確認できません。"
+        source = {k: fact[k] for k in ("fact_id", "fact_version", "source_kind", "source_id", "source_version",
+                                      "visit_id", "visit_date", "start", "end", "restricted", "uncertain")}
+        yield dict(target, automatic=True, purpose=RELATIONS[relation], field=fact["field"],
+                   edited=False, reason=reason), dict(source, field=fact["source_field"])
+
+
+def _legacy(db, patient, keys, cache):
+    for row in db.execute(
+            "SELECT * FROM pharmacy_reports WHERE patient_id=? AND record_id IN "
+            "(SELECT value FROM json_each(?)) ORDER BY report_id", (patient, json.dumps(sorted(keys)))):
+        target = {k: row[k] for k in ("patient_id", "report_id", "version", "status", "provided_on", "recipient")}
+        target.update(target_id=row["report_id"], recipient_relation=row["recipient_kind"])
+        yield from _automatic(db, row["record_id"], json.loads(row["snapshot_json"]), target, cache)
+
+
+def _documents(db, patient, ids, uses, *, history, allowed=None, keys=None, cache=None, selected=None):
     """Match the actual receipt in each edition, never infer its use from a later document version."""
-    if not ids or not uses:
+    if not ids:
         return
+    if keys is None:
+        keys = _record_keys(db, patient)
+    if not uses and not keys:
+        return
+    if cache is None:
+        cache = {}
     reader = HEARING.batch(db, patient, uses.values(), allowed=allowed)
     states = {}
     for row in changes.editions(db, {patient}, ids, history):
-        if not row["binding_json"]:
+        if not row["binding_json"] or (selected is not None and row["confirmed_version"] != selected["confirmed_version"]):
             continue
         session, evidence = changes.verified_binding(row)
         pins = {p.row_id: p for p in session.pins if p.source == HEARING.code and p.row_id in uses}
-        if not pins:
+        records_used = [p for p in session.pins if p.source == reports.VISIT_RECORD.code
+                        and p.row_id in keys and keys[p.row_id] == row["visit_id"]]
+        if not pins and not records_used:
             continue
         if row["confirmed_version"]:
             values = documents.verified_values(row)
@@ -72,6 +117,10 @@ def _documents(db, patient, ids, uses, *, history, allowed=None):
         else:
             values = documents.draft_values(row)
             office, contact = row["office"], row["contact"]
+        target = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version", "provided_on", *_RECIPIENT)}
+        target.update(recipient="　".join(filter(None, (office, contact))), target_id=row["document_id"], latest=row["latest"])
+        for pin in records_used:
+            yield from _automatic(db, pin.row_id, values, target, cache, pin.version)
         for key, pin in pins.items():
             use = uses[key]
             if (use["target_id"] != row["document_id"] or use["visit_id"] != row["visit_id"]
@@ -82,10 +131,9 @@ def _documents(db, patient, ids, uses, *, history, allowed=None):
             if signature not in states:
                 states[signature] = context.revalidate_pin(db, reader, pin, allowed=allowed)
             value = values.get(use["field"]) or ""
-            item = {k: row[k] for k in ("patient_id", "document_id", "version", "confirmed_version", "provided_on", *_RECIPIENT)}
-            item.update(recipient="　".join(filter(None, (office, contact))), field=use["field"], purpose=use["purpose"],
-                        target_id=use["target_id"], target_version=use["target_version"], value=value,
-                        edited=digest(value) != use["field_digest"], reason="" if states[signature] == context.PIN_UNCHANGED else _reason(use))
+            item = dict(target, field=use["field"], purpose=use["purpose"], target_version=use["target_version"],
+                        value=value, edited=digest(value) != use["field_digest"],
+                        reason="" if states[signature] == context.PIN_UNCHANGED else _reason(use))
             yield item, use
 
 
@@ -166,8 +214,8 @@ def _group(entries, premises, rx):
         reason = item.pop("reason")
         row = groups.setdefault(key, dict(item, sources=[], reasons=[], premises=[], prescriptions=[],
                                           label=_FIELDS.get(item["field"]) or LABELS.get(item["field"], item["field"])))
-        source = _source(use)
-        if (item["purpose"] in ("record", *RELATIONS.values()) and not item.get("confirmed_version")
+        source = use if item.get("automatic") else _source(use)
+        if (not item.get("automatic") and item["purpose"] in ("record", *RELATIONS.values()) and not item.get("confirmed_version")
                 and item.get("status") != "removed"):
             if adopted(use, item["value"]):
                 source.update(offset=use["offset"], length=spans.width(use))
@@ -208,8 +256,7 @@ def read(db, patient, params, ctx):
         uses = _uses(db, patient, ids={ident})
         result = dict(patient_id=patient, document_id=ident, version=row["version"], confirmed_version=number)
         ids = {ident}
-        entries = [(item, use) for item, use in _documents(db, patient, ids, uses, history=True, allowed=ctx.allowed)
-                   if item["confirmed_version"] == number]
+        entries = list(_documents(db, patient, ids, uses, history=True, allowed=ctx.allowed, selected=result))
     else:
         visit = records.record_id(params.get("visit"))
         entry = hearings._visit(db, patient, visit)
@@ -217,13 +264,23 @@ def read(db, patient, params, ctx):
         result = dict(patient_id=patient, visit=entry)
         uses = _uses(db, patient, visit=visit)
         ids = {u["target_id"] for u in uses.values() if u["purpose"] in RELATIONS.values()}
-        entries = [*_internal(db, patient, visit, uses),
-                   *_documents(db, patient, ids, uses, history=True, allowed=ctx.allowed)]
+        keys = _record_keys(db, patient, visit)
+        cache = {}
+        candidates = ids.copy()
+        if keys:
+            candidates.update(r[0] for r in db.execute(
+                "SELECT document_id FROM documents WHERE patient_id=? AND visit_id=? AND kind=? AND status!='discarded'",
+                (patient, visit, reports.KIND)))
+        entries = list(_internal(db, patient, visit, uses))
+        entries.extend(_documents(db, patient, candidates, uses, history=True, allowed=ctx.allowed, keys=keys, cache=cache))
+        if keys:
+            entries.extend(_legacy(db, patient, keys, cache))
+            ids.update(item["document_id"] for item, _ in entries if item.get("document_id"))
     rx = [reason for reason in changes.document_reasons(db, patient, ids, history=True)
           if "document" not in params or reason["confirmed_version"] == result["confirmed_version"]] if ids else []
-    drafts = spans.current(db, [u for item, u in entries if item.get("document_id") and not item.get("confirmed_version")],
-                           document=True)
+    receipts = [u for item, u in entries if item.get("document_id") and not item.get("confirmed_version") and "use_id" in u]
+    drafts = spans.current(db, receipts, document=True)
     by_id = {u["use_id"]: u for u in drafts}
-    entries = [(item, use if item.get("confirmed_version") else by_id.get(use["use_id"], use)) for item, use in entries]
+    entries = [(item, by_id.get(use.get("use_id"), use) if not item.get("confirmed_version") else use) for item, use in entries]
     result["items"] = _group(entries, _premises(db, patient, ctx, uses), rx)
     return result

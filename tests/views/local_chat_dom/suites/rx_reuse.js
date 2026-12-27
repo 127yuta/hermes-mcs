@@ -254,6 +254,38 @@ async function changingActor() {
   });
 }
 
+async function automaticReportHistory() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const original = sandbox.openRegisterSearchHit, destinations = [];
+  const source = {source_kind: "record", source_id: 7, source_version: 2, fact_id: 3, fact_version: 1,
+    visit_id: 8, visit_date: "2026-12-10", start: 4, end: 10, restricted: true};
+  const base = {patient_id: 1, automatic: true, target_id: 4, version: 6, purpose: "doctor", recipient: "合成医院",
+    recipient_relation: "physician", label: "相談の事項", sources: [source], reasons: ["この宛先への共有許可を確認できません。"],
+    premises: [], prescriptions: []};
+  const items = [{...base, document_id: 4, confirmed_version: 1, latest: 2, provided_on: "2026-12-10"},
+    {...base, document_id: 4, confirmed_version: null}, {...base, report_id: 4, status: "confirmed"}];
+  const view = sandbox.hearingImpacts(1, {visit: 8, version: 1}, () => true, {choice: () => assert.fail("自動転記は手動引用ではない")});
+  document.body.append(view);
+  try {
+    h.answers["hc/pharmacy/hearing-reuse"] = {patient_id: 1, visit: {visit_id: 8, version: 1}, items};
+    sandbox.openRegisterSearchHit = item => destinations.push(item);
+    view.open = true; await view.ontoggle();
+    assert.match(content(view), /確定 第1版（旧版）/);
+    assert.match(content(view), /2026-12-10 提供済み/);
+    assert.match(content(view), /訪問記録からの自動転記/);
+    assert.match(content(view), /下書きを作り直して/);
+    assert.doesNotMatch(content(view), /undefined|外す引用/);
+    button(view, "報告書の版と訂正履歴を確認").onclick();
+    button(view, "旧様式の報告を確認").onclick();
+    assert.equal(destinations[0].document_id, 4);
+    assert.equal(destinations[1].report_id, 4);
+    assert.equal(destinations[1].document_id, undefined);
+    assert.equal(h.posts.length, 0);
+    view.refreshActorRead();
+    assert.doesNotMatch(content(view), /合成医院|提供済み/);
+  } finally {sandbox.openRegisterSearchHit = original; view.remove(); h.restore();}
+}
+
 async function editionAndRecipient() {
   const h = rxWorkspaceHarness({pharmacist: true});
   let active = true;
@@ -433,4 +465,4 @@ async function chooseRemovedAgain() {
   });
 }
 
-module.exports = [missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+module.exports = [missedBeforeVisitChange, removeReportQuote, chooseRemovedAgain, removeVisitQuote, compareOnly, outcomeUnknown, remountAfterUnknown, changingActor, editionAndRecipient, automaticReportHistory].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

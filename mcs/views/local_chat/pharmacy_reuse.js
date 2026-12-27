@@ -466,21 +466,29 @@ function hearingImpacts(patient, target, current, removals = null) {
           (row.confirmed_version || null) !== (target.confirmed_version || null))) throw new Error();
       const reasons = [...row.reasons.filter(reason => !removals || row.sources.length < 2 ||
         !row.sources.some(source => source.reason === reason)), ...row.premises.map(text => "生活の前提が変わりました。 " + text)];
-      const number = row.confirmed_version ? "確定 第" + row.confirmed_version + "版" : row.document_id ?
+      const prior = row.confirmed_version && row.confirmed_version < row.latest;
+      const number = row.report_id ? "旧様式 ・ " + (row.status === "confirmed" ? "確定" : "下書き") + " 第" + row.version + "版" :
+        row.confirmed_version ? "確定 第" + row.confirmed_version + "版" + (prior ? "（旧版）" : "") : row.document_id ?
         "下書き 第" + row.version + "版" : row.status === "confirmed" ? "確定済み" : "";
       const panel = el("section", null, "document-check", el("strong", [names[row.purpose], row.recipient, row.label,
         "番号 " + row.target_id, number].filter(Boolean).join(" ・ ")));
+      if (row.automatic) panel.append(el("p", row.sources.some(source => source.uncertain) ?
+        "訪問記録からの自動転記を要確認" : "訪問記録からの自動転記", "hc-quiet"));
       for (const reason of reasons) panel.append(el("p", reason, "state-note"));
-      if (!removals && row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
+      if (row.automatic && row.document_id && !row.confirmed_version && row.reasons.length)
+        panel.append(el("p", "手書きの内容を確認し、報告書の下書きを作り直してください。"));
+      else if (!removals && row.document_id && !row.confirmed_version && row.sources.length && row.reasons.length)
         panel.append(el("p", "報告書の下書きで、外す引用を選んでください。"));
       if (row.provided_on) panel.append(el("p", row.provided_on + " 提供済み。当時の宛先と版を確認してください。"));
+      else if (prior || row.report_id && row.status === "confirmed") panel.append(el("p", "提供の記録なし。"));
       else if (row.confirmed_version) panel.append(el("p", "提供の記録なし。変更が必要な場合は訂正してください。"));
       if (row.copied_version) panel.append(el("p", "薬歴への転記印あり ・ 訪問記録 第" + row.copied_version + "版"));
       for (const source of row.sources) {
         panel.append(el("p", [kinds[source.source_kind] + " " + source.source_id + " ・ 第" + source.source_version + "版",
           "発言 " + source.fact_id + " ・ 第" + source.fact_version + "版",
-          (source.start + 1) + "〜" + source.end + "文字目", "反映先 第" + source.target_version + "版"].join("　"), "hc-quiet"));
-        const choice = removals?.choice(row, source, valid);
+          (source.start + 1) + "〜" + source.end + "文字目", source.target_version && "反映先 第" + source.target_version + "版"
+        ].filter(Boolean).join("　"), "hc-quiet"));
+        const choice = !row.automatic && removals?.choice(row, source, valid);
         if (removals && source.reason && row.sources.length > 1) panel.append(el("p", source.reason, "hc-caution"));
         if (choice) panel.append(choice);
       }
@@ -494,6 +502,8 @@ function hearingImpacts(patient, target, current, removals = null) {
       if (from) {
         const visit = () => setScreen("patients", {patient, tab: "visits", section: {visit: from.visit_id, date: from.visit_date}});
         if (documentId) panel.append(open("元の訪問を確認", visit));
+        else if (row.report_id) panel.append(open("旧様式の報告を確認", () =>
+          openRegisterSearchHit({source: "reports", patient_id: patient, report_id: row.report_id}, "reports", {caption: row.recipient})));
         else if (row.document_id) panel.append(open(row.confirmed_version ? "報告書の版と訂正履歴を確認" : "下書きを確認", () =>
           openRegisterSearchHit({source: "reports", patient_id: patient, document_id: row.document_id}, "reports", {
             caption: row.recipient, openDocument: true, workTarget: {patient, visit: from.visit_id, documentKind: "pharmacy.visit_report",
