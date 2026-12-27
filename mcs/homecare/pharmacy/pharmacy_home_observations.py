@@ -111,7 +111,7 @@ def current(db, patient, observation_id, version):
     return rows[0]
 
 
-def pending_counts(db, patients, *, day=None):
+def pending_counts(db, patients, *, day=None, current=None):
     """呼出元が閲覧範囲を確認した患者だけを一括照会。申告や旧版は現認に繰り上げない。"""
     ids = [records.record_id(p) for p in patients]
     if not ids:
@@ -123,8 +123,11 @@ def pending_counts(db, patients, *, day=None):
             raise records.InvalidFields(["day"])
         where += " AND v.visit_date<=? AND o.starts_on<=?"
         args.extend((day, day))
-    rows = _rows(db, where, args)
-    return dict(Counter(r["patient_id"] for r in rows if not r["witnessed"]))
+    rows = [r for r in _rows(db, where, args) if not r["witnessed"]]
+    if current is not None:
+        # A stale reference still needs review, but its instructions cannot follow a different date or drug.
+        current.update((r["patient_id"], str(r["observation_id"]), str(r["version"])) for r in rows if not r["stale"])
+    return dict(Counter(r["patient_id"] for r in rows))
 
 
 def groups(rows):

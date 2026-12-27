@@ -9,6 +9,7 @@ from homecare_store import in_values
 import homecare_visits
 import pharmacy_discharge
 import pharmacy_home_observations
+import pharmacy_onsite_checks
 from site_time import JST, observation_timestamp
 
 # Descriptive history only. This is not the scheduling rules' estimate or a production forecasting threshold.
@@ -154,14 +155,21 @@ def reference(db, items, *, as_of=None, minimum=None):
     return result
 
 
-def _present(db, visits):
+def _present(db, visits, ctx, observations):
     """Return an explicit condition, never a number of people or an assumption that they will be present."""
+    if ctx is None:
+        return set()
+    try:
+        actor = pharmacy_onsite_checks.reader(db, ctx)
+    except ValueError:
+        return set()
     marks, args = in_values(visits)
     rows = db.execute(f"""
-        SELECT DISTINCT c.visit_id FROM pharmacy_onsite_checks c
+        SELECT DISTINCT c.visit_id,c.source_kind,c.source_id,c.source_version,c.patient_id,v.visit_date
+        FROM pharmacy_onsite_checks c
         JOIN visits v ON v.visit_id=c.visit_id AND v.patient_id=c.patient_id
           AND v.staff_id=c.actor AND v.version=c.visit_version AND v.status='planned'
-        WHERE c.visit_id IN ({marks}) AND c.action!='checked'
+        WHERE c.visit_id IN ({marks}) AND c.actor=? AND c.action!='checked'
           AND EXISTS (SELECT 1 FROM json_each(c.methods) WHERE value='present')
           AND NOT EXISTS (SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
                           AND n.scope_key=c.scope_key AND n.version>c.version)
@@ -170,17 +178,20 @@ def _present(db, visits):
               WHERE h.carryover_id=c.source_id AND h.patient_id=c.patient_id AND f.status!='cancelled'
                 AND f.visit_date<=v.visit_date AND NOT EXISTS (
                     SELECT 1 FROM visit_carryover_results m WHERE m.carryover_id=h.carryover_id
-                      AND m.action IN ('checked','withdrawn'))))""", args)
-    return {row["visit_id"] for row in rows}
+                      AND m.action IN ('checked','withdrawn'))))""", (*args, actor))
+    return {r["visit_id"] for r in rows if r["source_kind"] != "observation" or
+            (r["patient_id"], r["source_id"], r["source_version"]) in observations[r["visit_date"]]}
 
 
-def work(db, appointments):
+def work(db, appointments, *, ctx=None):
     """Read only the visible patients. A missing source is distinct from an observed zero."""
     by_day = defaultdict(set)
     for visit in appointments.values():
         by_day[visit["visit_date"]].add(visit["patient_id"])
+    observations = defaultdict(set)
     try:
-        pending = {day: pharmacy_home_observations.pending_counts(db, ids, day=day) for day, ids in by_day.items()}
+        pending = {day: pharmacy_home_observations.pending_counts(db, ids, day=day, current=observations[day])
+                   for day, ids in by_day.items()}
     except sqlite3.OperationalError:
         pending = {}
     try:
@@ -188,7 +199,7 @@ def work(db, appointments):
     except sqlite3.OperationalError:
         discharge = {}
     try:
-        presence = _present(db, appointments)
+        presence = _present(db, appointments, ctx, observations) if pending else None
     except sqlite3.OperationalError:
         presence = None
     result = {}

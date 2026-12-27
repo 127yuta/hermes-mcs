@@ -18,19 +18,26 @@ from pharmacy_staff import require_pharmacist
 import pharmacy_visit_handoff
 
 
+def reader(db, ctx):
+    """Only the signed-in pharmacist may see their own visit-specific instructions."""
+    session = ctx.actor_context or {}
+    actor = session.get("staff_id")
+    if session.get("auth_method") != "session" or type(actor) is not int:
+        raise ValueError("auth_required")
+    require_pharmacist(db, actor, ctx.registry)
+    return actor
+
+
 def _visit(db, params, ctx, *, writing=False):
     if writing:
         actor = ctx.staff_id
         if type(actor) is not int or type(params.get("actor")) is not int or actor != ctx.actor or actor != params["actor"]:
             raise ValueError("actor_required")
+        require_pharmacist(db, actor, ctx.registry)
     else:
-        session = ctx.actor_context or {}
-        actor = session.get("staff_id")
-        if session.get("auth_method") != "session" or type(actor) is not int:
-            raise ValueError("auth_required")
+        actor = reader(db, ctx)
         if records.record_id(params.get("actor")) != actor:
             raise ValueError("actor_required")
-    require_pharmacist(db, actor, ctx.registry)
     patient = records.record_id(params.get("patient"))
     homecare_links.require_patient_scope(db, patient, ctx.allowed)
     visit = homecare_visits.visit(db, records.record_id(params.get("visit")))

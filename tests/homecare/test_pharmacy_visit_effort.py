@@ -11,6 +11,7 @@ import homecare_visits
 import pharmacy_preparation
 import pharmacy_visit_effort as effort
 from site_time import JST
+import test_pharmacy_onsite_checks as onsite
 
 DAY = "2026-09-30"
 KIND = "pharmacy.home_visit"
@@ -144,7 +145,7 @@ def test_first_visit_lists_work_even_when_history_unavailable(db):
             patch.object(effort.pharmacy_discharge, "counts_many", return_value={patient: {"pending": 1}}), \
             patch.object(effort, "reference", side_effect=sqlite3.OperationalError):
         pharmacy_preparation.attach_preparation(db, [target])
-    seen.assert_called_once_with(db, {patient}, day=DAY)
+    seen.assert_called_once_with(db, {patient}, day=DAY, current=set())
     assert target["visit_history"] == {"status": "unavailable", "work": {
         "initial": True, "physical": 2, "discharge": 1, "present": False}}
     assert target["planned_minutes"] == 15
@@ -162,7 +163,46 @@ def test_presence_belongs_to_current_visit_version_and_current_worker(db):
          version,action,methods,completed,reason,note,created_at)
         VALUES (?,?,?,?,?,'state','1','1',1,'plan','["present"]','[]','家族と確認','',1)""",
                (patient, visit, target["version"], actor, "a" * 64))
-    assert effort.work(db, {visit: target})[visit]["present"] is True
-    new = kit.staff(db, actor, codes=("pharmacy.pharmacist",))["staff_id"]
-    db.execute("UPDATE visits SET staff_id=?,version=version+1 WHERE visit_id=?", (new, visit))
+
+    def present(who):
+        rows = homecare_api.read(db, "schedule", {"date": DAY, "actor": actor}, **onsite._context({"actor": who}))
+        return rows["visits"][0]["visit_history"]["work"]["present"]
+
+    assert present(actor) is True
     assert effort.work(db, {visit: target})[visit]["present"] is False
+    new = kit.staff(db, actor, codes=("pharmacy.pharmacist",))["staff_id"]
+    assert present(new) is False
+    db.execute("UPDATE visits SET staff_id=?,version=version+1 WHERE visit_id=?", (new, visit))
+    assert present(actor) is False and present(new) is False
+
+
+def test_schedule_drops_old_presence_when_the_original_observation_is_corrected(db):
+    from test_pharmacy_home_observations import _case, _key, _write
+
+    request = _case(db)
+    actor, values = request["actor"], request["values"]
+    values.update(source="family", result="unclear")
+    original = _write(db, request)
+    day = "2026-12-24"
+    visit = _appointment(db, actor, values["patient_id"], visit_date=day)
+    params = dict(patient=values["patient_id"], actor=actor, visit=visit["visit_id"], version=visit["version"], scope="all")
+
+    def save_presence():
+        row = next(r for r in onsite._read(db, params)["items"] if r["source"] == "observation")
+        onsite._write(db, params, onsite._body(params, row, action="plan", methods=["physical", "present"], reason="家族同席"))
+
+    def present():
+        page = homecare_api.read(db, "schedule", {"date": day}, **onsite._context(params))
+        return page["visits"][0]["visit_history"]["work"]["present"]
+
+    save_presence()
+    assert present() is True
+    _write(db, dict(request, supersedes=original["observation_id"], expected_version=1, reason="場所を訂正",
+                    request_key=_key(), values={**values, "place": "寝室"}))
+    assert present() is False
+    save_presence()
+    assert present() is True
+    db.execute("UPDATE visits SET visit_date='2026-12-22',version=version+1 WHERE visit_id=?", (values["visit_id"],))
+    assert present() is False
+    db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (values["visit_id"],))
+    assert present() is False

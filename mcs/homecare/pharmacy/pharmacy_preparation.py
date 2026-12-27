@@ -97,7 +97,7 @@ def _read(db, ids, progress, episodes):
     return result
 
 
-def attach_preparation(db, items):
+def attach_preparation(db, items, *, ctx=None):
     """Read the selected day only. Unavailable evidence must not look like a missing prescription."""
     progress, episodes = progress_index(db, [v["visit_id"] for v in items])
     rows = {v["visit_id"]: v for v in items
@@ -112,7 +112,7 @@ def attach_preparation(db, items):
         durations = pharmacy_visit_effort.reference(db, rows.values())
     except sqlite3.OperationalError:
         durations = {}
-    work = pharmacy_visit_effort.work(db, rows)
+    work = pharmacy_visit_effort.work(db, rows, ctx=ctx)
     for key, row in rows.items():
         row["visit_history"] = durations.get(key, {"status": "unavailable"})
         row["visit_history"]["work"] = work[key]
