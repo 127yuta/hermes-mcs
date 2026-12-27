@@ -40,6 +40,8 @@ function changeWorkAction(row, current, remember, reload, deny) {
   const group = el("div", null, "change-action"), button = el("button", command, "text-button", {type: "button",
     "aria-label": [command, name, label, changeWorkTiming(row)].join("　")});
   group.workKey = changeWorkKey(row);
+  group.workPatient = patient;
+  group.identity = name;
   group.forVisit = row.for_visit;
   group.verified = true;
   const live = () => group.verified && group.isConnected && current() && scopeAllowsPatient(patient) && canReadChangeWork();
@@ -134,7 +136,7 @@ function verifyChangeEditors(root, page, day, reload, current) {
 function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
   const box = el("section", null, "today-board-part", {hidden: true, "aria-label": "確認を続ける作業"});
   const reads = panelReads(screenSignal), shortcuts = new Map();
-  let place, date, page, resume, current = () => false, linked = new Map();
+  let place, date, page, resume, checkingReplies, current = () => false, linked = new Map();
   const clear = () => {
     reads.cancel();
     box.replaceChildren();
@@ -150,7 +152,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
   }
   const remember = row => {
     const key = changeWorkKey(row);
-    return {screen: "today", row: "change:" + key, changeWork: true, focus: key, index: page.items.indexOf(row),
+    return {screen: "today", row: "change:" + key, changeWork: true, focus: key, index: page.items.findIndex(item => changeWorkKey(item) === key),
       owner: place.owner, day: date, offset: place.offset};
   };
   function reference(row, target) {
@@ -185,6 +187,12 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     }
   }
   function render() {
+    // Move only dirty controls. The counts, visit shortcuts and other actions belong to the new page.
+    const editors = new Map();
+    for (const action of box.querySelectorAll(".change-action")) {
+      if (hasEditors(action) && scopeAllowsPatient(action.workPatient)) editors.set(action.workKey, action);
+    }
+    const active = document.activeElement;
     const status = el("p", "", "hc-quiet", {role: "status"});
     const canSwitch = () => {
       if (!current()) return false;
@@ -204,20 +212,45 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       filters.append(button);
     }
     const list = el("ol", null, "care-records change-list");
+    box.append(list);
+    const addRow = (identity, heading, action) => {
+      const li = el("li", null, "today-board-row", {"aria-label": identity},
+        heading ? el("h4", heading, "change-patient") : null);
+      list.append(li);
+      if (li.moveBefore && action.isConnected) li.moveBefore(action, null);
+      else li.append(action);
+      return li;
+    };
     let previous;
     linked.clear();
     let referenced = 0;
     for (const row of page.items) {
       const key = changeWorkKey(row), existing = row.kind === "contact" && changeWorkContact(row);
-      if (existing) {linked.set(key, existing.resume); referenced++; continue;}
-      const action = changeWorkAction(row, () => current(), remember, () => load(siteToday(), true), deny);
+      const retained = editors.get(key);
+      if (existing && !retained) {linked.set(key, existing.resume); referenced++; continue;}
+      const action = retained || changeWorkAction(row, () => current(), remember, () => load(siteToday(), true), deny);
+      if (retained) {
+        editors.delete(key);
+        action.verified = true;
+        const button = action.querySelector("button");
+        button.disabled = false;
+        button.setAttribute("aria-label", [button.textContent, action.identity, row.label, ...changeWorkSubject(row),
+          changeWorkTiming(row)].join("　"));
+        action.querySelector(".change-task").replaceChildren(changeWorkSummary(row, false), button);
+      }
       const identity = ledgerIdentity(row.patient, row.patient_id);
-      const li = el("li", null, "today-board-row", {"aria-label": identity},
-        previous === row.patient_id ? null : el("h4", identity, "change-patient"), action);
+      const li = addRow(identity, previous !== row.patient_id && identity, action);
       previous = row.patient_id;
       if (row.kind === "order") li.append(rxChangeImpact(row.patient_id, row.prescription, row.current_version));
       linked.set(key, action.querySelector("button"));
-      list.append(li);
+    }
+    for (const action of editors.values()) {
+      action.verified = false;
+      action.querySelector("button").disabled = true;
+      const li = addRow(action.identity, action.identity + "　更新前の入力", action);
+      li.append(el("p", "元の作業を確認できません。入力を残し、保存を止めています。", "state-note", {role: "status"}),
+        el("button", "この入力を破棄して更新", "text-button", {type: "button", onclick: () =>
+          leaveEditors(action, () => load(siteToday()), {reloading: true, current: () => current() && box.contains(action) && !action.verified})}));
     }
     const footer = el("div", null, "card-actions");
     for (const [step, label] of [[-25, "前の作業"], [25, "次の作業"]]) {
@@ -233,8 +266,11 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     const gaps = changeWorkGaps(page, () => load(siteToday(), true));
     if (gaps) status.textContent = "確認できた分　" + counts;
     else if (!page.total) status.textContent = "この担当に該当する作業はありません。";
-    box.replaceChildren(title, filters, status, ...(gaps ? [gaps] : []), list, footer);
-    box.hidden = !gaps && !page.total && place.owner === "all" && !place.focus;
+    for (const node of [...box.children]) if (node !== list) node.remove();
+    list.before(title, filters, status, ...(gaps ? [gaps] : []));
+    box.append(footer);
+    if (active && list.contains(active) && active !== document.activeElement) active.focus({preventScroll: true});
+    box.hidden = !editors.size && !gaps && !page.total && place.owner === "all" && !place.focus;
     linkVisits();
     // Returning to this tab can keep a nonzero scroll position. Restore only the same task without scrolling.
     if (resume?.place === place && canFocusCareTarget({allowPanel: true})) {
@@ -255,7 +291,11 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     const keep = current() && canReadChangeWork() && hasEditors(box);
     const restoreFilter = focusFilter && box.contains(document.activeElement);
     if (keep) {
-      for (const action of box.querySelectorAll(".change-action")) action.verified = false;
+      for (const action of box.querySelectorAll(".change-action")) {
+        // Once the user has discarded a retired editor it must stay gone, even if the GET fails.
+        if (!action.verified && !hasEditors(action)) action.closest(".today-board-row").remove();
+        action.verified = false;
+      }
     } else clear();
     date = day;
     if (!canReadChangeWork() || document.hidden) return;
@@ -270,14 +310,11 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     }
     const read = reads.begin(() => range() && selected === hc.patient && box.isConnected && !document.hidden);
     current = read.current;
+    checkingReplies = replies;
     try {
       const [result] = await Promise.all([
         readChangeWork({date: day, offset: place.offset, owner: place.owner}, read.signal), replies]);
       if (!read.current()) return;
-      if (keep && hasEditors(box)) {
-        verifyChangeEditors(box, result, day, () => load(siteToday()), read.current);
-        return;
-      }
       if (place.offset && !result.items.length) {
         place.offset = 0;
         return load(day, true);
@@ -291,11 +328,14 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
       if (!read.current()) return;
       if (changeWorkDenied(error)) return deny();
       if (keep && hasEditors(box)) {
+        shortcuts.forEach(({slot}) => slot.replaceChildren());
         verifyChangeEditors(box, null, day, () => load(siteToday()), read.current);
         return;
       }
       box.hidden = false;
       box.replaceChildren(readProblem("変更後の作業を取得できませんでした。", error, () => load(date)));
+    } finally {
+      if (checkingReplies === replies) checkingReplies = null;
     }
   }
   function visible() {
@@ -319,7 +359,7 @@ function todayChangeWork(screenSignal, contacts, origin, boardPlace) {
     if (screenSignal?.aborted) return;
     if (page && current() && !hasEditors(box)) render();
     if (typeof MutationObserver === "undefined") return;
-    observer = new MutationObserver(() => {if (page && current() && !hasEditors(box)) void load(date);});
+    observer = new MutationObserver(() => {if (page && current() && !checkingReplies) void load(date);});
     observer.observe(contacts, {childList: true});
   });
   screenSignal?.addEventListener?.("abort", () => {

@@ -443,15 +443,15 @@ async function deniedAssessment() {
 }
 module.exports.push(whenPharmacy(collected("1588 再評価の読取拒否で今日と訪問の作業欄から患者情報を外す", deniedAssessment)));
 
-async function delayedAssessment(schedule, scenario) {
+async function delayedAssessment(schedule, scenario, multiple = false) {
   await workday(async ({home, host, signal, rows, reply}) => {
     const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
     const work = "hc/pharmacy/change-worklist", assessments = "hc/pharmacy/outcomes";
     const slot = sandbox.el("div");
-    let releaseSave, releaseList, form, draftCurrent, state = "initial";
+    let releaseSave, releaseList, form, other, draftCurrent, state = "initial";
     const bind = sandbox.bindEditorDraft;
     sandbox.bindEditorDraft = (editor, identity, permitted) => {
-      if (identity[1] === "outcome.record") draftCurrent = permitted;
+      if (identity[1] === "outcome.record" && !draftCurrent) draftCurrent = permitted;
       return bind(editor, identity, permitted);
     };
     const row = {...rows[3], for_visit: schedule ? 1 : undefined};
@@ -460,8 +460,10 @@ async function delayedAssessment(schedule, scenario) {
       home.mode = schedule ? "visits" : "today";
       host.append(slot);
       h.answers[work] = params => {
-        const page = items => ({...reply(items), date: params.date});
+        const page = items => ({...reply(multiple ? [...items, {...row, patient_id: 2, patient: "合成乙", id: 8, inquiry_id: 3}] : items),
+          date: params.date});
         if (state === "pending") return new Promise(resolve => {releaseList = () => resolve(page([row]));});
+        if (state === "failed") throw new Error("合成の通信失敗");
         if (state === "removed") return page([]);
         return page([state === "revised" ? {...row, version: 2} : row]);
       };
@@ -488,6 +490,18 @@ async function delayedAssessment(schedule, scenario) {
         evidence: "合成の聴取", observed_at: "2026-12-11T09:50"};
       for (const [key, value] of Object.entries(values)) form.querySelector('[name="' + key + '"]').value = value;
       form.dispatchEvent(new sandbox.Event("input"));
+      if (multiple) {
+        const second = slot.querySelectorAll(".change-action")[1];
+        const original = h.answers[assessments].items[0];
+        h.answers[assessments] = {count: 1, plans: [], items: [{...original, patient_id: 2, inquiry_id: 3}]};
+        button(second, "評価を開く").click();
+        await second.details.ontoggle();
+        button(second, "再評価を記録").click();
+        await settle();
+        other = second.querySelector("form");
+        other.querySelector('[name="evidence"]').value = "合成の別の聴取";
+        other.dispatchEvent(new sandbox.Event("input"));
+      }
       const save = form.onsubmit({preventDefault() {}});
       await settle();
       assert.ok(sandbox.hasEditors(group));
@@ -500,7 +514,7 @@ async function delayedAssessment(schedule, scenario) {
         assert.match(content(slot), /閲覧権限/);
         return;
       }
-      state = scenario;
+      state = scenario === "failure" ? "revised" : scenario;
       document.hidden = false;
       const resume = visible();
       await settle();
@@ -532,13 +546,29 @@ async function delayedAssessment(schedule, scenario) {
       assert.equal(times(), 2);
       assert.equal(form.querySelector('[name="evidence"]').value, "合成の聴取");
       h.review(() => true);
+      if (scenario === "failure") state = "failed";
       await update.onclick();
       await settle();
       assert.equal(times(), 3, "after discarding, read the current worklist rather than the old proposal");
-      assert.equal(slot.querySelector("form"), null);
-      assert.equal(Boolean(slot.querySelector(".change-action")), scenario === "revised");
+      assert.ok(![...slot.querySelectorAll("form")].includes(form));
+      if (scenario === "failure") {
+        assert.match(content(slot), /作業を確認できません/);
+        assert.ok(sandbox.hasEditors(other) && !other.closest(".change-action").verified);
+        assert.equal(slot.querySelector("form"), other);
+        assert.equal(h.posts.length, 1);
+        return;
+      }
+      assert.equal(slot.querySelectorAll(".change-action").length, Number(multiple) + Number(scenario === "revised"));
+      assert.equal(slot.querySelectorAll("form").length, Number(multiple));
+      assert.doesNotMatch(content(slot), /画面を更新する|更新前の入力/);
+      if (multiple) {
+        assert.equal(slot.querySelector("form"), other);
+        assert.ok(sandbox.hasEditors(other) && other.closest(".change-action").verified);
+        assert.equal(other.querySelector('[name="evidence"]').value, "合成の別の聴取");
+      }
       assert.equal(h.posts.length, 1);
     } finally {
+      if (other) sandbox.trackEditor(other, false);
       sandbox.bindEditorDraft = bind;
       if (form) sandbox.trackEditor(form, false);
       slot.refreshActorRead?.();
@@ -550,3 +580,72 @@ for (const schedule of [false, true]) for (const scenario of ["hidden", "pending
   module.exports.push(whenPharmacy(collected("1588 assessment return " + (schedule ? "visits " : "today ") + scenario,
     () => delayedAssessment(schedule, scenario))));
 }
+
+for (const scenario of ["removed", "revised", "failure"]) {
+  module.exports.push(whenPharmacy(collected("1588 再評価を2件編集中に片方だけ破棄 " + scenario,
+    () => delayedAssessment(false, scenario, true))));
+}
+
+async function refreshBesideDraft() {
+  const {listeners} = require("../runtime");
+  await workday(async ({host, signal, rows, reply}) => {
+    const day = vm.runInContext("siteToday()", sandbox);
+    const saved = sandbox.MutationObserver;
+    let observer, id = 1, time = "14:00", waiting = true, reads = 0;
+    sandbox.MutationObserver = class {
+      constructor(callback) {observer = callback;}
+      observe() {}
+      disconnect() {}
+    };
+    sandbox.api = async route => {
+      if (route === "hc/contact-followups") return {items: waiting ? [{thread_id: 4, contact_id: id, patient_id: 1,
+        patient: "合成甲", purpose_label: "訪問前の連絡", recipient_name: "合成A院", result_label: "折返し",
+        contacted_at: day + "T09:00", due_date: day, due_time: time}] : []};
+      assert.equal(route, "hc/pharmacy/change-worklist");
+      reads++;
+      const items = [{...rows[3], patient_id: 2, patient: "合成乙"}];
+      if (waiting) items.unshift({...rows[1], version: id, due: day, time});
+      return {...reply(items), date: day};
+    };
+    const input = sandbox.el("textarea");
+    try {
+      const contacts = sandbox.contactFollowups(signal);
+      const panel = sandbox.todayChangeWork(signal, contacts, null, sandbox.todayBoardPlace);
+      const visible = listeners.visibilitychange.at(-1), visit = sandbox.el("div");
+      host.append(contacts, panel.box, visit);
+      panel.visit(visit, {visit_id: 9, patient_id: 1});
+      await Promise.all([contacts.loaded, panel.load(day)]);
+      assert.match(content(visit), /14:00/);
+      const group = panel.box.querySelector(".change-action");
+      group.append(input);
+      input.value = "合成の再評価";
+      sandbox.trackEditor(input, true, "再評価");
+      input.focus();
+      document.hidden = true; visible();
+      id = 2; time = "15:00";
+      document.hidden = false;
+      const resume = visible();
+      observer();
+      await resume;
+      assert.equal(reads, 2);
+      assert.match(content(visit), /15:00/);
+      assert.match(content(panel.box), /作業2件/);
+      assert.doesNotMatch(content(host), /14:00/);
+      waiting = false;
+      await contacts.reread();
+      observer();
+      await settle();
+      assert.equal(reads, 3);
+      assert.match(content(panel.box), /作業1件/);
+      assert.equal(visit.querySelector("button"), null);
+      assert.doesNotMatch(content(host), /折返し|15:00/);
+      assert.equal(document.activeElement, input);
+      assert.equal(input.value, "合成の再評価");
+      assert.ok(group.verified && panel.box.contains(group) && sandbox.hasEditors(group));
+    } finally {
+      sandbox.trackEditor(input, false);
+      sandbox.MutationObserver = saved;
+    }
+  });
+}
+module.exports.push(whenPharmacy(collected("1588 入力を保ったまま訪問行の期限と回答後の件数を更新", refreshBesideDraft)));
