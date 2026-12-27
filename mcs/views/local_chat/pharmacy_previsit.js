@@ -555,7 +555,7 @@ function visitPrescriptionChanges(diff, current, form, reload) {
     const line = "処方の違いを確認　" + text;
     let added = false;
     check.onchange = () => {
-      if (!current() || !form.isConnected || !check.isConnected || form.closest("[inert]") ||
+      if (box.disabled || !current() || !form.isConnected || !check.isConnected || form.closest("[inert]") ||
           form.closest(".visit-run-stage")?.hidden || input.closest("fieldset.record-actions")?.disabled ||
           // A list that saves by itself takes a change made during its write; a form being submitted does not.
           form.getAttribute("aria-busy") === "true" && !form.dataset.autosave) {check.checked = !check.checked; return;}
@@ -603,6 +603,7 @@ function visitPrescriptionSheet(rx) {
   table.after(pager);
   let pages = [0], first = 0;
   function show(index) {
+    const focused = document.activeElement;
     first = pages[index];
     const end = pages[index + 1] ?? rows.length;
     rows.forEach((row, i) => {row.hidden = i < first || i >= end;});
@@ -611,6 +612,12 @@ function visitPrescriptionSheet(rx) {
     next.disabled = end === rows.length;
     const label = (first + 1) + "〜" + end + " / " + rows.length + "品目";
     if (count.textContent !== label) count.textContent = label;
+    if (focused !== previous && focused !== next) return;
+    if (pager.hidden) {
+      const heading = sheet.closest(".rx-record")?.querySelector("summary") ||
+        sheet.closest(".visit-run-rx")?.querySelector('[aria-selected="true"]');
+      heading?.focus({preventScroll: true});
+    } else if (focused.disabled) (focused === next ? previous : next).focus({preventScroll: true});
   }
   function move(step) {
     const page = pages.indexOf(first) + step;
@@ -628,11 +635,15 @@ function visitPrescriptionSheet(rx) {
     if (!body) return;
     observer.observe(body);
     rows.forEach(row => {row.hidden = false;});
+    // Page a history entry from its own heading. Neither the other entries above it nor
+    // the rest of the visit below the list need to fit on this page.
+    const history = sheet.closest(".rx-record");
     const record = sheet.closest(".visit-run-record");
     const stage = body.querySelector(".visit-run-split");
-    const after = record && stage ? stage.getBoundingClientRect().bottom - record.getBoundingClientRect().bottom : 0;
-    const space = body.getBoundingClientRect().bottom - body.scrollTop - rows[0].getBoundingClientRect().top -
-      parseFloat(getComputedStyle(body).paddingBottom) - after;
+    const after = !history && record && stage ? stage.getBoundingClientRect().bottom - record.getBoundingClientRect().bottom : 0;
+    const view = body.getBoundingClientRect(), style = getComputedStyle(body);
+    const top = history ? history.getBoundingClientRect().top - parseFloat(style.paddingTop) : view.top - body.scrollTop;
+    const space = view.bottom - view.top - (rows[0].getBoundingClientRect().top - top) - parseFloat(style.paddingBottom) - after;
     const heights = rows.map(row => row.getBoundingClientRect().height);
     pages = [0];
     if (heights.reduce((sum, h) => sum + h, 0) > space) {
@@ -681,23 +692,44 @@ function pharmacyRunDiff(visit, current, form) {
     ({sheet}, reload) => {
       if (sheet.patient_id !== patient) throw new Error();
       const diff = sheet.prescription_diff;
-      const changes = visitPrescriptionChanges(diff, valid, form, reload);
       const [now, before] = diff.evidence || [];
+      if (form && diff.items.length && (diff.state !== "ok" || diff.evidence?.length !== 2 ||
+          !now || !before || now.prescription_id === before.prescription_id)) {
+        return readProblem("比較した2件の処方を確認できません。画面を更新してください。", null, reload);
+      }
       const latest = el("div"), previous = el("div"), history = el("div");
+      // A checked item immediately enters the auto-saving draft. Only enable it once both
+      // originals match this comparison, even when a tab changed while a read was pending.
+      const pending = new Set(form && diff.items.length ? [now, before].filter(Boolean) : []);
+      const changes = visitPrescriptionChanges(diff, () => valid() && part.box.contains(changes), form, reload);
+      const checking = pending.size ? el("div", null, "",
+        el("p", "原本を照合中です。まだ印は付けられません。", "hc-quiet", {role: "status"})) : null;
+      if (checking) changes.disabled = true;
       const open = (target, title, source) => {
         if (target.children.length || !valid()) return;
         if (!source) {
           target.append(el("p", previsitComparisonState(diff.state) || "比較できる処方がそろっていません。", "hc-quiet"));
           return;
         }
-        const active = () => valid() && target.isConnected;
+        const active = () => valid() && target.isConnected && part.box.contains(target);
         target.append(pharmacyPart(title, active, async () => {
-          const rx = await previsitPrescription(patient, source);
-          if (!rx && active()) {
+          let rx;
+          try {
+            rx = await previsitPrescription(patient, source);
+          } catch (error) {
+            if (active() && pending.has(source))
+              checking.replaceChildren(readProblem(title + "を照合できません。原本の表示を更新してください。", null, reload));
+            throw error;
+          }
+          if (!active()) return rx;
+          if (!rx) {
             // The comparison and its checkboxes refer to the same version as the original.
             const focused = part.box.contains(document.activeElement);
             part.box.replaceChildren(readProblem("処方が変わりました。最新の処方を確認してください。", null, reload));
             if (focused) part.box.querySelector("button")?.focus();
+          } else if (pending.delete(source) && !pending.size) {
+            checking.hidden = true;
+            changes.disabled = false;
           }
           return rx;
         }, visitPrescriptionSheet).box);
@@ -710,12 +742,13 @@ function pharmacyRunDiff(visit, current, form) {
         ["current", "今回", [latest]],
         ["previous", "前回", [previous]],
         ["history", "処方歴", [history]],
-        ["changes", diff.items.length ? "変更点 " + diff.items.length + "件" : "変更点", [changes, compare].filter(Boolean)],
+        ["changes", diff.items.length ? "変更点 " + diff.items.length + "件" : "変更点",
+          [checking, changes, compare].filter(Boolean)],
       ];
       const select = key => {
         if (!valid()) return;
         if (key === "current") open(latest, "今回の処方", now);
-        if (key === "previous") open(previous, "前回の処方", before);
+        if (key === "previous" || (key === "changes" && pending.has(before))) open(previous, "前回の処方", before);
         if (key === "history" && !history.children.length)
           history.append(visitPrescriptionHistory(patient, () => valid() && history.isConnected));
       };
