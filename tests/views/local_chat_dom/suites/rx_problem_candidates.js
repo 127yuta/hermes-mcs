@@ -190,3 +190,53 @@ async function decisionReadback() {
 }
 module.exports.push(whenPharmacy(collected("1580 原文を閉じた後の拒否と変更は元の患者・職員の候補にだけ反映する", lateRejection)),
   whenPharmacy(collected("1580 判断の拒否で表示を閉じ、競合と応答不明は再送せず読み直す", decisionReadback)));
+
+async function leaveDecision() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const problem = {problem_id: 6, title: "合成の食事量", version: 3, status: "tracking"};
+  const box = sandbox.pharmacyProblems(1, () => true);
+  const byLabel = label => box.querySelectorAll("button").find(b => b.textContent === label);
+  const originalRead = sandbox.patientApi;
+  h.answers["hc/pharmacy/problems"] = {items: [problem], closed_count: 0};
+  h.answers["hc/pharmacy/problem"] = {problem, more: true, outstanding: 1, confirmed_at: 1795018702,
+    items: [{kind: "post", relation: "action", link_id: 1, recorded: "2026-02-02", situation: "合成の原文"}]};
+  h.answers[route] = sample;
+  sandbox.patientApi = sandbox.api;
+  document.body.append(box);
+  try {
+    await byLabel("課題を開く").onclick();
+    await byLabel(problem.title).onclick();
+    const view = box.querySelectorAll("details").find(d => content(d).includes("課題に関連する候補と保留分"));
+    view.open = true;
+    await view.ontoggle();
+    const form = view.querySelector("form");
+    const decision = h.type(form, "hold", form.querySelector("select"));
+    const reads = h.reads.length;
+    h.review(() => false);
+    const filter = box.querySelectorAll("form").find(node => node.querySelector('[name="order"]'));
+    const moves = ["課題の一覧", "評価履歴", "根拠を選ぶ", "課題を訂正", "追跡を終了",
+      "申し送りを表示（未解決 1件）", "次の25件", "解除"];
+    for (const label of [...moves, "絞り込む"]) {
+      const count = h.reviews.length;
+      if (label === "絞り込む") await filter.onsubmit({preventDefault() {}});
+      else await byLabel(label).onclick();
+      await settle();
+      assert.equal(h.reviews.length, count + 1, label);
+      assert.equal(h.reads.length, reads, label);
+      assert.ok(box.contains(form) && sandbox.hasEditors(box), label);
+      assert.equal(decision.value, "hold", label);
+      assert.ok(document.activeElement === decision, label);
+    }
+    h.review(() => true);
+    await byLabel("課題の一覧").onclick();
+    assert.equal(h.reads.length, reads + 1);
+    assert.ok(!box.querySelectorAll("form").includes(form));
+    assert.match(content(box), /追跡中の課題/);
+    assert.deepEqual(h.posts, []);
+  } finally {
+    sandbox.patientApi = originalRead;
+    box.remove();
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("1580 根拠の判断を残したまま課題の表示変更を取り消せる", leaveDecision)));

@@ -54,6 +54,8 @@ function pharmacyProblems(patientId, current) {
   };
   const read = (path, params) => patientApi("hc/pharmacy/" + path, {patient: patientId, ...params});
   const move = proceed => leaveEditors(body, proceed, {current: guard()});
+  // Only actions that replace the detail can discard decisions or goal edits.
+  const navigate = (label, open, cls) => problemButton(label, () => move(open), cls);
   const heading = label => el("h4", label, "", {tabIndex: -1});
   function show(...nodes) {
     body.replaceChildren(...nodes);
@@ -244,12 +246,12 @@ function pharmacyProblems(patientId, current) {
     const retry = () => detail(id, filters, offset);
     return load(body, () => read("problem", {id, ...filters, offset}), data => {
       const problem = data.problem, tracking = problem.status === "tracking";
-      const tools = el("div", null, "card-actions", problemButton("課題の一覧", () => list(id), "text-button"),
-        problemButton("評価履歴", () => history(problem), "text-button"));
+      const tools = el("div", null, "card-actions", navigate("課題の一覧", () => list(id), "text-button"),
+        navigate("評価履歴", () => history(problem), "text-button"));
       if (canEdit()) {
-        if (tracking) tools.append(problemButton("根拠を選ぶ", () => selectSource(problem)), problemButton("課題を訂正", () => edit(problem)));
+        if (tracking) tools.append(navigate("根拠を選ぶ", () => selectSource(problem)), navigate("課題を訂正", () => edit(problem)));
         const label = tracking ? "追跡を終了" : "追跡を再開";
-        tools.append(problemButton(label, () => show(heading(problem.title),
+        tools.append(navigate(label, () => show(heading(problem.title),
           operation(problem, tracking ? "close" : "reopen", label,
             tracking ? [["reason", "終了理由（必須）", "textarea"]] : [], {}, values => values)), "text-button"));
       }
@@ -268,7 +270,7 @@ function pharmacyProblems(patientId, current) {
           form.oninput = () => end.setCustomValidity("");
           return;
         }
-        detail(id, values);
+        return move(() => detail(id, values));
       };
       const filterTools = boardTools("期間・種類・並び順", form);
       const selected = [PROBLEM_KINDS[filters.kind], filters.from && `${filters.from}から`,
@@ -278,7 +280,7 @@ function pharmacyProblems(patientId, current) {
         kv([["状態", tracking ? "追跡中" : "終了"], ["開始", problem.started_on || "不明"], ["担当", problem.assignee_name],
           ["最終評価", problem.assessment], ["確認日時", postTime(data.confirmed_at)], ["終了理由", problem.reason],
           ["次に確認すること", tracking ? data.next_check || "関連付けた未解決の申し送りはありません。" : null]]));
-      if (tracking && data.outstanding) body.append(problemButton(`申し送りを表示（未解決 ${data.outstanding}件）`,
+      if (tracking && data.outstanding) body.append(navigate(`申し送りを表示（未解決 ${data.outstanding}件）`,
         () => detail(id, {kind: "carryover"}), "text-button"));
       if (tracking) body.append(planReference(problem));
       if (tracking && canEdit()) body.append(problemCandidates(patientId, problem,
@@ -296,7 +298,7 @@ function pharmacyProblems(patientId, current) {
       body.append(tools, filterTools, problemNote(selected.length ? selected.join(" ・ ") : "発生が新しい順"));
       if (!data.items.length) body.append(problemNote("この条件に該当する根拠の記録はありません。"));
       timeline(problem, data.items, order);
-      body.append(pages(offset, data.more, next => detail(id, {...filters, version: problem.version}, next)));
+      body.append(pages(offset, data.more, next => move(() => detail(id, {...filters, version: problem.version}, next))));
     }, retry);
   }
   function timeline(problem, entries, order) {
@@ -331,7 +333,7 @@ function pharmacyProblems(patientId, current) {
           return readOriginal();
         }, "text-button");
         if (!item.stale) actions.append(open);
-        if (canEdit() && tracking) actions.append(problemButton(item.stale ? "解除して選び直す" : "解除", () => show(heading(problem.title),
+        if (canEdit() && tracking) actions.append(navigate(item.stale ? "解除して選び直す" : "解除", () => show(heading(problem.title),
           problemNote("この課題との関連付けだけを解除します。原文は残ります。"),
           operation(problem, "unlink", "関連付けを解除", [], {}, () => ({link_id: item.link_id, expected_link_version: item.version}),
             [["根拠", [type, relation, item.occurred, item.situation].filter(Boolean).join("　")]], item.stale ? item.kind : null)), "text-button"));
