@@ -70,7 +70,8 @@ class TeamReviewTest(unittest.TestCase):
         for row in self.db.execute("SELECT * FROM patient_professionals WHERE ended_at IS NULL ORDER BY professional_id"):
             data = dict(row)
             rows.append({"patient_id": self.patient, "professional_id": row["professional_id"], "project_id": 11,
-                         "kind": self.kind, "patient_version": 1, "link_id": 1, "change_key": self.episode,
+                         "kind": self.kind, "patient_version": 1, "link_id": 1, "linked_at": 0,
+                         "change_key": self.episode,
                          "proposal": self.proposal, "revision": payload_hash([data, self.proposal, self.episode]),
                          "actions": ["keep", "hold", "later", "spelling", "update", "add", "end"]})
         for row in rows:
@@ -79,7 +80,7 @@ class TeamReviewTest(unittest.TestCase):
                 row.update(kind=self.source_kind, project_id=33, message_id=104, observed_at=100,
                            after={"name": "合成 別室名", "organization": "合成 別室所属", "profession": ""},
                            actions=["link_source", "unlink_source", "verify_phone"], source_id=1)
-        review.decorate(self.db, actor or self.actor, rows, binding_risks=binding_risks)
+        review.decorate(self.db, actor or self.actor, rows, owners={11: self.patient}, binding_risks=binding_risks)
         return rows
 
     def save(self, action, *, actor=None, revision=None, allowed=None, **extra):
@@ -389,6 +390,12 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         self.assertIn("registered", read())
 
     def test_shared_number_requires_a_new_verification_after_release(self):
+        self._shared_number(11)
+
+    def test_shared_number_checks_other_visible_room_even_after_last_registration_ends(self):
+        self._shared_number(22)
+
+    def _shared_number(self, room):
         from test_team_scenarios import TeamScenarios
 
         world = TeamScenarios()
@@ -396,11 +403,14 @@ class TeamSourceIntegrationTest(unittest.TestCase):
         world.setUp()
         link, direct = world.bind_phone()
         first = world.contact
-        second = world.f.register(2, sender=52, name="合成 二", org="乙", kind="user")
+        world.f.case.post(2, room, sender=52, name="合成 二", org="乙", kind="user")
+        choice, = professionals.candidates(world.db, world.pid, allowed=None, observe=world.f.observe)["items"]
+        second = professionals.link(world.db, world.pid, choice["revision"], actor=world.actor,
+                                    allowed=None, observe=world.f.observe)["professional_id"]
         main = {"link_id": link, "contact_id": None}
 
-        def view():
-            return world.f.read(patients={world.pid})
+        def view(allowed=None):
+            return world.f.read(patients={world.pid}, allowed=allowed)
 
         def item(pid):
             return next(i for i in view()["items"] if i["professional_id"] == pid)
@@ -416,6 +426,7 @@ class TeamSourceIntegrationTest(unittest.TestCase):
                 confirm(first)
                 confirm(second)
                 self.assertNotIn(main, view()["phone_warnings"])
+                restricted = view({22}) if room == 22 else None
                 if action == "switch":
                     world.write(item(first), "bind", link_id=link, contact_id=direct)
                 elif action == "legacy_end":
@@ -424,6 +435,11 @@ class TeamSourceIntegrationTest(unittest.TestCase):
                     world.write(item(first), action)
                     if action == "unbind":
                         self.assertIsNone(item(first)["phone"])
+                if restricted:
+                    updated = view({22})
+                    for key in ("items", "phone_warnings", "phone_versions", "page_revision"):
+                        self.assertEqual(updated[key], restricted[key])
+                    self.assertNotIn(main, updated["phone_warnings"])
                 self.assertIn(main, view()["phone_warnings"])
                 current = item(second)
                 self.assertTrue(current["phone"]["person_verified"])

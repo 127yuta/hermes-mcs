@@ -360,7 +360,7 @@ def _expiry(observations, now):
 def _result(db, patients, owners, observations, items, actor, organization, now, limit, offset, binding_risks):
     import homecare_team_review
 
-    homecare_team_review.decorate(db, actor, items, binding_risks=binding_risks)
+    homecare_team_review.decorate(db, actor, items, owners=owners, binding_risks=binding_risks)
     choices = set()
     selected = []
     for item in items:

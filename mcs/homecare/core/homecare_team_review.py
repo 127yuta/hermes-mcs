@@ -132,20 +132,30 @@ def _risks(items):
     return {pid: payload_hash(sorted(values)) for pid, values in keys.items()}
 
 
-def _releases(db, bindings):
+def _releases(db, bindings, owners, people):
     """Resolve the old number of a switch or unbind from the preceding assignment, including legacy ends."""
-    keys = {(row["patient_id"], row["project_id"], row["link_id"], row["contact_id"])
-            for row in bindings.values() if row and row["link_id"] is not None}
+    # Use the authorised rooms from this publication, including rooms without an active
+    # registration. Never infer visibility from a past contact or a matching phone number.
+    rooms = defaultdict(list)
+    for project, patient in owners.items():
+        rooms[patient].append(project)
+    keys = set()
+    for item in people:
+        row = bindings.get((item["professional_id"], item["project_id"]))
+        if row and row["link_id"] is not None:
+            keys.update((item["patient_id"], project, row["link_id"], row["contact_id"],
+                         item["link_id"], item["linked_at"]) for project in rooms[item["patient_id"]])
     if not keys:
         return {}
-    # Only look at the requested patient, room and directory key. Verification does not
-    # move the binding. An update passes it to the replacement registration.
+    # Verification does not move the binding. An update passes it to the replacement registration.
     rows = db.execute("""
         WITH wanted AS (
             SELECT json_extract(value,'$[0]') AS patient,json_extract(value,'$[1]') AS room,
-                   json_extract(value,'$[2]') AS link,json_extract(value,'$[3]') AS contact FROM json_each(?)
+                   json_extract(value,'$[2]') AS link,json_extract(value,'$[3]') AS contact,
+                   json_extract(value,'$[4]') AS decision,json_extract(value,'$[5]') AS since FROM json_each(?)
         )
-        SELECT r.project_id,r.link_id,r.contact_id,max(n.review_id),max(CASE WHEN n.review_id IS NULL THEN p.ended_at END)
+        SELECT r.patient_id,r.link_id,r.contact_id,max(n.review_id),
+               max(CASE WHEN n.review_id IS NULL THEN p.ended_at END)
         FROM wanted w CROSS JOIN patient_team_reviews r
         JOIN patient_professionals p ON p.professional_id=coalesce(r.result_professional_id,r.professional_id)
         LEFT JOIN patient_team_reviews n ON n.review_id=(
@@ -153,11 +163,12 @@ def _releases(db, bindings):
             WHERE professional_id=p.professional_id AND project_id=r.project_id AND review_id>r.review_id
               AND action IN ('bind','unbind'))
         WHERE r.patient_id=w.patient AND r.project_id=w.room AND r.link_id=w.link AND r.contact_id IS w.contact
-          AND r.action IN ('bind','update')
+          AND p.patient_id=r.patient_id AND p.project_id=r.project_id AND p.linked_at>=w.since
+          AND p.patient_link_id=w.decision AND r.action IN ('bind','update')
           AND (n.review_id IS NULL OR n.link_id IS NOT r.link_id OR n.contact_id IS NOT r.contact_id)
-        GROUP BY r.project_id,r.link_id,r.contact_id
+        GROUP BY r.patient_id,r.link_id,r.contact_id
     """, (json.dumps(list(keys)),))
-    return {(room, link, contact): (released, ended) for room, link, contact, released, ended in rows}
+    return {(patient, link, contact): (released, ended) for patient, link, contact, released, ended in rows}
 
 
 def _phone(row, choices, risk, release):
@@ -205,7 +216,7 @@ def apply_count_decisions(db, actor, items):
         _apply_decisions(item, _episode(item), events, today, counts_only=True)
 
 
-def decorate(db, actor, items, *, binding_risks=None):
+def decorate(db, actor, items, *, owners, binding_risks=None):
     """Add decisions in bulk, binding writes to the displayed source, registration and current ledger state."""
     registered = [i for i in items if i.get("professional_id")]
     people = [i for i in registered if i["kind"] not in _SOURCES]
@@ -217,7 +228,7 @@ def decorate(db, actor, items, *, binding_risks=None):
     history = _events(db, registered, actor) if enabled else {}
     bindings = {key: next((r for r in events if r["action"] in _CONTACTS | {"update"}), None)
                 for key, events in history.items() if events}
-    releases = _releases(db, bindings)
+    releases = _releases(db, bindings, owners, people)
     contacts = _choices(db, {i["patient_id"] for i in people}) if enabled and people else {}
     today = site_today()
     for item in items:
@@ -238,7 +249,7 @@ def decorate(db, actor, items, *, binding_risks=None):
         _apply_decisions(item, key, events, today, counts_only=False)
         visit = item.get("next_visit")
         binding = bindings.get((professional, item["project_id"]))
-        release = releases.get((item["project_id"], binding["link_id"], binding["contact_id"])) if binding else None
+        release = releases.get((item["patient_id"], binding["link_id"], binding["contact_id"])) if binding else None
         phone = _phone(binding, choices, risks.get(professional), release or (None, None))
         if phone and professional in unavailable:
             phone.update(person_verified=False, verified=False, verified_at=None)
