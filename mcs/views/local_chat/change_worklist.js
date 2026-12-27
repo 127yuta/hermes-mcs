@@ -75,8 +75,11 @@ function changeWorkAction(row, current, remember, reload, deny) {
         const use = row.direct_use ? {patient_id: patient, inquiry_id: row.inquiry_id, outcome_id: row.id, version: row.version,
           prescription_id: row.prescription_id, position: row.position} : null;
         group.details = proposalOutcomes({patient_id: patient, inquiry_id: row.inquiry_id, version: row.inquiry_version}, use, live, reload);
+        const page = hc.page, screen = hc.mode;
+        const mounted = () => hc.page === page && hc.mode === screen && page.contains(group) && group.contains(group.details);
+        group.details.writeOwner = {current: mounted, reload};
         group.details.onReferenceInvalid = error => {
-          if (error && changeWorkDenied(error) && live()) deny();
+          if (mounted() && pharmacyReferenceDenied(error)) deny();
         };
         group.append(group.details);
       }

@@ -363,8 +363,9 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     clear();
     if (!panel.open) return;
     const request = turn, same = careScopeGuard(), selected = hc.patient;
-    const owned = () => request === turn && panel.isConnected && current() && same() &&
+    const attached = () => request === turn && panel.isConnected && same() &&
       selected === hc.patient && scopeAllowsPatient(patient);
+    const owned = () => attached() && current();
     const valid = () => panel.open && owned();
     summary.textContent = label;
     if (!valid()) return;
@@ -372,8 +373,18 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     // A save and a late read can retire only their own mounted panel, never a replacement.
     const refresh = () => reload();
     refresh.readBackRoot = panel;
+    // A worklist can suspend a retained form while checking its row. A reply still belongs
+    // to that form, even when it is temporarily barred from displaying or submitting data.
+    const owner = panel.writeOwner;
+    const ownsWrite = () => attached() && (owner ? owner === panel.writeOwner && owner.current() : current());
+    if (owner) {
+      refresh.ownsDraft = ownsWrite;
+      refresh.onReadBack = () => {
+        if (ownsWrite()) return current() ? reload() : owner.reload();
+      };
+    }
     refresh.onDenied = error => {
-      if (!owned() || !pharmacyReferenceDenied(error)) return false;
+      if (!ownsWrite() || !pharmacyReferenceDenied(error)) return false;
       refresh.onAccessLost?.();
       panel.onReferenceInvalid?.(error);
       if (owned()) {

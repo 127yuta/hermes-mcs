@@ -58,7 +58,11 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
       if (input) input.dataset.noDraft = "true";
     }
     if (clock) grid.querySelector('[name="' + clock + '"]').dataset.draftClock = "true";
-    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], inline?.current);
+    // A locked assessment can still discard its own draft after its task disappears.
+    // The submit guard below continues to require the verified task.
+    const draftCurrent = reload?.ownsDraft && inline?.current ?
+      () => inline.current() || actions.controls.disabled && reload.ownsDraft() : inline?.current;
+    bindEditorDraft(form, ["rxPaper", op, ...(typeof draft === "function" ? draft() : draft)], draftCurrent);
   }
   form.onsubmit = event => {
     event.preventDefault();

@@ -442,3 +442,111 @@ async function deniedAssessment() {
   });
 }
 module.exports.push(whenPharmacy(collected("1588 再評価の読取拒否で今日と訪問の作業欄から患者情報を外す", deniedAssessment)));
+
+async function delayedAssessment(schedule, scenario) {
+  await workday(async ({home, host, signal, rows, reply}) => {
+    const h = require("../rx_support").rxWorkspaceHarness({pharmacist: true});
+    const work = "hc/pharmacy/change-worklist", assessments = "hc/pharmacy/outcomes";
+    const slot = sandbox.el("div");
+    let releaseSave, releaseList, form, draftCurrent, state = "initial";
+    const bind = sandbox.bindEditorDraft;
+    sandbox.bindEditorDraft = (editor, identity, permitted) => {
+      if (identity[1] === "outcome.record") draftCurrent = permitted;
+      return bind(editor, identity, permitted);
+    };
+    const row = {...rows[3], for_visit: schedule ? 1 : undefined};
+    try {
+      home.patient = null;
+      home.mode = schedule ? "visits" : "today";
+      host.append(slot);
+      h.answers[work] = params => {
+        const page = items => ({...reply(items), date: params.date});
+        if (state === "pending") return new Promise(resolve => {releaseList = () => resolve(page([row]));});
+        if (state === "removed") return page([]);
+        return page([state === "revised" ? {...row, version: 2} : row]);
+      };
+      h.answers[assessments] = {count: 1, plans: [], items: [{
+        patient_id: 1, inquiry_id: 2, inquiry_version: 2, status: "partial", version: 0,
+        sent_at: DAY + "T08:00", target_drug: "合成薬", prescription_id: 6, history: [],
+        lines: [{prescription_id: 6, position: 1, drug_name: "合成薬"}]}]};
+      h.writes["pharmacy/outcome.record"] = () => new Promise(resolve => {releaseSave = resolve;});
+      if (schedule) sandbox.scheduleWorkDay(DAY, [{slot, visit: {visit_id: 1, patient_id: 1}, same: () => true}]);
+      else {
+        const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+        slot.append(panel.box);
+        await panel.load(DAY);
+      }
+      await settle();
+      const visible = require("../runtime").listeners.visibilitychange.at(-1);
+      const group = slot.querySelector(".change-action");
+      button(group, "評価を開く").click();
+      await group.details.ontoggle();
+      button(group, "再評価を記録").click();
+      await settle();
+      form = group.querySelector("form");
+      const values = {target: "6:1", result: "uncertain", item: "合成の痛み", informant: "本人", source_kind: "direct",
+        evidence: "合成の聴取", observed_at: "2026-12-11T09:50"};
+      for (const [key, value] of Object.entries(values)) form.querySelector('[name="' + key + '"]').value = value;
+      form.dispatchEvent(new sandbox.Event("input"));
+      const save = form.onsubmit({preventDefault() {}});
+      await settle();
+      assert.ok(sandbox.hasEditors(group));
+      document.hidden = true;
+      visible();
+      const deny = () => releaseSave({ok: false, status: 403, data: {error: "project_not_allowed"}});
+      if (scenario === "hidden") {
+        deny(); await save;
+        assert.equal(slot.querySelector("form"), null);
+        assert.match(content(slot), /閲覧権限/);
+        return;
+      }
+      state = scenario;
+      document.hidden = false;
+      const resume = visible();
+      await settle();
+      if (scenario === "pending") {
+        deny(); await save;
+        releaseList(); await resume; await settle();
+        assert.doesNotMatch(content(slot), /合成|作業1件/);
+        assert.equal(slot.querySelector("form"), null);
+        assert.match(content(slot), /閲覧権限/);
+        return;
+      }
+      await resume;
+      assert.equal(group.verified, false);
+      releaseSave(scenario === "removed" ? {unknown: true, data: {}} :
+        {ok: false, status: 409, data: {error: "version_conflict"}});
+      await save;
+      const update = button(form, "画面を更新する");
+      assert.ok(draftCurrent(), "the locked form can retire its original draft");
+      for (const [key, other] of Object.entries({patient: 91, actor: 92, assignmentRevision: "other", page: sandbox.el("main")})) {
+        const previous = home[key];
+        home[key] = other;
+        assert.equal(draftCurrent(), false, "draft must not cross " + key);
+        home[key] = previous;
+      }
+      const times = () => h.reads.filter(([route]) => route === work).length;
+      assert.equal(times(), 2);
+      h.review(() => false);
+      await update.onclick();
+      assert.equal(times(), 2);
+      assert.equal(form.querySelector('[name="evidence"]').value, "合成の聴取");
+      h.review(() => true);
+      await update.onclick();
+      await settle();
+      assert.equal(times(), 3, "after discarding, read the current worklist rather than the old proposal");
+      assert.equal(slot.querySelector("form"), null);
+      assert.equal(Boolean(slot.querySelector(".change-action")), scenario === "revised");
+      assert.equal(h.posts.length, 1);
+    } finally {
+      sandbox.bindEditorDraft = bind;
+      if (form) sandbox.trackEditor(form, false);
+      slot.refreshActorRead?.();
+      h.restore();
+    }
+  });
+}
+for (const schedule of [false, true]) for (const scenario of ["hidden", "pending", "removed", "revised"]) {
+  module.exports.push(whenPharmacy(collected("1588 assessment return " + (schedule ? "visits " : "today ") + scenario,
+    () => delayedAssessment(schedule, scenario))));
+}
