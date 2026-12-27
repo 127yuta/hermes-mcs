@@ -254,7 +254,7 @@ function routeDrag(rows, index, change) {
 }
 
 // A manual time belongs to an ordered pair of stops. Reordering or holding a stop invalidates affected legs.
-function routeOrderEditor(plan, applied, recalculate, invalidate) {
+function routeOrderEditor(plan, applied, recalculate, invalidate, draftCurrent = null) {
   const manual = plan.mode === "manual", rows = el("div", null, "route-order");
   const jobs = new Map(plan.choices.map(job => [job.id, job]));
   const placed = new Set(plan.stops.map(s => s.id)), waiting = manual && !applied.travel_minutes;
@@ -267,6 +267,7 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
   const menus = positions.map(([i]) => {
     const menu = pickList(positions);
     menu.className = "route-position";
+    menu.dataset.noDraft = "true";
     menu.onchange = () => {
       const to = Number(menu.value);
       if (menu.value && Number.isInteger(to) && to >= 0 && to < order.length && to !== i) change(i, to - i, true);
@@ -352,6 +353,11 @@ function routeOrderEditor(plan, applied, recalculate, invalidate) {
     }
     if (manual && hold.size < jobs.size) rows.append(leg("office"));
     undo.disabled = !history.length; submit.disabled = hold.size === jobs.size;
+    // Order and holds identify each directed leg. Restoring the minutes must never change either.
+    if (manual && draftCurrent) {
+      bindEditorDraft(action, ["routeMinutes", plan.date, plan.staff_id, plan.version, applied.map_version,
+        [...order], order.filter(id => hold.has(id))], draftCurrent);
+    }
   }
   action.onsubmit = event => {
     event.preventDefault();
@@ -673,7 +679,17 @@ function routeTrial({date, person, refusal, snapshot, places, reset, onward}) {
     if (next) result.append(el("div", null, "route-onward",
       el("p", "この結果は予定に反映されません。反映するには「自動提案・緊急訪問」で組み直します。", "hc-quiet"), next));
     order.replaceChildren();
-    if (plan.choices?.length) order.append(routeOrderEditor(plan, options, calculate, invalidate));
+    if (!plan.choices?.length) return;
+    // Only a returned trial identifies the visits and their versions. Never infer a target from the day alone.
+    const inScope = careScopeGuard();
+    const draftCurrent = () => inScope() && !refusal() && lastPlan === plan && mode.value === "manual" &&
+      plan.date === date && plan.staff_id === person() && options.map_version === places.overview()?.map_version;
+    const identified = options.mode === "manual" && draftCurrent() && /^[a-f0-9]{64}$/.test(plan.version) &&
+      /^[a-f0-9]{64}$/.test(options.map_version) &&
+      (!options.version || options.version === plan.version) && Number.isSafeInteger(plan.staff_id) && plan.staff_id > 0 &&
+      plan.choices.every(job => Number.isSafeInteger(job.id) && job.id > 0) &&
+      new Set(plan.choices.map(job => job.id)).size === plan.choices.length;
+    order.append(routeOrderEditor(plan, options, calculate, invalidate, identified ? draftCurrent : null));
   }
   async function calculate(extra = {}) {
     if (make.disabled || !check()) return;
