@@ -572,18 +572,25 @@ function visitRunCarryovers(visit, current, preview = false) {
   const valid = () => current() && box.isConnected && allowed() && selected === hc.patient &&
     version === visit.version && level === hc.meta?.write_level;
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
-  let turn = 0;
+  let turn = 0, refreshPending = false;
   const load = async () => {
     if (turn && !valid()) {
       turn++;
       box.replaceChildren();
       return;
     }
-    if (box.querySelector("label[aria-busy]")) return;
+    if (box.querySelector("label[aria-busy]")) {
+      refreshPending = true;
+      return;
+    }
+    const focused = refreshPending && box.contains(document.activeElement);
+    const key = focused && document.activeElement.closest("label")?.dataset.onsiteCarryover;
+    refreshPending = false;
     const request = ++turn;
     const latest = () => request === turn && valid();
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
+    if (focused) status.focus();
     try {
       const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
       if (!latest()) return;
@@ -622,7 +629,8 @@ function visitRunCarryovers(visit, current, preview = false) {
             const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
-            (next || status).focus();
+            if (!refreshPending || !document.activeElement || document.activeElement === document.body ||
+                label.contains(document.activeElement)) (next || status).focus();
           } catch (error) {
             if (!latest() || !label.isConnected) return;
             input.checked = false;
@@ -633,11 +641,18 @@ function visitRunCarryovers(visit, current, preview = false) {
               input.disabled = false;
               status.textContent = "申し送りを保存できていません。" + error.message;
             }
-          } finally {label.removeAttribute("aria-busy");}
+          } finally {
+            label.removeAttribute("aria-busy");
+            if (refreshPending && latest() && !document.hidden && !box.hidden && !box.closest("[hidden]") &&
+                !box.closest(".visit-run-stage")?.hidden) await load();
+          }
         };
         box.append(label);
       }
       if (unresolved) box.append(unresolved);
+      if (key && document.activeElement === status) {
+        box.querySelector('[data-onsite-carryover="' + key + '"]')?.querySelector("input")?.focus();
+      }
     } catch (error) {
       if (latest()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load, latest));
     }

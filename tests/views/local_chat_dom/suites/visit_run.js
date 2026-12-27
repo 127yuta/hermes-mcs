@@ -826,6 +826,7 @@ module.exports = [
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
+  whenPharmacy(collected("配達の申し送りは保存中の復帰を最後の保存後に一度だけ反映する", checkSavingCarryovers)),
   whenPharmacy(collected("the visible stage refreshes handovers through a single reader", checkReturningCarryovers)),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
   whenPharmacy(collected("draft survives a failed double tap", checkChoiceDraft)),
@@ -965,6 +966,71 @@ async function checkReturningCarryovers() {
   }
 }
 
+async function checkSavingCarryovers() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, host = document.createElement("div");
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost};
+  document.body.append(host);
+  try {
+    for (const mode of ["resume", "normal", "actor", "patient", "version", "level", "closed", "hidden", "failed"]) {
+      Object.assign(hc, {actor: 1, readOnly: false, patient: 7, meta: {write_level: "clinical_confirm"}});
+      const visit = {visit_id: 5, patient_id: 7, version: 3, kind: "pharmacy.delivery", visit_date: "2026-12-23"};
+      const items = [8, 9, 10].map(id => ({patient_id: 7, from_visit_id: 4, from_visit_date: "2026-12-22",
+        from_visit_version: 2, version: 1, carryover_id: id, state: "open", target_id: 5, target_version: 3,
+        order: "earlier", body: "合成の申し送り" + id}));
+      const waiting = [];
+      let reads = 0, current = true;
+      sandbox.api = async route => {
+        assert.equal(route, "hc/visit-carryovers");
+        reads++;
+        return {items: items.map(item => ({...item}))};
+      };
+      sandbox.hcPost = (op, data) => new Promise((resolve, reject) => {
+        assert.equal(op, "visit_carryover.mark");
+        waiting.push(() => {
+          if (mode === "failed") return reject(new Error("合成の通信断"));
+          items.find(item => item.carryover_id === data.carryover).state = "checked";
+          resolve();
+        });
+      });
+      const box = sandbox.visitRunCarryovers(visit, () => current), memo = document.createElement("textarea");
+      host.replaceChildren(box, memo);
+      await settle();
+      const [a, b, c] = box.querySelectorAll("input");
+      a.checked = true;
+      const first = a.onchange();
+      c.checked = true;
+      const second = c.onchange();
+      memo.value = "入力中"; memo.focus();
+      items[1].state = "checked";
+      if (mode !== "normal") await Promise.all([box.resumeCarryovers(), box.resumeCarryovers()]);
+      assert.equal(reads, 1);
+      waiting[1](); await second;
+      assert.equal(reads, 1);
+      assert.ok(box.contains(b));
+      if (mode === "actor") hc.actor++;
+      if (mode === "patient") hc.patient++;
+      if (mode === "version") visit.version++;
+      if (mode === "level") hc.meta.write_level = "read";
+      if (mode === "closed") current = false;
+      if (mode === "hidden") box.hidden = true;
+      waiting[0](); await first; await settle();
+      const refreshed = mode === "resume" || mode === "failed";
+      assert.equal(reads, refreshed ? 2 : 1, mode);
+      assert.equal(waiting.length, 2);
+      assert.equal(memo.value, "入力中");
+      if (refreshed) {
+        assert.equal(document.activeElement, memo);
+        assert.equal(box.querySelectorAll("input").length, mode === "failed" ? 2 : 0);
+        assert.doesNotMatch(content(box), /合成の申し送り9/);
+      }
+    }
+  } finally {
+    host.remove();
+    Object.assign(sandbox, old);
+    Object.assign(hc, before);
+  }
+}
+
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
   const hc = vm.runInContext("hc", sandbox), prior = {actor: hc.actor, readOnly: hc.readOnly};
@@ -981,7 +1047,7 @@ async function checkVisitTodo() {
     Object.assign(hc, {actor: 1, readOnly: false});
     let diff = {state: "ok", items: ["合成の変更A", "合成の変更B"]};
     sandbox.api = async route => route === "hc/visit-carryovers" ?
-      {items: [{...item, from_visit_version: 3}, {...item, state: "checked"},
+      {items: [{...item, from_visit_version: 3, state: writes.length ? "checked" : "open"}, {...item, state: "checked"},
         {...item, from_visit_date: visit.visit_date, body: "時刻が不明な訪問", order: "unknown", order_reason: "完了待ち"},
         {...item, from_visit_date: visit.visit_date, from_visit_status: "done", from_actual_start_time: "09:00",
           from_actual_end_time: "10:00", from_visit_version: 2, carryover_id: 6, body: "午前中に確かめた別件",
@@ -1005,6 +1071,7 @@ async function checkVisitTodo() {
     assert.ok([...host.querySelectorAll("input")].every(check => !check.checked));
     assert.equal(input.value, "");
     const mark = carry.querySelector("input");
+    mark.focus();
     mark.checked = true;
     await Promise.all([mark.onchange(), mark.onchange(), carry.resumeCarryovers()]);
     assert.equal(carry.querySelectorAll("input").length, 1);
