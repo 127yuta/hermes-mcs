@@ -933,6 +933,34 @@ def lane_order(turn):
     return ("priority", "arrival") if turn % 4 else ("arrival", "priority")
 
 
+def restore_history_end(cursor, saved):
+    """Keep a sweep boundary only with a usable history position."""
+    end = saved.get("history_end")
+    if cursor["after"] and type(end) is int and 0 < end < 2**63:
+        cursor["history_end"] = end
+
+
+def wrap_history(cursor, lane, remaining):
+    """Use the rest of a history turn for one pass from the start, within the same scan limit."""
+    if lane != "history" or not remaining or "history_end" not in cursor:
+        return False
+    del cursor["history_end"]
+    cursor["after"] = 0
+    if "page" in cursor:
+        cursor["page"] = 0
+    return True
+
+
+def bound_history(db, cursor, *, pages):
+    """Freeze the tail on first progress, so a growing queue cannot starve earlier retries."""
+    if not cursor["after"]:
+        cursor.pop("history_end", None)
+    elif "history_end" not in cursor:
+        # Use the primary key of the entire table: no scan of the attachment subset.
+        sql = "SELECT MAX(artifact_id) FROM artifacts" if pages else "SELECT MAX(attachment_id) FROM attachments"
+        cursor["history_end"] = db.execute(sql).fetchone()[0]
+
+
 def _load_cursor(db, path):
     """Read the lane positions. An unusable arrival position restarts at the newest download on
     record, so rows that were already waiting then stay with the priority and history lanes."""
@@ -946,6 +974,7 @@ def _load_cursor(db, path):
         cursor = dict.fromkeys(keys, 0)
     else:
         cursor = {key: saved[key] for key in keys}
+    restore_history_end(cursor, saved)
     at, seen_id = saved.get("recent_at"), saved.get("recent_id")
     if not (_nonnegative_number(at) and type(seen_id) is int and 0 <= seen_id
             and max(at, seen_id) < 2**63):
@@ -957,7 +986,7 @@ def _load_cursor(db, path):
     return {**cursor, "recent_at": at, "recent_id": seen_id}
 
 
-def _lane_rows(db, cursor, lane):
+def _lane_rows(db, cursor, lane, limit=256):
     """One bounded page of a lane. Only the priority and history lanes wrap around at the end."""
     if lane == "arrival":
         return db.execute(
@@ -976,8 +1005,8 @@ def _lane_rows(db, cursor, lane):
             cursor["offset"] = 0
         return rows
     rows = db.execute("SELECT attachment_id FROM attachments WHERE state='downloaded' "
-                      "AND attachment_id>? ORDER BY attachment_id LIMIT 256",
-                      (cursor["after"],)).fetchall()
+                      "AND attachment_id>? AND attachment_id<=? ORDER BY attachment_id LIMIT ?",
+                      (cursor["after"], cursor.get("history_end", 2**63 - 1), limit)).fetchall()
     if not rows:
         cursor["after"] = 0
     return rows
@@ -1031,6 +1060,12 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                 rows = _lane_rows(ledger.db, cursor, lane)
                 for row in rows:
                     yield lane, row
+                remaining = 256 - len(rows)
+                if not used and wrap_history(cursor, lane, remaining):
+                    more = _lane_rows(ledger.db, cursor, lane, remaining)
+                    for row in more:
+                        yield lane, row
+                    rows.extend(more)
                 # Only a fully consumed priority/history page can mask more work.
                 if len(rows) == 256 and any(row[0] in scan.unbindable for row in rows):
                     scan.full_overlap = True
@@ -1116,6 +1151,7 @@ def run_pending(ledger, cfg, *, deadline=None, limit=1, retry_failed_before=None
                 counts[state] += 1
             else:
                 counts["deferred"] += 1
+        bound_history(ledger.db, cursor, pages=False)
         cursor["turn"] += 1
         atomic_write(str(cursor_path), lambda stream: json.dump(cursor, stream), mode=0o600)
         import attachment_ocr_ack

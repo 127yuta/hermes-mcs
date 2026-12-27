@@ -483,3 +483,67 @@ def test_drain_analyses_the_page_it_just_read(case, monkeypatch):
     assert events[at + 1] == ('local', True)
     newest = case.db.execute('SELECT MAX(artifact_id) FROM artifacts WHERE kind=?', (ocr.KIND,)).fetchone()[0]
     assert case.asked == [f'attachment_ocr:{newest}:1']
+
+
+@pytest.mark.parametrize('pages', [False, True], ids=['ocr', 'local'])
+def test_continuous_arrivals_do_not_strand_a_deferred_history_item(case, monkeypatch, pages):
+    for aid in (1, 2):
+        case.attach(aid, BASE)
+    if pages:
+        first, second = case.text(1), case.text(2)
+        scan, completed, name = case.infer, case.asked, 'inference_local'
+    else:
+        first, second = 1, 2
+        scan, completed, name = case.ocr, case.read, 'ocr'
+    # The priority scan has passed the first row in OCR, and sees newest results first in local.
+    position = {'after': 0, 'turn': 1, 'offset': 0 if pages else 2, 'page': 0, 'priority_page': 0}
+    case.path(name).write_text(json.dumps(position))
+    with monkeypatch.context() as refused:
+        if pages:
+            refused.setattr(inference, '_save', lambda *args, **kwargs: False)
+        else:
+            refused.setattr(ocr, '_settle', lambda *args, **kwargs: False)
+        assert scan()['deferred'] == 1 and not completed
+    end = case.cursor(name)['history_end']
+    for call in range(10):
+        for aid in range(3 + 3 * call, 6 + 3 * call):
+            case.attach(aid, BASE + aid)
+            if pages:
+                case.text(aid)
+        scan()
+        if call < 3:
+            assert case.cursor(name)['history_end'] == end
+    assert completed[1] == second and completed[3] == first
+    assert len(completed) == len(set(completed)) == 10
+    assert case.cursor(name)['history_end'] > end
+
+
+@pytest.mark.parametrize('end', [None, True, -1, 0, '2', 2**63])
+@pytest.mark.parametrize('pages', [False, True], ids=['ocr', 'local'])
+def test_invalid_history_end_keeps_the_existing_scan_position(case, end, pages):
+    case.attach(1, BASE)
+    case.attach(2, BASE)
+    position = {'after': 1, 'offset': 0, 'turn': 1, 'page': 0, 'priority_page': 0, 'history_end': end}
+    if pages:
+        position['after'] = int(case.text(1).split(':')[1]) + 1
+        second = case.text(2)
+        case.path('inference_local').write_text(json.dumps(position))
+        assert case.infer()['done'] == 1 and case.asked == [second]
+    else:
+        case.path('ocr').write_text(json.dumps(position))
+        assert case.ocr()['complete'] == 1 and case.read == [2]
+
+
+def test_local_history_resumes_inside_the_last_document(case):
+    case.attach(1, BASE)
+    key = case.text(1)
+    aid = int(key.split(':')[1])
+    doc = json.loads(case.db.execute('SELECT content FROM artifacts WHERE artifact_id=?', (aid,)).fetchone()[0])
+    doc['pages'].append({**_pages('合成の二枚目です。')[0], 'page': 2})
+    doc['text_hash'] = ocr._hash(json.dumps(doc['pages'], ensure_ascii=False, sort_keys=True))
+    with case.db:
+        case.db.execute('UPDATE artifacts SET content=? WHERE artifact_id=?', (json.dumps(doc), aid))
+    case.path('inference_local').write_text(json.dumps({'turn': 1, 'after': aid, 'page': 1, 'history_end': aid}))
+    case.attach(2, BASE + 1)
+    case.text(2)
+    assert case.infer()['done'] == 1 and case.asked == [f'attachment_ocr:{aid}:2']

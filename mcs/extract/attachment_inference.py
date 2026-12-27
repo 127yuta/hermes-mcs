@@ -246,6 +246,7 @@ def _load_cursor(db, path, *, arrivals):
     if any(type(item) is not int or not 0 <= item < 2**63 for item in cursor.values()):
         cursor = dict.fromkeys(keys, 0)
     if arrivals:
+        attachment_ocr.restore_history_end(cursor, saved)
         recent = [saved.get(key) for key in _lane_keys('arrival')]
         if any(type(item) is not int or not 0 <= item < 2**63 for item in recent):
             recent = db.execute('SELECT COALESCE(MAX(artifact_id),0)+1,0 FROM artifacts WHERE kind=?',
@@ -254,7 +255,7 @@ def _load_cursor(db, path, *, arrivals):
     return cursor
 
 
-def _lane_rows(db, cursor, lane):
+def _lane_rows(db, cursor, lane, limit=64):
     """One bounded page of a lane. Only the priority and history lanes wrap around at the end."""
     at, at_page = _lane_keys(lane)
     if lane == 'priority':
@@ -266,9 +267,11 @@ def _lane_rows(db, cursor, lane):
             + ', m.posted_at_ts DESC, a.artifact_id DESC LIMIT 64 OFFSET ?',
             (attachment_ocr.KIND, cursor[at])).fetchall()
     else:
+        end = cursor.get('history_end') if lane == 'history' else None
         rows = db.execute("SELECT artifact_id,project_id,CASE WHEN typeof(meta)='text' AND length(meta)<=32768 "
             "AND json_valid(meta) THEN json_extract(meta,'$.attachment_id') END AS attachment_id FROM artifacts WHERE kind=? "
-            'AND artifact_id>=? ORDER BY artifact_id LIMIT 64', (attachment_ocr.KIND, cursor[at])).fetchall()
+            'AND artifact_id BETWEEN ? AND ? ORDER BY artifact_id LIMIT ?',
+            (attachment_ocr.KIND, cursor[at], end or 2**63 - 1, limit)).fetchall()
     if not rows and lane != 'arrival':
         cursor[at], cursor[at_page] = 0, 0
     return rows
@@ -334,8 +337,13 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
             for lane in attachment_ocr.lane_order(cursor['turn']):
                 if lane == 'arrival' and stage != 'local':
                     continue
-                for row in _lane_rows(ledger.db, cursor, lane):
+                rows = _lane_rows(ledger.db, cursor, lane)
+                for row in rows:
                     yield lane, row
+                remaining = 64 - len(rows)
+                if not used and attachment_ocr.wrap_history(cursor, lane, remaining):
+                    for row in _lane_rows(ledger.db, cursor, lane, remaining):
+                        yield lane, row
                 if used:
                     return
 
@@ -445,6 +453,8 @@ def run_pending(ledger, cfg, *, stage='local', deadline=None, limit=1, retry_fai
                         defer_reasons[code] = defer_reasons.get(code, 0) + 1
             if finished:
                 cursor[at], cursor[at_page] = position + 1, 0
+        if stage == 'local':
+            attachment_ocr.bound_history(ledger.db, cursor, pages=True)
         cursor['turn'] += 1
         atomic_write(cursor_path, lambda stream: json.dump(cursor, stream), mode=0o600)
         if stage == 'local' and counts['deferred'] > 0:
