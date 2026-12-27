@@ -277,7 +277,8 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 }
 function previsitDetails(patientId, current, sheet) {
   return el("div", null, "previsit-lines", rxMentionReview(patientId),
-    pharmacyHomeObservations(patientId, current), pharmacyDischarge(patientId, current, sheet.discharge),
+    pharmacyHomeObservations(patientId, current), pharmacyLifeTimeline(patientId, current),
+    pharmacyDischarge(patientId, current, sheet.discharge),
     pharmacySymptoms(patientId, current));
 }
 function previsitChange(patientId, diff, reload) {

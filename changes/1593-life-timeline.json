@@ -1,0 +1,7 @@
+{
+  "category": "added",
+  "title": "食事や就寝の場面ごとに処方と分担を表示",
+  "summary": "訪問前に日付を選ぶと、処方の指示とその日の分担を見比べられます。昼食後の指示に時刻は補いません。開始日が分からない薬、隔日や不均等量の薬、頓用薬は定時の予定と分けて表示します。",
+  "upgrade": "追加の操作は不要です。処方や生活の記録は変わりません。",
+  "refs": ["mcs/views/local_chat/pharmacy_life_timeline.js", "mcs/homecare/pharmacy/pharmacy_life_timeline.py"]
+}
