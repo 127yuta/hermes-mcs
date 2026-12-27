@@ -603,6 +603,8 @@ function buildComposer(kind, {onCreated, preset = null}) {
     if (!active() || draft.pending) return;
     clearEditorDraft(form);
     if (quick) {owner.close(); return;}
+    // A discarded draft may belong to a previous directory. Start the next input with a fresh read.
+    boundTarget = null;
     Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
     Object.assign(draft, initial, {open: owner.open, error: "", uncertain: null, uncertainKey: null, uncertainAt: null});
     draft.expired = false;

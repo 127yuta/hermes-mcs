@@ -794,8 +794,26 @@ async function checkEditorDraftTransport() {
       assert.equal(await stream.flush(), false);
       stream.change("続き");
       await runTimers();
-      assert.equal(await stream.clear(), false);
       assert.equal(await stream.retire(), !stale);
+      assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
+      assert.deepEqual(calls.at(-1), {op: "drop", version: first});
+    }
+    for (const inFlight of [false, true]) {
+      calls.length = 0;
+      respond = ({op}) => {
+        if (op === "read") return {version: first, value: null};
+        if (op === "save") return new Promise((resolve, reject) => {release = () => reject({status: 409});});
+        return {version: second, value: null};
+      };
+      stream = open(true);
+      await stream.start();
+      stream.change("破棄する下書き");
+      const save = stream.flush();
+      await settle();
+      const early = inFlight && stream.clear();
+      release();
+      assert.equal(await save, false);
+      assert.equal(await (early || stream.clear()), true);
       assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
       assert.deepEqual(calls.at(-1), {op: "drop", version: first});
     }

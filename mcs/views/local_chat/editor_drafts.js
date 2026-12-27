@@ -42,7 +42,8 @@ function editorDraftTransport({request, status, live, restored, audience = false
         if (audience && op === "save" && conflict) {
           cancel();
           retireOnly = true;
-          desired = stored = undefined;
+          stored = undefined;
+          if (desired !== null) desired = undefined;
         } else stop();
         show(conflict ? "conflict" : op === "read" ? "error" : "unknown");
       }
@@ -77,11 +78,11 @@ function editorDraftTransport({request, status, live, restored, audience = false
   }
   function flush() {
     cancel();
-    if (!current() || retireOnly || held) return Promise.resolve(false);
+    if (!current() || held || (retireOnly && desired !== null)) return Promise.resolve(false);
     start();
     const at = revision;
     tail = tail.then(async () => {
-      if (!current() || retireOnly || held || revision !== at) return false;
+      if (!current() || held || revision !== at || (retireOnly && desired !== null)) return false;
       if (desired === undefined) return true;
       if (desired !== stored) {
         show("saving");
@@ -107,7 +108,7 @@ function editorDraftTransport({request, status, live, restored, audience = false
     show("pending");
   }
   function clear() {
-    if (!current() || retireOnly) return Promise.resolve(false);
+    if (!current()) return Promise.resolve(false);
     cancel();
     revision++;
     // Returning to the initial form forgets pending input, not an unchosen restored draft.
