@@ -187,6 +187,7 @@ function recordVisitTimes(patientId, visit, check, ready, readBack, initialVisit
       }
       check.disabled = false;
       show(row);
+      if (!page) times.onReload?.(row);
     } catch (error) {
       // A failed read still allows a text-only draft with the record's original visit version.
       check.disabled = false;
@@ -221,6 +222,7 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
   const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
   const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"), initialVisit);
+  if (initialVisit) times.onReload = memoDraft.recoverMemo;
   const conversationReady = ready("visit_conversation");
   const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady);
   actions.controls.append(memoDraft.box, conversation.box);

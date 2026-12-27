@@ -18,7 +18,14 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   const existing = conversation && visitTranscriptFor(visitId);
   const transcript = conversation && (existing || visitTranscript({...visit, patient_id: visit.patient_id ?? patient}, {patient_id: patient}));
   const recording = ref => fmt(ref.created_at, {hour: "2-digit", minute: "2-digit"}) + " からの録音";
-  let displayed = null;
+  const stillInScope = initialVisit && careScopeGuard();
+  let displayed = null, failedOpening = false;
+  function recoverMemo(row) {
+    // Only a validated visit retry may repair the initial display. A newer memo check owns its result.
+    if (!failedOpening || !current(0) || !stillInScope?.()) return;
+    failedOpening = false;
+    display(row.memo?.latest);
+  }
   function display(memo) {
     displayed = memo;
     source.replaceChildren(el("span", memo?.body || "この訪問に保存済みのメモは見つかりません。"));
@@ -220,11 +227,14 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     box.append(el("h5", "保存済みの訪問メモ"), source);
     if (visit.memo?.latest) display(visit.memo.latest);
     else {
-      source.textContent = "メモを読み込んでいます…";
+      source.replaceChildren("メモを読み込んでいます…");
       savedMemo(initialVisit).then(memo => {
         if (!generation && actor === hc.actor) display(memo);
       }).catch(() => {
-        if (!generation) source.textContent = "保存済みのメモを読み込めませんでした。";
+        if (!generation) {
+          failedOpening = true;
+          source.replaceChildren("保存済みのメモを読み込めませんでした。");
+        }
       });
     }
   }
@@ -235,5 +245,5 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
   if (!conversation || ready) box.append(status, list);
   if (transcript && !existing) box.append(transcript.box);
   if (conversation && !ready && existing) box.hidden = true;
-  return {box, related, decision};
+  return {box, related, decision, recoverMemo};
 }

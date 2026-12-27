@@ -1720,21 +1720,58 @@ async function checkPharmacyVisitActualTimes() {
     assert.deepEqual(actualSent(writes[0].body.values), ["08:00", null, null]);
     // Never mix an older record header with the times of a different patient or newer appointment.
     const readVisit = sandbox.api, saveVisit = sandbox.hcPost, acceptVisit = sandbox.reviewAction;
-    sandbox.api = async (path, params) => {
-      if (path === "hc/visits") throw new Error("合成の失敗");
-      return readVisit(path, params);
-    };
-    const retry = recordForm(4, record, record, limits, async () => {});
-    await settle();
-    assert.match(content(retry), /保存済みのメモを読み込めませんでした/);
-    sandbox.api = readVisit;
-    await button(retry.querySelector(".record-visit-times"), "もう一度読み込む").onclick();
-    assert.equal(actualField(retry, "actual_start_time").value, "08:00");
     const type = (form, name, value) => {
       const input = actualField(form, name);
       input.value = value;
       input.dispatchEvent(new StubEvent("input", {bubbles: true}));
     };
+    const retryTimes = form => button(form.querySelector(".record-visit-times"), "もう一度読み込む").onclick();
+    const failedForm = async status => {
+      sandbox.api = async (path, params) => {
+        if (path === "hc/visits") throw new Error("合成の失敗");
+        return readVisit(path, params);
+      };
+      const row = {...record, status, visit_created_at: 123};
+      meta.ready_inferences = ["pharmacy.visit_memo"];
+      const form = recordForm(4, row, row, limits, async () => {});
+      delete meta.ready_inferences;
+      await settle();
+      assert.match(content(form), /保存済みのメモを読み込めませんでした/);
+      return form;
+    };
+    const retry = await failedForm("confirmed");
+    await retryTimes(retry);
+    assert.match(content(retry), /保存済みのメモを読み込めませんでした/);
+    sandbox.api = readVisit;
+    const beforeRetry = reads.length;
+    type(retry, "reason", "合成の訂正理由");
+    await retryTimes(retry);
+    assert.deepEqual(reads.slice(beforeRetry), [{patient: 4, visit: 41}]);
+    assert.equal(actualField(retry, "actual_start_time").value, "08:00");
+    assert.equal(actualField(retry, "reason").value, "合成の訂正理由");
+    assert.ok(content(retry).includes("合成メモ" + reads.length));
+    assert.doesNotMatch(content(retry), /保存済みのメモを読み込めませんでした/);
+    for (const change of [{patient_id: 5}, {visit_id: 42}, {created_at: 124}, {version: 6}]) {
+      const mismatch = await failedForm("confirmed");
+      sandbox.api = async () => ({items: [{...visit, ...change, memo: {latest: {memo_id: 99, body: "別のメモ"}}}]});
+      await retryTimes(mismatch);
+      assert.match(content(mismatch), /記録との一致を確認できません/);
+      assert.doesNotMatch(content(mismatch), /別のメモ/);
+    }
+    const racing = await failedForm("draft");
+    let resolveTimes;
+    sandbox.api = () => new Promise(resolve => {resolveTimes = resolve;});
+    const pendingTimes = retryTimes(racing);
+    type(racing, "patient_specific", "合成の追記");
+    sandbox.api = readVisit;
+    sandbox.hcPost = async () => ({state: "stale"});
+    await button(racing, "メモを項目に分ける").onclick();
+    sandbox.hcPost = saveVisit;
+    resolveTimes({items: [{...visit, memo: {latest: {memo_id: 99, body: "遅れて届いたメモ"}}}]});
+    await pendingTimes;
+    assert.doesNotMatch(content(racing), /遅れて届いたメモ/);
+    assert.ok(content(racing).includes("合成メモ" + reads.length));
+    assert.equal(actualField(racing, "patient_specific").value, "合成の追記");
     for (const change of [{patient_id: 5}, {visit_id: 42}, {created_at: 124}, {version: 6, visit_date: "2026-12-18", staff_id: 3}]) {
       const answers = [];
       let reloads = 0;
