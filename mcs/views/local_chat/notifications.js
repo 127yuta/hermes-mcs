@@ -602,10 +602,14 @@ function showAggregateBrowserNotification(extraCount) {
   } catch {}
 }
 
-function removeNotifToast(toast) {
+function removeNotifToast(toast, {fade = false} = {}) {
   const restore = toast.contains(document.activeElement) && $("notif-drawer")?.contains(toast);
-  toast.remove();
+  // The exit animation must never extend the time a dismissed action is available.
+  toast.inert = true;
   if (restore) $("notif-drawer-title")?.focus({preventScroll: true});
+  if (!fade) return toast.remove();
+  toast.classList.add("leaving");
+  setTimeout(() => toast.remove(), 180);
 }
 
 function addNotifToast(stack, toast) {
@@ -646,8 +650,7 @@ function showNotifToast(item, extra = 0) {
     if (closed) return;
     closed = true;
     if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
-    toast.classList.add("leaving");
-    setTimeout(() => removeNotifToast(toast), 180);
+    removeNotifToast(toast, {fade: true});
   };
   const startTimer = (ms = duration) => {
     if (closed) return;
@@ -665,7 +668,10 @@ function showNotifToast(item, extra = 0) {
     if (!toast.contains(event.relatedTarget)) startTimer(3500);
   });
   close.onclick = dismissToast;
-  body.onclick = () => openNotificationTarget(item, body, dismissToast);
+  body.onclick = () => {
+    if (closed || !stack.contains(toast)) return;
+    return openNotificationTarget(item, body, dismissToast);
+  };
   head.append(close);
   toast.append(head, body);
   if (extra > 0) {
@@ -1207,11 +1213,10 @@ function showActionToast(text, label, act, {expires = 7000} = {}) {
     if (closed) return;
     closed = true;
     if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
-    toast.classList.add("leaving");
-    setTimeout(() => removeNotifToast(toast), 180);
+    removeNotifToast(toast, {fade: true});
   };
   action.onclick = async () => {
-    if (action.disabled || hc.actor !== actor) return;
+    if (closed || !stack.contains(toast) || action.disabled || hc.actor !== actor) return;
     action.disabled = true;
     try {
       if (await act() === false) action.disabled = false;

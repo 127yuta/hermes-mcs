@@ -1770,6 +1770,12 @@ async function checkNotificationPrefsDraft(run, findBtn) {
     assert.ok(prefs(drawer) === drawerForm && sandbox.hasEditors(drawerForm));
     assert.ok(drawer.contains(alert) && !alert.classList.contains("leaving"), "returning to settings retains the alert");
     assert.equal(writes.length, initialWrites);
+    const closed = alert.querySelector(".notif-toast-close"), prompts = decisions.length;
+    closed.focus();
+    closed.onclick();
+    await alert.querySelector(".notif-toast-body").onclick();
+    assert.equal(decisions.length, prompts, "a fading alert cannot reopen the leave prompt");
+    assert.ok(alert.inert && document.activeElement === document.getElementById("notif-drawer-title"));
     alert.remove();
     discard = true;
     await findBtn(drawer, "一覧へ").onclick();
@@ -3769,6 +3775,14 @@ async function checkTenantCollabAndNotifications() {
         run("openNotifDrawer()");
         assert.ok(drawer.contains(stack) && !stack.inert, "visible toast actions belong to the open dialog");
         const oldList = next();
+        let undone = 0;
+        sandbox.showActionToast("合成の変更", "取り消し", () => {undone++;});
+        const fading = stack.firstChild;
+        fading.querySelector(".notif-toast-close").onclick();
+        await findBtn(fading, "取り消し").onclick();
+        assert.equal(undone, 0, "dismissed actions cannot run during their exit transition");
+        assert.ok(fading.inert);
+        fading.remove();
         findBtn(drawer, "設定").onclick();
         assert.ok(oldList.signal.aborted);
         assert.ok(stack.firstChild === undo && drawer.contains(undo));
