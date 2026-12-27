@@ -189,7 +189,7 @@ async function checkVisitOrders(run, model, root, row) {
 }
 
 async function checkOrderReadFocus(root, row) {
-  const before = sandbox.api;
+  const before = sandbox.api, hidden = document.hidden;
   const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
   let resolve, reject;
   try {
@@ -210,16 +210,22 @@ async function checkOrderReadFocus(root, row) {
       button(detail, "再読込").click(); await settle();
       const back = button(detail, "一覧に戻る");
       (target === "back" ? back : next).focus();
+      document.hidden = target === "back";
       if (success) resolve({record: row, prescription: {patient_id: row.patient_id, prescription_id: row.prescription_id, lines: []}});
       else reject(new Error("synthetic"));
       await settle();
-      assert.equal(document.activeElement, target === "back" ? button(detail, "一覧に戻る") : next);
+      document.hidden = hidden;
+      assert.equal(back, button(detail, "一覧に戻る"));
+      assert.equal(document.activeElement, target === "back" ? back : next);
+      const result = detail.querySelector(".sr-only");
+      assert.equal(result.getAttribute("role"), "status");
+      assert.equal(result.textContent, success ? "指図を読み込みました。" : "指図を取得できませんでした");
       assert.equal(first.getAttribute("aria-current"), "true");
     }
     assert.match(content(detail), /合成 花子/);
     button(detail, "一覧に戻る").click(); await settle();
     assert.equal(document.activeElement, first);
-  } finally {sandbox.api = before;}
+  } finally {sandbox.api = before; document.hidden = hidden;}
 }
 
 async function checkScheduleDraft(root, filter, row) {

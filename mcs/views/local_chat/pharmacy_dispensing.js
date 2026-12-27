@@ -139,11 +139,10 @@ function showDispensingBoard(options = {}) {
   }
   function drawPanel(title, ...nodes) {
     const heading = el("h2", null, "", {tabIndex: -1}, title);
-    const back = button("一覧に戻る", () => leave(close, true));
-    detail.replaceChildren(heading, back, ...nodes);
-    return {heading, back};
+    detail.replaceChildren(heading, button("一覧に戻る", () => leave(close, true)), ...nodes);
+    return heading;
   }
-  function panel(...content) {drawPanel(...content).heading.focus();}
+  function panel(...content) {drawPanel(...content).focus();}
   function jump(label, controls) {
     controls.tabIndex = -1;
     return el("button", label, "text-button dispensing-jump", {type: "button", onclick: () => {
@@ -749,20 +748,23 @@ function showDispensingBoard(options = {}) {
   }
   async function show(id, patient, prescription, expected = null) {
     const turn = ++selection, sameScope = careScopeGuard();
-    let pendingPanel, focusedStep;
-    // Opening an order moves to its heading. A later response replaces only the focus it removes.
-    function present(...content) {
-      const active = document.activeElement, previous = pendingPanel;
-      pendingPanel = drawPanel(...content);
-      if (!previous) return pendingPanel.heading.focus();
-      if (document.hidden) return;
+    let heading, focusedStep;
+    const result = el("span", "", "sr-only", {role: "status"});
+    // Keep the loading heading and back button mounted, including while the tab is hidden.
+    function present(title, ...nodes) {
+      if (!heading) {
+        heading = drawPanel(title, result, ...nodes);
+        return heading.focus();
+      }
+      heading.replaceChildren(...[title].flat());
+      detail.append(...nodes);
+      result.textContent = typeof title === "string" ? title : "指図を読み込みました。";
       if (focusedStep) {
         const selector = `[data-pharmacy-step="${focusedStep}"]`;
-        return (detail.querySelector(selector) || menu.querySelector(selector) || pendingPanel.heading).focus();
+        return (detail.querySelector(selector) || menu.querySelector(selector) || heading).focus({preventScroll: document.hidden});
       }
-      if (active === previous.back) pendingPanel.back.focus({preventScroll: true});
-      else if (active === previous.heading || (active === document.body && list.getClientRects?.().length === 0)) {
-        pendingPanel.heading.focus({preventScroll: true});
+      if (!document.hidden && document.activeElement === document.body && list.getClientRects?.().length === 0) {
+        heading.focus({preventScroll: true});
       }
     }
     shown = id;
