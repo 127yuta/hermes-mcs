@@ -32,6 +32,10 @@ _UNMATCHED = ("unmatched", "ambiguous", "added", "missing", "incomparable", "unl
 _EDGE = {"source_position", "prescription_position", "unmatched_reason"}
 _TRANSITIONS = {"pending": ("linked", "voided"), "linked": ("pending", "stale", "voided"),
                 "stale": ("linked", "pending", "voided"), "voided": ("pending",)}
+VOID_REASONS = ("entry_error", "duplicate", "wrong_patient")
+_AUDIT_REASONS = {"pending": ("held", "patient_confirmed", "wrong_link", "voided_in_error"),
+                  "linked": ("linked", "relinked"), "stale": ("prescription_changed", "prescription_voided"),
+                  "voided": VOID_REASONS}
 _HEADERS = """
     SELECT d.*,s.read_source_kind,s.read_source_version FROM pharmacy_dispensing_sources d
     JOIN pharmacy_read_sources s USING(read_source_id,patient_id) WHERE d.patient_id=?"""
@@ -147,6 +151,8 @@ def _seal_tx(db, source_id, patient_id, version, state, actor, now, *, before=No
 def verified_section(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
                      store=None, start=False, patient_confirmed=False):
     """Check the same server-held section for review and storage. Looking at it need not end the scan."""
+    if not _number(patient_id):
+        raise InvalidFields(["patient_id"])
     scope = None if allowed is None else frozenset(allowed)
     patient, generation = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=scope)
     require_same_version(patient, expected_patient_version)
@@ -240,6 +246,8 @@ def review_version(db, registry, patient_id, read_source_id, *, actor, allowed, 
                    expected_version, state, prescription_id=None, prescription_version=None, pairs=()):
     """The same checks before review and under the writer's lock."""
     pharmacy_staff.require_pharmacist(db, actor, registry)
+    if not _number(patient_id):
+        raise InvalidFields(["patient_id"])
     if state == "linked":
         patient, _ = session.gate(db, registry, actor=actor, patient_id=patient_id, allowed=allowed)
     else:
@@ -346,12 +354,16 @@ def history(db, patient_id, read_source_id, *, actor, allowed):
         versions = {row["version"]: {**row, "pairs": [], "reason": None} for row in db.execute(
             "SELECT * FROM pharmacy_dispensing_source_versions WHERE read_source_id=? ORDER BY version", (read_source_id,))}
         # Earlier editions have no reason. The append-only audit identifies each edition by owner and version.
-        for event in db.execute("""SELECT after_json FROM audit_events WHERE entity_id=? AND kind IN
+        for event in db.execute("""SELECT kind,actor_staff_id,json_extract(after_json,'$.patient_id') AS patient,
+                json_extract(after_json,'$.version') AS edition,json_extract(after_json,'$.reason') AS reason
+                FROM audit_events WHERE entity_id=? AND json_valid(after_json) AND kind IN
                 ('pharmacy.dispensing-source.pending','pharmacy.dispensing-source.linked',
                  'pharmacy.dispensing-source.stale','pharmacy.dispensing-source.voided')""", (read_source_id,)):
-            result = json.loads(event["after_json"])
-            if result.get("patient_id") == patient_id and result.get("version") in versions:
-                versions[result["version"]]["reason"] = result.get("reason")
+            entry = versions.get(event["edition"])
+            if (entry and event["patient"] == patient_id and event["actor_staff_id"] == entry["actor_staff_id"]
+                    and event["kind"] == "pharmacy.dispensing-source." + entry["state"]
+                    and event["reason"] in _AUDIT_REASONS[entry["state"]]):
+                entry["reason"] = event["reason"]
         for row in db.execute("""SELECT version,source_position,prescription_position,prescription_line_digest,unmatched_reason
                 FROM pharmacy_dispensing_source_pairs WHERE read_source_id=?
                 ORDER BY version,source_position,prescription_position""", (read_source_id,)):

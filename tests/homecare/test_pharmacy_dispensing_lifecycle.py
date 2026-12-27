@@ -67,6 +67,47 @@ def _restore(w, rx):
                                  expected_version=rx["version"], actor=w["actor"])
 
 
+@pytest.mark.parametrize("state,allowed", [
+    ("pending", {"link": "linked", "void": "voided"}),
+    ("linked", {"unlink": "pending", "void": "voided"}),
+    ("stale", {"link": "linked", "void": "voided"}),
+    ("voided", {"restore": "pending"}),
+])
+def test_each_action_requires_its_own_starting_state_in_preview_and_storage(world, state, allowed):
+    w, db = world, world["db"]
+    rx, key = data._prescription(w), data._create(w, data._scan(w))
+    _change(w, key, 1, **_link(rx))
+    if state == "pending":
+        _change(w, key, 2, action="unlink", reason="wrong_link")
+        again, = data.scan(w, [data.encode(data._book())], staff=w["actor"])["drafts"]
+        assert again["blocked"] == "already_registered" and not again.get("read_id")
+    elif state == "stale":
+        rx = prescriptions.update(db, rx["prescription_id"], {"issued_on": "2026-12-16"},
+                                  expected_version=1, actor=w["actor"])
+    elif state == "voided":
+        _change(w, key, 2, action="void", reason="duplicate")
+    before = data._history(w, key)
+    assert before["state"] == state
+    for request in (_link(rx), {"action": "unlink", "reason": "wrong_link"},
+                    {"action": "void", "reason": "entry_error"}, {"action": "restore", "reason": "voided_in_error"}):
+        target = allowed.get(request["action"])
+        if not target:
+            for preview in (True, False):
+                with pytest.raises(store.Conflict, match="version_conflict"):
+                    _change(w, key, before["version"], preview=preview, **request)
+            continue
+        proposed = _change(w, key, before["version"], preview=True, **request)
+        assert proposed["state"] == target and proposed["version"] == before["version"] + 1
+        db.execute("SAVEPOINT transition")
+        try:
+            assert _change(w, key, before["version"], **request) == proposed
+            assert _held(w, key) == (target != "voided")
+        finally:
+            db.execute("ROLLBACK TO transition")
+            db.execute("RELEASE transition")
+    assert data._history(w, key) == before
+
+
 def test_reviewed_operations_require_the_live_subject_actor_scope_and_specific_reason(world):
     w, db = world, world["db"]
     rx, other = data._prescription(w), data._prescription(w, w["other"])
@@ -78,6 +119,9 @@ def test_reviewed_operations_require_the_live_subject_actor_scope_and_specific_r
         lifecycle.change_tx(db, kit.REGISTRY, w["patient"], key, **w["access"], expected_patient_version=1,
                             expected_version=1, **_link(rx))
     for preview in (True, False):
+        for malformed in (True, str(w["patient"]), 2 ** 64):
+            with pytest.raises(InvalidFields):
+                _change(w, key, 1, preview=preview, action="void", reason="duplicate", patient_id=malformed)
         for change in ({"actor": w["clerk"]}, {"actor": None}, {"allowed": set()}, {"patient_id": w["other"]},
                        {"expected_patient_version": 2}, {"expected_version": True}, {"prescription_version": 2},
                        _link(other)):

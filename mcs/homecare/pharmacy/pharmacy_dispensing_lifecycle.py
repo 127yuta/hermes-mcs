@@ -16,7 +16,7 @@ import pharmacy_read_sources as origins
 _ACTIONS = {
     "link": ("linked", ("pending", "stale"), (None,)),
     "unlink": ("pending", ("linked",), ("wrong_link",)),
-    "void": ("voided", ("pending", "linked", "stale"), ("entry_error", "duplicate", "wrong_patient")),
+    "void": ("voided", ("pending", "linked", "stale"), documents.VOID_REASONS),
     "restore": ("pending", ("voided",), ("voided_in_error",)),
 }
 
