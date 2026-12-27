@@ -52,12 +52,8 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - テストの tmpdir（`MCS_TEST_TMPDIR`）は APFS か既定の場所にする（HFS+ の RAM ディスクは不可。`docs/development/DEVELOPMENT.md`）。
 - ユーザー指示（2026-10-31）により、失敗項目を直して再検証が通れば合格扱いとし、全体 suite・全6ジョブの再実行は必須にしない。実行済み・失敗後に再検証済み・未実行を区別し、実行していないCIを実測成功と記録しない（条件と記録方法は `docs/development/RELEASE_NOTES.md`「失敗項目の再検証と受入」）。
 - 作業は原則 git worktree で行う（所有者 2026-11-17）。作業（ブランチ）ごとに1つ作り、既存の checkout でブランチを切り替えない。終わったら片付ける。
-- 版の実装は `docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」に従う。ユーザーの指定か計画から版を決め、不明なら確認する。
-  着手前に workflow・既存 PR・外部連携を確認する。版の push で CI が動くなら完成まで push を控え、配備が動くなら push せず確認する。
-  `origin/main` から `release/<版>` を1本作る。既にあれば再利用する。そこからグループごとに専用ブランチと worktree を作り、作業別・グループ別の PR は作らない。
-  静的検査を通し、書き手とは別のモデルが別の会話で独立にレビューする。画面を変えたら前後の実画面も比較する。レビュー済みの先端 SHA をそのまま版へ直接マージする。
-  途中の CI は起動せず、テストは「未実行」と報告する。再現や修正確認に必要な最小限のローカル検証は、実行環境の制約を守り、CI と分けて記録する。完成時は最新の main を取り込み、合流後の版で静的検査を通してから push する。main 向けの通常 PR 1本で必須 CI をまとめて1回実行し、失敗は版で直して失敗分と影響範囲を再検証する。
-  版を待たない緊急修正・1本で済む小修正・調査やレビューだけの依頼・他者管理のリポジトリには従来の手順を使う。
+- 版の実装は `docs/development/GITHUB_WORKFLOW.md`「実装グループ（グループごとの worktree とブランチ）」に従う。
+  版の push で CI が動くなら完成まで push を控え、配備が動くなら push せず確認する。
 - worktree は Mac では `~/.mcs-wt/<名前>` に置く。自動作成の場合は既定の場所でよいが、稼働 checkout `~/.mcs` の配下には作らない。
   クラウドのセッションも同じで、最初の clone は割り当てられたブランチのまま使い、別のブランチ・PR・比較用の版は clone の外 `../hermes-mcs-wt/<名前>` に worktree を足して扱う。
   `main` は worktree に取り出さない。版の対象外の修正は `origin/main`、既存の補助PRはその base を基点にする。見るだけ・検証だけなら `--detach`。GitHub Actions のジョブでは worktree を作らない。
@@ -113,6 +109,5 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
 - レビューの受入は技術的な受入で、merge・配備の許可ではない。
 - 修正済みの issue は必ず close する（`docs/development/GITHUB_WORKFLOW.md`「修正済み issue の close」）。
 - GitHub 上の AI 実装は `docs/development/AUTOMATION.md` に従う。所有者が Issue に付けた `担当:*` ラベルは、その Issue の範囲で `agent/`・`copilot/`・`codex/` ブランチへ push しPRを作る明示指示とみなす。merge・tag・Release・配備の許可は含まない。
-  この個別委譲の仕組みを版内の作業分担には使わない。
 
 ドキュメントと既存のコードが食い違うときはコードの書き方に従い、見つけた食い違いを最後の返答ですべて挙げること

@@ -830,6 +830,7 @@ async function checkCandidateKeyboard() {
     await button(box, "確定する").onclick();
     await settle();
     assert.equal(document.activeElement, box.querySelector("h3"));
+    h.checkDelivery(box, h.reads, 1);
     box.remove();
   });
 }
@@ -1294,6 +1295,8 @@ async function checkEditorFollowsTheStateTable() {
       h.answers = [synthetic({status, confirmed_version: status === "draft" ? 0 : 1})];
       const box = await open(h);
       const names = ["確定する", "取り下げる", "訂正する", "訂正をやめる"].filter(name => button(box, name));
+      // A confirmed copy is read with its check and provisions whatever the table offers.
+      if (status !== "draft") h.checkDelivery(box, h.reads, status === "correcting" ? 2 : 1);
       box.remove();
       return names;
     };

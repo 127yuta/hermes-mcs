@@ -1260,7 +1260,7 @@ async function checkRowAfterVisitDone() {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
   const original = Object.fromEntries(["api", "visitVoiceBorrow", "visitWork", "reviewAction", "hcPost", "visitRunButton"]
     .map(key => [key, sandbox[key]]));
-  const host = document.createElement("div"), typing = document.createElement("input");
+  const host = document.createElement("div"), typing = document.createElement("input"), parts = visitParts();
   document.body.append(host);
   const visit = {visit_id: 71, patient_id: 7, patient_name: "合成 太郎", visit_date: "2099-04-02", start_time: "10:00", staff_id: 2,
     staff_name: "合成 二", version: 3, status: "planned", kind: "core.other", created_at: 123, round_id: null, time_confirmed: 1,
@@ -1313,6 +1313,7 @@ async function checkRowAfterVisitDone() {
     await run("patientVisits")(box, {patient_id: 7, name: "合成 太郎"}, async () => {}, () => true, true, planned.visit_date,
       async () => {}, async () => ({items: [planned], more: false, next_visit: {visit_date: planned.visit_date, start_time: "10:00"}}),
       {visit: 71, date: planned.visit_date});
+    parts.keep(box);
     const row = box.querySelector(".hc-open"), edit = box.querySelector(".visit-edit");
     assert.match(content(row), /連絡済み[\s\S]*予定/);
     assert.match(content(box.querySelector(".visit-next")), /10:00/);
@@ -1333,6 +1334,8 @@ async function checkRowAfterVisitDone() {
   } finally {
     sandbox.trackEditor(typing, false);
     for (const control of sandbox.editingControls(host)) sandbox.trackEditor(control, false);
+    // The patient's list opened the visit with its real recording controls. Release them with the row.
+    parts.close();
     host.remove(); Object.assign(home, before); Object.assign(sandbox, original);
   }
 }

@@ -819,7 +819,7 @@ def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links
         {"project_id": 13, "patient_name": "施設 合成", "project_type": "group"},
         {"project_id": 14, "patient_name": "ごうせい はなこ", "project_type": "patient"}]
     scope = lambda: rows  # noqa: E731
-    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [11, 12, 14]
     first = next(row for row in read["patients"] if row["patient_id"] == one["patient_id"])
     assert [row["project_id"] for row in first["candidates"]] == [11, 12, 14]
@@ -828,7 +828,7 @@ def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links
             {"patient": one["patient_id"], "project": 11},
             {"patient": two["patient_id"], "project": 11},
             {"patient": two["patient_id"], "project": 13}]},
-        registry=REGISTRY, allowed=None, mcs_patients_on=lambda _day, scope=scope: scope)
+        registry=REGISTRY, allowed=None, mcs_patients=scope)
     assert result["linked"] == 2
     assert [(row["ok"], row["error"] if not row["ok"] else None) for row in result["results"]] == [
         (True, None), (False, "already_linked"), (True, None)]
@@ -837,12 +837,12 @@ def test_bulk_link_candidates_exclude_group_suggestions_but_explicit_group_links
     assert links.history(db, one["patient_id"])[0]["reason"] == "導入時の確認"
     three = patient(db, me["staff_id"], name="合成 次郎")
     homecare_api.write(db, "link", {"patient": three["patient_id"], "project": 13, "actor": me["staff_id"]},
-                       registry=REGISTRY, allowed=None, mcs_patients_on=lambda _day, scope=scope: scope)
+                       registry=REGISTRY, allowed=None, mcs_patients=scope)
     assert links.residents_of(db, 13) == [two["patient_id"], three["patient_id"]]
-    linked = homecare_api.read(db, "linked", {"project": 13}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+    linked = homecare_api.read(db, "linked", {"project": 13}, registry=REGISTRY, mcs_patients=scope)
     assert linked["patient"] is None and [row["patient_id"] for row in linked["patients"]] == [
         two["patient_id"], three["patient_id"]]
-    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+    read = homecare_api.read(db, "link-candidates", {}, registry=REGISTRY, mcs_patients=scope)
     assert [row["project_id"] for row in read["rooms"]] == [12, 14]
     assert all(row["patient_id"] != one["patient_id"] for row in read["patients"])
 
@@ -854,26 +854,26 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     for project, allowed in ((99, {11}), (12, None)):  # outside the launch scope; not in the snapshot
         with pytest.raises(ValueError, match="project_not_allowed"):
             homecare_api.write(db, "link", {"patient": row["patient_id"], "project": project, "actor": me["staff_id"]},
-                               registry=REGISTRY, allowed=allowed, mcs_patients_on=lambda _day, scope=scope: scope)
+                               registry=REGISTRY, allowed=allowed, mcs_patients=scope)
     homecare_api.write(db, "link", {"patient": row["patient_id"], "project": 11, "actor": me["staff_id"]},
-                       registry=REGISTRY, allowed={11}, mcs_patients_on=lambda _day, scope=scope: scope)
+                       registry=REGISTRY, allowed={11}, mcs_patients=scope)
     homecare_api.write(db, "team.assign", {"patient": row["patient_id"], "staff": me["staff_id"],
                                            "role": "pharmacy.primary_pharmacist", "assignments": [],
                                            "actor": me["staff_id"]},
-                       registry=REGISTRY, allowed={11}, mcs_patients_on=lambda _day, scope=scope: scope)
+                       registry=REGISTRY, allowed={11}, mcs_patients=scope)
     assert homecare_api.read(db, "linked", {"project": "11"}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)["patient"]["patient_id"] == row["patient_id"]
+                             mcs_patients=scope)["patient"]["patient_id"] == row["patient_id"]
     with pytest.raises(ValueError, match="project_not_allowed"):
         homecare_api.read(db, "linked", {"project": "11"}, registry=REGISTRY, mcs_patients=lambda: [])
-    read = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+    read = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
     assert read["mcs"] == {"project_id": 11, "patient_name": "合成 花子", "kind": "patient_room"} and read["candidates"] == []
     assert [member["role"] for member in read["team"]] == ["pharmacy.primary_pharmacist"]
     outside = homecare_api.read(db, "patient", {"patient": str(row["patient_id"])}, registry=REGISTRY,
                                 mcs_patients=lambda: [])
     assert outside["mcs"] == {"project_id": 11, "patient_name": None, "kind": "patient_room"}
     assert homecare_api.read(db, "patients", {"q": "ハナコ"}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)["items"][0]["project_id"] == 11
-    meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+                             mcs_patients=scope)["items"][0]["project_id"] == 11
+    meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=scope)
     assert meta == {**REGISTRY.describe(), "facility_kinds": dict(facilities.FACILITY_KINDS),
                     "write_level": "clinical_confirm",
                     "contact_skip_reasons": dict(homecare_contacts.SKIP_REASONS),
@@ -890,7 +890,7 @@ def test_api_scopes_links_and_returns_browser_safe_errors(db):
     assert not db.in_transaction  # each read is one snapshot that ends with the read
     for bad in ("0", "-1", "1.5", True, None):
         with pytest.raises(ValueError, match="bad_request"):
-            homecare_api.read(db, "patient", {"patient": bad}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+            homecare_api.read(db, "patient", {"patient": bad}, registry=REGISTRY, mcs_patients=scope)
 
 
 def post(server, body, headers=None, op="staff.create"):
@@ -1838,13 +1838,13 @@ def test_api_lists_patients_not_participating_in_mcs(db):
     unlinked_row = patient(db, me["staff_id"], name="合成 未連携")
     scope = lambda: [{"project_id": 11, "patient_name": "合成 連携済み"}]  # noqa: E731
     homecare_api.write(db, "link", {"patient": linked_row["patient_id"], "project": 11, "actor": me["staff_id"]},
-                       registry=REGISTRY, allowed={11}, mcs_patients_on=lambda _day, scope=scope: scope)
-    rows = homecare_api.read(db, "patients", {"link": "unlinked"}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)["items"]
+                       registry=REGISTRY, allowed={11}, mcs_patients=scope)
+    rows = homecare_api.read(db, "patients", {"link": "unlinked"}, registry=REGISTRY, mcs_patients=scope)["items"]
     ids = {row["patient_id"] for row in rows}
     assert unlinked_row["patient_id"] in ids and linked_row["patient_id"] not in ids
     assert all(row["project_id"] is None for row in rows)
     choices = homecare_api.read(db, "patients", {"link": "unlinked", "choices": "1"},
-                                registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)["items"]
+                                registry=REGISTRY, mcs_patients=scope)["items"]
     assert [item["patient_id"] for item in choices] == [unlinked_row["patient_id"]]
 
 
@@ -1985,7 +1985,7 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
     links.link(db, row["patient_id"], 11, actor=me["staff_id"])
     scope = lambda: [{"project_id": 11, "patient_name": "合成 花子"}]  # noqa: E731
     write = lambda op, body: homecare_api.write(db, op, {"actor": me["staff_id"], **body}, registry=REGISTRY,  # noqa: E731
-                                                allowed=None, mcs_patients_on=lambda _day, scope=scope: scope)
+                                                allowed=None, mcs_patients=scope)
     write("visit.create", {"values": visit_values(row["patient_id"], visit_date="2026-11-30")})
     write("visit.create", {"values": visit_values(row["patient_id"], visit_date="2026-11-10")})  # overdue plan
     for day in range(1, 61):  # many later plans must not push the latest done visit out of the sheet
@@ -1996,8 +1996,8 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
     write("pharmacy/prescription.create", {"values": {"patient_id": row["patient_id"], "issued_on": "2026-11-20",
                                                       "lines": [rx_line("合成錠A", days=14)]}})
     assert homecare_api.read(db, "sheet", {"patient": str(row["patient_id"])}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)["patient"]["patient_id"] == row["patient_id"]
-    sheet = homecare_api.sheet(db, row["patient_id"], registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope, today="2026-11-20")
+                             mcs_patients=scope)["patient"]["patient_id"] == row["patient_id"]
+    sheet = homecare_api.sheet(db, row["patient_id"], registry=REGISTRY, mcs_patients=scope, today="2026-11-20")
     assert [item["visit_date"] for item in sheet["next_visits"]] == ["2026-11-30", "2027-01-02", "2027-01-03"]
     assert sheet["recent_visits"][0]["visit_id"] == done["record"]["visit_id"]
     assert sheet["modules"]["pharmacy"]["prescriptions"][0]["lines"][0]["drug_name"] == "合成錠A"
@@ -2009,33 +2009,33 @@ def test_visit_sheet_and_module_routes_go_through_the_core_api(db, monkeypatch, 
                                 mcs_patients=lambda: [])
     assert outside["mcs"] == {"project_id": None, "patient_name": None, "since": None, "kind": None}
     listed = homecare_api.read(db, "pharmacy/prescriptions", {"patient": str(row["patient_id"])},
-                               registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+                               registry=REGISTRY, mcs_patients=scope)
     assert len(listed["items"]) == 1 and listed["more"] is False
     monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2026-11-20")
-    first = homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+    first = homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY, mcs_patients=scope)
     assert len(first["items"]) == 50 and first["more"] is True
     # The first page names the next plan from today on (the overdue 11-10 plan is not next), even on another day.
     assert first["next_visit"] == {"visit_date": "2026-11-30", "start_time": None}
     assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "on": "2026-11-01"}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)["next_visit"]["visit_date"] == "2026-11-30"
+                             mcs_patients=scope)["next_visit"]["visit_date"] == "2026-11-30"
     monkeypatch.setattr(homecare_api.visits, "site_today", lambda: "2028-01-01")
     assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"])}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)["next_visit"] is None
+                             mcs_patients=scope)["next_visit"] is None
     rest = homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "50"}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope)
+                             mcs_patients=scope)
     # The next page carries on where the first stopped: no gap, no repeat, however long the history.
     assert len(rest["items"]) == 13 and rest["more"] is False
     assert {v["visit_id"] for v in first["items"]}.isdisjoint(v["visit_id"] for v in rest["items"])
     assert first["history_revision"] == rest["history_revision"] == "63"
     assert homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": "5000"}, registry=REGISTRY,
-                             mcs_patients_on=lambda _day, scope=scope: scope) == {"items": [], "more": False, "history_revision": "63"}
+                             mcs_patients=scope) == {"items": [], "more": False, "history_revision": "63"}
     for offset in ("-1", "x", "1.5"):
         with pytest.raises(ValueError, match="bad_request"):
             homecare_api.read(db, "visits", {"patient": str(row["patient_id"]), "offset": offset}, registry=REGISTRY,
-                              mcs_patients_on=lambda _day, scope=scope: scope)
+                              mcs_patients=scope)
     for path in ("nursing/visits", "core/visits", "pharmacy/unknown"):
         with pytest.raises(ValueError, match="bad_request"):
-            homecare_api.read(db, path, {"patient": "1"}, registry=REGISTRY, mcs_patients_on=lambda _day, scope=scope: scope)
+            homecare_api.read(db, path, {"patient": "1"}, registry=REGISTRY, mcs_patients=scope)
 
 
 def test_route_settings_must_be_a_json_object(tmp_path):
