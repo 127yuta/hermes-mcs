@@ -251,18 +251,21 @@ def test_x13_line_pairs_mapping_and_ambiguous_rejection():
 
 def test_x13_dispensing_comparison_attaches_instruction_comparison(db, monkeypatch):
     with source_data.synthetic_ledger(db, monkeypatch) as w:
+        rx_values = {
+            "patient_id": w["patient"],
+            "issued_on": origin.ISSUED,
+            "lines": [line("合成先発錠５ｍｇ", drug_code="690000011", days=14, usage=origin.USAGE,
+                           code="1012040400000000", per_day=2)],
+            "instructions": [
+                _inst("packing", [{"scope": "line", "number": 1}], {"method": "one_pack"}),
+            ],
+        }
+        rx_preview = prescriptions.draft(w["db"], rx_values)
         rx = prescriptions.create(
             w["db"],
-            {
-                "patient_id": w["patient"],
-                "issued_on": origin.ISSUED,
-                "lines": [line("合成先発錠５ｍｇ", drug_code="690000011", days=14, usage=origin.USAGE,
-                               code="1012040400000000", per_day=2)],
-                "instructions": [
-                    _inst("packing", [{"scope": "line", "number": 1}], {"method": "one_pack"}),
-                ],
-            },
+            rx_values,
             actor=w["actor"],
+            expected_digest=rx_preview["digest"],
         )
         rows = source_data._book()[:7] + oral_rp(name="合成後発錠５ｍｇ", code="690000012", days=14, usage=origin.USAGE)
         rid = source_data._scan(w, rows)
@@ -454,7 +457,7 @@ def test_x17_compare_paper_and_book_preserves_paper_and_does_not_fabricate_from_
     parsed_paper = paper.parse_rx(raw(paper_rows))
 
     book_rows = [
-        "JAHISTC08",
+        "JAHISTC08,1",
         "1,合成花子,2,19500401",
         "5,20261220",
         "11,合成薬局,13,1,7654321",

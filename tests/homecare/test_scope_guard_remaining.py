@@ -119,8 +119,7 @@ def test_every_write_op_carries_a_scope_decision():
               "cooperation/enrollment.save", "cooperation/profile.save", "cooperation/profile.apply-patient",
               "cooperation/case.create", "cooperation/contact.create", "cooperation/incident.create",
               "prescription.preview", "drug-timeline.print", "drug-link.create", "prep-default.save",
-              "prescription.scan", "prescription.scan-start",
-              "prescription.reconcile-preview", "prescription.reconcile"}
+              "prescription.scan", "prescription.scan-start"}
     reference = {"checklist.decide", "adopted-drug.add", "adopted-drug.remove", "adopted-drug.preview", "adopted-drug.import",
                  "usage-preset.create", "usage-preset.update", "usage-preset.remove", "usage-preset.restore",
                  "usage-preset.reorder", "usage-preset.preview", "usage-preset.import",
@@ -299,6 +298,11 @@ def hidden(world):
             ("pharmacy_visit_episodes", "episode_id"): episode}
     rx = _insert(db, "pharmacy_prescriptions", patient_id=outside)
     made["pharmacy_prescriptions", "prescription_id"] = rx
+    read_src = _insert(db, "pharmacy_read_sources", patient_id=outside, read_source_kind="techo", released_at=None)
+    made["pharmacy_read_sources", "read_source_id"] = read_src
+    disp_src = _insert(db, "pharmacy_dispensing_sources", read_source_id=read_src, patient_id=outside,
+                       dispensed_on="2026-12-18", state="pending", version=1)
+    made["pharmacy_dispensing_sources", "read_source_id"] = disp_src
     links_to = {"visit_id": visit, "episode_id": episode, "prescription_id": rx}
 
     def find(table, column):

@@ -108,7 +108,7 @@ def test_q20_full_techo_lifecycle_counts_permissions_and_history_after_disable(w
     assert len(detail["record"]["versions"]) == 5
     manual = prescriptions.create(db, {
         "patient_id": world["patient"], "issued_on": "2026-12-25", "institution": "合成医院",
-        "lines": [line("合成薬C錠5mg", 1, amount="1", unit="錠", days=7)],
+        "lines": [line("合成薬A錠５ｍｇ", 1, amount="1", unit="錠", days=7)],
         "prep_groups": [], "mixes": [],
     }, actor=world["actor"])
     assert manual["prescription_id"] != rx["prescription_id"]

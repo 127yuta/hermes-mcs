@@ -167,8 +167,8 @@ def test_x06_mixing_rejects_sum_mismatch_ratio_conflict_and_cross_rp_split(env):
 def test_x07_topical_mix_components_base_site_and_containers(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
     lines = [
-        line("合成軟膏A 0.1%", 1, form="3", amount="10", unit="g", total_quantity="10", total_unit="g", mix_no=1),
-        line("合成軟膏B 0.05%", 1, form="3", amount="20", unit="g", total_quantity="20", total_unit="g", mix_no=1),
+        line("合成軟膏A 0.1%", 1, form="3", amount="10", unit="g", total_quantity=10, total_unit="g", mix_no=1),
+        line("合成軟膏B 0.05%", 1, form="3", amount="20", unit="g", total_quantity=20, total_unit="g", mix_no=1),
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     items = [
@@ -212,8 +212,8 @@ def test_x07_topical_mix_components_base_site_and_containers(env):
 def test_x07_topical_mix_rejects_container_mismatch_and_unit_confusion(env):
     db, pid = env["db"], env["patient"]
     lines = [
-        line("合成軟膏A", 1, form="3", amount="10", unit="g", total_quantity="10", total_unit="g", mix_no=1),
-        line("合成軟膏B", 1, form="3", amount="20", unit="g", total_quantity="20", total_unit="g", mix_no=1),
+        line("合成軟膏A", 1, form="3", amount="10", unit="g", total_quantity=10, total_unit="g", mix_no=1),
+        line("合成軟膏B", 1, form="3", amount="20", unit="g", total_quantity=20, total_unit="g", mix_no=1),
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     invalid_cases = [
@@ -382,9 +382,9 @@ def test_x09_injection_separates_dispensed_units_dose_route_technique_and_interv
     db, actor, pid = env["db"], env["actor"], env["patient"]
     lines = [
         line("合成インスリンペン", 1, form="5", amount="2", unit="本",
-             total_quantity="2", total_unit="本", route="subcutaneous"),
+             total_quantity=2, total_unit="本", route="subcutaneous"),
         line("合成抗菌薬点滴", 2, form="5", amount="1", unit="袋",
-             total_quantity="6", total_unit="袋", route="peripheral_iv_drip"),
+             total_quantity=6, total_unit="袋", route="peripheral_iv_drip"),
     ]
     items = [
         # ペン2本交付（1本300単位=総量600単位）と1回10単位の自己注射を明確に分離
@@ -421,7 +421,7 @@ def test_x09_injection_rejects_non_injection_line_route_conflicts_and_unit_misma
     db, pid = env["db"], env["patient"]
     lines = [
         line("合成内服錠", 1, form="1", amount="1", unit="錠", days=7),
-        line("合成注射液", 2, form="5", amount="1", unit="本", total_quantity="1", total_unit="本"),
+        line("合成注射液", 2, form="5", amount="1", unit="本", total_quantity=1, total_unit="本"),
     ]
     invalid_cases = [
         # 注射以外の剤形（内服）に注射指示を付与
@@ -464,11 +464,11 @@ def test_x10_injection_mix_bags_diluent_components_and_single_fill(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
     lines = [
         line("合成主薬原液10mg/mL", 1, form="5", amount="2", unit="本",
-             total_quantity="14", total_unit="本", mix_no=1),
+             total_quantity=14, total_unit="本", mix_no=1),
         line("合成添加剤", 1, form="5", amount="1", unit="本",
-             total_quantity="7", total_unit="本", mix_no=1),
+             total_quantity=7, total_unit="本", mix_no=1),
         line("合成単剤注射液", 2, form="5", amount="1", unit="本",
-             total_quantity="7", total_unit="本"),
+             total_quantity=7, total_unit="本"),
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     items = [
@@ -517,8 +517,8 @@ def test_x10_injection_mix_bags_diluent_components_and_single_fill(env):
 def test_x10_injection_mix_rejects_volume_mismatch_invalid_role_and_double_count(env):
     db, pid = env["db"], env["patient"]
     lines = [
-        line("合成主薬原液", 1, form="5", amount="1", unit="本", total_quantity="1", total_unit="本", mix_no=1),
-        line("合成生食", 1, form="5", amount="1", unit="本", total_quantity="1", total_unit="本", mix_no=1),
+        line("合成主薬原液", 1, form="5", amount="1", unit="本", total_quantity=1, total_unit="本", mix_no=1),
+        line("合成生食", 1, form="5", amount="1", unit="本", total_quantity=1, total_unit="本", mix_no=1),
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
     invalid_cases = [
@@ -575,7 +575,7 @@ def test_x11_continuous_infusion_exact_checks_and_preserves_leading_zero(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
     lines = [
         line("合成持続注射液", 1, form="5", amount="1", unit="袋",
-             total_quantity="1", total_unit="袋", route="continuous_sc"),
+             total_quantity=1, total_unit="袋", route="continuous_sc"),
     ]
     items = [
         # 0.5 mL/hour × 24 hour = 12 mL、濃度 10 mg / 1 mL = 120 mg / 12 mL
@@ -620,7 +620,7 @@ def test_x11_continuous_infusion_exact_checks_and_preserves_leading_zero(env):
 def test_x11_continuous_infusion_forbids_implicit_unit_conversion_and_tenfold_error(env):
     db, pid = env["db"], env["patient"]
     lines = [
-        line("合成持続注射液", 1, form="5", amount="1", unit="袋", total_quantity="1", total_unit="袋"),
+        line("合成持続注射液", 1, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋"),
     ]
     invalid_cases = [
         # 暗黙の時間単位換算禁止: mL/hour と duration=1 day を ×24 して通さない
@@ -681,9 +681,9 @@ def test_x12_narcotic_pca_separates_basal_pca_delivery_form_and_pharmacist_confi
     db, pharmacist_id, pid = env["db"], env["actor"], env["patient"]
     lines = [
         line("合成麻薬持続注", 1, form="5", amount="1", unit="袋",
-             total_quantity="1", total_unit="袋", route="continuous_sc"),
+             total_quantity=1, total_unit="袋", route="continuous_sc"),
         line("合成麻薬持続注B", 2, form="5", amount="1", unit="袋",
-             total_quantity="1", total_unit="袋", route="continuous_iv"),
+             total_quantity=1, total_unit="袋", route="continuous_iv"),
     ]
     items = [
         # 持続＋PCA、薬液取り出し不可・流量制限確認済みポンプで薬剤師確認成立
@@ -762,7 +762,7 @@ def test_x12_narcotic_pca_rejects_clerk_direct_ampoule_and_pca_contradictions(en
     db, pharmacist_id, pid = env["db"], env["actor"], env["patient"]
     clerk_id = staff(db, pharmacist_id, name="合成 事務", codes=("core.clerk",))["staff_id"]
     lines = [
-        line("合成麻薬持続注", 1, form="5", amount="1", unit="袋", total_quantity="1", total_unit="袋"),
+        line("合成麻薬持続注", 1, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋"),
     ]
     confirm_ok = {
         "status": "confirmed",

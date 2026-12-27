@@ -443,7 +443,8 @@ def test_r09_end_to_end_paper_and_techo_db_values_and_counts(tmp_path):
         # 4. 日数訂正（14日→10日）→ 再確認対象かつ調剤作業 stale=True
         revised_lines = [rx_line("合成先発錠５ｍｇ", amount="2", usage=origin.USAGE,
                                  code="1012040400000000", drug_code="690000011", days=10)]
-        edited_days = prescriptions.update(db, rid, {"lines": revised_lines}, actor=actor, expected_version=2)
+        edited_days = prescriptions.update(db, rid, {"lines": revised_lines, "prep_groups": [], "mixes": []},
+                                           actor=actor, expected_version=2)
         assert dispensing.content_digest(edited_days) != before_digest
         orders_after_days = dispensing.for_prescription(db, edited_days)
         assert len(orders_after_days) == 1 and orders_after_days[0]["stale"] is True

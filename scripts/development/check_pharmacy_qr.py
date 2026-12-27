@@ -139,8 +139,15 @@ def _answer(kind, codes):
         order = {"institution": {"name": "合成診療所"}, "prescriber": "合成 医師", "department": "合成科",
                  "issued_on": "2026-12-17", "rps": [block], "instructions": [], "prep": []}
         return [{"format": "rx", "version": "11", "prescriptions": [order],
-                 "source": {"institution_code": "1219100003",
-                            "rps": [{"form": "1", "quantity": 8, "code_type": "1", "code": None}]},
+                 "source": {"institution_code": "1219100003", "expires_on": None, "refill_count": None,
+                            "split": None, "residual_instruction": None, "note_divided": False, "note_prep": [],
+                            "rps": [{"rp_no": 1, "form": "1", "form_name": None, "quantity": 8,
+                                     "code_type": "1", "code": None, "split_total": None, "split_current": None,
+                                     "usage_supplements": [],
+                                     "drugs": [{"seq": 1, "portions": None, "portion_codes": None,
+                                                "portions_conflict": None, "single": None, "single_count": None,
+                                                "conversion": None, "supplements": [],
+                                                "change_restrictions": [], "brand_preference": False}]}]},
                  "patient": {"name": "合成 空", "birth_date": "1998-08-17", "kana": ""}}]
 
     def book(date, hospital, doctor, rps, *, patient=True):

@@ -49,8 +49,8 @@ def _rx_values(w, *, issued_on="2026-12-17", started_on=None):
         "department": "内科",
         "prescriber": "合成 医師",
         "lines": [
-            line("合成薬A錠5mg", 1, amount="2", unit="錠", days=14, **extra),
-            line("合成薬B錠10mg", 2, amount="1", unit="錠", days=14, **extra),
+            line("合成先発錠５ｍｇ", 1, drug_code="690000011", amount="2", unit="錠", days=14, **extra),
+            line("合成薬B錠５ｍｇ", 2, drug_code="690000002", amount="1", unit="錠", days=14, **extra),
         ],
         "prep_groups": [],
         "mixes": [],
