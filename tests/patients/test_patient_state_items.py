@@ -561,3 +561,36 @@ def test_the_section_is_for_the_care_board_only(ledger_db):
     before = json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str)
     _panel(ledger_db)
     assert json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str) == before
+
+
+def test_invalidated_nutrition_does_not_restore_the_previous_value_or_hide_pain():
+    earlier = _fact(1, "nutrition", "本日、食事は半量。")
+    pain = _fact(2, "symptoms", "本日、腰痛なし。", details=PAIN)
+    withdrawn = _fact(3, "nutrition", "本日、食事は全量。")
+    rows = _by_post(_rows(earlier, pain, invalidated=[withdrawn]))
+    assert set(rows) == {1, 2}
+    assert rows[1]["state"] == "unconfirmed" and rows[2]["state"] == "latest"
+    assert "全量" not in str(rows)
+    partial = {**withdrawn, "extraction_partial": {"incomplete": 1}}
+    assert _rows(partial)[0]["state"] == "unconfirmed"
+
+
+def test_fallback_does_not_reveal_an_edited_or_relinked_post(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    assert all(row["source_revision"] >= 1 for row in _panel(ledger_db, evidence=ev)["states"])
+    ledger_db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=2")
+    panel = _panel(ledger_db, evidence={**ev, "as_of": None})
+    assert {row["message_id"] for row in panel["states"]} == {1}
+    assert "全量" not in str(panel)
+    other = {**ev, "context_facts": [{**f, "project_id": 2} for f in ev["context_facts"]]}
+    assert not _panel(ledger_db, evidence=other)["states"]
+
+
+def test_zero_pain_and_units_survive_a_change_of_day():
+    first = _fact(1, "observations", "本日、痛みはNRS 0点。", day=-1, details=(("value", "0"), ("unit", "点")))
+    second = _fact(2, "observations", "本日、痛みはVAS 3mm。", details=(("value", "3"), ("unit", "mm")))
+    rows = _by_post(_rows(first, second))
+    assert [(rows[mid]["observed_day"], rows[mid]["values"]) for mid in (1, 2)] == [
+        ("2026-10-14", [{"key": "value", "value": "0", "unit": "点"}]),
+        ("2026-10-15", [{"key": "value", "value": "3", "unit": "mm"}])]

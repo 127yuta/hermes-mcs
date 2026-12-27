@@ -274,7 +274,7 @@ def _settle(reports, bound):
                 report["state"] = "unconfirmed" if last == "unconfirmed" else "history"
 
 
-def _doubt(reports):
+def _doubt(reports, invalidated):
     """Leave a state unconfirmed when a record posted on a later day may be about the same matter and
     settles nothing (its time, relation or content is undecided).
 
@@ -282,6 +282,9 @@ def _doubt(reports):
     Within one item, two records are about different matters only when both name a drug or symptom
     and the names differ. A quote posted on the day of a direct observation does not lower it."""
     open_reports = [r for r in reports if r["state"] in ("time_unknown", "unconfirmed", "conflicting")]
+    for fact in invalidated:
+        subject = _subject(fact, None)
+        open_reports.append({"fact": fact, "subject": subject, "keys": _item_keys(fact, subject), "lost": True})
     doubted = []
     for report in reports:
         if report["state"] not in ("latest", "ongoing", "ended"):
@@ -292,7 +295,8 @@ def _doubt(reports):
                 continue
             fact = later["fact"]
             posted = (fact.get("temporal") or {}).get("posted_day")
-            if (posted is None or posted > report["day"]) and set(later["keys"]) & set(report["keys"]):
+            later_loss = later.get("lost") and (fact.get("posted_at_ts") or 0) >= (report["fact"].get("posted_at_ts") or 0)
+            if (posted is None or posted > report["day"] or later_loss) and set(later["keys"]) & set(report["keys"]):
                 theirs = _names(fact)
                 if not names or not theirs or names & theirs or any(n in (fact.get("evidence") or "") for n in names):
                     doubted.append(report)
@@ -319,7 +323,7 @@ def _ordered(rows, *, by_state):
     return rows
 
 
-def project_items(facts, *, bodies=None, professions=None, dependency_losses=()) -> dict:
+def project_items(facts, *, bodies=None, professions=None, dependency_losses=(), invalidated=()) -> dict:
     """Item rows of current, source-checked facts. ``bodies`` and ``professions`` are keyed by message id.
 
     A report that quotes an earlier record is history to the shared projection, so the day it was
@@ -339,7 +343,12 @@ def project_items(facts, *, bodies=None, professions=None, dependency_losses=())
             reports.append({"fact": fact, "past": earlier, "subject": subject, "keys": _item_keys(fact, subject),
                             "state": _state(fact, buckets[fact["id"]], earlier)})
     _settle(reports, {relation["source_fact_id"] for relation in revisions})
-    _doubt(reports)
+    # A missing or partially analysed observation cannot promote an older one to the current state.
+    # Keep only its scope for comparison. Neither its excerpt nor its attributes leave this function.
+    for report in reports:
+        if report["fact"].get("extraction_partial"):
+            report["state"] = "unconfirmed"
+    _doubt(reports, invalidated)
     rows = []
     for report in reports:
         fact, mid = report["fact"], report["fact"].get("message_id")

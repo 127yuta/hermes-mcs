@@ -378,34 +378,60 @@ def state_items(db, ev) -> dict:
     import patient_state_items
 
     project_id = ev["project_id"]
+    # A projection failure must not reintroduce the very quote removed from the published view.
+    mids = {item["message_id"] for group in (ev["items"], ev.get("context_facts", ())) for item in group
+            if type(item.get("message_id")) is int}
     posts = {row[0]: row[1:] for row in db.execute(
-        "SELECT message_id,content_hash,body_state,body_text,profession FROM messages WHERE project_id=?", (project_id,))}
+        "SELECT m.message_id,m.content_hash,m.body_state,m.body_text,m.profession,"
+        "(SELECT COALESCE(MAX(seq),1) FROM message_revisions WHERE message_id=m.message_id) "
+        "FROM messages m WHERE m.project_id=? AND m.message_id IN (SELECT value FROM json_each(?))",
+        (project_id, json.dumps(sorted(mids))))}
     professions = {mid: row[3] or None for mid, row in posts.items()}
+
+    def current(item):
+        if item.get("project_id", project_id) != project_id:
+            return False
+        if item.get("source", "chat") != "chat":
+            return True  # evidence() matched these against their own current source
+        post = posts.get(item.get("message_id"))
+        if not post or post[1] not in (None, "full") or not isinstance(post[2], str) or post[0] != item.get("content_hash"):
+            return False
+        quote, span = item.get("evidence") or item.get("quote"), item.get("evidence_span")
+        if not isinstance(quote, str) or not quote:
+            return False
+        if span is None:
+            return quote in post[2] and "id" not in item
+        return (isinstance(span, (tuple, list)) and len(span) == 2 and all(type(pos) is int for pos in span)
+                and 0 <= span[0] < span[1] <= len(post[2]) and post[2][span[0]:span[1]] == quote)
+
+    result = None
     if ev["as_of"] is not None:
         try:
-            return _published_states(db, ev, posts, professions)
+            result = _published_states(db, ev, posts, professions, current)
         except (LookupError, TypeError, ValueError, sqlite3.Error):
             pass   # the panel says the states are unavailable and lists the source records instead
-    return {"view": "states", "published": False, "replaced": 0, "outdated": 0,
-            "rows": patient_state_items.source_rows(ev["items"], professions=professions)}
+    if result is None:
+        items = [item for item in ev["items"] if current(item)]
+        result = {"view": "states", "published": False, "replaced": 0,
+                  "outdated": len(ev["items"]) - len(items),
+                  "rows": patient_state_items.source_rows(items, professions=professions)}
+    for row in result["rows"]:
+        if row["source"] == "chat":
+            row["source_revision"] = posts[row["message_id"]][4]
+    return result
 
 
-def _published_states(db, ev, posts, professions):
+def _published_states(db, ev, posts, professions, current):
     import inference_dependency_loss
     import patient_state_items
 
-    def current(fact):
-        if fact.get("source", "chat") != "chat":
-            return True   # evidence() has matched these against their own current source
-        content_hash, body_state, body, _ = posts.get(fact.get("message_id"), (None, None, None, None))
-        span = fact.get("evidence_span")
-        return (body_state in (None, "full") and isinstance(body, str) and content_hash == fact.get("content_hash")
-                and bool(span) and body[span[0]:span[1]] == fact.get("evidence"))
-
-    facts = [fact for fact in ev["context_facts"] if current(fact)]
+    facts, lost = [], []
+    for fact in ev["context_facts"]:
+        (facts if current(fact) else lost).append(fact)
     found = patient_state_items.project_items(
         inference_dependency_loss.bind_facts(db, facts), bodies={mid: row[2] for mid, row in posts.items()},
-        professions=professions, dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
+        professions=professions, invalidated=lost,
+        dependency_losses=inference_dependency_loss.read(db, ev["project_id"])["losses"])
     pages = {item["source_key"]: item for item in ev["items"]
              if item.get("source") == "attachment_ocr" and item.get("source_key")}
     for row in found["rows"]:
