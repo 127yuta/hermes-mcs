@@ -140,6 +140,7 @@ class RunLogDeviceChangeTests(unittest.TestCase):
                 # A genuinely missing file sorts before the one with a changed device.
                 missing = data / 'run.log'
                 missing.write_bytes(b'synthetic other\n')
+                missing.chmod(0o600)
                 run_log.migrate(data, [missing.name])
                 missing.unlink()
                 record = state['sources'][source.name]
