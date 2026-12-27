@@ -181,7 +181,7 @@ def _write_new(parent, name, raw, *, limit=CONFIG_MAX_BYTES):
     os.fsync(parent)
     return _read_back(parent, name, raw, limit)
 
-def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, limit):
+def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, limit, in_flight=None):
     if raw is not None:
         temporary = "new-" + uuid.uuid4().hex
         staged = _write_new(stage_fd, temporary, raw, limit=limit)
@@ -199,6 +199,9 @@ def _replace(parent, name, raw, stage_fd, expected, moved_name, moved, private, 
     if raw is None:
         _must_be_absent(parent, name)
         return None
+    if in_flight is not None:
+        # The caller may need to undo the link even if the first read-back fails.
+        in_flight[moved_name] = staged
     # A late old writer may create the destination after the rename. Never
     # overwrite it; the pending receipt keeps all new readers held.
     os.link(temporary, name, src_dir_fd=stage_fd, dst_dir_fd=parent, follow_symlinks=False)

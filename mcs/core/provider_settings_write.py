@@ -311,6 +311,7 @@ class _SettingsPublication:
         actual = self.actual
         self.fresh = origin == "install_bootstrap"
         self.config_backup = None
+        self.in_flight = {}
         self.operation = operation = uuid.uuid4().hex
         self.pending = pending = {
             "version": 1, "operation": operation,
@@ -420,8 +421,15 @@ class _SettingsPublication:
                         or current not in ((None, after) if saved is not None else (after,))):
                     raise ValueError("provider_snapshot_changed")
                 if fresh_config and saved is not None:
-                    if current is not None and current_snapshot != self.expected["config"]:
-                        raise ValueError("provider_snapshot_changed")
+                    if current is not None:
+                        staged = self.in_flight.get("config")
+                        if staged is not None:
+                            # Link/unlink may change ctime. The bytes, inode and other attributes must match.
+                            if (current_snapshot["identity"][:7] != staged["identity"][:7]
+                                    or current_snapshot["sha256"] != staged["sha256"]):
+                                raise ValueError("provider_snapshot_changed")
+                        elif current_snapshot != self.expected["config"]:
+                            raise ValueError("provider_snapshot_changed")
                     consumed = self._fresh_backup()
                 if current is not None:
                     discarded = "rollback-" + moved_name
@@ -569,7 +577,9 @@ class _SettingsPublication:
             parent, name = self._location(key)
             content = None if single and key != "config" else self.new_bytes[key]
             self.expected[key] = _replace(parent, name, content, self.stage_fd, self.expected[key], key, self.moved,
-                                          key != "config", self._limit(key))
+                                          key != "config", self._limit(key),
+                                          self.in_flight if self.fresh and key == "config" else None)
+            self.in_flight.clear()
         self.check()
         # Written while pending still holds readers; see _commit for its failures.
         _write_new(self.stage_fd, CHANGE_RECORD, self.record_raw, limit=_CHANGE_RECORD_MAX_BYTES)

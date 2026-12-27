@@ -393,7 +393,7 @@ def test_fresh_bootstrap_publishes_checked_split_before_services(tmp_path, monke
         os.close(fd)
 
 
-@pytest.mark.parametrize("interruption", ["published", "same_tick", "prune"])
+@pytest.mark.parametrize("interruption", ["published", "same_tick", "prune", "readback"])
 def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path, monkeypatch, interruption):
     import os
     import provider_settings_files
@@ -410,9 +410,17 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
     def full_disk(*args):
         result = replace(*args)
         calls.append(True)
-        if len(calls) == 2 and interruption != "prune":
+        if len(calls) == 2 and interruption in ("published", "same_tick"):
             raise OSError('synthetic interruption')
         return result
+    if interruption == "readback":
+        read_back = provider_settings_files._read_back
+        def fail_read_once(parent, name, *args, **kwargs):
+            if name == "config.json":
+                monkeypatch.setattr(provider_settings_files, "_read_back", read_back)
+                raise OSError("synthetic read failure")
+            return read_back(parent, name, *args, **kwargs)
+        monkeypatch.setattr(provider_settings_files, "_read_back", fail_read_once)
     if interruption == "prune":
         unlink = os.unlink
         def fail_once(name, *args, **kwargs):
@@ -441,7 +449,7 @@ def test_fresh_bootstrap_after_restored_failure_requires_retaken_proof(tmp_path,
         os.close(fd)
 
 
-@pytest.mark.parametrize("phase", ["readback", "published", "rollback", "cleanup"])
+@pytest.mark.parametrize("phase", ["readback", "readback_error", "published", "rollback", "cleanup"])
 def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, phase):
     import os
     import provider_settings_files
@@ -460,8 +468,10 @@ def test_fresh_rollback_preserves_identical_late_config(tmp_path, monkeypatch, p
         other.append(config.stat().st_ino)
 
     def at_readback(parent, name, *args, **kwargs):
-        if phase == "readback" and name == "config.json" and not other:
+        if phase in ("readback", "readback_error") and name == "config.json" and not other:
             substitute()
+            if phase == "readback_error":
+                raise OSError("synthetic read failure")
         return read_back(parent, name, *args, **kwargs)
 
     def at_cleanup(name, *args, **kwargs):
