@@ -16,6 +16,7 @@ import unicodedata
 
 from drug_catalog import exact_name_key, preserve_number_gaps
 import pharmacy_dosage as dosage
+import pharmacy_instruction_diff as instruction_diff
 import pharmacy_prescriptions as prescriptions
 import pharmacy_rp as rp
 import pharmacy_rx_products as products
@@ -289,6 +290,73 @@ def _comment(parts):
     return "、".join(part for part in parts if part)
 
 
+def _paper_parsed_view(rx, source_rps):
+    """Build the parsed-rx structure expected by instruction_diff.extract_from_paper_rx."""
+    note_prep = [{"seq": idx, "kind": kind} for idx, kind in enumerate(rx.get("prep") or (), 1)]
+    note_divided = any("divided_total" in block for block in rx.get("rps") or ())
+    return {
+        "format": "rx",
+        "digest": None,
+        "prescriptions": [rx],
+        "source": {
+            "rps": list(source_rps),
+            "note_prep": note_prep,
+            "note_divided": note_divided,
+            "split": None,
+        },
+    }
+
+
+def extract_paper_draft(parsed, lines=()):
+    """Extract X17 complex instruction drafts and required detail sections from a parsed paper prescription."""
+    extracted = instruction_diff.extract_from_paper_rx(parsed)
+    details = instruction_diff.required_detail_sections(list(lines), extracted["instructions"])
+    return {"extracted": extracted, "required_detail_sections": details}
+
+
+def _detail_lines(lines):
+    return [{**row, **({"line_kind": "injection"} if (row.get("direction") or {}).get("form") == "5" else {})}
+            for row in lines]
+
+
+def _attach_complex_draft(rx, source_rps, lines, record, checks):
+    """Attach complex instruction drafts and detail sections without fabricating from notebook free text."""
+    detail_lines = _detail_lines(lines)
+    if source_rps:
+        extracted = instruction_diff.extract_from_paper_rx(_paper_parsed_view(rx, source_rps))
+        inst_drafts = extracted["instructions"]
+        details = instruction_diff.required_detail_sections(detail_lines, inst_drafts)
+        if inst_drafts:
+            record["instruction_drafts"] = inst_drafts
+        if details["has_complex_details"]:
+            record["required_detail_sections"] = details
+        if (extracted["unresolved"] or extracted["change_restrictions"]
+                or extracted["sites"] or extracted["dosage_details"]):
+            record["paper_instruction_extract"] = {
+                "unresolved": extracted["unresolved"],
+                "change_restrictions": extracted["change_restrictions"],
+                "sites": extracted["sites"],
+                "dosage_details": extracted["dosage_details"],
+            }
+        for item in extracted["unresolved"]:
+            check = {
+                "kind": "instruction_unresolved",
+                "instruction_kind": item["kind"],
+                "scope": item["scope"],
+                "reason": item["reason"],
+            }
+            if item.get("scope") == "rp" and item.get("number") is not None:
+                check["rp"] = item["number"]
+            elif item.get("scope") == "line" and item.get("number") is not None:
+                check["line"] = item["number"]
+            checks.append(check)
+        return
+    # お薬手帳の自由文から確定指示を捏造しない。行属性から必要な詳細欄だけを投影する。
+    details = instruction_diff.required_detail_sections(detail_lines, [])
+    if details["has_complex_details"]:
+        record["required_detail_sections"] = details
+
+
 def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=()):
     lines, checks = [], [*notes]
     units = {}
@@ -351,6 +419,7 @@ def _draft(rx, known, excluded, mappings, notes, candidates=None, *, source_rps=
     for key, limit in _TEXT_LIMITS.items():
         if len(record[key]) > limit:
             checks.append({"kind": key})
+    _attach_complex_draft(rx, source_rps, lines, record, checks)
     return record, checks
 
 

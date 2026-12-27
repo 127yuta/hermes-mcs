@@ -14,7 +14,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_techo as techo
 import rx_origin_cases as origin
 from rx_testkit import line
-from techo_testkit import encode, oral_rp
+from techo_testkit import INSTITUTION, PATIENT, PHARMACY, encode, oral_rp
 import test_pharmacy_dispensing_sources as source_data
 from test_pharmacy_jahis_rx import raw
 
@@ -458,14 +458,14 @@ def test_x17_compare_paper_and_book_preserves_paper_and_does_not_fabricate_from_
 
     book_rows = [
         "JAHISTC08,1",
-        "1,合成花子,2,19500401",
-        "5,20261220",
-        "11,合成薬局,13,1,7654321",
-        "51,合成病院,13,1,1234567",
-        "201,1,合成薬A錠,1,錠,2,690000001,1",
-        "281,1,一包化・粉砕済み",
+        PATIENT,
+        "5,20261220,1",
+        PHARMACY,
+        INSTITUTION,
+        "201,1,合成薬A錠,1,錠,2,690000001,1,,,",
+        "281,1,一包化・粉砕済み,1",
         "301,1,１日１回朝食後,7,日分,1,1,,1",
-        "311,1,PCA0.5mL/h",
+        "311,1,PCA0.5mL/h,1",
     ]
     doc, = techo.assemble([techo.read_part(encode(book_rows))])["documents"]
     parsed_book = techo.parse(doc)
@@ -578,3 +578,221 @@ def test_x13_x17_invalid_inputs_raise_field_value_error():
         diff_mod.compare_paper_and_book_instructions(123, [])
     with pytest.raises(FieldValueError):
         diff_mod.compare_paper_and_book_instructions([], 123)
+
+
+# --- 下流モジュール本配線（X02/X03/X05/X07/X09/X11/X12/X13/X14/X15/X17） ------
+
+
+def test_x02_x13_dispensing_source_stores_attaches_and_compares_instructions(db, monkeypatch):
+    import pharmacy_dispensing_sources as disp_sources
+    from homecare_store import transaction
+
+    with source_data.synthetic_ledger(db, monkeypatch) as w:
+        rx_values = {
+            "patient_id": w["patient"],
+            "issued_on": origin.ISSUED,
+            "lines": [line("合成先発錠５ｍｇ", drug_code="690000011", days=14, usage=origin.USAGE,
+                           code="1012040400000000", per_day=2)],
+            "instructions": [
+                _inst("packing", [{"scope": "line", "number": 1}], {"method": "one_pack"}),
+            ],
+        }
+        rx_preview = prescriptions.draft(w["db"], rx_values)
+        rx = prescriptions.create(w["db"], rx_values, actor=w["actor"], expected_digest=rx_preview["digest"])
+
+        rows = source_data._book()[:7] + oral_rp(name="合成後発錠５ｍｇ", code="690000012", days=14, usage=origin.USAGE)
+        rid = source_data._scan(w, rows)
+        disp_inst = [_inst("packing", [{"scope": "line", "number": 1}], {"method": "separate", "reason": "timing"})]
+        with transaction(w["db"]):
+            created = disp_sources.create_tx(
+                w["db"], REGISTRY, w["patient"], rid,
+                **w["access"], expected_patient_version=1, store=w["store"], instructions=disp_inst,
+            )
+        active = disp_sources.active_for_patient(w["db"], w["patient"], **w["access"])
+        assert len(active) == 1 and active[0]["instructions"] == disp_inst
+        hist = disp_sources.history(w["db"], w["patient"], created["read_source_id"], **w["access"])
+        assert hist["instructions"] == disp_inst
+
+        compared = comparison.compare(
+            w["db"], REGISTRY, w["patient"],
+            **w["access"], expected_patient_version=1,
+            prescription_id=rx["prescription_id"], prescription_version=rx["version"],
+            read_source_id=created["read_source_id"], expected_version=1,
+        )
+        ic = compared["instruction_comparison"]
+        assert ic["status"] == "different"
+        assert ic["paper_preserved"] is True
+        assert ic["items"][0]["changed_axes"] == ["method"]
+
+
+def test_x03_schedule_instructions_flow_into_expected_and_drug_timeline(db):
+    from homecare_testkit import first_staff, patient
+    import pharmacy_drug_timeline as drug_timeline
+    import pharmacy_expected as expected_mod
+
+    actor = first_staff(db)["staff_id"]
+    pid = patient(db, actor, birth_date="1950-04-01")["patient_id"]
+
+    # 1. 隔日で終了日・暦日数なし → 見込み日は推測せず None、年表は mark=unknown(schedule_uncertain)
+    uncertain_values = {
+        "patient_id": pid,
+        "issued_on": "2026-12-01",
+        "prescription_kind": "regular",
+        "institution": "合成医院",
+        "lines": [line("合成隔日薬A", 1, days=7, usage="合成隔日用法")],
+        "instructions": [
+            _inst("schedule", [{"scope": "line", "number": 1}], {"pattern": "every_other_day"}),
+        ],
+    }
+    p1 = prescriptions.draft(db, uncertain_values)
+    prescriptions.create(db, uncertain_values, actor=actor, expected_digest=p1["digest"])
+    assert expected_mod.expected_next(db, pid) is None
+    tl1 = drug_timeline.timeline(db, pid, start="2026-12-01", end="2026-12-31", today="2026-12-20")
+    assert tl1["rows"][0]["items"][0]["mark"] == "unknown"
+    assert tl1["rows"][0]["items"][0]["reason"] == "schedule_uncertain"
+    assert tl1["rows"][0]["items"][0]["schedules"][0]["pattern"] == "every_other_day"
+
+    # 2. 明示的な適用期間（starts_on〜ends_on）を持つ隔日 → 見込み日は終了日の翌日、年表にも反映
+    explicit_values = {
+        "patient_id": pid,
+        "issued_on": "2026-12-10",
+        "prescription_kind": "regular",
+        "institution": "合成医院",
+        "lines": [line("合成隔日薬A", 1, days=7, usage="合成隔日用法")],
+        "instructions": [
+            _inst("schedule", [{"scope": "line", "number": 1}],
+                  {"pattern": "every_other_day", "start_basis": "specified_date", "calendar_days": 14, "dose_days": 7},
+                  starts_on="2026-12-10", ends_on="2026-12-23"),
+        ],
+    }
+    p2 = prescriptions.draft(db, explicit_values)
+    prescriptions.create(db, explicit_values, actor=actor, expected_digest=p2["digest"])
+    assert expected_mod.expected_next(db, pid) == "2026-12-24"
+    tl2 = drug_timeline.timeline(db, pid, start="2026-12-01", end="2026-12-31", today="2026-12-20")
+    latest_item = max(tl2["rows"][0]["items"], key=lambda i: i["issued_on"])
+    assert latest_item["mark"] == "period" and latest_item["end"] == "2026-12-23"
+
+
+def test_x05_x12_x14_x15_dispensing_board_blocks_unconfirmed_processing_and_pca(db):
+    from types import SimpleNamespace
+    from homecare_store import Conflict
+    from homecare_testkit import first_staff, patient
+    import pharmacy_dispensing as disp
+
+    actor = first_staff(db)["staff_id"]
+    pid = patient(db, actor, birth_date="1950-04-01")["patient_id"]
+    ctx = SimpleNamespace(actor=actor, allowed=None, registry=REGISTRY)
+
+    unconfirmed_rx = {
+        "patient_id": pid,
+        "issued_on": "2026-12-20",
+        "prescription_kind": "regular",
+        "institution": "合成病院",
+        "lines": [
+            line("合成粉砕錠", 1, days=7),
+            line("合成麻薬注", 2, form="5", amount="1", unit="袋", total_quantity=1, total_unit="袋",
+                 route="continuous_sc"),
+        ],
+        "instructions": [
+            _inst("processing", [{"scope": "line", "number": 1}],
+                  {"method": "crush", "confirmation": {"status": "unconfirmed"}}),
+            _inst("narcotic_pca", [{"scope": "line", "number": 2}], _narcotic_pca_value(confirmed=False)),
+        ],
+    }
+    preview = prescriptions.draft(db, unconfirmed_rx)
+    rx = prescriptions.create(db, unconfirmed_rx, actor=actor, expected_digest=preview["digest"])
+
+    created = disp.write(db, {"prescription": rx["prescription_id"], "expected_version": rx["version"]},
+                         "dispensing.create", ctx)["record"]
+    assert len(created["blocked_reasons"]) == 2
+    assert {b["reason"] for b in created["blocked_reasons"]} == {"processing_unconfirmed", "narcotic_pca_unconfirmed"}
+    assert created["instruction_summary"]["blocked_steps"] == ["packaging", "audit", "set"]
+    assert set(created["required_detail_sections"]["section_names"]) >= {"processing", "narcotic_pca"}
+
+    # input 完了 → packaging へ移った後、未確認のままでは packaging 工程進行がサーバー側で拒否される
+    step1 = disp.write(db, {"id": created["order_id"], "expected_version": created["version"],
+                            "step": "input", "action": "done"}, "dispensing.step", ctx)["record"]
+    assert step1["step"] == "packaging"
+    with pytest.raises(Conflict, match="unconfirmed_instruction"):
+        disp.write(db, {"id": step1["order_id"], "expected_version": step1["version"],
+                        "step": "packaging", "action": "done"}, "dispensing.step", ctx)
+
+
+def test_x15_visit_report_and_records_project_instruction_changes(db):
+    from homecare_testkit import first_staff, patient
+    import pharmacy_records_reports as rec_rep
+    import pharmacy_visit_report as visit_rep
+
+    actor = first_staff(db)["staff_id"]
+    pid = patient(db, actor, birth_date="1950-04-01")["patient_id"]
+    rx_values = {
+        "patient_id": pid,
+        "issued_on": "2026-12-20",
+        "prescription_kind": "regular",
+        "institution": "合成病院",
+        "lines": [line("合成粉砕錠", 1, days=7)],
+        "instructions": [
+            _inst("processing", [{"scope": "line", "number": 1}],
+                  {"method": "crush", "confirmation": {"status": "unconfirmed"}}),
+        ],
+    }
+    p = prescriptions.draft(db, rx_values)
+    rx = prescriptions.create(db, rx_values, actor=actor, expected_digest=p["digest"])
+
+    inst_ctx = rec_rep.instruction_summary_for_visit(db, pid, "2026-12-21")
+    assert inst_ctx is not None
+    assert inst_ctx["prescription_id"] == rx["prescription_id"]
+    assert inst_ctx["has_unconfirmed"] is True
+    assert inst_ctx["report"]["preserves_past_records"] is True
+
+    # 訪問報告書側の根拠内容と処方変更投影にも未確認の複雑指示が載る
+    contents = visit_rep.prescription_contents(db, [rx["prescription_id"]])
+    assert contents[rx["prescription_id"]][2]["instructions"] == rx["instructions"]
+    lines_out = visit_rep._instruction_report_lines(None, rx)
+    assert len(lines_out) == 1 and "薬剤師未確認" in lines_out[0] and f"処方#{rx['prescription_id']}" in lines_out[0]
+
+
+def test_x07_x09_x17_read_draft_wires_paper_extract_and_keeps_book_safe():
+    import pharmacy_read_draft as read_draft
+
+    # 紙の院外処方せん: extract_from_paper_rx と required_detail_sections が自動配線される
+    rows = [
+        *_paper_head(),
+        "101,1,1,,14",
+        "111,1,1,,１日２回朝夕食後,2",
+        "201,1,1,1,2,690000001,合成薬A錠５ｍｇ,2,1,錠",
+        "281,1,1,1,2,粉砕,",
+        "101,2,5,,1",
+        "111,2,1,,持続皮下注射,",
+        "181,2,1,5,麻薬PCA持続0.5mL/h,,",
+        "201,2,1,1,2,690000002,合成麻薬持続注,1,1,袋",
+    ]
+    parsed_paper = paper.parse_rx(raw(rows))
+    built = paper.build(parsed_paper, {"name": "合成花子", "birth_date": "1950-04-01"}, {}, {})
+    draft_item = built["drafts"][0]
+    rec = draft_item["record"]
+    assert any(i["kind"] == "processing" for i in rec["instruction_drafts"])
+    assert not any(i["kind"] == "narcotic_pca" for i in rec["instruction_drafts"])
+    assert "processing" in rec["required_detail_sections"]["section_names"]
+    assert "injection" in rec["required_detail_sections"]["section_names"]
+    assert any(c["kind"] == "instruction_unresolved" and c["reason"] == "processing_unconfirmed"
+               for c in draft_item["checks"])
+    assert any(c["kind"] == "instruction_unresolved" and c["instruction_kind"] == "narcotic_pca"
+               for c in draft_item["checks"])
+
+    # お薬手帳: 自由文補足から確定指示を捏造しない
+    book_rows = [
+        "JAHISTC08,1",
+        PATIENT,
+        "5,20261220,1",
+        PHARMACY,
+        INSTITUTION,
+        "201,1,合成薬A錠,1,錠,2,690000001,1,,,",
+        "281,1,粉砕・PCA0.5mL/h,1",
+        "301,1,１日１回朝食後,7,日分,1,1,,1",
+    ]
+    doc, = techo.assemble([techo.read_part(encode(book_rows))])["documents"]
+    parsed_book = techo.parse(doc)
+    book_built = read_draft.build(parsed_book, {"name": "合成 花子", "birth_date": "1955-01-01"},
+                                  "1349000001", {}, {})
+    assert "instruction_drafts" not in book_built["drafts"][0]["record"]

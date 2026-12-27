@@ -7,6 +7,7 @@ import datetime
 import statistics
 
 import pharmacy_directions
+import pharmacy_instruction_store as instruction_store
 from pharmacy_prescriptions import EFFECTIVE
 import pharmacy_sources as sources
 
@@ -62,19 +63,126 @@ def _expected_after(lines, issued_on):
 WHOLE_UNKNOWN = frozenset({"unreadable", "out_of_range"})
 
 
+def line_schedules(instructions, position, rp_no):
+    """Return schedule-kind additional instructions targeting this line."""
+    matched = []
+    for item in instructions or ():
+        if not isinstance(item, dict) or item.get("kind") != "schedule":
+            continue
+        for target in item.get("targets") or ():
+            scope = target.get("scope")
+            if scope == "prescription":
+                matched.append(item)
+                break
+            if scope == "rp" and rp_no is not None and target.get("number") == rp_no:
+                matched.append(item)
+                break
+            if scope == "line" and position is not None and target.get("number") == position:
+                matched.append(item)
+                break
+    return matched
+
+
+def _schedule_period(line, issued_on, schedules):
+    """Resolve dosing period from X03 schedule instructions without inferring uncertain dates."""
+    active = []
+    for inst in schedules:
+        status = inst.get("status")
+        if status in ("none", "not_applicable"):
+            continue
+        if status != "confirmed":
+            return {"mark": "unknown", "reason": "schedule_unconfirmed"}
+        active.append(inst)
+    if not active:
+        return None
+
+    resolved = []
+    for inst in active:
+        val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
+        pattern = val.get("pattern")
+        if pattern == "prn_conditional":
+            return {"mark": "point", "start": inst.get("starts_on") or line.get("started_on") or issued_on}
+
+        start_basis = val.get("start_basis")
+        explicit_start = inst.get("starts_on") or line.get("started_on")
+        explicit_end = inst.get("ends_on") or line.get("ended_on")
+
+        if pattern == "daily":
+            if explicit_end:
+                end = datetime.date.fromisoformat(explicit_end)
+                derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
+                resolved.append({"end": end, "start": explicit_start or issued_on,
+                                 "derivation": derivation, "days": val.get("calendar_days") or line.get("days")})
+                continue
+            if explicit_start and type(val.get("calendar_days")) is int and val["calendar_days"] >= 1:
+                end = datetime.date.fromisoformat(explicit_start) + datetime.timedelta(days=val["calendar_days"] - 1)
+                resolved.append({"end": end, "start": explicit_start,
+                                 "derivation": "schedule_calendar_days", "days": val["calendar_days"]})
+                continue
+            if start_basis == "unknown":
+                return {"mark": "unknown", "reason": "schedule_uncertain"}
+            # Fall back to standard daily computation only when no uncertain basis exists.
+            continue
+
+        # Non-daily schedule patterns (every_other_day, weekdays, specific_dates, cycle, alternating, titration)
+        if explicit_end:
+            end = datetime.date.fromisoformat(explicit_end)
+            derivation = "schedule_end" if inst.get("ends_on") else "entered_end"
+            resolved.append({"end": end, "start": explicit_start or issued_on,
+                             "derivation": derivation, "days": val.get("calendar_days") or line.get("days")})
+        elif pattern == "specific_dates" and val.get("dates"):
+            dates = val["dates"]
+            resolved.append({"end": datetime.date.fromisoformat(max(dates)),
+                             "start": explicit_start or min(dates),
+                             "derivation": "schedule_specific_dates", "days": len(dates)})
+        elif (start_basis != "unknown" and explicit_start
+              and type(val.get("calendar_days")) is int and val["calendar_days"] >= 1):
+            end = datetime.date.fromisoformat(explicit_start) + datetime.timedelta(days=val["calendar_days"] - 1)
+            resolved.append({"end": end, "start": explicit_start,
+                             "derivation": "schedule_calendar_days", "days": val["calendar_days"]})
+        elif pattern == "titration" and start_basis != "unknown" and isinstance(val.get("steps"), list) and val["steps"]:
+            step_ends = [s["ends_on"] for s in val["steps"] if isinstance(s, dict) and s.get("ends_on")]
+            step_starts = [s["starts_on"] for s in val["steps"] if isinstance(s, dict) and s.get("starts_on")]
+            if len(step_ends) == len(val["steps"]):
+                resolved.append({"end": datetime.date.fromisoformat(max(step_ends)),
+                                 "start": explicit_start or (min(step_starts) if step_starts else issued_on),
+                                 "derivation": "schedule_titration_end", "days": val.get("calendar_days") or line.get("days")})
+            else:
+                return {"mark": "unknown", "reason": "schedule_uncertain"}
+        else:
+            # Never infer an end date for alternate-day, weekday, cycle, alternating, or titration schedules.
+            return {"mark": "unknown", "reason": "schedule_uncertain"}
+
+    if not resolved:
+        return None
+    longest = max(resolved, key=lambda item: item["end"])
+    if longest["end"] == datetime.date.max:
+        return {"mark": "unknown", "reason": "out_of_range"}
+    return {"mark": "period", **longest}
+
+
 def line_period(line, issued_on, *, for_forecast=False):
     """One line's period, or its recorded end alone when forecasting the next issue.
 
     ``mark`` is ``period`` for a counted line with a computable end, ``point`` for a line whose period is not
     counted (as-needed, topical, injection, other: shown on its issue day), and ``unknown`` with a ``reason``
-    otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days`` and
-    ``spacing`` (an interval without an entered end) only skip the line."""
+    otherwise. The reasons in ``WHOLE_UNKNOWN`` make the whole prescription uncountable; ``no_days``,
+    ``spacing`` (an interval without an entered end), and ``schedule_unconfirmed`` / ``schedule_uncertain``
+    only skip the line."""
     if (line["line_kind"] or "") not in _COUNTED_KINDS:
         return {"mark": "point", "start": issued_on}
     # The user-entered end is evidence for the next issue, even if the direction is lost.
     # It cannot reconstruct a course for the timeline or justify drawing a gap.
     if line.get("unreadable_direction") and not (for_forecast and line["ended_on"]):
         return {"mark": "unknown", "reason": "unreadable"}
+    schedules = line.get("schedule_instructions")
+    if schedules:
+        try:
+            scheduled = _schedule_period(line, issued_on, schedules)
+        except (ValueError, OverflowError):
+            return {"mark": "unknown", "reason": "out_of_range"}
+        if scheduled is not None:
+            return scheduled
     try:
         found = _line_end(line, issued_on)
     except (ValueError, OverflowError):
@@ -118,18 +226,24 @@ def _forecast_rows(db, scope, args):
     """Read the same effective prescriptions and directions for a whole history or one issue day."""
     where = f"{scope} AND {FORECAST}"
     prescriptions = [dict(row, lines=[]) for row in db.execute(
-        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version,entry_method "
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,"
+        "version,entry_method,instruction_version "
         f"FROM pharmacy_prescriptions p WHERE {where} "
         "ORDER BY patient_id, issued_on, prescription_id", args)]
-    lines = {row["prescription_id"]: row["lines"] for row in prescriptions}
+    instruction_store.attach(db, "prescription", prescriptions)
+    by_id = {row["prescription_id"]: row for row in prescriptions}
     for line in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,l.interval_days,"
-            "l.direction "
+            "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name,l.started_on,l.days,l.ended_on,l.line_kind,"
+            "l.interval_days,l.direction "
             "FROM pharmacy_prescription_lines l "
             f"JOIN pharmacy_prescriptions p USING(prescription_id) WHERE {where}", args):
         item = dict(line)
         pharmacy_directions.read_line(item, allow_unreadable=True)
-        lines[item["prescription_id"]].append(item)
+        owner = by_id[item["prescription_id"]]
+        schedules = line_schedules(owner.get("instructions"), item["position"], item.get("rp_no"))
+        if schedules:
+            item["schedule_instructions"] = schedules
+        owner["lines"].append(item)
     return prescriptions
 
 

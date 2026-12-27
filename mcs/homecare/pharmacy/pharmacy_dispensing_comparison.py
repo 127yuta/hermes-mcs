@@ -316,15 +316,22 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                      for side in (prescribed, dispensed)]
             page = {"comparison_count": len(matched), "comparison_revision": payload_hash(facts)}
             matched = matched[offset:offset + limit]
-        if document.get("read_source_id") is not None:
+        if document.get("read_source_id") is not None and "instructions" not in document:
             instruction_store.attach(db, "dispensing", [document])
         comparisons = [{"prescription_position": i, "source_position": j,
                         "fields": _differences(prescribed[i], dispensed[j])} for i, j in matched]
-        instruction_comparison = instruction_diff.compare_instructions(
+        paper_book = instruction_diff.compare_paper_and_book_instructions(
             rx.get("instructions") or [],
-            document.get("instructions") or [],
+            {"instructions": document.get("instructions") or [],
+             "supplements": list(document.get("supplements") or ())},
             line_pairs=reviewed or proposals,
         )
+        instruction_comparison = {
+            **paper_book["diff"],
+            "paper_preserved": paper_book["paper_preserved"],
+            "book_supplements": paper_book["book_supplements"],
+            "has_unresolved_paper": paper_book["has_unresolved_paper"],
+        }
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}

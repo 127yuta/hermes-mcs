@@ -33,9 +33,11 @@ from __future__ import annotations
 import argparse
 import base64
 from collections import Counter, defaultdict, deque
+from functools import reduce
 import hashlib
 import json
 import math
+from operator import xor
 from pathlib import Path
 import re
 import subprocess
@@ -45,6 +47,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "mcs"))
 import _mcs_path  # noqa: E402,F401
 import local_chat_qr  # noqa: E402
+import pharmacy_instruction_diff  # noqa: E402
 import pharmacy_jahis  # noqa: E402
 import pharmacy_jahis_rx  # noqa: E402
 import pharmacy_techo  # noqa: E402
@@ -223,16 +226,316 @@ def _qr_png(payload):
 _COLUMNS = {1: 1, 3: 2, 6: 3}
 _RULER_MM = 100
 
+COMPLEX_CASE_NAMES = (
+    "crush",
+    "one_pack",
+    "topical_mix",
+    "powder_mix",
+    "injection",
+    "narcotic_pca",
+    "combined",
+)
+R09_SCENARIOS = (
+    "multi_independent",
+    "multi_page_append",
+    "split_separate",
+    "mixed_paper_book",
+    "unsupported_10_82",
+)
+_AUTO_CONFIRM_FORBIDDEN_KINDS = frozenset(("narcotic_pca", "continuous_infusion", "topical_mix", "powder_liquid_mix", "mixing"))
+
+
+def _rx_head(institution="合成診療所", code="9100003", department="合成科", prescriber="合成 医師",
+             issued_on="5081217", patient_name="合成 空", birth="4100817"):
+    return [
+        "JAHIS11",
+        f"1,1,{code},12,{institution}",
+        "2,,合成住所",
+        "3,000-000-0022,,",
+        f"4,1,,{department}",
+        f"5,,,{prescriber}",
+        f"11,,{patient_name},",
+        "12,2",
+        f"13,{birth}",
+        "22,99989898",
+        "23,TESTPOLICY,TESTID,1,01",
+        "27,99000004,9988991",
+        f"51,{issued_on}",
+    ]
+
+
+def _encode_rx(lines):
+    return _encode(lines) + b"\x1a"
+
+
+def _complex_case_specs():
+    """X16: 複雑処方6系統＋複合症例の完全合成データと独立した検証基準。"""
+    return {
+        "crush": {
+            "label": "粉砕（未確認ゲート確認）",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,1,,14",
+                "111,1,1,,１日２回朝夕食後　服用,2",
+                "201,1,1,1,2,690000011,合成徐放錠５ｍｇ,2,1,錠",
+                "281,1,1,1,2,粉砕,",
+            ]),
+            "expect_kinds": ["processing"],
+            "expect_unresolved": [("processing", "processing_unconfirmed")],
+            "forbid_auto_confirm": True,
+            "checklist": ["281粉砕が該当行のみ未確認で抽出される", "加工可否が自動確定されない"],
+        },
+        "one_pack": {
+            "label": "一包化・別包・包外",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,1,,14",
+                "111,1,1,,１日１回朝食後　服用,1",
+                "181,1,1,2,一包化,,",
+                "201,1,1,1,2,690000012,合成内服錠Ａ,1,1,錠",
+                "201,1,2,1,2,690000013,合成吸湿錠Ｂ,1,1,錠",
+                "281,1,2,1,,別包・吸湿のため包外,",
+            ]),
+            "expect_kinds": ["packing"],
+            "expect_unresolved": [("packing", "free_text_requires_review")],
+            "forbid_auto_confirm": True,
+            "checklist": ["181一包化が対象RPのみ確定", "281別包・包外自由文は原本確認へ回る"],
+        },
+        "topical_mix": {
+            "label": "軟膏混合・部位指定",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,3,,1",
+                "111,1,1,,１日２回塗布,",
+                "181,1,1,6,左前腕,,",
+                "181,1,2,5,軟膏1:1混合,,",
+                "201,1,1,1,2,690000014,合成軟膏Ａ０．１％,10,1,g",
+                "201,1,2,1,2,690000015,合成ワセリン,10,1,g",
+            ]),
+            "expect_kinds": [],
+            "expect_unresolved": [("topical_mix", "free_text_requires_review"), ("mixing", "free_text_requires_review")],
+            "expect_sites": 1,
+            "forbid_auto_confirm": True,
+            "checklist": ["部位（左前腕）が保持される", "軟膏混合の比率・全量が自由文から自動確定されない"],
+        },
+        "powder_mix": {
+            "label": "散剤混合・不均等用量・賦形",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,1,,7",
+                "111,1,1,,１日２回朝夕食後　服用,2",
+                "181,1,1,5,乳糖賦形して分包,,",
+                "201,1,1,1,2,690000016,合成散剤Ａ１０％,2,1,g",
+                "221,1,1,0.5,1.5,,,,,,,,",
+            ]),
+            "expect_kinds": [],
+            "expect_unresolved": [("powder_liquid_mix", "free_text_requires_review")],
+            "expect_dosage_details": 1,
+            "forbid_auto_confirm": True,
+            "checklist": ["221不均等用量が独立保持される", "乳糖賦形の自由文から自動確定されない"],
+        },
+        "injection": {
+            "label": "一般注射（交付本数・自己注射）",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,5,,1",
+                "111,1,1,,皮下注射　１日１回,",
+                "181,1,1,5,生食溶解して施用,,",
+                "201,1,1,1,2,690000017,合成自己注射ペン,2,1,本",
+            ]),
+            "expect_kinds": [],
+            "expect_unresolved": [("injection_mix", "free_text_requires_review")],
+            "forbid_auto_confirm": True,
+            "checklist": ["注射交付量2本が1回量と混同されない", "溶解自由文が混注として自動確定されない"],
+        },
+        "narcotic_pca": {
+            "label": "麻薬持続注射・PCA（自動確定禁止確認）",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "101,1,5,,1",
+                "111,1,1,,持続皮下注射,",
+                "181,1,1,5,麻薬PCA持続0.5mL/hロックアウト15分,,",
+                "201,1,1,1,2,690000018,合成麻薬持続注射液,1,1,袋",
+            ]),
+            "expect_kinds": [],
+            "expect_unresolved": [
+                ("narcotic_pca", "free_text_requires_review"),
+                ("continuous_infusion", "free_text_requires_review"),
+            ],
+            "forbid_auto_confirm": True,
+            "checklist": ["自由文から麻薬PCA・持続流速が自動確定されない（0件）", "原本確認へ回る"],
+        },
+        "combined": {
+            "label": "複合症例（分割・一包化・粉砕・変更不可・外用部位・PCA自由文）",
+            "payload": _encode_rx([
+                *_rx_head(),
+                "63,3,1",
+                "81,1,1,一包化",
+                "101,1,1,,14",
+                "102,1,7,14",
+                "111,1,1,,１日２回朝夕食後　服用,2",
+                "181,1,1,3,隔日,,",
+                "181,1,2,1,漸減,,",
+                "181,1,3,5,麻薬PCA持続0.5mL/hロックアウト15分,,",
+                "201,1,1,1,2,690000019,合成複合錠Ａ,2,1,錠",
+                "221,1,1,0.5,1.5,,,,,,,,",
+                "281,1,1,1,2,粉砕,",
+                "281,1,1,2,3,後発品変更不可,",
+                "101,2,3,,1",
+                "102,2,1,1",
+                "111,2,1,,１日２回塗布,",
+                "181,2,1,6,左前腕,,",
+                "181,2,2,5,軟膏1:1混合,,",
+                "201,2,1,1,2,690000020,合成複合軟膏,10,1,g",
+            ]),
+            "expect_kinds": ["packing", "processing", "schedule"],
+            "expect_unresolved": [
+                ("processing", "processing_unconfirmed"),
+                ("schedule", "titration_steps_missing"),
+                ("narcotic_pca", "free_text_requires_review"),
+                ("continuous_infusion", "free_text_requires_review"),
+                ("topical_mix", "free_text_requires_review"),
+                ("mixing", "free_text_requires_review"),
+            ],
+            "expect_sites": 1,
+            "expect_change_restrictions": 1,
+            "expect_dosage_details": 1,
+            "expect_split": {"total": 3, "current": 1},
+            "forbid_auto_confirm": True,
+            "checklist": [
+                "分割調剤3回中1回目が保持される",
+                "一包化・粉砕・隔日・漸減（未確定）が分離抽出される",
+                "後発品変更不可と左前腕部位・221不均等用量が独立保持される",
+                "PCA/持続/軟膏混合は自由文から自動確定0件",
+            ],
+        },
+    }
+
+
+def complex_cases(selected=None) -> list[dict]:
+    """X16 の複雑処方合成ケース一覧を返す。"""
+    specs = _complex_case_specs()
+    names = list(COMPLEX_CASE_NAMES) if not selected else list(selected)
+    if any(name not in specs for name in names) or len(set(names)) != len(names):
+        raise ValueError("cases")
+    return [{"case": name, **specs[name]} for name in names]
+
+
+def _append_split(payload: bytes, count: int = 2) -> list[tuple[bytes, tuple[int, int, int]]]:
+    """QR 構造的連接の合成片（マルチバイト文字跨ぎを含む）を返す。"""
+    parity = reduce(xor, payload)
+    cut = payload.index("合".encode("cp932")) + 1 if "合".encode("cp932") in payload else len(payload) // count
+    pieces = [payload[:cut], payload[cut:]]
+    return [(piece, (index, len(pieces), parity)) for index, piece in enumerate(pieces)]
+
+
+def r09_scenario(name: str) -> dict:
+    """R09: 紙の院外処方箋の複数独立・複数ページ連接・分割回別紙・手帳混在・非対応10/82単体の合成シナリオ。"""
+    if name not in R09_SCENARIOS:
+        raise ValueError("scenario")
+    if name == "multi_independent":
+        rx1 = _encode_rx([
+            *_rx_head(institution="合成内科医院", code="9100003", department="内科", prescriber="合成 太郎"),
+            "101,1,1,,14", "111,1,1,,１日２回朝夕食後　服用,2", "201,1,1,1,2,690000001,合成薬A錠,2,1,錠",
+        ])
+        rx2 = _encode_rx([
+            *_rx_head(institution="合成皮膚科診療所", code="9100004", department="皮膚科", prescriber="合成 次郎"),
+            "101,1,3,,1", "111,1,1,,１日２回塗布,", "201,1,1,1,2,690000002,合成軟膏B,10,1,g",
+        ])
+        return {
+            "scenario": name,
+            "label": "R09 紙処方箋 複数独立（2機関）",
+            "symbols": [(rx1, None), (rx2, None)],
+            "expect_counts": {"prescriptions": 2, "rps": 2, "drugs": 2},
+            "expect_errors": [],
+            "checklist": ["2件の独立処方箋が別文書として復元される", "処方元・明細が混線しない"],
+        }
+    if name == "multi_page_append":
+        rx = _encode_rx([
+            *_rx_head(institution="合成総合病院", code="9100005", department="在宅診療科", prescriber="合成 三郎"),
+            "101,1,1,,14", "111,1,1,,１日２回朝夕食後　服用,2",
+            "201,1,1,1,2,690000001,合成薬A錠5mg,2,1,錠",
+            "201,1,2,1,2,690000002,合成薬B錠10mg,1,1,錠",
+        ])
+        return {
+            "scenario": name,
+            "label": "R09 紙処方箋 複数ページ構造的連接（2片）",
+            "symbols": _append_split(rx, 2),
+            "expect_counts": {"prescriptions": 1, "rps": 1, "drugs": 2},
+            "expect_errors": [],
+            "checklist": ["2片の連接から1処方が完全復元される", "structured_append の位置と総数が一致する"],
+        }
+    if name == "split_separate":
+        s1 = _encode_rx([
+            *_rx_head(issued_on="5081217"),
+            "63,3,1", "101,1,1,,30", "102,1,10,30",
+            "111,1,1,,１日１回朝食後　服用,1", "201,1,1,1,2,690000001,合成分割薬錠,1,1,錠",
+        ])
+        s2 = _encode_rx([
+            *_rx_head(issued_on="5081217"),
+            "63,3,2", "101,1,1,,30", "102,1,10,30",
+            "111,1,1,,１日１回朝食後　服用,1", "201,1,1,1,2,690000001,合成分割薬錠,1,1,錠",
+        ])
+        return {
+            "scenario": name,
+            "label": "R09 紙処方箋 分割回別紙（3回中1回目・2回目）",
+            "symbols": [(s1, None), (s2, None)],
+            "expect_counts": {"prescriptions": 2, "rps": 2, "drugs": 2},
+            "expect_errors": [],
+            "checklist": ["分割1回目と2回目が別文書として識別される", "今回分10日と総数30日が区別される"],
+        }
+    if name == "mixed_paper_book":
+        rx = _encode_rx([
+            *_rx_head(patient_name="合成 花子", birth="3300101"),
+            "101,1,1,,14", "111,1,1,,１日２回朝夕食後　服用,2",
+            "181,1,1,2,一包化,,",
+            "201,1,1,1,2,690000001,合成薬A錠5mg,2,1,錠",
+            "281,1,1,1,3,後発品変更不可,",
+        ])
+        book, = samples(1)
+        return {
+            "scenario": name,
+            "label": "R09 紙処方箋＋お薬手帳 混在（同一撮影比較）",
+            "symbols": [(rx, None), (book, None)],
+            "expect_counts": {"prescriptions": 2, "rps": 2, "drugs": 2},
+            "expect_errors": [],
+            "check_paper_book": True,
+            "checklist": ["紙と手帳が1枚から独立解析される", "手帳で紙の原指示・変更不可を上書きしない"],
+        }
+    # unsupported_10_82: 非対応 JAHIS10 と 82 電子処方せん引換番号単体
+    jahis10 = _encode([
+        "JAHIS10", "1,1,9100003,12,合成診療所", "5,,,合成 医師", "11,,合成 空,", "12,2", "13,4100817",
+        "22,99989898", "23,TESTPOLICY,TESTID,1,01", "51,5081217",
+        "101,1,1,,7", "111,1,1,,１日１回朝食後,1", "201,1,1,1,2,690000001,,1,1,錠",
+    ]) + b"\x1a"
+    record82_only = _encode(["JAHIS11", "82,1,1234567890123456"]) + b"\x1a"
+    return {
+        "scenario": name,
+        "label": "R09 非対応形式（JAHIS10・82引換番号単体）の安全な拒否",
+        "symbols": [(jahis10, None), (record82_only, None)],
+        "expect_counts": {"prescriptions": 0, "rps": 0, "drugs": 0},
+        "expect_errors": [
+            {"format": "rx", "error": "unsupported_version", "rule": "version"},
+            {"format": "rx", "error": "malformed", "rule": "rp_missing", "record": "82"},
+        ],
+        "checklist": ["JAHIS10が unsupported_version で安全に止まる", "82単体が処方として誤登録されず停止する"],
+    }
+
+
+def _grid_columns(codes):
+    if codes in _COLUMNS:
+        return _COLUMNS[codes]
+    return 1 if codes == 1 else 2 if codes <= 4 else 3
+
 
 def _positive(value):
     return type(value) in (int, float) and math.isfinite(value) and value > 0
 
 
-def _manifest(kind, codes, cell_mm, modules):
-    """紙面の番号順。見本の指定と寸法だけで、照合用のバイト列や明細はその場で再現する。"""
+def _symbols_layout(codes, cell_mm, modules):
     if len(modules) != codes or (cell_mm is not None and not _positive(cell_mm)):
         raise ValueError("layout")
-    columns = _COLUMNS[codes]
+    columns = _grid_columns(codes)
     room = (210 - 2 * 12 - (columns - 1) * 8) / columns
     symbols = []
     for count in modules:
@@ -244,25 +547,64 @@ def _manifest(kind, codes, cell_mm, modules):
         symbols.append({"modules": count, "cell_mm": round(pitch, 6), "body_mm": round(count * pitch, 6),
                         "quiet_mm": round(4 * pitch, 6), "image_mm": round((count + 8) * pitch, 6)})
     profile = "large" if cell_mm is None else "stress" if cell_mm == 0.25 else "custom"
+    return columns, profile, symbols
+
+
+def _manifest(kind, codes, cell_mm, modules):
+    """紙面の番号順。見本の指定と寸法だけで、照合用のバイト列や明細はその場で再現する。"""
+    _columns, profile, symbols = _symbols_layout(codes, cell_mm, modules)
     return {"schema": "synthetic-qr-1", "format": kind, "codes": codes, "counts": _counts(_answer(kind, codes)),
             "print": {"paper": "A4", "head": _HEAD if kind == "techo" else "JAHIS11",
                       "profile": profile, "cell_mm": cell_mm, "quiet_cells": 4,
                       "scale_percent": 100, "ruler_mm": _RULER_MM, "symbols": symbols}}
 
 
-def page(codes, out, *, kind="techo", cell_mm=None):
-    """A4の印刷見本と、正解を再現するための指定（expected.json）を書く。"""
-    payloads = _sample_codes(kind, codes)
-    if cell_mm is not None and not _positive(cell_mm):
-        raise ValueError("layout")
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    if any(out.iterdir()):
-        raise SystemExit("空のフォルダを指定してください")
-    modules, images = zip(*(_render(p) for p in payloads), strict=True)
-    expected = _manifest(kind, codes, cell_mm, modules)
-    layout = expected["print"]
-    label = "お薬手帳" if kind == "techo" else "院外処方箋"
+def _complex_manifest(case_names, cell_mm, modules):
+    cases = complex_cases(case_names)
+    _columns, profile, symbols = _symbols_layout(len(cases), cell_mm, modules)
+    parsed_docs = [pharmacy_jahis_rx.parse_rx(c["payload"]) for c in cases]
+    return {
+        "schema": "synthetic-qr-complex-1",
+        "profile": "complex",
+        "cases": [c["case"] for c in cases],
+        "codes": len(cases),
+        "counts": _counts(parsed_docs),
+        "print": {
+            "paper": "A4",
+            "head": "JAHIS11",
+            "profile": profile,
+            "cell_mm": cell_mm,
+            "quiet_cells": 4,
+            "scale_percent": 100,
+            "ruler_mm": _RULER_MM,
+            "symbols": symbols,
+        },
+    }
+
+
+def _r09_manifest(scenario_name, cell_mm, modules):
+    spec = r09_scenario(scenario_name)
+    _columns, profile, symbols = _symbols_layout(len(spec["symbols"]), cell_mm, modules)
+    return {
+        "schema": "synthetic-qr-r09-1",
+        "profile": "r09",
+        "scenario": scenario_name,
+        "codes": len(spec["symbols"]),
+        "counts": spec["expect_counts"],
+        "print": {
+            "paper": "A4",
+            "head": "JAHIS11",
+            "profile": profile,
+            "cell_mm": cell_mm,
+            "quiet_cells": 4,
+            "scale_percent": 100,
+            "ruler_mm": _RULER_MM,
+            "symbols": symbols,
+        },
+    }
+
+
+def _write_page_files(out, title, payloads, images, layout, expected, *, columns, checklist_items=()):
     profile = {"large": "大きな見本", "stress": "負荷例", "custom": "指定寸法"}[layout["profile"]]
     cells = []
     for i, (p, image, spec) in enumerate(zip(payloads, images, layout["symbols"], strict=True), 1):
@@ -270,18 +612,56 @@ def page(codes, out, *, kind="techo", cell_mm=None):
             f'<figure><img alt="合成の QR {i}" style="width:{spec["image_mm"]}mm" src="data:image/png;base64,'
             f'{base64.b64encode(image).decode()}"><figcaption>{i}（{len(p)} バイト）{spec["modules"]} セル<br>'
             f'本体 {spec["body_mm"]:g} mm・{spec["cell_mm"]:g} mm/セル<br>実測 ______ mm</figcaption></figure>')
+    check_html = ""
+    if checklist_items:
+        rows = "".join(f"<li>☐ {item}</li>" for item in checklist_items)
+        check_html = f"<section><h2>実機検証票（合成データ専用）</h2><ul>{rows}</ul></section>"
     (out / "page.html").write_text(
         "<!DOCTYPE html><html lang=ja><meta charset=utf-8><title>合成の QR</title><style>"
         "@page{size:A4;margin:12mm}body{margin:0;font:10pt/1.4 sans-serif}h1{margin:0;font-size:14pt}"
         f"hr{{margin:3mm 0;width:{_RULER_MM}mm;border:0;border-top:1pt solid}}"
-        f"main{{display:grid;grid-template-columns:repeat({_COLUMNS[codes]},1fr);gap:8mm}}"
+        f"main{{display:grid;grid-template-columns:repeat({columns},1fr);gap:8mm}}"
         "figure{margin:0;text-align:center;break-inside:avoid}img{display:block;margin:auto;image-rendering:pixelated}"
-        f"</style><h1>合成の{label} QR（{codes} 個・{profile}）実在の患者ではありません</h1>"
+        f"</style><h1>{title}（{len(payloads)} 個・{profile}）実在の患者ではありません</h1>"
         "<p>A4・倍率100%で印刷。ヘッダーとフッターを外し、周囲4セルの白い余白を除いて本体幅を測ります。</p>"
         f"<hr><p>上の線 {_RULER_MM} mm　実測 ______ mm　印刷倍率 ______ %　余白欠け　あり・なし</p>"
-        f"<main>{''.join(cells)}</main></html>",
+        f"<main>{''.join(cells)}</main>{check_html}</html>",
         encoding="utf-8")
     (out / "expected.json").write_text(json.dumps(expected, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def page(codes, out, *, kind="techo", cell_mm=None, profile="default", cases=None, scenario=None):
+    """A4の印刷見本と、正解を再現するための指定（expected.json）を書く。"""
+    if cell_mm is not None and not _positive(cell_mm):
+        raise ValueError("layout")
+    if profile == "complex":
+        selected = complex_cases(cases)
+        payloads = [c["payload"] for c in selected]
+        title = "合成の複雑処方（X16）院外処方箋 QR"
+        checklist = [f"[{c['case']}] {note}" for c in selected for note in c["checklist"]]
+    elif profile == "r09":
+        spec = r09_scenario(scenario or "multi_independent")
+        payloads = [p for p, _ in spec["symbols"]]
+        title = f"合成の{spec['label']} QR"
+        checklist = list(spec["checklist"])
+    else:
+        payloads = _sample_codes(kind, codes)
+        label = "お薬手帳" if kind == "techo" else "院外処方箋"
+        title = f"合成の{label} QR"
+        checklist = ()
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise SystemExit("空のフォルダを指定してください")
+    modules, images = zip(*(_render(p) for p in payloads), strict=True)
+    if profile == "complex":
+        expected = _complex_manifest([c["case"] for c in selected], cell_mm, modules)
+    elif profile == "r09":
+        expected = _r09_manifest(scenario or "multi_independent", cell_mm, modules)
+    else:
+        expected = _manifest(kind, codes, cell_mm, modules)
+    _write_page_files(out, title, payloads, images, expected["print"], expected,
+                      columns=_grid_columns(len(payloads)), checklist_items=checklist)
     return len(payloads)
 
 
@@ -370,6 +750,9 @@ class _Expected(NamedTuple):
     groups: list | None
     documents: list | None
     layout: dict | None
+    complex_specs: list | None = None
+    expected_errors: list | None = None
+    check_paper_book: bool = False
 
 
 def _valid_position(position):
@@ -402,6 +785,30 @@ def _expected(value):
         else:
             # 旧版にない明細・分割の正解を読取結果から補わない。
             return _Expected(hashes, lengths, positions, None, None, None)
+    elif isinstance(value, dict) and value.get("schema") == "synthetic-qr-complex-1":
+        selected = complex_cases(value["cases"])
+        payloads = [c["payload"] for c in selected]
+        spec = value["print"]
+        manifest = _complex_manifest([c["case"] for c in selected], spec["cell_mm"],
+                                     [s["modules"] for s in spec["symbols"]])
+        if _canonical(value) != _canonical(manifest):
+            raise ValueError("manifest")
+        docs = [{k: v for k, v in pharmacy_jahis_rx.parse_rx(p).items() if k != "digest"} for p in payloads]
+        return _Expected(_hashes(payloads), [len(p) for p in payloads], ["none"] * len(payloads), [], docs,
+                         manifest["print"], complex_specs=selected)
+    elif isinstance(value, dict) and value.get("schema") == "synthetic-qr-r09-1":
+        spec = r09_scenario(value["scenario"])
+        print_spec = value["print"]
+        manifest = _r09_manifest(value["scenario"], print_spec["cell_mm"],
+                                 [s["modules"] for s in print_spec["symbols"]])
+        if _canonical(value) != _canonical(manifest):
+            raise ValueError("manifest")
+        payloads = [p for p, _ in spec["symbols"]]
+        appends = [_append_position(a) for _, a in spec["symbols"]]
+        _, docs = _documents(payloads, [a for _, a in spec["symbols"]])
+        return _Expected(_hashes(payloads), [len(p) for p in payloads], appends, [], docs,
+                         manifest["print"], expected_errors=spec["expect_errors"] or None,
+                         check_paper_book=bool(spec.get("check_paper_book")))
     else:
         kind, codes = value["format"], value["codes"]
         payloads = _sample_codes(kind, codes)
@@ -425,6 +832,50 @@ def _append_position(append):
     return "unknown"
 
 
+def _verify_complex_specs(details, specs):
+    """X16: 抽出指示の型・未確認項目・自動確定禁止0件を、氏名や薬名を出さずに検証する。"""
+    if len(details) != len(specs):
+        return False
+    expected_sigs = Counter()
+    for spec in specs:
+        expected_sigs[(
+            tuple(sorted(spec["expect_kinds"])),
+            tuple(sorted(spec["expect_unresolved"])),
+            spec.get("expect_sites", 0),
+            spec.get("expect_change_restrictions", 0),
+            spec.get("expect_dosage_details", 0),
+        )] += 1
+    actual_sigs = Counter()
+    for doc in details:
+        if doc.get("format") != "rx":
+            return False
+        extracted = pharmacy_instruction_diff.extract_from_paper_rx(doc)
+        if any(item["kind"] in _AUTO_CONFIRM_FORBIDDEN_KINDS for item in extracted["instructions"]):
+            return False
+        if any(item["kind"] == "processing" and (item.get("value") or {}).get("confirmation", {}).get("status") != "unconfirmed"
+               for item in extracted["instructions"]):
+            return False
+        actual_sigs[(
+            tuple(sorted({item["kind"] for item in extracted["instructions"]})),
+            tuple(sorted((u["kind"], u["reason"]) for u in extracted["unresolved"])),
+            len(extracted["sites"]),
+            len(extracted["change_restrictions"]),
+            len(extracted["dosage_details"]),
+        )] += 1
+    return actual_sigs == expected_sigs
+
+
+def _verify_paper_book(details):
+    """R09混在: 紙の原指示を保持し、手帳自由文から確定指示を捏造しないことを確かめる。"""
+    papers = [doc for doc in details if doc.get("format") == "rx"]
+    books = [doc for doc in details if doc.get("format") != "rx"]
+    if len(papers) != 1 or len(books) != 1:
+        return False
+    compared = pharmacy_instruction_diff.compare_paper_and_book_instructions(papers[0], books[0])
+    return bool(compared["paper_preserved"] and compared["book_instructions"] == []
+                and compared["paper"]["change_restrictions"])
+
+
 def _compare(report, details, hashes, expected):
     remaining = defaultdict(deque)
     for index, key in enumerate(zip(expected.hashes, expected.lengths, strict=True), 1):
@@ -441,8 +892,12 @@ def _compare(report, details, hashes, expected):
     missing = sorted(i for indexes in remaining.values() for i in indexes)
     report.update(expected_codes=len(expected.hashes), expected_not_read=missing, unexpected=unexpected)
     docs = report["documents"]
+    if expected.expected_errors is not None:
+        parsed_ok = Counter(_canonical(d) for d in docs) == Counter(_canonical(e) for e in expected.expected_errors)
+    else:
+        parsed_ok = all(d.get("read") is True for d in docs) if docs else None
     checks = {"raw_bytes": not (missing or unexpected or report["without_raw_bytes"]),
-              "parsed": all(d.get("read") is True for d in docs) if docs else None,
+              "parsed": parsed_ok,
               "structured_append": None, "split_911": None, "counts": None, "details": None}
     all_observed = len(hashes) == len(expected.hashes) and not report["without_raw_bytes"]
     if expected.appends is not None and hashes and "unknown" not in report["structured_append"]:
@@ -457,10 +912,14 @@ def _compare(report, details, hashes, expected):
         checks["split_911"] = report["split_911"] == expected.groups
     if expected.documents is not None:
         report["expected_counts"] = _counts(expected.documents)
-        if details:
+        if details or expected.expected_errors is not None:
             if report["counts"] is not None:
                 checks["counts"] = report["counts"] == report["expected_counts"]
             checks["details"] = Counter(map(_canonical, details)) == Counter(map(_canonical, expected.documents))
+    if expected.complex_specs is not None:
+        checks["complex_instructions"] = _verify_complex_specs(details, expected.complex_specs) if details else False
+    if expected.check_paper_book:
+        checks["paper_book_comparison"] = _verify_paper_book(details) if details else False
     report["checks"] = checks
     report["matches_expected"] = (checks["parsed"] is True and all(result is not False for result in checks.values())
                                   and not report["other_codes"] and "unknown" not in report["structured_append"])
@@ -571,6 +1030,12 @@ def main(argv=None):
     making = sub.add_parser("page", help="合成の QR を並べた印刷用のページを作る")
     making.add_argument("--codes", type=int, choices=(1, 3, 6), help="手帳は1・3・6個（既定6）、処方箋は1個")
     making.add_argument("--format", choices=("techo", "rx"), default="techo", help="techo は手帳、rx は院外処方箋")
+    making.add_argument("--profile", choices=("default", "complex", "r09"), default="default",
+                        help="default は標準見本、complex は X16 複雑処方6系統＋複合、r09 は R09 紙・混在・非対応試験")
+    making.add_argument("--cases", nargs="+", choices=COMPLEX_CASE_NAMES,
+                        help="--profile complex で出力する症例（省略時は全7症例）")
+    making.add_argument("--scenario", choices=R09_SCENARIOS,
+                        help="--profile r09 で出力するシナリオ（既定 multi_independent）")
     making.add_argument("--cell-mm", type=float, help="1セルの幅。省略すると大きな見本、0.25 は負荷例")
     making.add_argument("--out", required=True)
     reading = sub.add_parser("read", help="写真 1 枚の QR を読み、形だけを出す")
@@ -593,12 +1058,13 @@ def main(argv=None):
     if args.command == "page":
         codes = args.codes or (6 if args.format == "techo" else 1)
         try:
-            page(codes, args.out, kind=args.format, cell_mm=args.cell_mm)
+            written = page(codes, args.out, kind=args.format, cell_mm=args.cell_mm,
+                           profile=args.profile, cases=args.cases, scenario=args.scenario)
         except (OSError, subprocess.SubprocessError, local_chat_qr.QrError):
             return _error("qr_generation_failed")
         except ValueError:
             return _error("invalid_print_layout")
-        print(f"{codes} 個のコードを書きました")
+        print(f"{written} 個のコードを書きました")
         return 0
     try:
         expected = _expected(json.loads(Path(args.expect).read_text(encoding="utf-8"))) if args.expect is not None else None

@@ -16,6 +16,8 @@ import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
 from pharmacy_hearing_evidence import HEARING, report_fields, shareable
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -82,12 +84,22 @@ def prescription_contents(db, ids):
     args = (json.dumps(sorted(ids)),)
     scope = "WHERE prescription_id IN (SELECT value FROM json_each(?))"
     result = {}
+    inst_rows = []
     for row in db.execute("SELECT prescription_id,patient_id,issued_on,source_id,prescription_kind,voided_at,"
-                          f"institution,department,prescriber FROM pharmacy_prescriptions {scope}", args):
+                          "institution,department,prescriber,version,instruction_version "
+                          f"FROM pharmacy_prescriptions {scope}", args):
         head = [row["issued_on"], row["source_id"], row["prescription_kind"], row["voided_at"] is not None,
                 row["institution"], row["department"], row["prescriber"]]
         result[row["prescription_id"]] = (row["patient_id"], row["issued_on"],
                                            {"head": head, "lines": [], "groups": [], "members": [], "mixes": []})
+        if row["instruction_version"] is not None:
+            inst_rows.append({"prescription_id": row["prescription_id"], "patient_id": row["patient_id"],
+                              "version": row["version"], "instruction_version": row["instruction_version"]})
+    if inst_rows:
+        instruction_store.attach(db, "prescription", inst_rows)
+        for row in inst_rows:
+            if row.get("instructions"):
+                result[row["prescription_id"]][2]["instructions"] = row["instructions"]
     for field, table, columns, order in (
             ("lines", "lines", ",".join(_CONTENT_LINE_FIELDS), "position"),
             ("groups", "prep_groups", "group_no,kind,label,timings,note", "group_no"),
@@ -344,6 +356,17 @@ NO_CHANGE = "前回から変わりはありません。"
 UNKNOWN_KIND = "定期・臨時の区分が未入力のため、前回の処方とは比べていません。"
 
 
+def _instruction_report_lines(previous, rx):
+    """Project X15 complex instruction summaries and unconfirmed reasons with original prescription reference."""
+    before = (previous or {}).get("instructions") or []
+    after = rx.get("instructions") or []
+    if not before and not after:
+        return []
+    report_summary = instruction_diff.summarize_instruction_changes(before, after)["report"]
+    ref = f"処方#{rx['prescription_id']}（処方日 {rx['issued_on']}）"
+    return [f"複雑指示 {ref}：{entry['summary']}" for entry in report_summary["items"]]
+
+
 def _prescription_lines(db, reading, prescription_id, items, skip=()):
     """選んだ処方1件の (前回との違いの行, 一覧の行, 内容を載せたか)。違いを載せるときは、比べた前回の処方も根拠に
     固定する。skip は薬剤師が外した処方で、比べる相手にも同じ日の件数にも入れない。"""
@@ -358,31 +381,40 @@ def _prescription_lines(db, reading, prescription_id, items, skip=()):
     head = f"処方日 {issued_on} の前回との違い"
     if rx["prescription_kind"] == "":
         # 区分が未入力の処方は定期と決め込まない。一覧にも区分が未入力と分かる行を添える。
-        return [head, UNKNOWN_KIND], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, UNKNOWN_KIND, *inst_notes], [*listed[:1], "定期・臨時の区分は未入力です。", *listed[1:]], True
     same_day = _same_day_regulars(db, rx, skip)
     if same_day > 1:
-        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。"],
+        inst_notes = _instruction_report_lines(None, rx)
+        return ([head, f"同じ処方元・同じ処方日の定期の処方が{same_day}件あるため、前回との違いは載せていません。", *inst_notes],
                 listed, True)
     try:
         selection = copying.select_comparison(db, rx, skip=skip)
         changes = copying.diff_lines(rx, selection)
     except directions.UnreadableDirection:
-        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。"], listed, True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, "比べる前回の処方に用法を読めない行があるため、前回との違いは載せていません。", *inst_notes], listed, True
     previous = selection["previous"]
     if previous is None:
+        inst_notes = _instruction_report_lines(None, rx)
+        if inst_notes:
+            changes = [text for text in changes if text != NO_CHANGE] + inst_notes
         return changes, listed, True
     if "prescription_changes" in items:
         reading.pin(PRESCRIPTION, previous["prescription_id"], items=("prescription_changes",))
     before = f"比べる前回の処方（処方日 {previous['issued_on']}）"
     if previous["prescription_kind"] != "regular":
-        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。"], listed, True
+        inst_notes = _instruction_report_lines(None, rx)
+        return [head, f"{before}の定期・臨時の区分が未入力のため、前回との違いは載せていません。", *inst_notes], listed, True
     previous_same_day = _same_day_regulars(db, previous, skip)
     if previous_same_day > 1:
+        inst_notes = _instruction_report_lines(None, rx)
         return [head, f"{before}と同じ処方元・同じ処方日の定期の処方が{previous_same_day}件あるため、"
-                      "どれと比べるかを決められず、前回との違いは載せていません。"], listed, True
+                      "どれと比べるかを決められず、前回との違いは載せていません。", *inst_notes], listed, True
     marks = _mark_changes(previous, rx)
-    if marks:
-        changes = [text for text in changes if text != NO_CHANGE] + marks
+    inst_notes = _instruction_report_lines(previous, rx)
+    if marks or inst_notes:
+        changes = [text for text in changes if text != NO_CHANGE] + marks + inst_notes
     return changes, listed, True
 
 

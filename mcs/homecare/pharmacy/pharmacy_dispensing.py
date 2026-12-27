@@ -9,6 +9,9 @@ import homecare_settings
 from homecare_records import (InvalidFields, calendar_date, clock_time, page, record_id, require_actor,
                               require_same_version, text_field)
 from homecare_store import Conflict, audit, transaction
+import pharmacy_instruction_complex as instruction_complex
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instructions as instruction_rules
 import pharmacy_prescriptions
 from pharmacy_settings import SETTINGS
 from pharmacy_staff import require_pharmacist
@@ -46,14 +49,41 @@ def attach_content_changes(db, rows, id_field, version_field):
         row["content_changed"] = bool(saved and saved != digests.get(row[id_field], saved))
 
 
+def _instruction_blockers(rx):
+    """Return unconfirmed or conflicting complex instructions that must block dispensing progress."""
+    blockers = []
+    for item in rx.get("instructions") or ():
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("kind")
+        status = item.get("status")
+        targets = list(item.get("targets") or ())
+        if kind == "processing" and not instruction_rules.is_processing_confirmed(item):
+            blockers.append({"kind": kind, "reason": "processing_unconfirmed", "targets": targets})
+        elif kind == "narcotic_pca" and not instruction_complex.is_narcotic_pca_confirmed(item):
+            blockers.append({"kind": kind, "reason": "narcotic_pca_unconfirmed", "targets": targets})
+        elif kind in ("continuous_infusion", "injection_mix") and status != "confirmed":
+            blockers.append({"kind": kind, "reason": f"status_{status}", "targets": targets})
+        elif status == "conflict":
+            blockers.append({"kind": kind, "reason": "status_conflict", "targets": targets})
+    return blockers
+
+
 def _state(row, rx):
     order = dict(row)
     digest = content_digest(rx)
+    rx_instructions = rx.get("instructions") or []
+    blocked_reasons = _instruction_blockers(rx)
+    board_summary = instruction_diff.summarize_instruction_changes([], rx_instructions)["dispensing_board"]
+    detail_sections = instruction_diff.required_detail_sections(rx.get("lines") or [], rx_instructions)
     order["current_version"] = rx["version"]
     order["current_digest"] = digest
     order["changed"] = order["content_digest"] not in (None, digest)
     order["stale"] = bool(order["voided"] or order["changed"])
-    order["ready"] = order["status"] == "ready" and not order["stale"]
+    order["blocked_reasons"] = blocked_reasons
+    order["instruction_summary"] = board_summary
+    order["required_detail_sections"] = detail_sections
+    order["ready"] = order["status"] == "ready" and not order["stale"] and not blocked_reasons
     order["started"] = order["assignee"] is not None
     return order
 
@@ -356,6 +386,8 @@ def _advance(db, order, body, ctx):
         raise Conflict("audit_incomplete")
     if order["status"] != "open" or step != current:
         raise ValueError("bad_transition")
+    if order.get("blocked_reasons") and step in ("packaging", "audit", "stapling", "set"):
+        raise Conflict("unconfirmed_instruction")
     if action == "start" and not order["started"]:
         return _append(db, order, actor, step, action, current, "open")
     if action == "not_applicable" and step == "packaging":

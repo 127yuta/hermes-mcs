@@ -12,6 +12,8 @@ import homecare_links
 from homecare_records import InvalidFields, calendar_date, get, require_actor, require_same_version, require_write_target
 from homecare_store import Conflict, audit, in_values, read_snapshot
 import pharmacy_dispensing as dispensing
+import pharmacy_instruction_store as instruction_store
+import pharmacy_instructions as instruction_rules
 import pharmacy_prescriptions as prescriptions
 import pharmacy_read_context as context
 import pharmacy_read_draft as drafts
@@ -164,14 +166,30 @@ def verified_section(db, registry, patient_id, read_id, *, actor, allowed, expec
     return read, _section(read, patient_confirmed=patient_confirmed)
 
 
+def _instruction_lines(rows):
+    """Map dispensing source lines into the minimal line shape required by pharmacy_instructions.clean."""
+    kind_map = {"1": "regular", "2": "prn", "3": "topical", "5": "injection"}
+    return [{"rp_no": row["rp_no"],
+             "line_kind": kind_map.get(drafts.FORMS.get(row["form"], ""), "other"),
+             "one_pack": None, "pack_exclusion": ""}
+            for row in rows]
+
+
+def _clean_instructions(db, patient_id, rows, raw_instructions):
+    if raw_instructions is None:
+        return None
+    return instruction_rules.clean(db, raw_instructions, patient_id, _instruction_lines(rows), [], [])
+
+
 def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_patient_version,
-              read_source_id=None, store=None, patient_confirmed=False):
+              read_source_id=None, store=None, patient_confirmed=False, instructions=None):
     """Retain one verified section. The caller consumes the read only after the outer transaction commits."""
     require_write_target(db, actor, "patient", patient_id)
     require_level("nonclinical_write")
     read, rows = verified_section(db, registry, patient_id, read_id, actor=actor, allowed=allowed,
                                   expected_patient_version=expected_patient_version, store=store, start=True,
                                   patient_confirmed=patient_confirmed)
+    cleaned_instructions = _clean_instructions(db, patient_id, rows, instructions)
     for row in rows:
         row["unknown_reasons"] = json.dumps(row["unknown_reasons"])
     now = time.time()
@@ -183,6 +201,8 @@ def create_tx(db, registry, patient_id, read_id, *, actor, allowed, expected_pat
     db.executemany(f"""
         INSERT INTO pharmacy_dispensing_source_lines(read_source_id,{','.join(_LINE)},line_digest)
         VALUES(?,{','.join('?' * len(_LINE))},?)""", [(source_id, *values.values()) for values in rows])
+    if cleaned_instructions:
+        instruction_store.append_tx(db, "dispensing", source_id, 1, patient_id, actor, cleaned_instructions)
     return _seal_tx(db, source_id, patient_id, 1, "pending", actor, now,
                     reason="patient_confirmed" if patient_confirmed else "held")
 
@@ -267,17 +287,24 @@ def review_version(db, registry, patient_id, read_source_id, *, actor, allowed, 
 
 
 def append_version_tx(db, registry, patient_id, read_source_id, *, actor, allowed, expected_patient_version,
-                      expected_version, state, prescription_id=None, prescription_version=None, pairs=()):
+                      expected_version, state, prescription_id=None, prescription_version=None, pairs=(),
+                      instructions=None):
     """Store a reviewed edition. The lifecycle caller owns the reason, key release/reclaim and retry policy."""
     require_write_target(db, actor, "patient", patient_id)
     header, rx, edges = review_version(db, registry, patient_id, read_source_id, actor=actor, allowed=allowed,
                                        expected_patient_version=expected_patient_version, expected_version=expected_version,
                                        state=state, prescription_id=prescription_id,
                                        prescription_version=prescription_version, pairs=pairs)
-    return _append_tx(db, header, state, actor, rx=rx, edges=edges)
+    cleaned_instructions = None
+    if instructions is not None:
+        source_rows = [dict(row) for row in db.execute(
+            "SELECT rp_no,form FROM pharmacy_dispensing_source_lines WHERE read_source_id=? ORDER BY position",
+            (read_source_id,))]
+        cleaned_instructions = _clean_instructions(db, patient_id, source_rows, instructions)
+    return _append_tx(db, header, state, actor, rx=rx, edges=edges, instructions=cleaned_instructions)
 
 
-def _append_tx(db, header, state, actor, *, rx=None, edges=(), reason=None):
+def _append_tx(db, header, state, actor, *, rx=None, edges=(), reason=None, instructions=None):
     """Seal one validated transition, including a forced recheck after a prescription correction."""
     patient_id, read_source_id = header["patient_id"], header["read_source_id"]
     now, version = time.time(), header["version"] + 1
@@ -289,6 +316,12 @@ def _append_tx(db, header, state, actor, *, rx=None, edges=(), reason=None):
     db.executemany("""INSERT INTO pharmacy_dispensing_source_pairs(read_source_id,version,source_position,
         prescription_position,prescription_line_digest,unmatched_reason) VALUES(?,?,?,?,?,?)""",
                    [(read_source_id, version, *row) for row in edges])
+    if instructions is not None:
+        has_prior = db.execute(
+            "SELECT 1 FROM pharmacy_instruction_versions WHERE owner_kind='dispensing' AND owner_id=? LIMIT 1",
+            (read_source_id,)).fetchone() is not None
+        if instructions or has_prior:
+            instruction_store.append_tx(db, "dispensing", read_source_id, version, patient_id, actor, instructions)
     before = {k: header[k] for k in ("read_source_id", "patient_id", "version", "state")}
     return _seal_tx(db, read_source_id, patient_id, version, state, actor, now, before=before, rx=rx, reason=reason)
 
@@ -313,7 +346,10 @@ def _with_lines(db, headers):
             if line["potency"] is not None:
                 line["potency"] = bool(line["potency"])
             by_id[line.pop("read_source_id")]["lines"].append(line)
-    return list(by_id.values())
+    records = list(by_id.values())
+    if records:
+        instruction_store.attach(db, "dispensing", records)
+    return records
 
 
 def _access(db, patient_id, actor, allowed):
