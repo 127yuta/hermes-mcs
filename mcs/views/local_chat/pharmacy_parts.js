@@ -321,8 +321,24 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     summary.textContent = label;
     if (!valid()) return;
     body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    // Rechecking an original can invalidate the surrounding counts and excerpts as well.
+    const original = async (route, params) => {
+      if (!valid()) throw new Error(WRITE_GUARD_MOVED);
+      try {
+        const data = await api(route, {...params, patient});
+        if (!valid()) throw new Error(WRITE_GUARD_MOVED);
+        return data;
+      } catch (error) {
+        if (valid() && (patientScopeDenied(error) || error?.code === "version_conflict")) {
+          summary.focus();
+          if (patientScopeDenied(error)) panel.refreshActorRead();
+          else await reload();
+        }
+        throw error;
+      }
+    };
     try {
-      const node = await render(reload, valid, summary);
+      const node = await render(reload, valid, summary, original);
       if (valid()) body.replaceChildren(node);
     } catch (error) {
       if (valid()) body.replaceChildren(readProblem(failure, error, reload));

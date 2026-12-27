@@ -14,7 +14,8 @@ async function checkDischargeRead() {
         details: {drug: "合成の旧規格", observed: "合成薬あり", used: "未使用", remaining: "0", unit: "錠"}},
       {root_id: 1, entry_id: 1, version: 1, patient_id: 1, state: "schedule", details: {hospital: "合成病院"}},
     ]};
-    const panel = run("pharmacyDischarge")(1, () => true, data.counts);
+    const panel = run("pharmacyDischarge")(1, () => true, {...data.counts, verify_posts: 2});
+    assert.match(content(panel), /投稿の再照合待ち 2件/);
     assert.match(content(panel), /未解決 1件.*担当未定 1件/);
     assert.deepEqual(h.reads, []);
     h.answers["hc/pharmacy/discharge"] = data;
@@ -22,6 +23,14 @@ async function checkDischargeRead() {
     await panel.ontoggle();
     assert.match(content(panel), /合成の旧規格.*再確認が必要/s);
     assert.match(content(panel), /実際の使い方.*未使用/s);
+    assert.doesNotMatch(content(panel), /投稿の再照合待ち/);
+    h.answers["hc/pharmacy/discharge"] = {patient_id: 1, meetings: [{meeting_id: 3, version: 4, meeting_date: "2026-12-23"}],
+      posts: {state: "ok", items: [{kind: "post", source_id: 8, row_key: 11, source_version: "new",
+        recorded: "2026-12-25T12:00", situation: "合成の資料"}]}};
+    const choices = await run("dischargeSources")(1, {post_stale: true, details: {meeting_id: 3, meeting_version: 2}});
+    assert.equal(choices.defaults.message, "pending");
+    assert.equal(choices.defaults.meeting, "pending");
+    assert.equal(choices.references.get("11:8").source_version, "new");
     panel.open = false;
     await panel.ontoggle();
     assert.doesNotMatch(content(panel), /合成の旧規格/);

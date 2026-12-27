@@ -127,3 +127,63 @@ def test_discharge_migration_reopen_and_rollback(tmp_path):
     db = homecare_store.connect(path, kit.REGISTRY.modules)
     assert len(_read(db, pid)["items"]) == 1
     db.close()
+
+
+def test_conference_and_post_are_version_bound_and_do_not_load_with_sheet(db):
+    from types import SimpleNamespace
+
+    import homecare_meetings
+
+    actor, pid = kit.staff_and_patient(db)
+    with homecare_store.transaction(db):
+        meeting = homecare_meetings.create_tx(db, kit.REGISTRY, pid, {
+            "kind": "core.discharge_conference", "meeting_date": "2026-12-21",
+            "discharge_planned_on": "2026-12-23"}, actor=actor)
+    calls = []
+    binding = "synthetic-edition"
+
+    def posts(patient, pairs, *, full=False):
+        assert patient == pid and pairs in (None, [(11, 7)])
+        calls.append(full)
+        return {"state": "ok", "posts": [dict(project_id=11, message_id=7, binding=binding, content_hash="synthetic",
+                posted_at_ts=1798359000, text="合成の原文" if full else "合成の抜粋")]}
+
+    context = dict(registry=kit.REGISTRY, care_events=SimpleNamespace(patient_posts=posts))
+
+    def save(**values):
+        return pharmacy_api.write(db, "discharge.save", dict(values=dict(patient_id=pid, **values),
+                                  expected_version=0), actor=actor, **context)["record"]
+
+    def read(**params):
+        return pharmacy_api.read(db, "discharge", dict(patient=pid, **params), **context)
+
+    options = read(sources="1")
+    assert options["meetings"][0]["meeting_id"] == meeting["meeting_id"]
+    source = options["posts"]["items"][0]
+    ref = {k: source[k] for k in ("kind", "source_id", "row_key", "source_version")}
+    header = save(hospital="合成病院", meeting_id=meeting["meeting_id"], meeting_version=meeting["version"], post=ref)
+    line = dict(transition_id=header["root_id"], transition_version=1, state="excluded", reason="合成対象外", drug="合成薬")
+    save(**line)
+    calls.clear()
+    assert pharmacy_previsit.sheet(db, pid)["discharge"] == {"pending": 0, "unassigned": 0, "verify_posts": 1}
+    assert not calls
+    assert read()["counts"]["pending"] == 0
+    assert read(post=header["root_id"], version=1)["text"] == "合成の原文"
+    binding = "synthetic-correction"
+    revised = read()
+    assert revised["counts"]["pending"] == 1
+    assert "post" not in revised["items"][-1]["details"]
+    with pytest.raises(homecare_store.Conflict):
+        save(**line)
+    with pytest.raises(homecare_store.Conflict):
+        read(post=header["root_id"], version=1)
+    binding = "synthetic-edition"
+    with homecare_store.transaction(db):
+        homecare_meetings.update_tx(db, kit.REGISTRY, meeting["meeting_id"], {"discharge_planned_on": "2026-12-27"},
+                                    expected_version=meeting["version"], actor=actor)
+    assert read()["counts"]["pending"] == discharge.counts(db, pid)["pending"] == 1
+    with pytest.raises(homecare_store.Conflict):
+        save(**line)
+    with pytest.raises(ValueError, match="actor_required"):
+        pharmacy_api.write(db, "discharge.save", dict(values=dict(patient_id=pid, hospital="合成病院"),
+                           expected_version=0), actor=actor, staff_id=actor + 1, **context)

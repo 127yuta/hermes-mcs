@@ -134,7 +134,7 @@ function symptomPlot(data, rows, key) {
 
 function pharmacySymptoms(patient, current) {
   let period = {}, drug = "", day = "", same = careScopeGuard();
-  return pharmacyReadPanel(patient, "症状と頓用", async (reload, valid, summary) => {
+  return pharmacyReadPanel(patient, "症状と頓用", async (reload, valid, summary, readOriginal) => {
     if (!same()) {period = {}; drug = day = ""; same = careScopeGuard();}
     const query = {patient, ...period}, data = await api("hc/pharmacy/symptoms", query);
     if (!valid() || data.patient_id !== patient || !data.timeline || !Array.isArray(data.items) ||
@@ -143,19 +143,9 @@ function pharmacySymptoms(patient, current) {
     period = {from: data.from, to: data.to};
     const box = el("section", null, "previsit-lines symptom-comparison"), result = el("div", null, "previsit-lines");
     const original = async row => {
-      if (!valid()) return null;
-      try {
-        const value = await api("hc/pharmacy/symptoms", {patient, ...period, detail: row.reference});
-        if (!valid() || value.patient_id !== patient || value.reference !== row.reference) return null;
-        return el("p", value.text || "用法を読み取れません");
-      } catch (error) {
-        if (valid() && (patientScopeDenied(error) || error.code === "version_conflict")) {
-          summary.focus();
-          if (patientScopeDenied(error)) summary.parentNode.refreshActorRead();
-          else await reload();
-        }
-        throw error;
-      }
+      const value = await readOriginal("hc/pharmacy/symptoms", {...period, detail: row.reference});
+      if (!valid() || value.patient_id !== patient || value.reference !== row.reference) return null;
+      return el("p", value.text || "用法を読み取れません");
     };
     const drugs = new Map(data.timeline.rows.map(r => [r.key, r.name]));
     for (const r of data.items) if (r.drug_key && !drugs.has(r.drug_key)) drugs.set(r.drug_key, r.drug_name);
