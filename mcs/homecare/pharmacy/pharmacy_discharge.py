@@ -21,7 +21,11 @@ _CURRENT = """NOT EXISTS (SELECT 1 FROM pharmacy_discharge_entries newer WHERE n
 _JOINS = """
  FROM pharmacy_discharge_entries e
  LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=e.prescription_id AND p.patient_id=e.patient_id
+ LEFT JOIN pharmacy_discharge_entries origin ON origin.entry_id=(
+    SELECT first.entry_id FROM pharmacy_discharge_entries first
+    WHERE first.patient_id=e.patient_id AND first.inquiry_id=e.inquiry_id ORDER BY first.entry_id LIMIT 1)
  LEFT JOIN pharmacy_inquiries i ON i.inquiry_id=e.inquiry_id AND i.patient_id=e.patient_id
+    AND origin.transition_id=e.transition_id AND coalesce(origin.original_id,origin.entry_id)=coalesce(e.original_id,e.entry_id)
  LEFT JOIN staff s ON s.staff_id=e.owner_id
  LEFT JOIN pharmacy_discharge_entries h ON h.entry_id=CASE
    WHEN e.transition_id IS NULL THEN e.entry_id WHEN e.transition_version=1 THEN e.transition_id
@@ -78,6 +82,7 @@ def _rows(db, patient_id, *, history=None):
         "coalesce(e.original_id,e.entry_id)=?", (patient_id, history))
     rows = db.execute(f"""
         SELECT e.*,coalesce(e.original_id,e.entry_id) AS root_id,{_STALE} AS stale,
+               e.inquiry_id IS NOT NULL AND i.inquiry_id IS NULL AS inquiry_mismatch,
                i.status AS inquiry_status,CASE WHEN i.version=e.inquiry_version THEN i.answer END AS inquiry_answer,
                coalesce(json_extract(e.details,'$.inquiry_target'),
                         CASE WHEN i.version=e.inquiry_version THEN i.to_whom END) AS inquiry_target,
@@ -119,7 +124,12 @@ def read(db, params, ctx):
             WHERE patient_id=? AND transition_id<>? AND json_extract(details,'$.observation_id') IS NOT NULL
             UNION SELECT o.observation_id FROM pharmacy_home_observations o JOIN linked ON o.supersedes=linked.id
             WHERE o.patient_id=?) SELECT id FROM linked""", (patient, root, patient))}
-        return {"patient_id": patient, "items": [r for r in observations.history(db, patient)
+        owners = [dict(row) for row in db.execute("""
+            SELECT inquiry_id,transition_id,coalesce(original_id,entry_id) AS root_id
+            FROM pharmacy_discharge_entries WHERE entry_id IN (
+                SELECT min(entry_id) FROM pharmacy_discharge_entries
+                WHERE patient_id=? AND inquiry_id IS NOT NULL GROUP BY inquiry_id)""", (patient,))]
+        return {"patient_id": patient, "inquiry_owners": owners, "items": [r for r in observations.history(db, patient)
                 if not r["stale"] and r["observation_id"] not in taken]}
     if params.get("sources") == "1":
         meetings = [dict(r) for r in db.execute("""
@@ -263,6 +273,13 @@ def _line(db, patient, values, links, previous, actor, registry, bad):
         inquiry = db.execute("""SELECT version,answer,answered_at,to_whom FROM pharmacy_inquiries
             WHERE patient_id=? AND inquiry_id=? AND status!='withdrawn'""", (patient, links["inquiry_id"])).fetchone()
         if not inquiry or inquiry["version"] != links["inquiry_version"]:
+            raise Conflict("version_conflict")
+        # The first link, including a retired version of that line, owns subsequent replies.
+        origin = db.execute("""SELECT transition_id,coalesce(original_id,entry_id) AS root_id
+            FROM pharmacy_discharge_entries WHERE patient_id=? AND inquiry_id=? ORDER BY entry_id LIMIT 1""",
+                            (patient, links["inquiry_id"])).fetchone()
+        if origin and (origin["transition_id"] != values["transition_id"] or not previous
+                       or origin["root_id"] != (previous["original_id"] or previous["entry_id"])):
             raise Conflict("version_conflict")
         # A later reply invalidates the version but must not erase the recipient of the original inquiry.
         data["inquiry_target"] = inquiry["to_whom"]

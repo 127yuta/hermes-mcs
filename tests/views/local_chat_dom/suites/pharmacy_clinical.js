@@ -46,6 +46,22 @@ async function checkDischargeRead() {
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
+async function checkDischargeInquiryOwner() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    h.answers["hc/pharmacy/prescriptions"] = {items: []};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{patient_id: 1, inquiry_id: 7, version: 3,
+      status: "sent", target_drug: "合成薬", answer: "元の退院の回答"}]};
+    h.answers["hc/pharmacy/discharge"] = {patient_id: 1, items: [], inquiry_owners: [{inquiry_id: 7, transition_id: 1, root_id: 2}]};
+    for (const [header, line, allowed] of [[1, 2, true], [1, 3, false], [4, 5, false]]) {
+      const choices = await run("dischargeChoices")(1, {root_id: line, details: {}}, {root_id: header, version: 1});
+      const list = choices.spec.find(([key]) => key === "inquiry")[3];
+      assert.equal(Object.hasOwn(list, "7:3"), allowed);
+    }
+    assert.deepEqual(h.posts, []);
+  } finally {h.restore();}
+}
+
 async function checkSymptoms() {
   const h = rxWorkspaceHarness({pharmacist: true});
   try {
@@ -152,5 +168,6 @@ module.exports = [
   whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),
+  whenPharmacy(collected("929 discharge inquiry owner", checkDischargeInquiryOwner)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
 ];

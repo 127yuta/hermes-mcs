@@ -38,7 +38,8 @@ function dischargeFacts(row) {
   if (row.post_stale) pairs.push(["根拠の投稿", "元の版を確認できません。選び直してください。"]);
   if (row.prescription_id) pairs.push(["処方の根拠", `処方 ${row.prescription_id} ・ ${row.position}行目 ・ 第${row.prescription_version}版`]);
   if (row.inquiry_id) pairs.push(["照会の根拠", `照会 ${row.inquiry_id} ・ 第${row.inquiry_version}版`],
-    ["照会先", row.inquiry_target], ["照会の回答", row.inquiry_version !== row.current_inquiry_version ? "照会の版が変わりました" : row.inquiry_answer || "回答の記録なし"]);
+    ["照会先", row.inquiry_target], ["照会の回答", row.inquiry_mismatch ? "別の退院記録や薬との対応を確認してください。" :
+      row.inquiry_version !== row.current_inquiry_version ? "照会の版が変わりました" : row.inquiry_answer || "回答の記録なし"]);
   pairs.push(["次の担当", staffLabel(row.owner_id)], ["再確認日", row.due_on],
     ["記録者", `${staffLabel(row.actor_staff_id)} ・ ${fmt(row.created_at)} ・ 第${row.version}版`]);
   if (!row.transition_id) return kv(pairs);
@@ -78,17 +79,23 @@ async function dischargeSources(patient, entry) {
 }
 
 async function dischargeChoices(patient, entry, header) {
+  const blocked = new Set();
   const [rx, inquiries, observations] = await Promise.all([
     rxPaperChoices(patient, false, (choices, item) => {
       for (const line of item.lines) choices[[item.prescription_id, item.version, line.position].join(":")] =
         [pharmacyRxLabel(item, line.position), line.drug_name, line.route, line.usage, line.started_on, line.ended_on, "第" + item.version + "版"].filter(Boolean).join(" ・ ");
     }),
     rxPagedChoices(patient, "hc/pharmacy/inquiries", (choices, item) => {
-      if (item.status !== "withdrawn") inquiriesChoice(choices, item);
+      if (item.status !== "withdrawn" && !blocked.has(item.inquiry_id)) inquiriesChoice(choices, item);
     }),
     api("hc/pharmacy/discharge", {patient, observations: header.root_id, version: header.version}),
   ]);
   if (observations.patient_id !== patient || observations.items.some(r => r.patient_id !== patient)) throw new Error(WRITE_GUARD_MOVED);
+  // Filter the first page fetched in parallel as well as later pages loaded on demand.
+  for (const owner of observations.inquiry_owners) {
+    if (owner.transition_id !== header.root_id || owner.root_id !== entry?.root_id) blocked.add(owner.inquiry_id);
+  }
+  for (const key of Object.keys(inquiries)) if (blocked.has(Number(key.split(":")[0]))) delete inquiries[key];
   const home = {"": "この退院記録で個別に入力"};
   for (const r of observations.items) home[r.observation_id + ":" + r.version] = [homeObservationText(r),
     r.targets.map(homeTargetText).join(" ／ "), "観察 " + r.observation_id].join(" ・ ");
