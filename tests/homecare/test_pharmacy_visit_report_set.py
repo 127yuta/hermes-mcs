@@ -40,6 +40,10 @@ def both(world):
             {"organization_id": world.manager, "contact_id": contact_of(world, world.manager), "relation": "caremanager"}]
 
 
+def transfer(recipient, shown):
+    return dict(recipient, retarget={key: shown[key] for key in ("document_id", "version")})
+
+
 def done_record(world, **visit):
     record = world.record(world.visit(**visit))
     return record
@@ -203,7 +207,8 @@ def test_a_successor_in_the_same_office_takes_over_the_draft(world):
     shown = report_set.materials(world.db, REGISTRY, record["record_id"], today=TODAY)
     manager = next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
     assert manager["document"]["retarget"] and not manager["former"]
-    again = prepare(world, record)  # both() は今の結びつきの後任を宛先にする
+    doctor, successor = both(world)
+    again = prepare(world, record, [doctor, transfer(successor, manager["document"])])
     assert states(again)["caremanager"] == "regenerated" and count(world) == 2
     assert document_of(again, "caremanager") == document_of(first, "caremanager")
     assert documents.row(world.db, document_of(again, "caremanager"))["recipient_contact_id"] == newer
@@ -497,6 +502,47 @@ def write(world, op, body, *, allowed=None, context=None):
                               allowed=allowed, actor_context=context)["record"]
 
 
+def test_retarget_requires_the_displayed_draft_even_when_a_second_writer_edits_it(world, monkeypatch):
+    monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
+    record = done_record(world)
+    prepare(world, record, recipients=both(world)[1:])
+    former = contact_of(world, world.manager)
+    successor = succeed(world, world.manager)
+    op = "pharmacy/visit-report.prepare"
+    request = request_for(world, record)
+    doctor, manager = request["recipients"]
+
+    def displayed():
+        data = homecare_api.read(world.db, "pharmacy/visit-report-materials",
+                                 {"record_id": record["record_id"]}, registry=REGISTRY)
+        return next(e["document"] for e in data["recipients"] if e["relation"] == "caremanager")
+
+    old = displayed()
+    did = old["document_id"]
+    second = homecare_records.create(world.db, "staff", {"name": "合成 交代", "qualifications": ["pharmacy.pharmacist"]},
+                                     actor=world.pharmacist, registry=REGISTRY)["staff_id"]
+    with homecare_store.transaction(world.db):
+        documents.save_draft_tx(world.db, REGISTRY, did, {"key_message": "合成の変更後の文"},
+                                expected_version=old["version"], actor=second)
+    latest = displayed()
+    assert latest["version"] > old["version"] and latest["key_message"] == "合成の変更後の文"
+    before = versions(world)
+    for selected in (manager, transfer(manager, old), transfer(manager, dict(latest, document_id=did + 1))):
+        with pytest.raises(Conflict, match="version_conflict"):
+            write(world, op, dict(request, recipients=[doctor, selected]))
+        assert count(world) == 1 and versions(world) == before
+        assert documents.row(world.db, did)["recipient_contact_id"] == former
+    invalid = transfer(manager, dict(latest, version=True))
+    with pytest.raises(homecare_records.InvalidFields):
+        write(world, op, dict(request, recipients=[invalid]))
+    reviewed = dict(request, recipients=[doctor, transfer(manager, latest)])
+    assert states(write(world, op, reviewed)) == {"physician": "created", "caremanager": "regenerated"}
+    assert documents.row(world.db, did)["recipient_contact_id"] == successor
+    assert displayed()["key_message"] == "合成の変更後の文"
+    with pytest.raises(Conflict, match="version_conflict"):
+        write(world, op, reviewed)
+
+
 def test_switch_only_controls_new_drafts(world, monkeypatch):
     monkeypatch.setattr(report_set.visits, "site_today", lambda: TODAY)
     setting = "pharmacy.report.document_form"
@@ -681,13 +727,14 @@ def test_a_quote_for_a_former_contact_must_be_removed_before_retargeting(db, mon
     assert old["document"]["remove_references_first"] and not old["selected"]
     assert not old["document"].get("retarget") and not old["document"]["key_message"]
     with pytest.raises(Conflict, match="version_conflict"):
-        prepare(world, record)
+        prepare(world, record, recipients=[transfer(both(world)[1], old["document"])])
     assert documents.row(db, key)["recipient_contact_id"] != successor
     assert states(prepare(world, record, recipients=both(world)[:1])) == {"physician": "kept"}
     with homecare_store.transaction(db):
         documents.save_draft_tx(db, REGISTRY, key, {"key_message": ""}, expected_version=current["version"],
                                 actor=actor, removed_hearing_uses=[selected["use_id"]])
     assert manager()["document"]["retarget"]
-    assert states(prepare(world, record, recipients=both(world)[1:])) == {"caremanager": "regenerated"}
+    updated = transfer(both(world)[1], manager()["document"])
+    assert states(prepare(world, record, recipients=[updated])) == {"caremanager": "regenerated"}
     assert documents.row(db, key)["recipient_contact_id"] == successor
     assert not world.get(current)["values"].get("key_message")

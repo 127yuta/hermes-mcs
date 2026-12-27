@@ -181,23 +181,30 @@ def _prep_changes(db, patient_id, previous, visit_date):
 
 
 def _clean_recipients(recipients):
-    """[{organization_id, contact_id, relation}]。関係は主治医とケアマネジャーだけで、同じ関係は1件。"""
+    """同一の関係は1件。前任者の下書きを使うときは材料に表示した文書番号と版を受け取る。"""
     if not isinstance(recipients, list) or not recipients or len(recipients) > len(RELATIONS):
         raise records.InvalidFields(["recipients"])
-    cleaned = []
+    cleaned, transfers = [], {}
     for entry in recipients:
-        if (not isinstance(entry, dict) or set(entry) - {"organization_id", "contact_id", "relation"}
+        if (not isinstance(entry, dict) or set(entry) - {"organization_id", "contact_id", "relation", "retarget"}
                 or entry.get("relation") not in RELATIONS
                 or type(entry.get("organization_id")) is not int or entry["organization_id"] < 1
                 or entry.get("contact_id") is not None and (type(entry["contact_id"]) is not int or entry["contact_id"] < 1)):
             raise records.InvalidFields(["recipients"])
-        cleaned.append(Recipient(entry["organization_id"], entry.get("contact_id"), entry["relation"]))
+        recipient = Recipient(entry["organization_id"], entry.get("contact_id"), entry["relation"])
+        cleaned.append(recipient)
+        if "retarget" in entry:
+            expected = entry["retarget"]
+            if (not isinstance(expected, dict) or set(expected) != {"document_id", "version"}
+                    or any(type(n) is not int or not 0 < n < 2**63 for n in expected.values())):
+                raise records.InvalidFields(["recipients"])
+            transfers[recipient] = expected
     if len({recipient.relation for recipient in cleaned}) != len(cleaned):
         raise records.InvalidFields(["recipients"])
-    return cleaned
+    return cleaned, transfers
 
 
-def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expected_visit_version, seen_old_reports,
+def _open_tx(db, registry, record_id, wanted, transfers, *, expected_record_version, expected_visit_version, seen_old_reports,
              key_message, actor, allowed, today):
     """1つの transaction で範囲・版・状態を確かめ、宛先ごとの文書を見つけるか開く。どれか1つでも合わなければ、
     1件も開かない。旧い様式の報告を見たと示されていなければ開かず、その報告を返す。
@@ -234,11 +241,16 @@ def _open_tx(db, registry, record_id, wanted, *, expected_record_version, expect
     for recipient, request in zip(wanted, requests):
         current, draft, _former_rows = _existing(db, record, visit["visit_id"], recipient.organization_id,
                                                  recipient.relation, recipient.contact_id)
+        expected = transfers.get(recipient)
+        if (draft is None) != (expected is None):
+            raise Conflict("version_conflict")
         if current is not None:
             opened.append((recipient, current["document_id"], False))
         elif draft is not None:  # 前の担当あての下書きは、宛先を今の担当者に替えて使う
+            if draft["document_id"] != expected["document_id"]:
+                raise Conflict("version_conflict")
             lifecycle.retarget_draft_tx(db, registry, draft["document_id"], recipient.contact_id,
-                                        expected_version=draft["version"], actor=actor, allowed=allowed, today=today)
+                                        expected_version=expected["version"], actor=actor, allowed=allowed, today=today)
             opened.append((recipient, draft["document_id"], False))
         else:
             made = documents.open_draft_tx(db, registry, request, actor=actor, allowed=allowed, today=today)
@@ -271,14 +283,15 @@ def prepare(db, registry, record_id, *, expected_record_version, expected_visit_
     宛先ごとに created・regenerated・kept・failed（符号つき）を返し、1件の失敗でほかを取り消さない。
     記録の変更で着手しなかった宛先には attempted=False を付ける。再試行は失敗・未着手の分だけが続く。生成は transaction の中では動かないので、呼出し側は transaction を
     開かずに呼ぶ。"""
-    wanted = _clean_recipients(recipients)
+    wanted, transfers = _clean_recipients(recipients)
     if not isinstance(seen_old_reports, (list, tuple)) or any(type(item) is not int for item in seen_old_reports):
         raise records.InvalidFields(["seen_old_reports"])
     if not isinstance(key_message, str) or len(key_message) > visit_report.KEY_MESSAGE_LIMIT:
         raise records.InvalidFields(["key_message"])
     today = today or visits.site_today()
     with homecare_store.transaction(db):
-        old, opened = _open_tx(db, registry, record_id, wanted, expected_record_version=expected_record_version,
+        old, opened = _open_tx(db, registry, record_id, wanted, transfers,
+                               expected_record_version=expected_record_version,
                                expected_visit_version=expected_visit_version, seen_old_reports=seen_old_reports,
                                key_message=key_message if key_message.strip() else "", actor=actor, allowed=allowed, today=today)
     results, stale = [], False

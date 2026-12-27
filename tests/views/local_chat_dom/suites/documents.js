@@ -3719,6 +3719,31 @@ async function checkVisitReportLinkedContextAndRetarget() {
   await withReportMaker(async h => {
     const [doctor, manager] = h.materials.recipients;
     doctor.old_reports = [];
+    Object.assign(manager, {selected: true, former: []});
+    manager.document.retarget = true;
+    const box = await maker(h);
+    assert.match(content(box), /文書 15・第2版/);
+    manager.document.version++;
+    manager.document.key_message = "合成の変更後の文";
+    h.write = () => {throw Object.assign(new Error("合成の競合"), {code: "version_conflict"});};
+    await reportForm(box).onsubmit({preventDefault() {}});
+    await settle();
+    const [, transfer] = h.posts[0][1].recipients;
+    assert.deepEqual(transfer.retarget, {document_id: 15, version: 2});
+    assert.equal(h.posts[0][1].recipients[0].retarget, undefined);
+    assert.deepEqual(boxes(box).map(input => input.checked), [true, false]);
+    assert.match(content(box), /選び直してください/);
+    assert.match(content(box), /文書 15・第3版/);
+    assert.match(content(box), /合成の変更後の文/);
+    boxes(box)[1].checked = true;
+    h.write = async (_, body) => madeAnswer(body);
+    await reportForm(box).onsubmit({preventDefault() {}});
+    assert.deepEqual(h.posts[1][1].recipients[1].retarget, {document_id: 15, version: 3});
+    box.remove();
+  });
+  await withReportMaker(async h => {
+    const [doctor, manager] = h.materials.recipients;
+    doctor.old_reports = [];
     manager.former = [];
     manager.document.remove_references_first = true;
     manager.selected = true; // even a restored selection must not copy quotations to the successor

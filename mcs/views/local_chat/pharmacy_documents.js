@@ -291,7 +291,8 @@ function visitReportRecipient(entry, index, openFormer) {
     return {item, box, entry, open};
   }
   if (held) {
-    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。` + (held.retarget ?
+    const edition = held.retarget ? `・第${held.version}版` : "";
+    item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}${edition}）。` + (held.retarget ?
       "選ぶと、前の担当あての下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" : held.status === "draft" ?
       "この下書きを使います。人が書いた欄（「一番伝えたいこと」を含む）は変えません。" : "この文書には触れません。"), "hc-quiet"));
     if (held.key_message) item.append(el("p", `先頭の文　${held.key_message}`, "visit-report-key-held"));
@@ -435,7 +436,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
   const recipients = (materials.recipients || []).map((entry, index) => visitReportRecipient(entry, index, openFormer));
   const available = recipients.filter(row => !row.open);
   const set = el("fieldset", null, "hc-group visit-report-recipients", el("legend", "宛先"));
-  const reason = kept ? "事業所・担当者・関係が同じ宛先だけ、前回の選択を引き継ぎました。宛先を確認してください。" :
+  const reason = kept ? "宛先や引き継ぐ下書きが変わった場合は、選択を外しています。宛先を確認してください。" :
     recipients.some(row => row.open) ? (available.length ? "ほかの宛先は先に作成できます。" : "") :
     VISIT_REPORT_REASONS[materials.selection_reason];
   if (reason) set.append(el("p", reason, "hc-quiet"));
@@ -458,17 +459,20 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
+  // Reusing a selection may transfer handwritten notes. Bind it to the draft actually shown.
+  const choiceKey = ({entry}) => entry.document?.retarget ?
+    JSON.stringify([documentRecipientKey(entry), entry.document.document_id, entry.document.version]) : documentRecipientKey(entry);
   if (canDraft && materials.record) bindEditorDraft(form, ["visitReport", patientId, visit.visit_id, visit.version, visit.visit_date,
-    materials.record.record_id, materials.record.version, available.map(({entry}) => documentRecipientKey(entry))]);
+    materials.record.record_id, materials.record.version, available.map(choiceKey)]);
   if (kept) {
     key.value = kept.message;
-    for (const {entry, box} of available) box.checked = kept.selected.has(documentRecipientKey(entry));
+    for (const row of available) row.box.checked = kept.selected.has(choiceKey(row));
     reset.compare();
   }
   const selected = () => available.filter(row => row.box.checked);
   const retry = (notice, failed) => reread({notice, kept: {message: key.value,
     selected: new Set(selected().filter(({entry}) => !failed || failed.some(row =>
-      row.relation === entry.relation && row.organization_id === entry.organization_id)).map(({entry}) => documentRecipientKey(entry)))}});
+      row.relation === entry.relation && row.organization_id === entry.organization_id)).map(choiceKey))}});
   form.onsubmit = async event => {
     event.preventDefault();
     if (!form.isConnected || make.disabled || !form.contains(make)) return;
@@ -488,7 +492,9 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
     const body = {record_id: materials.record.record_id, expected_record_version: materials.record.version,
       expected_visit_version: visit.version, key_message: text,
       recipients: chosen.map(({entry}) => ({organization_id: entry.organization_id, contact_id: entry.contact_id ?? null,
-        relation: entry.relation})),
+        relation: entry.relation, ...(entry.document?.retarget ? {
+          retarget: {document_id: entry.document.document_id, version: entry.document.version}
+        } : {})})),
       seen_old_reports: chosen.flatMap(({entry}) => (entry.old_reports || []).map(report => report.report_id))};
     make.disabled = true; form.inert = true;
     form.setAttribute("aria-busy", "true");
@@ -512,7 +518,9 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
     if (error) {
       if (["version_conflict", "unlinked_recipient"].includes(error.code)) {
         reset();
-        retry(visitReportProblem(error.code));
+        retry(error.code === "version_conflict" && body.recipients.some(row => row.retarget) ?
+          "訪問・記録・下書きのいずれかが変わりました。引き継ぐ文と宛先を確認し、選び直してください。" :
+          visitReportProblem(error.code));
         return;
       }
       reset.compare();
