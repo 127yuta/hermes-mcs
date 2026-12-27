@@ -2163,6 +2163,9 @@ function notifEnabled() {
   return Boolean(hc.enabled && hc.actor && !hc.readOnly && (typeof closingSession === "undefined" || !closingSession));
 }
 // A shortcut belongs to the operator and scope that produced it, even while the destination reloads.
+function canDraftClinical() {
+  return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
+}
 function careScopeGuard() {
   const {actor} = hc, range = careRangeGuard();
   return () => hc.actor === actor && range();

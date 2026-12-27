@@ -411,9 +411,6 @@ function canWriteNonclinical() {
 function canConfirmClinical() {
   return !hc.readOnly && hc.meta?.write_level === "clinical_confirm";
 }
-function canDraftClinical() {
-  return !hc.readOnly && ["clinical_draft", "clinical_confirm"].includes(hc.meta?.write_level);
-}
 // A change that asks for one of these qualifications needs a signed-in session as well.
 function canWriteQualified(needed) {
   if (!needed?.length) return canWriteNonclinical();

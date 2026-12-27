@@ -124,10 +124,10 @@ function draftFields(form) {
 const draftValue = field => field.type === "checkbox" ? field.checked : field.value;
 function draftFieldSignature(field) {
   return [field.tagName, field.type, field.name, field.type === "checkbox" && field.value, field.getAttribute("aria-label"), field.placeholder,
-    field.closest("label")?.querySelector("span")?.textContent, field.options && [...field.options].map(o => [o.value, o.disabled])];
+    field.name ? null : field.closest("label")?.firstChild?.textContent, field.options && [...field.options].map(o => [o.value, o.disabled])];
 }
 async function draftDigest(value) {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return [...new Uint8Array(bytes)].map(n => n.toString(16).padStart(2, "0")).join("");
 }
 function clearEditorDraft(form) {
@@ -169,7 +169,8 @@ function bindEditorDraft(form, identity) {
     if (!fields.length) return;
     const initial = fields.map(draftValue);
     const signature = JSON.stringify(fields.map(draftFieldSignature));
-    const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature, initial]));
+    const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature,
+      initial.map((v, i) => fields[i].hasAttribute("data-draft-clock") ? null : v)]));
     const sameOwner = () => allowed() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf;
     const structure = () => {
       const now = draftFields(form);
@@ -188,7 +189,7 @@ function bindEditorDraft(form, identity) {
     function restored(value, choose) {
       let entries;
       try {entries = JSON.parse(value);} catch {entries = null;}
-      const applicable = () => sameOwner() && form.isConnected && !composing && structure() &&
+      const applicable = () => sameOwner() && form.isConnected && structure() &&
         Array.isArray(entries) && entries.length && entries.every(pair => {
           if (!Array.isArray(pair) || pair.length !== 2) return false;
           const [i, text] = pair, field = fields[i];
@@ -199,6 +200,7 @@ function bindEditorDraft(form, identity) {
       const restore = el("button", "下書きを復元", "text-button", {type: "button"});
       const discard = el("button", "前の下書きを破棄", "text-button", {type: "button"});
       restore.onclick = () => {
+        if (composing) return;
         if (!applicable() || changes().length) {
           display("入力や項目が変わったため復元を止めました。現在の入力を残せます。", discard);
           return;
