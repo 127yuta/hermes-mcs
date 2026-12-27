@@ -33,8 +33,8 @@ OPS = DOCUMENT_OUTPUTS | frozenset({
 
 
 def uses_key(op, body):
-    """Bulk calls always need a receipt, including when a client forgets its key."""
-    return op == "contact.topics" or op in OPS and body.get("request_key") is not None
+    """True when this op accepts a request receipt and the caller supplied one."""
+    return op in OPS and body.get("request_key") is not None
 
 
 def _digest(op, body, staff_id):

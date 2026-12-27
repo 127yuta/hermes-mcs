@@ -256,6 +256,8 @@ def _prepare(db, ctx, patient, common, entries):
 
 def write(db, body, op, ctx):
     """The caller's required request receipt and all contacts share one transaction."""
+    if not getattr(ctx, "used_receipt", False):
+        raise records.InvalidFields(["request_key"])
     actor = body.get("actor")
     if records.unknown_fields(body, ("actor", "patient", "common", "topics")):
         raise records.InvalidFields(["topics"])

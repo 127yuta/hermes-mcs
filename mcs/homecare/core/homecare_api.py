@@ -1802,11 +1802,13 @@ def write(db, op, body, *, registry, allowed, mcs_patients=_empty_list, route_se
     level = launch_level(db, registry, actor_context)
     spec = WRITES.get(op)
     if spec is not None:
+        used_receipt = homecare_write_requests.uses_key(op, body)
         ctx = homecare_registry.context(registry=registry, allowed=allowed, mcs_patients=mcs_patients,
                                         map_downloads=map_downloads, inference_runs=inference_runs,
                                         route_settings=route_settings, followup_items=followup_items,
                                         actor_context=actor_context, room_posts=room_posts, sheet_reader=sheet_reader,
-                                        professional_posts=professional_posts, care_events=care_events)
+                                        professional_posts=professional_posts, care_events=care_events,
+                                        used_receipt=used_receipt)
 
         scoped = allowed is not None and op not in _LINK_WRITES
 

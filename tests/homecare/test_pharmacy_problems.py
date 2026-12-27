@@ -341,7 +341,8 @@ def test_migration_rollback_restore_and_counts(tmp_path):
         actor, patient = kit.staff_and_patient(db)
         _visit(db, actor, patient)
         historical(db, {"patient_id": patient, "issued_on": "2026-01-01",
-                        "institution": "合成医院", "lines": [line(days=7)]}, actor=actor)
+                        "institution": "合成医院",
+                        "lines": [{"drug_name": "合成薬A錠5mg", "days": 7, "line_kind": "regular"}]}, actor=actor)
     backup = path.read_bytes()
     with pytest.raises(sqlite3.OperationalError, match="missing_problem_table"):
         homecare_store.connect(path, (core, broken))
