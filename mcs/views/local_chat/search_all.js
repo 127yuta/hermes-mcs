@@ -283,8 +283,10 @@ async function focusRegisterHit(section, record, current) {
     if (!active()) return;
     matches = section.querySelectorAll(selector);
   }
-  const hit = matches.length === 1 && (!record.workTarget?.visit || !matches[0].matchesWorkTarget ||
-    matches[0].matchesWorkTarget(record.workTarget)) ? matches[0] : null;
+  const candidate = matches.length === 1 ? matches[0] : null;
+  const work = record.workTarget;
+  const needsMatch = work?.documentKind || (work?.visit && candidate?.matchesWorkTarget);
+  const hit = needsMatch && !candidate?.matchesWorkTarget?.(work) ? null : candidate;
   const missing = unavailable ? "以前の記録を読み込めませんでした。" : record.caption ?
     record.caption + "を現在の一覧で確認できませんでした。" : "この一覧で検索した記録を特定できませんでした。";
   const target = hit?.matches("details") ? hit.querySelector("summary") :
