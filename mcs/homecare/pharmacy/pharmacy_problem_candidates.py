@@ -28,7 +28,7 @@ def _references(db, problem):
     links = db.execute(
         "SELECT link_id,kind,source_id,row_key,source_version FROM pharmacy_problem_links "
         "WHERE problem_id=? AND removed_at IS NULL", (problem["problem_id"],))
-    return {(l["kind"], l["source_id"], l["row_key"]): l for l in links}
+    return {(link["kind"], link["source_id"], link["row_key"]): link for link in links}
 
 
 def _reasons(db, problem, kind, sources):
