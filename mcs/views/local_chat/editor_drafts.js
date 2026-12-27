@@ -352,9 +352,9 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       return result.data;
     };
     let refreshChoice;
-    // A late default only affects the recovery choice. Keep ordinary autosave and the key's baseline unchanged.
+    // Use the same explicit-edit rule for recovery, replacement and every subsequent save.
     const changes = () => fields.flatMap((f, i) => {
-      const changed = refreshChoice && f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
+      const changed = f.draftChanged ? f.draftChanged() : draftValue(f) !== initial[i];
       return changed && !f.matches(":disabled") ? [[i, draftValue(f)]] : [];
     });
     const incomplete = () => fields.some(f => f.validity?.badInput || f.draftInvalid?.());
