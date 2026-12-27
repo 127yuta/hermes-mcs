@@ -549,7 +549,7 @@ def skip_tx(db, visit_id, reason, *, actor):
 
 # ---- 元のお知らせ ----
 
-def _settled_by_ledger(db, registry, rows, today):
+def _settled_by_ledger(db, registry, rows, today, *, unavailable=None):
     """The matters among ``rows`` whose notice is gone because the ledger changed.
 
     A notice may also stop showing because a rule only speaks for some days, or because the office changed a setting
@@ -567,7 +567,10 @@ def _settled_by_ledger(db, registry, rows, today):
     def keys(day):
         failed = []
         found = homecare_notices.standing_ids(db, registry, day, {row["notice_key"] for row in rows}, unavailable=failed)
-        return found, {problem["module"] for problem in failed}
+        failures = {problem["module"] for problem in failed}
+        if unavailable is not None:
+            unavailable.update(failures)
+        return found, failures
 
     unreadable, switched_off = set(), set()
     for module in registry.modules:
@@ -579,6 +582,10 @@ def _settled_by_ledger(db, registry, rows, today):
             switched_off.update(off)
     live, failed = keys(today)
     readable = {module.name for module in registry.modules} - unreadable - failed
+    if unavailable is not None:
+        unavailable.update(unreadable)
+        unavailable.update(row["notice_key"].split(":", 1)[0] for row in rows
+                           if row["notice_key"].split(":", 1)[0] not in readable)
     missing = []
     for row in rows:
         module, rule, _key = row["notice_key"].split(":", 2)

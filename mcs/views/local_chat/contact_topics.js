@@ -5,6 +5,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   const id = patient.patient_id, chosen = new Map();
   const button = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});
   const note = text => el("p", text, "hc-quiet");
+  if (!hc.resident || !hc.actor) return note("用件をまとめて確認するには、職員としてサインインしてください。個別の連絡は「連絡を記録」から残せます。");
   const root = el("div", null, "contact-topics actor-restricted");
   const content = el("div"), result = el("div", null, "", {role: "status", tabIndex: -1});
   const options = contactChoices(data.recipients);
@@ -68,19 +69,30 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     } catch (error) {
       if (!valid()) return;
       if (patientScopeDenied(error)) {reset(); return invalidatePatient();}
-      if ([401, 403].includes(error.status) || ["forbidden", "auth_required"].includes(error.code)) {reset(); return;}
+      if ([401, 403].includes(error.status) || ["forbidden", "auth_required", "actor_required", "not_qualified"].includes(error.code)) {
+        reset();
+        root.append(note("サインインした職員と職種を確認してください。"));
+        return;
+      }
       if (error.code === "version_conflict") {
+        if (extra.thread) return load(extra.thread);
         chosen.clear();
         content.replaceChildren(readProblem("連絡の記録が変わりました。画面を更新して用件を選び直してください。", error, saved));
       } else target.replaceChildren(readProblem("用件を読み込めませんでした。個別の連絡は下の履歴から開けます。", error, retry));
     }
   }
-  function load() {
+  function load(changed = null) {
     pending?.abort();
     content.replaceChildren();
     result.textContent = "";
     if (!select.value) return;
-    return request({offset: page, selected: [...chosen.keys()].join(",")}, content, display, load);
+    return request({offset: page, selected: [...chosen.keys()].join(",")}, content, answer => {
+      display(answer);
+      if (Number.isInteger(changed)) {
+        if (!result.textContent) result.textContent = "開こうとした用件に新しい記録があります。最新の一覧を確認してください。";
+        result.focus();
+      }
+    }, () => load(changed));
   }
   function display(answer) {
     const person = answer.recipient;
@@ -110,7 +122,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     function evidence(item, trigger) {
       const retry = () => evidence(item, trigger);
       return request({thread: item.thread_id, after: item.after}, original, response => {
-        if (item.source_stamp !== response.source_stamp) return load();
+        if (item.source_stamp !== response.source_stamp) return load(item.thread_id);
         const back = button("用件に戻る", () => {
           original.replaceChildren();
           trigger.focus({preventScroll: true});
@@ -122,6 +134,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
           ["照会内容", inquiry.content], ["根拠", inquiry.rationale]]),
         note("照会の回答や提案の採否は、提案・照会の画面で記録してください。"));
         if (notice) original.append(kv([["お知らせ", notice.label], ["内容", notice.detail]]));
+        else if (item.notice_unlisted) original.append(note("現在のお知らせには表示されていません。連絡の記録では返事待ちです。"));
         back.focus();
       }, retry);
     }

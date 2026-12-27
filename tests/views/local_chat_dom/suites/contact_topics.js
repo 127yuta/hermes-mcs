@@ -11,13 +11,13 @@ async function checkContactTopics() {
   const row = {thread_id: 4, after: 7, source_stamp: "v1", purpose_label: "合成の確認",
     due_date: "2026-12-23", due_time: "14:00", state: "due", subject: "合成の内容"};
   const answer = {recipient: recipients[0], recipient_version: "r1", items: [row], selected: [], carryovers: [], state: "ok"};
-  const asked = [], pending = [];
+  const asked = [], pending = [], failures = [];
   sandbox.AbortController = AbortController;
   sandbox.patientApi = (route, params) => {
     asked.push({route, params});
-    return new Promise(resolve => pending.push(resolve));
+    return new Promise((resolve, reject) => {pending.push(resolve); failures.push(reject);});
   };
-  Object.assign(hc, {patient: 1, actor: 1, scope: "all", readOnly: false, meta: {write_level: "nonclinical_write"}});
+  Object.assign(hc, {patient: 1, actor: 1, resident: true, scope: "all", readOnly: false, meta: {write_level: "nonclinical_write"}});
   const box = sandbox.contactTopics(patient, {recipients, choices: {}}, {current: () => true, saved: () => {}});
   document.body.append(box);
   try {
@@ -27,13 +27,24 @@ async function checkContactTopics() {
     picker.value = "organization:5";
     picker.onchange();
     assert.equal(asked[0].params.recipient_id, 5);
-    pending.shift()(answer);
+    const other = {...row, thread_id: 5, after: 8, subject: "別の用件"};
+    pending.shift()({...answer, items: [row, other]});
     await settle();
     const check = box.querySelector("input");
     assert.equal(check.checked, false);
     check.checked = true;
     check.onchange();
     assert.match(content(box), /今回聞く用件　1件/);
+    box.querySelectorAll(".topic-line")[1].querySelector("button").onclick();
+    pending.shift();
+    failures.at(-1)(Object.assign(Error(), {code: "version_conflict"}));
+    await settle();
+    assert.equal(asked.at(-1).params.selected, "4");
+    pending.shift()({...answer, selected: [row]});
+    await settle();
+    assert.equal(box.querySelector("input").checked, true);
+    assert.match(content(box), /今回聞く用件　1件/);
+    assert.match(content(box), /新しい記録/);
     button(box, "最新の用件を確認").onclick();
     assert.equal(asked.at(-1).params.selected, "4");
     pending.shift()({...answer, items: []});

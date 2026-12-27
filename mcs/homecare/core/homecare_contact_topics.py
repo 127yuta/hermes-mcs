@@ -74,11 +74,16 @@ def _inquiries(db, registry, patient, ids):
 def _notices(db, registry, patient, rows, today):
     keys = {r["notice_key"] for r in rows if r["notice_key"]}
     if not keys:
-        return {}, False
+        return {}, set(), set()
     failed = []
     active = {key: row for row in notices.compute(db, registry, today, unavailable=failed)
               if row["patient_id"] == patient for key in notices.answered_ids(row) if key in keys}
-    return active, bool(failed)
+    # A display window ending is not a reply. Use the same original-day and settings
+    # comparison as the contact ledger, without writing a settlement during this read.
+    missing = [r for r in rows if r["notice_key"] and r["notice_key"] not in active]
+    unavailable = {problem["module"] for problem in failed}
+    settled = contacts._settled_by_ledger(db, registry, missing, today, unavailable=unavailable) if missing else set()
+    return active, settled, unavailable
 
 
 def _candidates(db, registry, patient, person, today):
@@ -86,14 +91,17 @@ def _candidates(db, registry, patient, person, today):
     eligible = [row for row in waiting if row["recipient_kind"] == person["kind"] and row["recipient_id"] == person["id"]
                 and row["purpose"] != "core.previsit" and row["purpose"] in registry.contact_purposes]
     inquiries = _inquiries(db, registry, patient, {row["inquiry_id"] for row in eligible if row["inquiry_id"]})
-    live, partial = _notices(db, registry, patient, eligible, today)
+    live, settled, unavailable = _notices(db, registry, patient, eligible, today)
+    partial = False
     epochs = dict(db.execute("SELECT thread_id,MAX(contact_id) FROM contact_logs WHERE patient_id=? GROUP BY thread_id",
                              (patient,)))
     items = {}
     for row in eligible:
         inquiry = (inquiries or {}).get(row["inquiry_id"])
         notice = live.get(row["notice_key"])
-        if (row["inquiry_id"] and not inquiry) or (row["notice_key"] and not notice):
+        if row["thread_id"] in settled:
+            continue
+        if (row["inquiry_id"] and not inquiry) or row["notice_key"].split(":", 1)[0] in unavailable:
             partial = True
             continue
         # The epoch includes a reversal, even if it restores the previously shown tail.
@@ -110,17 +118,26 @@ def _summary(row, registry, today, names):
             "due_date": row["due_date"], "due_time": row["due_time"], "contacted_at": row["contacted_at"],
             "next_staff_id": row["next_staff_id"], "next_staff_name": names.get(row["next_staff_id"], ""),
             "state": "undated" if not row["due_date"] else "due" if row["due_date"] <= today else "waiting",
+            "notice_unlisted": bool(row["notice_key"] and not row["notice"]),
             "subject": (row["inquiry"] or {}).get("target_drug") or (row["notice"] or {}).get("label") or row["memo"][:60]}
 
 
+def require_operator(db, actor_context, claimed, registry):
+    """A selected name alone cannot open a set of topics or recover a receipt."""
+    session = actor_context or {}
+    signed_in = session.get("staff_id")
+    if (session.get("auth_method") != "session" or type(signed_in) is not int
+            or type(claimed) is not int or signed_in != claimed):
+        raise ValueError("actor_required")
+    records.require_actor(db, claimed)
+    if not any(code in registry.qualifications for code in records.qualifications(db, claimed)):
+        raise ValueError("not_qualified")
+
+
 def read(db, params, ctx):
-    # A normal launch can open the patient before choosing an operator. Never retain a revoked selection.
     signed_in = (ctx.actor_context or {}).get("staff_id")
     claimed = records.record_id(params["actor"]) if "actor" in params else signed_in
-    if signed_in is not None and signed_in != claimed:
-        raise ValueError("actor_required")
-    if claimed is not None:
-        records.require_actor(db, claimed)
+    require_operator(db, ctx.actor_context, claimed, ctx.registry)
     patient = records.record_id(params.get("patient"))
     today = visits.site_today()
     person, version = _person(db, patient, params, today)
@@ -242,9 +259,7 @@ def write(db, body, op, ctx):
     actor = body.get("actor")
     if records.unknown_fields(body, ("actor", "patient", "common", "topics")):
         raise records.InvalidFields(["topics"])
-    contacts._require_write(db, actor)
-    if (ctx.actor_context or {}).get("staff_id") not in (None, actor):
-        raise ValueError("actor_required")
+    require_operator(db, ctx.actor_context, actor, ctx.registry)
     patient = records.record_id(body.get("patient"))
     common = body.get("common")
     prepared = _prepare(db, ctx, patient, common, body.get("topics"))

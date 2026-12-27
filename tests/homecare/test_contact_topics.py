@@ -269,3 +269,74 @@ def test_read_rechecks_staff_at_the_time_of_the_recipient_change(calls):
     c.db.commit()
     with pytest.raises(ValueError, match="actor_required"):
         c.read()
+
+
+def test_signed_in_role_required_for_rows_evidence_and_replay(calls):
+    import homecare_api
+
+    c = calls
+    start = c.start()
+    body = c.call(CALLBACK)
+    result = c.write("contact.topics", **body)
+    assert result == c.write("contact.topics", **body)
+    params = dict(patient=c.patient, recipient_kind="organization", recipient_id=c.office)
+    detail = dict(thread=start["thread_id"], after=result["items"][0]["contact_id"])
+
+    def read(context, **fields):
+        return homecare_api.read(c.db, "contact-topics", params | fields, allowed={11}, registry=kit.REGISTRY,
+                                 actor_context=context)
+
+    for context in (None, {}, dict(c.session, auth_method="network")):
+        for extra in ({}, {"actor": c.actor}, detail):
+            with pytest.raises(ValueError, match="actor_required"):
+                read(context, **extra)
+    clerk = kit.staff(c.db, c.actor)["staff_id"]
+    assert read(dict(c.session, staff_id=clerk), **detail)["contact"]["thread_id"] == start["thread_id"]
+    c.db.execute("DELETE FROM staff_qualifications WHERE staff_id=?", (c.actor,))
+    c.db.commit()
+    before = _counts(c.db)
+    with pytest.raises(ValueError, match="not_qualified"):
+        read(c.session, **detail)
+    with pytest.raises(ValueError, match="not_qualified"):
+        c.write("contact.topics", **body)
+    assert _counts(c.db) == before
+
+
+def test_notice_window_does_not_resolve_the_underlying_call(calls, monkeypatch):
+    from datetime import timedelta
+    import homecare_notices
+    import pharmacy_notices
+
+    c = calls
+    today = datetime.now(homecare_visits.SITE_TIME)
+    key = f"pharmacy:pharmacy.rx_overdue:patient:{c.patient}/prescription:1"
+    state = {"available": True, "open": True}
+
+    def compute(db, registry, day, *, unavailable=None):
+        if not state["available"]:
+            if unavailable is not None:
+                unavailable.append({"module": "pharmacy"})
+            return []
+        if state["open"] and day <= today.date().isoformat():
+            return [{"patient_id": c.patient, "notice_id": key, "label": "合成の通知"}]
+        return []
+
+    monkeypatch.setattr(homecare_notices, "compute", compute)
+    c.db.execute("INSERT INTO homecare_settings(key,module,value_json,updated_by,updated_at,created_at) "
+                 "VALUES(?,'pharmacy','true',NULL,1,1)", (pharmacy_notices.SWITCHES[pharmacy_notices.OVERDUE],))
+    c.db.commit()
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: today)
+    original = c.start(notice_key=key)
+    monkeypatch.setattr(homecare_visits, "site_now", lambda: today + timedelta(days=30))
+    before = _counts(c.db)
+    row, = c.read()["items"]
+    assert row["thread_id"] == original["thread_id"] and row["notice_unlisted"]
+    assert c.read(thread=row["thread_id"], after=row["after"])["notice"] is None
+    body = c.call(CALLBACK)
+    state["available"] = False
+    assert c.read()["state"] == "partial" and not c.read()["items"]
+    state.update(available=True, open=False)
+    assert not c.read()["items"] and c.read()["state"] == "ok"
+    with pytest.raises(Conflict):
+        c.write("contact.topics", **body)
+    assert _counts(c.db) == before
