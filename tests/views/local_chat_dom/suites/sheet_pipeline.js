@@ -163,7 +163,8 @@ async function checkSheetLatestPosts() {
   const saved = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage, invalidatePatient: sandbox.invalidatePatient};
   const link = {project_id: 101, project_ids: [101, 102], kind: "patient_room", since: null};
   const post = (id, at, attrs = {}) => ({project_id: 102, message_id: id, posted_at_ts: at, sender_name: "合成 職員" + id, body_state: "full", body_text: "合成の本文" + id, ...attrs});
-  const items = [post(1, 1793491100), post(4, 1793491400, {body_text: null, body_state: "partial"}), post(2, 1793491200), post(3, 1793491300)];
+  const items = [post(1, 1793491100), post(4, 1793491400, {body_text: null, body_state: "partial"}), post(2, 1793491200),
+    post(3, 1793491300, {organization: "合成訪問室", profession: "看護師"})];
   const opened = [];
   let reads = 0, answer, invalidated = 0;
   const open = async box => {box.open = true; await box.listeners.toggle(); await settle();};
@@ -173,7 +174,7 @@ async function checkSheetLatestPosts() {
       assert.deepEqual([kind, params.patient, params.project], ["hc/sheet-timeline", 7, 101]);
       reads++; return answer();
     };
-    sandbox.openLinkedMessage = async (project, message, from) => opened.push([project, message, from.patient]);
+    sandbox.openLinkedMessage = async (project, message, from) => opened.push([project, message, from.patient, from.expandOriginal]);
     sandbox.invalidatePatient = () => {invalidated++;};
     const room = {...link};
     answer = async () => ({patient: {patient_id: 7}, mcs: room, timeline: {...room, items}});
@@ -184,8 +185,17 @@ async function checkSheetLatestPosts() {
     const rows = box.querySelectorAll(".sheet-post");
     assert.deepEqual(rows.map(row => /職員(\d)/.exec(content(row))[1]), ["4", "3", "2"], "the three newest, newest first");
     assert.match(content(rows[0]), /本文未取得/);
+    assert.match(content(rows[1]), /合成訪問室.*看護師/);
+    assert.match(content(rows[1]), /原文を開く/);
+    assert.doesNotMatch(content(rows[0]), /合成訪問室|看護師/);
     rows[1].onclick(); await tick();
-    assert.deepEqual(opened, [[102, 3, 7]]);
+    assert.deepEqual(opened, [[102, 3, 7, true]]);
+    assert.doesNotMatch(content(rows[0]), /原文を開く/);
+    rows[0].onclick(); await tick();
+    assert.deepEqual(opened[1], [102, 4, 7, false]);
+    const deleted = run("latestPost")({...items.at(-1), body_state: "deleted"}, () => {});
+    assert.doesNotMatch(content(deleted), /合成訪問室|看護師|原文を開く/);
+    assert.match(content(deleted), /削除された投稿/);
     // Posts of another pair of rooms, or of another patient, are never shown.
     for (const wrong of [{mcs: {...room, project_ids: [101, 103]}}, {patient: {patient_id: 8}}, {timeline: {...room, items: [post(9, 1, {project_id: 999})]}}]) {
       answer = async () => ({patient: {patient_id: 7}, mcs: room, timeline: {...room, items}, ...wrong});
@@ -202,6 +212,46 @@ async function checkSheetLatestPosts() {
     await open(run("latestPosts")(link, () => true, 7));
     assert.equal(invalidated, 1);
   } finally {Object.assign(sandbox, saved); Object.assign(home, before);}
+}
+
+function checkMemberReviewLink() {
+  const run = code => vm.runInContext(code, sandbox), home = run("hc"), before = {...home};
+  const saved = {openPatient: sandbox.openPatient, setTimeout: sandbox.setTimeout};
+  const clock = run("Date"), original = clock.now, opened = [], host = new Element("div");
+  const review = {patient_id: 7, count: 2, valid_until: 1010, valid_for_seconds: 90};
+  let expiry, active = true;
+  const build = changes => sandbox.memberReviewLink(7, {...review, ...changes}, () => active);
+  try {
+    Object.assign(home, {enabled: true, readOnly: false, actor: 1, scope: "all"});
+    document.body.append(host);
+    clock.now = () => 1000000;
+    sandbox.openPatient = (id, options) => opened.push([id, options.tab, options.section]);
+    sandbox.setTimeout = (fn, ms) => {expiry = {fn, ms};};
+    for (const bad of [{count: 0}, {count: -1}, {patient_id: 8}, {patient_id: "7"}, {valid_until: 1000},
+      {valid_for_seconds: 0}, {valid_until: null}, {valid_until: "1010"}]) assert.equal(build(bad), null);
+    home.readOnly = true; assert.equal(build(), null); home.readOnly = false;
+    home.scope = "mine"; home.scopeResolved = {patients: [8]}; assert.equal(build(), null);
+    home.scope = "all";
+    const link = build();
+    host.append(link);
+    assert.equal(expiry.ms, 10000, "opening a saved visit never renews the observation");
+    link.onclick();
+    assert.deepEqual(opened, [[7, "edit", "organizations"]]);
+    active = false; link.onclick(); active = true;
+    home.actor = 2; link.onclick(); link.refreshActor();
+    assert.ok(!host.contains(link));
+    const next = build({valid_for_seconds: 1});
+    host.append(next);
+    assert.equal(expiry.ms, 1000);
+    clock.now = () => 1001000;
+    next.onclick();
+    assert.equal(opened.length, 1, "a delayed expiry timer must not leave a stale action");
+    const last = build();
+    host.append(last); expiry.fn();
+    assert.ok(!host.contains(last));
+  } finally {
+    host.remove(); clock.now = original; Object.assign(sandbox, saved); Object.assign(home, before);
+  }
 }
 
 async function checkSheetBriefCaveats() {
@@ -339,6 +389,7 @@ module.exports = [
   collected("pipeline band actions", checkPipelineBandActions),
   collected("sheet re-read keeps content", checkSheetRereadKeepsContent),
   collected("latest posts on the sheet", checkSheetLatestPosts),
+  collected("registered contact review on the sheet", checkMemberReviewLink),
   collected("sheet brief caveats once", checkSheetBriefCaveats),
   collected("radio group marks", checkRadioGroupMarks),
   collected("review closes with its content", checkReviewClosesWithOwner),

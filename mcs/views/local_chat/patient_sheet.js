@@ -245,6 +245,29 @@ document.addEventListener?.("visibilitychange", () => {
   const stamp = hc.page?.querySelector(".sheet-stamp");
   if (stamp?.stale()) stamp.reread({automatic: true});
 });
+// The enclosing read supplies only pending changes to registered contacts. Never refresh the roster here.
+function memberReviewLink(patientId, review, current) {
+  if (!review || !hc.enabled || hc.readOnly || !Number.isSafeInteger(patientId) || patientId <= 0 ||
+      review.patient_id !== patientId || !scopeAllowsPatient(patientId) ||
+      !Number.isSafeInteger(review.count) || review.count <= 0 ||
+      !Number.isFinite(review.valid_until) || !Number.isFinite(review.valid_for_seconds)) return null;
+  const now = Date.now();
+  const expires = Math.min(review.valid_until * 1000, now + review.valid_for_seconds * 1000);
+  const remaining = expires - now;
+  if (remaining <= 0 || remaining > 24 * 60 * 60 * 1000) return null;
+  const sameReader = careScopeGuard();
+  const link = el("button", `関係機関で連携先 ${review.count}件を確認`, "text-button actor-restricted", {type: "button"});
+  link.onclick = () => {
+    if (!link.isConnected || !current() || !sameReader() || !scopeAllowsPatient(patientId)) return;
+    if (Date.now() >= expires) return link.remove();
+    return openPatient(patientId, {tab: "edit", section: "organizations"});
+  };
+  link.refreshActor = link.refreshActorRead = () => {if (!sameReader()) link.remove();};
+  const timer = setTimeout(() => link.remove(), Math.ceil(remaining));
+  current.signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+  return link;
+}
+
 function sheetOverview(data, current) {
   const patient = data.patient, grid = el("div", null, "cards hc-sheet");
   const sections = data.profile_sections || [], reported = reportedPatientAlerts(sections);
@@ -273,9 +296,12 @@ function sheetOverview(data, current) {
   const go = (section, label) => el("button", label, "text-button",
     {type: "button", onclick: () => showHcPatient(patient.patient_id, "edit", section)});
   const contact = contactPairs(patient);
-  const contacts = contact.some(([, value]) => value) ? [kv(contact)] : [];
+  const registered = contact.some(([, value]) => value);
+  const contacts = registered ? [kv(contact)] : [];
+  const review = memberReviewLink(patient.patient_id, data.member_review, current);
+  if (review) contacts.push(review);
   const contactCard = card("連絡と訪問先", contacts, {actions: [
-    !contacts.length ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
+    !registered ? chip("未登録", "muted") : null, go("basic", "登録内容を開く"),
   ].filter(Boolean)});
   overview.append(contactCard);
   grid.append(overview);
@@ -379,8 +405,8 @@ function latestPosts(link, current, patientId) {
     if (!active()) return;
     if (!timeline) return list.replaceChildren(readProblem("直近の投稿を読み込めませんでした。", problem, read));
     const rows = chronological(timeline.items).slice(-LATEST_POSTS).reverse();
-    list.replaceChildren(...rows.map(row => latestPost(row, () =>
-      active() && openLinkedMessage(row.project_id, row.message_id, {patient: patientId, room: link}).catch(fail))));
+    list.replaceChildren(...rows.map(row => latestPost(row, expandOriginal =>
+      active() && openLinkedMessage(row.project_id, row.message_id, {patient: patientId, room: link, expandOriginal}).catch(fail))));
     if (!rows.length) list.append(el("p", "保存済みの投稿はありません。", "hc-quiet"));
   }
   box.addEventListener("toggle", () => {
@@ -391,9 +417,12 @@ function latestPosts(link, current, patientId) {
   return box;
 }
 function latestPost(row, open) {
-  const from = [row.sender_name || "投稿者未取得", roomSource(row)].filter(Boolean).join(" · ");
-  return el("button", null, "sheet-post", {type: "button", onclick: open},
-    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
+  const deleted = row.body_state === "deleted", original = !deleted && Boolean(row.body_text);
+  const from = [row.sender_name || "投稿者未取得", !deleted && row.organization, !deleted && row.profession, roomSource(row)]
+    .filter(Boolean).join(" · ");
+  return el("button", null, "sheet-post", {type: "button", onclick: () => open(original)},
+    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"),
+    el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
 function readSheetBrief(patient, project, {section, page, checkSnapshot, onError = () => null} = {}) {
   return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page}), null, checkSnapshot).catch(onError);

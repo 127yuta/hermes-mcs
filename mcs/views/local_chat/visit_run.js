@@ -88,6 +88,7 @@ function visitPreparationPosts(patientId, patient, active) {
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
 function visitRunButton(visit, reload, patient = null) {
   if (!canWriteNonclinical() || visit.status !== "planned" || visit.kind?.includes(".task.")) return null;
+  const reviewCurrent = visit.member_review ? careScopeGuard() : null;
   const start = el("button", "訪問を始める", "button visit-run-start", {type: "button"});
   start.onclick = async () => {
     const previous = document.body.querySelector(".visit-run");
@@ -199,6 +200,8 @@ function visitRunButton(visit, reload, patient = null) {
           section.append(kv([...contacts, ["予定のメモ", row.note]]));
           const allergy = allergyNotice(row.allergies || person.allergies, "visit-caution", "visit-line");
           if (allergy) section.append(allergy);
+          const review = reviewCurrent?.() && memberReviewLink(row.patient_id, row.member_review, active);
+          if (review) section.append(review);
           const posts = visitPreparationPosts(row.patient_id, patient, active);
           if (posts) section.append(posts);
         }

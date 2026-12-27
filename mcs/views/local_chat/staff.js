@@ -1141,6 +1141,141 @@ function renderMemberRoles(panel, data, matches) {
   panel.replaceChildren(card("参加メンバーの事業所・職種", [status, count, list, more]));
 }
 
+function teamCoverage(metrics) {
+  const rate = value => metrics.rooms ? `${(value * 100 / metrics.rooms).toFixed(1)}%（${value} / ${metrics.rooms}室）` : "対象なし";
+  const seconds = n => !Number.isFinite(n) ? "記録なし" : n > 0 && n < 1 ? "1秒未満" : batchDuration(n * 1000, false);
+  const carry = metrics.carryover == null ?
+    `確認分 ${metrics.carryover_known}室 ・ 判定できず ${metrics.carryover_unknown}室` : `${metrics.carryover}室`;
+  const box = el("details", null, "hc-details", el("summary", "名簿の取得状況（閲覧範囲全体）"),
+    el("p", "取得率は名簿の全ページを取得できた部屋の割合です。比較を保留した部屋も含みます。", "hc-quiet"),
+    kv([["紐付け済み", `${metrics.patients}人 ・ ${metrics.rooms}室`],
+      ["24時間未満の取得率", rate(metrics.complete_24h)], ["48時間未満の取得率", rate(metrics.complete_48h)],
+      ["取得待ち", `${metrics.waiting}室（24時間以上・未取得）`], ["直近の巡回から繰越", carry],
+      ["最新試行の時間差", seconds(metrics.attempt_span_seconds)],
+      ["最新の取得状況", `未取得 ${metrics.unknown}室 ・ 取得失敗 ${metrics.failed}室 ・ 期限切れ ${metrics.stale}室`],
+      ["比較の状況", `比較済み ${metrics.compared}室 ・ 初回 ${metrics.baseline}室 ・ 保留 ${metrics.held}室`]]));
+  bindDisclosureEscape(box);
+  return box;
+}
+
+function teamDirectoryStatus(item) {
+  if (item.historical) return "過去の記録";
+  if (item.kind === "registered") return "登録済み";
+  if (item.kind === "source") return "照合待ち";
+  if (item.kind === "linked_source") return "照合済み";
+  if (item.professional_id == null) return "未登録";
+  if (item.review?.action === "hold") return "チームで保留";
+  if (["keep", "add", "spelling"].includes(item.review?.action)) return "確認済み";
+  return "未確認";
+}
+
+function teamDirectoryEntry(item, valid) {
+  const person = ledgerIdentity(item.patient_name, item.patient_id);
+  const status = teamDirectoryStatus(item);
+  const title = el("div", null, "professional-name", el("strong", person), chip(status, item.pending ? "warn" : ""),
+    item.deferred ? chip("後で確認") : null, el("span", "次回訪問 " + (item.next_visit ? longDay(item.next_visit) : "予定未確認")));
+  const info = el("div", null, "professional-person", title);
+  if (item.registered) info.append(el("div", "登録　" + professionalIdentity(item.registered)));
+  if (item.historical) {
+    if (!item.registered) info.append(el("div", "以前の名簿　" + professionalIdentity(item.after || item.before)));
+    const when = item.observed_at == null ? "日時未取得" : postTime(item.observed_at);
+    info.append(el("div", `名簿の最終取得 ${when} ・ 現在の情報は確認できません。`));
+  } else if (item.kind !== "registered") {
+    const source = item.source === "post" ? "投稿" : "名簿";
+    const when = item.observed_at == null ? "日時未取得" : postTime(item.observed_at);
+    info.append(el("div", `${professionalChangeTitle(item)}（${source} ${when} ・ MCS ID ${item.project_id}）`));
+    if (item.source === "roster" && item.before) {
+      const previous = item.kind === "missing" ? item.last_seen_at || item.previous_at : item.previous_at;
+      info.append(el("div", (previous ? "前回 " + postTime(previous) : "前回") + "　" + professionalIdentity(item.before)));
+    }
+    if (item.after) info.append(el("div", source + "　" + professionalIdentity(item.after)));
+    if (item.gap) info.append(el("div", "取得できなかった期間があります。", "hc-quiet"));
+  }
+  const itemNode = el("li", null, "professional-entry professional-tools", info);
+  itemNode.append(el("button", "関係機関を開く", "text-button", {type: "button", "aria-label": person + "の関係機関を開く",
+    onclick: () => {
+      if (!itemNode.isConnected || !valid() || !scopeAllowsPatient(item.patient_id) || !scopeAllowsProject(item.project_id)) return;
+      return openPatient(item.patient_id, {tab: "edit", section: "organizations"});
+    }}));
+  return itemNode;
+}
+
+// Open only on demand. Keep the server's cross-patient priority and discard the previous page on every read.
+function teamDirectory(current, active) {
+  const panel = el("div", null, "", {id: "team-directory", hidden: true});
+  const toggle = el("button", "事業所別の連携先", "button",
+    {type: "button", "aria-controls": panel.id, "aria-expanded": "false"});
+  let timer, turn = 0;
+  current.signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+  toggle.onclick = () => {
+    if (!active()) return;
+    panel.hidden = !panel.hidden;
+    toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) return load("", 0);
+    clearTimeout(timer);
+    turn++;
+    panel.replaceChildren();
+  };
+  async function load(organization, offset) {
+    if (!active() || panel.hidden) return;
+    const stamp = ++turn, start = Date.now(), limit = 100;
+    const here = () => active() && stamp === turn && !panel.hidden;
+    const restore = panel.contains(document.activeElement);
+    clearTimeout(timer);
+    panel.replaceChildren(el("p", "連携先を読み込んでいます…", "state-note is-loading", {role: "status"}));
+    const params = scopeParams({organization, offset, limit});
+    if (hc.actor != null) params.actor = hc.actor;
+    const data = await api("hc/team", params, {signal: current.signal}).catch(() => null);
+    if (!here()) return;
+    const problem = label => {
+      const focus = panel.contains(document.activeElement) || (restore && document.activeElement === document.body);
+      panel.replaceChildren(readProblem(label, null, () => here() && load(organization, offset)));
+      if (focus) panel.querySelector("button")?.focus();
+    };
+    if (!Array.isArray(data?.items) || !Array.isArray(data.organizations) || data.offset !== offset ||
+        data.limit !== limit || !Number.isSafeInteger(data.total) || data.total < 0 || data.more !== (offset + limit < data.total) ||
+        data.items.length !== Math.min(limit, Math.max(0, data.total - offset)) ||
+        !data.items.every(row => Number.isSafeInteger(row?.patient_id) && row.patient_id > 0 && scopeAllowsPatient(row.patient_id) &&
+          Number.isSafeInteger(row.project_id) && row.project_id > 0 && scopeAllowsProject(row.project_id))) {
+      return problem("連携先を取得できませんでした。");
+    }
+    const until = Math.min(data.valid_until * 1000, start + data.valid_for_seconds * 1000);
+    const expire = () => problem("連携先の表示期限が切れました。");
+    const valid = () => {
+      if (!here()) return false;
+      if (Date.now() < until) return true;
+      expire();
+      return false;
+    };
+    if (!Number.isFinite(until) || until <= Date.now()) return expire();
+    timer = setTimeout(() => {if (here()) expire();}, Math.ceil(until - Date.now()));
+    const choices = new Set(data.organizations);
+    if (organization) choices.add(organization);
+    const select = pickList([["", "すべての事業所"], ...[...choices].map(name => [name, name])]);
+    select.setAttribute("aria-label", "連携先の事業所で絞り込む");
+    select.value = organization;
+    select.onchange = () => valid() && load(select.value, 0);
+    const metrics = (hc.resident ? hc.tenantAdmin === true : staffCanManage()) && data.metrics;
+    const pending = metrics ? ` ・ 未確認 ${metrics.pending}件` : "";
+    const count = data.items.length ? `${offset + 1}〜${offset + data.items.length} / ${data.total}件${pending}` :
+      offset ? "このページには記録がありません。" : "この範囲に表示できる連携先の記録はありません。";
+    const tools = el("div", null, "staff-tools", select);
+    const page = (label, to) => el("button", label, "text-button", {type: "button", onclick: () => valid() && load(organization, to)});
+    if (offset) tools.append(page("前のページ", offset - limit));
+    if (data.more) tools.append(page("次のページ", offset + limit));
+    const list = el("ul", null, "professional-list", {"aria-label": "患者別の連携先"});
+    for (const item of data.items) list.append(teamDirectoryEntry(item, valid));
+    const nodes = [tools];
+    if (data.items.length) nodes.push(el("p", "未確認を優先し、次回訪問日・職種順に表示。担当の変更は名簿だけでは分かりません。", "hc-quiet"));
+    if (metrics) nodes.push(teamCoverage(metrics));
+    panel.replaceChildren(card("患者別の連携先", [...nodes, list], {
+      actions: [el("span", count, "hc-quiet", {role: "status"})],
+    }));
+    if (restore && document.activeElement === document.body) select.focus();
+  }
+  return {toggle, panel};
+}
+
 function displayProfessionalDirectory(root, data, current, active, retry) {
   const search = el("input", null, "", {type: "search", autocomplete: "off",
     placeholder: "事業所名・氏名・職種", "aria-label": "他職種を絞り込む"});
@@ -1230,7 +1365,8 @@ function displayProfessionalDirectory(root, data, current, active, retry) {
   jobs.onchange = filter;
   options();
   filter();
-  root.replaceChildren(el("div", null, "staff-tools", search, jobs, toggle), warning, panel,
+  const team = teamDirectory(current, active);
+  root.replaceChildren(el("div", null, "staff-tools", search, jobs, toggle, team.toggle), team.panel, warning, panel,
     el("div", null, "professional-tools", el("h3", "投稿で確認したスタッフ"), count),
     el("p", "選択範囲の個人の部屋で、所属が分かる直近の投稿を表示します。自事業所と判別できた職員は除きます。", "hc-quiet"),
     list, more);

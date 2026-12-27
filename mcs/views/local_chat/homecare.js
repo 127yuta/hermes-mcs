@@ -1407,7 +1407,7 @@ async function openLinkedMessage(projectId, messageId, fromPatient = null, hit =
   const opening = fromPatient ? openPatientRoom(fromPatient.patient, fromPatient.room) : openLinkedPatient(projectId);
   const request = state.patientRequest;
   await opening;
-  if (request === state.patientRequest) return openPost(projectId, messageId, hit);
+  if (request === state.patientRequest) return openPost(projectId, messageId, hit, null, false, fromPatient?.expandOriginal === true);
 }
 
 // One select of ``[value, label]`` pairs, the first entry chosen.

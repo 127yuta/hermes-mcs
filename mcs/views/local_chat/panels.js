@@ -219,7 +219,7 @@ function stopPostLookup(problem = "") {
   }
   if (pending.step) syncSearchSteps(problem);
 }
-async function openPost(project, message, hit = null, opener = null, step = false) {
+async function openPost(project, message, hit = null, opener = null, step = false, expandOriginal = false) {
   const sourceId = hit?.project_id ?? project;
   if (!project || !inCurrentChannel(project) || !inCurrentChannel(sourceId)) return;
   if (opener && state.postLookup?.opener === opener) return;
@@ -237,7 +237,7 @@ async function openPost(project, message, hit = null, opener = null, step = fals
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
     if (!current()) return;
     if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
-    return openDetail(source, {fromEvidence: true, hit, opener});
+    return openDetail(source, {fromEvidence: true, hit, opener, expandOriginal});
   } catch (error) {
     if (!current()) return;
     if (step) stopPostLookup(error.code === "item_not_found" ? "患者・投稿を照合できません" : "読み込めませんでした");

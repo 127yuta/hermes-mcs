@@ -12,7 +12,7 @@ const fs = require("node:fs"), path = require("node:path"), assert = require("no
 const SUITES = [
   "staff_enrollment", "timeline_detail", "patient_selection", "chat_screen", "chat_workflow", "chat_channels",
   "chat_defects", "chat_units", "chat_periods", "chat_focus", "visits", "facilities", "resident_session",
-  "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination",
+  "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination", "professional_review",
   "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
   "rx_prep", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks", "rx_upcoming", "rx_starts", "rx_dose_table",
   "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "report_checklist", "collab", "model_runs",

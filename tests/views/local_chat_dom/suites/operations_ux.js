@@ -121,6 +121,13 @@ async function checkDailyWorkUx() {
     await button(partialCard, "もう一度読み込む").onclick(); await tick();
     assert.equal(partialBand.hidden, true);
     assert.match(content(partialCard), /未確認のお知らせはありません/);
+    const pending = {patient_id: 7, count: 2, valid_for_seconds: 60, valid_until: run("Date.now()") / 1000 + 60};
+    carry = {items: [100, 101].map(message_id => ({project_id: 1, patient_id: 7, patient_name: "合成 花子",
+      message_id, posted_at_ts: 1793491200, organization: "合成訪問室", profession: "看護師", member_review: pending}))};
+    await run("showToday()"); await tick(); await tick();
+    const lines = byId("panel-view").querySelector(".today-queue").querySelectorAll("button");
+    assert.equal(lines.filter(node => /投稿元.*合成訪問室.*看護師/.test(node.textContent)).length, 2);
+    assert.equal(lines.filter(node => /合成 花子.*関係機関で連携先 2件を確認/.test(node.textContent)).length, 1);
     // A failed carry-over read offers a retry, like the other sections; a failed notice read hides the band.
     carry = Object.assign(new Error("合成の失敗"), {});
     notices = new Error("合成の失敗");

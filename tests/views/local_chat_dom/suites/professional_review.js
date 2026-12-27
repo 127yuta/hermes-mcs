@@ -1,0 +1,111 @@
+"use strict";
+// The synthetic browser transport supplies the audited response without the private projects array.
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {Element, sandbox, content, button, settle, timers, findAll} = require("../runtime");
+const {direct} = require("../registry");
+
+async function checkProfessionalReview() {
+  const run = code => vm.runInContext(code, sandbox);
+  const home = run("hc");
+  const prev = {patient: home.patient, enabled: home.enabled, scope: home.scope, actor: home.actor,
+    page: home.page, notice: home.notice, readOnly: home.readOnly};
+  const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost};
+  const offset = timers.length, now = Date.now() / 1000;
+  const patient = {patient_id: 7, version: 3, name: "合成 患者"};
+  const registered = {name: "合成 そら", profession: "看護師", organization: "合成相談室"};
+  const after = {...registered, name: "合成 みどり", organization: "合成支援室"};
+  const contact = {organization: registered.organization, link_id: 99, contact_id: 16, name: registered.name, phone: "000-0000-0123"};
+  const post = {patient_id: 7, patient_version: 3, professional_id: 19, project_id: 12, revision: "choice",
+    registered, after, before: registered, source: "post", kind: "post", observed_at: now - 60, proposal: after,
+    actions: ["update", "add", "hold", "later", "spelling", "keep", "end", "bind"], contacts: [contact],
+    history: [{action: "keep", actor: "合成職員", at: now - 121}, {action: "later", actor: "個人記録", at: now - 120}]};
+  const answer = items => ({phone_warnings: [], rooms: [{project_id: 12, state: "compared"}], items, offset: 0, total: items.length,
+    more: false, valid_for_seconds: 300, valid_until: now + 300});
+  const sends = [], reads = [], entries = new Map([[19, new Element("li")]]);
+  let payload = answer([post]), dialog, choose = () => true, pending, reloads = 0;
+  try {
+    Object.assign(home, {patient: 7, actor: 1, enabled: true, scope: "all", readOnly: false, page: new Element("div")});
+    sandbox.api = async (path, params) => {reads.push([path, structuredClone(params)]); return payload;};
+    sandbox.hcPost = async (route, body, {verify}) => {
+      assert(verify({done: true})); assert(!verify({})); sends.push([route, structuredClone(body)]);
+      return {done: true};
+    };
+    sandbox.reviewAction = async review => {dialog = review; return choose(review);};
+    const view = run("professionalReview")(patient, {project_id: 12}, () => true, () => {reloads++;});
+    const root = view.box, entry = entries.get(19);
+    home.page.append(root, entry);
+    const select = (node, value, n = 0) => {
+      const input = findAll(node, child => child.tagName === "select")[n];
+      assert(input.options.some(option => option.value === value), value);
+      input.value = value; input.onchange();
+    };
+    const submit = async node => {button(node, "内容を確認").click(); await settle();};
+    await view.show(entries);
+    assert.deepEqual(reads, [["hc/team", {patient: 7, actor: 1, offset: 0}]]);
+    assert.match(content(root), /合成職員/); assert.doesNotMatch(content(root), /個人記録|前回の名簿/);
+    assert.equal(sends.length, 0);
+    select(root, "update"); choose = () => null; await submit(root);
+    assert.match(dialog.fields[0][1], /患者ID 7/);
+    assert(dialog.fields.some(([label, text]) => label === "登録する内容" && text.includes(after.name)));
+    assert.equal(sends.length, 0);
+    choose = () => new Promise(resolve => {pending = resolve;});
+    await submit(root); await submit(root); home.actor = 2; pending(true); await settle();
+    assert.equal(sends.length, 0);
+    home.actor = 1; choose = () => true; await submit(root);
+    assert.deepEqual(sends.pop(), ["patient-professional.review", {patient: 7, action: "update", revision: "choice"}]);
+    select(entry, "bind"); assert(button(entry, "内容を確認").disabled);
+    select(entry, "0", 1); await submit(entry);
+    assert.deepEqual(sends.pop()[1], {patient: 7, action: "bind", link_id: 99, contact_id: 16, revision: "choice"});
+    assert.equal(reloads, 2);
+    payload = answer([{...post, phone: {...contact, person_verified: true, verified: false}, actions: ["verify_phone"]}]);
+    await view.show(entries); assert.match(content(root), /電話する前/);
+    select(entry, "verify_phone"); await submit(entry);
+    assert.deepEqual(sends.pop()[1], {patient: 7, action: "verify_phone", revision: "choice"});
+    payload = answer([{...post, kind: "linked_source", professional_id: 71, registered: after, actions: ["unlink_source"]}]);
+    await view.show(entries);
+    assert.doesNotMatch(content(root), /合成 そら/);
+    select(root, "unlink_source"); await submit(root);
+    assert.equal(sends.pop()[1].action, "unlink_source");
+    payload = answer([{...post, kind: "missing", source: "roster", historical: true, after: null, actions: []}]);
+    await view.show(entries);
+    assert.match(content(root), /前回の名簿/); assert.equal(button(root, "内容を確認"), null);
+    payload = answer([{...post, patient_id: 9}]); await view.show(entries); assert.doesNotMatch(content(root), /合成 みどり/);
+    payload = answer([{...post, project_id: 99}]); await view.show(entries); assert.doesNotMatch(content(root), /合成 みどり/);
+    payload = {...answer([post]), valid_for_seconds: 0}; await view.show(entries);
+    assert.match(content(root), /有効期限/); assert.doesNotMatch(content(root), /合成 みどり/);
+    // Ending a registration does not remove the manually entered number. Same digits are not a binding.
+    const lines = [null, 16, 17].map(contactId => ({linkId: 99, contactId, link: new Element("a"), warning: new Element("strong")}));
+    payload = {...answer([]), phone_warnings: [{link_id: 99, contact_id: 16}]};
+    await view.show(new Map(), lines);
+    assert.deepEqual(lines.map(line => line.warning.hidden), [true, false, true]);
+    assert.equal(lines[1].link.getAttribute("aria-describedby"), lines[1].warning.id);
+    payload.phone_warnings = [{link_id: 99, contact_id: null}];
+    await view.show(new Map(), lines);
+    assert.deepEqual(lines.map(line => line.warning.hidden), [false, true, true]);
+    assert.equal(lines[1].link.getAttribute("aria-describedby"), null);
+    payload = answer([post]);
+    await view.show(entries);
+    select(root, "hold");
+    choose = review => review.collect();
+    await submit(root);
+    assert.equal(sends.pop()[1].until, run("shiftDay(siteToday(), 1)"));
+    payload = answer([{...post, deferred: true, deferred_until: run("shiftDay(siteToday(), 1)")}]);
+    await view.show(entries); select(root, "later"); choose = () => true; await submit(root);
+    assert.equal(dialog.accept, "後回しを解除"); assert(!("until" in sends.pop()[1]));
+    const pages = [{...answer([post]), more: true, total: 2},
+      {...answer([{...post, kind: "added", source: "roster", registered: null, professional_id: null, actions: []}]), offset: 1, total: 2}];
+    sandbox.api = async (path, params) => pages[params.offset];
+    await view.show(entries); assert.match(content(root), /名簿で新たに確認/);
+    sandbox.api = async () => payload;
+    let release;
+    payload = new Promise(resolve => {release = resolve;});
+    const late = view.show(entries);
+    payload = answer([]); await view.show(entries); release(answer([post])); await late;
+    assert(root.hidden); assert.equal(entry.children.length, 0);
+    view.clear();
+  } finally {
+    Object.assign(home, prev); Object.assign(sandbox, saved); timers.splice(offset);
+  }
+}
+
+module.exports = [direct(checkProfessionalReview)];

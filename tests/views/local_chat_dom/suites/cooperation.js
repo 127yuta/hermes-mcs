@@ -1053,6 +1053,7 @@ module.exports = [
   direct(checkModuleCheckRules),
   direct(checkMcsProfessionals),
   direct(checkProfessionalDirectory),
+  direct(checkTeamDirectory),
   direct(checkStaleSnapshotBand),
 ];
 
@@ -1147,6 +1148,79 @@ async function checkProfessionalDirectory() {
     assert.doesNotMatch(content(main), /合成事業所/);
   } finally {
     Object.assign(home, {mode, officeSection, readOnly});
+    fixture.restore();
+  }
+}
+
+async function checkTeamDirectory() {
+  const run = code => vm.runInContext(code, sandbox);
+  const fixture = linkFixture(run, true), home = run("hc");
+  const {mode, officeSection, readOnly, resident, tenantAdmin} = home;
+  const main = document.getElementById("panel-view"), open = sandbox.openPatient;
+  const now = run("Date").now(), moves = [];
+  const org = "合成 訪問看護", name = "合成 あお";
+  const item = {patient_id: 7, project_id: 11, patient_name: name, professional_id: 3,
+    next_visit: "2026-12-19", registered: {organization: org, profession: "看護師"}, source: "roster",
+    kind: "missing", pending: true, observed_at: now / 1000, gap: true};
+  const metrics = {rooms: 4, patients: 2, complete_24h: 2, complete_48h: 3, pending: 1, unknown: 1, stale: 0,
+    failed: 1, held: 0, compared: 1, baseline: 1, waiting: 2, carryover: null, carryover_known: 1, carryover_unknown: 2};
+  const data = {items: [item, {...item, patient_id: 8, historical: true, pending: false}], organizations: [org], metrics,
+    valid_until: now / 1000 + 60, valid_for_seconds: 60, limit: 100, offset: 0, more: false, total: 2};
+  const team = () => document.getElementById("team-directory");
+  try {
+    Object.assign(home, {mode: "office", readOnly: false, scope: "mine", actor: 1, resident: true,
+      tenantAdmin: false, scopeResolved: {patients: [7, 8], projects: [11]}});
+    sandbox.openPatient = (id, options) => moves.push([id, structuredClone(options)]);
+    fixture.respond(() => ({items: []}));
+    await run('showOffice({section:"professionals"})');
+    assert.equal(fixture.reads.length, 1);
+    const toggle = button(main, "事業所別の連携先");
+    fixture.respond(() => data);
+    await toggle.onclick();
+    assert.deepEqual(fixture.reads[1], ["hc/team", {scope: "mine", actor: 1, organization: "", limit: 100, offset: 0}]);
+    assert.match(content(team()), /合成 あお（患者ID 7）.*未確認.*次回訪問 2026年12月19日.*今回は.*確認できず.*患者ID 8.*過去の記録/s);
+    assert.doesNotMatch(content(team()), /取得率|確認済み/);
+    assert.equal(run('teamDirectoryStatus({professional_id:3,pending:false,deferred:true})'), "未確認");
+    assert.equal(run('teamDirectoryStatus({professional_id:3,review:{action:"hold"}})'), "チームで保留");
+    assert.equal(run('teamDirectoryStatus({professional_id:3,review:{action:"keep"}})'), "確認済み");
+    const link = button(team(), "関係機関を開く");
+    link.onclick();
+    assert.deepEqual(moves, [[7, {tab: "edit", section: "organizations"}]]);
+    const select = team().querySelector("select");
+    select.value = org;
+    fixture.respond(() => ({...data, items: [{...item, patient_id: 9}], total: 1}));
+    await select.onchange();
+    assert.equal(fixture.reads.at(-1)[1].organization, org);
+    assert.doesNotMatch(content(team()), /合成 あお/);
+    assert.match(content(team()), /取得できません/);
+    link.onclick();
+    assert.equal(moves.length, 1);
+    home.tenantAdmin = true;
+    fixture.respond(() => data);
+    await button(team(), "もう一度読み込む").onclick();
+    assert.match(content(team()), /24時間未満の取得率.*50\.0%.*48時間未満の取得率.*75\.0%.*判定できず 2室/s);
+    run("Date").now = () => now + 61000;
+    button(team(), "関係機関を開く").onclick();
+    assert.equal(moves.length, 1);
+    assert.match(content(team()), /表示期限が切れました/);
+    assert.doesNotMatch(content(team()), /合成 あお|取得率/);
+    await toggle.onclick();
+    run("Date").now = () => now;
+    fixture.respond(() => ({...data, items: Array(100).fill(item), total: 101, more: true}));
+    await toggle.onclick();
+    fixture.respond(() => ({...data, items: [item], offset: 100, total: 101}));
+    await button(team(), "次のページ").onclick();
+    assert.equal(fixture.reads.at(-1)[1].offset, 100);
+    assert.match(content(team()), /101〜101 \/ 101件/);
+    let finish;
+    fixture.respond(() => new Promise(resolve => {finish = resolve;}));
+    const stale = button(team(), "前のページ").onclick();
+    home.actor = 2;
+    finish(data); await stale;
+    assert.doesNotMatch(content(team()), /合成 あお|取得率/);
+  } finally {
+    sandbox.openPatient = open;
+    Object.assign(home, {mode, officeSection, readOnly, resident, tenantAdmin});
     fixture.restore();
   }
 }

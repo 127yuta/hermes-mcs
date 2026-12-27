@@ -1120,21 +1120,31 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     noteTodayNames(items);
     const card = el("article", null, "card");
     card.append(el("h4", `前の締めで未確認の投稿 ${items.length}件`));
-    const list = el("div", null, "card-actions");
+    const list = el("div", null, "card-actions"), reviewed = new Set();
     for (const item of items) {
       const when = Number.isFinite(item.posted_at_ts) ? `${postTime(item.posted_at_ts)}の投稿` : "投稿日時未取得の投稿";
-      const open = nameTodayLine(el("button", null, "button"), () => `${todayPatient(item)}　${when}`);
+      const source = [item.organization, item.profession].filter(Boolean).join(" · ");
+      const open = nameTodayLine(el("button", null, "button"), () =>
+        [todayPatient(item), when, source && "投稿元　" + source].filter(Boolean).join("　"));
       open.type = "button";
       open.onclick = () => openLinkedMessage(item.project_id, item.message_id);
       list.append(open);
+      if (reviewed.has(item.patient_id)) continue;
+      const review = memberReviewLink(item.patient_id, item.member_review, current);
+      if (review) {
+        reviewed.add(item.patient_id);
+        const label = review.textContent;
+        list.append(nameTodayLine(review, () => `${todayPatient(item)}　${label}`));
+      }
     }
     card.append(list, el("p", "前の締めに確認の記録がない投稿です。投稿を開いて対応状況を確かめてください。", "hc-quiet"));
     carry.append(card);
   }
   async function readCarry() {
+    const sameReader = careScopeGuard();
     try {
       const data = await header.read("ops/closing.carryover", {}, {signal});
-      if (current() && carry.isConnected) updateQueue(() => showCarry(data));
+      if (current() && sameReader() && carry.isConnected) updateQueue(() => showCarry(data));
     } catch (error) {
       if (!current() || !carry.isConnected) return;
       updateQueue(() => {

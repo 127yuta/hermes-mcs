@@ -29,15 +29,16 @@ function finishRun(host, restore, parts = visitParts()) {
 
 async function checkVisitRun() {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
-  const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly};
+  const saved = {meta: hc.meta, staff: hc.staff, actor: hc.actor, readOnly: hc.readOnly, enabled: hc.enabled, scope: hc.scope};
   const savedActions = {visitWork: sandbox.visitWork, reviewAction: sandbox.reviewAction, hcPost: sandbox.hcPost, api: sandbox.api};
   const box = document.createElement("div"), parts = visitParts();
   document.body.append(box);
   try {
-    Object.assign(hc, {readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
+    Object.assign(hc, {enabled: true, scope: "all", readOnly: false, actor: 1, staff: [{staff_id: 1, active: true, qualifications: []}],
       meta: {modules: [], visit_kinds: {care: "訪問"}, done_requires: {care: ["qualified"]}, write_level: "clinical_confirm"}});
     hc.meta.visit_purposes = {sample: "合成の目的"};
     const visit = {visit_id: 5, patient_id: 7, version: 3, status: "planned", kind: "care", visit_date: "2026-12-23",
+      member_review: {patient_id: 7, count: 1, valid_for_seconds: 60, valid_until: run("Date.now()") / 1000 + 60},
       purposes: ["sample"], purpose_note: "合成の一言"};
     sandbox.api = async () => ({items: [{patient_id: 7, state: "open", body: "合成の申し送り", from_visit_date: "2026-12-22"}]});
     let updated, sent;
@@ -52,6 +53,7 @@ async function checkVisitRun() {
     await settle();
     assert.match(content(box), /合成 花子/);
     assert.match(content(box), /合成の目的、合成の一言/);
+    assert.match(content(box), /関係機関で連携先 1件を確認/);
     assert.match(content(box), /合成の申し送り/);
     assert.match(content(box), /電話\s*000-1111/);
     assert.equal(box.querySelector(".visit-carryovers").querySelector("input"), null);

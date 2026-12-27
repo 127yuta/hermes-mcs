@@ -19,13 +19,23 @@ function orgContactName(contact) {
 function orgContactChoice(contact) {
   return [orgContactName(contact), contact.hours, contact.phone, `担当者ID ${contact.contact_id}`].filter(Boolean).join(" ／ ");
 }
-function relatedOrganization(patient, row, today, reload) {
+function relatedOrganization(patient, row, today, reload, phones) {
   const state = relationState(row, today), contact = row.contact;
   const box = el("article", null, "contact-entry organization-entry");
   const title = el("h4", null, "", el("span", row.relation_label), chip(state, state === "現在" ? "done" : ""));
   const identity = `${row.organization_name}（事業所ID ${row.organization_id}）`;
-  box.append(title, withPhone(identity, row.organization_phone));
-  if (contact) box.append(withPhone([orgContactName(contact), contact.hours].filter(Boolean).join(" ／ "), contact.phone));
+  function phoneLine(label, number, contactId) {
+    const line = withPhone(label, number);
+    if (phones && number && state === "現在") {
+      const warning = el("strong", "電話の前に担当者と番号を再確認", "state-note", {hidden: true});
+      const link = line.querySelector("a");
+      line.insertBefore(warning, line.lastElementChild);
+      phones.push({linkId: row.link_id, contactId, warning, link});
+    }
+    return line;
+  }
+  box.append(title, phoneLine(identity, row.organization_phone, null));
+  if (contact) box.append(phoneLine([orgContactName(contact), contact.hours].filter(Boolean).join(" ／ "), contact.phone, contact.contact_id));
   if (row.note) box.append(el("p", row.note, "organization-note"));
   const period = el("span", relationPeriod(row), "hc-quiet");
   if (row.ended_on) {box.append(period); return box;}
@@ -82,7 +92,7 @@ function professionalEntry(patient, row, reload) {
     op: "patient-professional.end", body: {patient: patient.patient_id, id: row.professional_id},
     verify: data => data.done === true,
     review: {title: "他職種の紐付けを解除", fields,
-      description: "この患者との紐付けを解除します。ほかの患者との関係やMCSの投稿は残ります。", accept: "紐付けを解除"},
+      description: "この患者との紐付けと追加した出典を解除します。関係機関や直通番号、MCSの投稿は残ります。", accept: "紐付けを解除"},
     saved: row.name + "の紐付けを解除しました。",
   });
   actions.controls.append(info, button);
@@ -158,20 +168,25 @@ function professionalContacts(patient, mcs, current, reload) {
     if (panel.hidden) {turn++; search.value = ""; panel.replaceChildren();}
     else choose();
   };
-  return {box, show(contacts) {
+  return {box, refresh, show(contacts) {
     box.hidden = !contacts.length && !canChoose;
-    list.replaceChildren(...contacts.map(row => professionalEntry(patient, row, refresh)));
+    const entries = new Map(contacts.map(row => [row.professional_id, professionalEntry(patient, row, refresh)]));
+    list.replaceChildren(...entries.values());
+    return entries;
   }};
 }
 
 function organizationSection(patient, current, mcs, readPart = api) {
   const body = el("div", null, "hc-section-body organization-list", el("p", "関係機関を読み込んでいます…", "hc-quiet"));
   const professionals = professionalContacts(patient, mcs, current, reload);
+  const review = hc.enabled && mcs?.kind === "patient_room" && mcs.project_id
+    ? professionalReview(patient, mcs, current, professionals.refresh) : null;
   let turn = 0, links = null;
   const add = adder("＋ 関係機関を紐付け", () => organizationEditor(patient,
     {links: () => links, close: add.close, reload, current}));
   async function reload(fromProfessional = false) {
     const read = ++turn;
+    review?.clear();
     add.button.disabled = true;
     const data = await readPart("hc/patient-organizations", {patient: patient.patient_id, professionals: 1}).catch(() => null);
     if (read !== turn || !current()) return;
@@ -182,12 +197,13 @@ function organizationSection(patient, current, mcs, readPart = api) {
       return;
     }
     add.button.disabled = false;
-    professionals.show(data.professionals || []);
+    const entries = professionals.show(data.professionals || []);
+    const phones = review ? [] : null;
     const today = siteToday(), sections = [];
     for (const state of ["現在", "開始予定", "終了"]) {
       const entries = links.filter(row => relationState(row, today) === state);
       if (state === "現在" && !entries.length) sections.push(el("p", "現在、紐付けられた関係機関はありません。", "hc-quiet"));
-      if (state !== "終了") sections.push(...entries.map(row => relatedOrganization(patient, row, today, reload)));
+      if (state !== "終了") sections.push(...entries.map(row => relatedOrganization(patient, row, today, reload, phones)));
       else if (entries.length) {
         const history = el("details", null, "clinical-history", el("summary", `終了した関係（${entries.length}件）`));
         entries.sort((a, b) => b.ended_on.localeCompare(a.ended_on));
@@ -196,12 +212,13 @@ function organizationSection(patient, current, mcs, readPart = api) {
       }
     }
     body.replaceChildren(...sections);
+    review?.show(entries, phones);
     if (!fromProfessional && read > 1 && add.area.hidden) add.button.focus();
     else add.area.querySelector('[name="relation"]')?.dispatchEvent(new Event("change"));
     return links;
   }
   reload();
-  return card("関係機関", [add.area, body, professionals.box], {wide: true, actions: [add.button]});
+  return card("関係機関", [add.area, ...(review ? [review.box] : []), body, professionals.box], {wide: true, actions: [add.button]});
 }
 
 // The picker and the directory must not show contacts from another organization.

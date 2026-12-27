@@ -971,6 +971,9 @@
      "siteDateTime",
      "siteToday"
     ],
+    "patient_sheet.js": [
+     "memberReviewLink"
+    ],
     "collab.js": [
      "attachTodayCollabStrip"
     ]
@@ -1580,8 +1583,12 @@
      "recordForm",
      "sameDirectoryValues"
     ],
+    "professional_review.js": [
+     "professionalReview"
+    ],
     "homecare.js": [
      "adder",
+     "hc",
      "longDay",
      "patientRef",
      "pickList",
@@ -1591,6 +1598,50 @@
      "showNotice",
      "siteToday",
      "withPhone"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "professional_review.js",
+   "provides": [
+    "professionalChangeTitle",
+    "professionalDecision",
+    "professionalDecisions",
+    "professionalDifference",
+    "professionalEvidence",
+    "professionalHistory",
+    "professionalIdentity",
+    "professionalNumber",
+    "professionalReview",
+    "renderProfessionalReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fail",
+     "kv",
+     "postTime",
+     "readProblem",
+     "reviewDate"
+    ],
+    "app.js": [
+     "api",
+     "channelIds",
+     "scopeParams"
+    ],
+    "homecare.js": [
+     "hc",
+     "longDay",
+     "openLinkedMessage",
+     "patientRef",
+     "patientWriteGuard",
+     "pickList",
+     "recordActions",
+     "scopeAllowsProject",
+     "shiftDay",
+     "showHcPatient",
+     "siteToday"
     ]
    },
    "needs_at_load": {}
@@ -1863,6 +1914,7 @@
      "visitWhen"
     ],
     "patient_sheet.js": [
+     "memberReviewLink",
      "readSheetBrief",
      "sheetBrief",
      "sheetBriefMatches",
@@ -2156,12 +2208,18 @@
     "staffProfile",
     "staffQualifications",
     "staffRef",
-    "staffSessions"
+    "staffSessions",
+    "teamCoverage",
+    "teamDirectory",
+    "teamDirectoryEntry",
+    "teamDirectoryStatus"
    ],
    "needs": {
     "ui_kit.js": [
      "$",
+     "batchDuration",
      "bindDebouncedSearch",
+     "bindDisclosureEscape",
      "bindReadButton",
      "boardTools",
      "captureTabStripFocus",
@@ -2170,6 +2228,7 @@
      "el",
      "fitReview",
      "fmt",
+     "kv",
      "postTime",
      "readProblem",
      "reviewAction",
@@ -2198,6 +2257,10 @@
     "organizations.js": [
      "renderOrganizationDirectory"
     ],
+    "professional_review.js": [
+     "professionalChangeTitle",
+     "professionalIdentity"
+    ],
     "office_screens.js": [
      "officePage",
      "officeScreens"
@@ -2215,10 +2278,15 @@
      "hc",
      "hcMain",
      "hcScreen",
+     "ledgerIdentity",
+     "longDay",
      "markPatient",
+     "openPatient",
      "pickList",
      "qualificationLabel",
      "recordActions",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
      "siteToday",
      "updateAccountMenu"
     ]
@@ -3982,6 +4050,7 @@
     "latestPosts",
     "mcsCard",
     "mcsRoomNotices",
+    "memberReviewLink",
     "patientReader",
     "preferredContact",
     "readSheetBrief",
@@ -4072,6 +4141,7 @@
      "CONTACTS",
      "VISIT_STATUS",
      "appendConfirmedTime",
+     "careScopeGuard",
      "dayLabel",
      "drawPatient",
      "drawPatientData",
@@ -4086,6 +4156,7 @@
      "linkedRoom",
      "longDay",
      "openLinkedMessage",
+     "openPatient",
      "openPatientRoom",
      "openPatientTab",
      "patientScopeDenied",
