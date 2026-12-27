@@ -353,9 +353,11 @@ async function checkStateHistory() {
   const run = code => vm.runInContext(code, sandbox);
   const view = document.getElementById("panel-view"), oldApi = sandbox.api, active = document.activeElement;
   const state = run("state"), hc = run("hc");
-  const initial = {project: state.project, panel: state.panel, panelPage: state.panelPage,
+  const initial = {project: state.project, lastProject: state.lastProject, panel: state.panel, panelPage: state.panelPage,
     observationReader: state.observationReader, openPatient: state.openPatient, countBox: state.countBox, countNotes: state.countNotes};
-  const prior = {actor: hc.actor, scope: hc.scope, assignmentRevision: hc.assignmentRevision, previsitPlace: hc.previsitPlace};
+  const prior = {actor: hc.actor, scope: hc.scope, assignmentRevision: hc.assignmentRevision, previsitPlace: hc.previsitPlace,
+    mode: hc.mode, patient: hc.patient, infoProject: hc.infoProject, patientSection: hc.patientSection};
+  const originalHash = run("hashParams()");
   const calls = [];
   const pain = {item: "pain", group: "痛み", history_count: 3, state: "conflicting", state_label: "相反する報告"};
   const reports = [{...pain, message_id: 21, quotes: ["合成の痛みなし"]}, {...pain, message_id: 22, quotes: ["合成の痛みあり"]}];
@@ -385,8 +387,9 @@ async function checkStateHistory() {
     await delayed;
     assert.doesNotMatch(content(view), /合成の痛み|以前の合成報告/);
     for (const change of [{actor: 42}, {scope: "mine"}, {assignmentRevision: 2}]) {
-      Object.assign(state, {project: 101, panel: "states", panelPage: 0});
-      Object.assign(hc, {actor: 1, scope: "all", assignmentRevision: 1, previsitPlace: {}});
+      Object.assign(state, {project: 101, lastProject: 101, panel: "states", panelPage: 0});
+      Object.assign(hc, {mode: "patients", patient: 7, actor: 1, scope: "all", assignmentRevision: 1, previsitPlace: {}});
+      run('writeScreenHash({patient: 7, project: 101})');
       hc.previsitPlace.valid = run("careScopeGuard()");
       sandbox.api = async (kind, params) => {
         calls.push([kind, params.state_item]);
@@ -401,13 +404,15 @@ async function checkStateHistory() {
       Object.assign(hc, change);
       run("updateAccountMenu()");
       assert.equal(hc.previsitPlace, null);
-      assert.equal(state.project, null);
+      assert.deepEqual([state.project, state.lastProject, hc.patient], [null, null, null]);
+      assert.doesNotMatch(run("hashParams().toString()"), /patient=|project=/);
       assert.doesNotMatch(content(view), /全3件|合成報告|患者の状態に戻る/);
       await back.onclick();
       assert.equal(calls.length, n);
     }
   } finally {
     Object.assign(hc, prior);
+    run("writeHashParams")(originalHash);
     Object.assign(state, initial);
     sandbox.api = oldApi;
     document.activeElement = active;

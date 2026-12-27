@@ -617,12 +617,17 @@ function checkPatientStateScope() {
   if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;
   stopPatientReads();
   sectionReads.counts.cancel();
-  state.project = state.openPatient = state.countBox = state.countNotes = null;
+  state.project = state.lastProject = state.openPatient = state.countBox = state.countNotes = null;
   state.panelPage = 0;
   closeDetail();
   loadSideStatus();
   $("view-bar").hidden = true;
   patientRoomUnavailable();
+  if (hc.mode === "patients") {
+    hc.patient = hc.infoProject = hc.patientSection = null;
+    markPatient(null);
+    writeScreenHash();
+  }
 }
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
