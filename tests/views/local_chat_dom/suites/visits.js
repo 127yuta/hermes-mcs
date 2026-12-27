@@ -1465,7 +1465,7 @@ async function checkRecordFromSchedule() {
       }
       await settle();
       assert.deepEqual(writes, [[confirm ? "pharmacy/visit-record.confirm" : "pharmacy/visit-record.update", 142]]);
-      assert.deepEqual(reads.splice(0), confirm ? [] : [visitRead(42), visitRead(42), transcriptRead(42)]);
+      assert.deepEqual(reads.splice(0), confirm ? [] : [visitRead(42), transcriptRead(42)]);
       assert.equal(records[1].version, 2);
       assert.equal(turn.workTarget.visit, 42);
       assert.equal(turn.workTarget.created, second.created_at);
@@ -1637,15 +1637,29 @@ async function checkPharmacyVisitActualTimes() {
     // A record lists its visit without the times: its form reads the visit and edits only what changed.
     recordError = null; writes.length = 0;
     sandbox.api = async (path, params) => {
-      reads.push([path, params]);
-      return {items: [{...visit, actual_start_time: "08:00", actual_end_time: "08:30", actual_end_next_day: 0}], more: false};
+      if (path !== "hc/visits") return {recordings: []};
+      reads.push({...params});
+      return {items: [{...visit, actual_start_time: "08:00", actual_end_time: "08:30", actual_end_next_day: 0,
+        memo: {latest: {memo_id: reads.length, body: "合成メモ" + reads.length}}}], more: false};
     };
     const record = {record_id: 8, visit_id: 41, patient_id: 4, version: 2, visit_version: 5, visit_status: "done",
       visit_kind: "pharmacy.home_visit", status: "draft", visit_date: "2026-12-17", start_time: "23:30", staff_name: "合成 二",
       leftover_none: 0, ...Object.fromEntries(keys.map(key => [key, ""])), patient_specific: "合成の確認結果"};
+    const meta = run("hc.meta");
+    meta.ready_inferences = ["pharmacy.visit_memo"];
     const edit = recordForm(4, record, record, limits, async () => {});
+    delete meta.ready_inferences;
     await settle();
-    assert.equal(reads[0]?.[0], "hc/visits"); assert.equal(reads[0][1].visit, 41);
+    assert.deepEqual(reads, [{patient: 4, visit: 41}]);
+    assert.match(content(edit), /合成メモ1/);
+    const post = sandbox.hcPost;
+    let inference;
+    try {
+      sandbox.hcPost = async (op, body) => {inference = [op, body.id]; return {state: "stale"};};
+      await button(edit, "メモを項目に分ける").onclick();
+      assert.deepEqual(inference, ["inference.start", 2], "the memo is rechecked before inference");
+      assert.match(content(edit), /合成メモ2/);
+    } finally {sandbox.hcPost = post;}
     assert.equal(actualField(edit, "actual_start_time").value, "08:00", "the stored times are shown");
     // In a noValidate form, the browser exposes a half-entered time as an empty string plus badInput.
     for (const key of ["actual_start_time", "actual_end_time"]) {
@@ -1667,8 +1681,11 @@ async function checkPharmacyVisitActualTimes() {
     for (const typed of ["", "合成の理由"]) {
       writes.length = 0; question = null;
       const confirmed = {...record, status: "confirmed", version: 3};
+      const before = reads.length;
       const fix = recordForm(4, confirmed, confirmed, limits, async () => {});
       await settle();
+      assert.deepEqual(reads.slice(before), [{patient: 4, visit: 41}]);
+      assert.ok(content(fix).includes("合成メモ" + (before + 1)));
       fix.querySelector('[name="reason"]').value = typed;
       actualField(fix, "actual_end_time").value = "08:50";
       await fix.onsubmit({preventDefault() {}}); await settle();
@@ -1703,6 +1720,16 @@ async function checkPharmacyVisitActualTimes() {
     assert.deepEqual(actualSent(writes[0].body.values), ["08:00", null, null]);
     // Never mix an older record header with the times of a different patient or newer appointment.
     const readVisit = sandbox.api, saveVisit = sandbox.hcPost, acceptVisit = sandbox.reviewAction;
+    sandbox.api = async (path, params) => {
+      if (path === "hc/visits") throw new Error("合成の失敗");
+      return readVisit(path, params);
+    };
+    const retry = recordForm(4, record, record, limits, async () => {});
+    await settle();
+    assert.match(content(retry), /保存済みのメモを読み込めませんでした/);
+    sandbox.api = readVisit;
+    await button(retry.querySelector(".record-visit-times"), "もう一度読み込む").onclick();
+    assert.equal(actualField(retry, "actual_start_time").value, "08:00");
     const type = (form, name, value) => {
       const input = actualField(form, name);
       input.value = value;

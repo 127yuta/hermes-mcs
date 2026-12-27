@@ -153,7 +153,7 @@ function chooseRecordVisit(patientId, data, reload, target = null) {
 const RECORD_WRITE_STALE = ["version_conflict", "not_found", "already_confirmed", "not_confirmed"];
 // The visit's actual times, with the visit form's fields. They are the visit's own (visit.update), so no record
 // keeps a copy. A record lists its visit without them, and its form reads the visit; only a done visit takes them.
-function recordVisitTimes(patientId, visit, check, ready, readBack) {
+function recordVisitTimes(patientId, visit, check, ready, readBack, initialVisit) {
   const box = el("div", null, "record-visit-times");
   const times = {box, row: null, editable: false};
   const show = row => {
@@ -169,12 +169,12 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
     }
     ready();
   };
-  const load = async () => {
+  const load = async page => {
     times.editable = false;
     check.disabled = true;
     box.replaceChildren(el("p", "訪問の実際の時刻を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
-      const {items} = await api("hc/visits", {patient: patientId, visit: visit.visit_id});
+      const {items} = await (page ?? api("hc/visits", {patient: patientId, visit: visit.visit_id}));
       const row = items?.length === 1 && items[0];
       if (!box.isConnected) return;
       // A record header and its visit are read separately. Do not combine two different versions.
@@ -196,7 +196,7 @@ function recordVisitTimes(patientId, visit, check, ready, readBack) {
   times.values = () => times.editable && canChangeDoneVisit(times.row.kind) ? visitActualRead(box) : null;
   times.input = key => box.querySelector(`[name="${key}"]`);
   if (Object.hasOwn(visit, "actual_start_time")) show(visit);
-  else load();
+  else load(initialVisit);
   return times;
 }
 
@@ -212,12 +212,15 @@ function visitRecordForm(patientId, visit, record, limits, reload, choiceData = 
   // The version this screen shows; saving the actual times moves it on, and the record is then checked against that.
   let visitVersion = record ? record.visit_version : visit.version, reset = null;
   const check = el("button", correction ? "訂正内容を確認" : "下書きを確認", "button button-primary", {type: "submit"});
-  const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack);
+  // Only the opening read is shared. Time retries and memo checks before inference read afresh.
+  const initialVisit = record && !Object.hasOwn(visit, "actual_start_time") && !visit.memo?.latest
+    ? api("hc/visits", {patient: patientId, visit: visit.visit_id}) : null;
+  const times = recordVisitTimes(patientId, visit, check, () => reset?.captureAdded(), readBack, initialVisit);
   actions.controls.append(times.box);
   const none = el("input", null, "", {type: "checkbox", name: "leftover_none", checked: !!record?.leftover_none});
   const canDraft = !correction && (visit.visit_status || visit.status) !== "cancelled";
   const ready = purpose => canDraft && hc.meta?.ready_inferences?.includes("pharmacy." + purpose);
-  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"));
+  const memoDraft = visitRecordDraft(visit, patientId, fields, none, limits, false, ready("visit_memo"), initialVisit);
   const conversationReady = ready("visit_conversation");
   const conversation = visitRecordDraft(visit, patientId, fields, none, limits, true, conversationReady);
   actions.controls.append(memoDraft.box, conversation.box);

@@ -5,7 +5,7 @@ if (typeof visitTranscriptMarks !== "undefined") {
   visitTranscriptMarks = async params => (await api("hc/pharmacy/conversation-marks", params)).marks;
 }
 
-function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready) {
+function visitRecordDraft(visit, patient, fields, none, limits, conversation, ready, initialVisit = null) {
   const visitId = visit.visit_id;
   const actor = hc.actor, purpose = conversation ? "pharmacy.visit_conversation" : "pharmacy.visit_memo";
   const title = conversation ? "会話から下書きを作る" : "メモを項目に分ける";
@@ -29,8 +29,8 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
         el("small", "波線の語は処方と辞書に見つからない語です。", "hc-quiet"));
     }).catch(() => {}); // 照合できなくても原文を残す。
   }
-  async function savedMemo() {
-    const row = (await api("hc/visits", {patient, visit: visitId})).items[0];
+  async function savedMemo(page) {
+    const row = (await (page ?? api("hc/visits", {patient, visit: visitId}))).items[0];
     if (row?.visit_id !== visitId || row.patient_id !== patient) throw new Error();
     return row.memo?.latest;
   }
@@ -221,7 +221,7 @@ function visitRecordDraft(visit, patient, fields, none, limits, conversation, re
     if (visit.memo?.latest) display(visit.memo.latest);
     else {
       source.textContent = "メモを読み込んでいます…";
-      savedMemo().then(memo => {
+      savedMemo(initialVisit).then(memo => {
         if (!generation && actor === hc.actor) display(memo);
       }).catch(() => {
         if (!generation) source.textContent = "保存済みのメモを読み込めませんでした。";
