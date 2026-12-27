@@ -1393,6 +1393,12 @@ function visitContactSaved(visit, row) {
   return changeScheduleDay(date, stays ? {savedTarget: {current: careScopeGuard(), date, source: "contact", visit: dayVisitRef({...visit, ...row})}} : {});
 }
 function appendVisitShortcuts(parent, visit, link, start = null) {
+  if (typeof appendScheduleWork === "function") appendScheduleWork(parent, visit);
+  const effort = visitWork()?.effort?.(visit);
+  if (effort) {
+    link.visitEffort = effort;
+    parent.append(effort);
+  }
   const task = notifEnabled(), chat = typeof chatOpenButton === "function" && chatFlowAvailable();
   const flow = visitWork()?.dayFlow?.(visit, () => dayChartTarget(link, link.closest(".day-visits")));
   const contact = visitContactAdder({visit}, {current: () => link.isConnected, saved: () => changeScheduleDay(visit.visit_date),
@@ -1425,6 +1431,7 @@ function visitMoveWrap(visit, reload, {allowMove = true, week} = {}) {
     link.replaceChildren(...card.children);
     wrap.querySelector(".visit-move-toggle")?.remove();
     link.dayFlow?.preparation?.remove();
+    link.visitEffort?.remove();
   };
   const tasks = visitWork()?.control(visit, reload);
   if (tasks) wrap.append(tasks);
@@ -2026,6 +2033,7 @@ function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarg
         ({...visit, visit_tasks: byId.get(visit.visit_id)?.visit_tasks, progress: byId.get(visit.visit_id)?.progress,
           companions: byId.get(visit.visit_id)?.companions,
           preparation: byId.get(visit.visit_id)?.preparation,
+          visit_history: byId.get(visit.visit_id)?.visit_history,
           contact: byId.get(visit.visit_id)?.contact}))}, date)})),
       ...separate.map(visit => ({time: visit.start_time, card: visitMoveWrap(visit, () => changeScheduleDay(date), {allowMove: !(visit.round_id && partial), week})})),
       ...shownEvents.map(event => ({time: event.all_day ? "" : event.start_time, source: event,

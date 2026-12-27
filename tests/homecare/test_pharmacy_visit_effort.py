@@ -124,3 +124,34 @@ def test_schedule_read_is_batched_and_failure_does_not_hide_appointments(db):
     with patch.object(effort, "reference", side_effect=sqlite3.OperationalError):
         rows = homecare_api.read(db, "schedule", {"date": DAY}, registry=kit.REGISTRY)["visits"]
     assert len(rows) == 200 and all(r["visit_history"]["status"] == "unavailable" for r in rows)
+
+
+def test_first_visit_lists_work_even_when_history_unavailable(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = _appointment(db, actor, patient, kind="pharmacy.transition_initial")
+    with patch.object(effort.pharmacy_home_observations, "pending_counts", return_value={patient: 2}) as seen, \
+            patch.object(effort.pharmacy_discharge, "counts_many", return_value={patient: {"pending": 1}}), \
+            patch.object(effort, "reference", side_effect=sqlite3.OperationalError):
+        pharmacy_preparation.attach_preparation(db, [target])
+    seen.assert_called_once_with(db, {patient}, day=DAY)
+    assert target["visit_history"] == {"status": "unavailable", "work": {
+        "initial": True, "physical": 2, "discharge": 1, "present": False}}
+    assert target["planned_minutes"] == 15
+    with patch.object(effort.pharmacy_home_observations, "pending_counts", side_effect=sqlite3.OperationalError):
+        pharmacy_preparation.attach_preparation(db, [target])
+    assert target["visit_history"]["work"]["physical"] is None
+
+
+def test_presence_belongs_to_current_visit_version_and_current_worker(db):
+    actor, patient = kit.staff_and_patient(db)
+    target = _appointment(db, actor, patient)
+    visit = target["visit_id"]
+    db.execute("""INSERT INTO pharmacy_onsite_checks
+        (patient_id,visit_id,visit_version,actor,scope_key,source_kind,source_id,source_version,
+         version,action,methods,completed,reason,note,created_at)
+        VALUES (?,?,?,?,?,'state','1','1',1,'plan','["present"]','[]','家族と確認','',1)""",
+               (patient, visit, target["version"], actor, "a" * 64))
+    assert effort.work(db, {visit: target})[visit]["present"] is True
+    new = kit.staff(db, actor, codes=("pharmacy.pharmacist",))["staff_id"]
+    db.execute("UPDATE visits SET staff_id=?,version=version+1 WHERE visit_id=?", (new, visit))
+    assert effort.work(db, {visit: target})[visit]["present"] is False

@@ -110,7 +110,9 @@ def attach_preparation(db, items):
         durations = pharmacy_visit_effort.reference(db, rows.values())
     except sqlite3.OperationalError:
         durations = {}
+    work = pharmacy_visit_effort.work(db, rows)
     for key, row in rows.items():
         row["visit_history"] = durations.get(key, {"status": "unavailable"})
+        row["visit_history"]["work"] = work[key]
         row["preparation"] = result.get(key, {"stage": "unavailable"})
     return progress
