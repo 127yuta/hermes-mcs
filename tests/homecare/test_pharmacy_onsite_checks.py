@@ -82,6 +82,7 @@ def test_separate_places_and_missing_source(db):
     params = _setup(db, 0)
     assert _read(db, params)["items"] == []
     common = dict(patient_id=params["patient"], current=True, created_at=1, supersedes=None, witnessed=False, visit_cancelled=False, visit_date="2026-12-01", starts_on="", ends_on="",
+                  recorded_visit_date="2026-12-01", current_visit_version=1,
                   timing="prn", place_kind="other", targets=[], observation_id=1, version=1, note="予備袋",
                   observed_at="2026-12-01", actor_name="合成 薬剤師", visit_id=1, stale=False, source="family", result="unclear")
     rows = [dict(common, place=place) for place in ("寝室", "居間", "寝室")]
