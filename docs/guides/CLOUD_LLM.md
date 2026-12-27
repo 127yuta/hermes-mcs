@@ -417,14 +417,19 @@ AnthropicとOpenAIの処理を停止するときは、理由を付けて次の�
 
 ### 患者コンテキストを消去して作り直す
 
+`context-reset` は全患者のコンテキストだけを作り直すための消去手順です。投稿の抽出結果や意味解析の結果は消しません。投稿抽出の常駐処理に `--all` を指定すると、未処理分を順に処理してから新しい投稿を待ちます。`--revive-failed` は再試行の条件を満たす失敗を処理待ちに戻します。どちらも成功済みの投稿を一括で再抽出する操作ではありません。
+
+投稿の編集や解析条件（`semantic.model` など）の変更で意味解析の結果が古くなると、通常の定期処理で対象を順に見直します。最新の結果はそのまま使います。対象範囲、停止・保留、承認、費用上限の条件に変更はありません。
+
 全患者のコンテキストを一から作り直す場合だけ、次の手順を実行してください。消去すると公開中の概況はすぐに表示されなくなります。患者コンテキストの外部AIの会計記録も消えますが、使用額の表示と上限の判定には消去前の額を引き継ぎます。外部AIで作り直すと、すでに支払った処理と同じ内容を再び送信し、追加の費用がかかることがあります。
 
-1. `extract.patient_context.enabled` を `false` にし、外部AIへの送信を停止します。消去すると見積りに使う記録も消えるため、先に費用を見積もります。
+1. `extract.patient_context.enabled` を `false` にし、外部AIへの送信を停止します。
 
 ```bash
 "$PY" mcs/ops/mcs_setup.py cloud-llm stop --confirm-human --reason '患者コンテキストの作り直し'
-"$PY" mcs/ops/mcs_setup.py cloud-llm estimate --days 14
 ```
+
+消去前に手順2で引き継ぐ使用額を確認し、実際の請求額は提供元の利用明細で確認してください。`cloud-llm estimate` の試算からは、過去の請求額も全患者分を作り直す追加費用も分かりません。未処理分の見積りでは、患者コンテキストを無効にするとその分は0件です。有効なときも、その時点で処理を待っている分だけを数えます。
 
 2. 消去する記録の件数と引き継ぐ使用額を確認します。次のコマンドは記録を変更しません。
 
@@ -466,7 +471,8 @@ AnthropicとOpenAIの処理を停止するときは、理由を付けて次の�
 | `cloud_not_paused` | `cloud-llm stop` で外部AIの送信を止める |
 | `quality_claim_active`・`generation_active`・`cloud_in_flight`・`jev_in_flight` | 実行中の処理が終わるまで（10分程度）待って再実行する。`generation_active` は、今も有効な概況作成の担当があるときだけ出ます。読めない生成枠の記録や未来の時刻の記録では出ず、それらは消去で消えます |
 | `accounting_unverified`・`accounting_inconsistent` | 会計記録を確認できないため消去しない。`cloud-llm check` の内容を開発者に連絡する |
-| `preview_changed`・`spend_changed` | 確認の後に記録が変わった。`context-reset-plan` からやり直す |
+| `preview_changed` | 手順2で確認した内容と現在の内容が異なる。`context-reset-plan` で再確認する |
+| `spend_changed` | 消去の前後で上限の判定に使う使用額が一致しなかったため、消去を取り消した。再実行せず、開発者に使用額の不一致の調査を依頼する |
 | `backup_missing`・`backup_disk_low` | バックアップを取れない、または確かめられない。空き容量を確保して手順3から再実行する |
 | `config_unreadable` | 設定ファイルを読めない。`setup check` で確認する |
 | `command_id_conflict` | 別の操作のUUIDを指定している。成否の確認には今回の消去で控えたUUIDを `--command-id` に指定する |
