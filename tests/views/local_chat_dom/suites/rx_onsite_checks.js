@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, document, content, settle} = require("../runtime");
+const {sandbox, document, content, settle, button} = require("../runtime");
 const {whenPharmacy, collected} = require("../registry");
 
 async function withVisit(check) {
@@ -99,6 +99,37 @@ async function partialReply() {
   });
 }
 
+async function resumeVisitStage() {
+  await withVisit(async ({hc, patient, visit, data}) => {
+    hc.meta.modules = [];
+    hc.meta.visit_purposes = {};
+    hc.meta.visit_kinds = {};
+    const start = sandbox.visitRunButton({...visit, patient_name: patient.name}, () => {}, patient);
+    const host = sandbox.el("div", null, "", start);
+    document.body.append(host);
+    const answers = [];
+    sandbox.api = async route => {
+      if (route !== "hc/pharmacy/onsite-checks") return {items: []};
+      answers.push(route);
+      return {...data, items: answers.length === 1 ? data.items : []};
+    };
+    try {
+      await start.onclick();
+      const tap = async label => {await button(host, label).onclick(); await settle();};
+      await tap("訪問中へ");
+      assert.match(content(host), /寝室の予備袋/);
+      await tap("訪問を終える");
+      await tap("戻る");
+      assert.equal(answers.length, 2, "returning from follow-up rechecks the open questions");
+      assert.doesNotMatch(content(host), /寝室の予備袋/);
+      assert.match(content(document.activeElement), /訪問中/);
+    } finally {
+      await button(host, "閉じる")?.onclick();
+      host.remove();
+    }
+  });
+}
+
 async function fallbackRefresh() {
   await withVisit(async ({patient, visit, data}) => {
     const fallback = sandbox.el("div"), original = sandbox.el("div", "未確認の申し送り");
@@ -108,6 +139,15 @@ async function fallbackRefresh() {
     original.matches = selector => selector === "[data-onsite-carryover]" ? original.dataset.onsiteCarryover != null : matches(selector);
     fallback.append(original);
     const item = {...data.items[0], source: "carryover", id: "12", revision: "v1"};
+    const empty = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {handoff: true, fallback});
+    document.body.append(empty, fallback);
+    sandbox.api = async () => ({...data, items: [], missing: []});
+    await settle();
+    assert.equal(original.hidden, true, "the initial list predates another device completing the check");
+    await empty.resumeChecks();
+    assert.equal(original.hidden, true);
+    empty.remove();
+    fallback.remove();
     const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {handoff: true, fallback});
     const mount = sandbox.el("div", null, "", panel, sandbox.el("h4", "前回の申し送り"), fallback);
     document.body.append(mount);
@@ -271,6 +311,7 @@ async function previsitCount() {
 }
 
 module.exports = [
+  whenPharmacy(collected("visit stage refreshes checks on return from follow-up", resumeVisitStage)),
   whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
   whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),
   whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),

@@ -347,7 +347,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           completion = visitRunCompletion(row, root, reload, flow, active, finished, setCompleting);
           section.append(completion);
         }
-      }
+      } else if (slot === "onsite") section.querySelector(".onsite-checks")?.resumeChecks?.();
       if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));

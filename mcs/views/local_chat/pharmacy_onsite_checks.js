@@ -295,6 +295,8 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     const lines = [...fallback.querySelectorAll("[data-onsite-carryover]")];
     for (const line of lines) {
       const key = line.dataset.onsiteCarryover;
+      // The first checkbox list may already be obsolete, even when it renders after the checks.
+      if (handoff && openIds && !openIds.has(key)) removed.add(key);
       line.hidden = removed.has(key) || line !== reading?.target && shown.has(key) && (handoff || !line.querySelector("form, input, textarea, select"));
     }
     if (handoff) {
