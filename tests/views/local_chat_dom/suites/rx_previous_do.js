@@ -43,6 +43,25 @@ async function checkPreviousChoice() {
     assert.match(content(suggestion), /12\/18.*前回内服.*12\/17.*翌日/s);
     suggestion.click();
     await settle();
+    // U08 (#1655): 「変わった所を直す」 opens the finder dialog (openFinder) when mounted in a modal-capable DOM.
+    document.body.append(form);
+    const ElementProto = Object.getPrototypeOf(form);
+    const savedShow = ElementProto.showModal, savedClose = ElementProto.close;
+    let openedDialog = null;
+    ElementProto.showModal = function() {openedDialog = this; this.open = true;};
+    ElementProto.close = function() {this.open = false; this.onclose?.();};
+    try {
+      button(form, "変わった所を直す").click();
+      assert.ok(openedDialog && openedDialog.open, "変わった所を直す opens 剤・薬を探す dialog");
+      assert.match(content(openedDialog), /剤・薬を探す/);
+      const choices = openedDialog.querySelector(".rx-batch-choices");
+      choices.value = "2";
+      button(openedDialog, "移動").click();
+      assert.equal(document.activeElement, form.grid.rows()[2].inputs.drug_name, "finder jumps directly to chosen drug");
+    } finally {
+      if (savedShow) ElementProto.showModal = savedShow; else delete ElementProto.showModal;
+      if (savedClose) ElementProto.close = savedClose; else delete ElementProto.close;
+    }
     const line = form.grid.collect().lines[0];
     assert.equal(line.started_on, "2026-12-18");
     assert.equal(line.ended_on, "2027-01-14");

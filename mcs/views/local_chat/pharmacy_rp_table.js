@@ -355,6 +355,7 @@ function rxGrid(record, options = {}) {
         `薬剤 ${lines} / ${RX_MAX_LINES}`;
     if (pending) for (const input of Object.values(pending.inputs)) input.disabled = lines >= RX_MAX_LINES && !input.value;
     drawPreparation();
+    for (const rp of list) rp.refreshHead();
   }
   function drawPreparation() {
     const {changes} = grid.mixPlan();
@@ -467,9 +468,14 @@ function rxGrid(record, options = {}) {
     const directions = rxDirectionFields(first, {form, perDay, id: "rx-usage-" + ++serial,
       next: () => (form.value === "2" ? times : days).focus(), periodChanged: () => rp.refreshPeriod(true)});
     const {usage, supplements} = directions;
+    const rpHead = el("div", null, "rx-rp-head", {role: "group"});
+    const rpHeadTitle = el("span", "", "rx-rp-head-title");
+    const rpHeadMeta = el("span", "", "rx-rp-head-meta");
+    rpHead.append(rpHeadTitle, rpHeadMeta);
     const usageRow = el("tr", null, "rx-usage",
       el("th", "用法", "rx-c-no", {scope: "row"}),
       el("td", null, "rx-c-usagefield", {colSpan: 4},
+        rpHead,
         el("div", null, "rx-usage-layout",
           el("div", null, "rx-instructions", form, directions.box, daysBox, timesBox, toggle),
           el("div", null, "rx-instruction-meta", addDrug, supplements.panel, scheduleText, periodText)), countWarning, rp.periodWarning),
@@ -508,11 +514,65 @@ function rxGrid(record, options = {}) {
     };
     usage.addEventListener("input", rp.fitUsage);
     rp.detail = detail;
+    rp.head = rpHead;
     rp.expand = expand;
     rp.directions = directions;
     rp.inputs = {form, form_name: formName, usage, days, times, per_day: perDay, interval_days: interval, started_on: started,
       ended_on: ended, route, administration};
     rp.timingBoxes = timingBoxes;
+    let lastHeadKey = "";
+    rp.refreshHead = () => {
+      if (!rp.number) {rpHead.hidden = true; return;}
+      rpHead.hidden = false;
+      const drugs = rowsOf(rp);
+      const namedDrugs = drugs.filter(row => row.inputs.drug_name.value.trim());
+      const title = "剤" + rp.number + "・" + drugs.length + "薬";
+      const flags = [];
+      for (const item of directions.direction().supplements || []) {
+        if (item?.text) flags.push((RX_EP_SUPPLEMENTS[item.kind] ? RX_EP_SUPPLEMENTS[item.kind] + " " : "") + item.text);
+      }
+      if (rp.hasSpacing()) flags.push("間隔指定");
+      if (rp.periodWarning.textContent) flags.push("期間を確認");
+      if (drugs.some(row => row.line.pack_exclusion)) flags.push("包外あり");
+      if (drugs.some(row => row.line.mix_no)) flags.push("混合あり");
+      for (const extra of grid.instructionSummaryForRp?.(rp) || []) flags.push(extra);
+      let missing = 0;
+      for (const row of drugs) {
+        const {drug_name, code_system, drug_code, amount, unit, potency} = row.inputs;
+        if (grid.needsName(row)) missing++;
+        if (!drug_name.value.trim()) continue;
+        if (!row.manualEntry() && (!code_system.value || !drug_code.value.trim())) missing++;
+        else {
+          if (!code_system.value) missing++;
+          if (!drug_code.value.trim()) missing++;
+        }
+        if (!amount.value.trim()) missing++;
+        if (!unit.value.trim()) missing++;
+        if (!potency.value) missing++;
+        if (row.amountCheck) missing++;
+        missing += row.doseProblems().length;
+      }
+      if (namedDrugs.length) {
+        if (!form.value) missing++;
+        if (!directions.direction().code) missing++;
+        if (form.value === "1" && !days.value) missing++;
+        if (form.value === "2" && !times.value) missing++;
+        if (rp.pendingInstructions?.()) missing++;
+      }
+      missing += grid.instructionUnconfirmedForRp?.(rp) || 0;
+      const summary = [usage.value.trim() || RX_EP_FORMS[form.value] || "用法未入力",
+        days.value && days.value + "日", times.value && times.value + "回分"].filter(Boolean).join("　");
+      const key = JSON.stringify([title, summary, flags, missing]);
+      if (key === lastHeadKey) return;
+      lastHeadKey = key;
+      rpHead.setAttribute("aria-label", title + "の要約");
+      rpHeadTitle.textContent = title;
+      const nodes = [];
+      if (summary) nodes.push(el("span", summary, "rx-rp-head-usage"));
+      if (flags.length) nodes.push(chip("例外" + flags.length + "件（" + flags.join("・") + "）", "warn"));
+      nodes.push(chip("要入力" + missing + "件", missing ? "warn" : "muted"));
+      rpHeadMeta.replaceChildren(...nodes);
+    };
     // A conflicting manual count remains editable. It cannot change a fixed
     // official frequency or make the other drugs' correct amounts look wrong.
     rp.dailyCount = () => directions.selected()?.per_day || perDay.value;

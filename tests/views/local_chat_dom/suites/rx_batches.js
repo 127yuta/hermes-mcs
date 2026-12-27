@@ -128,6 +128,19 @@ async function checkStructure() {
     assert.equal(grid.rps()[1].inputs.days.value, "21");
     assert.match(content(grid.history.bar), /戻せません/);
     assert.equal(h.updated().length, 0);
+
+    // U07 (#1654): Each RP heading (.rx-rp-head) always shows exception count and required-input count.
+    const rpsAfter = grid.rps();
+    const head1 = content(rpsAfter[0].querySelector(".rx-rp-head"));
+    const headLast = content(rpsAfter.at(-1).querySelector(".rx-rp-head"));
+    assert.match(head1, /剤1・1薬/);
+    assert.match(head1, /例外1件（混合あり）/);
+    assert.match(head1, /要入力0件/);
+    assert.match(headLast, /剤3・2薬/);
+    assert.match(headLast, /例外1件（包外あり）/);
+    h.type(form, "", rows[3].inputs.amount);
+    grid.changed();
+    assert.match(content(rpsAfter.at(-1).querySelector(".rx-rp-head")), /要入力1件/);
   } finally {h.restore();}
 }
 

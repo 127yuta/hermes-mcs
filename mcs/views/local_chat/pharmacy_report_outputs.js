@@ -30,6 +30,23 @@ function pharmacyReportOutputs(month, target = null) {
   root.append(el("div", null, "output-filters", monthly, daily, day),
     el("p", "月の確認では、訪問日の保険と訪問の種類から、報告書が見つからない宛先も示します。", "hc-quiet"), status, body);
 
+  function instructionAlert(row) {
+    const rep = row.instruction_changes?.report || row.instruction_changes;
+    const items = Array.isArray(rep?.items) ? rep.items : [];
+    const blocked = Array.isArray(row.blocked_reasons) ? row.blocked_reasons
+      : Array.isArray(row.instruction_changes?.unconfirmed_items) ? row.instruction_changes.unconfirmed_items : [];
+    if (!items.length && !blocked.length) return null;
+    const ul = el("ul", null, "rx-ix-changes-list",
+      ...items.map(item => el("li", null, "",
+        el("span", item.unconfirmed ? "未確認" : "変更あり", "chip chip-warn"),
+        el("span", item.summary || `${item.label || item.kind}`))),
+      ...blocked.map(item => el("li", null, "hc-caution",
+        el("span", "確認待ち", "chip chip-warn"),
+        el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "要確認"}`)))));
+    return el("div", null, "rx-report-instruction-changes",
+      el("p", "追加指示の変更・未確認項目があります（過去版の記録は保持されます）。", "hc-caution"), ul);
+  }
+
   function line(row) {
     if (row.check) {
       const {reason, missing} = row.check;
@@ -51,6 +68,8 @@ function pharmacyReportOutputs(month, target = null) {
       el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
       el("div", (row.report_id ? "旧様式　" : "") + recipient),
       el("div", state, row.message ? "hc-caution" : "hc-quiet"), el("small", "訪問記録の要点　" + copy, "hc-quiet"));
+    const ixAlert = instructionAlert(row);
+    if (ixAlert) item.append(ixAlert);
     if (row.document_id || row.report_id) item.append(reportDocumentLink(row));
     return item;
   }
@@ -228,6 +247,10 @@ function reportPrintGroup(rows, canPrint, reload, setSaving) {
       update();
     };
     const detail = el("span", identity(row), "", el("small", reportOutputState(row), "hc-quiet"));
+    const repIx = row.instruction_changes?.report || row.instruction_changes;
+    const ixWarn = (repIx?.has_unconfirmed || (row.blocked_reasons || []).length || (repIx?.items || []).length)
+      ? el("small", "追加指示の変更・未確認あり（過去版は保持）", "hc-caution rx-report-instruction-changes") : null;
+    if (ixWarn) detail.append(ixWarn);
     group.append(el("div", null, "report-select", el("label", null, "hc-check", check, detail), reportDocumentLink(row)));
     return check;
   });

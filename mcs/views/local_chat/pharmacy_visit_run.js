@@ -18,6 +18,7 @@ async function pharmacyVisitRun(row, current, stop) {
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
+  const ixNotice = el("section", null, "rx-visit-instruction-changes", {"aria-label": "追加指示の変更・確認事項", hidden: true});
   // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
   // Their headings show the latest answers next to the arrival action.
   const fold = title => {
@@ -92,6 +93,29 @@ async function pharmacyVisitRun(row, current, stop) {
     }
     gaps.replaceChildren();
     if (!missing(run.missing) && finishButton) finishButton.disabled = false;
+    const sheet = run.instruction_changes?.visit_sheet || run.instruction_changes;
+    const ixItems = Array.isArray(sheet?.items) ? sheet.items : [];
+    const blocked = Array.isArray(run.blocked_reasons) ? run.blocked_reasons
+      : Array.isArray(run.instruction_changes?.dispensing_board?.blocking_reasons)
+      ? run.instruction_changes.dispensing_board.blocking_reasons : [];
+    if (ixItems.length || blocked.length) {
+      const list = el("ul", null, "rx-ix-changes-list",
+        ...ixItems.map(item => el("li", null, "",
+          chip(item.check_required || item.unconfirmed ? "要確認" : "変更あり", "warn"),
+          el("span", item.summary || `${item.label || item.kind}`))),
+        ...blocked.map(item => el("li", null, "hc-caution",
+          chip("確認待ち", "warn"),
+          el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "要確認"}`)))));
+      ixNotice.replaceChildren(
+        el("h4", "追加指示の変更・確認事項"),
+        list,
+        button("処方で確認する", () => explainPatientScope(ixNotice, row.patient_id) || register("prescriptions")),
+      );
+      ixNotice.hidden = false;
+    } else {
+      ixNotice.replaceChildren();
+      ixNotice.hidden = true;
+    }
   }
   function draw() {
     arrival.replaceChildren();
@@ -255,7 +279,7 @@ async function pharmacyVisitRun(row, current, stop) {
     next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
     stage(slot, go) {
       navigate = go;
-      if (slot === "onsite") return el("div", null, "visit-run-events", arrival, joining.box, receiving.box);
+      if (slot === "onsite") return el("div", null, "visit-run-events", ixNotice, arrival, joining.box, receiving.box);
       if (slot === "followup") return el("div", null, "visit-run-follow", follow, gaps);
       return null;
     },
