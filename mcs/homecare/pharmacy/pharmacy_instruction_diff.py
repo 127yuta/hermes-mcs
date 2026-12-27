@@ -1300,7 +1300,10 @@ def compare_paper_and_book_instructions(paper, book, *, line_pairs=None):
         raise FieldValueError("paper")
 
     book_supplements = []
-    if isinstance(book, dict) and book.get("format") == "techo":
+    if isinstance(book, dict) and (
+        book.get("format") == "techo"
+        or ("prescriptions" in book and "output_class" in book and book.get("format") != "rx")
+    ):
         # 手帳の自由文補足（281/311）から確定指示を自動生成しない
         book_instructions = []
         book_supplements = _extract_book_supplements(book)

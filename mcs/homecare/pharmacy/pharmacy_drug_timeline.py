@@ -21,6 +21,8 @@ import pharmacy_directions
 import pharmacy_drug_links as drug_links
 import pharmacy_expected
 import pharmacy_inquiries as inquiries
+import pharmacy_instruction_diff as instruction_diff
+import pharmacy_instruction_store as instruction_store
 import pharmacy_prep
 import pharmacy_prescriptions as prescriptions
 
@@ -74,7 +76,7 @@ def _light_lines(db, patient_id):
     """Read the period columns in one query. A recorded end cannot repair an unreadable direction."""
     rows = []
     for row in db.execute(
-            "SELECT l.prescription_id,l.position,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
+            "SELECT l.prescription_id,l.position,l.rp_no,l.drug_name,l.code_system,l.drug_code,l.started_on,l.days,"
             "l.ended_on,l.line_kind,l.interval_days,l.direction "
             "FROM pharmacy_prescription_lines l JOIN pharmacy_prescriptions p USING(prescription_id) "
             f"WHERE p.patient_id=? AND p.{prescriptions.EFFECTIVE} ORDER BY l.prescription_id,l.position",
@@ -85,6 +87,34 @@ def _light_lines(db, patient_id):
     return rows
 
 
+def _instructions_by_prescription(db, patient_id):
+    rows = [dict(row) for row in db.execute(
+        f"SELECT prescription_id,patient_id,version,instruction_version FROM pharmacy_prescriptions "
+        f"WHERE patient_id=? AND {prescriptions.EFFECTIVE} AND instruction_version IS NOT NULL",
+        (patient_id,))]
+    if not rows:
+        return {}
+    instruction_store.attach(db, "prescription", rows)
+    return {row["prescription_id"]: row.get("instructions") or [] for row in rows}
+
+
+def _schedule_display(schedules):
+    entries = []
+    for inst in schedules:
+        val = inst.get("value") if isinstance(inst.get("value"), dict) else {}
+        entry = {"status": inst.get("status")}
+        if "pattern" in val:
+            entry["pattern"] = val["pattern"]
+        for key in ("starts_on", "ends_on", "timings"):
+            if key in inst:
+                entry[key] = inst[key]
+        for key in ("weekdays", "dates", "on_days", "off_days", "cycles", "direction", "calendar_days", "dose_days"):
+            if key in val:
+                entry[key] = val[key]
+        entries.append(entry)
+    return entries
+
+
 def _item(line, header):
     """One line placed on the time axis by the rule the expectation uses."""
     found = pharmacy_expected.line_period(line, header["issued_on"])
@@ -93,6 +123,8 @@ def _item(line, header):
             "issued_on": header["issued_on"], "temporary": header["prescription_kind"] == "temporary",
             "line_kind": line["line_kind"] or "", "mark": found["mark"], "start": None, "end": None,
             "derivation": None, "reason": found.get("reason"), "start_substituted": False, "switched_from": None}
+    if line.get("schedule_instructions"):
+        item["schedules"] = _schedule_display(line["schedule_instructions"])
     if found["mark"] == "period":
         end = found["end"].isoformat()
         if end < found["start"]:
@@ -101,7 +133,8 @@ def _item(line, header):
         else:
             # The start stands in from the issue day whenever none was entered, whichever way the end was found.
             item.update(start=found["start"], end=end, derivation=found["derivation"],
-                        start_substituted=not line["started_on"])
+                        start_substituted=not line["started_on"] and not (
+                            found["derivation"] or "").startswith("schedule_"))
     else:
         item["start"] = found.get("start") or line["started_on"] or header["issued_on"]
     return item
@@ -224,6 +257,23 @@ def _course_changes(previous, current, renames):
             current["course_changes"].append(_restore_previous_names(text, mark, before, previous["lines"]))
         for position in mark["positions"]:
             by_position[position].append(text)
+    if previous.get("instructions") or current.get("instructions"):
+        inst_summary = instruction_diff.summarize_instruction_changes(
+            previous.get("instructions") or [],
+            current.get("instructions") or [],
+        )
+        timeline_summary = inst_summary["drug_timeline"]
+        if timeline_summary["items"]:
+            current["instruction_changes"] = timeline_summary["items"]
+            for entry in timeline_summary["items"]:
+                targets = entry.get("targets") or ()
+                placed = False
+                for t in targets:
+                    if t.get("scope") == "line" and t.get("number") in by_position:
+                        by_position[t["number"]].append(entry["summary"])
+                        placed = True
+                if not placed:
+                    current["course_changes"].append(entry["summary"])
     return by_position, added
 
 
@@ -267,8 +317,13 @@ def timeline(db, patient_id, *, start=None, end=None, today=None):
     joined = drug_links.groups(links)
     per_drug = {}
     present = set()
+    inst_by_rx = _instructions_by_prescription(db, patient_id)
     for line in _light_lines(db, patient_id):
         header = by_id[line["prescription_id"]]
+        schedules = pharmacy_expected.line_schedules(
+            inst_by_rx.get(line["prescription_id"]), line["position"], line.get("rp_no"))
+        if schedules:
+            line["schedule_instructions"] = schedules
         present.add(drug_key(line))
         key = joined.get(drug_key(line), drug_key(line))
         per_drug.setdefault(key, []).append(_item(line, header))

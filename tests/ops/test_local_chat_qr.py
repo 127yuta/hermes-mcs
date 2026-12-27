@@ -683,3 +683,55 @@ def test_911_is_checked_after_joining_bytes_and_kept_separate_from_physical_coun
     mixed = tool.describe([book, first, conflict, second], 0, _expect([book, first, second]))
     assert {"format": "techo", "error": "split", "rule": "split_conflict"} in mixed["documents"]
     assert not mixed["matches_expected"] and "90000000000001" not in repr(mixed)
+
+
+def test_x16_complex_profile_pages_and_reads_six_families_and_combined(child, tmp_path, capsys):
+    calls, answer = child
+    answer["stdout"] = b"73\n" + PNG
+    out_dir = tmp_path / "complex"
+    assert tool.main(["page", "--profile", "complex", "--out", str(out_dir)]) == 0
+    assert capsys.readouterr().out == f"{len(tool.COMPLEX_CASE_NAMES)} 個のコードを書きました\n"
+    html = (out_dir / "page.html").read_text(encoding="utf-8")
+    assert "実機検証票" in html and html.count("<figure>") == len(tool.COMPLEX_CASE_NAMES)
+    expected_path = out_dir / "expected.json"
+    manifest = json.loads(expected_path.read_text(encoding="utf-8"))
+    assert manifest["schema"] == "synthetic-qr-complex-1"
+    assert manifest["cases"] == list(tool.COMPLEX_CASE_NAMES)
+
+    payloads = [c["payload"] for c in tool.complex_cases()]
+    answer["stdout"] = lines(*reversed(payloads), head=words(0x40, 0, 0))
+    image = tmp_path / "complex.png"
+    image.write_bytes(PNG)
+    assert tool.main(["read", str(image), "--expect", str(expected_path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["matches_expected"] is True
+    assert report["checks"]["complex_instructions"] is True
+    assert report["checks"]["raw_bytes"] is True and report["checks"]["parsed"] is True
+    assert "合成" not in repr((report, manifest))
+
+
+@pytest.mark.parametrize("scenario", tool.R09_SCENARIOS)
+def test_r09_scenarios_generate_pages_and_verify_expected(child, tmp_path, capsys, scenario):
+    _calls, answer = child
+    answer["stdout"] = b"73\n" + PNG
+    out_dir = tmp_path / f"r09-{scenario}"
+    spec = tool.r09_scenario(scenario)
+    assert tool.main(["page", "--profile", "r09", "--scenario", scenario, "--out", str(out_dir)]) == 0
+    assert capsys.readouterr().out == f"{len(spec['symbols'])} 個のコードを書きました\n"
+    expected_path = out_dir / "expected.json"
+    manifest = json.loads(expected_path.read_text(encoding="utf-8"))
+    assert manifest["schema"] == "synthetic-qr-r09-1" and manifest["scenario"] == scenario
+
+    payloads, appends = zip(*spec["symbols"], strict=True)
+    report = tool.describe(payloads, 0, manifest, appends=appends)
+    assert report["matches_expected"] is True
+    assert report["checks"]["raw_bytes"] is True and report["checks"]["parsed"] is True
+    if scenario == "mixed_paper_book":
+        assert report["checks"]["paper_book_comparison"] is True
+    if scenario == "multi_page_append":
+        assert report["checks"]["structured_append"] is True
+    if scenario == "unsupported_10_82":
+        assert report["counts"] == {"prescriptions": 0, "rps": 0, "drugs": 0}
+        assert any(d.get("error") == "unsupported_version" for d in report["documents"])
+        assert any(d.get("error") == "malformed" for d in report["documents"])
+    assert "合成" not in repr((report, manifest))

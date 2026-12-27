@@ -19,7 +19,9 @@ import pharmacy_settings
 from homecare_store import Conflict, audit
 from mcs_util import positive
 import pharmacy_conversation as conversation
+import pharmacy_instruction_diff as instruction_diff
 import pharmacy_memo_draft as memo
+import pharmacy_prescriptions as prescriptions
 from pharmacy_record_fields import CONTACT_FIELDS, LABELS, RECORD_CHOICES, RECORD_FIELDS, TEXT_LIMITS
 from pharmacy_staff import require_pharmacist
 
@@ -480,6 +482,38 @@ def reports_of_patient(db, patient_id, *, summary=False):
         "SELECT * FROM pharmacy_reports WHERE patient_id=? ORDER BY created_at DESC,report_id DESC", (patient_id,))]
 
 
+def instruction_summary_for_visit(db, patient_id, visit_date=None):
+    """Project complex instruction summaries and unconfirmed reasons for visit records and reports without modifying past data."""
+    where = f"patient_id=? AND {prescriptions.EFFECTIVE}"
+    params = [patient_id]
+    if visit_date is not None:
+        where += " AND issued_on<=?"
+        params.append(visit_date)
+    rows = db.execute(
+        f"SELECT prescription_id,issued_on FROM pharmacy_prescriptions WHERE {where} "
+        "ORDER BY issued_on DESC,prescription_id DESC LIMIT 2", params).fetchall()
+    if not rows:
+        return None
+    loaded = prescriptions.for_ids(db, [row["prescription_id"] for row in rows])
+    current = loaded[rows[0]["prescription_id"]]
+    previous = loaded[rows[1]["prescription_id"]] if len(rows) > 1 else None
+    before = (previous or {}).get("instructions") or []
+    after = current.get("instructions") or []
+    if not before and not after:
+        return None
+    summary = instruction_diff.summarize_instruction_changes(before, after)
+    return {
+        "prescription_id": current["prescription_id"],
+        "issued_on": current["issued_on"],
+        "previous_prescription_id": previous["prescription_id"] if previous else None,
+        "has_changes": summary["has_changes"],
+        "has_unconfirmed": summary["has_unconfirmed"],
+        "unconfirmed_items": summary["unconfirmed_items"],
+        "visit_sheet": summary["visit_sheet"],
+        "report": summary["report"],
+    }
+
+
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
     """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
     row = _report(db, report_id, expected_version, patient_id)
@@ -512,4 +546,7 @@ def render_report_html(db, report_id, *, patient_id=None, expected_version=None)
         if visit is None:
             raise ValueError("not_found")
         result["visit"] = dict(visit)
+        inst_summary = instruction_summary_for_visit(db, patient_id, visit["visit_date"])
+        if inst_summary is not None:
+            result["instruction_summary"] = inst_summary
     return result

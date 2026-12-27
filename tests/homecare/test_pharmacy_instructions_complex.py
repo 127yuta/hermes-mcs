@@ -383,7 +383,7 @@ def test_x09_injection_separates_dispensed_units_dose_route_technique_and_interv
     lines = [
         line("合成インスリンペン", 1, form="5", amount="2", unit="本",
              total_quantity=2, total_unit="本", route="subcutaneous"),
-        line("合成抗菌薬点滴", 2, form="5", amount="1", unit="袋",
+        line("合成抗菌薬点滴", 2, form="5", amount="6", unit="袋",
              total_quantity=6, total_unit="袋", route="peripheral_iv_drip"),
     ]
     items = [
@@ -463,11 +463,11 @@ def test_x09_injection_rejects_non_injection_line_route_conflicts_and_unit_misma
 def test_x10_injection_mix_bags_diluent_components_and_single_fill(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
     lines = [
-        line("合成主薬原液10mg/mL", 1, form="5", amount="2", unit="本",
+        line("合成主薬原液10mg/mL", 1, form="5", amount="14", unit="本",
              total_quantity=14, total_unit="本", mix_no=1),
-        line("合成添加剤", 1, form="5", amount="1", unit="本",
+        line("合成添加剤", 1, form="5", amount="7", unit="本",
              total_quantity=7, total_unit="本", mix_no=1),
-        line("合成単剤注射液", 2, form="5", amount="1", unit="本",
+        line("合成単剤注射液", 2, form="5", amount="7", unit="本",
              total_quantity=7, total_unit="本"),
     ]
     mixes = [{"mix_no": 1, "rp_no": 1, "ratio_text": "", "note": ""}]
