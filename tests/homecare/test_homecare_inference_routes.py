@@ -109,6 +109,60 @@ def test_single_rechecks_before_worker_launch(world, monkeypatch, change, expect
     assert [json.loads(row[0])["state"] for row in audit] == ["cancelled" if expected == "gone" else expected]
 
 
+@pytest.mark.parametrize("change,state", [("cancel", "gone"), ("revision", "stale"),
+                                          ("ok", "done"), ("exit_error", "unavailable")])
+def test_single_serializes_launch_but_not_wait(world, monkeypatch, change, state):
+    from contextlib import contextmanager
+    from dataclasses import replace
+    import owned_process
+
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    events = []
+    connections = []
+
+    def collect(db, ids):
+        connections.append(db)
+        return purpose.collect(db, ids)
+
+    @contextmanager
+    def fds():
+        # After the preliminary check, immediately before entering the launch guard.
+        if change == "cancel":
+            api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+        elif change == "revision":
+            w.versions[0] += 1
+        yield {}
+        if change == "exit_error":
+            raise OSError("synthetic")
+
+    def record(action):
+        events.append((action, w.manager.lock.locked(), connections[-1].in_transaction))
+
+    def communicate(**kwargs):
+        record("communicate")
+        return '{"state":"answered","answer":{"ok":true}}', ""
+
+    def launch(*args, **kwargs):
+        record("spawn")
+        return SimpleNamespace(communicate=communicate, returncode=0)
+
+    w.registry.inferences["sample.sort"] = replace(purpose, collect=collect, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    with monkeypatch.context() as stub:
+        stub.setattr(owned_process, "_inherited_fds", fds)
+        stub.setattr(owned_process.subprocess, "Popen", launch)
+        stub.setattr(owned_process, "_wait_retired", lambda *args, **kwargs: None)
+        stub.setattr(owned_process, "stop_owned", lambda child: record("stop"))
+        w.queue.pop()()
+    assert w.read(token)["state"] == state
+    if change in ("cancel", "revision"):
+        assert events == []
+    else:
+        assert events == [("spawn", True, True), ("stop" if change == "exit_error" else "communicate", False, False)]
+
+
 def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
     w = world
     with pytest.raises(ValueError, match="project_not_allowed"):

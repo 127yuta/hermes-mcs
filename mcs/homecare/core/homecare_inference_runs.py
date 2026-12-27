@@ -1,11 +1,12 @@
 """台帳の下書き依頼を職員と患者に結び、短時間だけメモリに保持する。"""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import os
 import secrets
 import sqlite3
+import subprocess
 import threading
 import time
 
@@ -304,22 +305,39 @@ class Runs:
                 "request": job.request, "state": state, "seconds": round(time.monotonic() - job.started, 3)})
 
     def _infer(self, db, job, data, allowed, cfg):
-        def checkpoint(completed, total):
-            with self.lock:
-                if self.closed or job.state != "running":
-                    return False
-                job.completed, job.total = completed, total
+        def unchanged():
             try:
                 records.require_actor(db, job.actor)
                 _, revision = _material(db, self.registry.inferences[job.code], job.patient, job.target, allowed)
             except ValueError:
                 return False
-            # Cancellation can arrive while the ledger is being read.
+            return revision == job.revision
+
+        def checkpoint(completed, total):
             with self.lock:
-                return not self.closed and job.state == "running" and revision == job.revision
+                if self.closed or job.state != "running":
+                    return False
+                job.completed, job.total = completed, total
+            if not unchanged():
+                return False
+            with self.lock:
+                return not self.closed and job.state == "running"
+
+        @contextmanager
+        def spawn_guard(latest):
+            # Serialize only the final check and Popen. No lock while sending input or waiting.
+            with self.lock:
+                if self.closed or job.state != "running":
+                    raise inference.StaleRequest
+                with store.transaction(db):
+                    if not unchanged():
+                        raise inference.StaleRequest
+                    if time.monotonic() >= latest:
+                        raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
+                    yield
 
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
-                             source=job.source, checkpoint=checkpoint)
+                             source=job.source, checkpoint=checkpoint, spawn_guard=spawn_guard)
 
     def _work(self, job, data, cfg):
         state, value, reason = "unavailable", None, None

@@ -18,6 +18,10 @@ MAX_PARTS = 32
 FAILURES = ("busy", "unavailable", "timeout", "invalid", "too_long")
 
 
+class StaleRequest(Exception):
+    """The request changed before the worker could start."""
+
+
 def _environment(root):
     env = {key: os.environ[key] for key in ("HOME", "PATH", "MCS_LLM_ADMISSION") if key in os.environ}
     env.update(MCS_ROOT=str(root), MCS_LLM_SCHEDULE_DIR=str(root / "data"), MCS_LLM_WORK_CLASS="BACKLOG",
@@ -25,7 +29,7 @@ def _environment(root):
     return env
 
 
-def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None):
+def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None, spawn_guard=None):
     """Blocking call for a background worker only. No ledger writes or transaction while waiting."""
     root = Path(root).resolve()
     try:
@@ -44,7 +48,7 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
         if purpose.split is None:
             if checkpoint is not None and not checkpoint(0, 0):
                 return "stale", None
-            return _one(code, purpose, data, target, root, source, deadline)
+            return _one(code, purpose, data, target, root, source, deadline, spawn_guard)
         # Cloud workers reload the whole source row. Never substitute that row for a part.
         if source is not None or checkpoint is None:
             return "unavailable", None
@@ -64,7 +68,7 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
                 return "timeout", None
             if index == len(parts):
                 break
-            state, value = _one(code, purpose, parts[index], target, root, None, deadline)
+            state, value = _one(code, purpose, parts[index], target, root, None, deadline, spawn_guard)
             if state != "done":
                 return state, None
             accepted.append(value)
@@ -76,7 +80,7 @@ def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None
         return "invalid", None
 
 
-def _one(code, purpose, data, target, root, source, deadline):
+def _one(code, purpose, data, target, root, source, deadline, spawn_guard):
     prompt = purpose.prompt_text(data)
     floor = local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens)
     if len(prompt) > purpose.max_chars or floor + contract.WAIT > contract.LIMIT:
@@ -86,13 +90,18 @@ def _one(code, purpose, data, target, root, source, deadline):
     if now + floor >= deadline:
         return "timeout", None
     payload = {"data": data} if source is None else {"source": source}
+    if spawn_guard is not None:
+        payload["deadline"] = deadline
     request = canonical(dict(code=code, contract=purpose.digest(), **payload,
                              target=payload_hash(target), remaining=deadline - now))
     if len(request) > 16384:
         return "too_long", None
     try:
+        options = {} if spawn_guard is None else {"spawn_guard": spawn_guard(deadline - floor)}
         result = run_owned([sys.executable, "-I", "-B", str(WORKER)], contract.LIMIT + 30,
-                           _environment(root), input_text=request.decode(), deadline=deadline + 30)
+                           _environment(root), input_text=request.decode(), deadline=deadline + 30, **options)
+    except StaleRequest:
+        return "stale", None
     except subprocess.TimeoutExpired:
         return "timeout", None
     except (OSError, ValueError):
