@@ -1175,15 +1175,22 @@ function displayProfessionalDirectory(root, data, current, active, retry) {
     roster = null;
     members = [];
     options();
+    const moveFocus = !panel.hidden && panel.contains(document.activeElement);
     panel.replaceChildren(readProblem("表示の有効期限が切れました。", null, () => toggle.click()));
+    if (moveFocus) panel.querySelector("button")?.focus();
     return true;
   }
+  let postKey, postJob;
   const filter = () => {
     expire();
     const key = directoryKey(query);
     const matches = item => (!jobs.value || item.jobs.includes(jobs.value)) &&
       (!key || item.keys.some(value => value.includes(key)));
-    renderProfessionalPosts(entries.filter(matches), entries, repeatedIds, list, more, count);
+    if (postKey !== key || postJob !== jobs.value) {
+      renderProfessionalPosts(entries.filter(matches), entries, repeatedIds, list, more, count);
+      postKey = key;
+      postJob = jobs.value;
+    }
     if (roster && !panel.hidden) renderMemberRoles(panel, roster, members.filter(matches));
   };
   async function loadRoles() {

@@ -1115,6 +1115,24 @@ async function checkProfessionalDirectory() {
     assert.doesNotMatch(content(main), /合成診療所/);
     assert.equal(job.value, "");
     assert.ok(!content(job).includes("医師"));
+
+    const many = Array.from({length: 81}, (_, i) => ({...row, sender_id: String(i + 1)}));
+    fixture.respond(() => ({items: many}));
+    await run("showProfessionalDirectory()");
+    await button(main, "続きを表示").onclick();
+    const posts = main.querySelector(".professional-directory").querySelector(".staff-rows");
+    const expanded = document.activeElement;
+    assert.ok(posts.contains(expanded));
+    fixture.respond(() => ({items: many, rooms: {complete: 1}, valid_for_seconds: 10}));
+    await button(main, "参加メンバーの職種").onclick();
+    assert.ok(posts.contains(expanded));
+    await button(main, "職種の続きを表示").onclick();
+    assert.ok(main.querySelector(".member-roles").contains(document.activeElement));
+    clock.now = () => now + 80000;
+    await runTimers();
+    assert.equal(document.activeElement, button(main, "もう一度読み込む"));
+    assert.ok(posts.contains(expanded));
+    assert.equal(posts.querySelectorAll(".professional-entry").length, 80);
     fixture.respond(() => {throw new Error("synthetic");});
     await run("showProfessionalDirectory()");
     assert.match(content(main), /取得できません/);
