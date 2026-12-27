@@ -689,7 +689,10 @@ def _v_patient_notify_level_batch(req: dict, base: set) -> str | None:
         projects.add(entry["project_id"])
     if entries[0]["project_id"] != req["project_id"]:
         return "bad_entries"
-    return _v_patient_notify_level({key: value for key, value in req.items() if key != "entries"}, base)
+    if "quiet_guard" in req and not valid_hash(req["quiet_guard"]):
+        return "bad_entries"
+    return _v_patient_notify_level({key: value for key, value in req.items()
+                                    if key not in ("entries", "quiet_guard")}, base)
 
 
 def _v_previsit(req: dict, base: set) -> str | None:

@@ -53,6 +53,7 @@ async function changeRoomLevels(body, outcome, live, canApprove = live, recheck 
       if (ids.join() !== body.project_ids.join() || payload.entries?.map(entry => entry.project_id).join() !== ids.join() ||
           payload.level !== body.level || payload.reason !== body.reason ||
           (payload.review_after_days ?? null) !== (body.review_after_days ?? null)) throw new Error("bad_preview");
+      if (recheck && !/^[a-f0-9]{64}$/.test(payload.quiet_guard)) {stale = true; return false;}
       const next = notifyLevelLabel(payload.level);
       const ok = await reviewAction({title: `${rooms.length}室の通知レベルを変更しますか`,
         fields: [["変更後", next], ["再確認", payload.level === "all" ? "" : `約${payload.review_after_days ?? 30}日後`],
@@ -65,7 +66,7 @@ async function changeRoomLevels(body, outcome, live, canApprove = live, recheck 
       return canApprove();
     });
   } catch (error) {return {state: "rejected", text: requestErrorText(error)};}
-  if (stale) return {state: "stale", text: "訪問予定や部屋の状況を確認できませんでした。通知レベルは変更していません。一覧を更新してください。"};
+  if (stale) return staleQuietChange();
   if (!run) return {state: "unsent", text: "通知レベルは変更していません。"};
   if (!live()) return {state: "unknown", text: ""};
   outcome.textContent = "通知レベルの記録を確認しています…";
@@ -76,6 +77,7 @@ async function changeRoomLevels(body, outcome, live, canApprove = live, recheck 
   }
   if (result?.outcome === "applied") return {state: "applied", text: `${body.project_ids.length}室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります。`};
   if (result?.outcome === "rejected") {
+    if (result.error === "quiet_room_changed") return staleQuietChange();
     return {state: "rejected", text: `どの部屋も変更していません。${requestErrors[result.error] || "表示を更新して確かめてください。"}`};
   }
   return {state: "unknown", text: "通知レベルの結果を確認できませんでした。"};
@@ -373,19 +375,27 @@ function intakeCard(data, current) {
   return card(`患者が決まっていないMCSの部屋　${rooms.length}室`, [el("p", "自動では対応付けません。新しく取得した部屋から並べています。", "hc-quiet"),
     el("div", null, "file-list", list), more], {wide: true});
 }
+function staleQuietChange() {
+  return {state: "stale", text: "訪問予定や部屋の状況を確認できませんでした。通知レベルは変更していません。一覧を更新してください。"};
+}
 function quietCard(quiet, current) {
-  const title = `${quiet.days}日以上、投稿の記録がありません　${quiet.rooms.length}室`;
-  const nodes = [quiet.rooms.length ? el("p", "対応が終わったとは限りません。訪問予定と患者の状況を確かめてください。", "hc-quiet")
+  // An old read has no link generation. It must not populate the form or restore a previous selection.
+  const rooms = quiet.rooms.filter(room => room.patient_ids?.length === 1 && /^[a-f0-9]{64}$/.test(room.quiet_check));
+  const unverified = (quiet.unverified || 0) + quiet.rooms.length - rooms.length;
+  const title = `${quiet.days}日以上、投稿の記録がありません　${rooms.length}室`;
+  const nodes = [rooms.length ? el("p", "対応が終わったとは限りません。訪問予定と患者の状況を確かめてください。", "hc-quiet")
     : el("p", "該当する部屋はありません。")];
   const apart = [quiet.unfetched && `未取得 ${quiet.unfetched}室`, quiet.undated && `投稿日時を確認できない部屋 ${quiet.undated}室`,
-    quiet.unpaired && `組の部屋を確認できない部屋 ${quiet.unpaired}室`].filter(Boolean);
+    quiet.unpaired && `組の部屋を確認できない部屋 ${quiet.unpaired}室`,
+    unverified && `訪問予定を確認できない部屋 ${unverified}室`].filter(Boolean);
   if (apart.length) nodes.push(el("p", `${apart.join("・")}は、この一覧に含みません。`, "hc-quiet"));
-  if (!quiet.rooms.length) return card(title, nodes, {wide: true});
+  if (quiet.rooms.length > rooms.length) nodes.push(el("p", "一覧を更新して患者の対応付けと訪問予定を確認してください。", "hc-caution"));
+  if (!rooms.length) return card(title, nodes, {wide: true});
   const writable = Boolean(opsAvailable()), list = el("ul");
-  const checks = quiet.rooms.map(room => {
+  const checks = rooms.map(room => {
     const box = writable ? el("input", null, "", {type: "checkbox"}) : null;
     const text = el("span", null, "", el("b", roomTitle(room)), el("small", [`最終投稿 ${shortDate(room.latest_at)}`,
-      `通知レベル ${roomLevels(room, room.change_ids)}`, !room.patient_ids.length && "患者と対応付けていないため、訪問予定は未確認"].filter(Boolean).join(" · "), "hc-quiet"));
+      `通知レベル ${roomLevels(room, room.change_ids)}`].join(" · "), "hc-quiet"));
     list.append(el("li", null, "file-row", el("div", null, "", box ? el("label", null, "hc-link-pick", box, text) : text)));
     return {room, box};
   });
@@ -427,8 +437,8 @@ function quietCard(quiet, current) {
   form.append(all, el("div", null, "file-list", list), count, el("div", null, "notify-level-form", problems.summary, ...levels.nodes,
     reviewField("理由（必須・記録に残ります）", reason), el("p", notifyImmediateNotice, "hc-note"), submit, outcome));
   const resetDraft = guardForm(form, "通知レベルの変更");
-  bindEditorDraft(form, ["roomNotifications", quiet.days, quiet.rooms.map(room =>
-    [roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.notify_levels])]);
+  bindEditorDraft(form, ["roomNotifications", quiet.days, rooms.map(room =>
+    [roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.notify_levels, room.quiet_check])]);
   const live = () => current() && form.isConnected && hc.scope === "all";
   const lock = locked => lockIntake(form, submit, locked);
   form.onsubmit = async event => {
@@ -442,13 +452,14 @@ function quietCard(quiet, current) {
     const reviewed = careScopeGuard();
     const selected = checks.filter(({box}) => box.checked).map(({room}) => room);
     const recheck = async () => {
-      const latest = (await api("hc/link-candidates", {quiet_only: "1"})).quiet;
+      const latest = (await api("hc/link-candidates", {quiet_only: "1", guarded: "1"})).quiet;
       if (latest?.days !== quiet.days || !Array.isArray(latest.rooms)) return false;
       const rooms = new Map(latest.rooms.map(room => [room.project_id, room]));
-      const facts = room => JSON.stringify([roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.patient_name, room.notify_levels]);
+      const facts = room => JSON.stringify([roomIds(room), room.change_ids, room.patient_ids, room.latest_at, room.patient_name, room.notify_levels, room.quiet_check]);
       return selected.every(room => rooms.has(room.project_id) && facts(rooms.get(room.project_id)) === facts(room));
     };
-    const result = await changeRoomLevels({...levels.values(), project_ids: chosen(), reason: reason.value.trim()},
+    const quiet_checks = selected.flatMap(room => room.change_ids.map(() => room.quiet_check));
+    const result = await changeRoomLevels({...levels.values(), project_ids: chosen(), quiet_checks, reason: reason.value.trim()},
       outcome, live, () => live() && reviewed(), recheck);
     if (!live()) return;
     outcome.textContent = result.text;

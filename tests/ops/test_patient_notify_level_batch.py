@@ -67,7 +67,7 @@ def test_a_failure_while_writing_rolls_back_the_rooms_already_changed(store):
 @pytest.mark.parametrize(("change", "error"), [
     ({"human_confirmed": False}, "human_confirmation_required"), ({"reason": " "}, "bad_reason"),
     ({"entries": []}, "bad_entries"), ({"entries": [entry(1), entry(1)]}, "duplicate_entry"),
-    ({"project_id": 2}, "bad_entries"), ({"level": "silent"}, "bad_notify_level"),
+    ({"quiet_guard": ""}, "bad_entries"), ({"project_id": 2}, "bad_entries"), ({"level": "silent"}, "bad_notify_level"),
     ({"entries": [entry(n + 1) for n in range(NOTIFY_LEVEL_BATCH_MAX + 1)]}, "bad_entries"),
 ])
 def test_a_command_without_a_person_a_reason_or_exact_rooms_is_refused(store, change, error):
@@ -133,10 +133,17 @@ def test_one_room_outside_the_scope_refuses_the_preview_and_the_confirm(rooms):
 
 
 @pytest.mark.parametrize("change", [{"project_ids": []}, {"project_ids": [1, 1]}, {"project_ids": [1, 99]},
-                                    {"reason": " "}, {"level": "silent"}, {"project_id": 1}])
+                                    {"reason": " "}, {"level": "silent"}, {"project_id": 1},
+                                    {"quiet_checks": ["a" * 64]}, {"quiet_checks": [None, None]}])
 def test_an_inexact_batch_has_no_preview(rooms, change):
     assert post(rooms, PREVIEW, {**BODY, **change})[0] == 400
 
 
 def test_without_a_staff_session_nothing_is_previewed(rooms):
     assert call(rooms.server, "POST", PREVIEW, BODY)[0] >= 400
+
+
+def test_a_quiet_change_never_creates_a_missing_office_database(store, tmp_path):
+    receipt = mcs_requests.apply_command(store, command(entry(1), quiet_guard="a" * 64))
+    assert receipt["error"] == "quiet_room_changed" and levels(store) == []
+    assert not (tmp_path / "homecare.db").exists()

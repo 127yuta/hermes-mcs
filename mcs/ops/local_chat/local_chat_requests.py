@@ -270,7 +270,7 @@ def preview(handler, body):
 CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside", "ops.patient_notify_level_set",
                 "ops.patient_notify_level_batch")
 NOTIFY_LEVEL_KEYS = frozenset({"project_id", "level", "reason", "review_after_days", "command_id"})
-NOTIFY_LEVEL_BATCH_KEYS = NOTIFY_LEVEL_KEYS - {"project_id"} | {"project_ids"}
+NOTIFY_LEVEL_BATCH_KEYS = NOTIFY_LEVEL_KEYS - {"project_id"} | {"project_ids", "quiet_checks"}
 
 
 def _notify_level_payload(handler, view, body):
@@ -321,6 +321,11 @@ def _notify_level_batch(handler, view, body):
     payload = request_build.command_base(staff_actor(handler), body, ids[0], "ops.patient_notify_level_batch")
     payload["entries"] = [{"project_id": project, "expected_change_id": current.get(project, (0,))[0]}
                           for project in ids]
+    if "quiet_checks" in body:
+        checks = body["quiet_checks"]
+        if not isinstance(checks, list) or len(checks) != len(ids) or not all(map(valid_hash, checks)):
+            raise ValueError("bad_request")
+        payload["quiet_guard"] = payload_hash(checks)
     _with_level(payload, body)
     if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
         raise ValueError("command_too_large")

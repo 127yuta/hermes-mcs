@@ -270,15 +270,17 @@ async function checkQuietRooms() {
   sandbox.__quietUser = run("hc.user"); sandbox.__quietResident = run("hc.resident"); sandbox.__quietReadOnly = run("hc.readOnly");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.user = {staff_id: 1}; hc.resident = true; hc.readOnly = false');
   const quiet = {days: 60, unfetched: 3, undated: 1, unpaired: 2, rooms: [
-    {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], latest_at: 1000, notify_levels: {}},
-    {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [], latest_at: 1000, notify_levels: {13: "reduced"}}]};
+    {project_id: 11, project_ids: [11, 12], change_ids: [11, 12], patient_name: "合成 花子", patient_ids: [7], quiet_check: "a".repeat(64), latest_at: 1000, notify_levels: {}},
+    {project_id: 13, change_ids: [13], patient_name: "合成 太郎", patient_ids: [8], quiet_check: "b".repeat(64), latest_at: 1000, notify_levels: {13: "reduced"}}]};
+  let refuse = false;
   sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: [], rooms: [], waiting: [], quiet}
-    : kind === "ops/receipt" ? {receipt: {...receipt, outcome: "applied"}} : {items: [], next_cursor: null};
+    : kind === "ops/receipt" ? {receipt: {...receipt, ...(refuse ? {outcome: "rejected", error: "quiet_room_changed"} : {outcome: "applied"})}} : {items: [], next_cursor: null};
   sandbox.opsPost = async (path, body) => {
     calls.push([path, body]);
     if (path.endsWith(".confirm")) return {receipt: {...receipt, outcome: "queued"}};
-    const {project_ids, ...rest} = body;
+    const {project_ids, quiet_checks, ...rest} = body;
     return {payload_hash: receipt.payload_hash, payload: {...rest, command_id: receipt.command_id,
+      ...(quiet_checks ? {quiet_guard: "c".repeat(64)} : {}),
       entries: project_ids.map(project_id => ({project_id, expected_change_id: 0}))},
       rooms: project_ids.map(project_id => ({project_id, patient_name: project_id === 13 ? "合成 太郎" : "合成 花子", notify_level: null}))};
   };
@@ -289,7 +291,14 @@ async function checkQuietRooms() {
     assert.match(content(view), /60日以上、投稿の記録がありません　2室/);
     assert.match(content(view), /対応が終わったとは限りません/);
     assert.match(content(view), /未取得 3室・投稿日時を確認できない部屋 1室・組の部屋を確認できない部屋 2室は、この一覧に含みません/);
-    assert.match(content(view), /合成 太郎[\s\S]*訪問予定は未確認/);
+    const old = run("quietCard")({...quiet, rooms: [
+      {...quiet.rooms[0], quiet_check: undefined}, {...quiet.rooms[1], patient_ids: []}]}, () => true);
+    assert.match(content(old), /訪問予定を確認できない部屋 2室/);
+    assert.match(content(old), /一覧を更新して/);
+    assert.doesNotMatch(content(old), /合成 太郎|合成 花子/);
+    assert.equal(old.querySelector("form"), null);
+    const apart = run("quietCard")({...quiet, unverified: 2, rooms: []}, () => true);
+    assert.match(content(apart), /訪問予定を確認できない部屋 2室/);
     assert.match(content(view), /緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、どのレベルでもすぐに通知/);
     const form = view.querySelector("form"), submit = button(form, "変更する部屋を確認");
     assert.equal(submit.disabled, true, "nothing is chosen for the reader");
@@ -300,6 +309,8 @@ async function checkQuietRooms() {
     await form.onsubmit({preventDefault() {}});
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview", "api/ops/notify-level-batch.confirm"]);
     assert.deepEqual(calls[0][1].project_ids, [11, 12, 13]);
+    assert.deepEqual(calls[0][1].quiet_checks, ["a".repeat(64), "a".repeat(64), "b".repeat(64)]);
+    assert.equal(calls[1][1].payload.quiet_guard, "c".repeat(64));
     const shown = JSON.stringify(review.fields);
     for (const id of [11, 12, 13]) assert.match(shown, new RegExp(`MCS ID ${id}`), "every room is in the review");
     assert.match(content(form), /3室の通知レベルを変更しました。一覧の表示は、次にMCSの情報を取得したあとに変わります/);
@@ -311,13 +322,24 @@ async function checkQuietRooms() {
     stale.querySelector('[name="reason"]').value = "合成の理由";
     const original = sandbox.api;
     sandbox.api = async (kind, params) => {
-      assert.equal(kind, "hc/link-candidates"); assert.equal(params.quiet_only, "1");
+      assert.equal(kind, "hc/link-candidates"); assert.equal(params.quiet_only, "1"); assert.equal(params.guarded, "1");
       return {quiet: {...quiet, rooms: quiet.rooms.slice(1)}};
     };
     await stale.onsubmit({preventDefault() {}});
     sandbox.api = original;
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
     assert.match(content(stale), /通知レベルは変更していません/);
+    // A new plan after the final read is a terminal refusal. Never fall back to the ordinary batch.
+    calls.length = 0;
+    refuse = true;
+    await run("showLinkReview()");
+    const late = view.querySelector("form");
+    button(late, "すべて選ぶ").onclick();
+    late.querySelector('[name="reason"]').value = "合成の理由";
+    await late.onsubmit({preventDefault() {}});
+    assert.match(content(late), /通知レベルは変更していません。.*一覧を更新/);
+    assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview", "api/ops/notify-level-batch.confirm"]);
+    refuse = false;
     // Intake checks the reviewed operator again after the extra notification confirmation.
     const approved = run("careScopeGuard()");
     sandbox.reviewAction = async () => {run("hc.actor = 2"); return true;};
@@ -329,7 +351,7 @@ async function checkQuietRooms() {
     assert.deepEqual(calls.map(([path]) => path), ["api/ops/notify-level-batch.preview"]);
     // Each half of a pair counts. The rooms of one change are taken from the top, and the count says so.
     const many = Array.from({length: 101}, (_, i) => ({project_id: 200 + i, change_ids: i ? [200 + i] : [200, 999], patient_name: `合成 ${i}`,
-      patient_ids: [7], latest_at: 1000, notify_levels: {}}));
+      patient_ids: [7], quiet_check: "a".repeat(64), latest_at: 1000, notify_levels: {}}));
     const large = run("quietCard")({...quiet, rooms: many}, () => true), boxes = large.querySelectorAll("input").filter(box => box.type === "checkbox").slice(0, 101);
     button(large, "すべて選ぶ").onclick();
     assert.match(content(large), /先頭の100室を選びました（全102室）/);
