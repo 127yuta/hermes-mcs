@@ -271,6 +271,22 @@ def of_patient(db, patient_id, *, visit_id=None, record_id=None):
     return [dict(row) for row in _patient_rows(db, patient_id, visit_id=visit_id, record_id=record_id)]
 
 
+def draft_saved_by(db, row, actor):
+    """照会した下書きの版を保存した職員だけを照合する。訪問の担当者とは限らない。"""
+    if row["status"] != "draft":
+        return False
+    # The initial event identifies the visit. Every update records the resulting version.
+    if row["version"] == 1:
+        kind, field = "visit_record.create", "visit_id"
+    else:
+        kind, field = "visit_record.update", "version"
+    authors = db.execute(
+        "SELECT actor_staff_id FROM audit_events WHERE kind=? AND entity_id=? "
+        "AND CASE WHEN json_valid(after_json) THEN json_extract(after_json,?) END=? LIMIT 2",
+        (kind, row["record_id"], "$." + field, row[field]))
+    return [event[0] for event in authors] == [actor]
+
+
 def latest_confirmed_of_patient(db, patient_id):
     """The latest confirmed record by visit, regardless of when it was confirmed."""
     selected = None

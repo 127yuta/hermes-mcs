@@ -34,6 +34,46 @@ class OnsiteReads(unittest.TestCase):
         return homecare_api.read(self.db, "pharmacy/" + route, {k: str(v) for k, v in params.items()},
                                  registry=kit.REGISTRY, allowed=set(allowed) if allowed is not None else None)
 
+    def test_lost_draft_receipt_checks_the_writer_of_that_version_not_the_assignee(self):
+        visit = self.visit("2026-01-01")
+        other = kit.staff(self.db, self.actor, name="合成 応援", codes=("pharmacy.pharmacist",))["staff_id"]
+        params = {"patient_id": self.pid, "visit": visit}
+
+        def saved_by(actor):
+            return self.read("visit-records", **params, verify_writer=actor)["saved_by_actor"]
+
+        self.assertFalse(saved_by(self.actor))
+        text = {"patient_specific": "合成の留意点"}
+        with homecare_store.transaction(self.db):
+            row = reports.create_tx(self.db, {"patient_id": self.pid, "visit_id": visit, **text}, actor=other)
+        normal = self.read("visit-records", **params)
+        self.assertEqual(normal["records"][0]["staff_id"], self.actor)
+        self.assertNotIn("saved_by_actor", normal)
+        self.assertEqual(self.read("visit-records", **params, verify_writer=other), {**normal, "saved_by_actor": True})
+        self.assertFalse(saved_by(self.actor))
+        for writer in (self.actor, other):
+            with homecare_store.transaction(self.db):
+                row = reports.update_tx(self.db, row["record_id"], text, expected_version=row["version"], actor=writer)
+            self.assertEqual([saved_by(self.actor), saved_by(other)], [writer == self.actor, writer == other])
+        with homecare_store.transaction(self.db):
+            reports.confirm_tx(self.db, kit.REGISTRY, row["record_id"], expected_version=row["version"], actor=self.actor)
+        self.assertFalse(saved_by(self.actor))
+        self.assertFalse(saved_by(other))
+
+    def test_verifying_a_draft_writer_requires_a_single_visit_in_scope_and_the_signed_in_actor(self):
+        visit = self.visit("2026-01-01")
+        self.record(visit)
+        other = kit.staff(self.db, self.actor, name="合成 応援", codes=("pharmacy.pharmacist",))["staff_id"]
+        with self.assertRaisesRegex(ValueError, "bad_request"):
+            self.read("visit-records", patient_id=self.pid, verify_writer=self.actor)
+        with self.assertRaisesRegex(ValueError, "project_not_allowed"):
+            self.read("visit-records", patient_id=self.pid, visit=visit, verify_writer=self.actor, allowed=())
+        with self.assertRaisesRegex(ValueError, "auth_required"):
+            homecare_api.read(self.db, "pharmacy/visit-records",
+                              {"patient_id": str(self.pid), "visit": str(visit), "verify_writer": str(self.actor)},
+                              registry=kit.REGISTRY, allowed={11},
+                              actor_context={"staff_id": other, "auth_method": "session", "resident": True})
+
     def test_only_requested_record_with_full_versions_and_limits(self):
         past = self.visit("2026-01-01")
         current = self.visit("2026-02-01")

@@ -336,8 +336,20 @@ def _read_visit_records(db, params, ctx):
         if visit["patient_id"] != patient_id:
             raise ValueError("not_found")
         visit_id = visit["visit_id"]
+    writer = None
+    if "verify_writer" in params:
+        if visit_id is None:
+            raise ValueError("bad_request")
+        writer = _id(params["verify_writer"])
+        signed_in = (ctx.actor_context or {}).get("staff_id")
+        if signed_in is not None and signed_in != writer:
+            raise ValueError("auth_required")
+        require_actor(db, writer)
     rows = records_reports.of_patient(db, patient_id, visit_id=visit_id, record_id=record_id)
-    return {"records": rows, "limits": records_reports.TEXT_LIMITS}
+    result = {"records": rows, "limits": records_reports.TEXT_LIMITS}
+    if writer is not None:
+        result["saved_by_actor"] = len(rows) == 1 and records_reports.draft_saved_by(db, rows[0], writer)
+    return result
 
 
 def _read_chart_copy(db, params, ctx):

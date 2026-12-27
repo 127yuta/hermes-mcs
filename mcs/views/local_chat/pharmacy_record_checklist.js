@@ -157,26 +157,32 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     say(text, true);
     status.append(el("button", "もう一度保存", "text-button", {type: "button", onclick: () => save(true)}));
   }
-  // The draft of this visit as the ledger holds it now: null when there is none, undefined when that cannot be told.
+  // Read the writer and the draft in one snapshot. The assigned staff member need not be the one who saved it.
   async function held() {
     try {
-      const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId, visit: visit.visit_id});
+      const {records, saved_by_actor} = await api("hc/pharmacy/visit-records",
+        {patient_id: patientId, visit: visit.visit_id, verify_writer: hc.actor});
       const row = records[0];
       if (records.length > 1 || row && (row.visit_id !== visit.visit_id || row.patient_id !== patientId ||
           row.visit_version != null && row.visit_version !== visitVersion)) return undefined;
-      return row || null;
+      return {row: row || null, ours: saved_by_actor === true};
     } catch (error) {active(error); return undefined;}
   }
   // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first. Answers true
   // when it holds the write, null when the write never arrived, false when that is unknown or it holds something else.
   async function resolveDoubt() {
     const {values, before, matches, kept, sentChoices, sentInference} = doubt;
-    let found = await held();
+    const snapshot = await held();
+    let found = snapshot?.row;
     if (!active()) return false;
     // A record read never includes the audit of candidate decisions. Identical text and choices on the next
     // version may belong to another tablet. Keep the unresolved write marked even if the input was reverted.
     if (sentInference && matches(found)) {
       stop("候補の出典と採否を保存できたか確認できません。入力は残しています。再送せず、画面を更新してください。");
+      return false;
+    }
+    if (matches(found) && !snapshot.ours) {
+      stop("この下書きを今回の操作者が保存したか確認できないため、再送を止めました。入力は残しています。画面を更新して確かめてください。");
       return false;
     }
     // Another tablet may have saved identical prose without selecting the same answers.
