@@ -4,6 +4,7 @@ import time
 
 import homecare_states
 import pharmacy_dispensing as dispensing
+import pharmacy_prescriptions as prescriptions
 from homecare_records import (InvalidFields, calendar_date, get, page, record_id, require_actor,
                               require_same_version, text_field, unknown_fields)
 from homecare_store import Conflict, audit
@@ -232,9 +233,7 @@ def _sent_prescription(db, item):
     rx = json.loads(rows[0][0])
     if rx.get("voided_at") or not rx.get("issued_on") or not all(isinstance(line, dict) for line in rx["lines"]):
         return None
-    rx.pop("read_key", None)
-    rx.pop("reason", None)
-    return rx
+    return prescriptions.public_record(rx)
 
 
 def listing(db, patient, params, prescription=None):

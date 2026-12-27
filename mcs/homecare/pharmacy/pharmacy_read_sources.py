@@ -1,0 +1,108 @@
+"""処方と調剤資料の読取元。ひとつの資料の有効なキーを、患者をまたいで一度だけ取得する。"""
+from __future__ import annotations
+
+import json
+import re
+
+from homecare_records import InvalidFields
+from homecare_store import Conflict
+
+_KEY = re.compile(r"[0-9a-f]{64}")
+_EDITIONS = {"techo": ("02", "03", "04", "05", "06", "07", "08"), "rx": ("11",)}
+
+
+def prescription_fields(read):
+    """Only the server's verified Read supplies provenance. Pre-provenance Reads have no edition."""
+    kind, edition = read.get("source_kind"), read.get("source_version")
+    key, version, legacy = read.get("read_key"), read.get("read_key_version"), read.get("legacy_read_key")
+    if ((kind, edition) != (None, None) and (not isinstance(kind, str) or edition not in _EDITIONS.get(kind, ()))
+            or not isinstance(key, str) or not _KEY.fullmatch(key)
+            or (version is not None or legacy is not None) and (
+                kind != "rx" or type(version) is not int or version != 2
+                or not isinstance(legacy, str) or not _KEY.fullmatch(legacy))):
+        raise InvalidFields(["read"])
+    return {"read_source_kind": kind, "read_source_version": edition, "dispensed_on": read["dispensed_on"],
+            "read_key": key, "read_key_version": version, "legacy_read_key": legacy}
+
+
+def _matches(db, requested):
+    """Map primary keys to their optional legacy projections in one indexed lookup.
+
+    The old paper has no way to distinguish different new papers with the same projection.
+    In either direction an old/new match blocks acquisition. Two new papers compare primary
+    keys here; a shared projection alone is for the separate review of possible duplicates.
+    """
+    return db.execute("""
+        WITH wanted AS (SELECT key AS requested,value AS legacy FROM json_each(?))
+        SELECT w.requested,s.patient_id,s.released_at,p.prescription_id,p.issued_on
+        FROM wanted w JOIN pharmacy_read_sources s ON s.read_key=w.requested
+            OR (s.read_key_version IS NULL AND s.read_key=w.legacy)
+            OR (w.legacy IS NULL AND s.legacy_read_key=w.requested)
+        LEFT JOIN pharmacy_read_prescriptions b USING(read_source_id)
+        LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=b.prescription_id
+            AND p.patient_id=s.patient_id AND p.voided_at IS NULL""", (json.dumps(requested),))
+
+
+def registered(db, keys, *, patient_id, legacy_keys=None):
+    """Return active marks and only this patient's released marks. Never disclose a foreign owner."""
+    if not keys:
+        return {}, set()
+    legacy = legacy_keys or {}
+    effective, voided = {}, set()
+    for row in _matches(db, {key: legacy.get(key) for key in keys}):
+        key = row["requested"]
+        own = row["patient_id"] == patient_id
+        if row["released_at"] is not None:
+            if own:
+                voided.add(key)
+            continue
+        # An old paper can match more than one newer edition. Do not pick a prescription arbitrarily.
+        if not own or key in effective:
+            effective[key] = {"patient_id": None, "shown": None}
+        else:
+            shown = ({"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
+                     if row["prescription_id"] is not None else None)
+            effective[key] = {"patient_id": patient_id, "shown": shown}
+    return effective, voided - effective.keys()
+
+
+def _require_available(db, fields):
+    if not db.in_transaction:
+        raise RuntimeError("read source outside transaction")
+    if any(row["released_at"] is None for row in _matches(db, {fields["read_key"]: fields["legacy_read_key"]})):
+        raise Conflict("read_registered")
+
+
+def acquire_tx(db, patient_id, fields, *, now):
+    """Reserve an origin under the caller's write lock. Only a conflict on the active key is a duplicate."""
+    _require_available(db, fields)
+    row = db.execute("""
+        INSERT INTO pharmacy_read_sources(patient_id,read_source_kind,read_source_version,
+            read_key,read_key_version,legacy_read_key,created_at,updated_at)
+        VALUES(?,?,?,?,?,?,?,?)
+        ON CONFLICT(read_key) WHERE released_at IS NULL DO NOTHING RETURNING read_source_id""",
+                     (patient_id, fields["read_source_kind"], fields["read_source_version"], fields["read_key"],
+                      fields["read_key_version"], fields["legacy_read_key"], now, now)).fetchone()
+    if row is None:
+        raise Conflict("read_registered")
+    return row[0]
+
+
+def set_prescription_active_tx(db, prescription_id, *, active, now):
+    """Release or reclaim the original source; a new registration always has its own source."""
+    if not db.in_transaction:
+        raise RuntimeError("read source outside transaction")
+    row = db.execute("""
+        SELECT s.read_source_id,s.read_key,s.legacy_read_key,s.released_at
+        FROM pharmacy_prescriptions p LEFT JOIN pharmacy_read_prescriptions b USING(prescription_id)
+        LEFT JOIN pharmacy_read_sources s ON s.read_source_id=b.read_source_id
+            AND s.patient_id=p.patient_id AND s.read_key=p.read_key
+        WHERE p.prescription_id=? AND p.read_key IS NOT NULL""", (prescription_id,)).fetchone()
+    if row is None:
+        return
+    if row["read_source_id"] is None or (row["released_at"] is None) == active:
+        raise Conflict("version_conflict")
+    if active:
+        _require_available(db, row)
+    db.execute("UPDATE pharmacy_read_sources SET released_at=?,updated_at=?,version=version+1 "
+               "WHERE read_source_id=?", (None if active else now, now, row["read_source_id"]))

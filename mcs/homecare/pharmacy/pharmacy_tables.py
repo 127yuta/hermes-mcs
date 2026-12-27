@@ -39,6 +39,8 @@ TABLES = {
     "pharmacy_residual_checks": Table(MUTABLE_ROOT, audit="pharmacy.residual.check"),
     "pharmacy_checklist_decisions": Table(APPEND_ONLY),
     "pharmacy_prescriptions": Table(MUTABLE_ROOT, audit="audited as pharmacy.prescription.*"),
+    "pharmacy_read_sources": Table(MUTABLE_ROOT, audit="acquisition and release audited as pharmacy.prescription.*"),
+    "pharmacy_read_prescriptions": Table(APPEND_ONLY),
     "pharmacy_prescription_lines": Table(CHILD, allow=("naming.index",), note=_ABBREVIATED_INDEXES),
     # Rewritten with the lines on every save (#1084); audited inside the prescription's before/after.
     "pharmacy_prescription_prep_groups": Table(CHILD),
@@ -153,6 +155,8 @@ BACKUP_TABLES = {
     "pharmacy_intervention_rounds": 69,
     "pharmacy_report_copies": 70,
     "pharmacy_onsite_mark_checks": 74,
+    "pharmacy_read_sources": 76,
+    "pharmacy_read_prescriptions": 76,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
