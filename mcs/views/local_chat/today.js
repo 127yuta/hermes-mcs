@@ -1010,11 +1010,8 @@ function noticesCard({highCount, toQueue, signal, read, visitContacts = null}) {
   card.toQueue = toQueue;
   card.visitContacts = visitContacts;
   card.append(noticeToolbar(card), el("p", "お知らせを読み込んでいます…", "hc-quiet"));
-  // Discarding releases the editor guard synchronously. Retire the discarded form before waiting for the list.
   function reread(showAcked = false) {
-    for (const area of card.querySelectorAll(".hc-adder")) {
-      if (area.querySelector('[data-unsaved="true"]') && !hasEditors(area)) area.close();
-    }
+    closeDiscardedContacts(card);
     return loadNotices(card, {showAcked, from: card});
   }
   Object.assign(card, {readName: "台帳のお知らせ", reread});

@@ -79,6 +79,7 @@ async function checkFollowups({hc, host, posts}) {
   assert.equal(input(form, "next_staff_id").value, "1", "the assignee stays");
   pick(form, "result", "replied");
   assert.equal(input(form, "next_staff_id").closest(".hc-field").hidden, true);
+  input(form, "result").focus();
   await form.onsubmit({preventDefault() {}});
   await settle();
   const [op, body] = posts[0];
@@ -112,6 +113,76 @@ async function checkFollowups({hc, host, posts}) {
   assert.equal(box.hidden, false, "a failed read is not shown as nothing waiting");
   assert.match(content(box), /読み込めませんでした/);
   assert.equal(document.activeElement, box.querySelector("button"), "the retry takes the focus");
+}
+
+async function checkReplyDraft({host, posts}) {
+  const api = sandbox.api, review = sandbox.reviewAction, post = sandbox.hcPost;
+  const other = {...row, thread_id: 31, contact_id: 32, patient_id: 8, patient: "合成 次郎"};
+  for (const when of ["before", "saving", "during", "failure"]) {
+    const duringRead = when === "during" || when === "failure";
+    const sent = posts.length;
+    let reads = 0, type, area, closedBeforeRead;
+    sandbox.api = async (kind, params) => {
+      if (kind === "hc/patient-contacts" && Number(params.patient) === 8) {
+        const next = {...thread, thread_id: other.thread_id, last_id: other.contact_id, rows: [other]};
+        return {items: [next], omitted: 0, recipients: RECIPIENTS, choices: CHOICES};
+      }
+      if (kind !== "hc/contact-followups") return api(kind, params);
+      if (++reads === 1) return {items: [other, row]};
+      if (reads === 2 && duringRead) {
+        type();
+        if (when === "failure") throw new Error("合成の取得失敗");
+      } else {
+        closedBeforeRead = area.hidden && !area.firstChild;
+      }
+      return {items: [other]};
+    };
+    const box = sandbox.contactFollowups(null);
+    host.append(box);
+    await box.loaded;
+    const [first, second] = box.querySelectorAll(".notice-row");
+    for (const line of [first, second]) button(line, "続きを記録").onclick();
+    await settle();
+    const draft = first.querySelector("form"), memo = input(draft, "memo"), saved = second.querySelector("form");
+    area = first.querySelector(".hc-adder");
+    type = () => {
+      memo.value = "合成の入力中メモ";
+      draft.listeners.input({target: memo});
+      memo.focus();
+    };
+    try {
+      if (when === "before") type();
+      if (when === "saving") sandbox.hcPost = async (...args) => {type(); return post(...args);};
+      pick(saved, "result", "replied");
+      input(saved, "result").focus();
+      await saved.onsubmit({preventDefault() {}});
+      assert.equal(posts.length, sent + 1);
+      assert.equal(posts[sent][1].after, row.contact_id);
+      assert.equal(reads, duringRead ? 2 : 1);
+      assert.equal(box.querySelector("form"), draft);
+      assert.ok(sandbox.hasEditors(box));
+      assert.equal(second.querySelector("form"), null);
+      if (when === "failure") assert.match(content(box), /最新の記録を読み込めませんでした/);
+      if (when !== "before") assert.equal(document.activeElement, memo);
+      const refresh = box.querySelector(".draft-refresh").querySelector("button");
+      sandbox.reviewAction = async () => false;
+      await refresh.onclick();
+      assert.equal(document.activeElement, memo);
+      assert.equal(memo.value, "合成の入力中メモ");
+      sandbox.reviewAction = review;
+      await refresh.onclick();
+      assert.equal(reads, duringRead ? 3 : 2);
+      assert.ok(closedBeforeRead, "discard closes the old editor before the read");
+      assert.equal(box.querySelector(".draft-refresh"), null);
+      assert.equal(box.querySelector("form"), null);
+      assert.equal(posts.length, sent + 1);
+    } finally {
+      sandbox.trackEditor(draft, false);
+      sandbox.hcPost = post;
+      sandbox.reviewAction = review;
+      box.remove();
+    }
+  }
 }
 
 async function checkMissedCall({host, posts}) {
@@ -477,6 +548,7 @@ async function checkVisitNarrow({host}) {
 
 module.exports = [
   collected("contacts without a reply", withContacts(checkFollowups)),
+  collected("one reply keeps another unregistered contact", withContacts(checkReplyDraft)),
   collected("a missed call and a reversal", withContacts(checkMissedCall)),
   collected("the text for a recipient", withContacts(checkText)),
   collected("contact from a notice", withContacts(checkNotice)),
