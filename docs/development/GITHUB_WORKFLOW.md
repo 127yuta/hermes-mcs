@@ -92,6 +92,20 @@ main へのマージ、自動マージの予約、tag、Release 公開、配備�
 [pydevtools: Parallel AI coding agents](https://pydevtools.com/handbook/how-to/how-to-run-parallel-ai-coding-agents-on-a-python-project/)（エージェントごとに worktree とブランチを分け、マージ後に片付ける）。2026-11-17確認。
 版に集める間も main との差分を早めに確認し、衝突を見つけます。
 
+この方法では CI の回数が減る代わりに、試験で見つかる不具合が最後に集まります。
+そのため、合流のたびに独立レビューと静的検査を行い、最後の CI の後に修正の期間を見込みます。
+
+### worktree の作成と片付け
+
+```bash
+# version は対象版、group_name は作業名。既存のブランチや worktree は再利用する。
+git fetch origin
+git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
+git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/$group_name" "release/$version"
+git worktree remove "$HOME/.mcs-wt/$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
+git worktree prune  # 手で消したフォルダの登録を掃除
+```
+
 ## ローカルとリモートの定期統合（consolidation）
 
 未統合の作業と、マージ後に不要になったブランチや worktree を定期的に確認します。版の実装依頼だけでは main へのマージやリモートブランチの削除はできません。

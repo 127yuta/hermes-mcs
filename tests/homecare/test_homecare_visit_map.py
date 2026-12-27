@@ -1,4 +1,5 @@
 """訪問地図・端末内ルートの契約を一時台帳と完全合成の道路だけで検査する。"""
+from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
@@ -23,6 +24,8 @@ import homecare_roads as roads
 import homecare_route as route
 import homecare_schedule as schedule
 import homecare_store
+import homecare_team as team
+import homecare_visit_map as visit_map
 import homecare_visits as visits
 
 DAY = "2026-12-21"
@@ -66,7 +69,7 @@ class VisitMapCase(unittest.TestCase):
     def configure(self, data):
         self.path.write_text(json.dumps(data), encoding="utf-8")
         self.path.chmod(0o600)
-        return route.RouteSettings(self.path, server=True)
+        return route.RouteSettings(self.path)
 
     def call(self, op="route.map", *, actor=None, allowed=None, **params):
         body = {"actor": self.actor if actor is None else actor, "date": DAY, **params}
@@ -381,21 +384,20 @@ class VisitMapTest(VisitMapCase):
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_start) VALUES(?,?)", (self.a, "14:00"))
         check(self.plan(), "window")
 
-    def test_resident_address_cache_only_serves_the_old_in_process_reader(self):
+    def test_a_home_address_match_never_places_a_resident(self):
+        self.db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,1)",
+                        (self.a, locations.address_digest("合成住所1"), *EAST))
+        args = dict(staff=self.actor, day=DAY, kind="pharmacy.home_visit", patient_ids=[self.a])
+        at_home = self.call("visit-proposal.preview", **args)["proposal"]
+        self.assertEqual([item["patient_id"] for item in at_home["items"]], [self.a])
         fid = facilities.create_facility(self.db, {"name": "合成施設", "address": ""}, actor=self.actor)["facility_id"]
         facilities.start_residency(self.db, {"patient_id": self.a, "facility_id": fid, "started_on": DAY},
                                    actor=self.actor)
-        self.db.execute("INSERT INTO patient_locations(patient_id,address_sha256,lon,lat,located_at) VALUES(?,?,?,?,1)",
-                        (self.a, locations.address_digest("合成住所1"), *EAST))
-        args = dict(staff=self.actor, day=DAY, kind="pharmacy.home_visit")
-        legacy = homecare_api.read(self.db, "visit-proposal", dict(args, patients=str(self.a)),
-                                   registry=self.registry, mcs_patients=list)["proposal"]
-        self.assertEqual([item["patient_id"] for item in legacy["items"]], [self.a])
-        current = self.call("visit-proposal.preview", **args, patient_ids=[self.a])["proposal"]
+        current = self.call("visit-proposal.preview", **args)["proposal"]
         self.assertEqual(current["items"], [])
         self.assertEqual(current["unplaceable"][0]["reasons"][0]["code"], "no_location")
         with self.assertRaises(homecare_store.Conflict):
-            proposals.confirm(self.db, self.registry, legacy, actor=self.actor)
+            proposals.confirm(self.db, self.registry, at_home, actor=self.actor)
 
     def test_duration_must_fit_both_shift_and_preference_until_the_last_minute(self):
         self.db.execute("INSERT INTO patient_preferences(patient_id,preferred_end) VALUES(?,?)", (self.a, "18:00"))
@@ -482,11 +484,11 @@ class VisitMapTest(VisitMapCase):
 
         self.assertNotIn("staff_visit_overlap", warnings())
         findings = []
-        homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
+        homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY), schedule.VisitRules(self.db))
         self.assertFalse(findings)
         self.visit(self.b, "09:49", minutes=15)
         self.assertIn("staff_visit_overlap", warnings())
-        homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
+        homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY), schedule.VisitRules(self.db))
         self.assertEqual(len(findings), 1)
         self.assertEqual(len(findings[0]["visits"]), 3)
 
@@ -935,7 +937,7 @@ class VisitMapTest(VisitMapCase):
 
         def overlaps():
             findings = []
-            homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY))
+            homecare_checks._staff_overlaps(findings, homecare_checks._load(self.db, DAY, DAY), schedule.VisitRules(self.db))
             return len(findings)
 
         self.assertEqual(overlaps(), 0)
@@ -1072,6 +1074,113 @@ class VisitMapTest(VisitMapCase):
         self.assertEqual(self.call(patient_scope=f"facility:{fid}")["items"][0]["visits"], 2)
         self.assertEqual(self.call(patient_scope="home")["items"], [])
 
+    def day_answers(self, scope, *, allowed=None):
+        """The visits every answer about one day contains, for one scope."""
+        params = {"date": DAY, "scope": scope, "actor": str(self.actor)}
+
+        def read(name, **extra):
+            return homecare_api.read(self.db, name, {**params, **extra}, registry=self.registry, allowed=allowed)
+
+        listed = read("visits")["items"]
+        ids = {row["visit_id"] for row in listed}
+        found = {"schedule": {row["visit_id"] for row in read("schedule")["visits"]}}
+        for view in ("overview", "board"):
+            found[view] = {row["visit_id"] for row in read("schedule", view=view)["visits"]}
+        items = visit_map.targets(self.db, self.registry, self.actor, DAY, allowed=allowed, patient_scope=scope)
+        found["map"] = {row["visit_id"] for item in items.values() for row in item["visits"]}
+        for op, extra in (("route.plan", {}), ("route.suggest", {"module": "pharmacy"})):
+            plan = self.call(op, staff=self.actor, patient_scope=scope, allowed=allowed, **extra)
+            found[op] = {vid for stop in plan["stops"] for vid in stop["visit_ids"]} | {
+                row["visit_id"] for row in plan["excluded"]}
+        report = {"date": DAY, "staff_id": None, **({} if scope == "all" else {"patient_scope": scope})}
+        # The report refuses to print when its own rows differ from the listed ones.
+        printed = homecare_api.write(self.db, "output", {"report": "daily-visits", "format": "print", "scope": report,
+                                     "actor": self.actor, "expected_visits": [
+                                         {key: row[key] for key in ("visit_id", "version")} for row in listed]},
+                                     registry=self.registry, allowed=allowed)
+        self.assertEqual(printed["count"], len(ids))
+        week = {row["date"]: row["planned"] for row in read("days", **{"from": "2026-12-15"})["days"]}
+        self.assertEqual(week[DAY], len(ids))
+        self.assertEqual({name: ids for name in found}, found)
+        return ids
+
+    def test_every_answer_about_a_day_uses_the_residents_and_carers_of_that_day(self):
+        """a leaves and b arrives between today and the visit day, and their carers change."""
+        fid = facilities.create_facility(self.db, {"name": "合成施設", "address": "合成施設住所"},
+                                         actor=self.actor)["facility_id"]
+        unit = facilities.create_unit(self.db, {"facility_id": fid, "name": "1階"}, actor=self.actor)["unit_id"]
+        stay = facilities.start_residency(self.db, {"patient_id": self.a, "facility_id": fid, "unit_id": unit,
+                                                    "started_on": "2026-12-01"}, actor=self.actor)
+        facilities.end_residency(self.db, stay["residency_id"], "2026-12-17",
+                                 expected_version=1, actor=self.actor)
+        facilities.start_residency(self.db, {"patient_id": self.b, "facility_id": fid, "unit_id": unit,
+                                             "started_on": "2026-12-18"}, actor=self.actor)
+        other = records.create(self.db, "staff", {"name": "合成 別担当", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=self.actor, registry=self.registry)["staff_id"]
+        for pid, before, after in ((self.a, self.actor, other), (self.b, other, self.actor)):
+            held = team.assign(self.db, self.registry, pid, before, "pharmacy.primary_pharmacist",
+                               expected_assignments=[], actor=self.actor)
+            team.assign(self.db, self.registry, pid, after, "pharmacy.primary_pharmacist",
+                        expected_assignments=[held], actor=self.actor)
+        a, b = self.visit(self.a, "10:00"), self.visit(self.b, "11:00")
+        for day in ("2026-12-16", "2026-12-19"):
+            for pid in (self.a, self.b):
+                visits.create(self.db, self.registry, {"patient_id": pid, "kind": "pharmacy.home_visit",
+                              "visit_date": day, "staff_id": self.actor}, actor=self.actor)
+        with patch.object(visits, "site_now", return_value=datetime.fromisoformat("2026-12-10T08:00:00+09:00")):
+            for scope, expected in (("all", {a, b}), (f"facility:{fid}", {b}), (f"unit:{unit}", {b}), ("home", {a}),
+                                    ("mine", {b}), (f"person:{self.a}", {a})):
+                with self.subTest(scope=scope):
+                    self.assertEqual(self.day_answers(scope), expected)
+            self.assertEqual(self.day_answers(f"facility:{fid}", allowed={11}), set())
+            week = homecare_api.read(self.db, "days", {"from": "2026-12-15", "scope": f"facility:{fid}"},
+                                     registry=self.registry)["days"]
+            self.assertEqual({row["date"]: row["planned"] for row in week if row["planned"]},
+                             {"2026-12-16": 1, "2026-12-19": 1, DAY: 1}, "each day counts its own residents")
+
+    def test_stops_are_limited_after_joining_shared_stops(self):
+        def snapshot():
+            return homecare_local_route.snapshot(self.db, self.registry, self.settings, DAY, self.actor, self.actor,
+                                                 "all", None)
+        for n in range(homecare_local_route.MAX_STOPS):
+            self.visit(self.person(f"合成 {n}", EAST))
+        self.assertEqual(len(snapshot()["jobs"]), 40)
+        self.assertEqual(self.plan()["targets"], 40)
+        self.visit(self.person("合成 追加", EAST))
+        with self.assertRaisesRegex(ValueError, "too_many_stops"):
+            self.plan()
+
+    def test_a_thousand_residents_of_one_facility_are_one_stop(self):
+        with homecare_store.transaction(self.db):
+            people = [records.create_tx(self.db, "patient", {"name": f"合成 入居者{n}", "phone": "000"}, actor=self.actor,
+                                        registry=self.registry)["patient_id"] for n in range(1001)]
+        self.residence(*people)
+        with homecare_store.transaction(self.db):
+            made = {visits.create_tx(self.db, self.registry, {"patient_id": pid, "kind": "pharmacy.home_visit",
+                                     "visit_date": DAY, "staff_id": self.actor, "planned_minutes": 5},
+                                     actor=self.actor)["visit_id"] for pid in people}
+        data = homecare_local_route.snapshot(self.db, self.registry, self.settings, DAY, self.actor, self.actor,
+                                             "all", None)
+        job, = data["jobs"]
+        self.assertEqual((set(job["visit_ids"]), len(job["visit_ids"]), data["excluded"]), (made, 1001, []))
+
+    def test_two_visits_of_one_patient_are_both_counted(self):
+        self.save(self.a, EAST)
+        both = {self.visit(self.a, "10:00", minutes=20), self.visit(self.a, "14:00", minutes=20)}
+        plan = self.plan()
+        placed = [vid for stop in plan["stops"] for vid in stop["visit_ids"]]
+        self.assertEqual((plan["targets"], plan["placed"], len(placed), set(placed)), (2, 2, 2, both))
+
+    def test_no_carer_and_no_visits_are_different_answers(self):
+        self.visit(self.a, staff=False)
+        for staff in (None, "none"):
+            with self.assertRaisesRegex(ValueError, "bad_request"):
+                self.call("route.plan", staff=staff)
+        self.assertEqual(sum(item["visits"] for item in self.call(staff="none")["items"]), 1)
+        empty = self.plan()
+        self.assertEqual((empty["targets"], empty["placed"], empty["stops"], empty["excluded"], empty["ready"]),
+                         (0, 0, [], [], False))
+
     def test_region_is_private_bounded_and_directional(self):
         region = self.settings.region
         matrix = roads.Matrix(region, [tuple(x) for x in (BASE, NORTH, BRANCH)], deadline=float("inf"))
@@ -1128,13 +1237,24 @@ class VisitMapTest(VisitMapCase):
 
     def test_legacy_settings_and_mixed_settings_never_send(self):
         old = {"openrouteservice_key": "synthetic-0000", "origin_address": "合成住所"}
-        self.settings = self.configure(old)
-        self.assertFalse(hasattr(self.settings, "key"))
-        self.assertFalse(self.settings.local)
-        with self.assertRaises(SystemExit):
-            self.configure(dict(old, mode="local"))
-        with patch.object(socket, "getaddrinfo", side_effect=AssertionError), \
-                patch.object(socket, "create_connection", side_effect=AssertionError):
+        self.visit(self.a, "10:00")
+        self.save(self.a, EAST)
+        args = {"staff": self.actor, "module": "pharmacy"}
+        with patch.object(socket, "getaddrinfo", side_effect=AssertionError) as lookup, \
+                patch.object(socket, "create_connection", side_effect=AssertionError) as connect, \
+                patch.object(socket.socket, "connect", side_effect=AssertionError) as opened:
+            self.settings = self.configure(old)
+            self.assertFalse(self.settings.local)
+            self.assertNotIn("synthetic-0000", str(vars(self.settings)))
+            self.assertNotIn("合成住所", str(vars(self.settings)))
+            with self.assertRaises(SystemExit):
+                self.configure(dict(old, mode="local"))
             self.assertEqual(self.call()["state"], "legacy")
-            with self.assertRaisesRegex(ValueError, "route_unavailable"):
-                self.call("route.plan", staff=self.actor)
+            for op, body in (("route.plan", {"staff": self.actor}), ("route.suggest", args),
+                             ("route.apply", {**args, "review": "0", "confirmed": True})):
+                with self.subTest(op=op), self.assertRaisesRegex(ValueError, "route_unavailable"):
+                    self.call(op, **body)
+        for used in (lookup, connect, opened):
+            used.assert_not_called()
+        self.assertFalse(self.db.execute("SELECT 1 FROM audit_events WHERE kind IN "
+                                         "('route.plan','route.suggest','route.apply')").fetchone())

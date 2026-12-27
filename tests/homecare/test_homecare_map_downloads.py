@@ -311,7 +311,7 @@ class DownloadsTest(unittest.TestCase):
         config = self.path.with_name("route.json")
         config.write_text('{"mode":"local","depart_time":"08:15"}', encoding="utf-8")
         config.chmod(0o600)
-        settings = route.RouteSettings(config, server=True)
+        settings = route.RouteSettings(config)
         plan = self.write("route.plan", date=DAY, staff=self.admin, settings=settings, options={"mode": "roads"})
         self.assertEqual(plan["departure"], "08:15")
 

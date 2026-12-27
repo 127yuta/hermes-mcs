@@ -753,11 +753,22 @@ def history_headers(db, patient_id):
     """Every effective prescription header of a patient, oldest first, with the merge-resolved source key.
 
     Headers only: callers decide which courses to load in full."""
-    return list(db.execute(
-        "SELECT p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
-        "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
-        "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
-        f"WHERE p.patient_id=? AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", (patient_id,)))
+    return headers_by_patient(db, (patient_id,))[patient_id]
+
+
+def headers_by_patient(db, patient_ids):
+    """``history_headers`` of each patient, read in one query for all of them."""
+    headers = {patient_id: [] for patient_id in patient_ids}
+    if not headers:
+        return headers
+    marks, args = in_values(tuple(headers))
+    for row in db.execute(
+            "SELECT p.patient_id, p.prescription_id, p.prescription_kind, p.issued_on, p.institution, p.department, p.version, "
+            "COALESCE(s.merged_into, p.source_id) AS source_key FROM pharmacy_prescriptions p "
+            "LEFT JOIN pharmacy_rx_sources s ON s.source_id=p.source_id "
+            f"WHERE p.patient_id IN ({marks}) AND p.{EFFECTIVE} ORDER BY p.issued_on, p.prescription_id", args):
+        headers[row["patient_id"]].append(row)
+    return headers
 
 
 def comparison_partners(headers, ids):

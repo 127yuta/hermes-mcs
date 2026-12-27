@@ -167,9 +167,9 @@ async function showFacilities(selected = null, section = "") {
       arrange();
     });
     readWaiting();
-    // The board restores its place when it has drawn; any other panel is already drawn.
+    // The board and the 申し送り項目 sheet restore their place when they have drawn; any other panel is already drawn.
     const returned = back && rows.find(row => row.id === back.facility_id)?.card;
-    if (returned && !returned.querySelector(".facility-board")) restoreFacilityPlace(returned, back);
+    if (returned && !returned.querySelector(".facility-board, .facility-sheet")) restoreFacilityPlace(returned, back);
     if (selected) {
       const current = rows.find(row => row.card.open)?.card;
       current?.querySelector("summary")?.focus({preventScroll: true});
@@ -252,10 +252,17 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
         if (away.length) people.prepend(el("p", `今日不在　${away.map(row => `${names(row)}（${absentLabel(row.absence_kind)}）`).join("、")}`, "visit-caution"));
         return people;
       }]);
+      panels.set("sheet", ["申し送り項目", () => {
+        const returning = back; back = null;
+        return facilitySheet(facility, (id, sheet) => openFacilityResident(facility, id, "", sheet), returning?.sheet,
+          host => restoreFacilityPlace(host, returning));
+      }]);
       if (facilitiesOnly || hc.scope.startsWith("unit:")) panels.set("plan", ["巡回を登録", reload => roundForm(facility, reload)]);
       panels.set("contacts", ["連絡先", reload => contactList(facility, reload)]);
       if (hc.scope === "all") panels.set("units", ["ユニット", reload => unitList(facility, reload)]);
     }
+    if (hc.scope === "all") panels.set("communications", ["伝達と確認", () =>
+      recipientCommunications({recipient_type: "facility", recipient_id: facility.facility_id})]);
     panels.set("info", ["施設情報", reload => facilityInfo(facility, reload)]);
     // The panel shown is remembered, so the return from a chart or the menu comes back to it.
     for (const [key, [label, make]] of panels) panels.set(key, [label, reload => {
@@ -263,7 +270,12 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
       Object.assign(facilityPlace(), {id: facility.facility_id, panel: key});
       return make(reload);
     }]);
-    recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    const tabs = recordTasks(content, facility.name, "facility", panels, initial, key => showFacilities(facility.facility_id, key));
+    if (tabs.has("contacts")) content.prepend(facilityWindows(facility.contacts || [], () => {
+      const tab = tabs.get("contacts");
+      tab.focus();
+      return tab.onclick();
+    }));
   }
   box.ontoggle = () => {
     const place = facilityPlace();
@@ -271,6 +283,19 @@ function facilityCard(facility, patients, initial = "people", waiting = undefine
     else if (place.id === facility.facility_id) place.id = null;
   };
   if (initial) {box.open = true; mount();}
+  return box;
+}
+
+// Whom to call, above the tabs: the windows in use with their hours and number. The rest is on the 連絡先 tab.
+const FACILITY_WINDOWS_SHOWN = 3;
+function facilityWindows(contacts, openContacts) {
+  const box = el("div", null, "facility-windows", {role: "group", "aria-label": "施設の窓口"});
+  if (!contacts.length) box.append(el("span", "窓口の登録がありません", "hc-quiet"));
+  for (const contact of contacts.slice(0, FACILITY_WINDOWS_SHOWN)) {
+    box.append(withPhone([contact.role, contact.time_band].filter(Boolean).join("　"), contact.phone));
+  }
+  const rest = contacts.length - FACILITY_WINDOWS_SHOWN;
+  box.append(el("button", rest > 0 ? `連絡先を開く（ほか${rest}件）` : "連絡先を開く", "text-button", {type: "button", onclick: openContacts}));
   return box;
 }
 
@@ -289,16 +314,18 @@ function facilityWaitingChip(summary) {
 }
 
 // Where the facility screen was left, kept for this page only (never in the URL): the open facility and panel, the
-// board's unit and filter, and while a resident opened from the board is shown, the resident and scroll to return to.
+// board's unit and filter, and while a resident opened from the board or the sheet is shown, the resident and scroll to
+// return to, with the sheet's day and unit.
 function facilityPlace() {return hc.facilityView || (hc.facilityView = {id: null, panel: "", board: null, back: null, returning: false});}
-// Opens a resident's chart from the board. Only this trip puts a way back on the patient heading.
-function openFacilityResident(facility, patientId, tab = "") {
+// Opens a resident's chart from the board, or from the sheet with its day and unit. Only this trip puts a way back on
+// the patient heading.
+function openFacilityResident(facility, patientId, tab = "", sheet = null) {
   // An editor left open asks first; the way back is recorded only for the move that actually happens.
-  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab));
-  facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop};
+  if (hasEditors(hc.page)) return leaveEditors(hc.page, () => openFacilityResident(facility, patientId, tab, sheet));
+  facilityPlace().back = {facility_id: facility.facility_id, patient_id: patientId, scroll: scroller().scrollTop, ...(sheet ? {sheet} : {})};
   const opened = setScreen("patients", {patient: patientId, fromPatient: true, ...(tab ? {tab} : {})});
   // Any later screen change moves the request counter on, so the way back lasts only while this chart is shown.
-  hc.facilityReturn = {facility_id: facility.facility_id, name: facility.name, patient_id: patientId, request: state.patientRequest};
+  hc.facilityReturn = {facility_id: facility.facility_id, name: `${facility.name}の${sheet ? "申し送り項目" : "ボード"}`, patient_id: patientId, request: state.patientRequest};
   return opened;
 }
 function facilityReturnAction(patientId) {
@@ -311,13 +338,14 @@ function facilityReturnAction(patientId) {
     facilityPlace().returning = hc.facilityReturn === from && from.request === state.patientRequest;
     return setScreen("facilities");
   };
-  return [el("button", `${from.name}のボードへ戻る`, "button facility-return", {type: "button", onclick: back})];
+  return [el("button", `${from.name}へ戻る`, "button facility-return", {type: "button", onclick: back})];
 }
 // After the return from a chart: the scroll position, and focus on the resident who was opened.
 function restoreFacilityPlace(host, back) {
   if (!back || !host.isConnected) return;
   if (back.scroll != null) scroller().scrollTop = back.scroll;
-  host.querySelector(`.board-person[data-patient-id="${back.patient_id}"]`)?.focus({preventScroll: true});
+  const person = `[data-patient-id="${back.patient_id}"]`;
+  host.querySelector(`.board-person${person}, .resident-name${person}`)?.focus({preventScroll: true});
 }
 
 // Mirrors facility_board._known: a zero from an incomplete fetch is not a known count.

@@ -1,0 +1,21 @@
+{
+  "category": "changed",
+  "title": "薬局に固有の表示名と判定を、薬局モジュールの宣言へ移しました",
+  "summary": "薬局だけを使う環境では、監査ログの表示名、部屋の確認、処方の登録の再送、設定画面の見出しは変わりません。今後ほかの職種のモジュールを加えるときに、共通部分を書き換えずに同じ機能を使えます。設定画面は、名前の分からないモジュールの設定を内部名ではなく「その他の設定」と表示します。",
+  "upgrade": "追加操作は不要です。設定、保存済みの記録、承認条件は変わりません。",
+  "details": [
+    "監査ログの種類の表示名は、モジュールが audit_kinds と audit_nouns で宣言します。無効にしたモジュールの過去の記録にも表示名が出ます。",
+    "患者の画面で未確認の部屋の確認を求めるかどうかは、モジュール名ではなく room_confirmation の宣言で決めます。",
+    "発行時刻つきの受付番号を使う操作は、モジュールの経路の登録で dated_request_key を宣言します。受付番号の検査と保存期間（24時間）は変わりません。",
+    "設定画面の見出しは、サーバーが返すモジュールの表示名から作ります。"
+  ],
+  "refs": [
+    "#1011",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/core/homecare_history.py",
+    "mcs/homecare/core/homecare_write_requests.py",
+    "mcs/homecare/core/homecare_registry.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/views/local_chat/settings.js"
+  ]
+}

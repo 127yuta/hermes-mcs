@@ -49,6 +49,21 @@ function paperDrugSearch(drug, selected) {
   };
 }
 
+// Naming the recipient also leaves the contact record, so the same call is not entered twice (#655).
+function inquirySend(row, label, reload, context) {
+  return rxPaperAction(label, async () => {
+    const data = contactsEnabled() ? await readContacts(row.patient_id).catch(() => null) : {recipients: []};
+    const recipients = data?.recipients || [], spec = [["sent_at", "実施日時（必須）", "datetime-local"]];
+    if (recipients.length) spec.push(["contact", "連絡の記録に残す相手", "select", {"": "残さない", ...contactChoices(recipients)}]);
+    return rxPaperForm(label, "inquiry.send", spec, {sent_at: rxReceivedNow()}, reload, ({sent_at, contact}) => {
+      const chosen = recipients.find(person => contactKey(person) === contact);
+      return {id: row.inquiry_id, expected_version: row.version, sent_at,
+        ...(chosen ? {contact: {recipient_kind: chosen.kind, recipient_id: chosen.id}} : {})};
+    }, data ? context : [...context, ["連絡の記録", "相手を読み込めなかったため、残しません。"]], {
+      failure: error => error.fields?.includes("sent_at") ? "実施日時を確かめてください。連絡の記録に残すときは、先の日時を使えません。" : error.message});
+  });
+}
+
 function inquiryEntry(row, reload) {
   const kind = INQUIRY_KIND[row.kind], state = row.kind === "inquiry" && row.status === "sent" ? "照会済" : INQUIRY_STATE[row.status];
   const change = row.reflected_voided_at ? "反映先の処方は取消済み" :
@@ -78,13 +93,13 @@ function inquiryEntry(row, reload) {
   const action = (label, op, spec, defaults = {}) => {
     const control = rxPaperAction(label, () =>
     rxPaperForm(label, "inquiry." + op, spec, defaults, reload, values => ({...base, ...values}), context));
-    node.append(op === "send" || (op === "withdraw" && row.status === "sent") ? clinical(control) : control);
+    node.append(op === "withdraw" && row.status === "sent" ? clinical(control) : control);
   };
   if (row.status === "draft") {
     node.append(rxPaperAction("下書きを直す", () => inquiryDraft(row.patient_id, reload, row)));
     if (row.target_voided_at) node.append(el("p", "下書きで対象処方の選択を見直してください。"));
     else if (row.rationale && row.to_whom && row.channel) {
-      action(kind + "の実施を記録", "send", [["sent_at", "実施日時（必須）", "datetime-local"]], {sent_at: rxReceivedNow()});
+      node.append(clinical(inquirySend(row, kind + "の実施を記録", reload, context)));
     } else node.append(el("p", "実施の記録には、根拠・相手の医師・伝達方法を入力してください。"));
   }
   if (row.status === "sent") {
@@ -102,6 +117,10 @@ function inquiryEntry(row, reload) {
       if (values.status === "partial" && !values.reflected_scope.trim()) return "反映した範囲を入力してください。";
       return {...base, ...values, reflected_prescription_id: id};
     }, [...context, ["回答", row.answer], ["回答の根拠", row.answer_source]]))));
+  }
+  if (contactsEnabled() && canWriteNonclinical() && ["draft", "sent"].includes(row.status)) {
+    node.append(rxPaperAction("伝える文面を作る", () =>
+      contactTextPanel(row.patient_id, "pharmacy.proposal", {drug: row.target_drug, proposal: row.content})));
   }
   if (["draft", "sent"].includes(row.status)) action("記録を取り消す", "withdraw", [["reason", "取消理由（必須）"]]);
   return node;

@@ -108,7 +108,7 @@ class Gateway:
         self._large = frozenset(operations["large_body"])
         self.homecare, self.actor, self.example = scenarios.populate(root, snapshot)
         self._server = _Board(snapshot, None, homecare=self.homecare, modules=["pharmacy"],
-                              route_settings=homecare_route.RouteSettings(root / "route-settings.json", server=True))
+                              route_settings=homecare_route.RouteSettings(root / "route-settings.json"))
         # The visitor can move the office before the roads arrive.
         with closing(self._ledger()) as db:
             self._office = homecare_map_files.office(db, self._server.homecare_registry)

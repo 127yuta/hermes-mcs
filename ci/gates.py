@@ -912,6 +912,22 @@ _EVAL_DIRS = (MCS / "extract" / "eval", MCS / "semantic" / "eval", MCS / "homeca
 _EVAL_IMPORT_OPERATOR_DIR = MCS / "ops" / "setup"
 
 
+def _imports_among(path: Path, names: set[str]) -> list[tuple[int, str]]:
+    """The absolute imports in path of a module in names, as (line, dotted name)."""
+    try:
+        imported = _source(path).nodes(ast.Import)
+    except (SyntaxError, UnicodeDecodeError):
+        return []
+    hits = []
+    for node in imported:
+        if isinstance(node, ast.Import):
+            hits.extend((node.lineno, a.name) for a in node.names if a.name.split(".")[0] in names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            if node.module.split(".")[0] in names:
+                hits.append((node.lineno, node.module))
+    return hits
+
+
 def gate_no_eval_import() -> list[str]:
     """Scheduled jobs and runtime code never import evaluation modules;
     only the eval packages and operator-run setup commands do."""
@@ -923,20 +939,42 @@ def gate_no_eval_import() -> list[str]:
             if ("__pycache__" in path.parts or any(d in path.parents for d in _EVAL_DIRS)
                     or _EVAL_IMPORT_OPERATOR_DIR in path.parents):
                 continue
-            try:
-                imported = _source(path).nodes(ast.Import)
-            except (SyntaxError, UnicodeDecodeError):
-                continue
-            for node in imported:
-                if isinstance(node, ast.Import):
-                    hit = [a.name for a in node.names if a.name.split(".")[0] in names]
-                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    hit = [node.module] if node.module.split(".")[0] in names else []
-                else:
-                    continue
-                for name in hit:
-                    bad.append(f"{path.relative_to(ROOT)}:{node.lineno} imports eval module {name}")
+            bad.extend(f"{path.relative_to(ROOT)}:{line} imports eval module {name}"
+                       for line, name in _imports_among(path, names))
     return bad
+
+
+# The files directly under mcs/homecare/ that may join the core to the occupations' code.
+_HOMECARE_BRIDGES = {"homecare_catalog.py", "homecare_backup_tables.py"}
+
+
+def gate_homecare_core_neutral() -> list[str]:
+    """The home-care core never imports an occupation's module (mcs/homecare/<module>/, at any depth).
+
+    It meets them only through _HOMECARE_BRIDGES; any other file outside core/ and eval/ counts as an
+    occupation's (gate_no_eval_import covers eval/). Only import statements written in core/ are read:
+    neither importlib nor an import made by a module elsewhere in mcs/ is followed."""
+    homecare = MCS / "homecare"
+    names = {p.stem for p in _py_files(homecare)
+             if p.relative_to(homecare).parts[0] not in {"core", "eval", *_HOMECARE_BRIDGES}}
+    return [f"{path.relative_to(MCS)}:{line} imports occupation module {name}"
+            for path in _py_files(homecare / "core") for line, name in _imports_among(path, names)]
+
+
+# Every agent session loads the whole file, so it holds rules and points to
+# the documents that own the explanations.
+_AGENTS_MAX_BYTES = 16 * 1024
+
+
+def gate_agents_size() -> list[str]:
+    """AGENTS.md stays within the size every agent session loads."""
+    try:
+        size = (ROOT / "AGENTS.md").stat().st_size
+    except OSError as e:
+        return [f"AGENTS.md: unreadable ({e.__class__.__name__})"]
+    if size > _AGENTS_MAX_BYTES:
+        return [f"AGENTS.md: {size} bytes (max {_AGENTS_MAX_BYTES}); move explanations to the owning document"]
+    return []
 
 
 GATES = {
@@ -953,6 +991,8 @@ GATES = {
     "repo_layout": gate_repo_layout,
     "docstring_summary": gate_docstring_summary,
     "no_eval_import": gate_no_eval_import,
+    "homecare_core_neutral": gate_homecare_core_neutral,
+    "agents_size": gate_agents_size,
 }
 
 

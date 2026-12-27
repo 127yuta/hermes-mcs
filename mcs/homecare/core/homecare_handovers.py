@@ -34,10 +34,7 @@ def _clean(values):
     method = values.get("method")
     if method not in METHODS:
         bad.append("method")
-    handed_on = values.get("handed_on")
-    # 渡した事実の記録なので、先の日付は受け付けない。日付はサイトの暦（日本時間）で比べる。
-    if not records.calendar_date(handed_on) or handed_on > visits.site_today():
-        bad.append("handed_on")
+    handed_on = records.past_date(values, bad, "handed_on", visits.site_today())
     note = records.text_field(values, bad, "note", 200)
     if bad:
         raise records.InvalidFields(bad)
@@ -87,10 +84,7 @@ def reverse_tx(db, handover_id, *, actor, registry=None, expected=None, scope="a
     row = db.execute("SELECT * FROM schedule_handovers WHERE handover_id=?", (handover_id,)).fetchone()
     if row is None:
         raise ValueError("not_found")
-    if row["reverses"] is not None:
-        raise store.Conflict("not_reversible")
-    if db.execute("SELECT 1 FROM schedule_handovers WHERE reverses=?", (handover_id,)).fetchone():
-        raise store.Conflict("already_reversed")
+    records.require_reversible(db, "schedule_handovers", "handover_id", row)
     if expected is not None:
         recipient_schedules.preview(db, registry, row["recipient_type"], row["recipient_id"], row["month"],
                                     expected=expected, scope=scope, actor=actor)

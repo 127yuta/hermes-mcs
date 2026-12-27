@@ -231,7 +231,8 @@ def test_a_mark_is_reversed_once_and_a_reversal_is_never_reversed(world):
     actions = [row["kind"] for row in db.execute(
         "SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.chart-copy.%' ORDER BY event_id")]
     assert actions == ["pharmacy.chart-copy.mark", "pharmacy.chart-copy.reverse"]
-    assert all(homecare_history.KIND_LABELS[action] for action in actions)
+    assert [homecare_history.kind_label(action, REGISTRY) for action in actions] == [
+        "薬歴へ写した印の記録", "薬歴へ写した印の打ち消し"]
 
 
 def test_a_write_without_a_staff_member_is_refused(world):

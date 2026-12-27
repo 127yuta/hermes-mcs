@@ -130,7 +130,7 @@ class PatientInitialReadsTest(unittest.TestCase):
             self.assertEqual(total, len(short))
             if full:
                 self.assertIn("phone", full[0])
-            keys = {"patient_id", "name", "kana", "status", "next_visit", "project_id"}
+            keys = {"patient_id", "name", "kana", "status", "version", "next_visit", "project_id"}
             self.assertEqual(short, [{name: row[name] for name in keys} for row in full])
         self.assertEqual(len(self.read("patients", {"choices": "1"})["items"]), 30)
 

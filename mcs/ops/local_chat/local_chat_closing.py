@@ -47,11 +47,21 @@ def _today():
 
 
 def _payload(handler, db, close_date):
-    current = closing_view.closing_input(db, close_date, _scope(handler), now=time.time())
+    current = closing_view.closing_input(db, close_date, _scope(handler), now=time.time(),
+                                         contacts=local_chat_homecare.contact_reader(handler.server))
     return current, {"version": 1, "cmd": "ops.daily_close", "command_id": str(uuid.uuid4()),
                      "actor": staff_actor(handler), "human_confirmed": True, "project_id": None,
                      "close_date": close_date, "input_hash": current["input_hash"],
                      "project_ids": _scope(handler), "reason": "巡回画面で今日を締める"}
+
+
+def _contact_summary(current):
+    """Unanswered contacts per next staff member, without patients; no key when this launch has no care ledger."""
+    contacts = current.get("contacts")
+    if contacts is None:
+        return {}
+    return {"contacts": {"total": contacts["total"],
+                         "by_staff": [{"staff_id": staff, "count": n} for staff, n in contacts["by_staff"].items()]}}
 
 
 def preview(handler, body):
@@ -91,7 +101,8 @@ def preview(handler, body):
     handler._json(200, {"operation": "closing", "phase": "preview", "payload": payload,
                         "payload_hash": payload_hash(payload), "closing": {
                             "counts": current["counts"], "unconfirmed_count": len(current["unconfirmed"]),
-                            "uncounted_count": len(current["uncounted"]), "input_hash": current["input_hash"]}})
+                            "uncounted_count": len(current["uncounted"]), "input_hash": current["input_hash"],
+                            **_contact_summary(current)}})
 
 
 def _confirmation_error(handler, body):

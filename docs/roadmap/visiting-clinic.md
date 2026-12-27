@@ -126,7 +126,7 @@
 ### そのまま使えるもの
 
 - **訪問（`visits`, 0002）・訪問シリーズ（`visit_series`, 0023）**: 定期訪問診療の予定（月1〜2回・曜日固定）は表現できる。kind は `<module>.<name>` で、`clinic.regular`（定期）・`clinic.emergency`（臨時往診）の区別が載る。
-- **職員・資格（`staff`, `staff_qualifications`）**: `clinic.doctor`（医師）を追加できる。訪問診療は医師でなければ実施できないので `done_requires` がそのまま効く。
+- **職員・資格（`staff`, `staff_qualifications`）**: 共通の資格 `core.physician`（医師）を `shared_qualifications` で宣言して使える。訪問診療は医師でなければ実施できないので `done_requires` がそのまま効く。
 - **施設（`facilities`, `patient_residencies`）**: 在医総管の「単一建物患者数」の母集団を数える土台になる。C8 の「保険証の住所と施設住所の相違」は、患者の居所を residency として持つ既存の構造と相性がよい。
 - **薬局モジュールの書類の型（pharmacy 0011/0012）**: 計画書＋revisions の型は、指示書の発行と改版に写せる。追記専用（trigger で UPDATE/DELETE を拒否）なのは版（revisions）で、計画本体は編集・確定のたびに更新される。薬局からの処方変更の連絡は、既存の協力薬局連携（`plan_change`）で受信できる。ただし薬局側へ確認を返す往復の経路は既存にないため、第2段の新規開発として扱う。
 - **会議（`patient_meetings`）・他事業所の訪問（`external_visits`）**: 多職種カンファレンスと、訪問看護・薬局の訪問予定の重ね合わせは既存。医師と薬剤師の同時訪問（R8の新評価）の予定調整に使える。
@@ -147,7 +147,7 @@
 **実装に進むことを勧めます。** ただし範囲を3段に分け、最初の版は記録と指示書・連絡の環に絞ります。
 
 1. **第1段: 訪問診療の予定実績と指示書の発行管理。**
-   - `clinic` モジュールを Module 契約で宣言: qualifications に `clinic.doctor`、roles に院長・代医。visit_kinds に `clinic.regular`・`clinic.emergency`。
+   - `clinic` モジュールを Module 契約で宣言: shared_qualifications に `core.physician`、roles に院長・代医。visit_kinds に `clinic.regular`・`clinic.emergency`。
    - **core 側の変更として `visits` に実際の開始・終了時刻を足す提案は訪問看護と共有**（同じ core 変更で両職種に効く）。
    - 指示書: `clinic_instructions` — 種類・対象患者・発行日・有効期間（valid_from/valid_to）・指示内容の構造（訪問看護側の欄と同じ骨格）・revisions は append-only。**有効期限が近い・切れた指示書の警告**をモジュールの `api.schedule_checks` で出す（C14 の痛みに直結。schedule_checks スロットの dict は表示名だけ、末尾の追補）。
    - 訪問先の運用情報（駐車場・玄関・キーボックス）を患者プロフィールの拡張として持つ。

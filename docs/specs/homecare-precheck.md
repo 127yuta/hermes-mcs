@@ -2,7 +2,7 @@
 
 `homecare_precheck.compare` は項目ごとの原文と、呼出元が閲覧範囲内で集めた記録を受け取る。
 指摘の start と end はその項目の原文の文字位置で、終端は含まない。1項目の上限は
-`homecare_document_checks.MAX_SOURCE_CHARS`。照合する種類は項目ごとに選べる。
+`homecare_precheck.MAX_SOURCE_CHARS`（20万文字）。照合する種類は項目ごとに選べる。
 指摘がなくても内容の正しさは保証しない。画面には成功表示を出さない。
 
 - 薬名は剤形まで、規格・1回量・1日の量・回数・日数は単位つきの文字列の組で渡す。

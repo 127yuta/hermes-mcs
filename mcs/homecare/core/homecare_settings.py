@@ -1,4 +1,6 @@
 """システム設定の保存・検証・監査: スキーマはコード側の宣言、書込みは複数キーを1つの取引で版つきに。"""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import math
 import time
@@ -9,10 +11,13 @@ from homecare_store import audit
 from mcs_util import strict_json
 
 DEFAULT_MAX_LENGTH = 500
+# ``earlier_values`` の間だけ、保存値の代わりに読む値（key -> value_json）。
+_EARLIER = ContextVar("homecare_settings_earlier", default=None)
 
 # 設定は各モジュールの宣言（``Module.settings``。core は下の CORE_SCHEMA）で、registry から引く。
 # 各 key の宣言: label(日本語名), description, type(bool/int/number/str/enum), default,
-# enum は許容値、min/max は数値の範囲、max_length は文字列の上限、format("date"等)、
+# enum は許容値、min/max は数値の範囲、max_length は文字列の上限、
+# format("date"、"visit_kinds"=訪問の種類の符号のコンマ区切り)、
 # nullable(None許容)、multiline(改行許容)、implemented(実動作へ接続済みか)、
 # admin_only, security_sensitive, resident_required, clinical(薬学的設定), reload(再読込が必要)。
 CORE_SCHEMA = {
@@ -66,8 +71,8 @@ CORE_SCHEMA = {
         "implemented": True,
     },
     "core.security.output_retention_days": {
-        "label": "出力ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,
-        "description": "取り下げた患者ファイルの中身を残す日数に使います（暫定）。出力ファイルをこの日数で削除する処理はまだありません",
+        "label": "取り下げた患者ファイルの保持日数", "type": "int", "default": 30, "min": 1, "max": 3650,
+        "description": "患者ファイルを取り下げてから、中身をこの日数だけ残して削除します。取り下げていない同じ中身のファイルがある間は削除しません。登録と取り下げの記録は残ります。印刷とCSVの出力は対象外です。",
         "security_sensitive": True, "resident_required": True, "admin_only": True,
         "implemented": True,
     },
@@ -82,6 +87,12 @@ CORE_SCHEMA = {
         "description": "新規タスクの期限日を作成日の何日後にするかを指定します（1〜90日）。作成時に期限を変更したり、空欄にしたりできます。",
         "admin_only": True, "implemented": True,
     },
+    "core.patients.quiet_days": {
+        "label": "投稿の記録がない部屋を並べる日数", "type": "int", "default": 60, "min": 14, "max": 365,
+        "description": "最後の投稿からこの日数を過ぎ、訪問の予定もない部屋を「MCSの対応付け」に並べます。"
+                       "通知レベルは自動では変わりません。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.show_staff_names": {
         "label": "患者・家族向けの予定表に職員の名前を出す", "type": "bool", "default": True,
         "clinical": False, "security_sensitive": False, "resident_required": False, "admin_only": True,
@@ -94,9 +105,58 @@ CORE_SCHEMA = {
                        "訪問時刻や帰着期限を守って戻れない場合の対応を選んでください。手入力した休憩があれば優先します。",
         "admin_only": True, "implemented": True,
     },
+    "core.visit_contact.due_days": {
+        "label": "訪問前の連絡の期限（日前）", "type": "int", "default": 1, "min": 0, "max": 30,
+        "description": "訪問日の何日前までに連絡を確定するかです。1なら前日まで、0なら当日までです。過ぎるとお知らせと予定チェックに出ます。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.visit_contact.confirm_before_done": {
+        "label": "実施の前に連絡の記録を確かめる", "type": "bool", "default": True,
+        "description": "連絡の確定がない訪問を実施にするとき、連絡を記録するか理由を選びます。実施は止めません。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.visit_contact.exempt_kinds": {
+        "label": "訪問前の連絡が要らない訪問の種類", "type": "str", "default": "", "max_length": 500,
+        "format": "visit_kinds",
+        "description": "選んだ種類の訪問は「連絡不要」とし、お知らせと予定チェックに出しません。集金や契約などの用件は、選ばなくても連絡不要です。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.schedule.default_visit_minutes": {
+        "label": "訪問の所要時間の既定（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "所要時間が未入力の訪問に使います。空き時間・予定の重なり・ルートに反映します。未設定なら60分が目安です。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.schedule.facility_fixed_minutes": {
+        "label": "施設の訪問の固定時間（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "施設の訪問1回につき一度だけ足す時間です。「施設の1人あたりの時間」と両方を設定すると、所要時間が未入力の訪問に使います。",
+        "admin_only": True, "implemented": True,
+    },
+    "core.schedule.facility_person_minutes": {
+        "label": "施設の1人あたりの時間（分）", "type": "int", "default": None, "nullable": True,
+        "min": 1, "max": 600,
+        "description": "施設の訪問で、所要時間が未入力の患者1人ごとに足す時間です。「施設の訪問の固定時間」と両方を設定すると使います。",
+        "admin_only": True, "implemented": True,
+    },
     "core.schedule.generation_horizon_days": {
         "label": "繰り返し予定の生成の先読み(日)", "type": "int", "default": 28, "min": 7, "max": 180,
         "reload": False, "admin_only": True, "implemented": True,
+    },
+    "core.documents.collect_adaptations": {
+        "label": "文書の表し方の候補を集める", "type": "bool", "default": False,
+        "description": "確定した文書の文体・書式の直し方から、表し方の候補を管理者が集められるようにします。"
+                       "対応する文書はまだありません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
+    },
+    "core.documents.apply_adaptations": {
+        "label": "承認した表し方を文書に使う", "type": "bool", "default": False,
+        "description": "管理者が適用した表し方で、文書の下書きを作ります。切ると、次に作る下書きから標準の表し方に戻ります。"
+                       "適用した表し方で作った確定前の下書きは、作り直すまで確定できません。確定した文書は変わりません。"
+                       "対応する文書はまだありません。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True,
+        "implemented": True,
     },
     "core.audio.transcription_enabled": {
         "label": "停止した訪問録音を文字にする", "type": "bool", "default": False,
@@ -153,7 +213,8 @@ def _has_forbidden_control(text, *, multiline=False):
     return False
 
 
-def _validate(declaration, value):
+def validate(declaration, value):
+    """Refuse a value that does not fit a declaration's type, choices and range with ``invalid_fields``."""
     kind = declaration["type"]
     if value is None:
         if declaration.get("nullable") is True:
@@ -192,7 +253,7 @@ def _stored_state(row, declaration):
     except (ValueError, RecursionError, TypeError):
         return None, True
     try:
-        _validate(declaration, saved)
+        validate(declaration, saved)
     except ValueError:
         return saved, True
     return saved, False
@@ -214,6 +275,16 @@ def read(db, registry, *, module=None):
         if invalid:
             values[key]["invalid"] = True
     return {"settings": values}
+
+
+def write_rights(db, actor, actor_context):
+    """The ``admin`` and ``resident`` rights of a write, from the server's own context; the body can never spoof them
+    (#455 design 8). A signed-in session acts only as its own member."""
+    context = actor_context or {}
+    member = context.get("staff_id")
+    if context.get("resident") and member is not None and member != actor:
+        raise ValueError("actor_required")
+    return {"admin": records.actor_is_admin(db, actor), "resident": context.get("resident") is True}
 
 
 def update_tx(db, registry, actor, changes, *, reason, admin, resident):
@@ -250,7 +321,10 @@ def update_tx(db, registry, actor, changes, *, reason, admin, resident):
         if "value" not in change:
             raise ValueError("invalid_fields")
         value = change["value"]
-        _validate(declaration, value)
+        validate(declaration, value)
+        if (declaration.get("format") == "visit_kinds" and value
+                and not set(value.split(",")) <= set(registry.visit_kinds)):
+            raise ValueError("invalid_fields")
         row = db.execute("SELECT setting_id,version,value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
         current = row if row else {"version": 0}
         records.require_same_version(current, change.get("expected_version"))
@@ -286,9 +360,40 @@ def stored_value(db, settings, key):
     declaration = settings.get(key)
     if declaration is None:
         return None
-    row = db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone()
+    earlier = _EARLIER.get() or {}
+    row = ({"value_json": earlier[key]} if key in earlier else
+           db.execute("SELECT value_json FROM homecare_settings WHERE key=?", (key,)).fetchone())
     saved, invalid = _stored_state(row, declaration)
     return None if invalid else saved
+
+
+def changed_since(db, events):
+    """What the settings were right after each audit event of ``events``: ``{event_id: {key: value_json}}``, holding
+    only the keys whose value is another one now. The audit rows are never changed or deleted."""
+    if not events:
+        return {}
+    rows = [(row["event_id"], json.loads(row["before_json"]), json.loads(row["after_json"])) for row in db.execute(
+        "SELECT event_id,before_json,after_json FROM audit_events WHERE kind='settings.update' AND event_id>? "
+        "ORDER BY event_id DESC", (min(events),))]
+    out = {}
+    for event in events:
+        now, then = {}, {}
+        for event_id, before, after in rows:
+            if event_id > event:
+                now.setdefault(after["key"], json.dumps(after["value"]))
+                then[before["key"]] = json.dumps(before["value"])
+        out[event] = {key: value for key, value in then.items() if value != now[key]}
+    return out
+
+
+@contextmanager
+def earlier_values(values):
+    """Let ``value`` and ``stored_value`` answer with ``values`` (from ``changed_since``) instead of what is stored."""
+    token = _EARLIER.set(values)
+    try:
+        yield
+    finally:
+        _EARLIER.reset(token)
 
 
 def office_coordinates(db, registry):

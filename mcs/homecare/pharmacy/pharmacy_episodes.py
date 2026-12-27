@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import re
 import time
+from datetime import date, datetime
 
 import homecare_states
 import homecare_visits
 from homecare_records import (
     InvalidFields, calendar_date, get, optional_positive_id, require_actor, require_write_target, text_field, unknown_fields,
 )
-from homecare_store import Conflict, audit, transaction
+from homecare_store import Conflict, audit, in_values, transaction
 from mcs_util import positive
 from pharmacy_staff import require_pharmacist
+from site_time import JST
 
 PHASES = ("planned", "departed", "onsite", "visit_finished", "blocked", "cancelled")
 ACCOMPANYING = ("unknown", "yes", "no")
@@ -95,6 +97,20 @@ def episode_of_visit(db, visit_id, *, patient_id=None):
     return None if row is None else dict(row)
 
 
+def visit_progress(db, visit_ids):
+    """Where each visit stands: None when a visit that can have an episode has none, no key when it cannot have one."""
+    if not visit_ids:
+        return {}
+    marks, params = in_values(visit_ids)
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    return {row["visit_id"]: {key: row[key] for key in ("phase", "departed_at", "onsite_at", "version")}
+            if row["phase"] is not None else None for row in db.execute(
+        "SELECT v.visit_id,e.phase,e.departed_at,e.onsite_at,e.version FROM visits v "
+        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
+        f"WHERE v.visit_id IN ({marks}) AND (e.episode_id IS NOT NULL OR v.kind IN ({kinds}))",
+        (*params, *EPISODE_KINDS))}
+
+
 def work_item(db, work_item_id):
     row = db.execute(_WORK_READ + "WHERE x.work_item_id=?", (work_item_id,)).fetchone()
     if row is None:
@@ -102,8 +118,16 @@ def work_item(db, work_item_id):
     return dict(row)
 
 
-def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=None, before=None,
-               record_id=None, visit_date=None, through=None, limit=PAGE_SIZE, offset=0, patient_ids=None):
+# Urgent work first, then high; inside one priority the nearest due date, and work without a due date last.
+_WORK_ORDERS = {
+    "newest": "x.work_item_id DESC",
+    "due": "CASE x.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END,x.due_date IS NULL,x.due_date,x.work_item_id",
+    "completed": "x.completed_at DESC,x.work_item_id DESC",
+}
+
+
+def _work_filter(*, patient_id=None, episode_id=None, status=None, assignee=None, before=None, record_id=None,
+                 visit_date=None, through=None, overdue_on=None, completed_on=None, patient_ids=None):
     clauses, args = [], []
     if patient_ids is not None:
         clauses.append("x.patient_id IN (" + ",".join("?" for _ in patient_ids) + ")" if patient_ids else "0")
@@ -119,6 +143,13 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
         args.extend((through, *UNFINISHED))
         clauses.append(f"v.kind IN ({','.join('?' * len(EPISODE_KINDS))})")
         args.extend(EPISODE_KINDS)
+    if overdue_on is not None:
+        clauses.append("x.due_date<?")
+        args.append(overdue_on)
+    if completed_on is not None:
+        start = datetime.combine(date.fromisoformat(completed_on), datetime.min.time(), JST).timestamp()
+        clauses.append("x.status='done' AND x.completed_at>=? AND x.completed_at<?")
+        args.extend((start, start + 86400))
     if visit_date is not None:
         clauses.append("v.visit_date=?")
         args.append(visit_date)
@@ -136,16 +167,29 @@ def work_items(db, *, patient_id=None, episode_id=None, status=None, assignee=No
         clauses.append("x.assignee_staff_id=?")
         args.append(assignee)
     if before is not None:
-        # The previous page's last row may no longer belong to the assignee.
-        if offset or not positive(before):
+        if not positive(before):
             raise ValueError("bad_request")
         clauses.append("x.work_item_id<?")
         args.append(before)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = db.execute(
-        _WORK_READ + where +
-        " ORDER BY x.work_item_id DESC LIMIT ? OFFSET ?", (*args, limit, offset)).fetchall()
+    return f"WHERE {' AND '.join(clauses)}" if clauses else "", args
+
+
+def work_items(db, *, order="newest", before=None, limit=PAGE_SIZE, offset=0, **filters):
+    # The previous page's last row may no longer belong to the assignee, and its id marks a place only in id order.
+    if order not in _WORK_ORDERS or before is not None and (offset or order != "newest"):
+        raise ValueError("bad_request")
+    where, args = _work_filter(before=before, **filters)
+    rows = db.execute(f"{_WORK_READ}{where} ORDER BY {_WORK_ORDERS[order]} LIMIT ? OFFSET ?", (*args, limit, offset))
     return [dict(row) for row in rows]
+
+
+def work_totals(db, *, through, patient_ids=None):
+    """How much unfinished work the board holds up to ``through``, and how much of it needs a look first."""
+    where, args = _work_filter(through=through, patient_ids=patient_ids)
+    return dict(db.execute(
+        "SELECT COUNT(*) AS count,COUNT(CASE WHEN x.due_date<? THEN 1 END) AS overdue,"
+        "COUNT(CASE WHEN x.assignee_staff_id IS NULL THEN 1 END) AS unassigned,"
+        "COUNT(CASE WHEN x.status='blocked' THEN 1 END) AS blocked " + _WORK_PARENT + where, (through, *args)).fetchone())
 
 
 def offboarding_work_items(db, staff_id):
@@ -233,6 +277,33 @@ def open_phase_work(db, episode_id, phase, *, actor):
         if db.execute("SELECT 1 FROM pharmacy_work_items WHERE episode_id=? AND kind=? AND status IN (?,?,?)",
                       (episode_id, kind, *UNFINISHED)).fetchone() is None:
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
+
+
+def settle_entry_work(db, visit_id, *, waiting, actor):
+    """Keep the visit's prescription entry in step with its receipts, inside the receipt's own transaction.
+
+    Nothing waiting completes the unfinished entry; a receipt that waits again after that opens a new one, because
+    done is final. Without an episode, or for a visit that no longer takes this work, there is nothing to keep.
+    """
+    if not db.in_transaction:
+        raise RuntimeError("work item write outside transaction")
+    kinds = ",".join("?" * len(EPISODE_KINDS))
+    row = db.execute("SELECT e.episode_id FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+                     f"WHERE e.visit_id=? AND e.phase!='cancelled' AND v.status!='cancelled' AND v.kind IN ({kinds})",
+                     (visit_id, *EPISODE_KINDS)).fetchone()
+    if row is None:
+        return
+    entries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE episode_id=? AND kind='entry' "
+                         "ORDER BY work_item_id", (row["episode_id"],)).fetchall()
+    if waiting:
+        if any(entry["status"] == "done" for entry in entries):
+            open_phase_work(db, row["episode_id"], "departed", actor=actor)
+        return
+    for entry in entries:
+        # A blocked entry keeps the reason someone wrote; it is resumed by hand first.
+        if homecare_states.allows(WORK_ITEM_TRANSITIONS, entry["status"], "done"):
+            _set_work_item_status(db, work_item(db, entry["work_item_id"]), "done", "受け取った処方箋を処方に結んだため",
+                                  actor=actor)
 
 
 def _finish_visit(db, registry, visit_id, *, actor, values=None):

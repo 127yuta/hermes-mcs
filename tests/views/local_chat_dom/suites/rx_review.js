@@ -705,7 +705,36 @@ async function checkPrescriptionUsageKindLeaves() {
   } finally {h.restore();}
 }
 
+// The way to the confirmation on the read view: who may confirm sees the button, everyone else sees why not.
+async function checkPrescriptionConfirmationAccess() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  const waiting = rxPreviousRecord({period_confirmed_at: null, period_confirmed_by: null});
+  const label = "服用期間を確定する（薬剤師）";
+  const draw = async (level, qualification) => {
+    h.model.meta.write_level = level;
+    h.model.resident = level === "clinical_confirm";
+    h.model.staff[0].qualifications = [qualification];
+    const form = h.run("rxForm")(1, waiting, () => {});
+    await settle();
+    const status = form.querySelector(".rx-period-status");
+    h.run("trackEditor")(form, false);
+    return {status, confirm: button(status, label)};
+  };
+  try {
+    const signedOut = await draw("nonclinical_write", "pharmacy.pharmacist");
+    assert.ok(!signedOut.confirm, "no confirmation without a login");
+    assert.match(content(signedOut.status), /服用期間の確定は、薬剤師が常駐モードでログインして行います/);
+    const clerk = await draw("clinical_confirm", "core.clerk");
+    assert.equal(clerk.confirm.hidden, true);
+    assert.match(content(clerk.status), /薬剤師による服用期間の確定待ち/);
+    const pharmacist = await draw("clinical_confirm", "pharmacy.pharmacist");
+    assert.ok(h.run("rxShown")(pharmacist.confirm), "no folded or hidden part stands before the button");
+    assert.equal(h.posts.length, 0);
+  } finally {h.restore();}
+}
+
 module.exports = [
+  whenPharmacy(collected("服用期間の確定に届く条件と理由", checkPrescriptionConfirmationAccess)),
   whenPharmacy(collected("処方の入力・確認・保存の一致", checkPrescriptionReviewConsistency)),
   whenPharmacy(collected("同じ剤に薬品を追加・単位とキーボード操作", checkPrescriptionAddDrugKeys)),
   whenPharmacy(collected("処方の分量内訳", checkPrescriptionAmountDetails)),

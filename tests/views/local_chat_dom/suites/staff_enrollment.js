@@ -322,12 +322,15 @@ async function checkStaffSecurityScreens() {
     to.validity = {badInput: false};
     await root.querySelectorAll("button").find(node => node.textContent === "監査イベント").onclick();
     await tick();
-    for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先つき/, /daily-visits|contact/]]) {
+    for (const [label, pattern, raw] of [["端末イベント", /経路: 事業所のMacで操作/, /local/], ["出力履歴", /その日の訪問の一覧（CSV）[\s\S]*項目: 連絡先あり/, /daily-visits|contact/]]) {
       await root.querySelectorAll("button").find(node => node.textContent === label).onclick();
       await tick(); await tick();
       assert.match(content(root.children.find(node => node.className === "audit-log-list")), pattern);
       assert.doesNotMatch(content(root.children.find(node => node.className === "audit-log-list")), raw);
     }
+    for (const [fieldset, label] of Object.entries(vm.runInContext("OUTPUT_FIELDSETS", sandbox)))
+      assert.equal(sandbox.auditOutput({report: "daily-visits", format: "print", fieldset, row_count: 1}).fields, label,
+        "the history names the items as the output form does");
 
     const beforeTypes = sandbox.api;
     const kindsOfOutput = [["care-plan-document", "document", "薬学的管理指導計画書", "書面"],
@@ -350,6 +353,18 @@ async function checkStaffSecurityScreens() {
     }
     assert.match(content(entries.at(-1)), /処方全体: 4行/);
     assert.match(content(entries.at(-2)), /写した文: 4行/);
+    // A module's own report and its items are named by its declaration, which outlives the module's being enabled.
+    const beforeMeta = workspace.meta;
+    sandbox.api = async () => ({...output, items: [{...output.items[0], report: "nursing.notes", format: "csv", fieldset: "nursing_detail"}]});
+    for (const [fieldsets, items] of [[{nursing_detail: ["患者", "電話"]}, "患者・電話"], [{standard: ["患者"]}, "その他"]]) {
+      workspace.meta = {...beforeMeta, reports: undefined, known_reports: {"nursing.notes": {label: "合成の一覧", fieldsets}}};
+      await form.onsubmit({preventDefault() {}});
+      await tick(); await tick();
+      const [entry] = root.querySelectorAll(".audit-log-row");
+      assert.match(content(entry), /合成の一覧（CSV）/);
+      assert.ok(content(entry).includes("項目: " + items));
+    }
+    workspace.meta = beforeMeta;
     sandbox.api = beforeTypes;
 
     // Rejecting the period also retires the previous tab's rows, export and paging controls.

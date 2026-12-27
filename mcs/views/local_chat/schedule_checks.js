@@ -8,7 +8,9 @@ const CHECK_RULES = {
   availability_over_daily_target: "1日の目安を超える予定", unassigned: "担当が未定",
   availability_outside_preferred_day: "希望曜日以外の訪問", availability_before_preferred_hours: "希望時間より早い訪問",
   availability_after_preferred_hours: "希望時間より遅い訪問",
-  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定"
+  no_visits_in_period: "期間内に訪問予定なし", no_start_time: "開始時刻が未定",
+  workflow_overdue: "工程の期限を過ぎている", workflow_soon: "工程の期限が近い", workflow_missing: "月ごとの工程の記録が見つからない",
+  visit_contact: "訪問前の連絡の確定が記録されていない"
 };
 
 // An occupation module's finding kinds are labelled by its declaration (meta.check_rules) and explained by its own script.
@@ -27,6 +29,13 @@ function moduleCheckExplanation(item, data) {
   }
   return "";
 }
+// A limit a module only declares (visit_limits) is explained from its own unit and label.
+function countExplanation(d) {
+  const unit = {days: "日", visits: "回"}[d.unit];
+  if (!unit) return "";
+  const span = d.period === "month" ? monthLabel(d.from.slice(0, 7)) : `${dayLabel(d.from)}からの週`;
+  return `${span}に期間内で${d.label} ${d.count}${unit} ・ 目安 ${d.limit}${unit}`;
+}
 function commitmentTimes(item) {
   const d = item.detail, meeting = item.rule === "staff_meeting_overlap";
   if (!d.times) return `職員の不在・業務予定が${d.events.length}件あります。`;
@@ -39,16 +48,31 @@ function commitmentTimes(item) {
   });
   return `${meeting ? "会議" : "職員の予定"} ${times.join("、")}`;
 }
+// A finding about someone who goes along names them: the visits below carry only their own staff member.
+function checkCompanion({detail, visits}, data) {
+  const id = detail.staff_id;
+  return id && visits.some(key => data.visits[key].staff_id !== id) ? staffLabel(id) : "";
+}
 function checkExplanation(item, data) {
   const d = item.detail;
   switch (item.rule) {
-    case "staff_time_overlap": return "同じ担当者の訪問時間が重なっています。";
+    case "staff_time_overlap": {
+      const who = checkCompanion(item, data);
+      return who ? `${who}の訪問時間が、同行を含めて重なっています。` : "同じ担当者の訪問時間が重なっています。";
+    }
     case "staff_meeting_overlap":
-    case "staff_event_overlap": return commitmentTimes(item);
+    case "staff_event_overlap": {
+      const who = checkCompanion(item, data);
+      return (who ? `同行 ${who}　` : "") + commitmentTimes(item);
+    }
     case "during_absence": return `不在の理由　${absentLabel(d.kind)}`;
     case "availability_over_daily_target": return `この日の予定 ${d.count}件 ・ 目安 ${d.target}件（巡回はまとめて1件）`;
+    case "workflow_overdue":
+    case "workflow_soon":
+    case "workflow_missing":
+    case "visit_contact": return d.text;
     case "no_start_time": return "訪問時間の重なりを判定できません。";
-    default: return moduleCheckExplanation(item, data);
+    default: return moduleCheckExplanation(item, data) || countExplanation(item.detail);
   }
 }
 
@@ -100,10 +124,12 @@ function checkFinding(item, data, reload, saved, filters) {
       const body = {rule: item.rule, target_key: item.target_key, fingerprint: item.fingerprint,
         review_version: item.review_version, start: data.start, end: data.end};
       const op = decision ? "check.restore" : "check.dismiss";
+      const workflow = item.rule.startsWith("workflow_");
+      const unchanged = workflow ? "工程の記録は変わりません。" : "訪問予定は変わりません。";
       task.submit({op, body: () => scopeParams({...body, note: note.value.trim()}), review: {
-        title: decision ? "確認待ちに戻しますか" : "予定をこのままにしますか", fields, controls,
-        description: [description, decision ? "確認済みの印とメモを外します。訪問予定は変わりません。" :
-          "訪問予定は変わりません。対象の予定が変わると、再び確認待ちに表示されます。"].filter(Boolean).join(" "),
+        title: decision ? "確認待ちに戻しますか" : workflow ? "この工程を確認済みにしますか" : "予定をこのままにしますか", fields, controls,
+        description: [description, decision ? "確認済みの印とメモを外します。" + unchanged :
+          unchanged + (workflow ? "工程の状態か期限" : "対象の予定") + "が変わると、再び確認待ちに表示されます。"].filter(Boolean).join(" "),
         accept: decision ? "確認待ちに戻す" : "確認済みにする"},
         onResult: () => saved(item, box)});
     };
@@ -197,7 +223,7 @@ function checkResults(target, data, filters, reload, receipt, nextIndex) {
   }
   more.onclick = () => {const from = filters.limit; filters.limit += 30; present(from, true);};
   const foot = el("details", null, "check-help", el("summary", "判定の範囲と目安"),
-    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。同じ巡回では全員分の時間を合計します。時刻未定の予定も担当や曜日を確認できます。`),
+    el("p", `訪問の重なりは予定の所要時間で見ます。未入力なら1件${data.overlap_minutes}分が目安です。${visitDefault().facility ? "施設は固定の時間と人数分で計算します。" : "同じ巡回では全員分の時間を合計します。"}時刻未定の予定も担当や曜日を確認できます。`),
     el("p", "「期間内に訪問予定なし」は、利用中で予定状態の訪問も、期間に重なる繰り返し予定もない患者です。実施と中止だけの患者も含みます。"));
   for (const module of hc.meta.modules || []) {
     const help = hc.modules[module.name]?.checkHelp?.(module);

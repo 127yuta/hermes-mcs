@@ -5,13 +5,17 @@ from pathlib import Path
 import pytest
 
 import homecare_api
+import homecare_catalog
 import homecare_external_visits as external
+import homecare_modules
 import homecare_organizations as organizations
 import homecare_records as records
 import homecare_store as store
 import homecare_visits as visits
 import pharmacy_episodes as episodes
+import pharmacy_prescriptions as prescriptions
 import pharmacy_receipts as receipts
+from rx_testkit import line
 from test_pharmacy_episode_transitions import REGISTRY, World
 
 
@@ -53,7 +57,7 @@ def test_run_reply_matches_the_screen_contract(desk):
     w = desk
     org = organizations.create(w.db, {"kind": "medical", "name": "合成 医院"}, actor=w.pharmacist)
     with store.transaction(w.db):
-        call = external.create_tx(w.db, {"patient_id": w.patient, "organization_id": org["organization_id"],
+        call = external.create_tx(w.db, REGISTRY, {"patient_id": w.patient, "organization_id": org["organization_id"],
                                   "kind": "house_call", "start_date": "2026-11-17", "rule": "weekly", "weekday": 1,
                                   "start_time": "13:30", "end_time": "14:00"}, actor=w.pharmacist)
     run = start(w)
@@ -95,6 +99,17 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
     assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
     with pytest.raises(store.Conflict):
         write(w, saved, "finish", values={})
+
+
+def test_finish_keeps_the_reason_for_an_unconfirmed_contact(desk):
+    w = desk
+    run = write(w, start(w), "save", receipt="no", accompany={"state": "yes", "doctor": "合成 医師"})["run"]
+    with pytest.raises(records.InvalidFields):
+        write(w, run, "finish", values={}, contact_skip="合成")
+    assert read(w, run["visit"]["visit_id"])["visit"]["status"] == "planned"
+    assert write(w, run, "finish", values={}, contact_skip="urgent")["record"]["status"] == "done"
+    (kept,) = w.db.execute("SELECT entity_id FROM audit_events WHERE kind='visit_contact.skip'").fetchall()
+    assert kept["entity_id"] == run["visit"]["visit_id"]
 
 
 def test_block_resume_and_cancel_untouched_entry(desk):
@@ -148,10 +163,138 @@ def test_unfinished_board_filters_before_paging(desk):
     assert items() == []
 
 
+def board(w, **params):
+    return homecare_api.read(w.db, "pharmacy/work-items", params, allowed=None, registry=REGISTRY)
+
+
+def test_board_orders_by_priority_then_due_date_and_counts_what_needs_a_look(desk):
+    w = desk
+    episode = write(w, start(w), "progress", to="departed")["run"]["episode"]["episode_id"]
+
+    def add(title, **values):
+        return w.write("work_item.create", {"values": {"episode_id": episode, "kind": "entry", "title": title, **values}})
+
+    late = add("期限超過", due_date="2026-11-20", assignee_staff_id=w.clerk)
+    add("期限なし", assignee_staff_id=w.clerk)
+    stopped = add("高い", priority="high", due_date="2026-11-30", assignee_staff_id=w.clerk)
+    w.turn(stopped, "blocked", reason="合成の中断")
+    urgent = add("至急", priority="urgent")
+    w.turn(add("終わった作業"), "done")
+
+    first = board(w, through="2026-11-24", order="due")
+    titles = [row["title"] for row in first["items"]]
+    assert titles == ["至急", "高い", "期限超過", "入力", "期限なし"]
+    assert first["totals"] == {"count": 5, "overdue": 1, "unassigned": 2, "blocked": 1}
+    assert "next_before" not in first
+    for params, ids in (({"overdue": "1"}, [late]), ({"status": "blocked"}, [stopped])):
+        rows = board(w, through="2026-11-24", order="due", **params)
+        assert [row["work_item_id"] for row in rows["items"]] == [row["work_item_id"] for row in ids]
+        assert rows["totals"] == first["totals"], "絞り込んでも全体の件数は変わらない"
+    assert [row["title"] for row in board(w, through="2026-11-24", order="due", assignee="none")["items"]] == ["至急", "入力"]
+    assert [row["title"] for row in board(w, through="2026-11-24", order="due", offset="3")["items"]] == titles[3:]
+    newest = board(w, through="2026-11-24")
+    assert newest["items"][0]["work_item_id"] == urgent["work_item_id"] and "totals" not in newest
+
+
+def test_board_lists_what_was_finished_on_one_day_in_japan(desk):
+    w = desk
+    episode = write(w, start(w), "progress", to="departed")["run"]["episode"]["episode_id"]
+    done = [w.turn(w.write("work_item.create", {"values": {"episode_id": episode, "kind": "entry", "title": title}}), "done")
+            for title in ("前日", "始まり", "終わり", "翌日")]
+    # 2026-11-24 00:00 JST
+    midnight = 1795446000
+    for row, moment in zip(done, (midnight - 1, midnight, midnight + 86399, midnight + 86400), strict=True):
+        w.db.execute("UPDATE pharmacy_work_items SET completed_at=? WHERE work_item_id=?", (moment, row["work_item_id"]))
+    w.db.commit()
+    found = board(w, completed_on="2026-11-24")
+    assert [row["title"] for row in found["items"]] == ["終わり", "始まり"] and "next_before" not in found
+    assert board(w, completed_on="2026-11-24", assignee=str(w.clerk))["items"] == []
+
+
+@pytest.mark.parametrize("params", [
+    {"order": "due"}, {"overdue": "1"}, {"through": "2026-11-24", "order": "newest"},
+    {"through": "2026-11-24", "overdue": "0"}, {"through": "2026-11-24", "order": "due", "before": "3"},
+    {"through": "2026-11-24", "completed_on": "2026-11-24"}, {"completed_on": "2026-11-31"},
+    {"unrecorded": "1"}, {"through": "2026-11-24", "unrecorded": "0"}, {"completed_on": "2026-11-24", "unrecorded": "1"},
+    {"through": "2026-11-24", "unrecorded": "1", "order": "due"}, {"through": "2026-11-24", "unrecorded": "1", "status": "open"},
+    {"through": "2026-11-24", "unrecorded": "1", "before": "3"},
+    {"completed_on": "2026-11-24", "order": "due"}, {"completed_on": "2026-11-24", "before": "3"},
+])
+def test_board_refuses_mixed_or_unknown_filters(desk, params):
+    with pytest.raises(ValueError, match="^bad_request$"):
+        board(desk, **params)
+
+
+def test_finished_visits_without_confirmed_records_are_derived_not_stored(desk):
+    w = desk
+    plain, tracked, online, later = (start(w, kind)["visit"]["visit_id"] for kind in
+                                     ("home_visit", "emergency_visit", "online", "home_visit"))
+    episode = w.write("episode.create", {"values": {"visit_id": tracked}})
+    w.item(episode, "report")
+    w.db.execute("UPDATE visits SET status='done'")
+    w.db.execute("UPDATE visits SET visit_date='2026-11-25' WHERE visit_id=?", (later,))
+    w.db.execute("INSERT INTO pharmacy_visit_records(visit_id,patient_id,status,created_at,updated_at,confirmed_by,confirmed_at) "
+                 "VALUES (?,?,'confirmed',1,1,?,1)", (plain, w.patient, w.pharmacist))
+    w.db.commit()
+
+    def derived(**params):
+        rows = board(w, through="2026-11-24", unrecorded="1", **params)
+        assert rows["more"] is False
+        return {row["visit_id"]: row["missing"] for row in rows["items"]}
+
+    before = "\n".join(w.db.iterdump())
+    assert derived() == {plain: ["report"], tracked: ["drug_history"]}, "作業がある工程は作業の行だけに出す"
+    assert derived(assignee=str(w.pharmacist)) == derived() and derived(assignee="none") == {}
+    assert "\n".join(w.db.iterdump()) == before, "読むだけで作業を作らない"
+    assert online not in derived()
+
+
+def test_every_finished_visit_without_records_can_be_paged_to(desk):
+    w = desk
+    ids = [start(w)["visit"]["visit_id"] for _ in range(episodes.PAGE_SIZE + 2)]
+    w.db.execute("UPDATE visits SET status='done'")
+    w.db.execute("UPDATE visits SET visit_date='2025-01-06' WHERE visit_id=?", (ids[-1],))
+    w.db.commit()
+    first = board(w, through="2026-11-24", unrecorded="1")
+    rest = board(w, through="2026-11-24", unrecorded="1", offset=str(len(first["items"])))
+    assert (len(first["items"]), first["more"], rest["more"]) == (episodes.PAGE_SIZE, True, False)
+    assert [row["visit_id"] for row in first["items"] + rest["items"]] == [*reversed(ids[:-1]), ids[-1]]
+    assert first["history_revision"] == rest["history_revision"] and "next_before" not in first
+
+
+def test_board_query_accepts_every_filter_at_once():
+    import local_chat_homecare
+    query = "through=2026-11-24&scope=mine&actor=1&order=due&assignee=none&offset=50"
+    assert len(local_chat_homecare._read_params("pharmacy/work-items", query)) == 6
+    with pytest.raises(ValueError):
+        local_chat_homecare._read_params("pharmacy/work-items", query + "&other=1")
+
+
+def test_day_board_names_every_visit_and_shows_how_far_it_got(desk):
+    w = desk
+    plain, away, online = (start(w, kind)["visit"]["visit_id"] for kind in ("home_visit", "emergency_visit", "online"))
+    write(w, read(w, away), "progress", to="departed")
+
+    def rows():
+        found = homecare_api.read(w.db, "schedule", {"date": "2026-11-24", "view": "board"}, registry=REGISTRY, allowed=None)
+        return {row["visit_id"]: row for row in found["visits"]}
+
+    before = rows()
+    assert before[plain]["progress"] is None and "progress" not in before[online]
+    assert before[away]["progress"]["phase"] == "departed"
+    assert {row["staff_name"] for row in before.values()} == {"合成 薬剤師"}
+    w.db.execute("UPDATE visits SET status='done' WHERE visit_id=?", (plain,))
+    w.db.execute("UPDATE visits SET status='cancelled' WHERE visit_id=?", (online,))
+    w.db.commit()
+    after = rows()
+    assert set(after) == {plain, away} and after[plain]["patient_name"] == "合成 花子"
+    assert not {"address", "note", "caution_note", "allergies"} & set(after[plain])
+
+
 def house_call(w, name, patient=None):
     org = organizations.create(w.db, {"kind": "medical", "name": name}, actor=w.pharmacist)
     with store.transaction(w.db):
-        return external.create_tx(w.db, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
+        return external.create_tx(w.db, REGISTRY, {"patient_id": patient or w.patient, "organization_id": org["organization_id"],
                                         "kind": "house_call", "start_date": "2026-11-24"}, actor=w.pharmacist)
 
 
@@ -164,7 +307,7 @@ def test_edit_saved_accompaniment_after_call_removed_from_day(desk, change):
     foreign = house_call(w, "合成 第二医院", other["patient_id"])
     run = write(w, start(w), "save", accompany={"state": "yes", "external_id": call["external_id"]})["run"]
     with store.transaction(w.db):
-        external.update_tx(w.db, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
+        external.update_tx(w.db, REGISTRY, call["external_id"], change, expected_version=call["version"], actor=w.pharmacist)
     current = read(w, run["visit"]["visit_id"])
     assert not current["planned_calls"]
     edited = dict(current["accompany"], left_time="14:00")
@@ -188,3 +331,116 @@ def test_switching_call_also_switches_the_organization_unless_named(desk):
     assert run["accompany"]["organization"] == "合成 第二医院"
     run = write(desk, run, "save", accompany={"external_id": first["external_id"], "organization": "合成 分院"})["run"]
     assert run["accompany"]["organization"] == "合成 分院"
+
+
+def day_rows(w, registry=REGISTRY, route="schedule"):
+    rows = homecare_api.read(w.db, route, {"date": "2026-11-24"}, registry=registry, allowed=None)
+    return {row["visit_id"]: row for row in rows["visits" if route == "schedule" else "items"]}
+
+
+def test_day_list_shows_recorded_progress_with_one_read(desk):
+    w = desk
+    plain, away, online = (start(w, kind)["visit"]["visit_id"] for kind in ("home_visit", "emergency_visit", "online"))
+    write(w, read(w, away), "progress", to="departed")
+
+    def reads():
+        queries = []
+        w.db.set_trace_callback(queries.append)
+        try:
+            rows = day_rows(w)
+        finally:
+            w.db.set_trace_callback(None)
+        return rows, sum("pharmacy_visit_episodes" in query for query in queries)
+
+    rows, few = reads()
+    assert rows[plain]["progress"] is None and "progress" not in rows[online]
+    progress = rows[away]["progress"]
+    assert set(progress) == {"phase", "departed_at", "onsite_at", "version"}
+    assert progress["phase"] == "departed" and progress["departed_at"] and progress["onsite_at"] is None
+    assert day_rows(w, route="visits")[away]["progress"] == progress
+    for _ in range(5):
+        start(w)
+    rows, many = reads()
+    assert len(rows) == 8 and few == many == 1
+
+
+def test_day_list_without_the_module_is_unchanged(desk):
+    vid = start(desk)["visit"]["visit_id"]
+    write(desk, read(desk, vid), "progress", to="departed")
+    assert "progress" not in day_rows(desk, homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values()))[vid]
+
+
+def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(desk):
+    w = desk
+    run = write(w, start(w), "progress", to="departed")["run"]
+    vid = run["visit"]["visit_id"]
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+
+    def receive():
+        with store.transaction(w.db):
+            return receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                      "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+
+    def change(op, row, **body):
+        with store.transaction(w.db):
+            return receipts.change_tx(w.db, "receipt." + op, {"id": row["receipt_id"], "expected_version": row["version"],
+                                                              **body}, actor=w.clerk)
+
+    def entries():
+        return [(row["status"], row["completed_by"]) for row in reversed(episodes.work_items(w.db)) if row["kind"] == "entry"]
+
+    first, second = receive(), receive()
+    first = change("link", first, prescription=rx)
+    assert entries() == [("open", None)], "another receipt still waits"
+    change("link", second, prescription=rx)
+    assert entries() == [("done", w.clerk)]
+    first = change("unlink", first, reason="合成の訂正")
+    assert entries() == [("done", w.clerk), ("open", None)]
+    change("link", first, prescription=rx)
+    assert entries() == [("done", w.clerk)] * 2
+    third = receive()
+    receive()
+    assert entries() == [("done", w.clerk)] * 2 + [("open", None)], "receipts added later wait in one new entry"
+    change("link", third, prescription=rx)
+    assert entries()[-1] == ("open", None)
+
+
+@pytest.mark.parametrize("linked, expected", [(True, "done"), (False, "open")])
+def test_cancelling_the_last_waiting_receipt_completes_the_entry_only_when_another_is_linked(desk, linked, expected):
+    w = desk
+    vid = write(w, start(w), "progress", to="departed")["run"]["visit"]["visit_id"]
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        first, second = [receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                         "received_at": "2026-11-24T09:00"}, actor=w.clerk) for _ in range(2)]
+        if linked:
+            receipts.link_tx(w.db, first["receipt_id"], rx, expected_version=1, actor=w.clerk)
+        for row in (second,) if linked else (first, second):
+            assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == ["open"]
+            receipts.change_tx(w.db, "receipt.cancel", {"id": row["receipt_id"], "expected_version": 1,
+                                                        "reason": "合成の誤記録"}, actor=w.clerk)
+    assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == [expected]
+
+
+@pytest.mark.parametrize("state", ["no_episode", "blocked_entry", "cancelled_visit"])
+def test_linking_a_receipt_succeeds_where_no_entry_can_be_completed(desk, state):
+    w = desk
+    run = start(w)
+    vid = run["visit"]["visit_id"]
+    if state != "no_episode":
+        run = write(w, run, "progress", to="departed")["run"]
+    with store.transaction(w.db):
+        row = receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                 "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+    if state == "blocked_entry":
+        w.turn(episodes.work_items(w.db)[0], "blocked")
+    if state == "cancelled_visit":
+        visits.update(w.db, REGISTRY, vid, {"status": "cancelled"}, actor=w.pharmacist, expected_version=1)
+    before = episodes.work_items(w.db)
+    rx = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                     "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        linked = receipts.link_tx(w.db, row["receipt_id"], rx, expected_version=1, actor=w.clerk)
+    assert linked["prescription_id"] == rx and episodes.work_items(w.db) == before

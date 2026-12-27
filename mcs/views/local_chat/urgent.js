@@ -15,7 +15,7 @@ function showUrgentStaffing() {
   const form = el("form", null, "urgent-form actor-restricted", save.box);
   const day = el("input", null, "", {type: "date", required: true, value: siteToday()});
   const time = el("input", null, "", {type: "time", required: true, value: urgentStart(day.value)});
-  const minutes = el("input", null, "", {type: "number", min: 15, max: 240, step: 1, inputMode: "numeric", value: 60, required: true});
+  const minutes = el("input", null, "", {type: "number", min: 1, max: 600, step: 1, inputMode: "numeric", value: visitDefault().minutes, required: true});
   const kind = pickList([["", "指定しない"], ...Object.entries(plannedVisitKinds())]);
   const fields = el("div", null, "urgent-fields",
     el("label", "訪問日", "hc-field", day), el("label", "この時刻から", "hc-field", time),
@@ -31,17 +31,17 @@ function showUrgentStaffing() {
   save.controls.append(slotCard, planner.box);
   form.refreshActor = planner.refreshActor;
   const valid = () => [day, time, minutes].every(input => input.reportValidity());
-  let read = 0;
+  const reads = panelReads(current.signal);
   async function load() {
-    const turn = ++read;
+    const read = reads.begin(current);
     results.replaceChildren();
-    if (!current() || !valid()) {summary.textContent = "日付・時刻と15〜240分の所要時間を入力してください。"; return;}
+    if (!current() || !valid()) {summary.textContent = "日付・時刻と1〜600分の所要時間を入力してください。"; return;}
     const params = {day: day.value, not_before: time.value, minutes: String(minutes.valueAsNumber), kind: kind.value};
     find.disabled = true;
     summary.textContent = "職員の予定を確認しています…";
     try {
-      const data = await api("hc/urgent-staffing", params);
-      if (!current() || turn !== read) return;
+      const data = await api("hc/urgent-staffing", params, {signal: read.signal});
+      if (!read.current()) return;
       if (data.day !== params.day || String(data.minutes) !== params.minutes || !Array.isArray(data.proposals)) throw new Error();
       const label = `${dayLabel(data.day)} ${params.not_before}以降・${data.minutes}分以上`;
       summary.textContent = data.proposals.length ?
@@ -62,16 +62,17 @@ function showUrgentStaffing() {
       }
       results.append(people, el("p", "登録済みの予定から算出しています。移動時間は含みません。連絡と担当の決定は職員が行います。", "hc-quiet"));
     } catch (error) {
-      if (current() && turn === read) {
+      if (read.current()) {
         summary.textContent = "";
         results.replaceChildren(readProblem("職員の空き時間を取得できませんでした。", error, load));
       }
     } finally {
-      if (turn === read) find.disabled = false;
+      // A screen kept for its unsaved form ends its reads without a newer one that would release the button.
+      if (read.current() || !current()) find.disabled = false;
     }
   }
   const reset = () => {
-    read++; find.disabled = false; results.replaceChildren(); summary.textContent = "条件を変更しました。空きを検索してください。";
+    reads.cancel(); find.disabled = false; results.replaceChildren(); summary.textContent = "条件を変更しました。空きを検索してください。";
     planner.reset();
   };
   fields.oninput = reset;
@@ -113,7 +114,16 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
   const plan = el("button", "予定案を表示", "button button-primary", {type: "button"});
   const result = el("section", null, "urgent-result", {tabIndex: -1, "aria-label": "訪問の予定案"});
   const progress = el("p", null, "urgent-status", {role: "status"});
-  let turn = 0;
+  // The read of a proposal and the plan on the screen are followed apart. Only the plan it was drawn from can be registered.
+  const reads = sectionRuntime({turn: 0}, "turn");
+  let edition = 0;
+  // A natively disabled button would drop the keyboard focus to the page while the plan is being made.
+  const waiting = on => {
+    for (const name of ["aria-disabled", "aria-busy"]) if (on) plan.setAttribute(name, "true"); else plan.removeAttribute(name);
+  };
+  // The result grows with each outcome, and focusing what already has the focus does not scroll to it.
+  const reveal = node => node.scrollIntoView({block: "nearest"});
+  const withdraw = () => {edition++; reads.cancel(); result.replaceChildren();};
   // With an operator the selection is an ordinary unsaved form. Without one it is held as a page draft instead, so
   // choosing the operator, which rebuilds this screen, neither asks to discard the patients nor loses them.
   const keep = () => {
@@ -123,10 +133,10 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
       values: [day, time, minutes, kind, staff].map(input => input.value)} : null);
   };
   const reset = () => {
-    turn++; plan.disabled = !hc.actor;
+    plan.disabled = !hc.actor; waiting(false);
     if (!hc.actor) progress.textContent = "予定案を作成するには画面上部で操作者を選んでください。";
     else if (result.firstChild || progress.textContent) progress.textContent = "条件を変更しました。最新の予定案を表示してください。";
-    result.replaceChildren();
+    withdraw();
     info.textContent = `${day.value ? dayLabel(day.value) : "日付未選択"} ${time.value || "時刻未選択"}以降・${kind.value ? kindLabel(kind.value) : "訪問の種類を選択してください"}`;
     info.textContent += minutes.validity.valid ? `。予定案は1件${minutes.value}分で計算します。` : "。所要時間を確認してください。";
     if (sequence.length) keep();
@@ -166,26 +176,33 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
     box.scrollIntoView({block: "start"});
   };
   const propose = async () => {
+    if (plan.getAttribute("aria-disabled") === "true") return;
     if (!hc.actor) {reset(); focusOperator(); return;}
-    const serial = ++turn;
-    result.replaceChildren();
+    withdraw();
     const who = hc.staff.find(row => row.staff_id === Number(staff.value) && row.active);
     const needed = [[day, "訪問日"], [time, "開始時刻"], [minutes, "所要時間"], [kind, "訪問の種類"], [staff, "担当職員"]]
       .find(([node]) => !node.value || !node.validity.valid);
     if (needed || !who || !sequence.length) {
       progress.textContent = needed ? `${needed[1]}を選んでください。` : "訪問する患者を追加してください。";
       (needed?.[0] || (picker.pick.disabled ? picker.search : picker.pick)).focus();
+      // The picker is just above this line. A field at the top of the form is left where its focus put it.
+      if (!needed) reveal(progress);
       return;
     }
     const scope = hc.scope, actor = hc.actor;
     const values = {day: day.value, depart_time: time.value, kind: kind.value, staff: staff.value,
       minutes: Number(minutes.value), patient_ids: sequence.map(row => row.patient_id)};
-    const valid = () => serial === turn && current() && hc.scope === scope && hc.actor === actor;
-    plan.disabled = true;
+    const shown = edition;
+    const valid = () => shown === edition && current() && hc.scope === scope && hc.actor === actor;
+    const read = reads.begin(valid);
+    waiting(true);
+    // The retry inside the result has just been cleared with it, so the focus is put here for either button.
+    plan.focus({preventScroll: true});
     progress.textContent = "予定案を作成しています…";
+    reveal(progress);
     try {
       const data = await hcPost("visit-proposal.preview", scopeParams(values), {quiet: true});
-      if (!valid()) return;
+      if (!read.current()) return;
       const proposal = data.proposal;
       if (!proposal || !Array.isArray(proposal.items) || !Array.isArray(proposal.unplaceable)) throw new Error();
       const byId = new Map(sequence.map(row => [row.patient_id, row]));
@@ -206,6 +223,8 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
           confirm.onclick = () => {
             if (!valid()) return;
             save.submit({op: "visit-proposal.confirm", body: scopeParams({proposal}), review: review.decision,
+              // The controls are off while this is sent, so the focus waits on the progress, which scrolls into view.
+              hold: () => {save.message.focus(); return () => reveal(save.message);},
               onResult: data => {
                 trackEditor(form, false);
                 save.controls.disabled = true;
@@ -214,20 +233,20 @@ function visitPlanner({day, time, kind, minutes, save, form, current, reload}) {
                   onclick: () => setScreen("visits", {date: proposal.day})});
                 const again = el("button", "続けて空きを探す", "button", {type: "button", onclick: reload});
                 save.message.replaceChildren(done, el("div", null, "urgent-actions", view, again));
-                save.message.focus();
+                save.message.focus(); reveal(save.message);
               }});
           };
           result.append(confirm);
         }
       }
     } catch (error) {
-      if (!valid()) return;
+      if (!read.current()) return;
       progress.textContent = "";
       result.replaceChildren(readProblem("予定案を取得できませんでした。登録はしていません。", error, propose));
     } finally {
-      if (valid()) plan.disabled = false;
+      if (read.current()) waiting(false);
     }
-    if (valid()) result.focus();
+    if (read.current()) result.focus();
   };
   plan.onclick = propose;
   box.append(summary, info, person, explain, el("div", null, "urgent-roster", picker.fields), picker.note, selected, plan, progress, result);

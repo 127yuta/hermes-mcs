@@ -411,7 +411,7 @@ def test_exception_and_hospital_cancellation_are_not_pending(db, world, monkeypa
                                           "end_date": "2027-01-17", "exceptions": [excluded]}, actor=actor)
     absence = homecare_absences.create(db, {"patient_id": pid, "kind": "hospital", "started_on": first}, actor=actor)
     aid = absence["absence_id"]
-    digest = homecare_absences.planned_visits(db, aid)["digest"]
+    digest = homecare_absences.planned_visits(db, REGISTRY, aid)["digest"]
     assert homecare_absences.cancel_visits(db, REGISTRY, aid, expected_digest=digest, actor=actor)["count"] == 1
     for day in (first, excluded):
         result = homecare_checks.run(db, REGISTRY, day, day)
