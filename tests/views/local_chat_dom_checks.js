@@ -15,7 +15,7 @@ const SUITES = [
   "stamps_requests", "register_prescriptions", "today_notifications", "cooperation", "coordination", "professional_review",
   "patient_board", "patient_records", "operations_ux", "rx_paper", "rx_reception", "rx_copy_usage", "rx_periods_rows",
   "rx_prep", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks", "rx_upcoming", "rx_starts", "rx_dose_table",
-  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "report_checklist", "collab", "model_runs",
+  "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "rx_outcomes", "rx_matching", "rx_problems", "patient_evidence", "pharmacy_clinical", "report_checklist", "collab", "model_runs",
   "sheet_pipeline", "contacts", "visit_task_reviews", "day_overview", "today_board", "month_calendar", "visit_companions", "patient_tags", "patient_coverages", "route_planning", "visit_run", "record_checklist", "previsit_sheet", "visit_audio", "visit_transcript", "documents", "document_review", "report_outputs", "meetings",
 ];
 // What a suite needs from an earlier one when --suite runs it without the rest (page state its checks start from).
