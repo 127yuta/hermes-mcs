@@ -177,3 +177,62 @@ def set_document_active_tx(db, row, *, active, now):
     """A live original prescription retains the key. Old voided documents may still hold their own key."""
     if row["owner"] is None and (row["released_at"] is None) != active:
         _set_active_tx(db, row, active=active, now=now)
+
+
+def paper_conflicts(db, key_pairs, *, patient_id):
+    """紙の新方式キーと旧互換キーの競合を分類する。他患者の有効行の詳細は開示しない。
+
+    ``key_pairs`` は ``{v2_key: legacy_key}``。有効行（``released_at IS NULL``）に対して
+    ``exact_v2``（主キー一致・拒否）、``legacy_row``（旧行との互換キー一致・拒否）、
+    ``legacy_projection_only``（別新行と旧投影のみ一致・要選択）を返す。
+    """
+    if not key_pairs:
+        return {}
+    if not isinstance(key_pairs, dict):
+        raise InvalidFields(["read"])
+    for key, legacy in key_pairs.items():
+        if (not isinstance(key, str) or not _KEY.fullmatch(key)
+                or not isinstance(legacy, str) or not _KEY.fullmatch(legacy)):
+            raise InvalidFields(["read"])
+    rows = db.execute("""
+        WITH wanted AS (SELECT key AS requested, value AS legacy FROM json_each(?))
+        SELECT w.requested, s.patient_id, s.read_key, s.read_key_version, s.legacy_read_key,
+               p.prescription_id, p.issued_on
+        FROM wanted w JOIN pharmacy_read_sources s
+            ON s.released_at IS NULL AND (
+                s.read_key=w.requested
+                OR (s.read_key_version IS NULL AND s.read_key=w.legacy)
+                OR (s.read_key_version=2 AND s.legacy_read_key=w.legacy AND s.read_key<>w.requested)
+            )
+        LEFT JOIN pharmacy_read_prescriptions b USING(read_source_id)
+        LEFT JOIN pharmacy_prescriptions p ON p.prescription_id=b.prescription_id
+            AND p.patient_id=s.patient_id AND p.voided_at IS NULL""", (json.dumps(key_pairs),))
+    rank = {"exact_v2": 3, "legacy_row": 2, "legacy_projection_only": 1}
+    found = {}
+    for row in rows:
+        key = row["requested"]
+        if row["read_key"] == key:
+            kind = "exact_v2"
+        elif row["read_key_version"] is None:
+            kind = "legacy_row"
+        else:
+            kind = "legacy_projection_only"
+        own = row["patient_id"] == patient_id
+        shown = ({"prescription_id": row["prescription_id"], "issued_on": row["issued_on"]}
+                 if own and row["prescription_id"] is not None else None)
+        prev = found.get(key)
+        if prev is None or rank[kind] > rank[prev["kind"]]:
+            found[key] = {
+                "kind": kind,
+                "blocked": kind in ("exact_v2", "legacy_row"),
+                "requires_selection": kind == "legacy_projection_only",
+                "own": own,
+                "shown": shown,
+                "match_count": 1,
+            }
+        elif rank[kind] == rank[prev["kind"]]:
+            prev["match_count"] += 1
+            if not own or prev["match_count"] > 1:
+                prev["own"] = prev["own"] and own
+                prev["shown"] = None
+    return found

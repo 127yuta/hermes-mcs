@@ -1,0 +1,17 @@
+{
+  "category": "added",
+  "title": "紙の院外処方箋QRの版付き原指示・再確認判定・v2読取キー・3層分離投影を追加",
+  "summary": "紙の院外処方箋QRについて、原指示と訂正後の指示を版ごとに保持して調剤作業に影響する変更（用量・用法・日数・変更制限・残薬/分割/リフィル・調剤方法）だけを再確認対象にする判定、52期限・62残薬・63分割・64リフィル等を含む新方式読取キーと旧行互換照合（旧行との二重登録拒否・旧投影一致の要選択競合判定）、および紙と手帳を同時に読んでも原指示・登録処方・調剤結果を混ぜずに示す3層分離投影を追加しました。",
+  "upgrade": "追加操作は不要です。既定の動作・DBスキーマ・既存の旧読取キー行に変更はありません。",
+  "details": [
+    "R06 (#1626): pharmacy_paper_lifecycle.py に許可された構造化原指示の抽出（extract_paper_origin）・版履歴追記（append_version）・作業影響ダイジェスト（dispensing_work_digest）・再確認対象判定（recheck_targets）を実装し、52使用期限や受付・参考表示だけの変更で再監査を発生させない影響項目表を定義した。",
+    "R07 (#1627): paper_read_key_v2・paper_legacy_read_key・paper_read_keys・classify_key_relation・check_paper_read_conflict を追加し、pharmacy_read_sources.paper_conflicts と接続して旧行との双方向二重登録拒否と旧投影一致の要選択競合判定（他患者情報の非開示）を実装した。",
+    "R08 (#1628): three_layer_view で紙の原指示・登録処方・手帳の調剤結果を混ぜずに分離投影し、同時撮影・紙先行・手帳先行・後着紙・閲覧のみの操作種別と増加件数予測を構造化した。",
+    "R09 (#1629): tests/homecare/test_pharmacy_paper_r06_r09.py に R06〜R09 の完全合成テストおよび check_pharmacy_qr 連携・一時DBでの両形式通し検証を追加した。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
+    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
+    "tests/homecare/test_pharmacy_paper_r06_r09.py"
+  ]
+}
