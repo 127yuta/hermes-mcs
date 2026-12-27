@@ -2263,6 +2263,10 @@ details[open] > .participation-summary .icon { transform: rotate(180deg); }
   .day-nav:has(.day-week) .day-date { flex: 1 1 7em; min-width: min(100%, 7em); padding-inline: var(--space-2); }
   .day-nav:has(.day-week) .day-week { flex: none; min-width: var(--size-44); padding-inline: 3px; }
 }
+/* Keep date navigation and month access on one row; leave the input, week and filters together below. */
+@container visit-day (width < 30rem) {
+  .day-nav:has(.day-month) > .button:not(.day-week) { flex-basis: max(var(--size-44), 20%); }
+}
 .week-strip {
   display: grid;
   grid-template-columns: auto repeat(7, minmax(min-content, 1fr));
