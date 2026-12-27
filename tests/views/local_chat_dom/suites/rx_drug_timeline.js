@@ -1367,7 +1367,11 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
       };
       const chart = dtHarness([data, () => afterSwitch(reply), () => Promise.resolve(reply)]);
       try {
-        const page = Object.assign(document.createElement("div"), {reloadForActor: () => sandbox.showHcPatient(1, "edit")});
+        let reloaded = 0;
+        const page = Object.assign(document.createElement("div"), {reloadForActor() {
+          assert.equal(sandbox.hasEditors(page), false);
+          reloaded++;
+        }});
         Object.assign(model, {page, mode: "patients"});
         // The fake DOM's classList.add does not update the className used by querySelectorAll.
         assert.ok(chart.box.classList.contains("actor-restricted"));
@@ -1404,16 +1408,23 @@ async function checkDrugTimelineAndResidualsOnActorSwitch() {
             assert.equal(visit.value, "11", "the first decision has not committed the switch yet");
             return true;
           }
-          assert.equal(model.actor, 2);
-          assert.equal(visit.value, "", "expire the read before the second decision");
+          assert.equal(model.actor, 1, "the earlier operator still owns the late copy");
+          assert.equal(visit.value, "11", "a second decision may still cancel the switch");
           return false;
         });
         await select("2");
         assert.equal(editor.reviews.length, count + 2);
         assert.ok(sandbox.hasEditors(entry));
+        assert.equal(model.actor, 1);
+        assert.equal(reloaded, 0);
+        assert.equal(visit.value, "11");
+        editor.review(() => true);
+        await select("2");
+        assert.equal(model.actor, 2);
+        assert.equal(reloaded, 1);
+        assert.equal(visit.value, "", "expire the read after the operator change");
         if (!firstChoice) {
           other.remove();
-          editor.review(() => true);
           await button(entry, "内容").onclick();
           await select("1");
           visit.focus();

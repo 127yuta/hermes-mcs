@@ -94,9 +94,12 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
   const before = new Map(controls.map(control => [control, editorChanges.get(control)]));
   const sameInput = () => root.isConnected && current() &&
     controls.every(control => editorChanges.get(control) === before.get(control)) &&
-    // A patient reload rechecks *new* editors separately after expiring operator-specific reads.
-    (rechecksEditors || editingControls(root).every(control => before.has(control))) &&
     (!also || editingControls(also).every(control => before.has(control)));
+  const added = () => editingControls(root).some(control => !before.has(control));
+  // Keep the current operator and patient until every late editor
+  // has been reviewed. A canceled second decision must not retire the original owner.
+  const reviewAdded = () => rechecksEditors &&
+    leaveEditors(root, proceed, {closing, reloading, current, also, rechecksEditors});
   const active = controls.some(control => control.getAttribute("aria-busy") === "true") || drafts.some(([draft]) => draft.pending);
   const labels = [...new Set([...controls.map(control => changedEditors.get(control)), ...drafts.map(([, label]) => label)])];
   shell.openList(false);
@@ -120,6 +123,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
     // The unlock belongs to this session. End it immediately, even when the draft store is offline.
     if (locking) return current() && proceed();
     if (!sameInput()) return false;
+    if (added()) return reviewAdded();
     const pending = discardEditorDrafts(controls);
     if (pending) {
       const cleared = await pending;
@@ -129,6 +133,7 @@ async function leaveEditors(root, proceed, {closing = false, reloading = false, 
         fail(new Error("一時保存の破棄を確認できませんでした。入力を残したまま移動を止めました。"));
         return false;
       }
+      if (added()) return reviewAdded();
     }
   } finally {
     for (const control of controls) if (editorLeaveDecisions.get(control) === review) editorLeaveDecisions.delete(control);

@@ -714,6 +714,68 @@ function checkReviewViewport() {
 }
 
 // A delayed read or write belongs to the editor that issued it. Saving a temporary draft is not submission.
+async function checkEditorDiscardRecovery() {
+  const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
+  for (const problem of ["read", "save", "conflict", "audience", "newer", "edited", "changed", "forbidden"]) {
+    const calls = [];
+    let prior, live = true, confirm;
+    const stream = sandbox.editorDraftTransport({
+      audience: problem === "audience", status() {}, live: () => live,
+      restored(value, choose) {prior = {value, choose};},
+      async request(body) {
+        calls.push({...body});
+        if (body.op === "read") {
+          if (calls.length === 1) {
+            if (problem === "read") throw new TypeError("初回の通信断");
+            if (problem === "forbidden") throw {status: 403};
+            return {version: first, value: null};
+          }
+          assert.equal(body.version, "");
+          if (["edited", "changed"].includes(problem)) return new Promise(resolve => {confirm = resolve;});
+          if (problem === "newer") return {version: third, value: "別の画面での入力"};
+          if (problem === "conflict") return {version: second, value: "元の下書き"};
+          return {version: third, value: null};
+        }
+        if (body.op === "save") {
+          if (problem === "save") throw new TypeError("保存時の通信断");
+          return {version: second, value: null};
+        }
+        assert.equal(body.version, second);
+        if (problem === "audience") throw new TypeError("破棄したが応答なし");
+        if (calls.filter(request => request.op === "drop").length === 1) throw {status: 409};
+        return {version: third, value: null};
+      },
+    });
+    await stream.start();
+    stream.change("元の下書き");
+    await stream.flush();
+    if (!["read", "forbidden", "save"].includes(problem)) {
+      assert.equal(await stream.clear({leaving: true}), false);
+    }
+    const stopped = calls.length;
+    stream.change("操作を続けた入力");
+    await runTimers();
+    assert.equal(await stream.clear(), false, "undo cannot retry a failed discard");
+    assert.equal(await stream.retire(), false, "a lost receipt cannot authorize a post");
+    assert.equal(calls.length, stopped);
+    const recovered = stream.clear(problem === "audience" ? {discard: true} : {leaving: true});
+    await settle();
+    if (problem === "changed") live = false;
+    if (problem === "edited") stream.change("確認中に変更");
+    confirm?.({version: second, value: "元の下書き"});
+    assert.equal(await recovered, !["newer", "edited", "changed", "forbidden"].includes(problem), problem);
+    assert.equal(calls.filter(r => r.op === "read").length, problem === "forbidden" ? 1 : 2);
+    if (problem === "newer") {
+      assert.equal(prior.value, "別の画面での入力");
+      assert.equal(await stream.retire(), false);
+      assert.equal(await stream.clear({leaving: true}), true);
+    }
+    assert.equal(calls.filter(r => r.op === "drop").length,
+      ["read", "forbidden", "save"].includes(problem) ? 0 : problem === "conflict" ? 2 : 1);
+    stream.stop();
+  }
+}
+
 async function checkEditorDraftTransport() {
   const first = "a".repeat(64), second = "b".repeat(64), third = "c".repeat(64);
   const calls = [], states = [], delays = [], previous = sandbox.setTimeout;
@@ -794,6 +856,8 @@ async function checkEditorDraftTransport() {
     receiptLost = false;
     stream.change("確認前の編集");
     await runTimers();
+    assert.equal(await stream.clear(), false, "editing back to the original value must not retry a lost deletion");
+    assert.equal(await stream.retire(), false, "a failed discard needs an explicit decision before leaving");
     assert.deepEqual(calls.map(c => c.op), ["read", "save", "drop"]);
     assert.equal(await stream.clear({leaving: true}), true);
     assert.deepEqual(calls.slice(-2), [{op: "drop", version: second}, {op: "drop", version: second}]);
@@ -880,9 +944,10 @@ async function checkEditorDraftTransport() {
 
 async function checkEditorDraftComposition() {
   for (const inPanel of [false, true]) await draftCompositionInTabs(inPanel);
+  await draftCompositionInTabs(false, true);
 }
 
-async function draftCompositionInTabs(inPanel) {
+async function draftCompositionInTabs(inPanel, parked = false) {
   const hc = vm.runInContext("hc", sandbox), before = {...hc}, focus = document.activeElement;
   const initialConnect = globalThis.connectByParent;
   const previous = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
@@ -922,8 +987,18 @@ async function draftCompositionInTabs(inPanel) {
     strip.append(tab);
     form.append(strip);
     document.activeElement = inPanel ? field : tab;
-    emit("compositionstart");
+    if (parked) form.remove(); // Recipient A is kept for reuse while recipient B is shown.
+    else emit("compositionstart");
     await settle();
+    if (parked) {
+      assert.ok(button(form, "前の下書きを破棄"));
+      button(form, "下書きを復元").click();
+      button(form, "前の下書きを破棄").click();
+      await settle();
+      assert.equal(calls.length, 1, "a detached form cannot restore or erase its draft");
+      document.body.append(form);
+      emit("compositionstart");
+    }
     assert.equal(strip.children.length, 1, "a delayed recovery notice must not become a tab");
     const restore = button(form, "下書きを復元");
     assert.ok(!panel.contains(restore), "the notice stays outside panels when focus changes");
@@ -2457,6 +2532,7 @@ module.exports = [
   direct(checkReviewKeyboard),
   direct(checkReviewViewport),
   direct(checkEditorDraftTransport),
+  direct(checkEditorDiscardRecovery),
   direct(checkEditorDraftComposition),
   direct(checkPrescriptionDraftGuard),
   direct(checkElementAttributes),
