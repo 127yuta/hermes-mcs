@@ -6,6 +6,7 @@ import time
 
 import homecare_links as links
 import homecare_professionals as professionals
+import homecare_records as records
 from homecare_store import in_values
 import homecare_visits as visits
 from mcs_util import payload_hash, positive
@@ -380,6 +381,11 @@ def _result(db, patients, owners, observations, items, actor, organization, now,
     metrics = _metrics(observations, now)
     metrics.update(patients=len(set(owners.values())), pending=sum(r["pending"] for r in selected))
     expiry = _expiry(observations, now)
+    # Only administrators receive the waiting count. A retired attempt must not
+    # shorten unrelated users' pages or disclose its timestamp in room details.
+    due = min((row.get("_waiting_due", expiry) for row in observations.values()), default=expiry)
+    if due < expiry and actor is not None and records.actor_is_admin(db, actor):
+        expiry = due
     page_revision = payload_hash([organization, sorted(owners), [item["revision"] for item in selected]])
     result = {"page_revision": page_revision, "projects": sorted(owners), "items": page, "metrics": metrics, "organizations": sorted(choices),
               "total": len(selected), "offset": offset, "limit": limit, "more": offset + len(page) < len(selected),

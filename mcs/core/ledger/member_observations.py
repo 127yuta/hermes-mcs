@@ -277,8 +277,8 @@ def _read_heads(db, ids):
             WHERE p.project_id IN ({marks})""", (CARE_TEAM_DIRECTORY_KIND, *chunk))
 
 
-def _retired_waiting(content, pid, scope, now):
-    """After opt-out the collector still honours the last attempt. Recover only its due flag."""
+def _retired_due(content, pid, scope, now):
+    """After opt-out the collector still honours the last attempt. Recover only the scheduling boundary."""
     try:
         record = strict_json(content)
         if (not isinstance(record, dict) or record["contract"] != "project-metadata/1"
@@ -290,7 +290,7 @@ def _retired_waiting(content, pid, scope, now):
             return None
         attempted = record["attempted_at"]
         if type(attempted) in (int, float) and 0 <= attempted <= now:
-            return now - attempted >= _DAY
+            return attempted + _DAY
     except (KeyError, ValueError, TypeError, RecursionError, OverflowError):
         pass
     return None
@@ -332,7 +332,10 @@ def verified_heads(db, rooms, *, generation, now, round_info=None):
         record = _evidence(evidence, data["evidence"]) if data.get("scope") == scopes[pid] else None
         if round_info is not None:
             # A present but mismatched comparison is not a source of scheduling evidence.
-            round_info[pid]["waiting"] = _retired_waiting(evidence, pid, scopes[pid], now) if raw is None else None
+            due = _retired_due(evidence, pid, scopes[pid], now) if raw is None else None
+            round_info[pid]["waiting"] = due <= now if due is not None else None
+            if due is not None and due > now:
+                round_info[pid]["_waiting_due"] = due
         yield pid, data if record is not None else None, record
 
 

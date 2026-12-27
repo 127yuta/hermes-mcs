@@ -425,7 +425,11 @@ class TeamViewTest(unittest.TestCase):
         import member_epoch
         from member_observations import account_generation
 
+        self.now = 1798353730  # Fixed away from the separate midnight expiry.
         self.collect_directory(0, [{"id": 51, "type": "staff", "station": {"name": "合成旧事業所"}}])
+        for boundary in (86400, 172800):
+            active = self.read({11}, now=self.now + boundary - 60)
+            self.assertEqual(active["valid_for_seconds"], 60)
         member_epoch.invalidate(self.case.path)
         member_epoch.synchronize(self.source, enabled=False)
         member_epoch.invalidate(self.case.path)
@@ -442,14 +446,20 @@ class TeamViewTest(unittest.TestCase):
             self.assertIsNone(room["attempted_at"])
             self.assertIsNone(room["last_success_at"])
             self.assertNotIn("waiting", room)
+            self.assertNotIn("_waiting_due", repr(result))
+            ttl = min(300, 86400 - age) if expected == 0 else 300
+            self.assertEqual(result["valid_for_seconds"], ttl)
+            self.assertEqual(result["valid_until"], self.now + age + ttl)
             self.assertEqual(result["items"], [])
             self.assertNotIn("合成旧事業所", repr(result))
 
         for generation in ("", account_generation(98)):
             self.profile["directory_generation"] = generation
-            check(3600, None)
+            check(86340, None)
         self.profile["directory_generation"] = account_generation(99)
-        for age in (3600, 86399, 86400):
+        anonymous = team.read(self.db, None, allowed={11}, observe=self.observe, now=self.now + 86340)
+        self.assertEqual(anonymous["valid_for_seconds"], 300)
+        for age in (3600, 86340, 86399, 86400):
             previous = metadata._directory_attempts(self.source, 11)[11][1]
             check(age, int(self.now + age - previous >= metadata.CLINICAL_REFRESH_S))
         other = self.read({22}, now=self.now + 3600)
