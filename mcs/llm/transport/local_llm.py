@@ -1293,6 +1293,12 @@ _OVERFLOW_CODE = re.compile(r"exceed_context_size|context_length_exceeded", re.I
 _FORMAT_REFUSAL = re.compile(
     r"grammar|gbnf|schema|response.?format|json_object|structured.?output|guided|"
     r"repetition|nest(?:ed|ing)|complexity|pattern|regex|sampler", re.I)
+# A format diagnostic may quote multiple sentences. Keep ordinary request
+# labels and provider messages intact, including quotes around a real refusal.
+_FORMAT_EXAMPLE = re.compile(
+    rf"(\b(?:(?:invalid|unsupported|malformed) (?:json[ _-]?)?(?:{_FORMAT_REFUSAL.pattern})|"
+    rf"(?:{_FORMAT_REFUSAL.pattern}) error|grammar|gbnf)\s*:\s*)"
+    r'''(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`[^`]*`)''', re.I | re.S)
 _REQUEST_LABEL = re.compile(
     r"^\s*(?:(?:your|the|for) )?(?:structured[ _-]?output|json[ _-]?(?:schema|object)|response[ _-]?format)"
     r"(?= requests?\b|\s*[:,–—-])", re.I)
@@ -1377,6 +1383,8 @@ def _rejection_details(status, raw) -> dict:
                 detail = str(body["message"])
     except (UnicodeDecodeError, ValueError, RecursionError):
         detail = ""
+    # Isolate an example before looking for codes, sentences or token counts.
+    detail = _FORMAT_EXAMPLE.sub(r"\1\n", detail)
     if _OVERFLOW_CODE.search(detail):
         return {"rejection": "context_overflow"}
     causes = tuple(_refusal_causes(detail))
