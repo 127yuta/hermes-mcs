@@ -1717,7 +1717,93 @@ async function checkRoundActualTimes() {
   }
 }
 
+async function checkFacilityOperatorSwitch() {
+  const hc = vm.runInContext("hc", sandbox), state = vm.runInContext("state", sandbox);
+  const previous = {...hc}, {onSelect, onSearch} = state, focus = document.activeElement;
+  const doc = Object.create(document), ids = new Map();
+  doc.body = document.createElement("body");
+  doc.getElementById = id => {
+    if (!ids.has(id)) ids.set(id, document.createElement(id === "hc-actor" ? "select" : "div"));
+    return ids.get(id);
+  };
+  const staff = [1, 2].map(staff_id => ({staff_id, name: "合成 職員" + staff_id, active: true}));
+  const facility = {facility_id: 3, name: "合成ホーム", version: 3, active: true, units: [], residencies: [], contacts: []};
+  const data = {session: {homecare: true, csrf: "synthetic"}, "hc/staff": {items: staff},
+    "hc/meta": {write_level: "nonclinical_write"}, "hc/facilities": {items: [facility]}, "facility-board": {items: []}};
+  const noop = () => {}, decisions = [], drops = [], writes = [];
+  let approve = () => true;
+  const stubs = {document: doc, loadSections: noop, loadScopeBar: () => true, watchScreenLinks: noop,
+    installAccountMenu: noop, installQuickCreate: noop, restoreScreenFromHash: noop, checkSnapshotGeneration: noop,
+    startNotificationCenter: noop, updateAccountMenu: noop, chatCheckEpoch: noop, fail: error => {throw error;},
+    api: async route => structuredClone(data[route]), csrfPost: async route => {writes.push(route);},
+    reviewAction: decision => {decisions.push(decision.title); return approve();},
+    clearEditorDraft: (form, options) => {if (options?.leaving) {drops.push(hc.actor); return Promise.resolve(true);}}};
+  const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+  try {
+    Object.assign(sandbox, stubs);
+    Object.assign(hc, {actor: 1, patient: null, mode: "facilities", scope: "all", page: null, facilityView: null});
+    await sandbox.initHomecare();
+    const actor = doc.getElementById("hc-actor"), choose = value => {actor.value = value; return actor.onchange();};
+    await sandbox.showFacilities(3, "units");
+    const open = () => {
+      button(hc.page, "ユニットを登録").onclick();
+      return hc.page.querySelector(".unit-form").querySelector("input");
+    };
+    const type = (field, value) => {field.value = value; field.dispatchEvent(new StubEvent("input", {bubbles: true}));};
+    const first = open(), page = hc.page;
+    type(first, "合成の東棟");
+    approve = () => false;
+    await choose("2");
+    assert.deepEqual(decisions, ["未保存の入力があります"]);
+    assert.deepEqual([hc.actor, String(actor.value), first.value], [1, "1", "合成の東棟"]);
+    // A newer edit and a different assignment each invalidate the pending decision.
+    approve = () => {type(first, "合成の西棟"); return true;};
+    await choose("2");
+    const revision = hc.assignmentRevision;
+    approve = () => {hc.assignmentRevision = "changed"; return true;};
+    await choose("2");
+    assert.equal(hc.page, page);
+    assert.equal(hc.actor, 1);
+    assert.deepEqual(drops, []);
+    hc.assignmentRevision = revision;
+    approve = () => true;
+    // A conflicting draft version keeps this editor with its owner, even after approval.
+    sandbox.clearEditorDraft = async () => false;
+    await assert.rejects(choose("2"), /一時保存の破棄を確認できません/);
+    assert.equal(hc.actor, 1);
+    assert.equal(hc.page, page);
+    assert.equal(first.value, "合成の西棟");
+    sandbox.clearEditorDraft = stubs.clearEditorDraft;
+    await choose("2");
+    assert.deepEqual(drops, [1]);
+    assert.notEqual(hc.page, page);
+    assert.equal(hc.actor, 2);
+    assert.equal(hc.page.querySelector(".unit-form"), null);
+    const next = open();
+    assert.equal(next.value, "");
+    type(next, "合成の南棟");
+    await choose("");
+    assert.equal(hc.actor, null);
+    assert.deepEqual(drops, [1, 2]);
+    const unassigned = open();
+    type(unassigned, "最初の選択前");
+    await choose("1");
+    assert.equal(hc.actor, 1);
+    assert.equal(hc.page.contains(unassigned), true);
+    await button(hc.page.querySelector(".facility-units"), "取り消す").onclick();
+    assert.equal(hc.page.querySelector(".unit-form"), null);
+    assert.deepEqual(writes, []);
+  } finally {
+    Object.assign(sandbox, saved);
+    Object.assign(state, {onSelect, onSearch});
+    for (const key of Object.keys(hc)) if (!Object.hasOwn(previous, key)) delete hc[key];
+    Object.assign(hc, previous);
+    document.activeElement = focus;
+  }
+}
+
 module.exports = [
+  direct(checkFacilityOperatorSwitch),
   direct(checkFacilityRounds),
   direct(checkRoundActualTimes),
   direct(checkFacilityBoard),

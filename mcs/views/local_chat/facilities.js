@@ -45,6 +45,8 @@ async function showFacilities(selected = null, section = "") {
   const change = scopeRequest;
   const host = el("div", "施設を読み込んでいます…", "facility-directory is-loading", {"aria-busy": "true"});
   hcMain(host);
+  // Discard edits under their original operator, then reopen the current facility and tab from facilityPlace.
+  hc.page.reloadForActor = () => showFacilities();
   try {
     const data = await api("hc/facilities");
     if (!host.isConnected) return;
