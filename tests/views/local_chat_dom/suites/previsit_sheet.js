@@ -79,6 +79,27 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
   assert.match(content(await show()), /時刻の記録なし・当日0時を起点/);
 });
 
+const checkSameDayCarryovers = () => withCheck(async ({answers, calls, show}) => {
+  const visit = {visit_id: 9, patient_id: 7, visit_date: "2026-01-20", start_time: "13:00", kind: "care"};
+  const row = {patient_id: 7, state: "open", from_visit_date: visit.visit_date, from_visit_status: "done",
+    from_actual_start_time: "09:00", from_start_time: "15:20", from_actual_end_time: "10:00"};
+  answers["hc/visit-carryovers"] = () => ({items: [
+    {...row, from_visit_id: 90, body: "午前の依頼", carried: 1, marks: [{action: "carried", at: LINK.since, note: "電話済み、返答待ち"}]},
+    {...row, from_visit_id: 4, body: "同日不明", from_actual_start_time: null, from_start_time: null},
+    {...row, from_visit_id: 3, body: "開始が同時", from_actual_start_time: "13:00"},
+    {...row, from_visit_id: 5, body: "終了未定", from_actual_end_time: "15:00"},
+    {...row, from_visit_id: 9, body: "自訪問"},
+    {...row, from_visit_id: 2, body: "未来の依頼", from_actual_start_time: "14:30"},
+    {...row, from_visit_id: 1, body: "取下げ済み", state: "withdrawn"},
+  ]});
+  const box = await show({visit});
+  assert.match(content(box), /申し送り　1〜4件目 \/ 4件[\s\S]*午前の依頼[\s\S]*持越し 1回・未確認[\s\S]*電話済み、返答待ち/);
+  assert.match(content(box), /同日の訪問・順序未確認（3件）[\s\S]*同日不明[\s\S]*開始が同時[\s\S]*終了未定/);
+  assert.doesNotMatch(content(box), /自訪問|未来の依頼|取下げ済み/);
+  assert.ok(button(box, "2026-01-20 09:00の訪問を見る"));
+  assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-brief", "hc/visit-carryovers"]);
+});
+
 const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answers}) => {
   const alone = await show({project: null});
   assert.match(content(alone), /予定なし[\s\S]*未連携または閲覧範囲外[\s\S]*変化と連絡は確認していません[\s\S]*MCS の記録は未確認です/);
@@ -402,6 +423,7 @@ module.exports = [
   collected("previsit guidance comparison", checkPrevisitGuidance),
   collected("previsit check order and counts", checkPrevisitOrder),
   collected("previsit check answer is checked", checkPrevisitAnswerIsChecked),
+  collected("previsit same day carryovers", checkSameDayCarryovers),
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),

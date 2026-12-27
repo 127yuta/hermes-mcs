@@ -880,7 +880,7 @@ async function checkRunAccess() {
 
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
-  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4};
+  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4, start_time: "13:00"};
   const item = {patient_id: 3, from_visit_id: 2, from_visit_date: "2026-12-19", carryover_id: 5, carried: 2,
     state: "open", body: "合成の申し送り"};
   const form = document.createElement("form"), input = document.createElement("textarea");
@@ -891,7 +891,10 @@ async function checkVisitTodo() {
   try {
     let diff = {state: "ok", items: ["合成の変更A", "合成の変更B"]};
     sandbox.api = async route => route === "hc/visit-carryovers" ?
-      {items: [item, {...item, state: "checked"}, {...item, from_visit_date: visit.visit_date}]} :
+      {items: [{...item, from_visit_version: 3}, {...item, state: "checked"},
+        {...item, from_visit_date: visit.visit_date, body: "時刻が不明な訪問"},
+        {...item, from_visit_date: visit.visit_date, from_visit_status: "done", from_actual_start_time: "09:00",
+          carryover_id: 6, body: "午前中に確かめた別件"}]} :
       {sheet: {patient_id: 3, prescription_diff: diff}};
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body});
@@ -901,13 +904,16 @@ async function checkVisitTodo() {
     const carry = sandbox.visitRunCarryovers(visit, () => true), changes = draw();
     host.append(carry, changes, form);
     await settle();
-    assert.equal(carry.querySelectorAll("input").length, 1);
+    assert.equal(carry.querySelectorAll("input").length, 2);
+    assert.match(content(carry), /午前中に確かめた別件[\s\S]*順序未確認[\s\S]*時刻が不明な訪問/);
     assert.ok([...host.querySelectorAll("input")].every(check => !check.checked));
     assert.equal(input.value, "");
     const mark = carry.querySelector("input");
     mark.checked = true;
     await Promise.all([mark.onchange(), mark.onchange()]);
-    assert.equal(carry.querySelectorAll("input").length, 0);
+    assert.equal(carry.querySelectorAll("input").length, 1);
+    assert.equal(document.activeElement, carry.querySelector("input"));
+    assert.equal(writes[0].body.expected_source_version, 3);
     assert.equal(writes[0].op, "visit_carryover.mark");
     assert.equal(writes[0].body.expected_version, 3);
     assert.equal(writes[0].body.expected_visit_version, 4);

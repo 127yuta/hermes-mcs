@@ -540,15 +540,20 @@ function visitRunCarryovers(visit, current, preview = false) {
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
-      const open = await openCarryovers(visit.patient_id, visit);
+      const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
       if (!current() || !box.isConnected) return;
+      const unresolved = unknown.length ? el("div", null, "hc-quiet",
+        el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
+        ...unknown.map(item => el("p", item.body, "", carryoverSource(visit.patient_id, item, current)))) : null;
       if (preview) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),
           ...open.map(item => el("p", item.from_visit_date + "　" + item.body)));
+        if (unresolved) box.append(unresolved);
         return;
       }
-      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" : "前回までの未確認の申し送りはありません。";
+      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" :
+        unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
         const input = el("input", null, "", {type: "checkbox", checked: false});
         const label = el("label", null, "hc-check", input, el("span", item.from_visit_date + "　" + item.body));
@@ -558,13 +563,15 @@ function visitRunCarryovers(visit, current, preview = false) {
           label.setAttribute("aria-busy", "true");
           try {
             await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action: "checked",
-              expected_version: item.carried + 1, visit: visit.visit_id, expected_visit_version: visit.version},
+              expected_version: item.carried + 1, expected_source_version: item.from_visit_version, visit: visit.visit_id, expected_visit_version: visit.version},
               {quiet: true, verify: data => data.mark?.carryover_id === item.carryover_id &&
                 data.mark.visit_id === visit.visit_id && data.mark.action === "checked"});
             if (!current() || !label.isConnected) return;
+            const checks = [...box.querySelectorAll("input")];
+            const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
-            status.focus();
+            (next || status).focus();
           } catch (error) {
             if (!current() || !label.isConnected) return;
             input.checked = false;
@@ -579,6 +586,7 @@ function visitRunCarryovers(visit, current, preview = false) {
         };
         box.append(label);
       }
+      if (unresolved) box.append(unresolved);
     } catch (error) {
       if (current() && box.isConnected) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
