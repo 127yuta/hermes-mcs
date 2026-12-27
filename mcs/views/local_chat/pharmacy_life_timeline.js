@@ -27,13 +27,14 @@ function lifeOrderBasis(patient, row, original, reload) {
 }
 function lifeOrder(row, patient, original, reload, savedNote = false) {
   const period = row.start || row.end ? (row.start || "開始日不明") + " 〜 " + (row.end || "終了日不明") : "服用期間は未確認";
+  const meta = el("span", null, "life-order-meta",
+    el("span", [row.usage, rxDose(row) || "量未確認"].filter(Boolean).join(" ・ ")),
+    row.reason === "開始日不明" && !row.end ? null : el("span", period, "hc-quiet"));
   const node = el("div", null, "life-order",
     el("div", null, "life-drug", el("strong", row.drug_name),
-      row.drug_code ? el("span", "薬品コード " + row.drug_code, "hc-quiet") : null),
+      row.drug_code ? el("span", "薬品コード " + row.drug_code, "hc-quiet") : null, meta),
     savedNote ? el("p", "記録を保存しました。", "state-note", {role: "status"}) : null,
-    el("p", [row.usage, rxDose(row) || "量未確認"].filter(Boolean).join(" ・ ")),
     row.reason ? el("p", row.reason, "state-note") : null,
-    row.reason === "開始日不明" && !row.end ? null : el("p", period, "hc-quiet"),
     lifeOrderBasis(patient, row, original, reload));
   node.dataset.lifeOrder = lifeOrderKey(row);
   return node;
@@ -277,17 +278,19 @@ function lifeProgress(data, row, {valid, saved, wrapOutcomes, unmatchedNav}) {
   if (row.timing !== "unknown" && row.events.some(e => e.kind === "carry") && !row.uses.length)
     block.append(el("p", "持参の記録があります。本人や持参先に、実際に使ったかを確認してください。", "state-note"));
   const matchedUnmatched = data.unmatched.map((entry, idx) => lifeUnmatchedMatchesOrder(entry, row) ? idx : -1).filter(i => i >= 0);
-  if (matchedUnmatched.length && unmatchedNav) {
-    const jump = el("button", "この薬の未確認記録を見る（" + matchedUnmatched.length + "件）", "text-button life-unmatched-jump", {type: "button",
-      "aria-label": "この薬の未確認記録を見る（" + matchedUnmatched.length + "件）　" + LIFE_ORDER[row.scene] + " ・ " + row.drug_name,
-      onclick: () => unmatchedNav.focusEntry(matchedUnmatched[0],
-        {label: LIFE_ORDER[row.scene] + " ・ " + row.drug_name, target: jump})});
-    block.append(jump);
-  }
-  block.append(el("strong", row.observations.length ? "手元の薬" : "手元の薬　未確認"), ...row.observations.map(lifeObservationDetail));
-  if (editable) block.append(lifeEventEditor(data, row, valid, saveOrder));
-  if (row.timing !== "unknown") block.append(pharmacyHomeObservations(data.patient_id, valid,
-    {target: {prescription_id: row.prescription_id, version: row.prescription_version, position: row.position}}));
+  const jump = matchedUnmatched.length && unmatchedNav ? el("button", "この薬の未確認記録を見る（" + matchedUnmatched.length + "件）", "text-button life-unmatched-jump", {type: "button",
+    "aria-label": "この薬の未確認記録を見る（" + matchedUnmatched.length + "件）　" + LIFE_ORDER[row.scene] + " ・ " + row.drug_name,
+    onclick: () => unmatchedNav.focusEntry(matchedUnmatched[0],
+      {label: LIFE_ORDER[row.scene] + " ・ " + row.drug_name, target: jump})}) : null;
+  block.append(el("div", null, "life-order-hand",
+    el("strong", row.observations.length ? "手元の薬" : "手元の薬　未確認"),
+    ...row.observations.map(lifeObservationDetail)));
+  const actions = el("div", null, "life-order-actions",
+    editable ? lifeEventEditor(data, row, valid, saveOrder) : null,
+    row.timing !== "unknown" ? pharmacyHomeObservations(data.patient_id, valid,
+      {target: {prescription_id: row.prescription_id, version: row.prescription_version, position: row.position}}) : null,
+    jump);
+  if (actions.children.length) block.append(actions);
   return block;
 }
 function lifeUnmatched(data, {valid, saved, wrapOutcomes, savedInUnmatched, fallbackReturn}) {
@@ -316,8 +319,8 @@ function lifeUnmatched(data, {valid, saved, wrapOutcomes, savedInUnmatched, fall
           lifeEventEditor(data, null, valid, saveUnmatched, record), lifeEventEditor(data, null, valid, saveUnmatched, record, true));
       }
       entries.push(detail);
-      list.append(detail);
     }
+    list.append(el("div", null, "life-unmatched-list", ...entries));
   }
   if (data.event_history?.length) {
     const history = el("details", null, "hc-details", el("summary", "この日の訂正・取消履歴"));

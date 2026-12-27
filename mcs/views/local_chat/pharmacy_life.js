@@ -217,6 +217,7 @@ function pharmacyLife(patient, current) {
     const editable = hc.actor && canWriteNonclinical();
     const rulesById = new Map(data.rules.map(r => [r.rule_id, r]));
     const shown = new Set();
+    const scenes = el("div", null, "life-scenes");
     for (const [scene, name] of Object.entries(LIFE_SCENES)) {
       const rows = data.items.filter(r => r.scene === scene);
       if (!rows.length) continue;
@@ -236,8 +237,9 @@ function pharmacyLife(patient, current) {
           line.append(edit);
         }
       }));
-      list.append(group);
+      scenes.append(group);
     }
+    if (scenes.children.length) list.append(scenes);
     for (const change of data.exceptions || []) {
       if (shown.has(change.exception_id)) continue;
       list.append(el("p", change.day !== day ? "前日から続く変更" : "元の分担を確認してください。", "state-note"),
