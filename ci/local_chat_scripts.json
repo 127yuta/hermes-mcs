@@ -6600,6 +6600,51 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_rx_batches.js",
+   "provides": [
+    "rxBatchDays",
+    "rxBatchDialog",
+    "rxBatchHistory",
+    "rxBatchMatches",
+    "rxBatchNavigator",
+    "rxBatchPeriod",
+    "rxBatchPlan",
+    "rxBatchStale",
+    "rxBatchStarts",
+    "rxBatchState",
+    "rxBatchSummary",
+    "rxRememberDates",
+    "rxRpCaption"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "watchReviewOwner"
+    ],
+    "record_forms.js": [
+     "revealEditorField"
+    ],
+    "pharmacy_parts.js": [
+     "rxPatient"
+    ],
+    "pharmacy_lines.js": [
+     "RX_EP_FORMS",
+     "rxDrugValues",
+     "rxNotify",
+     "rxSupplementText",
+     "rxTimings"
+    ],
+    "pharmacy_drugs.js": [
+     "rxDrugKey"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxEditingKey",
+     "rxLabeled"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_prep.js",
    "provides": [
     "rxApplyPrep",
@@ -6990,6 +7035,12 @@
      "rxStoredLines",
      "rxTablePages",
      "rxTag"
+    ],
+    "pharmacy_rx_batches.js": [
+     "rxBatchDays",
+     "rxBatchHistory",
+     "rxBatchNavigator",
+     "rxBatchStarts"
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"

@@ -17,6 +17,7 @@ const SUITES = [
   "rx_prep", "rx_read_review", "rx_scan", "rx_defaults", "rx_entry_stats", "rx_marks", "rx_upcoming", "rx_starts", "rx_dose_table",
   "rx_pagination", "rx_confirmation_pages", "rx_stages", "rx_drug_picker", "rx_usage_flow", "rx_keyboard",
   "rx_visit_comparison", "rx_issue_history", "rx_read_matches", "rx_registration", "rx_read_focus",
+  "rx_batches", "rx_previous_do",
   "dispensing", "rx_review", "rx_undo_sources", "rx_saving", "rx_drug_timeline", "rx_change_impact", "rx_change_reasons", "rx_outcomes", "rx_onsite_checks", "rx_visit_handoff", "rx_visit_effort", "rx_matching", "rx_problems", "rx_problem_candidates", "rx_wishes", "rx_goals", "rx_rounds", "rx_interventions", "rx_hearings", "rx_reuse", "hearing_organization", "patient_evidence", "pharmacy_clinical", "report_checklist", "plan_recheck", "collab", "model_runs",
   "sheet_pipeline", "pharmacy_state", "pharmacy_life", "pharmacy_life_timeline", "pharmacy_home_observations", "contacts", "contact_topics", "visit_task_reviews", "day_overview", "today_board", "change_worklist", "month_calendar", "visit_companions", "patient_tags", "patient_coverages", "route_planning", "visit_run", "record_checklist", "previsit_sheet", "visit_audio", "visit_transcript", "documents", "document_review", "report_outputs", "meetings",
 ];

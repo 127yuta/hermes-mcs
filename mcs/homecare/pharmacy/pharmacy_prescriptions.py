@@ -249,6 +249,32 @@ def stored_course_parts(db, ids, *, positions=False):
     return stored, groups, mixes
 
 
+def course_counts(db, ids):
+    """Return {prescription_id: (rp_count, drug_count)} using stored rp_no or legacy grouping."""
+    if not ids:
+        return {}
+    marks, args = in_values(ids)
+    counts = {}
+    legacy = []
+    for row in db.execute(
+        f"SELECT prescription_id, count(*) AS drug_count, count(DISTINCT rp_no) AS rp_count, "
+        f"count(rp_no) AS numbered FROM pharmacy_prescription_lines "
+        f"WHERE prescription_id IN ({marks}) GROUP BY prescription_id", args):
+        if row["numbered"] == row["drug_count"]:
+            counts[row["prescription_id"]] = (row["rp_count"], row["drug_count"])
+        else:
+            legacy.append(row["prescription_id"])
+    if legacy:
+        stored, _, _ = stored_course_parts(db, tuple(legacy))
+        by_id = {key: [] for key in legacy}
+        for line in stored:
+            decoded = _line(line, for_review=True)
+            by_id[decoded.pop("prescription_id")].append(decoded)
+        for key, lines in by_id.items():
+            counts[key] = (len(set(rp.rp_numbers(lines))), len(lines))
+    return counts
+
+
 def for_ids(db, ids):
     """Read selected prescriptions in batches, preserving the same line, group and mix decoding as history."""
     result = {}

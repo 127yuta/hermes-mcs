@@ -162,6 +162,7 @@ async function checkPrescriptionDoPrevious() {
     assert.equal(form.querySelector('[name="prescriber"]').value, "合成 四郎");
     assert.match(content(form), /前回 (2026\/)?11\/19\(.\) から作成/);
     assert.match(content(form), /写した/, "a copied comment says it was copied");
+    assert.match(content(form.querySelector(".rx-start-suggestion")), /12\/18.*12\/17/);
     form.querySelector('[name="issued_on"]').value = "2026-12-19"; count++;
     form.querySelector('[name="issued_on"]').focus();
     h.press(form, "Enter", {ctrlKey: true}); count++;
@@ -186,9 +187,9 @@ async function checkPrescriptionDoPrevious() {
         assert.ok(!Object.hasOwn(line, key), "calculated display values never become inputs: " + key);
       }
     }
-    // The start is the band's value, by default the day after the previous regular course ends; the end is recomputed.
-    assert.equal(body.values.lines[0].started_on, "2026-12-18");
-    assert.equal(body.values.lines[0].ended_on, "2027-01-14");
+    // The start suggestion is explicit (#1655): leaving it unclicked keeps started_on and ended_on empty.
+    assert.equal(body.values.lines[0].started_on, null);
+    assert.equal(body.values.lines[0].ended_on, null);
     assert.equal(body.values.received_at, "2026-12-19T10:42", "the reception is now, never the previous one's");
 
     // Entered rows are replaced only after asking.

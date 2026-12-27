@@ -1,0 +1,124 @@
+"use strict";
+// 前回Do chooses a current source. A copy from history binds only the selected version.
+const assert = require("node:assert/strict");
+const {button, content, document, settle} = require("../runtime");
+const {rxElectronicLine, rxPreviousRecord, rxWorkspaceHarness} = require("../rx_support");
+const {whenPharmacy, collected} = require("../registry");
+
+const route = "hc/pharmacy/prescriptions";
+function sourceOf(record) {
+  const {patient_id, prescription_id, version, issued_on, dispensed_on, institution, department,
+    effective_source_id, prescription_kind} = record;
+  return {patient_id, prescription_id, version, issued_on, dispensed_on, institution, department, effective_source_id,
+    prescription_kind, drug_count: record.lines.length, rp_count: new Set(record.rp_numbers).size};
+}
+
+async function checkPreviousChoice() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = rxPreviousRecord({institution: "合成旧館", department: "旧内科", effective_source_id: 20,
+      dispensed_on: "2026-11-21", entry_method: "read", read_source_kind: "techo"});
+    const source = {...sourceOf(old), merged_institution: "合成甲医院", merged_department: "内科"};
+    const other = {...sourceOf(old), prescription_id: 8, effective_source_id: 21, institution: "合成甲医院",
+      department: "外科", prescription_kind: "temporary", dispensed_on: null};
+    const third = {...other, institution: "合成乙医院", prescription_id: 9, effective_source_id: 22, department: ""};
+    const previous = [source, other, third];
+    // None of the choices needs to be on the first page. Only the selected version is read in full.
+    h.answers[route] = params => ({items: params.id ? [old] : [], more: false, previous});
+    const form = h.run("rxForm")(1, null, () => {});
+    await settle();
+    await form.querySelector(".rx-do").onclick();
+    const menu = content(form.querySelector(".rx-do-menu"));
+    assert.match(menu, /交付日 .*11\/19.*手帳の調剤日 .*11\/21.*合成甲医院 内科.*合成旧館 旧内科.*定期.*2剤・4薬/s);
+    assert.match(menu, /合成甲医院 外科.*臨時.*合成乙医院/s);
+    assert.equal(form.grid.collect().lines.length, 0);
+    h.press(form, "1");
+    await settle();
+    assert.equal(form.querySelector('[name="institution"]').value, "合成旧館");
+    assert.equal(form.querySelector('[name="issued_on"]').value, "");
+    assert.equal(document.activeElement.name, "issued_on");
+    assert.equal(form.querySelector('[name="start_all"]').value, "");
+    assert.ok(form.grid.collect().lines.every(line => !line.started_on && !line.ended_on));
+    const suggestion = form.querySelector(".rx-start-suggestion");
+    assert.match(content(suggestion), /12\/18.*前回内服.*12\/17.*翌日/s);
+    suggestion.click();
+    await settle();
+    const line = form.grid.collect().lines[0];
+    assert.equal(line.started_on, "2026-12-18");
+    assert.equal(line.ended_on, "2027-01-14");
+    button(form, "開始日を戻す").click();
+    await settle();
+    assert.equal(form.querySelector('[name="start_all"]').value, "");
+    assert.ok(form.grid.collect().lines.every(line => !line.started_on && !line.ended_on));
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    assert.doesNotMatch(content(form.querySelector(".rx-next")), /処方日を入力してください/);
+    await button(form, "同じ内容").onclick();
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.match(JSON.stringify(h.reviews[0].fields), /前回Doの写し元.*手帳の調剤日.*加工可否/s);
+    assert.equal(h.created().length, 1);
+    const [[, body]] = h.created();
+    assert.equal(body.expected_previous_key, "source:20");
+    assert.equal(body.expected_source_version, 3);
+    assert.equal(body.values.copied_from, 7);
+    assert.ok(!body.read && !body.confirm_periods);
+    for (const key of ["period_confirmed_at", "period_confirmed_by", "dispensed_on", "prescription_id", "read_source_kind"]) {
+      assert.equal(body.values[key], undefined);
+    }
+    const next = form.querySelectorAll(".rx-do-next");
+    assert.equal(next.length, 2);
+    assert.ok(next.every(item => !content(item).includes("旧館")));
+  } finally {h.restore();}
+}
+
+async function checkPreviousDates() {
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    const lines = Array.from({length: 12}, (_, i) => rxElectronicLine("合成錠" + (i + 1), {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000001 + i), started_on: "2026-12-13", ended_on: "2026-12-19"}));
+    const record = rxPreviousRecord({lines, rp_numbers: lines.map(x => x.rp_no), prep_groups: [], mixes: []});
+    const source = sourceOf(record);
+    h.answers[route] = {items: [record], previous: [source], more: false};
+    const form = h.run("rxForm")(1, null, () => {}, {doFrom: source});
+    await settle();
+    h.type(form, "2026-12-20", form.querySelector('[name="issued_on"]'));
+    button(form, "日数だけ違う").click();
+    h.type(form, "14", form.grid.bulkDays);
+    button(form, "日数を反映").click();
+    await settle();
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.reviews.length, 1);
+    assert.equal(h.created().length, 1);
+    const [[, body]] = h.created();
+    assert.ok(!body.confirm_periods, "the previous period confirmation isn't a new one");
+    assert.equal(body.values.lines.length, 12);
+    for (const [i, next] of body.values.lines.entries()) {
+      assert.equal(next.days, 14);
+      assert.equal(next.drug_name, "合成錠" + (i + 1));
+      assert.equal(next.drug_code, String(690000001 + i));
+      assert.equal(next.rp_no, Math.floor(i / 2) + 1);
+      assert.ok(!next.started_on && !next.ended_on);
+      assert.equal(next.direction.code, "1011000400000000");
+    }
+  } finally {h.restore();}
+}
+
+async function checkChangedSource() {
+  const h = rxWorkspaceHarness();
+  try {
+    const old = rxPreviousRecord({effective_source_id: 17});
+    const source = sourceOf(old);
+    for (const changes of [{patient_id: 2}, {version: 4}, {voided_at: 1770000000}]) {
+      h.answers[route] = params => ({items: params.id ? [{...old, ...changes}] : [old], previous: [source], more: false});
+      const form = h.run("rxForm")(1, null, () => {}, {doFrom: source});
+      await settle();
+      assert.equal(form.grid.collect().lines.length, 0);
+      assert.match(content(form), /前回の処方が変わったため写していません/);
+    }
+    assert.equal(h.created().length + h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [checkPreviousChoice, checkPreviousDates, checkChangedSource].map(test =>
+  whenPharmacy(collected("1655 " + test.name, test)));
