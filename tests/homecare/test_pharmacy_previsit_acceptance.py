@@ -260,3 +260,39 @@ def test_v03_a_line_missing_from_the_newer_prescription_is_not_called_stopped(wo
     missing = [item for item in diff["items"] if "合成薬B" in item]
     assert len(missing) == 1 and "中止" not in missing[0]
     assert not any("合成薬C" in item or "合成薬D" in item for item in diff["items"])
+
+
+def test_preparation_keeps_the_guidance_before_delivery_and_excludes_the_target(world):
+    db, actor, pid = world
+    links.link(db, pid, 11, actor=actor)
+
+    @contextmanager
+    def reader(projects):
+        assert projects == [11]
+        yield [{"project_id": 11, "patient_name": "合成 部屋"}], lambda link, **_: {"snapshot": {}, "since": link["since"]}
+
+    def read(compare="guidance", **params):
+        return homecare_api.read(db, "sheet-brief", {"patient": str(pid), "project": "11", "compare": compare, **params},
+                                 registry=REGISTRY, sheet_reader=reader, allowed={11})["mcs"]
+
+    assert read()["since"] is None
+    delivery = _visit(db, actor, pid, "2026-01-15", "done", kind="pharmacy.delivery", actual_start_time="14:20")
+    missing = read()
+    assert missing["guidance_missing"] and missing["since"] is None and "since_visit" not in missing
+    assert read("visit")["since_visit"]["visit_id"] == delivery["visit_id"]
+    earlier = _confirmed_record(db, actor, pid, "2026-01-10", {"patient_specific": "合成", "guidance": "合成の指導"})
+    chosen = read()
+    assert chosen["since_visit"]["visit_id"] == earlier["visit_id"]
+    assert chosen["since"] == visits.started_at(chosen["since_visit"]) and chosen["from_guidance"]
+    assert chosen["since"] + 2 * 86400 < read("visit")["since"]
+    target = _confirmed_record(db, actor, pid, "2026-01-16", {"patient_specific": "合成", "guidance": "今回の指導"})
+    _confirmed_record(db, actor, pid, "2026-01-16", {"patient_specific": "合成", "guidance": "合成の午後"}, time="13:00")
+    target_id = str(target["visit_id"])
+    pinned = read(visit=target_id)
+    assert pinned["since"] == chosen["since"] and pinned["comparison_visit"]["visit_id"] == target["visit_id"]
+    assert read(pinned["comparison_key"], visit=target_id, section="changes", page="1")["since"] == pinned["since"]
+    with pytest.raises(homecare_store.Conflict):
+        read(pinned["comparison_key"], section="changes", page="1")
+    cancelled = _visit(db, actor, pid, "2026-01-18", "cancelled")
+    with pytest.raises(ValueError, match="not_found"):
+        read(visit=str(cancelled["visit_id"]))

@@ -23,7 +23,7 @@ async function withCheck(check) {
   const kept = Object.fromEntries(["meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly"].map(key => [key, hc[key]]));
   const stubs = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage};
   const calls = [], opened = [], answers = {
-    "hc/sheet-brief": () => brief(),
+    "hc/sheet-brief": ({visit}) => brief(visit ? {...LINK, comparison_visit: {visit_id: visit, version: 1}} : LINK),
     "hc/visit-carryovers": () => ({items: [
       {patient_id: 7, state: "open", from_visit_id: 4, from_visit_date: "2026-01-10", body: "合成の申し送り"},
       {patient_id: 7, state: "checked", from_visit_id: 4, from_visit_date: "2026-01-10", body: "閉じた申し送り"}]})};
@@ -70,6 +70,8 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
   assert.doesNotMatch(text, /全9件中|載せない節|閉じた申し送り/);
   assert.match(text, /前回の訪問より後の依頼[\s\S]*電話済み・返答待ちの依頼[\s\S]*前回の訪問より前からの依頼[\s\S]*前からの依頼[\s\S]*投稿日時未確認の依頼[\s\S]*時刻のない依頼/);
   assert.match(text, /申し送り　1〜1件目 \/ 1件[\s\S]*合成の申し送り/);
+  assert.equal(calls.find(([kind]) => kind === "hc/sheet-brief")[1].visit, 9);
+  assert.ok(button(box, "2026-01-10の訪問を見る"));
   const actual = {...LINK, since_visit: {...LINK.since_visit, actual_start_time: "10:05"}};
   answers["hc/sheet-brief"] = () => brief(actual);
   assert.match(content(await show()), /10:05 ・ 訪問/);
@@ -108,7 +110,7 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   assert.doesNotMatch(content(await show()), /前回の指導記録から/);
   const read = ({compare, section, page}) => {
     if (compare === "visit") return brief(recent);
-    assert.equal(compare, "current");
+    assert.ok(["guidance", "current"].includes(compare));
     const result = brief(earlier);
     result.data.sections[1].head.push("両室とも　前回の訪問: 1/10");
     if (section) result.data = {...result.data, sections: undefined, section,
@@ -118,8 +120,6 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   answers["hc/sheet-brief"] = read;
   calls.length = 0;
   const box = await show();
-  assert.match(content(box), /1月11日/);
-  await button(box, "前回の指導記録から").onclick(); await settle();
   assert.match(content(box), /前回の指導記録[\s\S]*1月10日[\s\S]*前回の指導記録より後の依頼[\s\S]*両室とも　前回の指導記録:/);
   await button(box, "次のページ").onclick(); await settle();
   assert.match(content(box), /指導以降の続き/);
@@ -127,7 +127,7 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   assert.match(content(box), /1月11日/);
   assert.doesNotMatch(content(box), /指導以降の続き/);
   assert.deepEqual(calls.filter(([k]) => k === "hc/sheet-brief").map(([, p]) => p.compare),
-    ["visit", "current", "current", "visit"]);
+    ["guidance", "current", "visit"]);
   assert.equal(calls.filter(([k]) => k === "hc/visit-carryovers").length, 1);
   await button(box, "前回の指導記録から").onclick(); await settle();
   await box.querySelector('[data-post="31"]').onclick();
@@ -142,7 +142,7 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   assert.match(content(resumed), /合成の申し送り/);
   answers["hc/sheet-brief"] = read;
   await button(resumed, "もう一度読み込む").onclick(); await settle();
-  assert.match(content(resumed), /1月11日/);
+  assert.match(content(resumed), /1月10日/);
 });
 
 const checkPrevisitFailuresStayApart = () => withCheck(async ({show, answers}) => {

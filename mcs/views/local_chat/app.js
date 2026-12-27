@@ -1190,6 +1190,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
   if (linked?.target === "context") togglePatientContext();
+  if (linked?.target === "states") return showView("states");
   if (linked?.target === "search") {
     setSearchOpen(true);
     $("message-search").focus();
