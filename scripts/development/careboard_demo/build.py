@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import csv
 import gzip
 import hashlib
+import inspect
 from io import BytesIO
 import json
 import os
@@ -174,7 +175,12 @@ def snapshot_for_demo(folder):
     """Keep the chat examples but use a handover instead of the failed-download exercise."""
     import local_chat_demo as sample
 
-    sample.create(folder)
+    # Older releases have the original sample and no admission review screen.
+    admission = "admission_example" in inspect.signature(sample.create).parameters
+    if admission:
+        sample.create(folder, admission_example=True)
+    else:
+        sample.create(folder)
     path = folder / "synthetic-ledger.db"
     ledger = sample.Ledger(str(path))
     try:
@@ -189,7 +195,7 @@ def snapshot_for_demo(folder):
                 7: {"summary": "次の訪問で朝の薬の残りを確認してほしいとの依頼", "vitals": {"bt": 36.6},
                     "requests": [{"action": "残薬を確認する", "evidence": "次の訪問で残薬の確認をお願いします。"}]},
                 8: {"summary": "薬の受け取り予定を確認"},
-                9: {"summary": "来週のサービス予定を確認中"},
+                9: {"summary": "入院中。入院日は確認中" if admission else "来週のサービス予定を確認中"},
             }
             for mid, pid, digest in ledger.db.execute(
                     "SELECT message_id,project_id,content_hash FROM messages WHERE message_id IN (7,8,9)"):

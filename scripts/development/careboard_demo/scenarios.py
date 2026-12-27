@@ -173,6 +173,29 @@ def _visit_points(db, registry, actor, points, dates):
             }, registry=registry, allowed=None)
 
 
+def _admission_example(db, snapshot, today, actor, patient):
+    """Supply just the handwritten observation for the reviewed edition of post 9."""
+    stays = getattr(homecare_api, "absence_suggestions", None)
+    if stays is None:
+        return False
+    reader = local_chat_homecare.care_event_reader(db, snapshot, None)
+    options = {"upto_day": today.isoformat(), "patient_ids": {patient}}
+    observed = stays.observe(db, reader, **options)
+    posts = observed.get(patient, {}).get("posts", [])
+    if len(posts) != 1:
+        return False
+    post = posts[0]
+    if (post["project_id"] != 103 or post["id"] != 9
+            or post["content_hash"] != "623916e487d087507e776ea5e7a09e1e60d2ef159ce40e31ad05819ae33bcbe8"
+            or post["text"] != "テストさくらさんは入院中です。入院日は確認中です。"):
+        return False
+    # No model runs. The application still chooses the candidate and checks the source
+    # at adoption. The date of the post must never fill in the unknown start date.
+    post["events"] = [{"kind": "admission", "subject": "patient", "status": "current", "negated": False,
+                       "unverified": False, "event_day": None, "quote": post["text"]}]
+    return stays.generate(db, observed, actor=actor, **options)["made"] == 1
+
+
 def _records(db, registry, today, snapshot):
     def register(kind, values, actor=None):
         return records.create(db, kind, values, actor=actor, registry=registry)[kind + "_id"]
@@ -224,6 +247,8 @@ def _records(db, registry, today, snapshot):
     _visit_points(db, registry, actor, points, dates)
     if not example:
         raise ValueError("missing practice appointment")
+    if _admission_example(db, snapshot, today, actor, linked[103]):
+        example["admission"] = linked[103]
     return actor, example, _stop(office)
 
 

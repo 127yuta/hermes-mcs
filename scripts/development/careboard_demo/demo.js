@@ -84,6 +84,8 @@ const fetch = (() => {
     // A new demo shell can also host a previous release of the board.
     const supported = {
       professionals: typeof officeSection === "function" && officeSection("professionals") === "professionals",
+      admission: Number.isSafeInteger(example.admission) && typeof STAY_CHANGES === "object" &&
+        STAY_CHANGES["core.absence_start_from_post"]?.op === "absence.start",
       team: typeof professionalContacts === "function",
       receipt: typeof pharmacyReceipts === "function",
       medicine: typeof drugTimeline === "function",
@@ -286,8 +288,9 @@ const fetch = (() => {
   }
   function navigate(path, landing) {
     const {patient, project, message, date} = example;
+    const subject = path === "admission" ? example.admission : patient;
     if ((landing || !["patient", "visit", "today", "facilities", "professionals"].includes(path)) &&
-        (!scopeAllowsPatient(patient) || path === "request" && !scopeAllowsProject(project))) {
+        (!scopeAllowsPatient(subject) || path === "request" && !scopeAllowsProject(project))) {
       announce("unavailable", "unavailable", "見本の患者が表示範囲にいません。「患者の範囲」を「全体」に戻してからお試しください。");
       return false;
     }
@@ -308,6 +311,7 @@ const fetch = (() => {
       case "messages": case "tasks": return feed(path);
       case "today": case "facilities": return setScreen(path);
       case "professionals": return setScreen("office", {section: "professionals"});
+      case "admission": return setScreen("office", {section: "suggestions"});
       default: throw new Error("unknown_demo_path");
     }
   }

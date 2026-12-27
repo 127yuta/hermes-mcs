@@ -136,7 +136,12 @@ def validate_seed(payload: bytes) -> None:
 
 # This content was reviewed independently of the archive manifest. Exclude only the publisher
 # clock fields replaced in _freeze. A new non-empty column needs a review before distribution.
-_FICTIONAL_CONTENT = "92fffd84cdeeaaa0427b2c8ba7fa06c33715bf9c2a89f7a61945c550fd82e9a9"
+_FICTIONAL_CONTENT = {
+    # Original releases, with the service schedule in post 9.
+    "92fffd84cdeeaaa0427b2c8ba7fa06c33715bf9c2a89f7a61945c550fd82e9a9",
+    # The same fixture with post 9 reporting a stay, its summary and the two source hashes.
+    "5a74ee8b3ce45eda11c823af21a4aba85cfc8cdc6af939d7957fdd7ac26e5ccb",
+}
 _VOLATILE = {
     ("messages", "first_seen"), ("messages", "updated_seen"),
     ("artifacts", "created_at"), ("message_revisions", "observed_at"),
@@ -172,7 +177,7 @@ def verify_public_seed(payload: bytes) -> None:
             digest = hashlib.sha256(json.dumps(_fiction_rows(db), separators=(",", ":")).encode()).hexdigest()
         except TypeError:
             raise ValueError("unexpected_seed_content") from None
-        if digest != _FICTIONAL_CONTENT:
+        if digest not in _FICTIONAL_CONTENT:
             raise ValueError("unexpected_seed_content")
         _check_generation(db, latest)
 

@@ -83,6 +83,13 @@ export function board(page, version, release = version.tag) {
     assert(await page.locator("#demo-open").isVisible(), "startup failed");
     assert((await page.title()).includes(version.tag), "wrong title");
     assert(await fits(), "the start screen is wider than the window");
+    const admission = page.locator("[data-path=admission]");
+    if (shows("practice", release)) {
+      assert(await admission.isVisible(), "the admission review is missing");
+    } else if (await admission.count()) {
+      assert(await admission.isHidden(), "the older release cannot decide on stays");
+      await page.locator("#demo-omitted").filter({hasText: "入院の候補を確認する"}).waitFor();
+    }
   }
   async function openPrescriptions(count) {
     await page.locator("[data-path=rx]").click();
@@ -274,6 +281,32 @@ export function board(page, version, release = version.tag) {
     assert.equal(await page.getByRole("button", {name: "受取を取り消す", exact: true}).count(), 1);
     await page.setViewportSize(contextOptions.viewport);
   }
+  async function reviewAdmission(adopt) {
+    if (!shows("practice", release)) return;
+    await help();
+    const open = page.locator("[data-path=admission]");
+    await open.click();
+    const candidate = page.locator(".suggestion-row").filter({hasText: "テスト さくら（患者ID 3）"});
+    await candidate.locator(".suggestion-source summary").click();
+    await candidate.getByText(/テストさくらさんは入院中です。入院日は確認中です。/).waitFor();
+    await button(adopt ? "変更内容を確認" : "不採用の理由を選ぶ").click();
+    const dialog = page.locator("dialog[open]");
+    if (adopt) {
+      const date = dialog.locator("input[type=date]");
+      assert.equal(await date.inputValue(), "", "the post does not specify a start date");
+      await date.fill(today);
+      await button("採用して記録に反映").click();
+    } else {
+      await dialog.locator("select").selectOption("incorrect");
+      await button("不採用を記録").click();
+    }
+    await dialog.waitFor({state: "hidden"});
+    await page.getByText(adopt ? /採用して記録に反映しました/ : /不採用を記録しました/).first().waitFor();
+    await help();
+    await open.click();
+    await page.locator(".suggestion-page").getByText(/に確認待ちはありません/).waitFor();
+    assert.equal(await candidate.count(), 0, "a decided admission was offered again");
+  }
   async function showMap() {
     await page.locator("[data-path=visit]").click();
     const panel = page.locator(".visit-map-panel:visible").first();
@@ -448,7 +481,8 @@ export function board(page, version, release = version.tag) {
     await page.locator("#demo-notice[data-kind=unavailable]").waitFor();
     await page.locator("#demo-notice-close").click();
   }
-  const actions = {ready, help, practice, prescriptions, openPrescriptions, registerPatient, searchPatient, addPrescription, saveMemo,
+  const actions = {ready, help, practice, reviewAdmission, prescriptions, openPrescriptions, registerPatient, searchPatient,
+    addPrescription, saveMemo,
     showMap, reset, resetWhileWaiting, isInitial, narrowLayout, narrowNavigation, refusal, cancelReset: async () => {
       await page.locator("#demo-reset").click();
       await button("キャンセル").click();
@@ -515,6 +549,7 @@ export async function exercise(page, {site, home, reset = work => work(), reques
   await demo.prescriptions(4);
   await demo.refusal();
   await demo.saveMemo();
+  await demo.reviewAdmission(false);
   await step("保存の範囲", () => storage(page, site));
 
   await step("別のタブ", async () => {
@@ -523,6 +558,7 @@ export async function exercise(page, {site, home, reset = work => work(), reques
     await second.ready();
     await second.isInitial();
     await second.practice();
+    await second.reviewAdmission(true);
     await step("案内後の保存の範囲", () => storage(other, site));
     await other.close();
     await demo.help();

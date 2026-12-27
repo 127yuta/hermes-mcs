@@ -401,8 +401,11 @@ def linked_story(office):
     handover = office.get(f'api/hc/message?actor={office.gateway.actor}&id={example["handover"]}')["record"]
     equal((handover["patient_id"], handover["project_id"], handover["mcs_message_id"], handover["message_id"]),
           (1, 101, REQUEST, task["source_message_id"]), "internal handover")
-    equal(example, {"patient": 1, "visit": visit["visit_id"], "date": visit["visit_date"], "project": 101,
-                    "message": REQUEST, "task": task["task_id"], "handover": handover["message_id"]}, "practice destinations")
+    destinations = {"patient": 1, "visit": visit["visit_id"], "date": visit["visit_date"], "project": 101,
+                    "message": REQUEST, "task": task["task_id"], "handover": handover["message_id"]}
+    if "admission" in example:
+        destinations["admission"] = 3
+    equal(example, destinations, "practice destinations")
     office.post("visit.update", id=visit["visit_id"], expected_version=visit["version"],
                 values={"cause": "core.cause.mcs_post", "cause_ref": f"mcs:101:{REQUEST}"})
     receipt = office.receipt(1, "みほん在宅クリニック")
@@ -468,6 +471,56 @@ def practice_professional(office):
     equal([item["sender_id"] for item in office.get(path)["items"] if item["name"] == "訪問看護 デモ"],
           ["102"], "other sender remains")
     equal(office.get("api/hc/patient-organizations?patient=2&professionals=1")["professionals"], [], "other patient")
+
+
+def _admission(office):
+    equal(office.gateway.example["admission"], 3, "patient for the admission review")
+    equal(office.get("api/hc/suggestions?patient=1")["items"], [], "other patient")
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "before adoption")
+    item, = office.get("api/hc/suggestions?patient=3")["items"]
+    source = item["evidence"]
+    equal((item["patient_id"], item["kind"], item["source_current"], item.get("post_state"),
+           source["project_id"], source["post_id"], source["event_day"]),
+          (3, "core.absence_start_from_post", True, None, 103, 9, None), "undated post")
+    equal(item["payload"]["body"]["values"], {"patient_id": 3, "kind": "hospital"}, "no inferred date")
+    return {"id": item["suggestion_id"], "expected_version": item["version"], "patient_version": item["patient_version"]}
+
+
+@case("admission-accept", "入院の候補", "入院日は確認するまで空欄。採用した日付だけが1度反映される", since="1.5.3")
+def admission_accept(office):
+    pending = _admission(office)
+    office.post("suggestion.accept", 400, **pending)
+    values = {"patient_id": 3, "kind": "hospital", "started_on": office.day(-2)}
+    office.post("suggestion.accept", 400, **pending, overrides={"values": {**values, "patient_id": 1}})
+    equal(_admission(office), pending, "refused decisions leave the candidate pending")
+    office.post("suggestion.accept", **pending, overrides={"values": values})
+    office.post("suggestion.accept", 409, **pending, overrides={"values": values})
+    equal(office.rows("SELECT patient_id,kind,started_on,ended_on FROM patient_absences"),
+          [(3, "hospital", office.day(-2), None)], "one corrected period")
+    equal(office.get("api/hc/suggestions?patient=3")["items"], [], "adopted")
+
+
+@case("admission-reject", "入院の候補", "不採用にした候補は入院期間にも訪問の変更にも反映されない", since="1.5.3")
+def admission_reject(office):
+    pending = _admission(office)
+    visits = office.visits(3)
+    office.post("suggestion.reject", 400, **pending)
+    office.post("suggestion.reject", **pending, reason="incorrect")
+    equal(office.get("api/hc/suggestions?patient=3")["items"], [], "rejected")
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "no period")
+    equal(office.visits(3), visits, "unchanged visits")
+
+
+@case("admission-unlinked", "入院の候補", "投稿の部屋と患者の対応を解除した後は採用できない", since="1.5.3")
+def admission_unlinked(office):
+    pending = _admission(office)
+    data = office.get("api/hc/patient?patient=3")
+    office.post("unlink", patient=3, project=103, expected_projects=[103],
+                expected_patient_version=data["patient"]["version"],
+                expected_history=data["history"][0]["link_id"] if data["history"] else 0)
+    values = {"patient_id": 3, "kind": "hospital", "started_on": office.day(-2)}
+    office.post("suggestion.accept", 409, **pending, overrides={"values": values})
+    equal(office.rows("SELECT patient_id FROM patient_absences"), [], "no period for the old link")
 
 
 def _version(tag):
