@@ -49,8 +49,14 @@ const delayed = () => withPanel(async ({h, panel, open, source, input, answer, v
   jump.click();
   assert.equal(document.activeElement, source.querySelector("summary"));
   assert.equal(source.open, true);
+  button(source, "見出しに戻る").click();
+  assert.equal(document.activeElement, jump);
+  jump.click();
+  assert.equal(h.reads.length, 1);
   source.open = false;
   source.dataset.hearingVersion = "3";
+  button(source, "見出しに戻る").click();
+  assert.notEqual(document.activeElement, jump);
   jump.click();
   assert.equal(source.open, false);
   source.dataset.hearingVersion = "2";

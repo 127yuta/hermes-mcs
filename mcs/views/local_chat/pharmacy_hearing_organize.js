@@ -10,12 +10,14 @@ function hearingOrganization(patient, visit, current, rows) {
   const result = el("div");
   box.append(result);
   if (!facts.size || !actor || !rxProfession() || !canConfirmClinical() || hc.scope !== "all") box.hidden = true;
-  let turn = 0, invalid = false, pending;
+  let turn = 0, invalid = false, pending, back;
   const active = n => n === turn && !invalid && box.isConnected && box.open && scope() && rxProfession() && canConfirmClinical() &&
     visit.patient_id === patient && visit.visit_id === id && visit.version === version && current();
   const clear = () => {
     ++turn;
     pending?.abort();
+    back?.remove();
+    back = null;
     result.replaceChildren();
   };
   box.invalidateHearing = () => {
@@ -55,6 +57,14 @@ function hearingOrganization(patient, visit, current, rows) {
           "aria-label": ref[key].join("・") + "　" + target.querySelector("summary").textContent + "の原文を開く"});
         jump.onclick = () => {
           if (!active(n) || original(ref) !== target) return;
+          back?.remove();
+          back = el("button", "見出しに戻る", "text-button", {type: "button", onclick: () => {
+            if (!active(n) || original(ref) !== target || !jump.isConnected) return;
+            jump.focus();
+            back.remove();
+            back = null;
+          }});
+          target.querySelector(".hc-memo-old").after(back);
           target.open = true;
           target.querySelector("summary").focus({preventScroll: true});
           target.scrollIntoView({block: "center"});
