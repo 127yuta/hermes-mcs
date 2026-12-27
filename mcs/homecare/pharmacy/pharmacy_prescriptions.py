@@ -185,30 +185,41 @@ def _with_lines(db, rows, *, for_review=False, positions=False):
         row.pop("read_key", None)
     ids = tuple(row["prescription_id"] for row in rows)
     lines = {key: [] for key in ids}
-    groups = {key: [] for key in ids}
-    mixes = {key: [] for key in ids}
-    if ids:
-        where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
-        columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
-        for line in db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
-                               f"{where}, position", ids):
-            decoded = _line(line, for_review=for_review)
-            lines[decoded.pop("prescription_id")].append(decoded)
-        by_number = {}
-        for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
-                                f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
-            shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
-                     "timings": json.loads(group["timings"]), "note": group["note"], "positions": []}
-            by_number[group["prescription_id"], group["group_no"]] = shown
-            groups[group["prescription_id"]].append(shown)
-        for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
-                                 f"{where}, group_no, position", ids):
-            by_number[member["prescription_id"], member["group_no"]]["positions"].append(member["position"])
-        for mix in db.execute(f"SELECT prescription_id,mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes "
-                              f"{where}, mix_no", ids):
-            mixes[mix["prescription_id"]].append({key: mix[key] for key in ("mix_no", "rp_no", "ratio_text", "note")})
+    stored, groups, mixes = stored_course_parts(db, ids, positions=positions)
+    for line in stored:
+        decoded = _line(line, for_review=for_review)
+        lines[decoded.pop("prescription_id")].append(decoded)
     return [{**row, "lines": lines[key], "prep_groups": groups[key], "mixes": mixes[key],
              "rp_numbers": rp.rp_numbers(lines[key])} for row, key in zip(rows, ids)]
+
+
+def stored_course_parts(db, ids, *, positions=False):
+    """Return a cursor for the stored lines plus preparation groups and mixes indexed by prescription.
+
+    Internal use only. Keep the selected columns and ordering identical for review and display.
+    """
+    groups = {key: [] for key in ids}
+    mixes = {key: [] for key in ids}
+    if not ids:
+        return (), groups, mixes
+    where = f"WHERE prescription_id IN ({','.join('?' * len(ids))}) ORDER BY prescription_id"
+    columns = ("position",) + LINE_FIELDS if positions else LINE_FIELDS
+    stored = db.execute(f"SELECT prescription_id,{','.join(columns)} FROM pharmacy_prescription_lines "
+                        f"{where}, position", ids)
+    by_number = {}
+    for group in db.execute("SELECT prescription_id,group_no,kind,label,timings,note "
+                            f"FROM pharmacy_prescription_prep_groups {where}, group_no", ids):
+        shown = {"group_no": group["group_no"], "kind": group["kind"], "label": group["label"],
+                 "timings": json.loads(group["timings"]), "note": group["note"], "positions": []}
+        by_number[group["prescription_id"], group["group_no"]] = shown
+        groups[group["prescription_id"]].append(shown)
+    for member in db.execute("SELECT prescription_id,group_no,position FROM pharmacy_prescription_prep_members "
+                             f"{where}, group_no, position", ids):
+        by_number[member["prescription_id"], member["group_no"]]["positions"].append(member["position"])
+    for mix in db.execute(f"SELECT prescription_id,mix_no,rp_no,ratio_text,note FROM pharmacy_prescription_mixes "
+                          f"{where}, mix_no", ids):
+        mixes[mix["prescription_id"]].append({key: mix[key] for key in ("mix_no", "rp_no", "ratio_text", "note")})
+    return stored, groups, mixes
 
 
 def for_ids(db, ids):
