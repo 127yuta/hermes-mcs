@@ -174,6 +174,48 @@ function rxSummary(rx) {
   head.append(el("b", dayLabel(rx.issued_on)), el("span", [rx.institution, rx.department, rx.prescriber].filter(Boolean).join(" · ") || "医療機関・処方医は未登録", "hc-quiet"));
   if (rx.voided_at) head.append(el("span", `取消し（${rxVoidKinds()[rx.void_kind] || rx.void_kind}）`, "hc-caution"));
   box.append(head, rxEntryInfo(rx), rxTable(rx.lines, rx));
+  const ixItems = Array.isArray(rx?.instructions) ? rx.instructions : [];
+  const changes = rx?.instruction_changes;
+  const timeline = changes?.drug_timeline || changes;
+  const changeItems = Array.isArray(timeline?.items) ? timeline.items : [];
+  const blocked = Array.isArray(rx?.blocked_reasons) ? rx.blocked_reasons
+    : Array.isArray(changes?.dispensing_board?.blocking_reasons) ? changes.dispensing_board.blocking_reasons
+    : Array.isArray(changes?.unconfirmed_items) ? changes.unconfirmed_items : [];
+  if (ixItems.length || changeItems.length || blocked.length) {
+    const ixBox = el("div", null, "rx-history-instructions");
+    if (ixItems.length) {
+      const kindNames = {
+        schedule: "服用スケジュール", packing: "一包化・別包・包外", processing: "加工",
+        mixing: "混合", topical_mix: "外用混合", powder_liquid_mix: "散剤・液剤混合",
+        injection: "注射", injection_mix: "混注", continuous_infusion: "持続注射", narcotic_pca: "麻薬PCA",
+      };
+      const ul = el("ul", null, "rx-ix-summary-list", ...ixItems.map(item => {
+        const label = kindNames[item.kind] || item.kind;
+        const v = item.value || {};
+        const detail = [
+          item.status !== "confirmed" && item.status,
+          v.pattern, v.method,
+          v.rate?.amount && `${v.rate.amount}${v.rate.numerator_unit}/${v.rate.time_unit}`,
+          v.basal_rate?.amount && `基礎 ${v.basal_rate.amount}${v.basal_rate.numerator_unit}/${v.basal_rate.time_unit}`,
+          v.confirmation?.status && (v.confirmation.status === "confirmed" ? "薬剤師確認済み" : "薬剤師未確認（要確認）"),
+        ].filter(Boolean).join("・");
+        return el("li", `${label}${detail ? "：" + detail : ""}`);
+      }));
+      ixBox.append(el("h4", "追加指示"), ul);
+    }
+    if (changeItems.length || blocked.length) {
+      const tag = (text, tone) => el("span", text, `chip chip-${tone}`);
+      const ul = el("ul", null, "rx-ix-changes-list",
+        ...changeItems.map(entry => el("li", null, "",
+          tag(entry.unconfirmed ? "要確認" : entry.status === "same" ? "変更なし" : "変更あり", entry.status === "same" && !entry.unconfirmed ? "muted" : "warn"),
+          el("span", entry.summary || `${entry.label || entry.kind}`))),
+        ...blocked.map(entry => el("li", null, "hc-caution",
+          tag("確認待ち", "warn"),
+          el("span", typeof entry === "string" ? entry : (entry.summary || `${entry.label || entry.kind || "追加指示"}：${entry.reason || "要確認"}`)))));
+      ixBox.append(el("h4", "追加指示の変更・確認状態"), ul);
+    }
+    box.append(ixBox);
+  }
   if (rx.note) box.append(el("p", rx.note, "hc-note"));
   return box;
 }
@@ -710,17 +752,94 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
   const manual = actions.querySelector(".rx-create-entry");
   const copy = el("button", "前回Do", "button rx-open-do rx-create-entry", {type: "button", hidden: true});
   const resume = el("button", "入力に戻る", "button rx-open-current", {type: "button", hidden: true});
+  const parkedBar = el("div", null, "rx-unsaved-parked", {role: "region", "aria-label": "未保存の入力一覧", hidden: true});
   actions.append(copy, resume);
   const menu = rxMenu(actions);
   actions.addEventListener("keydown", event => menu.key(event));
-  let previous = [];
-  const activeScan = () => section.querySelector(".rx-scan-entry")?.firstChild;
+  let previous = [], allowScanLaunch = false, parkedScanResume = null;
+  const activeScan = () => {
+    const node = section.querySelector(".rx-scan-entry")?.firstChild;
+    return node && !node.hidden ? node : null;
+  };
+  const anyScan = () => section.querySelector(".rx-scan-entry")?.firstChild || null;
   const idle = () => allowed() && !activeScan() && !section.querySelector(".rx-workspace");
   // An enclosing residual-use panel can remove a history editor without changing its task.
   let owner = null;
   const removal = typeof MutationObserver === "function" ? new MutationObserver(() => {
     if (owner && !section.contains(owner)) refresh();
   }) : null;
+  const mountParkedBar = () => {
+    if (!parkedBar.parentNode) {
+      const scanHost = section.querySelector(".rx-scan-entry");
+      if (scanHost) scanHost.before(parkedBar);
+      else section.insertBefore(parkedBar, section.firstChild.nextElementSibling);
+    }
+  };
+  const refreshParked = () => {
+    mountParkedBar();
+    const editing = section.querySelector(".rx-workspace");
+    const scanNode = anyScan();
+    const scanReady = section.scanEnabled && hc.resident && hc.actor;
+    const items = [];
+    if (editing && !scanNode && scanReady && allowed()) {
+      const scanWhileEditing = el("button", "別の処方をQRで撮る", "button rx-park-and-scan", {type: "button", onclick: () => {
+        const scanBtn = section.querySelector(".rx-open-scan");
+        if (!scanBtn || !allowed() || !section.scanEnabled || !hc.resident || !hc.actor || anyScan()) return;
+        const form = section.querySelector(".rx-workspace");
+        if (form?.holdEntry?.()) return;
+        allowScanLaunch = true;
+        const wasHidden = scanBtn.hidden;
+        scanBtn.hidden = false;
+        try {scanBtn.onclick?.();} finally {
+          scanBtn.hidden = wasHidden;
+          allowScanLaunch = false;
+          refresh();
+        }
+      }});
+      items.push(el("div", null, "rx-parked-row", el("span", "今の入力を残したままQR読み取りを開始できます。"), scanWhileEditing));
+    }
+    if (editing && (activeScan() || area.hidden || (editing.closest(".rx-record") && !editing.closest(".rx-record").open))) {
+      const named = editing.grid?.rows?.().filter(r => r.inputs.drug_name.value.trim()).length || 0;
+      const inRecord = Boolean(editing.closest(".rx-record"));
+      const label = inRecord ? `未保存の訂正入力（${named}薬）` : `未保存の手入力（${named}薬）`;
+      const backBtn = el("button", "入力に戻る", "button rx-parked-resume", {type: "button", onclick: () => {
+        if (!allowed()) return;
+        const scan = activeScan();
+        if (scan) {
+          scan.hidden = true;
+          parkedScanResume = scan;
+        }
+        const entry = editing.closest(".rx-record");
+        if (entry) entry.open = true;
+        revealEditorField(editing);
+        const holder = editing.closest(".hc-adder");
+        if (holder?.hidden) holder.reveal();
+        refresh();
+        editing.focusEntry?.();
+      }});
+      items.push(el("div", null, "rx-parked-row", el("span", label), backBtn));
+    }
+    if (scanNode && scanNode.hidden) {
+      const scanBack = el("button", "QR読み取りに戻る", "button rx-parked-scan-resume", {type: "button", onclick: () => {
+        if (!allowed()) return;
+        const form = section.querySelector(".rx-workspace");
+        if (form?.holdEntry?.()) return;
+        if (form) {
+          const holder = form.closest(".hc-adder");
+          if (holder) holder.hidden = true;
+          const entry = form.closest(".rx-record");
+          if (entry) entry.open = false;
+        }
+        scanNode.hidden = false;
+        parkedScanResume = null;
+        refresh();
+        scanNode.resume?.();
+      }});
+      items.push(el("div", null, "rx-parked-row", el("span", "中断中のQR読み取り"), scanBack));
+    }
+    parkedBar.replaceChildren(...items);
+    parkedBar.hidden = !items.length;
+  };
   const refresh = (initial = false) => {
     const active = area.firstChild, scan = section.querySelector(".rx-open-scan");
     const ready = initial || idle();
@@ -747,6 +866,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     copy.hidden = !ready || !previous.length;
     if (copy.hidden) menu.close(false);
     activeScan()?.refreshAlternatives?.();
+    refreshParked();
   };
   const allow = item => {
     if (!allowed()) return false;
@@ -757,6 +877,15 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     }
     const form = section.querySelector(".rx-workspace");
     if (!form) return true;
+    if (allowScanLaunch) {
+      if (form.holdEntry?.()) return false;
+      // Park the existing unsaved form without discarding any inputs so QR capture can proceed.
+      const holder = form.closest(".hc-adder");
+      if (holder) holder.hidden = true;
+      const entry = form.closest(".rx-record");
+      if (entry) entry.open = false;
+      return true;
+    }
     const entry = form.closest(".rx-record");
     if (entry) entry.open = true;
     revealEditorField(form);
@@ -767,6 +896,16 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     if (item?.contains(form)) return true; // recordTasks still guards any change of panel.
     form.focusEntry();
     return false;
+  };
+  const bindScanLaunch = () => {
+    const scanBtn = section.querySelector(".rx-open-scan");
+    if (!scanBtn || scanBtn.dataset.rxU09Bound) return;
+    scanBtn.dataset.rxU09Bound = "1";
+    const origClick = scanBtn.onclick;
+    scanBtn.onclick = () => {
+      allowScanLaunch = true;
+      try {return origClick?.();} finally {allowScanLaunch = false; refresh();}
+    };
   };
   resume.onclick = () => allow();
   const start = options => {
@@ -797,13 +936,15 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
       source => previous.includes(source) && start({doFrom: source}));
   };
   section.className += " rx-register";
+  // U11 (#1658): Enable narrow-screen manual, 前回Do, and history-copy entry in the unified 3-stage workspace.
+  section.dataset.rxMobile = "enabled";
   section.openPrevious = source => {if (source?.patient_id === patientId) start({doFrom: source, fromList: true});};
   section.openReceipt = row => {
     if (row.patient_id === patientId && !row.prescription_id && row.cancelled_at == null) {
       start({receipt: {...row, channelLabel: RECEIPT_CHANNELS[row.channel]}});
     }
   };
-  return {allow, idle, refresh, resume: resume.onclick, hasPrevious: () => previous.length > 0, sources(rows) {
+  return {allow, idle, refresh, bindScanLaunch, resume: resume.onclick, hasPrevious: () => previous.length > 0, sources(rows) {
     menu.close(false);
     previous = rows || [];
     if (previous.length > 1) copy.setAttribute("aria-haspopup", "menu");
@@ -962,6 +1103,7 @@ function rxHistory(patientId, current, refreshBrief, readPart = api, historyChan
   };
   rxScanEntry(section, patientId, allowed, (area, drafts, close, active) =>
     rxReadQueue(area, drafts, close, active, patientId, readSaved));
+  section.rxStart.bindScanLaunch?.();
   section.rxStart.refresh(true);
   return section;
 }

@@ -103,12 +103,26 @@ function showDispensingBoard(options = {}) {
     return {patient: row.patient_id, visit: row.visit_id, created: row.visit_created_at, orderKind: row.kind,
       cancelled: row.status === "cancelled", visitCancelled: row.visit_status === "cancelled"};
   }
+  function instructionChangeNotice(source) {
+    const ic = source?.instruction_changes;
+    const board = ic?.dispensing_board || ic;
+    const blockedReasons = Array.isArray(source?.blocked_reasons) ? source.blocked_reasons
+      : Array.isArray(board?.blocking_reasons) ? board.blocking_reasons : [];
+    const blockedSteps = Array.isArray(board?.blocked_steps) ? board.blocked_steps : [];
+    const items = Array.isArray(board?.items) ? board.items : [];
+    const hasChanges = Boolean(board?.changed || ic?.has_changes || items.length);
+    const hasUnconfirmed = Boolean(ic?.has_unconfirmed || blockedReasons.length || board?.requires_recheck);
+    return {hasChanges, hasUnconfirmed, blockedReasons, blockedSteps, items};
+  }
   function entry(row, inList = true) {
+    const ix = instructionChangeNotice(row);
+    const ixChip = ix.blockedReasons.length ? chip("追加指示の確認待ち", "warn")
+      : ix.hasChanges || ix.hasUnconfirmed ? chip("追加指示の変更あり", "warn") : null;
     const open = el("button", null, "button dispensing-entry", {type: "button", onclick: () => leave(() => {
       origin = open;
       return show(row.order_id, row.patient_id, row.prescription_id, candidateTarget(row));
     })},
-      line("dispensing-line", el("strong", inList ? row.patient_name : kinds[row.kind]), flag(row)),
+      line("dispensing-line", el("strong", inList ? row.patient_name : kinds[row.kind]), flag(row), ixChip),
       line("dispensing-line", !inList ? chip(state(row), tone(row) || "info") :
         tone(row) && chip(tone(row) === "info" ? "作業中" : state(row), tone(row)),
         row.assignee && staffLabel(row.assignee)),
@@ -726,8 +740,29 @@ function showDispensingBoard(options = {}) {
       go.push(button("同じ処方の指図を選び直す", () =>
         leave(() => begin(row.patient_id, row.prescription_id, {reselect: id}))));
     }
+    const ix = instructionChangeNotice(data.instruction_changes ? data : row);
+    let ixSection = null;
+    if (ix.items.length || ix.blockedReasons.length || ix.blockedSteps.length) {
+      const nodes = [];
+      if (ix.blockedSteps.length) {
+        const names = ix.blockedSteps.map(s => steps[s] || s).join("・");
+        nodes.push(el("p", `薬剤師確認が完了するまで、次の工程は進められません：${names}`, "hc-caution", {role: "status"}));
+      }
+      if (ix.blockedReasons.length) {
+        nodes.push(el("ul", null, "rx-ix-blocked-list", ...ix.blockedReasons.map(item =>
+          el("li", null, "hc-caution", chip("確認待ち", "warn"),
+            el("span", typeof item === "string" ? item : (item.summary || `${item.label || item.kind || "追加指示"}：${item.reason || "薬剤師未確認"}`))))));
+      }
+      if (ix.items.length) {
+        nodes.push(el("ul", null, "rx-ix-changes-list", ...ix.items.map(item =>
+          el("li", null, "", chip(item.unconfirmed ? "要確認" : "変更あり", "warn"),
+            el("span", item.summary || `${item.label || item.kind}`)))));
+      }
+      ixSection = el("section", null, "rx-instruction-changes", {"aria-label": "追加指示の変更と確認待ち"},
+        el("h3", "追加指示の変更・確認待ち"), ...nodes);
+    }
     present([subject(row), el("span", state(row), "dispensing-state" + (row.voided || row.changed ? " state-note" : ""))],
-      workflow(row), progress, ...go,
+      workflow(row), progress, ...go, ...(ixSection ? [ixSection] : []),
       kv([["優先度", flag(row) || priorities[row.priority]], ["配達予定", due(row) || "未定"],
         ["担当", row.assignee && staffLabel(row.assignee)], ["種別", kinds[row.kind]], ["交付日", dayLabel(row.issued_on)],
         ["関連訪問", row.visit_id && "訪問ID " + row.visit_id], ["指図", row.order_id]]),

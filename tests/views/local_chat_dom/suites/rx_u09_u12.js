@@ -113,6 +113,47 @@ async function checkU09RecoveryAndProtection() {
     fireVisibility();
     assert.ok(!panel.isConnected, "panel closes on patient switch");
     assert.equal(h.created().length, 0);
+
+    // 5. U09 (#1656): Can launch QR scan even while editing, parking unsaved form into 未保存一覧 with direct 入力に戻る.
+    h.model.patient = 1;
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [], previous: [], more: false};
+    const origOpenScan = sandbox.openScan;
+    sandbox.openScan = (_pid, _onDraft, _active, onClose) => {
+      const p = document.createElement("section");
+      p.className = "rx-scan";
+      const closeBtn = document.createElement("button");
+      closeBtn.textContent = "やめる";
+      closeBtn.onclick = () => {p.remove(); onClose(true);};
+      p.append(closeBtn);
+      return p;
+    };
+    try {
+      const card = h.run("rxHistory")(1, () => true, () => {});
+      document.body.append(card);
+      await settle();
+      button(card, "手入力").click();
+      await settle();
+      const manualForm = card.querySelector(".rx-workspace");
+      h.type(manualForm, "2026-12-23", manualForm.querySelector('[name="issued_on"]'));
+      h.type(manualForm, "合成未保存錠", manualForm.grid.rows()[0].inputs.drug_name);
+      const parkScanBtn = button(card, "別の処方をQRで撮る");
+      assert.ok(parkScanBtn, "can launch QR capture while editing");
+      parkScanBtn.click();
+      await settle();
+      assert.ok(card.querySelector(".rx-scan"), "QR scan panel opened while editing");
+      const parked = card.querySelector(".rx-unsaved-parked");
+      assert.ok(parked && !parked.hidden, "unsaved entry appears in 未保存一覧");
+      assert.match(content(parked), /未保存の手入力/);
+      const backBtn = parked.querySelector(".rx-parked-resume");
+      assert.ok(backBtn && backBtn.textContent === "入力に戻る");
+      backBtn.click();
+      await settle();
+      assert.equal(manualForm.querySelector('[name="issued_on"]').value, "2026-12-23", "unsaved date preserved");
+      assert.equal(manualForm.grid.rows()[0].inputs.drug_name.value, "合成未保存錠", "unsaved drug preserved");
+      assert.ok(card.querySelector(".rx-parked-scan-resume"), "parked QR scan stays resumable");
+      card.remove();
+    } finally {sandbox.openScan = origOpenScan;}
   } finally {
     document.hidden = originalHidden;
     if (navigator === undefined) delete sandbox.navigator;
@@ -135,7 +176,8 @@ async function checkU10ConfirmReturnAndStates() {
     document.body.append(form);
     await settle();
     assert.equal(form.dataset.rxStatus, "unsaved");
-    assert.equal(button(form, "登録").getAttribute("aria-label"), "登録内容を確認して登録");
+    assert.equal(button(form, "登録").getAttribute("aria-label"), null, "visible button name 登録 is not overridden by aria-label");
+    assert.equal(button(form, "登録").title, "登録内容を確認して登録");
 
     // Missing required fields mark invalid status without creating.
     await form.onsubmit({preventDefault() {}});
@@ -158,9 +200,12 @@ async function checkU10ConfirmReturnAndStates() {
       reviewSeen = opts;
       assert.equal(form.dataset.rxStatus, "reviewing");
       const jumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
-      assert.ok(jumps, "review dialog provides field jump controls");
-      const targetJump = jumps.querySelectorAll("button")[1];
-      assert.match(content(targetJump), /合成錠B.*直す/);
+      assert.ok(jumps, "review dialog provides structured field jump controls");
+      const buttons = jumps.querySelectorAll("button");
+      assert.ok(buttons.some(b => /処方日を直す/.test(b.textContent)), "includes prescription date jump");
+      assert.ok(buttons.some(b => /開始日未入力/.test(b.textContent)), "includes missing start date jump");
+      const targetJump = buttons.find(b => /合成錠B.*直す/.test(b.textContent));
+      assert.ok(targetJump, "includes direct jump to 合成錠B");
       targetJump.onclick();
       return null;
     };
@@ -210,13 +255,47 @@ async function checkU10ConfirmReturnAndStates() {
       else sandbox.crypto = origCrypto;
     }
     form.remove();
+
+    // U10 60-drug review jumps stay structured and compact (no 60-button bloat), and Q17 dispensingLink is wired.
+    const sixty = Array.from({length: 60}, (_, i) => rxElectronicLine("合成大処方" + (i + 1), {
+      rp_no: Math.floor(i / 2) + 1, drug_code: String(690000701 + i), amount: "1", days: 14,
+    }));
+    const dl = {read_source_id: 88, expected_version: 2, pairs: [{prescription_position: 1, source_position: 1}]};
+    const bigForm = h.run("rxForm")(1, {
+      issued_on: "2026-12-20", institution: "合成医院", department: "", prescriber: "", prescription_kind: "regular",
+      lines: sixty, rp_numbers: sixty.map(l => l.rp_no), prep_groups: [], mixes: [],
+    }, () => {}, {dispensingLink: dl});
+    document.body.append(bigForm);
+    await settle();
+    let bigJumps = null, bigFields = null;
+    const origReview2 = sandbox.reviewAction;
+    sandbox.reviewAction = async opts => {
+      bigJumps = opts.controls.find(c => c?.className?.includes("rx-review-jumps"));
+      bigFields = opts.fields;
+      return opts.collect ? opts.collect() : true;
+    };
+    try {
+      await bigForm.onsubmit({preventDefault() {}});
+      await settle();
+    } finally {sandbox.reviewAction = origReview2;}
+    assert.ok(bigJumps && bigJumps.querySelectorAll("button").length <= 10, "60-drug review jumps do not bloat");
+    assert.ok(bigJumps.querySelector(".rx-review-jump-select"), "60-drug review offers compact select jump");
+    assert.ok(bigFields.some(([k, v]) => k === "調剤資料の関連付け" && /照合 1件/.test(v)), "review shows dispensingLink summary");
+    const lastCreate = h.created().at(-1)[1];
+    assert.deepEqual(lastCreate.dispensing_link, dl, "prescription.create carries dispensing_link");
+    bigForm.remove();
   } finally {h.restore();}
 }
 
 async function checkU11MobileUnifiedAndEquivalence() {
   const h = rxWorkspaceHarness();
   try {
-    // 1. CSS contract: mobile opt-in enables create entries without breaking legacy gate; safe-area and 44px touch targets exist.
+    // 1. Live DOM opt-in (data-rx-mobile="enabled") + CSS contract for narrow-screen parity.
+    const section = h.run("rxHistory")(1, () => true, () => {});
+    document.body.append(section);
+    await settle();
+    assert.equal(section.dataset.rxMobile, "enabled", "rxHistory enables narrow-screen prescription entry in live DOM");
+    section.remove();
     const css = fs.readFileSync(path.join(path.dirname(process.argv[2]), "homecare.css"), "utf8");
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-create-entry \{ display: inline-flex; \}/);
     assert.match(css, /\.rx-register\[data-rx-mobile="enabled"\] \.rx-mobile-note \{ display: none; \}/);
@@ -299,9 +378,10 @@ async function checkU12SyntheticComparisonAndA11y() {
     assert.equal(submitted.lines.length, 6);
     assert.equal(new Set(submitted.lines.map(l => l.rp_no)).size, 3);
     assert.equal(form.dataset.rxStatus, "saved");
-    // Accessibility checks: live status region and aria-label on primary action.
+    // Accessibility checks: live status region and non-overriding title on primary action.
     assert.equal(form.querySelector(".state-note").getAttribute("role"), "status");
-    assert.ok(button(form, "保存").getAttribute("aria-label"));
+    assert.equal(button(form, "保存").getAttribute("aria-label"), null);
+    assert.equal(button(form, "保存").title, "訂正内容を確認して保存");
     form.remove();
 
     // 2. 12-drug partial correction: edit 1 drug only, 0 re-entry on other 11 drugs, 1 review.
