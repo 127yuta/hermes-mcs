@@ -1,4 +1,5 @@
 """施設・ユニット・入居期間と施設の連絡先の台帳操作を監査つきで提供する。"""
+from datetime import datetime
 import json
 import re
 import string
@@ -600,6 +601,20 @@ def residencies_on(db, patient_ids, on_date):
             WHERE r.patient_id IN ({marks}) AND {RESIDENT_ON}""",
         [*ids, on_date, on_date])
     return {row["patient_id"]: _labeled_residency(row) for row in rows}
+
+
+def post_affiliation(db, patient_id, today):
+    """The exact present-day label and start of this stay, never an assertion of employment."""
+    match = db.execute(
+        "SELECT f.facility_id,f.mcs_organization,r.started_on FROM patient_residencies r "
+        "JOIN facilities f ON f.facility_id=r.facility_id "
+        f"WHERE r.patient_id=? AND {RESIDENT_ON} AND f.active=1 AND f.mcs_organization<>'' "
+        "AND NOT EXISTS (SELECT 1 FROM facilities other WHERE other.facility_id<>f.facility_id "
+        "AND other.mcs_organization=f.mcs_organization)", (patient_id, today, today)).fetchone()
+    if not match or not match["mcs_organization"].strip() or not records.calendar_date(match["started_on"]):
+        return None
+    start = datetime.fromisoformat(match["started_on"]).replace(tzinfo=visits.SITE_TIME)
+    return match["facility_id"], match["mcs_organization"], start.timestamp()
 
 
 def shared_window(db, facility_id):

@@ -469,7 +469,7 @@ function latestPost(row, open) {
   const from = [row.sender_name || "投稿者未取得", !deleted && row.organization, !deleted && row.profession, roomSource(row)]
     .filter(Boolean).join(" · ");
   return el("button", null, "sheet-post", {type: "button", onclick: () => open(original)},
-    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"),
+    el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postFacilityMatch(row),
     el("span", original ? "　原文を開く" : "　投稿を開く"), postBody(row));
 }
 function readSheetBrief(patient, project, {section, page, compare, checkSnapshot, onError = () => null} = {}) {

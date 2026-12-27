@@ -791,6 +791,29 @@ def _sheet_sources(db, params, ctx, *, workspace=False):
     return patient_id, [row["project_id"] for row in links.reserved_rows(db, patient_id=patient_id)]
 
 
+def _mark_facility_posts(db, patient_id, allowed, timeline):
+    """Only decorate this patient's copy of the page. Do not change the shared room or its snapshot."""
+    rows = timeline.get("items", ())
+    if not any(row.get("organization") and row.get("body_state") == "full" for row in rows):
+        return timeline
+    now = visits.site_now()
+    today = now.date().isoformat()
+    match = homecare_facilities.post_affiliation(db, patient_id, today)
+    if not match or not _facility_in_scope(db, match[0], allowed, today=today):
+        return timeline
+    _, organization, start = match
+    end = now.timestamp()
+
+    def marked(row):
+        at = row.get("posted_at_ts")
+        if (row.get("body_state") == "full" and row.get("organization") == organization
+                and type(at) in (int, float) and start <= at <= end):
+            return {**row, "facility_affiliation_match": True}
+        return row
+
+    return {**timeline, "items": [marked(row) for row in rows]}
+
+
 def _read_sheet_timeline(db, params, ctx):
     """Read exactly one page under the patient's current link. A changed target invalidates pagination."""
     patient_id, projects = _sheet_sources(db, params, ctx)
@@ -811,6 +834,8 @@ def _read_sheet_timeline(db, params, ctx):
         if not project or expected is not None and project != expected:
             return missing
         timeline = render(channel, timeline=True, cursor=cursor, latest=params.get("shortcut") == "latest")
+        if "patient" in params and not channel.get("restricted") and not channel.get("on_hold"):
+            timeline = _mark_facility_posts(db, patient_id, ctx.allowed, timeline)
         patient = {"patient_id": patient_id}
         if not cursor and not shortcut:
             row = records.get(db, "patient", patient_id)

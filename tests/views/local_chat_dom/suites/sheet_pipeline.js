@@ -840,7 +840,7 @@ async function checkSheetLatestPosts() {
   const link = {project_id: 101, project_ids: [101, 102], kind: "patient_room", since: null};
   const post = (id, at, attrs = {}) => ({project_id: 102, message_id: id, posted_at_ts: at, sender_name: "合成 職員" + id, body_state: "full", body_text: "合成の本文" + id, ...attrs});
   const items = [post(1, 1793491100), post(4, 1793491400, {body_text: null, body_state: "partial"}), post(2, 1793491200),
-    post(3, 1793491300, {organization: "合成訪問室", profession: "看護師"})];
+    post(3, 1793491300, {organization: "合成訪問室", profession: "看護師", facility_affiliation_match: true})];
   const opened = [];
   let reads = 0, answer, invalidated = 0;
   const open = async box => {box.open = true; await box.listeners.toggle(); await settle();};
@@ -861,7 +861,13 @@ async function checkSheetLatestPosts() {
     const rows = box.querySelectorAll(".sheet-post");
     assert.deepEqual(rows.map(row => /職員(\d)/.exec(content(row))[1]), ["4", "3", "2"], "the three newest, newest first");
     assert.match(content(rows[0]), /本文未取得/);
-    assert.match(content(rows[1]), /合成訪問室.*看護師/);
+    assert.match(content(rows[1]), /合成訪問室.*看護師.*投稿時の所属が施設の登録と一致/s);
+    assert.match(content(run("post")(items.at(-1))), /看護師.*投稿時の所属が施設の登録と一致/s);
+    for (const absent of [{organization: ""}, {facility_affiliation_match: false}, {body_state: "partial"}]) {
+      const unmarked = {...items.at(-1), ...absent};
+      assert.doesNotMatch(content(run("latestPost")(unmarked, () => {})), /施設の登録と一致/);
+      assert.doesNotMatch(content(run("post")(unmarked)), /施設の登録と一致/);
+    }
     assert.match(content(rows[1]), /原文を開く/);
     assert.doesNotMatch(content(rows[0]), /合成訪問室|看護師/);
     rows[1].onclick(); await tick();
@@ -870,7 +876,7 @@ async function checkSheetLatestPosts() {
     rows[0].onclick(); await tick();
     assert.deepEqual(opened[1], [102, 4, 7, false]);
     const deleted = run("latestPost")({...items.at(-1), body_state: "deleted"}, () => {});
-    assert.doesNotMatch(content(deleted), /合成訪問室|看護師|原文を開く/);
+    assert.doesNotMatch(content(deleted), /合成訪問室|看護師|原文を開く|施設の登録と一致/);
     assert.match(content(deleted), /削除された投稿/);
     // Posts of another pair of rooms, or of another patient, are never shown.
     for (const wrong of [{mcs: {...room, project_ids: [101, 103]}}, {patient: {patient_id: 8}}, {timeline: {...room, items: [post(9, 1, {project_id: 999})]}}]) {

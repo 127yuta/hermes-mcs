@@ -617,6 +617,8 @@ function checkPatientRead(project, data) {
 }
 const mcsIds = patient => "MCS ID " + channelIds(patient).join(" / ");
 const roomSource = row => ({medical: "医療者側", patient: "患者側"})[row.room_kind] || "";
+const postFacilityMatch = row => row.facility_affiliation_match === true && row.organization && row.body_state === "full"
+  ? chip("投稿時の所属が施設の登録と一致", "muted") : null;
 // A thread read can omit the name that its card supplied. Carry only the label, never the access route.
 function namedPost(row, source) {
   return !row.patient_name && source?.patient_name && source.project_id === row.project_id ?
@@ -1609,6 +1611,8 @@ function post(row, detailed = false, room = null, {expandOriginal = false, sheet
   if (reasons) {reasons.hidden = true; reasons.append(...urgencyDetail(row.urgency));}
   const marks = [...(roomSource(row) ? [chip(roomSource(row), row.room_kind === "patient" ? "info" : "muted")] : []),
     ...(row.sender_own_station && !row.sender_self ? [chip("自事業所", "muted")] : []), ...urgencyChips(row.urgency, reasons)];
+  const affiliation = postFacilityMatch(row);
+  if (affiliation) marks.push(affiliation);
   if (marks.length) {const box = el("span", null, "post-marks"); box.append(...marks); heading.append(box);}
   content.append(heading);
   if (reasons) content.append(reasons);

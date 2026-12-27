@@ -494,6 +494,62 @@ def test_a_failed_visit_batch_leaves_no_partial_visit_or_batch(db):
     assert homecare_api.error_body(raised.value)["batch_index"] == 2
 
 
+@pytest.mark.parametrize("kind", ["patient_room", "facility_group"])
+def test_sheet_matching_facility_name_needs_current_stay_and_visible_residents(db, kind):
+    from contextlib import contextmanager
+    from unittest.mock import patch
+    import homecare_visits as visits
+
+    actor = _actor(db)
+    patient = _patient(db, actor, "合成 入居")
+    links.link(db, patient, 11, actor=actor, reason="合成", kind=kind)
+    name = "合成ホーム"
+    facility = facilities.create_facility(db, {"name": "合成施設", "mcs_organization": name}, actor=actor)["facility_id"]
+    previous = _start(db, actor, patient, facility, "2026-06-01")
+    facilities.end_residency(db, previous["residency_id"], "2026-06-13", expected_version=1, actor=actor)
+    current = _start(db, actor, patient, facility, TODAY)
+    facilities.end_residency(db, current["residency_id"], TODAY, expected_version=1, actor=actor)
+    start = datetime.datetime.fromisoformat(TODAY).replace(tzinfo=visits.SITE_TIME)
+    ts = int(start.timestamp())
+    now = start + datetime.timedelta(hours=12)
+    base = {"project_id": 11, "organization": name, "profession": "介護職", "posted_at_ts": ts, "body_state": "full"}
+    rows = [base, {**base, "posted_at_ts": ts + 43200},
+            *({**base, "posted_at_ts": t} for t in (ts - 1, ts - 2 * 86400, ts + 43201, None, "不明", 2**63 - 1)),
+            *({**base, "organization": org} for org in ("", None, name + "別館", name + " ")),
+            *({**base, "body_state": state} for state in ("deleted", "partial", None))]
+    page = {"snapshot": {}, "warnings": [], "items": rows}
+
+    @contextmanager
+    def reader(ids):
+        assert ids == [11]
+        rooms = [{"project_id": 11, "patient_name": "合成", "project_type": "group" if kind == "facility_group" else "medical"}]
+        yield rooms, lambda *args, **kwargs: page
+
+    def timeline(allowed=None, at=now, **params):
+        with patch.object(visits, "site_now", return_value=at):
+            result = homecare_api.read(db, "sheet-timeline", {"patient": str(patient), **params}, registry=REGISTRY,
+                                       sheet_reader=reader, allowed=allowed)
+        return result["timeline"]["items"]
+
+    matched = [{**row, "facility_affiliation_match": True} for row in rows[:2]] + rows[2:]
+    assert timeline({11}) == matched
+    assert timeline(project="11", shortcut="latest") == matched
+    assert timeline(project="11", cursor="second") == matched
+    assert all("facility_affiliation_match" not in row for row in rows)  # shared room remains unmodified
+    assert timeline(at=start + datetime.timedelta(days=1)) == rows
+    other = _patient(db, actor, "合成 範囲外")
+    links.link(db, other, 12, actor=actor, reason="合成")
+    _start(db, actor, other, facility, TODAY)
+    assert timeline({11}) == rows
+    assert timeline({11, 12}) == matched
+    duplicate = facilities.create_facility(db, {"name": "合成別館", "mcs_organization": name}, actor=actor)
+    assert timeline() == rows
+    facilities.update_facility(db, duplicate["facility_id"], {"active": 0}, expected_version=1, actor=actor)
+    assert timeline() == rows
+    facilities.update_facility(db, facility, {"mcs_organization": ""}, expected_version=1, actor=actor)
+    assert timeline() == rows
+
+
 def test_sheet_shares_only_anonymous_current_facility_windows_on_the_registered_main_line(db):
     actor = _actor(db)
     patient = _patient(db, actor, "合成 入居")
