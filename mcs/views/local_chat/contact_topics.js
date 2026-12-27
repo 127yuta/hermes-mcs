@@ -1,6 +1,12 @@
 "use strict";
 // A telephone checklist belongs to a single patient, recipient, operator and launch scope.
 const topicActor = () => hc.actor == null ? {} : {actor: hc.actor};
+function topicStaff(row) {
+  if (row.next_staff_name && !hc.staff.some(person => person.staff_id === row.next_staff_id)) {
+    return row.next_staff_name + "（職員ID " + row.next_staff_id + "）";
+  }
+  return contactStaff(row);
+}
 function contactTopics(patient, data, {current, saved, carryoverId = null}) {
   const id = patient.patient_id, chosen = new Map();
   const button = (text, onclick, cls = "text-button") => el("button", text, cls, {type: "button", onclick});
@@ -41,6 +47,8 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     root.replaceChildren(toggle);
   }
   root.refreshActorRead = root.refreshActor = reset;
+  // A write beside this form must not retire its unanswered request or its scoped retry.
+  root.holdsCall = () => opened && guard() && canWriteNonclinical() && !!content.querySelector("form");
   reset();
   select.onchange = () => {
     chosen.clear();
@@ -84,6 +92,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
     }
   }
   function load(changed = null) {
+    const restore = content.contains(document.activeElement);
     pending?.abort();
     content.replaceChildren();
     result.textContent = "";
@@ -93,6 +102,8 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
       if (Number.isInteger(changed)) {
         if (!result.textContent) result.textContent = "開こうとした用件に新しい記録があります。最新の一覧を確認してください。";
         result.focus();
+      } else if (restore && document.activeElement === document.body) {
+        content.querySelector(".topic-count")?.focus();
       }
     }, () => load(changed));
   }
@@ -106,7 +117,7 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
       }
     }
     const list = el("div"), original = el("div", null, "topic-source");
-    const counter = el("span", null, "", {role: "status"});
+    const counter = el("span", null, "topic-count", {role: "status", tabIndex: -1});
     const record = button("選んだ用件を記録", () => {
       pending?.abort();
       select.disabled = true;
@@ -153,19 +164,24 @@ function contactTopics(patient, data, {current, saved, carryoverId = null}) {
         else {check.checked = false; result.textContent = "1回の通話で選べる用件は10件までです。";}
         updateCount();
       };
-      const state = row.state === "undated" ? "期限未定" : row.state === "due" ? "今日までに確認" : "返事待ち";
-      list.append(el("div", null, "topic-line", el("strong", row.purpose_label),
-        note([state, contactDue(row), row.next_staff_name || "担当未定"].filter(Boolean).join("　")),
+      const due = row.due_date, today = siteToday();
+      const when = !due ? "期限未定" : due === today ? "今日が期限" + (row.due_time ? " " + row.due_time : "") :
+        (due < today ? "期限経過　" : "期限　") + contactDue(row);
+      const assigned = row.next_staff_id ? "次の担当　" + topicStaff(row) : "担当未定";
+      list.append(el("div", null, "topic-line",
+        el("div", null, "topic-heading", el("strong", row.purpose_label), note(row.result_label || "返事待ち")),
+        el("div", null, "topic-timing", el("span", when, row.state === "due" ? "topic-due" : ""), el("span", assigned)),
         row.subject ? el("p", row.subject) : null,
         el("div", null, "card-actions", el("label", null, "topic-choice", check, el("span", "今回聞く")), source)));
     }
     if (!answer.items.length && answer.state === "ok") list.append(note(page ? "このページに用件はありません。" :
       "この相手への返事待ちの連絡記録はありません。"));
-    if (answer.state !== "ok") list.append(note("一部の根拠を確認できませんでした。個別の連絡記録も確認してください。"));
+    if (answer.state !== "ok") list.prepend(el("p", "一部の根拠を確認できませんでした。個別の連絡記録も確認してください。",
+      "state-note", {role: "status"}));
     list.append(el("div", null, "card-actions",
       page ? button("前の25件", () => {page -= 25; return load();}) : null,
       answer.more ? button("次の25件", () => {page += 25; return load();}) : null));
-    const controls = el("div", null, "card-actions", counter, record, button("最新の用件を確認", load));
+    const controls = el("div", null, "card-actions topic-controls", counter, record, button("最新の用件を確認", load));
     updateCount();
     content.replaceChildren(note([person.name, person.phone || "電話番号未登録", person.hours].filter(Boolean).join("　")),
       controls, lines, note("訪問日時の合意は訪問前の連絡で記録します。別の相手への用件は下の連絡履歴で確認できます。"));
@@ -217,8 +233,9 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
       ["memo", "回答・メモ（200文字まで）", "textarea"],
       ["next_staff_id", "次の担当", "staff"], ["due_date", "期限の日", "date"], ["due_time", "期限の時刻", "time"]];
     if (carryovers.size) spec.push(["carryover_id", "関連する申し送り", "select", {"": "指定しない", ...carryChoices}]);
+    const subject = el("p", row.subject || "", "", {hidden: !row.subject});
     const group = el("fieldset", null, "hc-details topic-outcome", el("legend", row.purpose_label),
-      row.subject ? el("p", row.subject) : null, spec.map(item =>
+      subject, spec.map(item =>
         field(item, ["next_staff_id", "due_date", "due_time"].includes(item[0]) ? row[item[0]] : "", "call-item")));
     const input = key => group.querySelector(`[name="${key}"]`);
     input("result").value = "";
@@ -234,9 +251,9 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
     };
     input("result").addEventListener("change", update);
     update();
-    const change = el("div", null, "state-note", {hidden: true});
+    const change = el("div", null, "state-note topic-conflict", {hidden: true, tabIndex: -1});
     group.prepend(change);
-    return {row, group, input, change, values: () => formValues(group, spec)};
+    return {row, group, input, change, subject, values: () => formValues(group, spec)};
   });
   const controls = el("div", null, "card-actions", submit, back);
   actions.controls.append(fields);
@@ -319,15 +336,28 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
         item.input("result").dispatchEvent(new Event("change", {bubbles: true}));
       }});
       item.change.replaceChildren(el("p", stale ? "申し送りが変わりました。関連付けを選び直してください。" :
-        "別の記録があります。今回の入力は保存していません。"), exclude);
+        "別の記録があります。今回の入力は保存していません。"));
       if (!stale && current) item.change.append(el("p", [contactWhen(current), current.result_label, current.subject].filter(Boolean).join("　")),
+        kv([["最新の担当", topicStaff(current)], ["最新の期限", contactDue(current) || "期限未定"]]),
+        el("p", "続けると、変更していない担当・日付・時刻は最新の記録に合わせます。"),
         el("button", "最新の連絡に続けて記録", "button", {type: "button", onclick: async () => {
-          if (!await retireEditorDraft(form) || !valid()) return;
+          if (!valid() || !await retireEditorDraft(form) || !valid() || !form.isConnected) return;
+          for (const key of ["next_staff_id", "due_date", "due_time"]) {
+            const control = item.input(key), value = String(current[key] ?? "");
+            if (control.value !== String(item.row[key] ?? "")) continue;
+            if (key === "next_staff_id" && value && ![...control.querySelectorAll("option")].some(o => o.value === value)) {
+              control.append(el("option", topicStaff(current), "", {value}));
+            }
+            control.value = value;
+          }
+          item.subject.textContent = current.subject || "";
+          item.subject.hidden = !current.subject;
           item.row = current;
           item.change.hidden = true;
           bind();
           item.input("result").focus();
         }}));
+      item.change.append(exclude);
     }
     return "変更があったため全件未保存です。該当する用件だけ確認してください。";
   }
@@ -406,7 +436,11 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
     if (!key) return alert("受付番号を作れませんでした。個別の連絡で記録してください。", back);
     sent = {body: {patient: id, common, topics: rows, request_key: Date.now() + "-" + key},
       review: {title: `選んだ${rows.length}件の連絡を記録しますか`, fields: review, accept: "記録する"}};
-    return send(sent);
+    return send(sent).then(() => {
+      if (document.activeElement !== actions.message || uncertain || !valid()) return;
+      const changed = items.find(item => !item.change.hidden && item.input("result").value !== "skip");
+      changed?.change.focus();
+    });
   };
   return form;
 }
@@ -414,26 +448,36 @@ function topicCallForm(patient, choices, page, topics, {valid, resume, saved, ca
 // The patient's page: every matter with its records, the ones without a reply first.
 function patientContactsCard(patient, sheetCurrent) {
   const id = patient.patient_id, body = el("div"), current = () => sheetCurrent() && hc.patient === id;
+  const controls = el("div"), history = el("div");
+  body.append(controls, history);
   let turn = 0;
   async function load() {
     const seq = ++turn;
-    if (!body.childElementCount) body.append(el("p", "連絡の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
+    if (!history.childElementCount) history.append(el("p", "連絡の記録を読み込んでいます…", "hc-quiet", {role: "status"}));
     let data = null, problem = null;
     try {data = await readContacts(id);} catch (error) {problem = error;}
     if (seq !== turn || !current()) return;
     if (patientScopeDenied(problem)) return invalidatePatient();
-    if (problem) {
-      redrawContacts(body, ".ledger-entry", [readProblem("連絡の記録を読み込めませんでした。", problem, load)], () => body.querySelector("button"));
-      return;
+    const previous = controls.querySelector(".contact-topics");
+    const keep = previous?.holdsCall() &&
+      ![401, 403].includes(problem?.status) && !["forbidden", "auth_required", "actor_required", "not_qualified"].includes(problem?.code);
+    const restore = !keep && controls.contains(document.activeElement);
+    if (!keep) {
+      controls.replaceChildren();
+      if (!problem && canWriteNonclinical()) {
+        const add = contactAdder("連絡を記録", patient, {current, saved: load});
+        const topics = contactTopics(patient, data, {current, saved: () => {
+          topics.refreshActorRead();
+          return load();
+        }});
+        controls.append(add.button, add.area, topics);
+      }
     }
-    const nodes = data.items.map(entry);
-    if (canWriteNonclinical()) {
-      const add = contactAdder("連絡を記録", patient, {current, saved: load});
-      nodes.unshift(add.button, add.area, contactTopics(patient, data, {current, saved: load}));
-    }
-    if (!data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
-    if (data.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
-    redrawContacts(body, ".ledger-entry", nodes, () => body.querySelector("button"));
+    const nodes = problem ? [readProblem("連絡の記録を読み込めませんでした。", problem, load)] : data.items.map(entry);
+    if (data && !data.items.length) nodes.push(el("p", "連絡の記録はありません。", "hc-quiet"));
+    if (data?.omitted) nodes.push(el("p", `以前の用件がほかに${data.omitted}件あります。`, "hc-quiet"));
+    redrawContacts(history, ".ledger-entry", nodes, () => body.querySelector("button"));
+    if (restore) body.querySelector("button")?.focus({preventScroll: true});
   }
   function entry(item) {
     const last = item.rows.find(row => row.contact_id === item.last_id), shown = last || item.rows[0];
