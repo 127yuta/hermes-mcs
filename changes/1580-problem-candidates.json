@@ -3,5 +3,9 @@
   "title": "課題ごとに関連する記録を選択",
   "summary": "追跡中の課題で、同じ薬や訪問などの一致点と原文を確かめ、根拠ごとに関連付け・別件・保留を選べます。同じ投稿内の別の事実や別の課題はそれぞれ判断できます。",
   "upgrade": "過去の記録を自動で課題に結びません。",
+  "details": [
+    "「課題に関連する候補と保留分」で候補の種類を選び、「原文を確認」から一致した箇所を確かめます。",
+    "「判断を記録」で関連付けた事実を課題の経過に表示します。保留にした事実は後で同じ画面から選び直せます。"
+  ],
   "refs": ["mcs/homecare/pharmacy/pharmacy_problem_candidates.py", "mcs/views/local_chat/pharmacy_problem_candidates.js"]
 }
