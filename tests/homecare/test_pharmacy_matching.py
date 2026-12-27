@@ -1,4 +1,5 @@
 """合成の薬の言及を照合し、根拠の版と人の判断を別々に検証する。"""
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -230,20 +231,97 @@ def test_unknown_date_does_not_select_the_course_on_the_posting_day(monkeypatch)
                     start="2026-01-01", end="2026-01-07")
     earlier = dict(medicine, start="2025-12-01", end="2025-12-07")
     posts = [dict(mention(**args), message_id=mid, posted_at_ts=1767337200, source_artifact_id=mid + 50)
-             for mid, args in enumerate([dict(action="stop"), dict(action="start", event_time="先週"),
-                                         dict(action="start", route="内服", event_time="2026-01-02")], 1)]
+             for mid, args in enumerate([dict(action="stop"), dict(action="start", event_time="先週")], 1)]
     monkeypatch.setattr(drug_map, "active_dictionary", lambda *_: (None, "inactive"))
     monkeypatch.setattr(source, "source_bindings", lambda db, pairs: ["bound"] * len(pairs))
     monkeypatch.setattr(drug_timeline, "timeline", lambda *a, **kw: {
         "items": posts, "next_cursor": None, "coverage": {"history_complete": True}})
     data = source.mentions(SimpleNamespace(db=None), [11], cfg={}, since_day="2026-01-01", lines=[earlier, medicine])
     assert not data["items"]
-    unknown, relative, missing_route = data["held"]
+    unknown, relative = data["held"]
     for item in (unknown, relative):
         assert item["reason"] == "time_unknown" and item["event_day"] is None
         assert item["matches"] == [earlier, medicine]
-    assert missing_route["reason"] == "route_unknown" and missing_route["matches"] == [medicine]
-    for route, expected in (("内服", None), ("外用", "route")):
-        refs = drug_reconciliation.medicine_references(None, [dict(medicine, route=route)])
-        matches = drug_reconciliation.compare_medicine(None, medicine["name"], refs)
-        assert source._reason(posts[-1]["mention"], matches, "2026-01-02") == expected
+
+
+def test_route_review_uses_the_published_facts_own_quote_before_strength(tmp_path):
+    import semantic_testkit as sk
+    from test_drug_timeline import view_of
+
+    first, second = "合成薬Ａ錠10mg", "合成薬Ｂ錠10mg"
+    quotes = [(first, first + "の内服に変更。"), (second, second + "に変更。")]
+    visit = "訪問しました。"
+
+    def answer(prompt):
+        text = sk.wire_prompt_text(prompt)
+        if "要約器" in text:
+            return sk._summary_from_facts(text)
+        facts = [dict(sk._med_fact(name, quote, "change"), epistemic="reported", valid_time="current",
+                      event_time="2026-01-02", patient_context=dict(category="medication_management", text=quote,
+                      details=[dict(key="drug_name", value=name, evidence=quote)])) for name, quote in quotes]
+        facts.append(dict(statement=visit, kind="care_event", subject_role="patient", polarity="affirmed",
+                          workflow_status="performed", epistemic="reported", importance="T1", evidence_quote=visit))
+        return sk.facts_llm(facts, {"medication": "multiple", "care_event": "one"})(prompt)
+
+    class WithVisit(sk._PassJev):
+        def evaluate(self, state, questions, deadline):
+            result = super().evaluate(state, questions, deadline)
+            if "has_care_event" in result["answers"]:
+                result["answers"]["has_care_event"]["choice"] = "present"
+            return result
+
+    with closing(sk._ledger(tmp_path)) as store:
+        patient = sk._patient(store)
+        body = "".join(text for _, text in quotes) + visit
+        patient.messages = [sk._message(1, body=body, posted_at="2026-01-03T12:00:00+09:00")]
+        store.save_patient(patient, notify={"source": "unread"}, semantic=True)
+        assert sk._drain(store, llm=answer, jev=WithVisit())["done"] == 1
+        cfg, view = sk._canonical_cfg(), view_of(store)
+        before = store.db.total_changes
+        page = drug_timeline.timeline(view, 1, cfg=cfg)
+        assert len(page["items"]) == 2
+        assert all(item["change"]["implementation"] == "performed_report" and "route" not in item["mention"]
+                   for item in page["items"])
+        lines = [dict(name=name.replace("10mg", "5mg"), mark="period", route="", dose="", drug_code="",
+                      start="2026-01-01", end="2026-01-07") for name, _ in quotes]
+        data = source.mentions(view, [1], cfg=cfg, since_day="2026-01-01", lines=lines)
+        assert [(r["name"], r["reason"]) for r in data["held"]] == [(first, "route_unknown")]
+        assert [(r["name"], r["reason"]) for r in data["items"]] == [(second, "surface")]
+        assert store.db.total_changes == before
+
+
+def test_route_on_a_regular_extraction_does_not_establish_performance(tmp_path):
+    import extract_validation
+    from common_testkit import make_ledger
+    from test_drug_timeline import current, view_of
+
+    body = "本人はキラナを開始し服用しています。"
+    med = dict(name="キラナ", evidence=body, route="oral", status="current", subject="patient", negated=False, action="start")
+    with closing(make_ledger(tmp_path)) as store:
+        store.ensure_patient(1)
+        current(store, 1, extract_validation.validate({"meds": [med]}, body)["meds"])
+        view = view_of(store)
+        item, = drug_timeline.timeline(view, 1)["items"]
+        assert item["mention"]["route"] == "oral" and item["change"]["implementation"] == "not_established"
+        data = source.mentions(view, [1], cfg={}, since_day="2026-01-01", lines=[])
+        assert data["items"] == data["held"] == []
+
+
+def test_route_review_does_not_borrow_or_infer_an_administration():
+    name = "合成薬Ａ注射液"
+    fact = dict(name=name, validation_status="verified", name_state="grounded")
+    for text in (name + "を変更。", name + "は内服ではありません。", name + "を変更、合成薬Ｂを内服。"):
+        assert not source._route_mentioned(dict(fact, evidence_quotes=[text]))
+    assert source._route_mentioned(dict(fact, evidence_quotes=[name + "を皮下注射。"]))
+    assert not source._route_mentioned(dict(fact, evidence_quotes=[name + "を皮下注射。"], validation_status="unverified"))
+
+
+def test_explicit_route_comparison_does_not_override_missing_prescription_route():
+    med = dict(name="合成薬Ａ錠10mg", route="intravenous", action="start")
+    for strength, route, expected in (("5mg", "", "route_unknown"), ("10mg", "", "route_unknown"),
+                                      ("10mg", "intravenous", None), ("10mg", "intramuscular", "route")):
+        medicine = dict(name="合成薬Ａ錠" + strength, route=route, dose="", mark="period",
+                        start="2026-01-01", end="2026-01-07")
+        refs = drug_reconciliation.medicine_references(None, [medicine])
+        matches = drug_reconciliation.compare_medicine(None, med["name"], refs)
+        assert source._reason(med, matches, "2026-01-02") == expected

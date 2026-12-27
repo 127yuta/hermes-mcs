@@ -4,9 +4,12 @@ import json
 import re
 
 from clinical_dates import absolute_date
+import clinical_medication_text
+import clinical_scope
 import drug_map
 import drug_reconciliation
 import drug_timeline
+from extract_validation_vocab import _RX_ROUTES
 from inference_dependency_loss import source_bindings
 from mcs_util import positive
 from site_time import JST
@@ -55,6 +58,24 @@ def _observed(item):
     return True
 
 
+def _route_mentioned(med):
+    """A verified route reference may block comparison. Never assign a route from a quote."""
+    if med.get("route"):
+        return True
+    if med.get("validation_status") != "verified" or med.get("name_state") != "grounded":
+        return False
+    name = med["name"]
+    for quote in med.get("evidence_quotes", ()):
+        span = clinical_scope.source_assertion_span(quote, name)
+        if span:
+            # A formulation in the product name is not an administration instruction.
+            text = quote[span[0]:span[1]].replace(name, "")
+            if any(clinical_medication_text.medication_attribute_supported("route", route, text)
+                   for route in _RX_ROUTES):
+                return True
+    return False
+
+
 def _reason(med, matches, date):
     if not matches:
         return "not_listed" if med["action"] == "start" else "no_reference"
@@ -66,13 +87,12 @@ def _reason(med, matches, date):
         return "unreadable_direction"
     if line["mark"] != "period" or not line["start"] <= date <= line["end"]:
         return "period_unknown"
+    if not line.get("route") and _route_mentioned(med):
+        return "route_unknown"
     if match["comparison"]["reasons"]:
         return "surface"
-    if med.get("route"):
-        if not line.get("route"):
-            return "route_unknown"
-        if med["route"] != line["route"]:
-            return "route"
+    if med.get("route") and med["route"] != line["route"]:
+        return "route"
     comparison = match["comparison"]
     strength_unknown = (match["match_basis"] == "textual_base_only" and
                         (comparison["observed"]["strength"] is None) != (comparison["reference"]["strength"] is None))
