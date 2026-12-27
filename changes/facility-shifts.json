@@ -1,0 +1,10 @@
+{
+  "category": "added",
+  "title": "施設情報に夜間の看護体制とMCS上の所属名を登録",
+  "summary": "「施設」の「施設情報」で、夜間の看護体制とMCS上の所属名を確認・編集できます。看護体制は「施設内に配置」「オンコール」「配置なし」「不明」から選べます。所属名に個人名は入力しないでください。",
+  "upgrade": "通常の更新で在宅台帳に任意の2項目を追加します。どちらも最初は未登録で、追加操作は不要です。",
+  "details": [
+    "登録した所属名から投稿者や患者を自動で紐付けることはありません。連絡先の選択、通知、外部送信、既読の扱いは変わりません。"
+  ],
+  "refs": ["#571", "mcs/homecare/core/migrations/0082_facility_shifts.sql", "mcs/homecare/core/homecare_facilities.py", "mcs/homecare/core/homecare_api.py", "mcs/views/local_chat/facilities.js"]
+}

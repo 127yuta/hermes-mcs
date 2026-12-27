@@ -8,11 +8,17 @@ async function checkFacilityKindForm() {
   const run = code => vm.runInContext(code, sandbox);
   run('hc.meta.facility_kinds = {group_home: "認知症対応型グループホーム", paid_home: "有料老人ホーム", other: "その他"};' +
       'hc.meta.specified_labels = {yes: "あり", no: "なし", unknown: "不明"}; hc.meta.specified_kinds = ["paid_home", "serviced_housing"];');
+  run('hc.meta.night_nursing_labels = {onsite: "施設内に配置", on_call: "オンコール", absent: "配置なし", unknown: "不明"}');
   const form = document.createElement("form");
   const buildField = vm.runInContext("field", sandbox);
   for (const item of run("facilitySpec()")) form.append(buildField(item, null, "facility-add"));
   vm.runInContext("wireFacilityKind", sandbox)(form);
   const code = form.querySelector('[name="kind_code"]'), detail = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
+  const nursing = form.querySelector('[name="night_nursing"]'), org = form.querySelector('[name="mcs_organization"]');
+  assert.equal(nursing.options[0].value, "");
+  assert.equal(nursing.options[2].value, "on_call");
+  assert.equal(org.value, "");
+  nursing.value = "on_call"; org.value = "合成ホーム";
   const change = () => code.listeners.change();
   assert.equal(code.options[0].value, "");
   assert.equal(code.options[0].textContent, "（未登録）");
@@ -29,6 +35,8 @@ async function checkFacilityKindForm() {
   assert.equal(answer.closest(".hc-field").hidden, true);
   assert.equal(answer.value, "", "a hidden answer is cleared");
   assert.equal(detail.value, "", "a hidden detail is cleared");
+  assert.equal(nursing.value, "on_call");
+  assert.equal(org.value, "合成ホーム");
 }
 
 async function checkKeypersonContacts() {

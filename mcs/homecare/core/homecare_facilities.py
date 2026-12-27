@@ -23,7 +23,8 @@ RESIDENT_ON_VISIT = _RESIDENCY.format(patient_id="r.patient_id", day="v.visit_da
 _RESIDENT_ON_WANTED_DAY = _RESIDENCY.format(patient_id="v.patient_id", day="v.visit_date")
 # The list and the checks before closing a facility or unit include every scheduled stay.
 _CURRENT_OR_FUTURE = f"(r.started_on>? OR {RESIDENT_ON})"
-FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note")
+FACILITY_FIELDS = ("name", "kind", "kind_code", "specified", "postal_code", "address", "visit_cycle", "note",
+                   "night_nursing", "mcs_organization")
 CONTACT_FIELDS = ("facility_id", "name", "role", "phone", "time_band", "note", "active")
 _POSTAL = re.compile(r"[0-9]{7}")
 _ROOM_DIGITS = string.digits + "０１２３４５６７８９"
@@ -40,6 +41,7 @@ FACILITY_KINDS = {"group_home": "認知症対応型グループホーム", "paid
                   "disability_facility": "障害者の施設", "other": "その他"}
 # Only these two kinds carry the designated-facility answer; '' means not answered yet.
 SPECIFIED_KINDS = ("paid_home", "serviced_housing")
+NIGHT_NURSING_LABELS = {"onsite": "施設内に配置", "on_call": "オンコール", "absent": "配置なし", "unknown": "不明"}
 SPECIFIED_LABELS = {"yes": "あり", "no": "なし", "unknown": "不明"}
 
 
@@ -55,7 +57,12 @@ def _clean_facility(values):
     bad = records.unknown_fields(values, FACILITY_FIELDS)
     row = {field: records.text_field(values, bad, field, limit)
            for field, limit in (("name", 100), ("kind", 30), ("kind_code", 30), ("specified", 10),
-                                ("postal_code", 8), ("address", 200), ("visit_cycle", 100), ("note", 500))}
+                                ("postal_code", 8), ("address", 200), ("visit_cycle", 100), ("note", 500),
+                                ("night_nursing", 10), ("mcs_organization", 100))}
+    if row["night_nursing"] not in ("", *NIGHT_NURSING_LABELS):
+        bad.append("night_nursing")
+    if any(ord(char) < 32 for char in row["mcs_organization"]):
+        bad.append("mcs_organization")
     if not row["name"]:
         bad.append("name")
     if row["postal_code"] and not _POSTAL.fullmatch(row["postal_code"]):
@@ -79,8 +86,8 @@ def create_facility_tx(db, values, *, actor):
     records.require_actor(db, actor)
     row, now = _clean_facility(values), time.time()
     cursor = db.execute(
-        "INSERT INTO facilities(name,kind,kind_code,specified,postal_code,address,visit_cycle,note,active,created_at,updated_at) "
-        "VALUES(?,?,?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
+        "INSERT INTO facilities(name,kind,kind_code,specified,postal_code,address,visit_cycle,note,"
+        "night_nursing,mcs_organization,active,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?,?)", (*row.values(), now, now))
     created = {"facility_id": cursor.lastrowid, **row, "active": 1, "version": 1}
     homecare_store.audit(db, actor, "facility.create", cursor.lastrowid, None, created)
     return created
@@ -121,8 +128,8 @@ def update_facility(db, facility_id, values, *, expected_version, actor):
         row = _clean_facility({field: before[field] for field in FACILITY_FIELDS} | values)
         if before["active"] and not active and _lives_there(db, "facility_id", facility_id):
             raise homecare_store.Conflict("facility_in_use")
-        db.execute("UPDATE facilities SET name=?,kind=?,kind_code=?,specified=?,postal_code=?,address=?,visit_cycle=?,note=?,active=?,"
-                   "version=version+1,updated_at=? WHERE facility_id=? AND version=?",
+        db.execute("UPDATE facilities SET name=?,kind=?,kind_code=?,specified=?,postal_code=?,address=?,visit_cycle=?,note=?,"
+                   "night_nursing=?,mcs_organization=?,active=?,version=version+1,updated_at=? WHERE facility_id=? AND version=?",
                    (*row.values(), active, time.time(), facility_id, expected_version))
         after = require_facility(db, facility_id)
         homecare_store.audit(db, actor, "facility.update", facility_id, before, after)

@@ -753,12 +753,46 @@ def test_facility_kind_choices_are_enforced(db):
     assert blank["kind_code"] == "" and blank["kind"] == ""
 
 
+def test_facility_shift_details_follow_the_existing_version_and_audit(db):
+    import json
+    actor = _actor(db)
+    initial = {"night_nursing": "on_call", "mcs_organization": "合成ホーム"}
+    created = _write(db, "facility.create", {"actor": actor, "values": {"name": "合成施設", **initial}})["record"]
+    facility = created["facility_id"]
+    assert initial.items() <= created.items()
+
+    def edit(version, **values):
+        return _write(db, "facility.update", {"actor": actor, "id": facility,
+                                               "expected_version": version, "values": values})["record"]
+
+    assert initial.items() <= edit(1, visit_cycle="毎週火曜").items()  # older clients omit both values
+    for field, value in (("night_nursing", "invalid"), ("mcs_organization", "名" * 101),
+                         ("mcs_organization", "合成\n所属"), ("mcs_organization", ["合成"])):
+        with pytest.raises(records.InvalidFields) as error:
+            edit(2, **{field: value})
+        assert field in error.value.fields
+    with pytest.raises(homecare_store.Conflict, match="version_conflict"):
+        edit(1, night_nursing="absent")
+    changed = edit(2, night_nursing="unknown", mcs_organization="")
+    assert changed["version"] == 3
+    assert changed["night_nursing"] == "unknown" and changed["mcs_organization"] == ""
+    audit = db.execute("SELECT * FROM audit_events WHERE kind='facility.update' AND entity_id=? ORDER BY event_id",
+                       (facility,)).fetchall()
+    assert len(audit) == 2 and audit[-1]["actor_staff_id"] == actor
+    assert initial.items() <= json.loads(audit[-1]["before_json"]).items()
+    assert json.loads(audit[-1]["after_json"]) == changed
+    assert not db.execute("SELECT 1 FROM organizations").fetchone()
+    assert not db.execute("SELECT 1 FROM facility_contacts").fetchone()
+
+
 def test_meta_lists_the_facility_kind_choices(db):
     meta = homecare_api.read(db, "meta", {}, registry=REGISTRY, mcs_patients=list)
     assert meta["facility_kinds"]["group_home"] == "認知症対応型グループホーム"
     assert meta["facility_kinds"]["other"] == "その他"
     assert meta["specified_labels"] == {"yes": "あり", "no": "なし", "unknown": "不明"}
     assert meta["specified_kinds"] == ["paid_home", "serviced_housing"]
+    assert meta["night_nursing_labels"] == {"onsite": "施設内に配置", "on_call": "オンコール",
+                                             "absent": "配置なし", "unknown": "不明"}
 
 
 def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(tmp_path):
@@ -783,6 +817,7 @@ def test_the_facility_kind_columns_arrive_on_a_ledger_at_0014_and_keep_its_rows(
         assert found["完全一致施設"]["kind_code"] == "paid_home" and found["完全一致施設"]["kind"] == ""
         assert found["不一致施設"]["kind_code"] == "other" and found["不一致施設"]["kind"] == "老人ホーム（合成）"
         assert found["無登録施設"]["kind_code"] == "" and found["無登録施設"]["specified"] == ""
+        assert all(row["night_nursing"] == row["mcs_organization"] == "" for row in found.values())
     finally:
         db.close()
 

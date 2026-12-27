@@ -577,7 +577,9 @@ function facilitySpec() {
           ["kind_code", "種別", "select", {"": "（未登録）", ...hc.meta.facility_kinds}],
           ["kind", "種別の内容（その他のときだけ）"],
           ["specified", "特定施設の指定", "select", {"": "（未回答）", ...hc.meta.specified_labels}],
-          ["postal_code", "郵便番号"], ["address", "住所"], ["visit_cycle", "訪問周期"], ["note", "メモ", "textarea"]];
+          ["postal_code", "郵便番号"], ["address", "住所"], ["visit_cycle", "訪問周期"],
+          ["night_nursing", "夜間の看護体制", "select", {"": "（未登録）", ...hc.meta.night_nursing_labels}],
+          ["mcs_organization", "MCS上の所属名（個人名は入力しない）"], ["note", "メモ", "textarea"]];
 }
 function wireFacilityKind(form) {
   const code = form.querySelector('[name="kind_code"]'), text = form.querySelector('[name="kind"]'), answer = form.querySelector('[name="specified"]');
@@ -599,10 +601,12 @@ function facilityForm(facility, saved) {
         ["住所", [values.postal_code, values.address].filter(Boolean).join(" ") || "未登録"],
         ["種別", values.kind || hc.meta.facility_kinds?.[values.kind_code] || "未登録"],
         ["特定施設の指定", hc.meta.specified_labels?.[values.specified] || "未回答"],
-        ["訪問周期", values.visit_cycle || "未登録"], ["メモ", values.note || "なし"]],
+        ["訪問周期", values.visit_cycle || "未登録"],
+        ["夜間の看護体制", hc.meta.night_nursing_labels?.[values.night_nursing] || "未登録"],
+        ["MCS上の所属名", values.mcs_organization || "未登録"], ["メモ", values.note || "なし"]],
       accept: facility ? "施設情報を保存" : "施設を登録"})});
   wireFacilityKind(form);
-  limitFacilityFields(form, {name: 100, kind: 30, postal_code: 8, address: 200, visit_cycle: 100, note: 500});
+  limitFacilityFields(form, {name: 100, kind: 30, postal_code: 8, address: 200, visit_cycle: 100, mcs_organization: 100, note: 500});
   return form;
 }
 
@@ -619,7 +623,9 @@ function facilityInfo(facility, reload) {
   const info = el("div", null, "facility-info");
   const facts = el("dl", null, "facility-facts");
   for (const [label, value] of [["種別", kind], ["特定施設の指定", hc.meta.specified_labels?.[facility.specified]],
-    ["住所", [facility.postal_code, facility.address].filter(Boolean).join(" ")], ["訪問周期", facility.visit_cycle], ["メモ", facility.note]]) {
+    ["住所", [facility.postal_code, facility.address].filter(Boolean).join(" ")], ["訪問周期", facility.visit_cycle],
+    ["夜間の看護体制", hc.meta.night_nursing_labels?.[facility.night_nursing]],
+    ["MCS上の所属名", facility.mcs_organization], ["メモ", facility.note]]) {
     if (value) facts.append(el("dt", label), el("dd", value));
   }
   info.append(facts.childElementCount ? facts : el("p", "詳しい施設情報は未登録です。", "hc-quiet"));

@@ -938,6 +938,7 @@ def _read_meta(db, params, ctx):
             "meeting_reasons": meetings.REASONS, "meeting_attendance": meetings.ATTENDANCE,
             "facility_kinds": homecare_facilities.FACILITY_KINDS,
             "specified_labels": homecare_facilities.SPECIFIED_LABELS,
+            "night_nursing_labels": homecare_facilities.NIGHT_NURSING_LABELS,
             "specified_kinds": list(homecare_facilities.SPECIFIED_KINDS),
             # Creates a form may resend with the same request_key after a lost answer.
             "request_key_ops": sorted(homecare_write_requests.OPS)}
