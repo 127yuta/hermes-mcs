@@ -1,5 +1,7 @@
 """Bound automatic retries while allowing healthy siblings past unreadable or held failures."""
+from contextlib import closing
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -17,7 +19,8 @@ class SemanticRevival(unittest.TestCase):
     def setUp(self):
         home = TemporaryDirectory()
         self.addCleanup(home.cleanup)
-        self.ledger = Ledger(str(Path(home.name) / "synthetic.db"))
+        self.path = str(Path(home.name) / "synthetic.db")
+        self.ledger = Ledger(self.path)
         self.addCleanup(self.ledger.close)
         self.db = self.ledger.db
         self.now = drain.REVIVE_COOLDOWN_S + 100
@@ -82,8 +85,10 @@ class SemanticRevival(unittest.TestCase):
         self.ledger.job_add(unstored.UNSTORED_ROOT_KIND, 1, 2)
         before = self.rows()
         write = runtime.revive_failed_tx
+        attempted = []
 
         def retire_first(ledger, row, payload, now):
+            attempted.append(row["message_id"])
             if row["message_id"] == 3:
                 ledger.db.execute("UPDATE fetch_jobs SET reason_code='semantic_retired' WHERE job_id=?",
                                   (row["job_id"],))
@@ -92,6 +97,7 @@ class SemanticRevival(unittest.TestCase):
         with patch.object(runtime, "revive_failed_tx", side_effect=retire_first), patch.object(drain, "REVIVE_MAX", 1):
             self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
         after = self.rows()
+        self.assertEqual(attempted, [3, 4])
         self.assertEqual(after[1], before[1])
         self.assertEqual(after[2], before[2])
         self.assertEqual(after[3], {**before[3], "reason_code": "semantic_retired"})
@@ -115,14 +121,89 @@ class SemanticRevival(unittest.TestCase):
 
     def test_only_verifiable_execution_changes_can_renew_an_exhausted_budget(self):
         with self.db:
-            for mid, extra in enumerate(({"auto_retry_execution": False}, {"auto_retry_execution": "current"},
-                                         {"auto_retry_execution": "old"}, {}), 1):
-                self.fail_job(mid, json.dumps({**self.version, "auto_retry": drain.REVIVE_PER_INPUT, **extra}))
+            markers = (False, "a" * 64, "b" * 64, None, "broken", "", "X" * 64)
+            for mid, marker in enumerate(markers, 1):
+                self.fail_job(mid, json.dumps({**self.version, "auto_retry": drain.REVIVE_PER_INPUT,
+                                               "auto_retry_execution": marker}))
+            self.fail_job(8, json.dumps({**self.version, "auto_retry": drain.REVIVE_PER_INPUT}))
         out = {"revived": 0, "skipped_cap": 0}
-        drain._revive_kind(self.ledger, drain.JOB_KIND, self.now, "current", out)
-        self.assertEqual(out, {"revived": 2, "skipped_cap": 1})
-        self.assertEqual({mid: row["state"] for mid, row in self.rows().items()},
-                         {1: "failed", 2: "failed", 3: "pending", 4: "pending"})
+        drain._revive_kind(self.ledger, drain.JOB_KIND, self.now, "a" * 64, out)
+        self.assertEqual(out, {"revived": 2, "skipped_cap": 6})
+        self.assertEqual([mid for mid, row in self.rows().items() if row["state"] == "pending"], [3, 8])
+
+    def test_counts_and_resume_are_bounded_across_reopen_and_a_new_failure(self):
+        capped = json.dumps({**self.version, "auto_retry": drain.REVIVE_PER_INPUT})
+        with self.db:
+            for mid in range(1, 1025):
+                self.fail_job(mid, capped)
+            self.fail_job(1025)
+        self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                         {"revived": 0, "skipped_cap": 1024, "scan_pending": True})
+        before = drain._sched_state(self.ledger)
+        self.assertNotIn("job_state_epoch", before)
+        # An input becomes eligible behind the cursor and another failure becomes due
+        # beyond this sweep's cutoff. Both belong to the next sweep.
+        with self.db:
+            self.db.execute("UPDATE fetch_jobs SET payload=? WHERE message_id=1", (self.raw,))
+            self.fail_job(1026)
+            self.db.execute("UPDATE fetch_jobs SET updated_at=101 WHERE message_id=1026")
+        with closing(Ledger(self.path)) as reopened:
+            self.assertEqual(drain.revive_failed(reopened, self.now + 1), {"revived": 1, "skipped_cap": 0})
+            self.assertNotIn("revival_cursor_semantic", drain._sched_state(reopened))
+        self.assertEqual([mid for mid, row in self.rows().items() if row["state"] == "pending"], [1025])
+        self.assertEqual(drain.revive_failed(self.ledger, self.now + 1)["revived"], 1)
+        self.assertEqual(drain.revive_failed(self.ledger, self.now + 1)["revived"], 1)
+        self.assertEqual(drain._sched_state(self.ledger)["job_state_epoch"], 3)
+
+    def test_byte_limit_resumes_after_large_unreadable_rows(self):
+        empty = json.dumps({**self.version, "auto_retry": False, "extra": ""})
+        full = empty[:-2] + "x" * (1024 - len(empty)) + '"}'
+        with self.db:
+            for mid in range(1, 9):
+                self.fail_job(mid, full)
+            self.fail_job(9)
+        with patch.object(drain, "_REPROCESS_JOB_MAX_BYTES", 1024):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 0, "skipped_cap": 0, "scan_pending": True})
+            self.assertEqual(drain.revive_failed(self.ledger, self.now), {"revived": 1, "skipped_cap": 0})
+        self.assertEqual(self.rows()[9]["state"], "pending")
+
+    def test_validation_releases_reader_before_concurrent_writer_and_checkpoint(self):
+        with self.db:
+            self.fail_job(1)
+        prepare = drain._revival_payload
+
+        def concurrent(*args):
+            with closing(sqlite3.connect(self.path, timeout=0.1)) as other:
+                with other:
+                    other.execute("UPDATE fetch_jobs SET reason_code='semantic_retired' WHERE kind='semantic'")
+                self.assertEqual(other.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0], 0)
+            return prepare(*args)
+
+        with patch.object(drain, "_revival_payload", side_effect=concurrent):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 0)
+        self.assertEqual(self.rows()[1]["reason_code"], "semantic_retired")
+
+    def test_tied_failure_keys_do_not_resort_or_rescan_the_prefix(self):
+        with self.db:
+            for mid in range(1, 10001):
+                self.fail_job(mid)
+
+        def measure(cursor):
+            steps = []
+            self.db.set_progress_handler(lambda: steps.append(True) or 0, 100)
+            try:
+                keys, _ = drain._revival_keys(self.db, drain.JOB_KIND, 100, cursor, 20)
+            finally:
+                self.db.set_progress_handler(None, 0)
+            self.assertEqual(len(keys), 20)
+            return keys[0][1], len(steps)
+
+        first, initial = measure(None)
+        later, continued = measure([100, first + 9900, 100])
+        self.assertEqual(later, first + 9901)
+        # A full traversal of the 10,000 tied keys takes far more than 10,000 VM steps.
+        self.assertLess(max(initial, continued), 100)
 
     def test_progress_and_revival_roll_back_together(self):
         with self.db:

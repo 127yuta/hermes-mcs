@@ -414,6 +414,44 @@ def selectable_version_sql() -> str:
             + ' OR ' + _MALFORMED_JOB_SQL + ')')
 
 
+def _revival_keys(db, kind, cutoff, cursor, limit):
+    """Read only a bounded set of failure keys, with no cursor open during validation or writes."""
+    keys = []
+    after = -1
+    if (isinstance(cursor, list) and len(cursor) == 3
+            and all(type(x) in (float, int) and 0 <= x < 2**63 for x in cursor)
+            and type(cursor[1]) is int and 0 < cursor[1] and cursor[0] <= cursor[2] <= cutoff):
+        after, job_id, cutoff = cursor
+        # A single tuple comparison restarts at the first row of a tied
+        # timestamp. Equality on both index columns seeks straight to the rowid.
+        keys = db.execute(
+            "SELECT updated_at,job_id FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent "
+            "WHERE state='failed' AND updated_at=? AND kind=? AND job_id>? ORDER BY job_id LIMIT ?",
+            (after, kind, job_id, limit)).fetchall()
+    if len(keys) < limit:
+        # Unary + leaves kind in the index order. Without it SQLite can
+        # re-sort every equal timestamp before applying even a small LIMIT.
+        keys.extend(db.execute(
+            "SELECT updated_at,job_id FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent "
+            "WHERE state='failed' AND updated_at>? AND updated_at<=? AND +kind=? "
+            "ORDER BY updated_at,kind,job_id LIMIT ?", (after, cutoff, kind, limit - len(keys))).fetchall())
+    return keys, cutoff
+
+
+def _save_revival_cursor(ledger, key, expected, position):
+    """Merge only this kind's bookmark and never overwrite a concurrent pass."""
+    if position == expected:
+        return
+    with _scheduler_transaction(ledger) as (sched, _):
+        if sched.get(key) != expected:
+            return
+        if position is None:
+            sched.pop(key, None)
+        else:
+            sched[key] = position
+        _sched_write(ledger, sched, commit=False)
+
+
 def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
                  yield_to_extraction=False) -> tuple[str, str]:
     """(patient-class + excluded-job SQL predicate, its json_each parameter).
