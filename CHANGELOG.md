@@ -88,6 +88,16 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 職員名簿が変わった後も連絡の下書きを破棄
+
+- 同じ入力欄でも別の画面で更新した版は破棄しません。
+- 根拠: mcs/views/local_chat/editor_drafts.js、mcs/views/local_chat/collab_composer.js
+
+#### お知らせの確認が二重に残る問題を修正
+
+- 確認を取り消した後や期限の翌日からは再び確認できます。
+- 根拠: mcs/homecare/core/homecare_notices.py
+
 #### 下書きを一時保存できなかったときの案内を訂正
 
 - 入力を残すため、画面を閉じずに内容を確認してください。
