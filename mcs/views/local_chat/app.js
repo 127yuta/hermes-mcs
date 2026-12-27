@@ -2245,6 +2245,8 @@ function replySection({source, project, current, render, read = api, selected = 
     feedback.replaceChildren(el("p", "返信を読み込んでいます…", "side-note"));
     const follow = retry && watchActionFocus(heading, {reading: true, owner: thread});
     const start = retry && scrollPanel().scrollTop;
+    // Measure before replacing the short loading note: scroll anchoring can move the panel during the render.
+    const stayed = () => retry && scrollPanel().scrollTop === start;
     let arrival;
     const reader = cursor ? trackEarlierPage(scrollPanel(), trigger, list.firstElementChild) : null;
     try {
@@ -2269,6 +2271,7 @@ function replySection({source, project, current, render, read = api, selected = 
         fragment.append(entry);
       }
       const restore = reader?.();
+      if (stayed()) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
       list.prepend(fragment);
       feedback.replaceChildren();
       older.hidden = !page.next_cursor;
@@ -2278,7 +2281,6 @@ function replySection({source, project, current, render, read = api, selected = 
       }
       if (restore) restore();
       else if (cursor) focusPostStart(first || thread);
-      else if (retry) arrival = first?.firstElementChild || (page.next_cursor ? older : null);
       ready?.(true);
     } catch (error) {
       if (!current()) return;
@@ -2286,14 +2288,13 @@ function replySection({source, project, current, render, read = api, selected = 
       older.hidden = true;
       const problem = readProblem("返信を取得できませんでした。", error, () => readReplies(cursor),
         detail && !cursor ? () => current() && problem.isConnected && feedback.firstElementChild === problem : null);
+      if (stayed()) arrival = problem.querySelector("button");
       feedback.replaceChildren(problem);
       if (restore) restore();
       else if (cursor) feedback.querySelector("button").focus();
-      else if (retry) arrival = problem.querySelector("button");
     } finally {
       older.disabled = false;
-      if (follow && follow() && arrival && current() && document.activeElement === heading &&
-          !readerMoved(heading) && scrollPanel().scrollTop === start) {
+      if (follow && follow() && arrival && current() && document.activeElement === heading && !readerMoved(heading)) {
         if (arrival === older || feedback.contains(arrival)) arrival.focus();
         else focusReplyHeading(arrival, "start");
       }

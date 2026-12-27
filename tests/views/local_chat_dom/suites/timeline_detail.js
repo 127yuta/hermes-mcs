@@ -134,6 +134,13 @@ async function checkReplyDetailSelection() {
     if (mode === "threadFailed") {
       assert.match(content(detail), /合成の元の投稿[\s\S]*返信を取得できませんでした/);
       const firstRetry = button(detail, "もう一度読み込む");
+      // A short panel can scroll by itself when the error is replaced with a single line and back.
+      const feedback = firstRetry.parentNode.parentNode;
+      const replace = feedback.replaceChildren.bind(feedback);
+      feedback.replaceChildren = (...nodes) => {
+        replace(...nodes);
+        byId("detail").scrollTop = feedback.querySelector("button") ? 320 : 200;
+      };
       const second = firstRetry.onclick();
       assert.equal(document.activeElement.textContent, "返信");
       assert.equal(document.activeElement.tabIndex, 0, "the modal's Tab order includes the focused heading");
