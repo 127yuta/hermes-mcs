@@ -67,11 +67,18 @@ def test_prescription_without_instructions_keeps_null_pointer_and_clean_shape(en
     assert db.execute("SELECT count(*) FROM pharmacy_instruction_versions").fetchone()[0] == 0
 
 
+def _create_confirmed(db, values, *, actor):
+    preview = prescriptions.draft(db, values)
+    return prescriptions.create(db, values, actor=actor, expected_digest=preview["digest"])
+
+
 def test_create_update_reorder_remove_and_content_digest_follow_instruction_versions(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
     first = _crush(1)
     base_values = _two_lines(pid, instructions=[first])
-    created = prescriptions.create(db, base_values, actor=actor)
+    with pytest.raises(InvalidFields, match="expected_digest"):
+        prescriptions.create(db, base_values, actor=actor)
+    created = _create_confirmed(db, base_values, actor=actor)
     assert created["version"] == 1
     assert created["instructions"] == [first]
     assert "instruction_version" not in created
@@ -130,7 +137,7 @@ def test_create_update_reorder_remove_and_content_digest_follow_instruction_vers
 
 def test_copy_requires_instructions_and_validates_origin_patient_and_version(env):
     db, actor, pid, other = env["db"], env["actor"], env["patient"], env["other"]
-    first = prescriptions.create(db, _two_lines(pid, instructions=[_crush(1)]), actor=actor)
+    first = _create_confirmed(db, _two_lines(pid, instructions=[_crush(1)]), actor=actor)
     other_rx = prescriptions.create(db, _two_lines(other), actor=actor)
 
     with pytest.raises(ValueError, match="stale_client"):
@@ -150,15 +157,15 @@ def test_copy_requires_instructions_and_validates_origin_patient_and_version(env
                                   "instructions": [wrong_id]}, actor=actor)
 
     carried = _crush(1, origin={"kind": "prescription", "id": first["prescription_id"], "version": 1})
-    copied = prescriptions.create(db, {**_two_lines(pid, issued_on="2026-12-27"),
-                                       "copied_from": first["prescription_id"],
-                                       "instructions": [carried]}, actor=actor)
+    copied = _create_confirmed(db, {**_two_lines(pid, issued_on="2026-12-27"),
+                                    "copied_from": first["prescription_id"],
+                                    "instructions": [carried]}, actor=actor)
     assert copied["instructions"] == [carried]
 
 
 def test_instruction_tables_enforce_append_only_and_sealing_triggers(env):
     db, actor, pid = env["db"], env["actor"], env["patient"]
-    created = prescriptions.create(db, _two_lines(pid, instructions=[_crush(1)]), actor=actor)
+    created = _create_confirmed(db, _two_lines(pid, instructions=[_crush(1)]), actor=actor)
     rx_id = created["prescription_id"]
 
     with pytest.raises(sqlite3.IntegrityError, match="append_only"):
