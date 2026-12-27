@@ -382,7 +382,8 @@ def test_pre_reason_link_has_no_invented_version_after_upgrade_and_reopen(tmp_pa
     actor, patient = kit.staff_and_patient(db)
     record = historical(db, {"patient_id": patient, "issued_on": "2026-10-03", "institution": "合成医院",
                              "lines": [{"drug_name": "合成薬A錠5mg", "days": 14, "line_kind": "regular",
-                                        "started_on": "2026-10-03", "drug_code": "690000011"}]}, actor=actor)
+                                        "started_on": "2026-10-03", "code_system": "receipt",
+                                        "drug_code": "690000011"}]}, actor=actor)
     target = _inquiry(db, actor, patient)
     with transaction(db):
         db.execute("INSERT INTO pharmacy_change_causes(patient_id,prescription_id,inquiry_id,created_by,created_at,updated_at)"
