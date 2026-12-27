@@ -1,0 +1,7 @@
+{
+  "category": "fixed",
+  "title": "薬剤年表の照会情報を従来の項目に限定",
+  "summary": "薬剤年表では提案・照会の一覧で使う結果確定日時と対象処方の版を追加で取得しません。提案・照会の一覧と詳細では引き続き両方を確認できます。",
+  "upgrade": "追加操作は不要です。処方や回答の記録は変更しません。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_inquiries.py"]
+}

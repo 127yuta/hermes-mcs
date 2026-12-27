@@ -218,8 +218,10 @@ def write(db, body, op, ctx):
         after = _get(db, patient, ident)
         if action in ("link", "unlink"):
             after["link"] = new_link
+            audit(db, ctx.actor, "pharmacy.problem.link" if action == "link" else "pharmacy.problem.unlink",
+                  ident, before, after)
         else:
             db.execute("INSERT INTO pharmacy_problem_revisions(problem_id,version,action,snapshot_json,created_at) "
                        "VALUES (?,?,?,?,?)", (ident, after["version"], action, json.dumps(after, ensure_ascii=False), now))
-        audit(db, ctx.actor, "pharmacy." + op, ident, before, after)
+            audit(db, ctx.actor, f"pharmacy.problem.{action}", ident, before, after)
         return {"record": {"problem_id": ident, "version": after["version"]}}
