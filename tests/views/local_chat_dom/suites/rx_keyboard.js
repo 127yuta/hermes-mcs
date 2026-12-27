@@ -278,5 +278,34 @@ async function checkShortcutsWhilePending() {
   } finally {h.restore();}
 }
 
-module.exports = [checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
+async function checkCommittedCompositionPreview() {
+  const h = rxWorkspaceHarness();
+  try {
+    const source = rxPreviousRecord({lines: [rxElectronicLine()], rp_numbers: [1], prep_groups: [], mixes: []});
+    const form = h.run("rxForm")(1, source, () => {});
+    const previews = () => h.posts.filter(([path]) => path.endsWith("prescription.preview"));
+    await settle(); h.flush(); await settle();
+    const field = form.querySelector('[name="institution"]');
+    field.focus();
+    for (const [value, finalInput] of [["合成甲", false], ["合成乙", true]]) {
+      const before = previews().length;
+      form.listeners.compositionstart({target: field});
+      field.value = value;
+      form.listeners.input({target: field, isComposing: true});
+      h.flush(); await settle();  // the 600 ms debounce elapsed before the IME committed
+      assert.equal(previews().length, before);
+      form.listeners.compositionend({target: field});
+      if (finalInput) h.type(form, value);
+      h.flush(); await settle();
+      assert.equal(previews().length, before + 1);
+      assert.equal(previews().at(-1)[1].values.institution, value);
+      assert.ok(document.activeElement === field);
+      assert.doesNotMatch(content(form.querySelector(".rx-outlook")), /計算し直しています/);
+    }
+    assert.equal(h.reviews.length, 0);
+    assert.equal(h.updated().length, 0);
+  } finally {h.restore();}
+}
+
+module.exports = [checkCommittedCompositionPreview, checkPrescriptionKeysAndButtons, checkLastDrugAndPendingDose, checkCompositionAndUnchosenKeys, checkShortcutsWhilePending,
   checkKeyboardLayers].map(check => whenPharmacy(collected(check.name, check)));

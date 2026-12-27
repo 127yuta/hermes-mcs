@@ -920,17 +920,18 @@ function rxForm(patientId, record, onSaved, options = {}) {
     const promoted = grid.promote();
     if (promoted) applyStart([promoted]);
   };
-  // Some IMEs commit the text in the last composing input, without another input event.
-  form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
-  form.addEventListener("compositionend", event => {
-    form.rxComposing = null;
-    startNext(event.target);
-  });
-  form.addEventListener("input", event => {
+  const entryInput = event => {
     const target = event?.target;
     if (!event.isComposing && !form.rxComposing) startNext(target);
     if (target?.closest?.(".rx-grid-scroll, .rx-sheet, .rx-date")) changed(true);
+  };
+  // A long conversion can outlast the preview timer. Some IMEs send no input after commit.
+  form.addEventListener("compositionstart", event => {form.rxComposing = event.target;});
+  form.addEventListener("compositionend", event => {
+    form.rxComposing = null;
+    entryInput(event);
   });
+  form.addEventListener("input", entryInput);
 
   // ---- 前回Do: every rp, group, mix and comment of the previous prescription from one source (design 3.6).
   let sources = [], selectedSource = null, retrySources = false;
