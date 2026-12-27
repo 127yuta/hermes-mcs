@@ -1,5 +1,6 @@
 """Bound automatic retries while allowing healthy siblings past unreadable or held failures."""
 from contextlib import closing
+from functools import partial
 import json
 import sqlite3
 from pathlib import Path
@@ -10,7 +11,6 @@ from unittest.mock import patch
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
 import semantic_drain as drain
-import semantic_due_selection as selection
 import semantic_intake_hold as intake
 import semantic_intake_unstored as unstored
 import semantic_runtime as runtime
@@ -232,7 +232,7 @@ class SemanticRevival(unittest.TestCase):
                 self.fail_job(mid)
             self.db.execute("UPDATE fetch_jobs SET updated_at=9 WHERE kind='semantic'")
             self.fail_job(13)
-        with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 4):
+        with patch.object(drain, "_revival_keys", partial(drain._revival_keys, index_window=4)):
             self.assertEqual(drain.revive_failed(self.ledger, self.now),
                              {"revived": 0, "skipped_cap": 0, "scan_pending": True})
             self.assertFalse(self.db.in_transaction)
@@ -255,8 +255,7 @@ class SemanticRevival(unittest.TestCase):
         steps = []
         self.db.set_progress_handler(lambda: steps.append(True) or 0, 100)
         try:
-            with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 128):
-                keys, _, position = drain._revival_keys(self.db, drain.JOB_KIND, 10000, None, 1025)
+            keys, _, position = drain._revival_keys(self.db, drain.JOB_KIND, 10000, None, 1025, index_window=128)
         finally:
             self.db.set_progress_handler(None, 0)
         self.assertFalse(keys)
@@ -276,6 +275,50 @@ class SemanticRevival(unittest.TestCase):
                 self.assertEqual(self.rows(), before)
                 self.assertEqual(self.db.execute(
                     "SELECT CAST(payload AS BLOB) FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0], raw)
+
+    def test_huge_hold_timestamp_is_scheduler_damage(self):
+        hold = {"p": "a" * 64, "d": "b" * 64, "t": 10**400, "n": 0}
+        state = {"input_holds": {"1": hold}}
+        drain._sched_write(self.ledger, state)
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                         {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(drain._sched_state(self.ledger), state)
+
+    def test_new_epoch_cannot_commit_an_unreadable_scheduler(self):
+        self.check_epoch_growth(None, accepted=0)
+
+    def test_epoch_increment_commits_only_while_scheduler_still_fits(self):
+        # 8 -> 9 fits exactly. Growing 9 -> 10 does not.
+        self.check_epoch_growth(8, accepted=1)
+
+    def check_epoch_growth(self, epoch, accepted):
+        state = {"inference_reprocess": {**self.version, "phase": "waiting"}, "pad": ""}
+        if epoch is not None:
+            state["job_state_epoch"] = epoch
+        state["pad"] = "x" * (drain._REPROCESS_JOB_MAX_BYTES - len(json.dumps(state, separators=(",", ":"))))
+        with self.db:
+            self.fail_job(1)
+            self.fail_job(2)
+            self.db.execute("UPDATE fetch_jobs SET payload=? WHERE kind='semantic_sched'",
+                            (json.dumps(state, separators=(",", ":")),))
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                         {"revived": accepted, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+        after = self.rows()
+        self.assertEqual(after[2], before[2])
+        if accepted:
+            self.assertEqual(after[1]["state"], "pending")
+            state["job_state_epoch"] = 9
+        else:
+            self.assertEqual(after, before)
+        self.assertEqual(self.db.execute(
+            "SELECT payload FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0],
+            json.dumps(state, separators=(",", ":")))
+        self.assertEqual(drain._sched_state(self.ledger), state)
 
     def test_changed_scheduler_rolls_back_only_the_uncommitted_revival(self):
         with self.db:
@@ -310,7 +353,7 @@ class SemanticRevival(unittest.TestCase):
                 self.db.execute("UPDATE fetch_jobs SET payload=CAST(x'ff' AS TEXT) WHERE kind='semantic_sched'")
             return save(*args)
 
-        with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 2), patch.object(
+        with patch.object(drain, "_revival_keys", partial(drain._revival_keys, index_window=2)), patch.object(
                 drain, "_save_revival_cursor", side_effect=concurrent):
             self.assertEqual(drain.revive_failed(self.ledger, self.now),
                              {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
