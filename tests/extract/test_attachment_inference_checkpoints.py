@@ -8,6 +8,7 @@ import pytest
 import attachment_inference as worker
 import attachment_ocr as ocr
 import original_source_keys
+from extract_testkit import _message
 from test_attachment_inference import _visit_local, page_store
 
 __all__ = ["page_store"]
@@ -293,6 +294,60 @@ def test_local_repair_reaches_second_chunk_after_unresolved_first(page_store, mo
 
 
 _TWO_PIECES = '合成の経過記録です。\n' * 2
+
+
+@pytest.mark.parametrize('other_parent', [None, 2])
+def test_checkpoint_history_is_scoped_to_the_attachment_post(page_store, other_parent):
+    ledger, cfg, key, *_ = page_store
+    ledger.save_messages([_message(mid=2, body='合成の別の投稿')], project_id=1)
+    source = original_source_keys.source(ledger.db, 1, key)
+    cp = worker.attachment_inference_checkpoints
+
+    def load():
+        return cp.local_checkpoints(ledger, source, cfg, write=lambda save: save())
+
+    assert source['message_id'] == 0 and source['parent_message_id'] == 1
+    assert load()['on_split'](0, 4)
+    assert load()['splits_in'] == {0: 4}
+    row = ledger.db.execute('SELECT artifact_id, meta FROM artifacts WHERE kind=?', (cp.KIND,)).fetchone()
+    with ledger.db:
+        ledger.db.execute('UPDATE artifacts SET message_id=? WHERE artifact_id=?', (other_parent, row[0]))
+    assert not load()['splits_in']
+    assert load()['on_split'](0, 4)
+    # A corrupt row supersedes earlier work only within its own post.
+    ledger.artifact_add(cp.KIND, '{', project_id=1, message_id=other_parent, meta=json.loads(row[1]))
+    assert load()['splits_in'] == {0: 4}
+    ledger.artifact_add(cp.KIND, '{', project_id=1, message_id=1, meta=json.loads(row[1]))
+    assert not load()['splits_in']
+
+
+@pytest.mark.parametrize('page_store', [(_TWO_PIECES,)], indirect=True)
+@pytest.mark.parametrize('other_parent', [None, 2])
+def test_repair_cursor_rechecks_the_post_at_write_time(page_store, monkeypatch, other_parent):
+    ledger, cfg, key, *_ = page_store
+    ledger.save_messages([_message(mid=2, body='合成の別の投稿')], project_id=1)
+    source = original_source_keys.source(ledger.db, 1, key)
+    cp = worker.attachment_inference_checkpoints
+    monkeypatch.setattr(worker.extract_llm, '_CHUNK_SIZE', len(_TWO_PIECES) // 2)
+    leaf = worker.extract_llm._EvidenceLeaf({'symptoms': [], '_quality_status': 'pending'},
+                                          {'providers': ['local'], 'complete': True})
+    initial = cp.local_checkpoints(ledger, source, cfg, write=lambda save: save())
+    assert initial['on_chunk'](0, leaf) and initial['on_chunk'](1, leaf)
+
+    def move_before_write(save):
+        with ledger.db:
+            ledger.db.execute('UPDATE artifacts SET message_id=? WHERE artifact_id='
+                              '(SELECT min(artifact_id) FROM artifacts WHERE kind=?)', (other_parent, cp.KIND))
+        return save()
+
+    state = cp.local_checkpoints(ledger, source, cfg, write=move_before_write)
+    assert state['local_repair_first'] == 0
+    leaf['_quality_status'] = 'started'
+    assert not state['on_chunk'](0, leaf)
+    assert not ledger.db.execute("SELECT 1 FROM artifacts WHERE kind=? AND json_extract(meta,'$.repair_cursor') "
+                                 "IS NOT NULL", (cp.KIND,)).fetchone()
+    restored = cp.local_checkpoints(ledger, source, cfg, write=lambda save: save())
+    assert list(restored['chunks_in']) == [1]
 
 
 @pytest.mark.parametrize('page_store', [(_TWO_PIECES,) * 10], indirect=True)
