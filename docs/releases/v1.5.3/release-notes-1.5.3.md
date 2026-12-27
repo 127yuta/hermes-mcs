@@ -9,6 +9,7 @@
 | 操作方法を章ごとに探す | マニュアルの先頭にダイジェストを追加 | 出勤から訪問記録、引き継ぎまでの流れ |
 
 > **更新前にご確認ください**
+> - MCS単独で使っている場合は、[Macで更新](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)してください。Slack用の接続ライブラリを3.53.0に更新します。Slackを使っていなくても再導入が必要なため、v1.5.2の画面からは予約できません。
 > - 更新前にバックアップと空き容量を確認してください。台帳を更新前のコピーに戻すと、更新後の入力が失われます。復旧が保留中なら、記録を消さずに管理担当者に相談してください。
 > - 独立復旧ツールを使っている場合、v1.5.3以降の更新ツールは[更新前に復旧ツールを照合](https://github.com/127yuta/hermes-mcs/blob/v1.5.3/docs/guides/UPGRADE_AGENT.md#recovery-before-update)します。v1.5.2の画面から予約した場合を含め、更新後は管理担当者が本体と復旧ツールの版を確認してください。古い版が残れば、承認を得て前回の除外設定を維持したまま再導入してください。
 > - Slack・Discordのカード通知を使っている場合は、利用中の独立アダプターかHermes gatewayを再起動してください。LINE WORKSではcheckの後に独立アダプターを再起動してください。
@@ -23,6 +24,9 @@
 [全変更の説明と更新時の注意](https://github.com/127yuta/hermes-mcs/blob/v1.5.3/docs/releases/v1.5.3/changes-1.5.3.md)
 
 ### 新機能
+
+- **患者ごとに連携先の変化を確認できます**
+  患者の「関係機関」で、登録内容とMCSの投稿を比べたり、参加者名簿の変化を調べたりできます。名簿で確認できない人も、自動で担当から外れません。担当者と電話番号は別々に確認してください。
 
 - **他職種一覧で、連携先の事業所やスタッフを探せます**
   「事業所」から「他職種一覧」を開くと、MCSの投稿者を氏名や職種で絞り込めます。参加メンバーの職種も調べるには、詳細設定で「参加メンバーの職種の取得」をオンにしてください。初期設定はオフです。部屋ごとに前回の試行から24時間以上あけて取得し、担当者の自動登録は行いません。
@@ -61,6 +65,8 @@
 
 ### 更新時の注意
 
+- 在宅台帳をお使いの場合は、更新前に台帳と添付ファイルのバックアップを確認してください。薬局機能の利用にかかわらず、共通の台帳に確認履歴と登録元の部屋を記録する表を追加します（0081）。登録元の部屋を特定できない人は履歴に残し、現在の担当者として表示しません。
+
 - 巡回操作を受け付けるすべての処理を更新してから「やり直す」を使ってください。旧版の処理が残ると現在の担当が外れることがあります。更新前に記録した担当は新版の「やり直す」では取り消せません。
 - 取り下げた添付は、原本が消えると復元できないことがあります。期限前に `data/backups/` が読めることを確認してください。保管物を手で消したり、空き容量の下限を下げたりせずに空きを確保し、拒否された登録はやり直して結果を確認してください。
 - 版を確認できない場合は、導入先の版と更新記録を照合してから復旧してください。保留が続く場合は `data/` の中を変えずに管理担当者へ相談してください。復旧後は端末から再起動してください。常駐のまちそいは登録が有効なら自動で再試行します。
@@ -71,6 +77,672 @@
 
 <details>
 <summary>技術詳細・根拠を表示</summary>
+
+#### 薬局を使っていない事業所のレポートと、無効にした職種の訪問の名前を直しました
+
+- 薬局の表が1つもない台帳では、事業所レポートに薬局の節を出しません。表の一部だけがないときは、これまでどおり「取得できない」と示します。
+- 保険の人数は共通の表から数えるので、薬局がなくても出ます。
+- この版に宣言がない種類の訪問は「訪問」と表示します。統計では「訪問の種類を確認できません」と表示します。
+- 報告書の点検表の対象にも、訪問の種類の名前を出します。
+- 根拠: #1011、mcs/homecare/pharmacy/pharmacy_statistics.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_outputs.py、mcs/homecare/core/homecare_monthly.py、mcs/homecare/core/homecare_marks_routes.py、mcs/homecare/core/homecare_recipient_schedules.py、mcs/homecare/core/homecare_search.py、mcs/homecare/core/homecare_notices.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy_reports.js、mcs/views/local_chat/statistics.js
+
+#### 薬局に固有の表示名と判定を、薬局モジュールの宣言へ移しました
+
+- 監査ログの種類の表示名は、モジュールが audit_kinds と audit_nouns で宣言します。無効にしたモジュールの過去の記録にも表示名が出ます。
+- 患者の画面で未確認の部屋の確認を求めるかどうかは、モジュール名ではなく room_confirmation の宣言で決めます。
+- 発行時刻つきの受付番号を使う操作は、モジュールの経路の登録で dated_request_key を宣言します。受付番号の検査と保存期間（24時間）は変わりません。
+- 設定画面の見出しは、サーバーが返すモジュールの表示名から作ります。
+- 根拠: #1011、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_history.py、mcs/homecare/core/homecare_write_requests.py、mcs/homecare/core/homecare_registry.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/views/local_chat/settings.js
+
+#### 定型投稿の取込みが時間切れになった回に、投稿を読み飛ばすことがある問題を修正
+
+- 投稿の処理中に時間切れになった取込みは、読み取り位置・監査・取込み結果を保存せず、持ち越し（deadline_deferred）として記録します。
+- 保存を終えた後、残件数を数える間に時間切れになった場合も持ち越しと記録しますが、取込み結果は保存済みで、次の回はその続きから読みます。その回の取込み件数は実行記録に出ません。
+- 本文の不備などで取り込めない投稿は、これまでどおり1件だけ失敗と記録し、後の投稿の取込みを続けます。
+- 取込みが2つ以上のとき、実行記録の run.elapsed_s と run.overshoot_s を、取込みごとの割り当てではなく導出全体の期限から計算します。取込みが1つのときの値は変わりません。
+- 根拠: #1019、mcs/homecare/core/homecare_post_imports.py、mcs/ingest/run_stage_budget.py、mcs/ingest/run_derive.py
+
+#### 複数の職種の定型投稿の取込みを同時に動かせる仕組みに変更
+
+- この版に入っている取込みは、薬局の1つだけです。
+- 取込みが2つ以上のときは、1回に読む投稿の上限（最大200件）と残り時間を等分し、結果・エラー・持ち越しを取込みの符号ごとに記録します。
+- 取込みの宣言が無い構成で飛ばす理由 pharmacy_module_disabled は変わりません。
+- 根拠: #1019、mcs/ingest/run_derive.py、mcs/homecare/core/homecare_modules.py
+
+#### 文書の候補を原文と照合する長さの上限を4,000文字に変更
+
+- 書面と記録の照合（出力前の確認）の上限は、1項目20万文字のままです。
+- 根拠: #1105、mcs/homecare/core/homecare_document_checks.py、mcs/homecare/core/homecare_precheck.py
+
+#### 保留になった短縮案を、理由を見て採用できるように
+
+- 保留の文は、薬剤師が見比べた訪問記録の版が変わらない間だけ書面に使います。訂正や担当の交代の後に同じ文を使うときは、もう一度見比べて採用し、保存します。書面の作成中に採用した文も、初めての採用か採用し直しかにかかわらず、見比べた記録の版が同じなら次の作り直しで使います。版が違うときと、まだ一度も作成していない書面では全文のままなので、作成後にもう一度採用してください。
+- 見比べ直して同じ値で保存した項目は、どの項目かを監査に残します。文の内容は監査に残しません。
+- 書面に載せる内容の選び方が変わって作り直しが要るときの説明を、処方と短縮案のどちらにも当てはまる文にしました。
+- 紙面に入力欄がある項目の候補は、ボタンで入力欄に写し、人が「変更を保存」を押すまで保存しません。入力済みの文は置き換えません。
+- 候補の作成中は Escape キーでもやめられます。文書の1行の入力欄で Enter キーを押しても、画面は送信も移動もしません。
+- 根拠: #1108、mcs/views/local_chat/document_editor.js、mcs/homecare/pharmacy/pharmacy_report_shorten.py、mcs/homecare/core/homecare_document_pipeline.py、mcs/homecare/core/homecare_documents.py
+
+#### 作成した文書の一覧を期間からも開けるように変更
+
+- 文書の「確定する」「取り下げる」「訂正する」は、サーバーが返す状態の表で変えられるときだけ出す。今の表では、出る条件は変わらない。
+- 在宅ケアの共通部分が職種のモジュールを直接読み込むと、静的検査（ci/gates.py）が不合格にする。
+- 根拠: mcs/views/local_chat/patient_documents.js、mcs/views/local_chat/document_editor.js、ci/gates.py
+
+#### 文書の推論の候補を採用したかどうかを、本文なしで台帳に記録
+
+- 候補を作った職員が30日以内に確定したときだけ記録します。候補が無い・別の職員が確定した・期限を過ぎたときは、記録せずに確定します。
+- 記録は消さずに残します。記録を書けないときは、監査を書けないときと同じく確定を取り消します。
+- 生成の束縛（30日で消える一時的な記録）に、候補の digest と検査の結果を残します。
+- 根拠: #1111、mcs/homecare/core/homecare_document_feedback.py、mcs/homecare/core/migrations/0067_document_feedback.sql、docs/specs/homecare-document-feedback.md
+
+#### 文書の候補の修正を、文体・書式だけの違いかどうかで分類
+
+- 数字・単位・否定・推量・主体・時期・薬名や診断の語が違う修正は、文体や書式の違いとは認めません。
+- 候補の本文は残さず、比べるための digest を生成の束縛（30日で消える一時的な記録）に足します。
+- 束縛の全体が壊れているとき、1つ前の候補と比べて記録していた問題を直しました。この場合は記録しません。
+- 根拠: #1112、mcs/homecare/core/homecare_document_feedback.py、docs/specs/homecare-document-feedback.md
+
+#### 文書の表し方の候補を集めて承認する仕組みを追加
+
+- 候補にするのは、直近90日に異なる患者3人以上で同じ表し方に直した場合だけ。同じ患者への反復は1人と数え、範囲の中で直し方が割れたときは候補にしない。
+- 資格や事業所全体の候補には、異なる職員2人以上の修正が要る。
+- 集める・承認・見送りは、管理者が職員認証付きのまちそいで行う。承認と見送りは理由を必須とし、監査の記録に残る。
+- 候補と監査に、文書の本文と患者は残さない。候補は作ってから90日で期限が切れる。
+- 修正の分類で、改行以外の行の区切りの後にある見出しを、書式だけの違いと数えないようにした。
+- 候補を集めた結果は、0件のときも欄の中に表示する。
+- 根拠: #1113、#1112、mcs/homecare/core/homecare_document_adaptations.py、mcs/homecare/core/homecare_adaptation_routes.py、mcs/homecare/core/homecare_document_feedback.py、mcs/homecare/core/homecare_settings.py、mcs/homecare/core/migrations/0069_document_adaptation_proposals.sql、mcs/views/local_chat/document_adaptations.js
+
+#### 承認した文書の表し方を下書きに使う仕組みを追加
+
+- 承認と適用は別の操作にする。適用・停止・前の版へ戻す操作は、管理者が職員認証付きのまちそいで行い、理由を必須とし、監査の記録に残る。
+- 適用した表し方は90日で期限が切れ、標準へ戻る。
+- 職員・資格・事業所の範囲で値が食い違うときは、どれも使わずに標準で作り、設定の画面と文書に示す。
+- 表し方が停止か期限切れになるか、下書きを作った職員がその資格を失うと、それを使った確定前の下書きは作り直すまで確定できない。確定した文書は変わらない。
+- 更新などで使えなくなった表し方は、標準へ戻しつつ設定の画面に「今は使えない」と示し、停止できる。
+- 表し方で変えられるのは、文書の種類ごとに宣言した型付きの値だけ。必須の欄・検査・宛先ごとの欄・確定の資格は変えられない。
+- 根拠: #1114、mcs/homecare/core/homecare_adaptation_rules.py、mcs/homecare/core/homecare_adaptation_routes.py、mcs/homecare/core/homecare_document_adaptations.py、mcs/homecare/core/homecare_document_pipeline.py、mcs/homecare/core/homecare_documents.py、mcs/homecare/core/homecare_settings.py、mcs/homecare/core/migrations/0072_document_adaptation_rules.sql、mcs/views/local_chat/document_adaptations.js、mcs/views/local_chat/document_editor.js
+
+#### 文書の下書きを合成資料で評価し、変更の前後を比べる手順を追加
+
+- 既定では模擬の応答だけを使い、空の一時フォルダで実行する。実際の台帳・設定・薬の辞書は読まない。
+- 件数と分母を指標ごとに示し、1つの点数にまとめない。資料・分母・推論の種類が違う報告は比べない。
+- 実機のモデルでの実行には、これまでの評価と同じ人の確認と理由が要る。報告は比較用で、用途の承認には使えない。
+- 定期処理と製品の画面からは呼び出さない。
+- 根拠: #1115、mcs/homecare/eval/homecare_document_bench.py、mcs/homecare/eval/homecare_inference_bench.py、evaluation/homecare_document_cases.json
+
+#### 未応答の検出を職種を引数に取る共通の処理に整理
+
+- 新しい職種の検出は有効にしていません。
+- 保存済みのシグナル、対応の記録、外部出力の種別名は変わりません。
+- 根拠: mcs/signals/signal_detectors.py
+
+#### 使われていない訪問提案と外部ルート計算の処理を削除
+
+- 更新前から開いたままの画面が古い訪問提案を求めた場合は、これまでどおり画面の再読み込みを求めます。
+- 以前の外部サービス用の設定ファイルは形式だけを確かめ、鍵と住所を保持しません。外部用と端末内計算の項目が混ざった設定では、これまでどおり起動を止めます。
+- 算定要件の確認では、薬局からの距離を保存済みの薬局の位置だけで計算します。画面が送っていなかった、位置を一時的に指定する引数を外しました。
+- 地点の登録・ルート・訪問提案・地図の更新の権限は変えていません。
+- 根拠: #1152、#1150、mcs/homecare/core/homecare_route.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_proposals.py、mcs/homecare/core/homecare_locations.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_requirements.py
+
+#### 訪問予定の対象患者を訪問日の入居先でそろえた
+
+- 7日分の件数は、日ごとにその日の入居先で数えます。
+- 範囲外の患者の訪問・会議・巡回は、画面で隠すのではなくサーバーが返さないようにしました。起動時の閲覧範囲の制限は変わりません。
+- 一部の患者だけが範囲に入る巡回は、これまでどおり訪問ごとに表示します。
+- チャットの「訪問の順に開く」も、選んだ範囲の訪問と巡回だけをサーバーから受け取ります。
+- 巡回に追加する入居者の候補も、巡回日の入居先で絞り込みます。
+- 「自分の担当」で絞ったときは、これまでどおり現在の担当で判定します。患者情報を開けるかどうかも、これまでどおり今日の範囲で判定します。
+- 訪問日には範囲に入り、今日は範囲外の患者を一覧で押したときは、画面を移さず、その行に理由と「患者の範囲」を「全体」にすると開けることを表示します。時間表・巡回・会議・薬局業務・訪問の後工程・ほかの未集金の訪問から開くときも同じです。
+- 根拠: mcs/homecare/core/homecare_scope.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_outputs.py、mcs/homecare/core/homecare_visits.py、mcs/views/local_chat/schedule.js、mcs/views/local_chat/chat.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy_parts.js、mcs/views/local_chat/pharmacy_visit_run.js、mcs/views/local_chat/pharmacy_visit_tasks.js
+
+#### ほかの職種の投稿から訪問の候補が出ないように修正
+
+- 「その他の訪問」には、これまでどおり有効な全職種の語を使う。
+- 日付・部屋・「実施」「中止」の判定と、候補を人が採用する手順は変わらない。
+- 根拠: mcs/homecare/core/homecare_post_suggestions.py、mcs/homecare/core/homecare_modules.py
+
+#### 職種モジュールが印刷・CSVの帳票を足せる仕組みを追加
+
+- モジュールは帳票の表示名・形式（印刷・CSV）・項目・範囲の検査・行の作り方を宣言します。操作者の検査、CSVの数式対策と文字コード、出力の記録は共通の処理を通ります。
+- 宣言にない帳票、別のモジュールの名前空間の帳票、形の違う帳票は起動時に拒みます。無効にしたモジュールの帳票は出力できませんが、過去の出力の名前と項目名は履歴に残ります。
+- 根拠: #1177、mcs/homecare/core/homecare_outputs.py、mcs/homecare/core/homecare_report_contract.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/schedule.js、mcs/views/local_chat/staff.js
+
+#### 事業所の休業日・祝日を登録できる設定を追加
+
+- 登録・削除・年の確認は管理者だけができ、監査の記録に残る。ほかの画面で先に変わっていたときは保存しない。
+- 祝日は人が登録する。外部からは取得しない。
+- 登録を確認済みにしていない年は、計算の結果に未確認の印を付け、祝日がないとは扱わない。
+- 期間の開始が終了より後のときのエラーは、ログに `invalid_period` と記録する。
+- 根拠: #1178、mcs/core/error_codes.py、mcs/homecare/core/homecare_calendar.py、mcs/homecare/core/homecare_calendar_routes.py、mcs/homecare/core/migrations/0068_office_calendar.sql、mcs/views/local_chat/office_calendar.js
+
+#### 他の事業所の訪問の種類を職種モジュールが宣言できる仕組みを追加
+
+- 宣言にない種類の登録と、無効なモジュールの別の種類への変更は拒みます。
+- 患者の画面と検索は、無効にしたモジュールの種類にも表示名を出します。
+- 往診への同行を予定できるのは、これまでどおり種類が往診の予定だけです。
+- 根拠: #1179、mcs/homecare/core/homecare_external_visits.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_search.py、mcs/homecare/core/migrations/0071_external_visit_kinds.sql、mcs/views/local_chat/coordination.js
+
+#### 定期・緊急・記録対象の訪問を職種ごとの宣言で数えるように変更
+
+- 訪問ルートの自動提案は、薬局の機能が有効なときに表示する。薬局だけを使う環境の表示は変わらない。
+- 処方の未着などのお知らせ3種類と、次回処方などの見込み日3種類の名前を先に登録した。お知らせの行や日付はまだ増えない。
+- 画面へ渡す設定情報に、文書の種別ごとの対象（document_subjects）を加えた。
+- 根拠: mcs/views/office_report_homecare.py、mcs/homecare/core/homecare_stats.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/views/local_chat/visit_route.js
+
+#### 外から受け取った文書の台帳を、職種モジュールが使えるように追加
+
+- 記録は追記だけで残します。新しい版を記録しても前の版は一覧に残り、誤りは打ち消しの記録で取り消します。打ち消すと前の版が今の版に戻り、期限のお知らせも、以前に確認済みにしていてもあらためて出ます。
+- 相手の名称は受け取ったときのものを残します。あとから事業所の名称を変えても変わりません。
+- 起動の範囲外の患者の記録は、読取りも追加も打ち消しもできません。版の名前・メモ・相手の名称は監査ログに写さず、版の名前とメモは記入の有無だけを残します。
+- 残すのは写しの記録だけです。正本の作成や外部への送信はしません。
+- 増えた表（received_documents）はバックアップの件数の照合に含めます。
+- 根拠: #1181、mcs/homecare/core/homecare_received_documents.py、mcs/homecare/core/homecare_received_routes.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_notices.py、mcs/homecare/core/homecare_outlook.py、mcs/views/local_chat/received_documents.js
+
+#### 受け取った文書を指示書として記録できるように追加
+
+- 有効期間は、開始と終わりの両方の日を含めて数えます。上限の日数や月数は、職種モジュールが種類ごとに決めます。
+- 受領の記録と医師名は一緒に保存します。途中で失敗したときは、どちらも残りません。医師名は監査ログに写さず、記入の有無だけを残します。
+- 新しい版を記録すると前の版のお知らせは消え、その新しい版を打ち消すと、前の版のお知らせがまた出ます。
+- 有効期間の終わりが開始より前のときと、上限を超えるときで、入力欄の説明を分けました。必須の日付が空欄のときは「入力してください」と案内します。
+- 「受け取った文書」の読込み中と、最初の読込みに失敗したときは「＋ 受け取りを記録」を出しません。文書の種類を宣言した職種を無効にした構成で、記録できないのにボタンが見えていました。
+- 薬局の計画書にある医師の指示は、これまでどおりです。
+- 増えた表（received_orders）はバックアップの件数の照合に含めます。
+- 根拠: #1182、mcs/homecare/core/homecare_orders.py、mcs/homecare/core/homecare_received_documents.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/received_documents.js、mcs/views/local_chat/record_forms.js
+
+#### 会議の種類ごとの項目を職種モジュールが持てる仕組みを追加
+
+- 職種の項目と会議は同じ取引で保存し、片方が失敗すればどちらも保存しません。版は会議の版を共用します。
+- 項目の記録がある会議の種類は変更できません。無効にした職種の種類では共通の項目だけを表示し、編集できない理由を示します。記録は残します。
+- 項目を読み込めないときは会議の画面にそのことを表示し、保存しても元の項目を変えません。
+- 照会回答書の題名には、職種が宣言した会議の種類の名前を使います。
+- 根拠: mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_meetings.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/meetings.js
+
+#### 施設の入居者ごとの申し送り項目を1画面で確認できる機能を追加
+
+- 職種モジュールは省略できる hook facility_sheet で入居者ごとの項目を返せる。読めなかったモジュールは名前を表示する。
+- お知らせと申し送り項目は、1つの職種モジュールの処理がどの種類の例外で失敗しても、ほかの職種の分を表示し、失敗した職種の名前を示す。
+- MCSの表示範囲の外にいる入居者は、氏名・患者ID・人数を返さず、該当する人がいることだけを表示する。
+- 同じ姓の入居者には、居室と、フリガナか生年月日を添える。病名は載せない。
+- 臨時の処方は前回の処方と比べず、件数を表示する。
+- 入居者の患者情報を開いて「（施設名）の申し送り項目へ戻る」を押すと、日付・ユニット・スクロール位置が元に戻る。戻る前に利用を終えたユニットは選べないため、すべてのユニットを表示する。
+- 根拠: #1184、mcs/homecare/core/homecare_facility_sheet.py、mcs/homecare/core/homecare_facility_sheet_routes.py、mcs/homecare/pharmacy/pharmacy_facility_sheet.py、mcs/views/local_chat/facility_sheet.js
+
+#### 施設や関係機関が確認した事実を、渡した版と一緒に残せるように追加
+
+- 記録する場所は、施設の「伝達と確認」、患者の登録内容の「伝達と確認」、予定表を渡した履歴の下です。相手から聞き取った氏名か役職と、確認した日を入れます。
+- 外部の人が台帳にログインする画面や、相手への送信は追加していません。電話の結果や折り返しの予定は、これまでどおり「連絡の記録」に残します。
+- 職種モジュールが伝える内容の種類を宣言すると、施設や関係機関へ伝えたこと自体も、そのときの版と一緒に記録できます。いまの薬局モジュールは宣言していないため、この登録欄は出ません。
+- 記録は追記だけで残し、誤りは打ち消しの記録で直します。要約と、確認した人の氏名・役職は監査ログに写しません。
+- 起動の範囲外の患者の記録は、読取りも追加も打ち消しもできません。範囲外の患者を含む予定表は、渡した日と確認の状態だけを表示します。予定表の「渡した履歴」でも、方法と記録日時は出しません。施設・関係機関に渡した予定表のメモは事業所全体の起動だけに表示し、ほかの起動では、メモの有無をそこで確かめるよう案内します。
+- 増えた2つの表（communications、communication_confirmations）は、バックアップの件数の照合に含めます。
+- 根拠: #1185、mcs/homecare/core/homecare_communications.py、mcs/homecare/core/homecare_communication_routes.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/communications.js、mcs/views/local_chat/facilities.js、mcs/views/local_chat/recipient_output.js、mcs/views/local_chat/patient_register.js
+
+#### 薬局を使わない事業所のための、保険の期間の登録画面
+
+- 期間が重なる登録や、ほかの人が先に直した記録への保存は受け付けません。入力した内容は画面に残ります。
+- 薬局の以前の登録がまだ移っていないときは、その旨と、薬局を有効にする必要があることを示し、入力欄を出しません。未登録とは表示しません。
+- 読み込めなかったときも未登録とは表示せず、読み直しのボタンを出します。
+- 登録と修正に使う権限、保存前の確認、変更履歴の種類（coverage.* と pharmacy.coverage.*）は変わりません。
+- 根拠: #1186、mcs/views/local_chat/patient_coverages.js、mcs/views/local_chat/pharmacy_insurance.js、mcs/views/local_chat/patient_register.js、mcs/homecare/core/homecare_coverages.py、mcs/homecare/core/homecare_tables.py
+
+#### 保険の別（医療・介護）を職種共通の患者の記録へ移動
+
+- 登録済みの期間は、番号・版・内容を変えずに全件を写します。介護保険の確認記録と、保存済みの文書の根拠は、同じ期間を指したままです。
+- 元の表の行は消しません。控えとして残し、書き込めないようにします。
+- 薬局を無効にした台帳に、まだ写していない薬局の登録が残っている間は、職種共通の経路からの登録と変更を拒みます（coverage_migration_pending）。薬局を有効に戻して台帳を開くと写しが済み、登録できるようになります。
+- 写しが済むまで、統計の「保険の登録なし」は表示しません。業務月報の「利用中の患者・現在」は、保険の人数を0人と出さず、まとめて集計不可とします。
+- 変更履歴の種類は、薬局の経路では従来の pharmacy.coverage.*、職種共通の経路では coverage.* です。
+- 増えた表（patient_coverages）はバックアップの件数の照合に含めます。
+- 根拠: #1186、mcs/homecare/core/homecare_coverages.py、mcs/homecare/core/homecare_coverage_routes.py、mcs/homecare/pharmacy/pharmacy_coverages.py、mcs/homecare/core/migrations/0079_patient_coverages.sql、mcs/homecare/pharmacy/migrations/0050_coverages_to_core.sql
+
+#### 訪問を日数で数える予定チェックの仕組みを追加
+
+- 中止した訪問は数えない。翌日に終わる訪問は開始日に数える。
+- 期間の端にかかる週・月は、選んだ期間内の訪問だけを数える。
+- 目安を超えても予定の登録は止めない。
+- 根拠: mcs/homecare/core/homecare_counting.py、mcs/homecare/core/homecare_checks.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/schedule_checks.js
+
+#### 1件の訪問に、同行する職員を選んで記録できるように
+
+- 同行にできるのは、職員の台帳にいる在籍中の職員です。主の担当本人と、同じ人の重複は受け付けません。同行の職員を主の担当に変えるときは、先に同行から外します。
+- 訪問予定のカード、時間表、巡回、患者の訪問の履歴に、同行する職員の名前が出ます。時間表ではそれぞれの列に1件ずつ出ます。職員で絞り込んだときの件数は主の担当の分だけを数え、同行の分は「同行 1」のように分けます。
+- 空き時間の検索では、同行の職員の予定と重なる候補に「同行の職員と重なります」と表示します。候補からは外しません。
+- 職員で絞り込んだ訪問一覧の印刷・CSVは、同行する訪問も含むようになります。同行がいる訪問では、担当の欄に同行する職員の名前も出ます。職員で絞り込んだ地図にも、同行する訪問の地点が出ます。同行だけの地点は、ルートの準備の「残りNか所」と「次の未確認へ」には数えません。
+- 同行する職員には通知を送りません。
+- 1日の目安の件数、統計の「職員の負荷」の週の件数、職員を無効にする前の「今後の予定訪問」の件数には、同行の分も数えます。週40件の確認は、主の担当の分だけを数えます。
+- 同行がいる訪問は、ルート案で時刻を動かさず、担当なしの訪問の割当ての候補にも出しません。開始時刻が未定の訪問は、ルート案で時刻を決めず、理由を付けて対象から外します。その日の案は、訪問予定で開始時刻を入れるまで予定に反映できません。
+- 巡回の担当を、その巡回の訪問に同行している職員へ変える操作は受け付けず、該当する患者を示します。
+- 巡回と繰り返し予定から作る訪問には、同行を写しません。まとめての操作を取り消すと、同行も元に戻ります。同行だった職員が退職しているときは、その訪問を戻しません。
+- 同行の職員に資格を求めるかは、職種モジュールが訪問の種類ごとに宣言します。薬局モジュールは求めません。
+- 同行の追加と解除は変更履歴に残します。増えた表（visit_staff）はバックアップの件数の照合に含めます。
+- 根拠: #1188、mcs/homecare/core/homecare_visits.py、mcs/homecare/core/homecare_schedule.py、mcs/homecare/core/homecare_checks.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_route_candidates.py、mcs/homecare/core/homecare_constraints.py、mcs/homecare/core/homecare_rounds.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_outputs.py、mcs/homecare/core/homecare_visit_map.py、mcs/views/local_chat/visit_companions.js、mcs/views/local_chat/patient_visits.js、mcs/views/local_chat/schedule.js
+
+#### 複数の職種で使う共通の資格を追加
+
+- 共通の資格は、それを使う職種の機能が有効なときだけ職員の画面で選べる。
+- 職種の機能を無効にしても職員の資格は残り、画面には符号ではなく資格の名前を表示する。
+- 同じ名前の資格が2つになる職種の組み合わせは、起動時に拒む。
+- 画面へ渡す設定情報に、資格の表示名（qualification_labels）を加えた。
+- 根拠: mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/homecare.js
+
+#### 利用者ごとの工程（進み具合と期限）を職種モジュールが宣言できる仕組みを追加
+
+- 宣言にない状態への変更は拒みます。別の人が先に変えていたときも上書きせず、読み直しを求めます。
+- 宣言で資格を求めた状態へ変えるには、職員認証でのログインとその資格が要ります。起動の範囲外の患者の工程は、読取りも変更もできません。
+- 期限の営業日は、事業所に登録した休業日・祝日で数えます。登録を確認済みにしていない年が入るときは、その旨を表示します。
+- 月ごとの工程は、記録がなければ、期限を宣言した月の次の月末まで知らせ、患者の画面からその月の分を始められます。患者を登録した月より前の分は知らせません。
+- 変更の履歴は追記だけで残します。理由・メモは患者の履歴に残し、監査ログには写しません。
+- 宣言から外れた状態のまま残った記録は、進められないため、お知らせと予定チェックには出しません。患者の画面には残ります。
+- 増えた表（patient_workflows・patient_workflow_events）はバックアップの件数の照合に含めます。
+- 予定チェックで工程の項目を確認済みにするときは、訪問予定ではなく工程についての確認文を出します。
+- 根拠: #1190、mcs/homecare/core/homecare_workflows.py、mcs/homecare/core/homecare_workflow_routes.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/homecare_notices.py、mcs/homecare/core/homecare_checks.py、mcs/homecare/core/migrations/0070_patient_workflows.sql、mcs/views/local_chat/patient_workflows.js
+
+#### 記録の保存期間を設定で持ち、過ぎた記録を示す仕組みを追加
+
+- 期限は完結の日から数えて同じ月日までで、当日は期間内、翌日から「過ぎた」とします。2月29日に完結した記録は、うるう年でない年では2月28日が期限です。
+- 完結の日がない記録は「完結の日が登録されていません」と示し、期限を推測しません。期間が未設定の種類は表示しません。
+- 設定を変えても記録は消えません。既存の削除処理（録音・取り下げたファイル・再送用の応答）はこの設定を使いません。
+- 根拠: #1191、mcs/homecare/core/homecare_retention.py、mcs/homecare/core/homecare_retention_routes.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/patient_sheet.js
+
+#### 在宅ケアの機能別の経路を1か所で合流させる構成に整理
+
+- 経路の一覧・段階・患者の範囲の検査・画面へ返す符号の集合は、変更前と同じです。
+- 根拠: #1198、mcs/homecare/core/homecare_routes_extensions.py、mcs/homecare/core/homecare_transcript_routes.py、mcs/homecare/core/homecare_api.py
+
+#### 訪問前の連絡を訪問ごとに記録
+
+- 不在・留守電・折り返し待ちは、連絡の画面から1回押すと保存します。連絡がついたときは、この日時で確定、日時を変更、見送る、未定のままから選びます。日時の変更は警告を確かめてから、見送りは確認してから、訪問の予定も一緒に変えます。
+- 施設の巡回では、施設の連絡先への1回の連絡を予定中の全員に記録します。記録する画面に、前回の施設への連絡を表示します。1人でも記録できないときは、全員分を記録しません。日時の変更と見送りは訪問ごとに記録します。
+- 連絡した後に日付・時刻・担当が変わった訪問は、ルート案や振り直しによる変更も含めて「連絡後に変更あり」になります。お知らせを確認済みにしていても、日時を決めた後に担当だけが変わるとお知らせがもう一度出ます。
+- これまでの「時刻連絡済み」の表示は、相手や結果の記録がなければ「連絡済み（記録なし）」に変わります。患者情報、訪問予定、「今日」で同じ語を使います。巡回に残る別の日の訪問など、記録を読んでいない訪問の印は「時刻連絡済み」のままです。これまでに付けた印は消えません。
+- 患者の画面で訪問を編集するときの確認では、連絡済みの印を「時刻の連絡」の行に分けて表示します。
+- 「今日」に、今日と明日の訪問のうち連絡が確定していないものを表示します。20行を超える分は、残りの件数を付けた「続きを表示」で開きます。一覧から患者を開いて戻ると、同じ訪問の行に戻ります。この一覧に出ている訪問は、「今日」のお知らせの欄には重ねて出しません。一覧を読み込めないときと、入力中で読み直しを保留している間は、お知らせにも出します。「統計」の「未確認」の件数には、この一覧に出ている分も含め、その旨を表示します。ここかお知らせで連絡を記録すると、同じ画面のお知らせ、返事待ち、訪問の一覧も読み直します。入力中の一覧はそのまま残し、読み直しのボタンを出します。
+- 実施のときに選んだ理由は変更履歴に残ります。患者の画面の編集や巡回の一括実施では理由を聞きません。
+- 記録の取消しは理由を付けて「連絡の記録」から行い、巡回の連絡は全員分をまとめて取り消します。連絡で変えた日時や中止した訪問は元に戻りません。
+- 月の実績に、訪問ごとの連絡の記録の有無を表示します。記録がない訪問のうち、連絡が不要な種類と、集金や契約などの用件は「連絡不要」と表示します。CSVには選んだときだけ列を足します。月の締めの確認には影響しません。
+- 起動の範囲外の患者の訪問は、一覧にも出ず、記録もできません。範囲外の患者を含む巡回にも記録できません。
+- 増えた表（contact_log_visits）はバックアップの件数の照合に含めます。
+- 根拠: #1205、mcs/homecare/core/homecare_contacts.py、mcs/homecare/core/homecare_contact_routes.py、mcs/homecare/core/homecare_schedule.py、mcs/homecare/core/homecare_api.py、mcs/homecare/core/homecare_checks.py、mcs/homecare/core/homecare_notices.py、mcs/homecare/core/homecare_settings.py、mcs/homecare/core/homecare_monthly.py、mcs/homecare/core/migrations/0080_visit_contacts.sql、mcs/homecare/pharmacy/pharmacy_visit_run.py、mcs/views/local_chat/contacts.js、mcs/views/local_chat/visit_run.js、mcs/views/local_chat/today.js、mcs/views/local_chat/monthly_outputs.js、mcs/views/local_chat/patient_visits.js、mcs/views/local_chat/statistics.js
+
+#### ケアボードの締めの履歴・急な訪問・患者画面で、遅れて届いた結果を捨てる処理を共通化
+
+- 対象の画面が個別に持っていた読取りの番号をなくし、sectionRuntime を使います。
+- 締めの履歴、急な訪問の空き検索、アレルギー欄では、新しい読取りに置き換わった古い読取りを中断します。
+- 急な訪問の予定案は、読取りと画面に出ている案を分けて管理します。条件を変えた案を登録できない動作は変わりません。
+- 根拠: mcs/views/local_chat/office_status.js、mcs/views/local_chat/clinical.js、mcs/views/local_chat/coordination.js、mcs/views/local_chat/urgent.js
+
+#### 急な訪問と予定チェックの表示を修正
+
+- 保存を伴わない照会の失敗は、共通の送信処理で保存の失敗・結果不明と区別する。
+- 残薬の活用の確認だけでは、画面の未処理件数を読み直さない。
+- 根拠: mcs/views/local_chat/homecare.js、mcs/views/local_chat/urgent.js、mcs/views/local_chat/homecare.css
+
+#### 急な訪問の予定案から登録へ進めない問題を修正
+
+- 患者一覧（patients?directory=1）の応答に、予定案との照合に使う version を足しました。
+- 起動範囲の外の患者と、患者を選ぶ候補（choices=1）に返す項目は変わりません。
+- 根拠: #1575、mcs/homecare/core/homecare_records.py、mcs/homecare/core/homecare_api.py
+
+#### 確定した薬歴・報告書を確認できない訪問を一覧に出す
+
+- 同じ工程の訪問業務が取消以外で1件でもある訪問は、済みの業務も含めて重ねて出しません。オンライン服薬指導など進行の記録を持たない訪問は対象外です。
+- 根拠: mcs/homecare/pharmacy/pharmacy_visit_marks.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/views/local_chat/pharmacy_visit_tasks.js
+
+#### 訪問の進行を予定に表示し、進行中の訪問を経路の提案で動かさない
+
+- 提案とルートの試算は、進行の記録がある訪問の時刻を固定します。開始時刻がない場合は計算から外し、提案は開始時刻を入れるまで反映できません。
+- 提案を表示した後に出発や到着が記録されると、その提案は反映せず再計算を求めます。
+- 繰り返しの変更と終了、不在期間の一括取り消し、まとめた操作の取り消しでは、進行の記録がある訪問だけを残し、ほかの訪問を変えます。終了と取り消しの確認画面には、残す訪問を表示します。
+- 進行の記録がある訪問を含む巡回は、担当・時刻の変更と取り消しができません。訪問ごとの変更と取り消しは、これまでどおりできます。
+- 進行の記録がある担当未定の訪問は、提案の候補に出しません。担当は訪問予定で決めます。
+- 今日の訪問を実施として記録すると、同じ担当の次の訪問を表示し、訪問予定のその行へ移れます。
+- 訪問中の保存結果が届かなかったときは記録を読み直し、保存済みか未保存かを表示します。確かめられないときは、これまでどおり開き直しを求めます。
+- 出発や到着の保存中に訪問を閉じたときは、結果が届いてから訪問予定を読み直します。別の訪問を開いているときは、その訪問を閉じたときに読み直します。ほかの欄に入力しているときと確認画面を開いているときは自動で読み直さず（保存が止まった訪問を閉じたときも同じ）、訪問の「訪問予定を読み直す」を押すと読み直します。
+- 訪問を閉じた後に訪問予定を読み込めなかったときは、読み込めなかったことだけを表示します。その訪問が一覧にないとは表示しません。
+- 訪問で受け取った処方箋をすべて処方に結ぶと、訪問の「入力」の作業が済みになります。誤って記録した受取を取り消し、残りがすべて結ばれているときも同じです。結び付けを外したときと、済みになった後に新しい受取を記録したときは、「入力」を新しく作ります。中断中の作業は変えません。
+- 根拠: mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_route_suggestions.py、mcs/homecare/core/homecare_series.py、mcs/homecare/core/homecare_rounds.py、mcs/homecare/core/homecare_absences.py、mcs/homecare/core/homecare_visit_batches.py、mcs/homecare/pharmacy/pharmacy_episodes.py、mcs/homecare/pharmacy/pharmacy_receipts.py、mcs/views/local_chat/schedule.js、mcs/views/local_chat/visit_run.js
+
+#### 「今日」に、訪問・やること・完了の一覧を出す
+
+- 1つの一覧を読み込めないときは、その一覧だけに失敗と再試行を表示します。
+- 根拠: mcs/views/local_chat/today.js、mcs/views/local_chat/pharmacy_visit_tasks.js、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/core/homecare_visits.py
+
+#### 在宅台帳の経路に、閲覧の段と出力の宣言を加えました
+
+- 閲覧の経路の段は、すべて従来どおり、どの起動からも使える値です。
+- 出力の印は可否を変えません。出力できる条件は従来と同じです。
+- 根拠: #457、mcs/homecare/core/homecare_registry.py、mcs/homecare/core/homecare_api.py、mcs/homecare/pharmacy/pharmacy_api.py
+
+#### 今日の締めに、返事の記録がない連絡の件数と次の担当を表示
+
+- 対象は、不在・留守電・折り返し待ち・返事待ちのまま、返事か伝えたことの記録がない用件です。翌日以降の締めにも、次の担当と一緒に残ります。
+- 件数は確認画面を開いた時点のものです。締めの記録と履歴には保存せず、用件は「今日」の「連絡の返事待ち」に残ります。
+- 起動の範囲外の患者の連絡は数えません。確認画面に患者名・相手・メモは出しません。
+- 締めの対象の投稿、確認状況の件数、照合値、承認の手順は変わりません。連絡の記録を読めなくても締められます。
+- 根拠: #515、mcs/views/followup_queue.py、mcs/views/closing_view.py、mcs/ops/local_chat/local_chat_homecare.py、mcs/ops/local_chat/local_chat_closing.py、mcs/views/local_chat/today.js
+
+#### 保留になった部屋の受け入れと、投稿の記録がない部屋の整理
+
+- 取得が終わっていない部屋は「未取得」、投稿日時を確認できない部屋、起動の範囲外にもう一方の部屋がある部屋は、それぞれ件数を別に表示し、一覧に入れない。部屋の登録がないまま職員が別々に対応付けた部屋は組とみなさず、1室ずつ判断する。
+- 一度に変更できるのは100室まで。「すべて選ぶ」は、100室を超えるとき先頭から100室以内を選び、選んだ室数と全体の室数を示す。確認後に1室でも通知レベルが変わっていれば、どの部屋も変更しない。
+- 緊急または未判定の投稿、自事業所宛ての依頼、宛先が不明な依頼は、「まとめのみ」でもすぐに通知する。この動作は変更していない。
+- 受け入れは患者の登録、対応付け、担当、通知レベルの順に保存し、項目ごとに結果を表示する。途中で失敗しても、保存できた項目は残る。
+- 人の確認が必要な操作 ops.patient_notify_level_batch を追加した。
+- 根拠: #548、mcs/homecare/core/homecare_links.py、mcs/homecare/core/homecare_mcs_import.py、mcs/ops/commands/mcs_operations.py、mcs/ops/local_chat/local_chat_homecare.py、mcs/ops/local_chat/local_chat_requests.py、mcs/views/local_chat/link_intake.js
+
+#### 所要時間が未入力の訪問に使う時間を事業所で決められるようにしました
+
+- 使う順は、訪問ごとの所要時間、施設の設定、事業所の既定、60分の目安です。
+- 施設の時間は固定時間1回分に人数分を足します。固定時間と1人あたりの時間の片方だけでは使いません。
+- 所要時間を入力した訪問と未入力の訪問が同じ施設にあるときは、入力した時間を足し、残りの人を施設の設定で計算します。
+- 同じ患者の訪問が同じ停車に複数あるときは1人と数えます。未入力の訪問は、所要時間を入力した訪問か別の未入力の訪問があれば時間を足さず、訪問時間の確認をルートの内訳に表示します。
+- 予定案とルート候補で所要時間を省くか null で送ると、事業所の既定（未設定なら60分）で計算します。これまで null は受け付けませんでした。
+- 急な訪問の検索は、600分を超える所要時間を受け付けなくなりました。これまで上限はありませんでした。
+- 急な訪問とルート提案の画面では、所要時間の初期値が事業所の既定（未設定なら60分）になります。
+- 訪問の変更画面で空き時間を探すとき、日付を変えるなどして所要時間が検索前に決まらない場合は、検索後に分数と出所を表示します。
+- 空き時間・急な訪問・予定案・ルートの応答に、時間の出所を追加しました。
+- 根拠: #565、#1154、mcs/homecare/core/homecare_schedule.py、mcs/homecare/core/homecare_settings.py、mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_proposals.py
+
+#### MCSの投稿から入院・退院・退去の候補を作成
+
+- 家族の入院、否定、条件つき、過去の経過、カンファレンスの案内、施設の共有部屋、自事業所の職員と確認できる投稿からは候補を作らない。職員名簿を取得できていないときも、MCSにログインしている本人の投稿からは作らない。
+- 原文に年月日が書かれているときだけ日付を入れ、投稿日を入院日や最終日として扱わない。
+- 採用時に、患者、対象の記録と版、個人部屋の対応付け（その患者だけの部屋か）、投稿の内容が候補を作ったときと同じかを確かめる。違うときは記録しない。
+- 不採用にした候補は、同じ投稿から再び作らない。
+- 未取得の投稿や解析できていない投稿がある部屋は、候補なしとせず人数を表示する。
+- 退去・転居は抽出の対象を変えず、投稿の本文から、主語がないか「本人」で転出を終えたと書いた文だけを探す。施設への入居、居室の移動、病院や自宅（市営住宅などの住宅を含む）からの転出、行き先も転出元も書かれていない転居は対象にしない。施設へ移った報告は、施設から移ったことも書かれているときだけ対象にする。施設へ移った報告で、元の場所が集合住宅の名前にも使う「荘」「ハウス」のときは対象にしない。退去と行き先を別の文に分けた報告も対象にする。
+- 投稿からの入院・退院・退去の読取りは、閲覧範囲を制限した起動でも在宅台帳の書込みを待たせずに行い、保存の直前に範囲と台帳の状態を確かめ直す。
+- 根拠: mcs/homecare/core/homecare_absence_suggestions.py、mcs/homecare/core/homecare_suggestions.py、mcs/homecare/core/homecare_api.py、mcs/ops/local_chat/local_chat_homecare.py、mcs/views/local_chat/suggestions.js、mcs/views/local_chat/absences.js、mcs/views/local_chat/facility_residents.js
+
+#### 施設を開いた上部に窓口の電話番号を表示
+
+- 利用を終えた窓口は表示しません。電話番号を押すと発信できます。内線だけの登録は文字のまま表示します。
+- 根拠: #593、mcs/views/local_chat/facilities.js
+
+#### 患者一覧に直近の処方・次回処方の見込み・薬が切れる見込みを追加
+
+- 処方元が複数ある患者には、最も近い日付と「ほか n 件」を示します。薬剤師が次回処方の見込みを補正したときは、補正した日付を優先します。薬が切れる見込みは、補正した日付も含めて最も早い日付を先に示します。薬剤名と処方元名は一覧に出しません。
+- 左の一覧と幅の狭い画面では、見込み日を1つだけ表示します。「見込み日が近い順」では最も近い日付を表示し、「次の訪問より前」の印が別の日付に付いていれば、その日付も表示します。
+- 「次の訪問より前」の印は、「次の訪問より前に薬が切れる見込み」のお知らせを有効にしたときだけ付きます。お知らせの既定（無効）は変わりません。
+- 取り消した処方、休止や終了の患者、閲覧範囲外の患者には見込み日を付けません。見込み日を読み取れないときは、その旨を一覧に表示し、「日付なし」とは数えません。
+- 根拠: #625、mcs/homecare/core/homecare_outlook.py、mcs/homecare/pharmacy/pharmacy_outlook.py、mcs/views/patient_directory.py、mcs/ops/mcs_local_chat.py、mcs/views/local_chat/homecare.js
+
+#### 処方と訪問のお知らせ3種類を、設定で有効にできるように追加
+
+- 見込み日を過ぎたお知らせは、処方元ごとに猶予の翌日から14日間出します。それより長く記録がない患者は、お知らせではなく「処方の記録が止まっている」の人数で示します。
+- 処方箋の受け取りを記録し、処方が未入力の患者は「処方箋を受け取り、処方が未入力」の人数で示し、見込み日を過ぎたお知らせには出しません。会計や取込の有無では判定しません。処方を入力したあとも、受け取りの記録を処方に結ぶか取り消すまでは未入力として数え、次の見込み日を過ぎてもお知らせが出ないことがあります。
+- 処方のあとの訪問の予定がない患者は、同じ患者の「次の訪問が決まっていない」と1件にまとめ、その行から訪問を予定できます。規則が無効のときと、読み取りに失敗したときは、これまでどおり「次の訪問が決まっていない」を出します。
+- 取り消した処方・臨時の処方・休止や終了の患者・施設の入居者は対象外です。施設の入居者は人数を示します。
+- 人数の一覧から患者を開いて「今日に戻る」を押すと、開いた人数の一覧と患者の行へ戻ります。
+- 確認の記録は処方ごとに残るので、理由だけで確認済みにしても、次の処方の見込み日を過ぎれば新しいお知らせが出ます。
+- 根拠: #627、mcs/homecare/pharmacy/pharmacy_notices.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_settings.py、mcs/homecare/core/homecare_notices.py、mcs/views/local_chat/today.js
+
+#### 患者ごとの月のカレンダーと、見込み日を直す画面を追加
+
+- 印は字と形で区別します。同じ日の印は種類ごとにまとめ、内容は下の一覧に文字で出します。
+- 見込み日を直す・取り消す操作は、資格のある薬剤師がログインしているときだけ出ます。理由の入力と履歴の記録はこれまでと同じです。
+- 表示した後に処方や補正が変わっていたときは保存せず、入力を残して読み直しを求めます。
+- 処方元が複数あるときは、もとにする処方を選びます。直した日と元の計算日は、カレンダーに並べて出します。
+- supply.adjust は expected_basis_version、supply.clear は expected_version が必須になりました。
+- 表示中の月は画面のアドレスにだけ残し、端末には保存しません。1回に読む期間は最大93日です。
+- 根拠: #628、mcs/homecare/core/homecare_marks_routes.py、mcs/homecare/pharmacy/pharmacy_supply.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_outlook.py、mcs/homecare/pharmacy/pharmacy_api.py、mcs/views/local_chat/month_calendar.js、mcs/views/local_chat/pharmacy_previsit.js
+
+#### 候補の採用・不採用の件数を管理者が読取りAPIで取得可能に
+
+- 既存の inference-purposes の詳細（details=1）に suggestions を足しました。患者の範囲を限定した起動や、管理者以外の職員には返しません。
+- 件数には、決定済みのものを含むすべての候補を数えます。職員が手動で出した候補は、種類の文字列を返さず manual にまとめます。
+- 推論の用途が登録されていない構成でも、候補の件数は返します。
+- 根拠: mcs/homecare/core/homecare_inference_runs.py
+
+#### 訪問で確かめた残りの日数から、見込み日の候補を出す
+
+- 残薬なし（0日）と、確かめていない状態を分けて保存します。同じ訪問・処方元の記録は1件で、保存し直すと置き換わります。
+- 薬剤師以外の職員も保存できます。計算に使うのは、実施済みの訪問で薬剤師が確認した最新の1件だけです。同じ処方元の新しい処方が入ると使われなくなります。
+- 訪問日の分を含むか、数えた薬が前の薬だけか手元の全部かで計算を分け、処方の日数を二重に足しません。
+- 頓用・外用・注射、服用開始日か日数が未入力の薬、間隔指定のある薬は計算から外し、理由を表示します。錠数から日数への換算はしません。
+- 計算から外した薬でも、処方から計算した日が先に来るときは、薬が切れる見込みを残薬から出しません。
+- 確定は既存の見込み日の補正で行います。元にした残りの日数の記録番号と版を補正に、訪問も含めて監査に残します。
+- 確定した後に残りの日数を数え直したり取り下げたりしても、補正の日付は自動では変わりません。残薬からの日付が補正と違うときは両方を並べて表示します。改めるときは、補正を取り消してから確定します。
+- 根拠: #638、mcs/homecare/pharmacy/pharmacy_supply_observations.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/homecare/pharmacy/pharmacy_supply.py、mcs/homecare/pharmacy/migrations/0051_supply_adjustment_observations.sql、mcs/views/local_chat/pharmacy_previsit.js
+
+#### 患者のタグと、利用の開始日・終了日を追加
+
+- タグの一覧は管理者が「事業所」の「設定」で変えます。最初は「鍵・入り方」「家族への連絡」「薬の渡し方・置き場所」「集金・支払い」の4つで、「鍵・入り方」は訪問票だけに出ます。
+- タグの名前は12字までです。出す範囲は追加した後に変えられません。無効にしたタグは新しく付けられず、付けてある患者には残ります。残ったタグも5個の上限に数えます。
+- 「訪問先は個別に確認」と表示される予定（集金のみ（ご逝去後））には、タグを出しません。
+- タグを付け外しできるのは、記録を書ける職員です。ほかの人が先に変えていたときは保存せず、読み直しを求めます。付け外しの履歴は残り、監査ログにはタグの番号だけを書きます。
+- 起動の範囲外の患者のタグは、読取りも変更もできません。
+- 文書の下書きや訪問メモの整理のためにAIへ渡す材料には、タグを含めません。
+- 終了日は開始日より前にできません。開始日が空欄のときは、初回の訪問日より前にできません。初回の訪問日は表示するだけで、台帳には書き込みません。
+- 増えた表（tags・patient_tags）はバックアップの件数の照合に含めます。
+- 根拠: #645、mcs/homecare/core/homecare_tags.py、mcs/homecare/core/homecare_tag_routes.py、mcs/homecare/core/homecare_records.py、mcs/homecare/core/homecare_api.py、mcs/views/patient_directory.py、mcs/views/local_chat/patient_tags.js
+
+#### 連絡した事実の記録と、相手に伝える文面を追加
+
+- お知らせに「連絡する」、患者の画面に「連絡の記録」が出ます。訪問の日時を伝えた連絡は訪問から記録するため、ここの用件の選択肢には出ません。連絡を記録しても、お知らせ・照会・訪問の状態は変わりません。
+- 日がたっただけでは閉じません。お知らせを出す日数が過ぎたときや、お知らせの設定（有効・無効、期限や猶予の日数、連絡が不要な種類）を変えたとき、薬局のお知らせに置き換わったとき、有効な職種の数が変わったときも残ります。
+- お知らせが消えて終わった用件は、同じお知らせが後で再び出ても戻りません。そのお知らせに、返事の記録がないまま終わった前の連絡が出ます。お知らせが消えた後に続きを記録した用件は、返事か伝えたことを記録するまで残ります。
+- 選べる相手は、患者本人、キーパーソン、入居中の施設の連絡先、いま結んでいる関係機関の担当者だけです。投稿の中の番号は使いません。
+- 薬の名前や提案の内容は、区分が医療機関の関係機関の担当者に伝える文面にだけ入ります。ほかの相手への文面に入るのは名前と日時だけで、記録のメモはどの文面にも入りません。
+- 提案・照会の実施を記録するときに相手を選ぶと、連絡の記録も同時に1件残ります。相手を選んだときは、実施日時に先の日時を使えません。回答を記録するか、提案・照会を取り下げると、その用件は閉じます。取り下げたときは、返事があったとは記録しません。
+- 記録は追記だけです。取り消せるのは用件の最後の記録だけで、理由を付けた取消しの記録を足します。文面を作った日時と相手は出力履歴に残り、文面とメモは監査ログに写しません。
+- 起動の範囲外の患者は、読取りも記録もできません。
+- 増えた表（contact_logs）はバックアップの件数の照合に含めます。
+- 根拠: #655、#1205、mcs/homecare/core/homecare_contacts.py、mcs/homecare/core/homecare_contact_texts.py、mcs/homecare/core/homecare_contact_routes.py、mcs/homecare/core/homecare_modules.py、mcs/homecare/core/migrations/0075_contact_logs.sql、mcs/homecare/pharmacy/pharmacy_api.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/views/local_chat/contacts.js、mcs/views/local_chat/today.js、mcs/views/local_chat/pharmacy_inquiries.js
+
+#### アレルギー・副作用歴の表示の判定を1か所にまとめる
+
+- 3か所の画面で別々に持っていた判定を1つの関数にまとめました。
+- 根拠: mcs/views/local_chat/clinical.js、mcs/views/local_chat/patient_profile.js
+
+#### 「やること」の並び順を職種に合わせる
+
+- 職員の資格の登録で並び順を決めます。操作する職員を切り替えると並びも変わります。
+- 根拠: mcs/views/local_chat/pharmacy_visit_tasks.js
+
+#### FileVaultをオンにしない場合の代わりの対策を、診断から案内する
+
+- 案内を足すのは、FileVaultがオフと確認できたときだけです。状態が不明・確認できないときの文は変わりません。
+- 根拠: mcs/ops/diagnostics/environment_diagnostics.py
+
+#### 訪問前の確認を1か所にまとめて表示
+
+- 先頭に、患者、今回の訪問、比較の起点、MCSの記録の時点、台帳の読取り時刻を表示します。実績の時刻がない訪問では、予定時刻か当日0時を起点にしたことも示します。
+- 用件が配薬だけの訪問も、これまでどおり実施済みなら比較の起点になります。起点の訪問の種別を表示します。
+- 変化、連絡、シグナル、処方の違い、残薬、申し送りに、表示している範囲と全体の件数を「1〜5件目 / 6件」の形で表示します。
+- 連絡は、前回の訪問より後の依頼、前からの依頼、投稿日時が未確認の依頼に分けて表示します。
+- MCSの記録と台帳は別々に読み込みます。片方を読めないときは、その欄にだけ未確認と再読込のボタンを表示します。ページを送った後や続きを読めなかった後も、キーボードの操作位置はその欄に残ります。
+- 投稿を開く直前に担当範囲を確かめ直します。続けて同じ患者の患者情報に戻ると、開いていた欄と投稿の位置に戻ります。別の画面や別の患者を開いたときは戻りません。連携先の部屋、担当範囲、起点の訪問が変わったときは、前の内容を残さずに読み直します。
+- 根拠: mcs/views/local_chat/patient_sheet.js、mcs/views/local_chat/pharmacy_previsit.js、mcs/views/patient_brief.py、mcs/notify/notify_views.py、mcs/homecare/core/homecare_api.py
+
+#### 患者の状態を項目ごとに時点・対象者・根拠つきで確認できる画面を追加
+
+- 項目は、服薬、食事・水分、排泄、痛み、睡眠、移動・転倒、介助、本人と家族の希望など。記録ごとに伝聞か引用かも示す。
+- 状態には「終了を確認」もある。
+- 「先週の記録では」のような引用や、「本日は全量、先週は半量」のように今日と以前の時点が並ぶ記録は「時点不明」とし、原文をそのまま示す。
+- 後の日に、時点や関係を決められない記録が届くと、それより古い記録は「最終報告」「継続を確認」「終了を確認」と示さず「関係未確認」にする。家族など別の人の記録と分かるものでは、本人の状態を変えない。
+- 食事や排泄など、薬や症状の名前がない記録は、日付の分かるものが複数あると「関係未確認」になる。
+- 公開済みの患者コンテキストの根拠から表示のたびに計算し、結果は保存しない。LLMは呼び出さない。
+- 編集・削除された投稿の記録と、訂正・撤回された記録は除き、件数を示す。
+- だれの希望かが書かれていない希望は「本人の希望」に入れず、「希望（だれの希望か未確認）」に示す。
+- 記録がない項目は「記載が見つからない項目」、解析が終わっていないときは「記載の有無が未確認の項目」として示す。
+- 既存の抽出で属性がない値（摂取量、睡眠時間など）は推定せず、原文の引用で示す。
+- 根拠: #928、mcs/patients/patient_state_items.py、mcs/views/patient_brief.py、mcs/views/patient_context_view.py、mcs/views/local_chat_view.py、mcs/views/patient_channel_view.py、mcs/views/local_chat_vocabulary.py、mcs/views/local_chat/panels.js
+
+#### 状態を変える操作の表示をサーバーの規則にそろえる
+
+- 資格・請求や入金の記録・患者の範囲の検査は、これまでどおりサーバーが行います。
+- 状態の規則を返さない旧サーバーにつながった画面では、操作と表示名は従来のままです。
+- 「終了」の状態の計画には、サーバーが受け付けない「見直す」を出しません。この状態にする操作はまだありません。
+- 根拠: #934、#943、mcs/homecare/core/homecare_states.py、mcs/homecare/core/homecare_modules.py、mcs/views/local_chat/state_actions.js
+
+#### 予定の制約の判定を1か所にまとめました
+
+- 必須違反・希望との違い・判定できない点を固定コードで分けて返す homecare_constraints.py を追加しました。
+- 台帳・地図・画面・職種には依存しません。
+- 根拠: #938、mcs/homecare/core/homecare_constraints.py、mcs/homecare/core/homecare_proposals.py、mcs/homecare/core/homecare_local_route.py、mcs/homecare/core/homecare_route_candidates.py、mcs/homecare/core/homecare_schedule.py
+
+#### 添付が届き続けても最近動きのある患者の資料を定期的に確認
+
+- 最初に確認した候補の処理が始まらない場合だけ、次の候補を調べる。
+- クラウド解析の処理順、再試行の条件、結果の採用条件は変わらない。
+- 根拠: mcs/extract/attachment_ocr.py、mcs/extract/attachment_inference.py
+
+#### 再読込後の操作位置と、出力の表示・一覧の余白を直す
+
+- 再読込に続けて失敗したときは、新しい「もう一度読み込む」へ操作位置を移します。読み込んでいる間にほかの場所へ移ったときは動かしません。画面全体を描き直す再読込は、これまでどおりです。
+- 印刷の結果を受け取れなかったときは「サーバーの応答を確かめられず、出力を確認できませんでした。」と表示します。CSVの出力と同じ文です。
+- 今日のお知らせで、確認のボタンと次の見出しの罫線の間を空けました。訪問業務の一覧で、件名と担当の間を空けました。
+- 根拠: mcs/views/local_chat/ui_kit.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/staff.js、mcs/views/local_chat/homecare.css
+
+#### 保存に失敗したときに、入力した理由・メモを残す
+
+- 残すのは、同じ操作者が同じ対象に同じ操作をするときの理由・メモだけです。選択・日付・確認の印は毎回入れ直します。画面を読み直すと消え、端末には保存しません。
+- 保存の結果が分からないときと、別の人が先に変えていたときは、これまでどおり読み直しを求めます。
+- 保存に失敗して操作位置が画面の先頭へ外れたときは、失敗の説明へ移します。ほかの場所へ移っていたときは動かしません。
+- 「他の事業所の訪問」を読み込んでいる間、その旨を表示します。
+- 根拠: mcs/views/local_chat/homecare.js、mcs/views/local_chat/coordination.js、mcs/views/local_chat/staff.js
+
+#### 連絡の返事待ちから元の行へ戻れるようにし、退去の候補と訪問前の確認の誤解を招く表示を直す
+
+- 施設から施設へ移った報告は、離れた施設の名前が、患者の入居先の登録名と同じときだけ退去の候補を作ります。「施設」とだけ書かれたときなど、どちらの入居か決められないときは候補を作りません。以前は候補を作っていた書き方の一部が対象外になります。
+- 採用時の検査（患者、記録の版、部屋の対応、投稿の内容）は変えていません。候補の一覧を開くとき、保存済みの投稿が編集されたか、今も読めるかを照合します。MCSへの通信と既読化は増えません。
+- 返事待ちの担当は、締めの確認画面と同じく、同姓同名なら職員IDを付け、担当がなければ「担当未定」と表示します。
+- 患者の範囲を絞って締めるとき、返事の記録がない連絡は範囲を「全体」にすると見られることを確認画面に書きます。
+- 訪問前の確認で複数ページある欄は「9〜11件目 / 11件」の形で範囲を表示します。続きを読めないときも欄の見出しを残します。残薬の記録は重複を除いて数えます。未保存の入力を残して投稿を開くのをやめたときは、戻り位置を残しません。
+- 受け取った文書の種類を変えても、期間の前後逆や入力途中の日付の誤りは表示を残します。
+- 確認画面を閉じたとき、登録・新しい版の保存後、連絡の取消し後に、キーボードの操作位置が画面の先頭へ外れないようにします。ほかの場所へ移っていたときは動かしません。
+- 連絡の文面の欄は、対応するブラウザーで文面の長さに合わせて広がります。お知らせの行にボタンが3つあるときは、内容の下に横に並べます。
+- 根拠: #568、#655、#927、mcs/homecare/core/homecare_absence_suggestions.py、mcs/homecare/core/homecare_suggestions.py、mcs/homecare/core/homecare_api.py、mcs/ops/local_chat/local_chat_homecare.py、mcs/views/local_chat/contacts.js、mcs/views/local_chat/today.js、mcs/views/local_chat/patient_sheet.js、mcs/views/local_chat/homecare.js
+
+#### 読み直した後の操作位置と、訪問前の1枚の読取り失敗の案内を直す
+
+- 読み直した後の操作位置は、読み直した欄に残します。読み直す間にほかの場所へ移っていたときは動かしません。
+- 伝達や相手の確認を保存する前に内容が変わっていたときは、操作位置を「読み直す」のボタンへ移します。
+- 根拠: mcs/views/local_chat/pharmacy_previsit.js、mcs/views/local_chat/record_forms.js、mcs/views/local_chat/communications.js
+
+#### 「訪問を始める」で実施を記録した直後に、元の訪問の表示も実施に変える
+
+- カードの表示だけを直すので、ほかの場所で入力中の内容は残ります。実施にした訪問のカードからは「変更」のボタンが消えます。
+- 患者の訪問一覧では、上の「次の訪問」と、その行の「印」も実施後の内容に変わります。読み直せないときは、確認できなかったことを示します。
+- 患者の訪問一覧で開いたままの編集欄は、保存前の内容のままです。続けて直すときは「訪問を始める」の画面を閉じ、一覧を読み直してください。
+- ほかの場所で入力中のために読み直しを保留したときは、実施にした訪問の「訪問を始める」が「訪問予定を読み直す」に変わります。
+- その日の件数と時間表は、これまでどおり「訪問を始める」の画面を閉じたときに読み直します。
+- 実施の記録に必要な資格、確認、保存の内容は変わりません。
+- 根拠: mcs/views/local_chat/visit_run.js、mcs/views/local_chat/schedule.js、mcs/views/local_chat/patient_visits.js
+
+#### MCSの定型投稿の取込みを職種共通の部品に分離
+
+- 取込む投稿の種類、患者への反映、監査の記録、保存済みの表は変わりません。
+- 根拠: mcs/homecare/core/homecare_post_imports.py、mcs/homecare/pharmacy/pharmacy_cooperation_import.py
+
+#### 取り消した台帳の推論を起動前に停止
+
+- 職員と患者の閲覧範囲、資料とその版を照合します。依頼の受付記録と日ごとの上限は維持します。
+- 根拠: mcs/homecare/core/homecare_inference.py、mcs/homecare/core/homecare_inference_runs.py、docs/specs/homecare-local-inference.md
+
+#### 訪問先での読込みを減らし、通信が途切れたときも選んだ順に戻れるように
+
+- 台帳で薬局の訪問記録の「下書きを編集」を開き、「選択肢を表示」を押すと、訪問と下書きを照合して現地と同じ選択肢を表示します。入力中の内容があれば、先に下書きを保存してください。「前回と同じ」を使えるのは服用、保管、支援の3項目です。前回の自由記述は写しません。
+- 患者シートで「直近の投稿」を開くと、原則として表示する3件だけを取得します。投稿時刻が不明な場合など、並び順を確かめる必要があるときは、従来どおり最大50件を照合します。通常のタイムラインの表示は変わりません。
+- 「訪問前の1枚」で「元の訪問記録を見る」を選ぶと、対象の記録だけを取得します。訂正などで内容が変わっていたら、最新の記録を確認してください。
+- 報告書の短縮案は、推論を始める直前にも取り消されていないか確かめます。すでに始まった推論は最後まで動くことがありますが、取り消した後は結果を使いません。
+- 出発や到着を記録するときは、その日の往診先の名前をまとめて読み込みます。同行の変更を保存する前の照合と、履歴の記録はこれまでどおりです。
+- チャットを最初に開いたときに通信が途切れても、画面を隠している間や職員端末がオフラインの間は、投稿の取得を繰り返しません。画面や接続が戻ると、もう一度取得します。
+- 報告書の短縮案を作成している間に画面を隠すと、結果の確認と表示を一時停止します。画面に戻ると、同じ依頼の結果を確認します。推論は続きます。中止の方法と処理の上限は変わりません。
+- 画面幅が700px以上のときは、「薬局の確認」の「未入力の処方箋」で「処方を入力」を押すと、新しい処方の入力欄が開きます。受取の医療機関や処方医を原本と照合し、「医療機関・処方医を空欄に入れる」を押してください。受取の内容が変わった場合や、入力済みの医療機関や処方医と違う場合、診療科を入力した場合は写しません。処方日と受付日時は変わりません。処方を登録した後、受取と処方を結ぶ操作は別に行います。
+- 「訪問の順に開く」から予定に移ると、選んだ訪問が開きます。移動前に確認する予定もその訪問に絞ります。チャットの部屋を探すときは、患者と部屋の対応だけを取得します。一覧の閲覧記録には、画面に返した部屋だけを残します。
+- 「元の発言」を押したときに録音や文字起こしの版が一致しなければ、録音の一覧を一度更新します。それでも発言を確認できないときは、画面に案内を表示します。
+- 薬局の「現地」では、患者の全履歴の代わりに対象の訪問記録と処方の違いを読みます。準備画面や患者の履歴で見られる内容は変わりません。録音の一覧は同じ訪問の下書きでも使います。
+- 訪問記録の入力欄を離れている間は、会話やメモから作成中の下書きの結果を入力欄に反映しません。欄に戻ると同じ依頼を確認します。ほかの端末でも使える推論は画面を離れても続きます。中止するには「やめる」を押してください。録音の同意、推論の上限、保存と確定の条件は変わりません。
+- 根拠: mcs/views/local_chat/chat.js、mcs/views/local_chat/pharmacy_conversation.js、mcs/homecare/pharmacy/pharmacy_api.py、mcs/views/local_chat/visit_transcript.js、mcs/views/patient_directory.py、mcs/homecare/core/homecare_visits.py、mcs/views/local_chat/pharmacy_editor.js、mcs/homecare/pharmacy/pharmacy_receipts.py、mcs/homecare/pharmacy/pharmacy_visit_run.py、mcs/views/local_chat/document_editor.js、mcs/views/local_chat/app.js、mcs/homecare/core/homecare_inference_runs.py、mcs/views/local_chat_view.py、mcs/views/local_chat/pharmacy_previsit.js、mcs/views/local_chat/pharmacy_records.js
+
+#### 測定値のページを切り替えたときの再読み込みを削減
+
+- 稼働中の台帳を読むときや、読み取りを記録する場合、処理の中断を確認しながら読む場合は、毎回読み直します。
+- 再利用する測定値は保存時と返却時に複製し、表示用の項目名を加えても次の表示に影響しないようにしました。
+- 根拠: mcs/views/local_chat_view.py、tests/views/test_measurements_panel_reuse.py
+
+#### 別の処方元の薬が先に切れる患者を、訪問の候補と休日準備で見落とす問題を修正
+
+- 補正した処方元のほかに日数や終了日が未入力の薬があるときは、訪問の候補で「要確認」に出ます。
+- 「休日準備」は患者ごとに1行のままで、期間内で最も早い見込み日を示します。
+- 直近の処方が外用だけなどで見込み日を計算できない患者も、別の処方元の見込み日があれば、その日付で候補と「休日準備」に出します。「要確認」と「見込み日を計算できない患者」にも引き続き名前を出します。
+- 「訪問前の1枚」では、別の処方元の薬が先に切れる可能性があるとき、その日付と処方元を「先に切れる可能性」として示します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_visit_candidates.py、mcs/homecare/pharmacy/pharmacy_holiday_prep.py、mcs/homecare/pharmacy/pharmacy_expected.py、mcs/views/local_chat/pharmacy_previsit.js
+
+#### 「訪問前の確認」に遅れて届いた応答を画面の表示時点に使わないよう修正
+
+- 応答の患者と部屋が、読み込みを始めたときの患者と部屋に一致することを確かめてから採用します。「対応・確認が要る投稿」と同じ照合です。
+- 画面に出さない欄に別の部屋の投稿が混ざった応答も、全体を「確認できませんでした」にします。既読化、通知の条件は変わりません。
+- 根拠: mcs/views/local_chat/patient_sheet.js
+
+#### 画面と設定の名前を、実際の内容にそろえる
+
+- 在宅協力の画面のボタンを「MCSの対応付けを確認」に、患者一覧に患者を表示できないときのボタンを「MCSの対応付け」にそろえた。
+- 保持日数の対象は、取り下げた患者ファイルの中身だけである。取り下げていない同じ中身のファイルがある間は消さない。印刷・CSVの出力はこの設定の対象ではない。
+- 移行ファイルの検査の案内文と、旧版からの意味解析の移行を止める処理の説明を、実際の動作に合わせた。動作は変わらない。
+- 根拠: mcs/views/local_chat/link_intake.js、mcs/views/local_chat/homecare.js、mcs/views/local_chat/pharmacy_cooperation.js、mcs/homecare/core/homecare_settings.py、mcs/homecare/core/homecare_schema_contract.py、mcs/semantic/semantic_conversion.py
+
+#### 検索索引の作成中もスナップショットの検証時間を見直すよう修正
+
+- ディスクにまだ反映されていない分も含めて、SQLiteのページ数とページサイズから容量を求めます。索引作成の上限は従来どおり30秒です。
+- 根拠: mcs/core/search_text_index.py、mcs/core/snapshots.py、tests/views/test_search_all_index.py
+
+#### MCS単独で使うSlack SDKを3.53.0に更新
+
+- 再導入後、更新前のPython実行環境を退避していない場合は、自動で旧版に戻せません。
+- 根拠: deployment/requirements-standalone.txt、deployment/requirements-standalone.lock
+
+#### 患者ごとに連携先の変化を調べ、担当者と電話番号を別々に確認
+
+- 氏名の出典は投稿です。登録と比べるのは、同じ部屋で送信者IDと種類が一致する投稿です。別の部屋の投稿は同じ患者と相手であることを職員が確かめて出典に追加します。投稿時の情報は現在と異なる場合があります。
+- 担当の継続、登録の更新、兼務先の追加、紐付けの終了を職員が確認して記録します。チームでの保留と自分だけの後回しを分け、次回訪問日までの再確認日を指定できます。登録の更新や終了にはすべての出典の閲覧権限が必要です。連携先の登録を終了しても関係機関と電話番号は残ります。電話の紐付けを外したときや、部屋をつなぎ直したとき、別の職員が番号を変えたときは、発信前に再確認を促します。名簿の取得を停止して再開しても、以前の名簿や電話の確認結果は引き継ぎません。
+- 同じ代表番号を複数の担当者に紐付けている場合は、1人の紐付けを外した後に、ほかの担当者の番号も確かめ直してください。「関係機関」で注意の出ていない番号を選ぶと、台帳の最新の記録と照合します。電話をかけるには「表示中の番号に電話」を選んでください。照合中や通信が途切れたときも、表示中の番号に発信できます。
+- 名簿の取得を有効にすると、従来どおり個人の部屋ごとに前回の試行から24時間以上あけて取得します。氏名や電話番号は日次取得で保存しません。管理者は24時間未満と48時間未満の取得率や繰越を確認できます。
+- 名簿の取得範囲と通信回数・時間の上限は変わりません。患者情報や訪問準備で未確認の件数を集計するときは、電話番号や確認者の氏名を読み込みません。連携先の確認にLLMは使いません。通知、既読化、クラウド予算、承認の条件は変わりません。
+- 根拠: mcs/homecare/core/homecare_team_view.py、mcs/homecare/core/homecare_team_review.py、mcs/core/ledger/member_observations.py、mcs/views/local_chat/professional_review.js、docs/guides/manual/patients.md、docs/guides/LOCAL_CHAT.md
+
+#### 更新後に照合できなかった設定を復旧報告に記録
+
+- data/recovery_report.json の detail に、提供元設定の移行を確認できない場合は provider_settings_migration_unverified、導入設定を照合できない場合は install_options_unverified を記録します。
+- 設定値や読み取りエラーの原文は報告に含めません。更新の確定を保留し、自動で巻き戻したり、完了を通知したりしません。
+- 根拠: mcs/ops/update/update_apply.py、docs/guides/UPGRADE_AGENT.md
+
+#### 訪問中の記録を項目の一覧にし、入力を下書きとして自動で保存
+
+- 文の入力は、入力が止まってから約1.5秒後に保存します。欄を離れたとき、選択肢を押したとき、項目を閉じたとき、次の段へ進むとき、画面を移るとき、訪問を閉じるとき、実施を記録するときは、その場で保存します。日本語の変換中の文字は保存しません。
+- 見出しの下に「下書き保存済み」と時刻を表示し、一覧を下へ送っても見える位置に残します。保存できなかったときは理由と「もう一度保存」を表示し、入力は残します。
+- 応答が返らなかったときは、同じ入力を送り直す前に台帳の記録を読みます。保存されていれば続け、保存されていなければ「もう一度保存」を表示します。圏外などで台帳も読めないときは、入力欄を止めずに「保存できたか確かめる」を表示し、確かめるまで次の保存を送りません。台帳の記録が保存した内容と一致しないときと、記録がほかで変わっていたときは、入力欄を止めて「画面を読み直す」を表示します。
+- 保存の応答を待っている間に画面を移ろうとしたときは、最長で約3秒待ち、それでも返らなければ、これまでと同じ「保存結果を確認しています」の確認に進みます。
+- 残薬を記入したまま「残薬なしを確認」に印を付けた場合は、これまでどおり保存しません。操作者が途中で変わった場合も保存しません。
+- 「メモを項目に分ける」「会話から下書きを作る」の候補を欄に入れると、その文と元の依頼の番号を同じ保存で記録します。採用・修正・不採用の集計は、これまでは「下書きを保存」を押した時点、訪問中はこの最初の自動保存の時点の内容で数えます。
+- 候補や処方の違いを、閉じている項目の欄に入れたときは、その項目を開きます。
+- 薬ごとに残薬を数える欄は、「残薬・残薬の調整の要否」の項目の中に移しました。数量の保存は、これまでどおり薬ごとに行います。
+- 訪問の準備の段にだけ出ていたアレルギーの表示は、見出しの下の表示に統合しました。確認の記録がない場合は「確認の記録なし」と表示します。
+- 実画面は、合成データだけの事業所でまちそい全体を起動し、Chromeの幅320px・390px・1440pxで変更前後を比べました。選択肢を押した保存、文の入力後の保存、読み直し後の表示も同じ画面で確かめました。実機のSafari、読み上げ、圏外での動きの実機確認は未確認です。
+- 根拠: mcs/views/local_chat/pharmacy_record_checklist.js、mcs/views/local_chat/visit_run.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/record_forms.js、mcs/views/local_chat/pharmacy_conversation.js
+
+#### 訪問の画面を「行く前」「訪問中」「終えたら」の3段に。残薬の数は自動で保存
+
+- 段の名前は、すべての訪問で「行く前」「訪問中」「終えたら」です。これまでの「準備・出発」「同行」「現地」「処方箋」「後工程」と「準備」「現地」「後工程」を置き換えます。出発か到着を記録した訪問は「訪問中」から再開します。「訪問中」から次へ進むボタンは「訪問を終える」です。
+- 「往診への同行」と「処方箋の受け取り」の見出しには「未記録」か記録した内容が出ます。「足りない記録」の項目を押すと「訪問中」に戻り、該当する見出しが開きます。同行と受け取りが足りないまま実施を記録できない点は変わりません。
+- 「処方箋の受け取り」の入力欄は、見出しを開いたときに作ります。受取日時の初めの値は開いた時刻です。同行を記録した後は、まだ入力していなければ、その医師・医療機関で作り直します。
+- 訪問記録の下書きの中で数える残薬は、入力が止まってから約1.5秒後、次の段へ進むとき、画面を閉じるときに保存します。「＋」「−」を続けて押した場合は、最後の数を1回保存します。確認の画面は出ません。単位が空欄の数は保存せず、理由を表示します。保存できなかった数があるうちは、これまでどおり次の段へ進めません。
+- 残薬の数を保存している間も、数え続けられます。保存の応答が返らなかったときは、送り直す前に台帳の記録を読みます。圏外で読めないときは入力を残し、「保存できたか確かめる」を表示します。保存できなかったときは理由と「もう一度保存」を表示します。保存した数は、この画面では空欄（未確認）に戻せません。記録を取り消すときは、これまでどおり患者の「処方」の「残薬」で取り消します。
+- 訪問全体の「残薬なし」は、下書きの「残薬なしを確認」の印で記録します。下書きの中の「残薬なし」のボタンは出しません。その訪問の確認結果を患者の「処方」の画面で別に記録してある場合だけ、これまでのボタンが出ます。患者の「処方」の画面での残薬の記録は、これまでどおり保存ボタンと確認の画面があります。
+- 「実際の開始」に入るのは、訪問日と同じ日に記録した到着の時刻です。別の日の到着、すでに時刻を入れてある場合、ほかの項目を入力した後は入れません。入った時刻は直せて、実施を記録する前の確認画面に表示されます。「実際の終了」は自動では入りません。
+- 左右に並ぶのは、訪問の画面の入力欄の幅が広いときだけです。スマートフォンでは、これまでと同じ縦1列で、確かめる内容、訪問記録の下書き、処方箋の受け取りと提案の順に並びます。
+- 実画面は、合成データだけの事業所でまちそい全体を起動し、Chromeの幅320px・390px・1440pxで確かめました。出発と到着の記録、残薬の数の自動保存と台帳への反映、実際の開始への入力、未保存の確認が出ないことを同じ画面で確かめました。実機のSafari、読み上げは未確認です。
+- 根拠: mcs/views/local_chat/visit_run.js、mcs/views/local_chat/pharmacy_visit_run.js、mcs/views/local_chat/pharmacy_residuals.js、mcs/views/local_chat/pharmacy_receipts.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/pharmacy.js、mcs/views/local_chat/record_forms.js、mcs/views/local_chat/homecare.css
+
+#### 訪問の保存と処方・記録・報告の読み込みを整理
+
+- 通常の登録画面では、従来どおり最初に全欄を読みます。訪問記録の編集と訂正では、実際の訪問時刻と保存済みメモの最初の読み込みをまとめます。推論の直前にはメモを読み直します。
+- 訪問状況の保存では、後工程を保存後に一度だけ集計します。保存と集計を同じ取引の中で行い、失敗した場合は保存を取り消します。
+- OS通知が使えず、画面を表示していないタブで未読件数だけを更新するときは、新着の明細を取得しません。表示に戻ったときに受け取る通知や再通知、既読の条件は変わりません。
+- 根拠: mcs/homecare/core/homecare_api.py、mcs/homecare/pharmacy/pharmacy_visit_run.py、mcs/views/local_chat/patient_register.js、mcs/views/local_chat/pharmacy_records.js、mcs/views/local_chat/notifications.js
 
 #### 更新失敗後に保留中のデータベース復元を再確認できるように修正
 
