@@ -25,13 +25,32 @@ def current(db, rows, *, document=False):
     uses = {r["use_id"]: dict(r) for r in rows}
     if not uses:
         return []
-    ids = sorted({u["target_id"] for u in uses.values()})
-    kinds = ["document.save"] if document else ["visit_record.update", "visit_record.correct"]
-    for key, spans in db.execute(
-            "SELECT entity_id,json_extract(after_json,'$.hearing_spans') FROM audit_events "
-            "WHERE entity_id IN (SELECT value FROM json_each(?)) AND kind IN (SELECT value FROM json_each(?)) "
-            "AND json_type(after_json,'$.hearing_spans')='array' ORDER BY event_id",
-            (json.dumps(ids), json.dumps(kinds))):
+    by_target = defaultdict(list)
+    for use in uses.values():
+        by_target[use["target_id"]].append(use["use_id"])
+    kinds = (["document.save", "document.correct", "document.correct_cancel"] if document
+             else ["visit_record.update", "visit_record.correct"])
+    snapshots = {}
+    for key, kind, version, spans in db.execute(
+            "SELECT entity_id,kind,json_extract(after_json,'$.version'),json_extract(after_json,'$.hearing_spans') "
+            "FROM audit_events WHERE entity_id IN (SELECT value FROM json_each(?)) "
+            "AND kind IN (SELECT value FROM json_each(?)) "
+            "AND (kind IN ('document.correct','document.correct_cancel') OR json_type(after_json,'$.hearing_spans')='array') "
+            "ORDER BY event_id", (json.dumps(sorted(by_target)), json.dumps(kinds))):
+        if kind == "document.correct":
+            snapshots[key] = (version, {i: uses[i].copy() for i in by_target[key]})
+            continue
+        if kind == "document.correct_cancel":
+            # Restore the last confirmed offsets. A receipt created only in this draft
+            # remains in history but cannot prevent a fresh adoption.
+            if key not in snapshots:
+                raise Conflict("version_conflict")
+            start, previous = snapshots.pop(key)
+            uses.update(previous)
+            for use in previous.values():
+                if start < use["target_version"] < version:
+                    use["removed"] = True
+            continue
         for ident, offset, length, signature, removed, *rewrite in json.loads(spans):
             if ident in uses and uses[ident]["target_id"] == key:
                 uses[ident].update(offset=offset, length=length, inserted_digest=signature, removed=removed)
