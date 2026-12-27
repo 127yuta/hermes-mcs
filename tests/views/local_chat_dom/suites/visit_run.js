@@ -1073,6 +1073,18 @@ async function checkRunResidualDelay() {
       if (writes.length === 1) await new Promise(resolve => {release = resolve;});
       return {record: {...body.values, item_key: 9, version: writes.length}};
     };
+    // IME may start before the first input event or any change in the field's value.
+    const review = sandbox.reviewAction;
+    let left = false, asked = 0;
+    try {
+      sandbox.reviewAction = async () => {asked++; return false;};
+      unit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+      await sandbox.leaveEditors(host, () => {left = true;}, {closing: true});
+      assert.deepEqual([asked, left, row.needsSave(), writes.length], [1, false, true, 0]);
+      assert.equal(document.activeElement, unit);
+      unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+      assert.ok(!sandbox.hasEditors(host) && !row.needsSave(), "cancelled conversion leaves the unchanged row clean");
+    } finally {sandbox.reviewAction = review;}
     button(row, "−").click();
     await runTimers();
     assert.deepEqual([input.value, writes.length], ["", 0]);

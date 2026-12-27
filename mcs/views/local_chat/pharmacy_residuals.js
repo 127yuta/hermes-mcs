@@ -81,7 +81,7 @@ function residualCount(patient, visit, row, current, counted) {
     if (!saved.item_key) return now.quantity !== null;
     return now.quantity !== saved.quantity || now.unit !== (saved.unit || "");
   };
-  const open = () => Boolean(sending) || Boolean(doubt) || unsent();
+  const open = () => composing || Boolean(sending) || Boolean(doubt) || unsent();
   const say = (text, again = null) => {
     status.replaceChildren();
     status.textContent = text;
@@ -93,7 +93,7 @@ function residualCount(patient, visit, row, current, counted) {
     trackEditor(root, dirty, name + "の残薬");
     if (dirty) {
       root.dataset.unsaved = "true";
-      changedField.set(root, quantity);
+      changedField.set(root, composing || document.activeElement === unit ? unit : quantity);
     } else {
       delete root.dataset.unsaved;
       changedField.delete(root);
@@ -133,7 +133,7 @@ function residualCount(patient, visit, row, current, counted) {
   };
   const keep = record => {
     saved = record;
-    if (root.isConnected) say(unsent() ? "変更した残薬の数や単位は未保存です。" : "保存しました。");
+    if (root.isConnected) say(composing || unsent() ? "変更した残薬の数や単位は未保存です。" : "保存しました。");
     counted?.();
     return true;
   };
@@ -219,16 +219,21 @@ function residualCount(patient, visit, row, current, counted) {
   }
   root.needsSave = () => !stopped && open();
   root.saveNow = () => save(true);
-  root.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
-  root.addEventListener("compositionend", () => {composing = false; timer = setTimeout(save, RECORD_SAVE_DELAY);});
-  root.addEventListener("input", () => {
+  const changed = () => {
     if (stopped || !active()) return;
     clearTimeout(timer);
     mark();
+    if (composing) {
+      if (!sending && !doubt) say("変換中の入力は未保存です。");
+      return;
+    }
     if (!unsent() && !doubt) {if (!sending) say(saved.item_key ? "保存しました。" : ""); return;}
     if (!sending && !doubt) say("");
-    if (!composing) timer = setTimeout(save, RECORD_SAVE_DELAY);
-  });
+    timer = setTimeout(save, RECORD_SAVE_DELAY);
+  };
+  root.addEventListener("compositionstart", () => {composing = true; changed();});
+  root.addEventListener("compositionend", () => {composing = false; changed();});
+  root.addEventListener("input", changed);
   return root;
 }
 
