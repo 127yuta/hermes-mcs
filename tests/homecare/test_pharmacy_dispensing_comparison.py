@@ -214,6 +214,24 @@ def test_equal_combined_strength_cannot_erase_a_difference_or_establish_a_link(w
     assert not partial["comparisons"] and {e["unmatched_reason"] for e in partial["unmatched"]} == {"partial", "added"}
 
 
+def test_only_a_patient_the_book_cannot_identify_needs_original_confirmation(world):
+    w = world
+    rx = data._prescription(w)
+    rows = data._book()
+    unknown = data._scan(w, [rows[0], *rows[2:]])
+    for flag in (False, 1, None):
+        with pytest.raises(InvalidFields):
+            _compare(w, rx, read_id=unknown, patient_confirmed=flag)
+    shown = _compare(w, rx, read_id=unknown, patient_confirmed=True)
+    assert shown["source"]["state"] == "preview"
+    known = data._scan(w)
+    with pytest.raises(InvalidFields):
+        _compare(w, rx, read_id=known, patient_confirmed=True)
+    saved = data._create(w, known)
+    with pytest.raises(InvalidFields):
+        _compare(w, rx, read_source_id=saved, expected_version=1, patient_confirmed=True)
+
+
 def test_both_sides_are_scoped_and_the_read_must_still_belong_to_this_session(world):
     w = world
     rx, rid = data._prescription(w), data._scan(w)

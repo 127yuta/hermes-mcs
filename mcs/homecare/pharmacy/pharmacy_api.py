@@ -1,6 +1,8 @@
 """The pharmacy module's routes under api/hc/pharmacy/, reached through the core's dispatcher."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import homecare_contacts
 import homecare_scope
 import homecare_registry
@@ -1070,26 +1072,26 @@ READS = {
 def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, care_events=None):
     """POST api/hc/pharmacy/<op>; one registry entry per op (#933)."""
     spec = WRITES.get(op)
-    if spec is not None:
-        ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed,
-                                        care_events=care_events)
-        # Preview is a read with a POST body. Keep the scope check and the comparison on one snapshot.
-        if op == "prescription.preview" and not db.in_transaction:
-            with read_snapshot(db):
-                _require_write_scope(db, op, body, ctx.allowed)
-                return spec["handler"](db, body, op, ctx)
-        if allowed is None or not spec["transactional"]:
-            _require_write_scope(db, op, body, ctx.allowed)
-            return spec["handler"](db, body, op, ctx)
-        # A restricted launch checks the scope in the write's own transaction; the handler's transaction joins
-        # it, so an unlink committed between the check and the write cannot let the write reach that patient.
-        with transaction(db):
-            _require_write_scope(db, op, body, ctx.allowed)
-            result = spec["handler"](db, body, op, ctx)
-        if op == "prescription.create":
-            _consume_read(db, body)  # 取引の中では捨てられないので、外側の取引が確定した後で捨てる
-        return result
-    raise ValueError("bad_request")
+    if spec is None:
+        raise ValueError("bad_request")
+    ctx = homecare_registry.context(registry=registry, actor=actor, staff_id=staff_id, allowed=allowed,
+                                    care_events=care_events, confirmed_reads=set())
+    # A POST preview must resolve scope and every comparison from the same snapshot.
+    if op in ("prescription.preview", "prescription.reconcile-preview") and not db.in_transaction:
+        boundary = read_snapshot(db)
+    elif allowed is not None and spec["transactional"]:
+        # Prevent an unlink between the scope check and the handler's own (nested) transaction.
+        boundary = transaction(db)
+    else:
+        boundary = nullcontext()
+    with boundary:
+        _require_write_scope(db, op, body, ctx.allowed)
+        result = spec["handler"](db, body, op, ctx)
+    if op in ("prescription.create", "prescription.reconcile") and not db.in_transaction:
+        # Only a new save records verified IDs. Replaying a receipt never consumes a draft.
+        for read_id in ctx.confirmed_reads:
+            read_session.consume(read_id)
+    return result
 
 
 # ---- write-side launch scope (#1206 item 4): no write reaches a patient outside the launch scope ----
@@ -1100,6 +1102,8 @@ def write(db, op, body, *, actor, registry=None, staff_id=None, allowed=None, ca
 _INQUIRY_REF = ("id", "pharmacy_inquiries", "inquiry_id", False)
 _RESIDUAL_REF = ("item_key", "pharmacy_residual_items", "item_key", False)
 _USE_REFS = (_RESIDUAL_REF, ("prescription", "pharmacy_prescriptions", "prescription_id", False))
+_RECONCILE_REFS = (("read_source_id", "pharmacy_dispensing_sources", "read_source_id", False),
+                   ("prescription_id", "pharmacy_prescriptions", "prescription_id", False))
 _WRITE_ROW_REFS = {
     "goal.record": (("supersedes", "pharmacy_wish_goals", "goal_id", False),
                     ("wish_id", "pharmacy_wishes", "wish_id", True),
@@ -1462,13 +1466,6 @@ def _allergies_review(body):
     return body.get("expected_allergies_digest", prescriptions.UNREVIEWED)
 
 
-def _consume_read(db, body):
-    """読み取りからの登録が確定した後（取引の外）で、その初期値の条件を捨てる。取引の中なら期限に任せる。"""
-    read = body.get("read")
-    if isinstance(read, dict) and not db.in_transaction:
-        read_session.consume(read_session.token(read.get("id")))
-
-
 def _write_prescription_create(db, body, op, ctx):
     """Recheck the caller on every attempt. Never replay a subsequently edited or voided record."""
     # The stored retry digest must not link a sample to an identified registration.
@@ -1499,9 +1496,7 @@ def _write_prescription_create(db, body, op, ctx):
                           (record["prescription_id"], record["patient_id"], record["version"])).fetchone():
             raise Conflict("version_conflict")
         # A source merge or undo does not change the prescription's version.
-        result = _prescription_result(db, record)
-    _consume_read(db, body)
-    return result
+        return _prescription_result(db, record)
 
 
 def _register_prescription(db, body, ctx, sample):
@@ -1530,6 +1525,8 @@ def _register_prescription(db, body, ctx, sample):
         pharmacy_prep.reason_tx(db, record, body, ctx.actor)
         dispensing.from_registration_tx(db, record, ctx.actor)
         pharmacy_entry_stats.count_tx(db, sample)
+        if read is not None:
+            ctx.confirmed_reads.add(read["id"])
         return _prescription_result(db, record)
 
 

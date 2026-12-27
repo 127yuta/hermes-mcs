@@ -9,6 +9,7 @@ import unicodedata
 
 from homecare_records import InvalidFields, get, require_same_version
 from homecare_store import Conflict, read_snapshot
+from mcs_util import payload_hash
 import pharmacy_dispensing as dispensing
 import pharmacy_dispensing_sources as sources
 import pharmacy_dosage as dosage
@@ -24,16 +25,20 @@ _UNITS = {"g": ("mass", 1000000), "mg": ("mass", 1000), "μg": ("mass", 1), "mcg
           "L": ("volume", 1000), "l": ("volume", 1000), "mL": ("volume", 1), "ml": ("volume", 1)}
 
 
-def _document(db, registry, patient_id, actor, allowed, patient_version, read_id, source_id, version, store):
+def _document(db, registry, patient_id, actor, allowed, patient_version, read_id, source_id, version, store,
+              *, patient_confirmed):
     if (read_id is None) == (source_id is None) or read_id is not None and version is not None:
         raise InvalidFields(["read_id", "read_source_id"])
     if read_id is not None:
         read, rows = sources.verified_section(db, registry, patient_id, read_id, actor=actor, allowed=allowed,
-                                              expected_patient_version=patient_version, store=store)
+                                              expected_patient_version=patient_version, store=store,
+                                              patient_confirmed=patient_confirmed)
         return {**{key: getattr(read, key) for key in sources._HEADER}, "read_source_kind": read.source_kind,
                 "read_source_version": read.source_version, "read_source_id": None, "version": None,
                 "state": "preview", "lines": rows}, None
 
+    if patient_confirmed is not False:
+        raise InvalidFields(["patient_confirmed"])
     # Saved history remains readable even if new scans are disabled.
     document = sources.history(db, patient_id, source_id, actor=actor, allowed=allowed)
     require_same_version(get(db, "patient", patient_id), patient_version)
@@ -266,15 +271,17 @@ def _proposals(prescribed, dispensed):
 
 
 def compare(db, registry, patient_id, *, actor, allowed, expected_patient_version, prescription_id,
-            prescription_version, read_id=None, read_source_id=None, expected_version=None, pairs=None, store=None):
+            prescription_version, read_id=None, read_source_id=None, expected_version=None, pairs=None, store=None,
+            patient_confirmed=False, comparison_page=None):
     """Compare one chosen prescription with a verified read or one saved edition, without any writes.
 
     Rerun under the caller's write lock before saving. Only pairs are explicit edges. Proposals are display hints;
     a caller must also bind the operation, selected IDs and versions, and the complete set of registration conflicts.
+    A paged caller receives the evidence digest of every line, including those beyond the requested window.
     """
     with nullcontext() if db.in_transaction else read_snapshot(db):
         document, link = _document(db, registry, patient_id, actor, allowed, expected_patient_version,
-                                   read_id, read_source_id, expected_version, store)
+                                   read_id, read_source_id, expected_version, store, patient_confirmed=patient_confirmed)
         rx, target = sources.comparison_target(db, patient_id, document["dispensed_on"],
                                                prescription_id, prescription_version)
         originals = [_original(line) for line in document["lines"]]
@@ -296,12 +303,19 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
             unmatched = [row for row in reviewed if row["unmatched_reason"]]
         else:
             proposals, unmatched = _proposals(prescribed, dispensed)
-        comparisons = []
-        for row in reviewed or proposals:
-            i, j = row["prescription_position"], row["source_position"]
-            if i is not None and j is not None:
-                comparisons.append({"prescription_position": i, "source_position": j,
-                                    "fields": _differences(prescribed[i], dispensed[j])})
+        matched = [(row["prescription_position"], row["source_position"]) for row in reviewed or proposals
+                   if row["prescription_position"] is not None and row["source_position"] is not None]
+        page = {}
+        if comparison_page is not None:
+            offset, limit = comparison_page
+            # Bind the compared product and usage facts on every page. The Fraction in measure is
+            # derived only from strength, which is already included in these per-position facts.
+            facts = [{pos: {k: v for k, v in row.items() if k != "measure"} for pos, row in side.items()}
+                     for side in (prescribed, dispensed)]
+            page = {"comparison_count": len(matched), "comparison_revision": payload_hash(facts)}
+            matched = matched[offset:offset + limit]
+        comparisons = [{"prescription_position": i, "source_position": j,
+                        "fields": _differences(prescribed[i], dispensed[j])} for i, j in matched]
         source = {k: document[k] for k in (*sources._HEADER, "read_source_id", "read_source_kind",
                                             "read_source_version", "state", "version")}
         prescription = {k: rx[k] for k in ("prescription_id", "version", "issued_on", "dispensed_on")}
@@ -310,4 +324,4 @@ def compare(db, registry, patient_id, *, actor, allowed, expected_patient_versio
                   "split_number": _field(None, None)}
         return {"prescription": {**prescription, "lines": entered}, "source": {**source, "lines": originals},
                 "relation": relation, "fields": fields, "proposals": proposals, "pairs": reviewed,
-                "unmatched": unmatched, "comparisons": comparisons}
+                "unmatched": unmatched, "comparisons": comparisons, **page}
