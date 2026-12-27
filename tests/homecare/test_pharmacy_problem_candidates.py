@@ -24,6 +24,8 @@ def test_separate_scope_and_race(db):
     assert [x["key"] for x in w.query()["items"]] == [two["key"]]
     assert not db.execute("SELECT 1 FROM pharmacy_problem_links").fetchone()
     linked = w.choose(two, "adopt")
+    entry, = w.timeline()
+    assert entry["situation"] == two["excerpt"] and one["excerpt"] not in entry["situation"]
     assert not w.query()["items"]
     other = w.create("合成の別課題")
     assert len(w.query(problem=other)["items"]) == 2
@@ -62,3 +64,14 @@ def test_conflicting_observations_are_shown_without_deciding_them(db):
     rows = w.query()["items"]
     assert len(rows) == 2 and all(any("未整理" in r for r in row["reasons"]) for row in rows)
     assert db.total_changes == before
+
+def test_older_post_keeps_its_specific_fact_even_when_the_observation_list_is_limited(db):
+    w = Candidates(db)
+    w.posts.extend(observation(i, day="2026-01-04") for i in range(2, 23))
+    row = next(r for r in w.query()["items"] if r["source"]["source_id"] == 1)
+    assert row["fact_key"]
+    w.choose(row, "adopt")
+    assert w.timeline()[0]["situation"] == row["excerpt"]
+    w.posts[0] = observation(1, revision=2)
+    entry, = w.timeline()
+    assert entry["stale"] and "situation" not in entry

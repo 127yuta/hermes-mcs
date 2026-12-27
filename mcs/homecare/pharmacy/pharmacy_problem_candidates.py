@@ -10,7 +10,6 @@ from homecare_store import Conflict, audit, read_snapshot, transaction
 from mcs_util import payload_hash
 import pharmacy_problem_sources as evidence
 import pharmacy_problems as problems
-import pharmacy_state_review
 import pharmacy_wishes
 
 _KEYS = ("kind", "source_id", "row_key", "source_version")
@@ -64,34 +63,24 @@ def _reasons(db, problem, kind, sources):
     return matches
 
 
-def _facts(db, patient, ctx, sources):
-    if not sources or sources[0]["kind"] != "post":
-        return {}
-    # S4 already supplies the exact citation keys, even for two statements in one post.
-    states = pharmacy_state_review.read(db, {"patient": patient}, ctx)
-    groups = {}
-    for row in states["items"]:
-        ref = row["source"]
-        if ref["kind"] == "post":
-            key = tuple(ref[k] for k in _KEYS)
-            groups.setdefault(key, {})[row["key"]] = row
-    return groups
-
-
 def _collect(db, patient, problem, ctx, params):
     page = evidence.candidates(db, patient, ctx.care_events, params)
     sources = page["items"]
-    facts = _facts(db, patient, ctx, sources)
+    facts = problems.post_facts(db, patient, ctx) if sources and params["kind"] == "post" else {}
     links = _references(db, problem)
     matches = _reasons(db, problem, params["kind"], sources)
     prior = {row["candidate_key"]: row for row in db.execute(
-        "SELECT candidate_key,decision,version,link_id FROM pharmacy_problem_choices WHERE patient_id=? AND problem_id=? "
+        "SELECT candidate_key,decision,version,link_id,kind,source_id,row_key,source_version,fact_key "
+        "FROM pharmacy_problem_choices WHERE patient_id=? AND problem_id=? "
         "ORDER BY choice_id", (patient, problem["problem_id"]))}
+    scoped_posts = {tuple(r[k] for k in _KEYS) for r in prior.values() if r["fact_key"]}
     result = {}
     for row in sources:
         ref = {k: row[k] for k in _KEYS}
         linked = links.get((ref["kind"], ref["source_id"], ref["row_key"]))
-        scopes = facts.get(tuple(ref.values()), {"": None})
+        reference = tuple(ref.values())
+        # A lost observation cannot widen a previous selection or rejection to the whole post.
+        scopes = facts.get(reference, {} if reference in scoped_posts else {"": None})
         for fact_key, fact in scopes.items():
             scoped = fact["version"] if fact else 0
             key = payload_hash([patient, problem["problem_id"], ref, fact_key, scoped])

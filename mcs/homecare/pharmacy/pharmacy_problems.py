@@ -8,6 +8,8 @@ import homecare_records as records
 from homecare_store import Conflict, audit, transaction
 import pharmacy_care_plans
 import pharmacy_problem_sources as evidence
+import pharmacy_state_review
+from snapshot_access import table_exists
 from pharmacy_staff import require_pharmacist
 
 _FIELDS = ("title", "assessment", "started_on", "precision", "assignee")
@@ -59,7 +61,38 @@ def sources(db, params, ctx):
     return {"source": evidence.checked(db, patient, ctx.care_events, link, full=True)}
 
 
-def _timeline(db, problem, params, reader):
+def post_facts(db, patient, ctx):
+    """Include earlier cited facts beyond the first page of the observation screen."""
+    states = pharmacy_state_review.read(db, {"patient": patient, "archive": "1"}, ctx)
+    groups = {}
+    for row in states["items"]:
+        ref = row["source"]
+        if ref["kind"] == "post":
+            key = (ref["kind"], ref["source_id"], ref["row_key"], ref["source_version"])
+            groups.setdefault(key, {})[row["key"]] = row
+    return groups
+
+
+def _selected_facts(db, patient, links, ctx):
+    ids = [link["link_id"] for link in links if link["kind"] == "post"]
+    if not ids or not table_exists(db, "pharmacy_problem_choices"):
+        return {}
+    rows = db.execute("SELECT * FROM pharmacy_problem_choices WHERE patient_id=? AND fact_key!='' "
+                      "AND link_id IN (SELECT value FROM json_each(?)) ORDER BY choice_id", (patient, json.dumps(ids))).fetchall()
+    if not rows:
+        return {}
+    facts = post_facts(db, patient, ctx)
+    excerpts = {}
+    for row in rows:
+        key = (row["kind"], row["source_id"], row["row_key"], row["source_version"])
+        fact = facts.get(key, {}).get(row["fact_key"])
+        selected = excerpts.setdefault(row["link_id"], [])
+        if fact and fact["version"] == row["scope_version"]:
+            selected.append(fact["text"])
+    return excerpts
+
+
+def _timeline(db, problem, params, ctx):
     order = params.get("order", "occurred")
     kind = params.get("kind", "")
     start, end = params.get("from", ""), params.get("to", "")
@@ -78,9 +111,13 @@ def _timeline(db, problem, params, reader):
             (problem["problem_id"], kind, kind, start, (end or "9999-12-31") + "Z", limit, offset))]
 
     page = records.page(fetch, params, size=evidence.PAGE)
-    rows = evidence.resolve(db, problem["patient_id"], reader, page["items"])
+    rows = evidence.resolve(db, problem["patient_id"], ctx.care_events, page["items"])
+    excerpts = _selected_facts(db, problem["patient_id"], page["items"], ctx)
     items = []
     for link, (source, change) in zip(page["items"], rows):
+        if source and link["link_id"] in excerpts:
+            selected = excerpts[link["link_id"]]
+            source = dict(source, situation=" ／ ".join(selected)) if selected else None
         item = {"link_id": link["link_id"], "version": link["version"], "relation": link["relation"],
                 "kind": link["kind"], "stale": source is None}
         if change:
@@ -108,7 +145,7 @@ def detail(db, params, ctx):
                         "WHERE r.problem_id=? ORDER BY r.version DESC LIMIT ? OFFSET ?", (problem["problem_id"], limit, offset))]
         records.require_same_version(problem, records.record_id(params.get("version")))
         return records.page(fetch, params, size=evidence.PAGE)
-    timeline = _timeline(db, problem, params, ctx.care_events)
+    timeline = _timeline(db, problem, params, ctx)
     confirmed = db.execute("SELECT MAX(created_at) FROM pharmacy_problem_revisions WHERE problem_id=?",
                            (problem["problem_id"],)).fetchone()[0]
     # A closed problem keeps its evidence, but no longer proposes the linked notes as follow-up work.

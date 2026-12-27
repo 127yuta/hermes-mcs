@@ -45,6 +45,10 @@ class Candidates(World):
                                  dict(patient=self.patient, problem=p["problem_id"], version=p["version"], kind=kind, **params),
                                  **self._args())
 
+    def timeline(self):
+        return homecare_api.read(self.db, "pharmacy/problem", dict(patient=self.patient, id=self.problem["problem_id"]),
+                                 **self._args())["items"]
+
     def choose(self, row, decision, *, problem=None, actor=None):
         p = problem or self.problem
         saved = self.save("problem.decide", actor=actor, patient=self.patient, problem=p["problem_id"], version=p["version"],
