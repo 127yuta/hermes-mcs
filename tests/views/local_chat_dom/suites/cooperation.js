@@ -958,12 +958,12 @@ async function checkPharmacyExpectationAndCandidates() {
   const run = code => vm.runInContext(code, sandbox);
   if (!run("Boolean(hc.modules.pharmacy)")) return;
   const prior = {api: sandbox.api, setScreen: sandbox.setScreen};
-  const sheet = {prescription_diff: {state: "none", evidence: [], items: []}, carryover: {state: "none", evidence: [], items: []},
+  const sheet = {patient_id: 1, prescription_diff: {state: "none", evidence: [], items: []}, carryover: {state: "none", evidence: [], items: []},
     expected_next: "2026-12-29"};
   let width = null;
   const readPart = async kind => {
     if (kind === "hc/pharmacy/previsit-sheet") return {sheet};
-    if (kind === "hc/pharmacy/expected-next") {if (width instanceof Error) throw width; return {expected: width};}
+    if (kind === "hc/pharmacy/expected-next") {if (width instanceof Error) throw width; return {patient_id: 1, expected: width};}
     throw new Error(`unexpected ${kind}`);
   };
   const moves = [];

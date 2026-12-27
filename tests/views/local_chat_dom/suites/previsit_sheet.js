@@ -244,6 +244,39 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   assert.equal(hc.previsitPlace, null);
 });
 
+const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const sheet = {patient_id: 7, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
+    carryover: {items: [{label: "前回の留意点", text: "合成の確定記録"}], evidence: [{visit_date: "2026-01-10", visit_status: "done"}]},
+    expected_next: null};
+  const trend = "hc/pharmacy/expected-next", primary = "hc/pharmacy/previsit-sheet";
+  answers[primary] = () => ({sheet});
+  answers["hc/pharmacy/residuals"] = () => ({items: [], more: false});
+  let reject, resolve;
+  answers[trend] = () => new Promise((yes, no) => {resolve = yes; reject = no;});
+  const box = await show();
+  assert.match(content(box), /合成の処方差分[\s\S]*次回処方の見込みを読み込んでいます[\s\S]*合成の確定記録/);
+  reject(new Error("見込みのみ失敗"));
+  await settle();
+  assert.match(content(box), /傾向による目安を読み込めませんでした/);
+  const retry = button(box.querySelector(".previsit-next"), "もう一度読み込む").onclick();
+  resolve({patient_id: 7, expected: null, correctable: []});
+  await retry; await settle();
+  assert.doesNotMatch(content(box), /見込みのみ失敗/);
+  assert.equal(calls.filter(([kind]) => kind === primary).length, 1);
+  assert.equal(calls.filter(([kind]) => kind === trend).length, 2);
+  const moved = await show();
+  moved.open = false; await moved.ontoggle();
+  resolve({patient_id: 7, expected: null, earliest_runout: {date: "2026-03-10", institution: "旧患者の合成処方元"}});
+  await settle();
+  assert.doesNotMatch(content(moved), /旧患者|合成の確定記録/);
+  answers[trend] = () => ({patient_id: 8, expected: null, earliest_runout: {date: "2026-03-10", institution: "別患者の合成処方元"}});
+  moved.open = true; await moved.ontoggle(); await settle();
+  assert.match(content(moved), /合成の処方差分[\s\S]*次回処方の見込みを読み込めませんでした/);
+  assert.doesNotMatch(content(moved), /旧患者|別患者/);
+  assert.equal(calls.filter(([kind]) => kind === primary).length, 3);
+});
+
 const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answers}) => {
   hc.meta.modules = [{name: "pharmacy"}];
   const source = {prescription_id: 3, issued_on: "2026-01-15", institution: "合成A院", department: "", version: 1};
@@ -251,7 +284,7 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
     carryover: {state: "none", items: [], evidence: []}, expected_next: null};
   const residual = (key, more = {}) => ({item_key: key, patient_id: 7, drug_name: `合成薬${key}`, quantity: key, unit: "錠", visit_date: "2026-01-10", ...more});
   answers["hc/pharmacy/previsit-sheet"] = () => ({sheet});
-  answers["hc/pharmacy/expected-next"] = () => ({expected: null, correctable: []});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: []});
   answers["hc/pharmacy/residuals"] = () => ({items: [1, 2, 3, 4, 5, 6].map(key => residual(key))
     .concat(residual(7, {taken_at: "2026-01-11T10:00"}), residual(8, {recounted_on: "2026-01-12"})), more: false});
   const box = await show({project: null}), text = content(box);
@@ -261,7 +294,7 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   assert.equal(calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length, 1, "the parts share one read");
   assert.doesNotMatch(text, /先に切れる可能性/);
   const supply = (first, earliest, institution = "合成B院") => {
-    answers["hc/pharmacy/expected-next"] = () => ({correctable: [], earliest_runout: {date: earliest, institution, department: "合成内科"},
+    answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, correctable: [], earliest_runout: {date: earliest, institution, department: "合成内科"},
       expected: first && {expected: "2026-02-20", first_runout: {date: first, human_adjustment: {calculated: null}}}});
   };
   supply("2026-02-10", "2026-01-29");
@@ -374,5 +407,6 @@ module.exports = [
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),
   collected("previsit check return", checkPrevisitReturn),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
+  whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
 ];
