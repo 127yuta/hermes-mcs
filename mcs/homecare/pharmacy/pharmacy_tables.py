@@ -19,6 +19,7 @@ TABLES = {
     "pharmacy_hearing_uses": Table(APPEND_ONLY),
     "pharmacy_life_events": Table(APPEND_ONLY),
     "pharmacy_problem_choices": Table(APPEND_ONLY),
+    "pharmacy_intervention_rounds": Table(APPEND_ONLY),
     "pharmacy_wishes": Table(APPEND_ONLY),
     "pharmacy_state_reviews": Table(APPEND_ONLY),
     "pharmacy_hearing_facts": Table(APPEND_ONLY),
@@ -147,6 +148,7 @@ BACKUP_TABLES = {
     "pharmacy_hearing_uses": 66,
     "pharmacy_life_events": 67,
     "pharmacy_problem_choices": 68,
+    "pharmacy_intervention_rounds": 69,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
