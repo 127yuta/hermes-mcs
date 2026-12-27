@@ -98,6 +98,35 @@ def test_rule_legacy_and_canonical_fact_selectors_keep_their_own_results(db, mon
         assert sum(counts.values()) == 3
 
 
+def test_chat_summary_keeps_the_three_selections_current_inside_a_borrowed_savepoint(db):
+    rule = _seed(db)
+    _add(db, "extract_llm", content={"legacy": True}, meta={"extract_version": 13})
+    _add(db, "canonical_projection", content={"canonical": True})
+    _add(db, "extract_v1", content={"elsewhere": True}, project_id=99)
+    _add(db, "extract_llm", content={"old": True}, meta={"hash": "obsolete"})
+    db.execute("SAVEPOINT caller")
+    expected = ({"value": "A"}, {"canonical": True}, {"legacy": True}, 13)
+    assert queries.current_summary_inputs(db, 1) == expected
+    db.execute("DELETE FROM artifacts WHERE artifact_id=?", (rule,))
+    assert queries.current_summary_inputs(db, 1) == (None, *expected[1:])
+    db.execute("ROLLBACK TO caller")
+    assert queries.current_summary_inputs(db, 1) == expected
+    assert queries.current_summary_inputs(db, 2) == (None,) * 4
+    db.execute("RELEASE caller")
+    assert db.in_transaction
+
+
+def test_only_the_two_chat_extractions_can_use_fixed_kinds(db):
+    for kind in ("extract_v1", "extract_llm"):
+        artifact = _add(db, kind)
+        query = queries.current_message_artifact_query(field="artifact_id", fixed_kind=kind)
+        assert db.execute(query, (1,)).fetchone()[0] == artifact
+        assert db.execute(query, (2,)).fetchone() is None
+    for args in ({"fixed_kind": "other"}, {"fixed_kind": "extract_v1", "facts": True}):
+        with pytest.raises(ValueError, match="current_artifact_kind_invalid"):
+            queries.current_message_artifact_query(**args)
+
+
 def test_sqlite_parameter_types_cannot_alias_a_memo_key(db):
     _add(db, "1", content={"kind": "integer text"})
     _add(db, "1.0", content={"kind": "float text"})
