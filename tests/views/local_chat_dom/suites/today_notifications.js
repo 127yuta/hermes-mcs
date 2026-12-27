@@ -67,7 +67,7 @@ async function checkCollabRoomTargets(run, byId) {
   const group = {project_id: 30, kind: "facility_group"};
   const rooms = [pair, group].map(({kind, ...room}) => ({...room, heading: "合成 同名",
     is_group: kind === "facility_group", project_type: kind === "facility_group" ? "group" : "patient", message_count: 1}));
-  let verified;
+  let verified, evidence;
   sandbox.api = async (kind, params) => {
     calls.push(kind);
     if (kind === "patients") return {items: rooms, next_cursor: null};
@@ -76,7 +76,7 @@ async function checkCollabRoomTargets(run, byId) {
       assert.equal(params.project, verified.mcs?.project_id ?? 21);
       return verified;
     }
-    if (kind === "evidence") return {message: {project_id: params.project, message_id: params.message}};
+    if (kind === "evidence") return evidence ?? {message: {project_id: params.project, message_id: params.message}};
     return {items: [], next_cursor: null};
   };
   sandbox.openDetail = message => opened.push([message.project_id, message.message_id]);
@@ -122,6 +122,24 @@ async function checkCollabRoomTargets(run, byId) {
     assert.equal(run("state.project"), null);
     assert(!calls.includes("evidence"));
   } finally {run("hc").actor = actor;}
+  // A handover can also happen after the room was verified, while the post is in flight.
+  verified = channel(pair);
+  for (const field of ["actor", "assignmentRevision"]) {
+    const prior = run("hc")[field];
+    try {
+      let finish;
+      evidence = new Promise(resolve => {finish = resolve;});
+      calls.length = 0;
+      const pending = source(22).onclick();
+      await new Promise(setImmediate);
+      assert(calls.includes("evidence"));
+      run("hc")[field] = prior === 1 ? 2 : 1;
+      finish({message: {project_id: 22, message_id: 9}});
+      await pending;
+      assert.deepEqual(opened, [[22, 9], [30, 11]], "do not show a late post after changing " + field);
+      assert.equal(run("state.postLookup"), null);
+    } finally {run("hc")[field] = prior;}
+  }
 }
 
 async function checkNotificationLinks() {
