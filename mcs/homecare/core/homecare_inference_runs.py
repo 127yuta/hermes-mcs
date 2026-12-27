@@ -1,5 +1,5 @@
 """台帳の下書き依頼を職員と患者に結び、短時間だけメモリに保持する。"""
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -325,16 +325,33 @@ class Runs:
 
         @contextmanager
         def spawn_guard(latest):
-            # Serialize only the final check and Popen. No lock while sending input or waiting.
-            with self.lock:
-                if self.closed or job.state != "running":
-                    raise inference.StaleRequest
-                with store.transaction(db):
-                    if not unchanged():
+            # Never queue behind a writer while holding the cancellation lock.
+            # Retry only BEGIN, never a failed launch or COMMIT.
+            timeout = db.execute("PRAGMA busy_timeout").fetchone()[0]
+            until = min(latest, time.monotonic() + timeout / 1000)
+            while True:
+                with self.lock, ExitStack() as guard:
+                    if self.closed or job.state != "running":
                         raise inference.StaleRequest
-                    if time.monotonic() >= latest:
-                        raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
-                    yield
+                    db.execute("PRAGMA busy_timeout=0")
+                    try:
+                        guard.enter_context(store.transaction(db))
+                    except sqlite3.OperationalError as error:
+                        if getattr(error, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY:
+                            raise
+                    finally:
+                        db.execute(f"PRAGMA busy_timeout={timeout}")
+                    if db.in_transaction:
+                        if not unchanged():
+                            raise inference.StaleRequest
+                        if time.monotonic() >= latest:
+                            raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
+                        yield
+                        return
+                remaining = until - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired("homecare_inference_worker", 0)
+                time.sleep(min(0.05, remaining))
 
         return inference.ask(db, self.registry, job.code, data, cfg, root=self.root,
                              source=job.source, checkpoint=checkpoint, spawn_guard=spawn_guard)

@@ -163,6 +163,41 @@ def test_single_serializes_launch_but_not_wait(world, monkeypatch, change, state
         assert events == [("spawn", True, True), ("stop" if change == "exit_error" else "communicate", False, False)]
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+def test_writer_contention_yields_to_cancellation_before_spawn(world, monkeypatch, cancel):
+    from dataclasses import replace
+    import owned_process
+
+    w = world
+    monkeypatch.setattr(runs.inference, "ask", w.actual_ask)
+    purpose = w.registry.inferences["sample.sort"]
+    w.registry.inferences["sample.sort"] = replace(purpose, accept=lambda data, answer: answer)
+    token = w.post()["run"]
+    steps = []
+
+    def yield_to_cancel(delay):
+        steps.append(("retry", w.manager.lock.locked()))
+        w.db.execute("ROLLBACK")
+        if cancel and not w.manager.lock.locked():
+            api.write(w.db, "inference.cancel", dict(patient=w.pid, actor=w.actor, run=token), **w.shared)
+
+    def launch(*args, **kwargs):
+        steps.append(("start", w.manager.lock.locked()))
+        return SimpleNamespace(returncode=0, communicate=lambda **kw: ('{"state":"answered","answer":{}}', ""))
+
+    w.db.execute("BEGIN IMMEDIATE")
+    try:
+        with monkeypatch.context() as stub:
+            stub.setattr(runs, "time", SimpleNamespace(monotonic=runs.time.monotonic, sleep=yield_to_cancel))
+            stub.setattr(owned_process.subprocess, "Popen", launch)
+            w.queue.pop()()
+    finally:
+        if w.db.in_transaction:
+            w.db.execute("ROLLBACK")
+    assert steps == ([("retry", False)] if cancel else [("retry", False), ("start", True)])
+    assert w.read(token)["state"] == ("gone" if cancel else "done")
+
+
 def test_cancel_keeps_capacity_and_daily_count(world, monkeypatch):
     w = world
     with pytest.raises(ValueError, match="project_not_allowed"):
