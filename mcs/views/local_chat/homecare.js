@@ -3123,6 +3123,7 @@ async function initHomecare() {
         dismissDirectoryReturn();
         hc.chartOrigin = null;
         hc.actor = next ? Number(next) : null;
+        for (const editor of document.querySelectorAll("[data-draft-bound]")) editor.refreshDraftActor?.();
         updateAccountMenu();
         // Another operator: the chat deck forgets what the previous one read and saved.
         if (typeof chatCheckEpoch === "function") chatCheckEpoch();

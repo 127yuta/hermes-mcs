@@ -748,7 +748,10 @@ function recordForm(kind, spec, record, onSaved, {fixed = {}, groups = null, idF
   resetDraft();
   const targets = data => Object.entries(data || {}).filter(([key]) => key.endsWith("_id") || key === "version");
   if (kind !== "communication-confirmation" && kind !== "series") {
-    bindEditorDraft(form, ["record", kind, record ? "edit" : "new", targets(record), targets(fixed), targets(defaults)]);
+    const allowed = () => kind !== "visit" ||
+      ((record?.status !== "done" || canChangeDoneVisit(record.kind)) &&
+        (form.querySelector('[name="status"]').value !== "done" || canChangeDoneVisit(form.querySelector('[name="kind"]').value)));
+    bindEditorDraft(form, ["record", kind, record ? "edit" : "new", targets(record), targets(fixed), targets(defaults)], allowed);
   }
   const save = el("button", record ? "保存" : createLabel, "button button-primary", {type: "submit"});
   const actions = arrange ? el("div", null, "patient-create-actions", save, jump, message) : null;

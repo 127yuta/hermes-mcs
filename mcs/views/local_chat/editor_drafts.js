@@ -133,7 +133,7 @@ async function draftDigest(value) {
 function clearEditorDraft(form) {
   return editorDrafts.get(form.closest?.("[data-draft-bound]") || form)?.clear();
 }
-function bindEditorDraft(form, identity) {
+function bindEditorDraft(form, identity, permitted = () => true) {
   if (!globalThis.crypto?.subtle || !form?.addEventListener) return;
   editorDrafts.get(form)?.stop();
   const bound = new AbortController();
@@ -159,7 +159,7 @@ function bindEditorDraft(form, identity) {
     error: "下書きを取得できません。入力後は通常の保存をお使いください。",
   };
   function begin() {
-    if (active || !form.isConnected || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
+    if (active || !form.isConnected || !permitted() || !hc.enabled || !hc.actor || !hc.csrf || hc.readOnly || closingSession) return;
     const {actor, patient, mode, scope, assignmentRevision, csrf} = hc;
     if (!canDraftClinical() && identity[0] === "record" &&
         !["patient", "staff", "organization", "organization-contact", "tag", "facility", "facility-contact",
@@ -171,7 +171,7 @@ function bindEditorDraft(form, identity) {
     const signature = JSON.stringify(fields.map(draftFieldSignature));
     const key = draftDigest(JSON.stringify([1, identity, actor, patient, mode, scope, assignmentRevision, signature,
       initial.map((v, i) => fields[i].hasAttribute("data-draft-clock") ? null : v)]));
-    const sameOwner = () => allowed() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf;
+    const sameOwner = () => allowed() && permitted() && patient === hc.patient && mode === hc.mode && csrf === hc.csrf;
     const structure = () => {
       const now = draftFields(form);
       return now.length === fields.length && fields.every((f, i) => now[i] === f) &&
@@ -232,7 +232,7 @@ function bindEditorDraft(form, identity) {
       display("前の下書きがあります。", ...(applicable() ? [restore] : []), discard);
     }
     const stream = editorDraftTransport({request, live: sameOwner, restored, status: code => display(states[code] || "")});
-    active = {stream, sameOwner, edit() {
+    active = {stream, sameOwner, clean: () => structure() && !changes().length, edit() {
       if (!structure()) {
         stream.stop();
         display("入力欄が変わりました。通常の保存をお使いください。");
@@ -271,5 +271,12 @@ function bindEditorDraft(form, identity) {
     else active?.stream.stop();
     note.remove();
   }});
+  form.refreshDraftActor = () => {
+    if (!active) return;
+    const clean = active.clean() && !composing && !form.dataset.unsaved;
+    active.stream.stop();
+    note.remove();
+    if (clean) active = null;
+  };
   if (form.contains(document.activeElement)) begin();
 }
