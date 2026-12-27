@@ -225,8 +225,9 @@ def lint_migration_files(modules) -> list[str]:
     these checks scan the files as written.
 
     A rebuild goes through a temporary table. When rows of another table reference the rebuilt one, renaming
-    a filled temporary table fails the foreign key check, deferred or not. The core's 0071 sets the rows
-    aside, renames the empty table into place and copies the rows back.
+    a filled temporary table fails the foreign key check, deferred or not. The core's 0071 sets
+    ``PRAGMA defer_foreign_keys=ON``, puts the rows aside, renames the empty table into place and copies the
+    rows back.
     """
     from homecare_store import _compiled_migrations  # the same bytes the opener applies
 
@@ -245,7 +246,8 @@ def lint_migration_files(modules) -> list[str]:
                     violations.append(
                         f"{origin}: {table} is also created in {created[table]}; a table is created "
                         "exactly once — rebuild through a temporary table and DROP/RENAME instead; if other rows "
-                        "reference it, rename it empty and copy the rows back (core 0071)")
+                        "reference it, set PRAGMA defer_foreign_keys=ON, rename it empty and copy the rows back "
+                        "(core 0071)")
                 else:
                     created.setdefault(table, origin)
     return violations

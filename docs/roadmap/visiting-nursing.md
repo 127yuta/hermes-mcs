@@ -227,3 +227,4 @@ PT/OT/STの訪問は「看護業務の一環としてのリハビリテーショ
   - 通知: `homecare_notices.py` が各モジュールの `api.notices` を呼ぶ。
   - 帳票: core の `homecare_outputs.py` の `REPORTS` が持ちます。今は `daily-visits`（その日の訪問の一覧）だけです。`Registry` の `outputs` は `describe()` で画面へ渡すだけで、帳票は増えません。
 - **モジュールの一覧の場所。** 使えるモジュールの一覧は `mcs/homecare/homecare_catalog.py` の `AVAILABLE` にあります。`mcs/homecare/core/` の下ではありません。
+- **指示書の期限の警告は core が出す（2026-12-27 追記）。** 本文は「モジュールの `api.schedule_checks` で出す」としていますが、今の契約では、指示書の種類をモジュールの `received_kinds` で宣言し、期限切れと期限が近いお知らせは core が出します（[職種モジュールの設計](occupation-module-designs.md)）。
