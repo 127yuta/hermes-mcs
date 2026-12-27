@@ -915,7 +915,7 @@ def partner_id(db, rx, skip=()):
     return None if found is None else found["prescription_id"]
 
 
-def select_comparison(db, rx, skip=()):
+def select_comparison(db, rx, skip=(), *, new_entry=False):
     """The comparison partner of one prescription by the rule every route （詳細・訪問前・写し） shares.
 
     The partner is the newest effective non-temporary prescription of the same source — merges followed —
@@ -927,7 +927,14 @@ def select_comparison(db, rx, skip=()):
         return {"previous": None, "state": "temporary", "unchosen": None}
     key = sources.key_of(db, rx) if rx["source_id"] else None
     found = _previous(db, rx, key, skip) if key is not None else None
-    previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
+    try:
+        previous = prescriptions.prescription(db, found["prescription_id"]) if found else None
+    except directions.UnreadableDirection:
+        if not new_entry:
+            raise
+        # A separate new prescription never copies the unreadable instructions. Bind the
+        # selected version, do not substitute an older course or claim that nothing changed.
+        return {"previous": None, "state": "unreadable_direction", "unchosen": reference(found)}
     other = _previous(db, rx, None, skip) if previous is None else None
     return _selection_result(key, previous, other)
 

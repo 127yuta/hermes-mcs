@@ -17,8 +17,9 @@ import pharmacy_read_session as session
 import pharmacy_rx_products as products
 import pharmacy_techo as techo
 import rx_origin_cases as origin
+from rx_separate_testkit import separate_decision
 from test_pharmacy_jahis_rx import raw
-from test_pharmacy_read_register import count, desk as desk, preview, register, write
+from test_pharmacy_read_register import count, desk as desk, key, preview, register, write
 from test_pharmacy_read_session import FIXTURE
 from techo_testkit import encode, example, split
 
@@ -377,7 +378,15 @@ def test_one_normal_review_per_prescription_and_saved_history(counter, name):
         shown = preview(counter, values, read)
         assert db.total_changes == before
         assert shown["header"]["issued_on"] == origin.ISSUED
-        saved = register(counter, values, read, digest=shown["digest"])
+        # The two separate encounters share the same issue date and source. Use the decision
+        # from this single preview, without approving any other unexpected conflict.
+        if name == "encounters" and index == 2:
+            assert shown["registration"]["count"] == 1
+            saved = write(counter, "prescription.create", {"values": values, "read": read, "request_key": key(),
+                                                          **separate_decision(shown)})
+        else:
+            assert "registration" not in shown
+            saved = register(counter, values, read, digest=shown["digest"])
         rx_id = saved["record"]["prescription_id"]
         history = pharmacy_api.read(db, "prescriptions", {"patient": counter["patient"], "id": rx_id})
         reopened, = history["items"]

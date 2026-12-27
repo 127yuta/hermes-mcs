@@ -8,6 +8,7 @@ import homecare_testkit
 import pharmacy_expected as expected
 import pharmacy_holiday_prep as prep
 import pharmacy_prescriptions as prescriptions
+from rx_separate_testkit import create_separate
 from rx_testkit import historical, line
 
 REGISTRY = homecare_catalog.registry(["pharmacy"])
@@ -456,7 +457,8 @@ def test_stale_correction_is_refused_even_on_the_same_day(world):
     db, actor, pid = world
     values = {"patient_id": pid, "issued_on": "2026-01-01", "institution": "合成医院",
               "lines": [line("合成薬", days=14, started_on="2026-01-01")]}
-    first, latest = [prescriptions.create(db, values, actor=actor) for _ in range(2)]
+    first = prescriptions.create(db, values, actor=actor)
+    latest = create_separate(db, values, actor=actor)
     correction = {"patient_id": pid, "kind": "next", "adjusted_on": "2026-01-20", "reason": "合成"}
     with pytest.raises(homecare_records.InvalidFields) as refused:
         supply.adjust(db, {**correction, "basis_prescription_id": first["prescription_id"]},

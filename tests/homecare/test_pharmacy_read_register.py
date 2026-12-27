@@ -20,6 +20,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as mappings
 import pharmacy_read_session as read_session
 import pharmacy_rx_products as products
+from rx_separate_testkit import separate_decision
 from rx_testkit import line
 from techo_testkit import encode, example, oral_rp
 
@@ -82,10 +83,14 @@ def preview(desk, values, read):
     return write(desk, "prescription.preview", {"values": values, "read": read})
 
 
-def register(desk, values, read, *, digest=None, request_key=None, member=None):
-    digest = preview(desk, values, read)["digest"] if digest is None else digest
+def register(desk, values, read, *, digest=None, request_key=None, member=None, separate=False):
+    if separate:
+        assert digest is None
+        approval = separate_decision(preview(desk, values, read))
+    else:
+        approval = {"expected_digest": preview(desk, values, read)["digest"] if digest is None else digest}
     return write(desk, "prescription.create", {"request_key": request_key or key(), "values": values, "read": read,
-                                               "expected_digest": digest}, member=member)
+                                               **approval}, member=member)
 
 
 def test_a_reviewed_read_registers_like_a_manual_entry_and_creates_the_dispensing_order(desk):
@@ -335,14 +340,14 @@ def test_two_prescriptions_of_one_code_both_register_when_the_same_text_got_diff
     # すでに有効な対応があるときは、別の用法を選んでも自動で上書きしない
     values, read = reviewed(desk, scanned(desk), code=THRICE)
     assert preview(desk, values, read)["remember"] == []
-    register(desk, values, read)
+    register(desk, values, read, separate=True)
     saved_map = mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]
     assert saved_map["code"] == TWICE
     # 一覧から外してから選び直すと、新しい対応を覚え直す
     mappings.remove(desk["db"], saved_map["mapping_id"], expected_version=saved_map["version"], actor=desk["clerk"])
     values, read = reviewed(desk, scanned(desk, encode(example(date="R061202"))), code=THRICE)
     assert preview(desk, values, read)["remember"] == [{"read": READ_USAGE, "usage": usage_name(THRICE)}]
-    register(desk, values, read)
+    register(desk, values, read, separate=True)
     assert mappings.applicable(desk["db"], [READ_USAGE])[READ_USAGE]["code"] == THRICE
 
 
@@ -356,9 +361,9 @@ def test_the_same_code_cannot_be_registered_twice(desk):
     # 並んで送った登録（同じ鍵の条件が 2 つ）も、先に入った方だけが残る
     held = {"terms": {}, "dispensed_on": "2024-12-01",
             "read_key": desk["db"].execute("SELECT read_key FROM pharmacy_prescriptions").fetchone()[0]}
-    digest = prescriptions.draft(desk["db"], values, read=held)["digest"]
+    approval = separate_decision(prescriptions.draft(desk["db"], values, read=held))
     with pytest.raises(Conflict, match="read_registered"), transaction(desk["db"]):
-        prescriptions.create_tx(desk["db"], values, actor=desk["clerk"], read=held, expected_digest=digest)
+        prescriptions.create_tx(desk["db"], values, actor=desk["clerk"], read=held, **approval)
     assert desk["db"].execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
 
 
@@ -563,7 +568,7 @@ def test_two_reads_of_one_code_taken_before_either_is_registered_keep_only_one(d
         register(desk, *b, digest=stale)
     # 確かめ直しても、同じコードの処方は 1 つだけ
     with pytest.raises(Conflict, match="read_registered"):
-        register(desk, *b)
+        register(desk, *b, separate=True)
     assert count(desk) == count(desk, "pharmacy_dispensing_orders") == 1
 
 
@@ -599,8 +604,10 @@ def test_a_manual_entry_of_the_same_prescription_is_shown_as_a_duplicate(desk):
     assert manual["entry_method"] == "manual"
     expected = {"prescription_id": manual["prescription_id"], "issued_on": "2024-12-01"}
     assert preview(desk, values, read)["duplicate"] == expected
-    # 重複は知らせるだけで、確かめれば読み取りからも登録できる
-    assert register(desk, values, read)["record"]["entry_method"] == "read"
+    # 手入力と別の受付であることを明示した場合に限って登録できる。
+    with pytest.raises(InvalidFields):
+        register(desk, values, read)
+    assert register(desk, values, read, separate=True)["record"]["entry_method"] == "read"
 
 
 def test_staff_made_inactive_after_the_scan_cannot_register(desk):

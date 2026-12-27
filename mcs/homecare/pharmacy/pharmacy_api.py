@@ -16,6 +16,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_mappings as read_mappings
 import pharmacy_read_session as read_session
 import pharmacy_read_matches as read_matches
+import pharmacy_registration as registration
 import pharmacy_sources as sources
 import pharmacy_checklist
 import pharmacy_staff
@@ -1513,6 +1514,7 @@ def _register_prescription(db, body, ctx, sample):
         # お薬手帳のコードからの登録（#1429）は、撮った時の条件をこの取引の中で確かめ直す。
         read = _verified_read(db, body, body.get("values"), ctx)
         record = prescriptions.create_tx(db, body.get("values"), actor=ctx.actor,
+                                         registration_choice=body.get("registration_choice", registration.OMITTED),
                                          expected_digest=body.get("expected_digest", prescriptions.UNREVIEWED),
                                          expected_source_version=body.get("expected_source_version"),
                                          expected_previous_key=body.get("expected_previous_key"),
@@ -1563,13 +1565,17 @@ def _write_prescription_preview(db, body, op, ctx):
     documents = (read_matches.documents_for(db, values["patient_id"], (read,), actor=ctx.actor, allowed=ctx.allowed)
                  if read else ())
     draft = prescriptions.draft(db, values, prescription_id=prescription_id,
+                                registration_choice=body.get("registration_choice", registration.OMITTED),
                                 expected_version=body.get("expected_version", prescriptions.UNREVIEWED),
                                 expected_source_version=body.get("expected_source_version"),
                                 expected_previous_key=body.get("expected_previous_key"), read=read, documents=documents)
     selection = draft["selection"]
     previous = selection["previous"]
-    shown = {} if read is None else {"duplicate": draft["duplicate"], **read_matches.display(draft),
-                                     "remember": read_mappings.upcoming(db, read["remember"])}
+    shown = read_matches.display(draft) if "matches" in draft else {}
+    if "registration" in draft:
+        shown["registration"] = draft["registration"]
+    if read is not None:
+        shown.update(duplicate=draft["duplicate"], remember=read_mappings.upcoming(db, read["remember"]))
     return {**shown, "lines": draft["lines"], "prep_groups": draft["prep_groups"], "mixes": draft["mixes"],
             "header": {field: draft[field] for field in (*prescriptions.HEADER_FIELDS, "issued_on_basis")
                        if field in draft}, "digest": draft["digest"],
@@ -1590,6 +1596,8 @@ def _prescription_review(body):
 
 
 def _write_prescription_update(db, body, op, ctx):
+    if "registration_choice" in body:
+        raise InvalidFields(["registration_choice"])
     if "read" in body:
         raise InvalidFields(["read"])  # 読み取りは新しい登録だけに付く
     _use_dispensed_on(body)

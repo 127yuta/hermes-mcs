@@ -17,6 +17,7 @@ from homecare_testkit import REGISTRY, connect, first_staff, patient, staff
 import pharmacy_api
 import pharmacy_module
 import pharmacy_prescriptions as rx
+from rx_separate_testkit import separate_decision
 from rx_testkit import historical, line as drug
 
 OLD_COLUMNS = ("prescription_id", "position", "drug_name", "code_system", "drug_code", "dose", "usage", "days",
@@ -579,11 +580,13 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
     tables = ("pharmacy_prescriptions", "pharmacy_prescription_lines", "pharmacy_rx_sources", "audit_events")
     body = {"values": _new(pid, [_rp_line("合成錠A", 1)]), "confirm_periods": True}
     rx.create(db, _new(pid, [_rp_line("合成錠B", 1)]), actor=actor)
+    body.update(separate_decision(rx.draft(db, body["values"])))
     before = _counts(db, *tables)
     with pytest.raises(ValueError, match="pharmacist_required"):
         pharmacy_api.write(db, "prescription.create", body, actor=clerk, registry=REGISTRY)
     assert _counts(db, *tables) == before
     no_start = {"values": _new(pid, [_rp_line("合成錠A", 1, started_on=None, ended_on=None)]), "confirm_periods": True}
+    no_start.update(separate_decision(rx.draft(db, no_start["values"])))
     with pytest.raises(records.InvalidFields) as error:
         pharmacy_api.write(db, "prescription.create", no_start, actor=actor, registry=REGISTRY)
     assert error.value.fields == ["lines.1.started_on"]
@@ -601,10 +604,13 @@ def test_registering_and_confirming_is_one_approval_and_all_or_nothing(ledger):
         return [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE entity_id=? AND kind LIKE ? "
                                              "ORDER BY event_id", (entity, prefix + ".%"))]
 
-    assert kinds(rid, "pharmacy.prescription") == ["pharmacy.prescription.create", "pharmacy.prescription.confirm-periods"]
+    assert kinds(rid, "pharmacy.prescription") == [
+        "pharmacy.prescription.create", "pharmacy.prescription.separate", "pharmacy.prescription.confirm-periods"]
     assert kinds(order_id, "pharmacy.dispensing") == ["pharmacy.dispensing.create", "pharmacy.dispensing.done"]
     # The office clerk's registration stays a registration; the pharmacist confirms it later.
-    plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"]}, actor=clerk, registry=REGISTRY)
+    decision = separate_decision(rx.draft(db, body["values"]))
+    plain = pharmacy_api.write(db, "prescription.create", {"values": body["values"], **decision},
+                               actor=clerk, registry=REGISTRY)
     assert plain["record"]["period_confirmed_at"] is None and plain["record"]["version"] == 1
 
 

@@ -16,6 +16,7 @@ import pharmacy_expected as expected
 import pharmacy_module
 import pharmacy_prescriptions as rx
 import pharmacy_sources as sources
+from rx_separate_testkit import create_separate
 from rx_testkit import line as rx_line
 
 
@@ -140,8 +141,9 @@ def test_temporary_issues_do_not_replace_or_shift_the_refill_forecast(ledger):
 def test_source_choices_include_older_pages_and_exclude_voided_and_other_patients(ledger, monkeypatch):
     db, actor, pid = ledger
     old = rx.create(db, _values(pid, institution="合成医院", department="外科"), actor=actor)
-    for _ in range(21):
-        current = rx.create(db, _values(pid, institution="合成医院", department="内科"), actor=actor)
+    for index in range(21):
+        create = create_separate if index else rx.create
+        current = create(db, _values(pid, institution="合成医院", department="内科"), actor=actor)
     void = rx.create(db, _values(pid, institution="合成取消"), actor=actor)
     rx.void(db, void["prescription_id"], "duplicate", "", actor=actor, expected_version=1)
     other = patient(db, actor, name="合成 別人")["patient_id"]
