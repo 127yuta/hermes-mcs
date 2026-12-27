@@ -10,12 +10,13 @@ const change = (field, value) => {
   field.value = value;
   field.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
 };
-async function withHearing(test) {
+async function withHearing(test, setup = () => {}) {
   const h = rxWorkspaceHarness({pharmacist: true});
   const visit = {visit_id: 7, patient_id: 1, kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-10", version: 3};
   const source = {visit_id: 7, source_kind: "memo", source_id: 8, source_version: 8, field: "body", label: "訪問メモ",
     source_digest: "a".repeat(64), body: BODY, ranges: [[0, [...BODY].length]], recorded_at: 1796870000, written_by: 1};
   const data = {visit: {...visit}, patient_id: 1, sources: [source], items: []};
+  setup(source, data);
   const before = {hearingOrganization: sandbox.hearingOrganization, navBadgesStale: sandbox.navBadgesStale};
   // Other suites can mount the shell. Its two badge reads after every write do not belong to a hearing.
   sandbox.navBadgesStale = () => {};
@@ -227,5 +228,71 @@ async function peopleScopeAndReturn() {
   });
 }
 
-module.exports = [peopleScopeAndReturn, pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
+async function reservedRecord() {
+  await withHearing(async ({h, form, select}) => {
+    const original = form.querySelector(".hearing-source");
+    assert.equal(original.querySelector("textarea").value, BODY);
+    assert.doesNotMatch(content(original), /この文を使う/);
+    assert.match(content(original), /この部分を使う　🌱/);
+    assert.match(content(original), /この部分を使う　、来月/);
+    assert.equal(select(0, 3), undefined);
+    assert.equal(select(BODY.indexOf("、") - 1, BODY.length), undefined);
+    assert.equal(document.activeElement, original.querySelector("textarea"));
+    button(form, "使い道を訂正").onclick();
+    assert.match(content(document.activeElement), /元の聞き取り/);
+    assert.equal(form.querySelectorAll(".hearing-selection").length, 0);
+    assert.equal(select(0, 2).values().end, 1);
+    button(form, "使う箇所を選び直す").onclick();
+    select(2, BODY.indexOf("、"));
+    assert.equal(form.querySelectorAll(".hearing-selection").length, 1);
+    const card = select(BODY.indexOf("、"), BODY.length);
+    assert.equal(card.values().start, 9);
+    assert.equal(card.values().supersedes, 11);
+    assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  }, (source, data) => {
+    Object.assign(source, {source_kind: "record", reserved: [[4, 9], [1, 5]]});
+    data.items.push({...source, patient_id: 1, fact_id: 11, version: 2, start: 1, end: 9, quote: "自分で管理したい",
+      speaker: "patient", subject: "patient", kind: "statement", certainty: "direct", purposes: []});
+  });
+  await withHearing(async ({form}) => {
+    const original = form.querySelector(".hearing-source");
+    assert.equal(original.querySelector("textarea").value, BODY);
+    assert.equal(original.querySelectorAll("button").length, 0);
+  }, source => Object.assign(source, {source_kind: "record", reserved: [[0, 8], [8, [...BODY].length]]}));
+}
+
+async function reservedDuringReview() {
+  await withHearing(async ({h, select, source, form}) => {
+    select(2, 5);
+    const before = sandbox.reviewAction;
+    try {
+      sandbox.reviewAction = async () => {source.reserved = [[1, 9]]; return true;};
+      await form.onsubmit(event);
+      assert.equal(h.posts.length, 0);
+      assert.match(content(form), /1件目の選択を外して/);
+    } finally {sandbox.reviewAction = before;}
+  }, source => {source.source_kind = "record";});
+}
+
+async function reservedAfterRead() {
+  await withHearing(async ({h, form, data, source, select, panel}) => {
+    const first = select(2, 5), second = select(BODY.indexOf("、"), BODY.length);
+    change(second.querySelector('[name="speaker"]'), "family");
+    h.writes["pharmacy/hearing.save"] = () => ({unknown: true});
+    await form.onsubmit(event);
+    h.answers["hc/pharmacy/hearings"] = () => ({...data, sources: [{...source, reserved: [[1, 9]]}]});
+    await button(panel, "保存できたか確かめる").onclick();
+    assert.match(content(panel), /1件目の選択を外して/);
+    await form.onsubmit(event);
+    assert.deepEqual([h.reads.length, h.posts.length], [2, 1]);
+    button(first, "選択を外す").onclick();
+    select(2, 5);
+    assert.equal(form.querySelectorAll(".hearing-selection").length, 1);
+    assert.equal(second.values().speaker, "family");
+    await form.onsubmit(event);
+    assert.equal(h.posts.length, 2);
+  }, source => {source.source_kind = "record";});
+}
+
+module.exports = [reservedRecord, reservedDuringReview, reservedAfterRead, peopleScopeAndReturn, pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));
