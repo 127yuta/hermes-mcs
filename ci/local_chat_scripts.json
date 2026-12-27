@@ -3004,6 +3004,7 @@
     "meetingEntry",
     "meetingFacts",
     "meetingForm",
+    "meetingOrganizations",
     "meetingSection",
     "meetingTravelText",
     "meetingTravelTotal",
@@ -3016,6 +3017,7 @@
      "bindReadButton",
      "chip",
      "el",
+     "holdFocus",
      "kv",
      "readProblem"
     ],
@@ -3045,6 +3047,7 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
+     "careRangeGuard",
      "dayLabel",
      "hc",
      "kindLabel",
