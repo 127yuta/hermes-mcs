@@ -573,6 +573,9 @@ def test_invalidated_nutrition_does_not_restore_the_previous_value_or_hide_pain(
     assert "全量" not in str(rows)
     partial = {**withdrawn, "extraction_partial": {"incomplete": 1}}
     assert _rows(partial)[0]["state"] == "unconfirmed"
+    later = {**_fact(4, "nutrition", "本日、食事は全量。", day=1), "extraction_partial": {"incomplete": 1}}
+    rows = _by_post(_rows(earlier, pain, later))
+    assert {mid: row["state"] for mid, row in rows.items()} == {1: "unconfirmed", 2: "latest", 4: "unconfirmed"}
 
 
 def test_fallback_does_not_reveal_an_edited_or_relinked_post(ledger_db, monkeypatch):
