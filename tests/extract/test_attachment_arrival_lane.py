@@ -407,6 +407,26 @@ def test_cloud_stage_keeps_its_two_lanes_and_cursor(case):
                     {**history, 'after': keys[69] + 1, 'offset': 0, 'turn': 5}]
 
 
+@pytest.mark.parametrize('held', [1, 256])
+def test_ocr_drain_holds_each_unencodable_attachment_once_across_lanes(case, monkeypatch, held):
+    with case.db:
+        case.db.execute('UPDATE messages SET body_text=? WHERE message_id=1', (b'synthetic',))
+        case.db.executemany("INSERT INTO attachments(attachment_id,message_id,file_id,state,sha256,bytes,downloaded_at) "
+                            "VALUES(?,1,?,'downloaded',?,?,?)",
+                            [(aid, f'held-{aid}', SHA, len(BLOB), BASE) for aid in range(1, held + 1)])
+    for aid in (held + 1, held + 2):
+        case.attach(aid, BASE)
+    monkeypatch.setattr(mcs_ocr, 'DATA', str(case.root))
+    monkeypatch.setattr(mcs_ocr.writer_lock, 'restart_intent_active', lambda *args, **kwargs: False)
+    monkeypatch.setattr(mcs_ocr, '_reconcile_terminal_cloud_loss', lambda *args: None)
+    monkeypatch.setattr(inference, 'run_pending', lambda *a, **kw: {'done': 0, 'deferred': 0})
+    result = mcs_ocr._drain_stages(case.ledger, case.cfg, (False, 1), time.monotonic() + 900, {}, {},
+                                   live_config=False, retry_failed_before=time.time())
+    assert result['deferred'] == held and result['complete'] == 2
+    assert case.read == [held + 1, held + 2]
+    assert case.cursor('ocr')['turn'] <= 6
+
+
 def test_drain_analyses_the_page_it_just_read(case, monkeypatch):
     _settled_pile(case, 200)
     for _ in range(2):
