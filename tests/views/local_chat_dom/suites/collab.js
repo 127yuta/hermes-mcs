@@ -3615,6 +3615,42 @@ async function checkTenantCollabAndNotifications() {
       run("notifState.browserNotify = true; notifState.lastSyncedAt = 0;");
       await run("pollNotifications()");
       assert.equal(bgPolls, 0, "hidden tab with OS permission denied does not swallow due snoozes");
+      {
+        const saved = {api: sandbox.api, hcPost: sandbox.hcPost, showNotifToast: sandbox.showNotifToast};
+        const polls = [], alerts = [], acknowledgments = [];
+        try {
+          sandbox.showNotifToast = item => alerts.push(item.notification_id);
+          sandbox.hcPost = async (op, body) => acknowledgments.push([op, ...body.notification_ids]);
+          sandbox.api = async (kind, params) => {
+            if (kind !== "hc/notifications.poll") return {items: []};
+            polls.push({...params});
+            return {latest_id: 42, unread_total: 2, unread_urgent: 1, browser_notify: true,
+              new_items: params.initial || params.after_id >= 42 ? [] : [{notification_id: 42, severity: "urgent"},
+                {notification_id: 30, severity: "normal", snoozed_due: true, snoozed_until: 100}]};
+          };
+          run("notifState.latestId = 41");
+          await run("pollNotifications({bgBadge: true})");
+          assert.deepEqual(polls, [{actor: 1, after_id: 41, bg: "1", initial: "1"}]);
+          assert.equal(run("notifState.latestId"), 41);
+          assert.equal(run("notifState.unreadTotal"), 2);
+          assert.equal(run("notifState.unreadUrgent"), 1);
+          assert.deepEqual(alerts, []);
+          assert.deepEqual(acknowledgments, []);
+          document.hidden = false;
+          await run("pollNotifications({force: true})");
+          assert.deepEqual(polls[1], {actor: 1, after_id: 41});
+          assert.deepEqual(alerts, [42, 30]);
+          assert.deepEqual(acknowledgments, [["notification.snooze-ack", 30]]);
+          assert.equal(run("notifState.latestId"), 42);
+          document.hidden = true;
+          sandbox.Notification = {permission: "granted"};
+          await run("pollNotifications({force: true, bgBadge: true})");
+          assert.deepEqual(polls[2], {actor: 1, after_id: 42}, "OS alerts still request new items");
+        } finally {
+          Object.assign(sandbox, saved);
+          run("notifState.lastSyncedAt = 0");
+        }
+      }
       sandbox.Notification = {permission: "granted"};
       await run("pollNotifications()");
       assert.equal(bgPolls, 1, "hidden tab with OS notifications granted keeps polling");

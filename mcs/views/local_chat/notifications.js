@@ -831,7 +831,8 @@ async function pollNotifications({force = false, bgBadge = false} = {}) {
   notifState.busy = true;
   try {
     const query = {actor, after_id: prevAfterId};
-    if (!wasInit) query.initial = "1";
+    // A hidden badge needs only counts. Keep bg to leave due snoozes for delivery.
+    if (!wasInit || bgBadgeOnly) query.initial = "1";
     if (bgBadgeOnly) query.bg = "1";
     const data = await api(
       "hc/notifications.poll",
