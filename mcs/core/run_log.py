@@ -39,6 +39,10 @@ LEGACY_NAMES = tuple(name + suffix for name in (
 class RunLogError(RuntimeError):
     """A fixed failure code; callers must not retry an uncertain record blindly."""
 
+    def __init__(self, *args, during_recheck=False):
+        super().__init__(*args)
+        self.during_recheck = during_recheck
+
 
 def _identity(info):
     return [info.st_dev, info.st_ino]
@@ -637,11 +641,16 @@ def _rebind_source_device(directory, backup, state, name, source, info, record):
             raise RunLogError("run_log_legacy_changed")
         with _legacy(directory, name) as named, \
                 _file(backup, record["backup"]) as named_archive:
-            if (snapshot(_check(source, legacy=True)) != snapshot(info)
-                    or snapshot(_check(named, legacy=True)) != snapshot(info)
-                    or snapshot(_check(archived)) != snapshot(archived_info)
-                    or snapshot(_check(named_archive)) != snapshot(archived_info)):
-                raise RunLogError("run_log_legacy_changed")
+            def same_files():
+                return (snapshot(_check(source, legacy=True)) == snapshot(info)
+                        and snapshot(_check(named, legacy=True)) == snapshot(info)
+                        and snapshot(_check(archived)) == snapshot(archived_info)
+                        and snapshot(_check(named_archive)) == snapshot(archived_info))
+
+            # A same-size rewrite can share both timestamps with the first read.
+            if (not same_files() or _digest(named_archive, offset) != record.get("sha256")
+                    or _digest(named, offset) != record.get("sha256") or not same_files()):
+                raise RunLogError("run_log_legacy_changed", during_recheck=True)
             state["sources"][name] = {**record, "identity": _identity(info)}
             # Publish the committed identity canonically before old helpers can advance its mirror.
             raw = _serialized(state)
@@ -730,7 +739,8 @@ def retire_drifted(data_dir):
                 _migrate_one(directory, backup, state, name)  # same check, incl. the remount rebind
                 continue
             except RunLogError as error:
-                if str(error) not in ("run_log_legacy_missing", "run_log_legacy_changed"):
+                # Retiring a file that changed during verification could skip a valid new tail.
+                if error.during_recheck or str(error) not in ("run_log_legacy_missing", "run_log_legacy_changed"):
                     raise
             with ExitStack() as scope:
                 try:
