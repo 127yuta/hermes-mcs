@@ -506,6 +506,24 @@ async function checkWhenADraftIsSent() {
   });
 }
 
+async function checkNestedComposition() {
+  const unit = document.createElement("input");
+  await withChecklist(async h => {
+    h.type("guidance", "合成の指導", "change");
+    unit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    unit.value = "ほ";
+    unit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts.length, 1, "a count's unit cannot cancel the pending save of a separate answer");
+    unit.value = "包";
+    unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    assert.equal(h.posts[0][1].values.guidance, "合成の指導");
+    assert.equal(h.list.needsSave(), false);
+  }, {extras: {leftover: unit}});
+}
+
 module.exports = [
   whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
   whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
@@ -516,4 +534,5 @@ module.exports = [
   whenPharmacy(collected("RC-7 checkLostAnswerIsReadBack", checkLostAnswerIsReadBack)),
   whenPharmacy(collected("RC-8 checkWhenADraftIsSent", checkWhenADraftIsSent)),
   whenPharmacy(collected("RC-9 checkLostCandidateProvenance", checkLostCandidateProvenance)),
+  whenPharmacy(collected("RC-10 checkNestedComposition", checkNestedComposition)),
 ];

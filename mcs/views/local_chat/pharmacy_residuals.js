@@ -139,7 +139,7 @@ function residualCount(patient, visit, row, current, counted) {
   };
   // Answers true when the ledger holds the write, null when it never arrived, false when that is unknown or it differs.
   const resolveDoubt = async () => {
-    const {sent, before} = doubt;
+    const {matches, before} = doubt;
     const found = await held();
     if (!active()) return false;
     if (found === undefined) {
@@ -147,30 +147,33 @@ function residualCount(patient, visit, row, current, counted) {
       return false;
     }
     doubt = null;
-    if (found && found.version === (before.item_key ? before.version + 1 : 1) && found.quantity === sent.quantity &&
-        found.unit === sent.unit && (!before.item_key || found.item_key === before.item_key)) return keep(found);
+    if (matches(found)) return keep(found);
     if (before.item_key ? found?.item_key === before.item_key && found.version === before.version : found === null) return null;
-    stop("保存した数が台帳の記録と一致しません。");
+    stop(found?.actor_staff_id && found.actor_staff_id !== hc.actor ?
+      "別の職員がこの薬の残薬を更新したため、再送を止めました。" :
+      "今回の保存が台帳の記録と一致しません。再送を止めました。");
     return false;
   };
   const write = async () => {
     if (!active()) return false;
-    const sent = shown(), before = saved;
+    const sent = shown(), before = saved, actor = hc.actor;
     const values = {patient_id: patient, visit_id: visit.visit_id, quantity: sent.quantity, unit: sent.unit, drug_name: name,
       drug_code: row.drug_code || "", code_system: row.code_system || ""};
     const body = {...(before.item_key ? residualBase(before) : {}), expected_visit_version: visit.version, values};
+    // A different operator can save the same count on the very next version while the reply is lost.
+    const matches = record => record?.item_key > 0 && (!before.item_key || record.item_key === before.item_key) &&
+      record.version === (before.item_key ? before.version + 1 : 1) && record.patient_id === patient &&
+      record.visit_id === visit.visit_id && record.quantity === sent.quantity && record.unit === sent.unit &&
+      record.drug_name === name && record.code_system === values.code_system && record.drug_code === values.drug_code &&
+      record.actor_staff_id === actor && !record.taken_at && !record.removed && !record.visit_cancelled;
     say("保存しています…");
     try {
-      const data = await hcPost("pharmacy/residual.save", body, {quiet: true, verify: ({record}) =>
-        record?.item_key > 0 && (!before.item_key || record.item_key === before.item_key) &&
-        record.version === (before.item_key ? before.version + 1 : 1) && record.patient_id === patient &&
-        record.visit_id === visit.visit_id && record.quantity === sent.quantity && record.unit === sent.unit &&
-        record.drug_name === name && record.code_system === values.code_system && record.drug_code === values.drug_code});
+      const data = await hcPost("pharmacy/residual.save", body, {quiet: true, verify: ({record}) => matches(record)});
       return active() && keep(data.record);
     } catch (error) {
       if (!active(error)) return false;
       if (error.code === "outcome_unknown") {
-        doubt = {sent, before};
+        doubt = {matches, before};
         const told = await resolveDoubt();
         if (told === null && active()) say("保存できていません（応答がありませんでした）。入力は残しています。", "もう一度保存");
         return told === true;
@@ -186,8 +189,8 @@ function residualCount(patient, visit, row, current, counted) {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    // A timer can have started before composition and then waited for an older write.
-    if (!active() || composing && !now) return;
+    // These counts go straight to the ledger. Even leaving must wait for the unit to be converted.
+    if (!active() || composing) return;
     if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = doubt ? "" : refusal();
     if (problem) {say(problem); mark(); return;}

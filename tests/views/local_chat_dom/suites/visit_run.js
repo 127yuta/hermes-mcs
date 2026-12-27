@@ -818,6 +818,7 @@ module.exports = [
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
   whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
+  whenPharmacy(collected("a lost residual write cannot take over a different operator's count", checkRunResidualAuthor)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
@@ -1062,10 +1063,17 @@ async function checkRunResidualDelay() {
     await settle();
     assertPendingVisitDraft(row, input, "3");
     assert.equal(other.querySelector('[name="quantity"]').value, "");
+    unit.value = "ほ";
+    unit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await sandbox.settleDrafts(host, () => {});
+    assert.equal(writes.length, 1, "leaving cannot publish a half-converted unit to the ledger");
+    assert.ok(sandbox.hasEditors(host) && row.needsSave());
+    unit.value = "包";
     unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
     await sandbox.settleDrafts(host, () => {});
     await runTimers();
     assert.deepEqual(writes.map(body => [body.values.quantity, body.expected_version]), [[0, undefined], [3, 1]]);
+    assert.equal(writes[1].values.unit, "包");
     assert.ok(!sandbox.hasEditors(host));
     assert.match(content(row), /保存しました/);
     // Clearing a new count before its timer fires sends neither a zero nor an empty row.
@@ -1110,6 +1118,49 @@ async function checkRunResidualDelay() {
   }
 }
 
+async function checkRunResidualAuthor() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const visit = {patient_id: 3, visit_id: 5, version: 4};
+  const drug = {drug_name: "合成薬A", unit: "錠", code_system: "synthetic", drug_code: "A"};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    hc.actor = 1;
+    for (const change of [{actor_staff_id: 2}, {actor_staff_id: undefined}, {drug_name: "別の薬名"}, {taken_at: "2026-12-20T10:00"}]) {
+      const row = sandbox.residualCount(3, visit, drug, () => true);
+      host.replaceChildren(row);
+      const count = row.querySelector('[name="quantity"]');
+      const record = {...visit, ...drug, version: 1, item_key: 9, quantity: 2, actor_staff_id: 1};
+      let writes = 0, reads = 0, verify;
+      sandbox.hcPost = async (op, body, options) => {
+        writes++;
+        verify = options.verify;
+        throw Object.assign(new Error("応答なし"), {code: "outcome_unknown"});
+      };
+      sandbox.api = async () => {
+        reads++;
+        count.value = "3";
+        count.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+        return {check: visit, items: [{...record, ...change}]};
+      };
+      count.value = "2";
+      count.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      await sandbox.settleDrafts(host, () => {});
+      await runTimers();
+      assert.equal(verify({record}), true);
+      assert.equal(verify({record: {...record, ...change}}), false);
+      assert.deepEqual([reads, writes, count.value, sandbox.hasEditors(host)], [1, 1, "3", true]);
+      assert.match(content(row), /再送を止めました/);
+      if (change.actor_staff_id === 2) assert.match(content(row), /別の職員/);
+      assert.doesNotMatch(content(row), /保存しました/);
+      sandbox.trackEditor(row, false);
+    }
+  } finally {
+    finishRun(host, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
+}
+
 async function checkRunResidualsInDraft() {
   const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1143,7 +1194,7 @@ async function checkRunResidualsInDraft() {
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body: JSON.parse(JSON.stringify(body))});
       if (answer) return answer(body, options);
-      const reply = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
+      const reply = {record: {...body.values, actor_staff_id: hc.actor, item_key: 9, version: (body.expected_version || 0) + 1}};
       assert.ok(options.verify(reply));
       return reply;
     };
@@ -1225,7 +1276,8 @@ async function checkRunResidualsInDraft() {
     // The ledger holds the first write: the later count goes out as the next version.
     offline = false;
     answer = null;
-    ledger = [{...visit, item_key: 9, version: 4, drug_name: "合成薬A", quantity: 7, unit: "錠"}];
+    ledger = [{...visit, item_key: 9, version: 4, drug_name: "合成薬A", quantity: 7, unit: "錠",
+      code_system: "", drug_code: "", actor_staff_id: 1}];
     await button(first, "保存できたか確かめる").onclick();
     assert.deepEqual([writes.length, writes[6].body.values.quantity, writes[6].body.expected_version], [7, 8, 4]);
     assert.ok(!first.needsSave());
