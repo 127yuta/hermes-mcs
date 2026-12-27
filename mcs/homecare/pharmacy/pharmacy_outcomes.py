@@ -47,7 +47,7 @@ def live_history(db, patient, start, end):
         raise InvalidFields(["from", "to"])
     return [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}), {_LIVE}
-        SELECT x.*,l.line_kind,l.route,u.outcome_id IS NOT NULL AS use_valid,
+        SELECT x.*,l.line_kind,l.route,l.drug_code,l.code_system,u.outcome_id IS NOT NULL AS use_valid,
                u.observed_at AS use_observed_at,u.precision AS use_precision,u.version AS use_version,
                coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
         FROM live x LEFT JOIN live u ON u.outcome_id=x.use_id

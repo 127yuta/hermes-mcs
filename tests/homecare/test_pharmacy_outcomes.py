@@ -133,6 +133,7 @@ def test_only_explicit_same_line_use_is_linked_and_remains_in_its_own_period(db,
     history = pharmacy_outcomes.live_history
     assert [e["source_kind"] for e in history(db, pid, DAY, DAY)] == ["direct", "quote"]
     next_day = history(db, pid, "2026-12-11", "2026-12-11")
+    assert {(e["drug_code"], e["code_system"]) for e in next_day} == {("690000001", "mhlw_medicine")}
     assert [(e["use_valid"], e["use_observed_at"], e["use_precision"], e["use_version"]) for e in next_day] == [
         (1, USE["observed_at"], "minute", 1), (0, None, None, None)]
     append(db, case, 4, dict(USE, reason="合成の訂正", result="unknown"), supersedes=use)
