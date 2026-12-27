@@ -6764,6 +6764,9 @@
     "app.js": [
      "api"
     ],
+    "record_forms.js": [
+     "recordControlId"
+    ],
     "homecare.js": [
      "recordActions"
     ],
@@ -6776,6 +6779,41 @@
     ],
     "pharmacy_history.js": [
      "rxIssueBasisLabel"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_read_focus.js",
+   "provides": [
+    "rxReadComparison",
+    "rxReadFocus",
+    "rxReadPositions"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el"
+    ],
+    "record_forms.js": [
+     "revealEditorField"
+    ],
+    "pharmacy_lines.js": [
+     "rxDrugValues",
+     "rxInput"
+    ],
+    "pharmacy_rp_table.js": [
+     "rxPeriodText"
+    ],
+    "pharmacy_read_review.js": [
+     "RX_READ_HEADER",
+     "rxReadText"
+    ],
+    "pharmacy_history.js": [
+     "rxDose",
+     "rxLineCount",
+     "rxPrepDetails",
+     "rxShownForm",
+     "rxUsageDetails"
     ]
    },
    "needs_at_load": {}
@@ -6922,6 +6960,9 @@
     "pharmacy_read_review.js": [
      "rxReadDates",
      "rxReadNotes"
+    ],
+    "pharmacy_read_focus.js": [
+     "rxReadFocus"
     ],
     "pharmacy_history.js": [
      "rxAdministration",

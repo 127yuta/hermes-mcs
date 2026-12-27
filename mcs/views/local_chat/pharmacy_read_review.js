@@ -97,8 +97,22 @@ function rxReadNotes(form, draft) {
   const grid = form.grid, lines = draft.record.lines;
   // Rows are DOM nodes: moves and undo retain identity, even when a different product is chosen.
   const originals = grid.rows().slice(), ids = new Map(originals.map((row, i) => [row, i + 1]));
-  const top = el("div", null, "rx-read-notices"), duplicated = el("p", "", "hc-caution", {role: "status"}), notes = [top];
-  const described = new Map();
+  const top = el("div", null, "rx-read-notices"), duplicated = el("p", "", "hc-caution", {role: "status"});
+  const notes = [], shared = new Map(), attached = new Map();
+  function describe(text, field) {
+    const note = el("p", text, "rx-read-text");
+    if (field) {
+      note.id = "rx-read-" + ++recordControlId;
+      field.setAttribute("aria-describedby", [field.getAttribute("aria-describedby"), note.id].filter(Boolean).join(" "));
+    }
+    return {note, remove() {
+      note.remove();
+      if (!field) return;
+      const other = (field.getAttribute("aria-describedby") || "").split(" ").filter(id => id && id !== note.id);
+      if (other.length) field.setAttribute("aria-describedby", other.join(" "));
+      else field.removeAttribute("aria-describedby");
+    }};
+  }
   const duplicate = item => {
     duplicated.textContent = item ? `同じ処方元・交付日・薬の処方があります（${item.issued_on}、処方ID ${item.prescription_id}）。` +
       "数量が異なる場合もあります。" : "";
@@ -118,22 +132,49 @@ function rxReadNotes(form, draft) {
       top.append(el("p", c.kind === "instruction" ? "処方全体の指示　" + c.read : text, "hc-caution"));
       continue;
     }
-    const row = originals[c.line ? c.line - 1 : lines.findIndex(line => line.rp_no === c.rp)];
-    if (!row) continue;
-    const note = el("p", text, "rx-read-text");
-    const field = RX_READ_DRUG.includes(c.kind) ? row.inputs.drug_name : c.kind === "usage" ? grid.rpOf(row).inputs.usage : null;
-    if (field) {
-      const previous = field.getAttribute("aria-describedby");
-      if (!described.has(field)) described.set(field, previous);
-      note.id = row.inputs.drug_name.id + "-read-" + notes.length;
-      field.setAttribute("aria-describedby", [previous, note.id].filter(Boolean).join(" "));
-    }
     if (c.rp) {
-      const tools = grid.rpOf(row).querySelector(".rx-instruction-meta");
-      tools.parentNode.insertBefore(note, tools);
-    } else row.querySelector(["amount", "unit"].includes(c.kind) ? ".rx-c-qty" : ".rx-c-name").append(note);
-    notes.push(note);
+      if (!shared.has(c.rp)) shared.set(c.rp, []);
+      shared.get(c.rp).push({kind: c.kind, text});
+      continue;
+    }
+    const row = originals[c.line - 1];
+    if (!row) continue;
+    const field = RX_READ_DRUG.includes(c.kind) ? row.inputs.drug_name :
+      Object.hasOwn(row.inputs, c.kind) ? row.inputs[c.kind] : Object.hasOwn(row.more, c.kind) ? row.more[c.kind] : null;
+    const entry = describe(text, field);
+    row.querySelector(["amount", "unit"].includes(c.kind) ? ".rx-c-qty" : ".rx-c-name").append(entry.note);
+    notes.push(entry);
   }
+  // A split can put the same source directions in two places. A join can bring two different sources together.
+  const relocate = () => {
+    if (!shared.size) return;
+    const active = new Set(grid.rps());
+    for (const [rp, entries] of attached) if (!active.has(rp)) {
+      entries.forEach(entry => entry.remove());
+      attached.delete(rp);
+    }
+    for (const rp of active) {
+      const sources = new Set(grid.rowsOf(rp).map(row => lines[ids.get(row) - 1]?.rp_no));
+      const wanted = [];
+      for (const source of sources) for (const item of shared.get(source) || []) {
+        const field = item.kind === "quantity" ? (rp.inputs.form.value === "2" ? rp.inputs.times : rp.inputs.days) :
+          Object.hasOwn(rp.inputs, item.kind) ? rp.inputs[item.kind] : null;
+        const text = sources.size > 1 ? "元の剤" + source + "　" + item.text : item.text;
+        wanted.push({field, text});
+      }
+      const prior = attached.get(rp) || [];
+      if (prior.length === wanted.length && wanted.every(({text, field}, i) =>
+        prior[i].field === field && prior[i].text === text)) continue;
+      prior.forEach(entry => entry.remove());
+      const tools = rp.querySelector(".rx-instruction-meta");
+      attached.set(rp, wanted.map(({text, field}) => {
+        const entry = describe(text, field);
+        tools.parentNode.insertBefore(entry.note, tools);
+        return {...entry, text, field};
+      }));
+    }
+  };
+  relocate();
   const drugChecks = lines.map((_, i) => draft.checks.find(c => c.line === i + 1 && RX_READ_DRUG.includes(c.kind)));
   const names = lines.map((line, i) => drugChecks[i]?.read || line.drug_name);
   // What the staff should see once more before registering. The read name stands beside the drug that replaced it.
@@ -166,11 +207,9 @@ function rxReadNotes(form, draft) {
   };
   const remove = () => {
     choice?.remove();
+    top.remove();
     for (const note of notes) note.remove();
-    for (const [field, previous] of described) {
-      if (previous) field.setAttribute("aria-describedby", previous);
-      else field.removeAttribute("aria-describedby");
-    }
+    for (const entries of attached.values()) entries.forEach(entry => entry.remove());
   };
   const terms = () => ({read: request(), ...(choice?.chosen() ? {use_dispensed_on: true} : {})});
   const matchesDate = (header, body) => {
@@ -178,7 +217,8 @@ function rxReadNotes(form, draft) {
     return draft.source_kind === "rx" && draft.date_basis === "issued" &&
       header.issued_on_basis === (header.issued_on === draft.record.issued_on ? "rx_51" : "corrected");
   };
-  return {top, duplicate, request, terms, matchesDate, review, original: row => ids.has(row), remove};
+  return {top, duplicate, request, terms, matchesDate, review, original: row => ids.has(row), remove,
+    source: {draft, originals, ids, names, relocate}};
 }
 
 function rxReadMappings(current) {

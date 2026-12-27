@@ -605,10 +605,11 @@ function formProblems(form, jump = null) {
       }
     }
   });
-  function show(problems) {
+  function show(problems, {focus = true, jump: open} = {}) {
     clear();
     if (!problems.length) return false;
-    for (const {input, text, prefix = "", focusWhenDisabled} of problems) {
+    for (const problem of problems) {
+      const {input, text, prefix = "", focusWhenDisabled} = problem;
       // One field can fail more than one rule. Keep every explanation under
       // one target so fixing it leaves neither a stale link nor an orphaned hint.
       const existing = marked.get(input);
@@ -629,6 +630,7 @@ function formProblems(form, jump = null) {
       const section = tab && document.getElementById(tab)?.textContent;
       const link = el("button", (section ? `${section}　` : "") + prefix + text, "text-button", {type: "button"});
       link.onclick = () => {
+        if (open) return open(problem, link);
         const target = input.disabled && focusWhenDisabled ? focusWhenDisabled : input;
         revealEditorField(target);
         target.focus({preventScroll: true});
@@ -638,7 +640,7 @@ function formProblems(form, jump = null) {
       list.append(item); marked.set(input, {box, item, message, original, link});
     }
     count();
-    summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});
+    if (focus) {summary.focus({preventScroll: true}); summary.scrollIntoView({block: "start"});}
     return true;
   }
   return {summary, clear, unmark, show};

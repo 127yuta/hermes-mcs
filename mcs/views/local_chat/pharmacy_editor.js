@@ -115,8 +115,8 @@ function rxServerProblem(row, rp, name) {
 }
 function rxProblems(form, serverFields = []) {
   const grid = form.grid, issues = new Map();
-  const issue = (input, text, prefix = "") => {
-    if (input && !issues.has(input)) issues.set(input, {input, text, prefix});
+  const issue = (input, text, prefix = "", open = null) => {
+    if (input && !issues.has(input)) issues.set(input, {input, text, prefix, open});
   };
   if (grid.bulkDays) issue(grid.bulkDays, "日数を反映するか、一括入力をやめてください。");
   grid.prepProblems?.(issue, serverFields || []);
@@ -202,8 +202,10 @@ function rxProblems(form, serverFields = []) {
     if (row) {
       const rp = grid.rpOf(row);
       if (["pack_exclusion", "pack_exclusion_note", "mix_no"].includes(fields[0])) {
-        issue(row.op, fields[0] === "mix_no" ? "混合は同じ剤の薬を2つ以上選んでください。" :
-          "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　");
+        const part = fields[0];
+        issue(row.op, part === "mix_no" ? "混合は同じ剤の薬を2つ以上選んでください。" :
+          "包外の理由と補足、一包化の指示を確認してください。", row.drugLabel + "　",
+          part !== "mix_no" ? () => grid.openPrep("exclude", row, row.line, part) : null);
         continue;
       }
       const {target, text} = rxServerProblem(row, rp, fields.join("."));
@@ -623,6 +625,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
   toInputs.onclick = () => form.focusEntry();
   band.append(toReview);
   const rail = el("div", null, "rx-rail", extras, outlook, after);
+  let readFocus = null;
   const begin = record || options.origin ? "lines" : "reception";
   const stages = tabbedPanels([
     ["reception", "受付・処方元", [reception]],
@@ -635,6 +638,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     tools.hidden = stage !== "lines";
     form.fitWorkspace?.();
     if (stage === "lines") paging?.refresh();
+    if (stage === "review") readFocus?.review();
   }});
   form.dataset.stage = begin;
   const main = stages.node;
@@ -709,6 +713,10 @@ function rxForm(patientId, record, onSaved, options = {}) {
   };
   if (read) {
     form.readOriginal = read.original;
+    readFocus = rxReadFocus(form, read.source, problems, rail, {
+      available: () => !busy && !blocked && !pending && canUseRead() && rxShown(form),
+      validate: fields => rxProblems(form, fields), header: () => formValues(form, RX_FORM), equal: rxEqual,
+    });
     form.insertBefore(read.top, main);
     showMatches(options.read);
   }
@@ -768,6 +776,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     save.hidden = !resend.hidden;
     resend.disabled = busy;
     toInputs.disabled = busy || blocked;
+    if (readFocus) readFocus.next.disabled = busy || blocked;
     for (const button of after.querySelectorAll(".rx-do-next")) button.disabled = busy || blocked;
   };
 
@@ -822,11 +831,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
   const inspect = input => {
     const body = asRequest(input), key = JSON.stringify(body);
     if (checking?.key === key && checking.scope.current()) return checking.result;
+    const positions = readFocus?.capture();
     const result = csrfPost("api/hc/pharmacy/prescription.preview", body, hc.csrf).then(({ok, data, status}) => {
       if (!ok) {
         const reason = status === 413 ? "処方の入力が上限を超えています。メモや補足の長さを確認してください。" :
           HC_ERRORS[data?.error] || "処方の内容を確認できません。";
-        throw Object.assign(new Error(reason), {code: data?.error, fields: Array.isArray(data?.fields) ? data.fields : []});
+        throw Object.assign(new Error(reason), {code: data?.error, positions, fields: Array.isArray(data?.fields) ? data.fields : []});
       }
       if (!rxSameHeader(data?.header, input, patientId) || typeof data.digest !== "string" || !/^[a-f0-9]{64}$/.test(data.digest) ||
           (body.read && !read?.matchesDate(data.header, body)) ||
@@ -887,6 +897,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     try {
       const data = await inspect(input);
       if (turn !== previewTurn || !scope.current()) return;
+      readFocus?.receive();
       read?.duplicate(data.duplicate);
       showMatches(data);
       rxDrawMarks(grid, data);
@@ -894,6 +905,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     } catch (error) {
       if (turn !== previewTurn || !scope.current()) return;
       const reason = readError(error);
+      if (!blocked) readFocus?.receive(error.positions, error.fields);
       if (reason) {
         outlook.replaceChildren(el("p", reason, "hc-caution", {role: "alert"}));
         if (blocked) {
@@ -922,6 +934,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     refreshNext();
+    readFocus?.refresh();
     rxDrawMarks(grid);
     if (grid.doseTable?.open) grid.doseTable.ontoggle();
     // An answer for the input before never stands for this one: the older comparison waits for the new answer.
@@ -1341,6 +1354,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       grid.cancelPrep();
       return;
     }
+    if (readFocus?.key(event)) return;
     if ((event.key === "Enter" && event.altKey) || event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey)) {
       const row = target?.closest?.(".rx-drug") || target?.closest?.(".rx-amount-row")?.drug;
       if (row && grid.rpOf(row)) {event.preventDefault(); grid.openRowMenu(row, target); return;}
@@ -1467,6 +1481,13 @@ function rxForm(patientId, record, onSaved, options = {}) {
     };
     message.append(retry);
   }
+  const missing = () => {
+    const issues = rxProblems(form);
+    if (!readFocus || !issues.length) return problems.show(issues);
+    // The workspace must be interactive before jumping to a field.
+    if (busy) lock(false);
+    return readFocus.receive(null, null, true);
+  };
   const submit = async () => {
     const returnTo = document.activeElement;
     if (busy || save.disabled) {if (held()) message.textContent = nextText.textContent; return;}
@@ -1475,7 +1496,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (choiceField) {
       // Keep all missing-field links, even when submission interrupts a lookup.
       problems.clear();
-      if (problems.show(rxProblems(form))) return;
+      if (missing()) return;
       message.textContent = "候補を選ぶか、Esc で閉じてください。";
       focusField(choiceField);
       return;
@@ -1503,7 +1524,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       // Committing from a field can start its blur read. Review the settled values, never a second live read.
       await Promise.all(grid.rps().map(rp => rp.settleReads()));
       if (!stillReviewing()) {message.textContent = "患者情報か操作者が変わりました。もう一度、入力内容を確認してください。"; lock(false); return;}
-      if (problems.show(rxProblems(form))) {lock(false); return;}
+      if (missing()) {if (busy) lock(false); return;}
       if (previewTimer) clearTimeout(previewTimer);
       previewTimer = null;
       previewTurn++;
@@ -1515,6 +1536,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         message.textContent = "確認中に入力か患者情報が変わりました。もう一度確認してください。";
         lock(false); return;
       }
+      readFocus?.receive();
       read?.duplicate(checked.duplicate);
       showMatches(checked);
       rxDrawMarks(grid, checked);
@@ -1604,12 +1626,12 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const key = !current && newRequestKey();
       const at = Date.now();
       if (key) body.request_key = at + "-" + key;
-      return send({op, body, scope, actor, before, review, checked, at});
+      return send({op, body, scope, actor, before, review, checked, at, positions: readFocus?.capture()});
     } catch (error) {
       return reportFailure(error, scope.visible);
     }
   };
-  const reportFailure = async (error, active) => {
+  const reportFailure = async (error, active, positions = error.positions) => {
     const conflict = error.code === "version_conflict" || (current && error.code === "prescription_voided");
     if (conflict && !active()) {lock(false); return;}
     saveFailed(error, save, message, !current);
@@ -1634,6 +1656,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     lock(false);
     if (reason && blocked && active() && (canFocusCareTarget() || form.contains(document.activeElement))) {
       focusReadingStart(next);
+    } else if (readFocus) {
+      if (!blocked && active()) readFocus.receive(positions, error.fields, true);
     } else problems.show(rxProblems(form, error.fields));
   };
   // Only this button can resend a lost create. Reuse the exact approved body and
@@ -1675,7 +1699,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         resend.hidden = true;
       }
       if (read && error.code === "outcome_unknown") options.onReadState?.("outcome_unknown");
-      if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error, approved.scope.visible);
+      if (!pending && !(error.code === "outcome_unknown" && body.request_key)) return reportFailure(error, approved.scope.visible, approved.positions);
       pending = approved;
       showState();
       blocked = true;
@@ -1692,6 +1716,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
     matched = matchButton = null;
     if (read) {
       delete form.readOriginal;
+      readFocus.remove();
+      readFocus = null;
       read.remove();
       read = null;
       if (current.dispensed_on) issued.max = current.dispensed_on;
