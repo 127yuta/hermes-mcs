@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {refused} from "./http_check.mjs";
 
 // The first release whose screen has each of these. A check of HEAD always includes them.
-const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2"};
+const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2", mcsChat: "v1.5.3"};
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
@@ -255,8 +255,9 @@ export function board(page, version, release = version.tag) {
       const checkFits = async label => {
         assert(await fits(), `${label} is wider than the phone`);
       };
-      await nav.getByRole("button", {name: /^MCSチャット/}).click();
-      await page.getByRole("heading", {name: "MCSチャット", exact: true}).waitFor();
+      const mcsChat = shows("mcsChat", release);
+      await nav.getByRole("button", {name: mcsChat ? /^MCSチャット/ : /^チャット/}).click();
+      await page.getByRole("heading", {name: mcsChat ? "MCSチャット" : "チャット", exact: true}).waitFor();
       await checkFits("chats");
       await chatColumns();
       await checkFits("chats after resizing");
