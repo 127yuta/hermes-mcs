@@ -176,6 +176,75 @@ class RunLogDeviceChangeTests(unittest.TestCase):
                     saved = json.loads(path.read_bytes())['sources'][source.name]
                     self.assertEqual(saved['offset'], source.stat().st_size)
 
+    def test_transient_mismatch_does_not_retire_an_unread_tail(self):
+        for manual in (False, True):
+            # Source reads 3 and 4 verify the old prefix after the rebind and the new copy.
+            for target, read in (('backup', 1), ('backup', 2), ('source', 1), ('source', 2),
+                                 ('source', 3), ('source', 4)):
+                with self.subTest(manual=manual, target=target, read=read), imported_log() as (data, source, state):
+                    record = state['sources'][source.name]
+                    archive = data / run_log.BACKUPS / record['backup']
+                    original = source.read_bytes()
+                    tail = b'success\n'
+                    with source.open('ab') as stream:
+                        stream.write(tail)
+                    path = source if target == 'source' else archive
+                    digest = run_log._digest
+                    reads = 0
+
+                    def transient(fd, end, start=0):
+                        nonlocal reads
+                        if os.path.samestat(os.fstat(fd), path.stat()):
+                            reads += 1
+                            if reads == read:
+                                with path.open('r+b', buffering=0) as stream:
+                                    stream.write(b'X')
+                                    try:
+                                        return digest(fd, end, start)
+                                    finally:
+                                        stream.seek(0)
+                                        stream.write(original[:1])
+                        return digest(fd, end, start)
+
+                    with patch.object(run_log, 'os', CoarseTimestamps(path)), patch.object(run_log, '_digest', transient):
+                        with self.assertRaisesRegex(run_log.RunLogError, '^run_log_legacy_changed$') as rejected:
+                            if manual:
+                                run_log.retire_drifted(data)
+                            else:
+                                run_log.migrate(data, [source.name])
+                    self.assertTrue(rejected.exception.during_recheck)
+                    self.assertGreaterEqual(reads, read)
+                    self.assertEqual(source.read_bytes(), original + tail)
+                    self.assertEqual(archive.read_bytes(), original)
+                    self.assertEqual((data / run_log.LOG).read_bytes(), original)
+                    for saved in (data / run_log.STATE, data / run_log.BACKUPS / run_log.STATE):
+                        current = json.loads(saved.read_bytes())['sources'][source.name]
+                        for key in ('offset', 'backup', 'sha256'):
+                            self.assertEqual(current[key], record[key])
+                    self.assertEqual(run_log.migrate(data, [source.name])['imported'], [source.name])
+                    self.assertEqual(run_log.migrate(data, [source.name])['imported'], [])
+                    self.assertEqual((data / run_log.LOG).read_bytes(), original + tail)
+
+    def test_stable_mismatch_remains_eligible_for_manual_recovery(self):
+        for target in ('source', 'backup', 'short_backup'):
+            with self.subTest(target=target), imported_log() as (data, source, state):
+                archive = data / run_log.BACKUPS / state['sources'][source.name]['backup']
+                before = source.read_bytes()
+                path = source if target == 'source' else archive
+                path.write_bytes(b'X' if target == 'short_backup' else b'X' + before[1:])
+                preserved = (source.read_bytes(), archive.read_bytes())
+                with self.assertRaises(run_log.RunLogError) as refused:
+                    run_log.migrate(data, [source.name])
+                self.assertFalse(refused.exception.during_recheck)
+                self.assertEqual(run_log.retire_drifted(data), [source.name])
+                self.assertEqual((source.read_bytes(), archive.read_bytes()), preserved)
+                self.assertEqual(run_log.retire_drifted(data), [])
+                with source.open('ab') as stream:
+                    stream.write(b'after recovery\n')
+                self.assertEqual(run_log.migrate(data, [source.name])['imported'], [source.name])
+                self.assertEqual(run_log.migrate(data, [source.name])['imported'], [])
+                self.assertEqual((data / run_log.LOG).read_bytes(), before + b'after recovery\n')
+
     def test_unfinished_pending_is_not_rebound(self):
         with imported_log() as (data, _source, state):
             record = state['sources']['update.log']

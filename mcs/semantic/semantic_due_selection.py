@@ -6,6 +6,7 @@ import mcs_util
 import semantic_store
 import semantic_transport
 import patient_priority
+from patient_read_scope import read_snapshot
 from functools import wraps, partial
 import json
 from contextlib import contextmanager
@@ -414,6 +415,75 @@ def selectable_version_sql() -> str:
             + ' OR ' + _MALFORMED_JOB_SQL + ')')
 
 
+def _revival_keys(db, kind, cutoff, cursor, limit, *, index_window=131072):
+    """Read a bounded key window and its continuation in one short snapshot."""
+    failed_index = " FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent WHERE state='failed' "
+
+    def ties(stamp, job_id, count):
+        # Equality on both index columns seeks directly to the rowid, even
+        # when unrelated failures share this timestamp.
+        return db.execute(
+            "SELECT updated_at,job_id" + failed_index +
+            "AND updated_at=? AND kind=? AND job_id>? ORDER BY job_id LIMIT ?",
+            (stamp, kind, job_id, count)).fetchall()
+
+    with read_snapshot(db, "revival_keys", "semantic_revival_read_changed"):
+        if (isinstance(cursor, list) and len(cursor) == 3
+                and all(type(x) in (float, int) and 0 <= x < 2**63 for x in cursor)
+                and type(cursor[1]) is int and 0 < cursor[1] and cursor[0] <= cursor[2] <= cutoff):
+            after, job_id, cutoff = cursor
+        else:
+            first = db.execute(
+                "SELECT updated_at" + failed_index +
+                "AND updated_at>=0 AND updated_at<=? ORDER BY updated_at LIMIT 1", (cutoff,)).fetchone()
+            if not first:
+                return [], cutoff, None
+            after, job_id = first[0], 0
+        keys = ties(after, job_id, limit)
+        if len(keys) == limit or after == cutoff:
+            return keys, cutoff, None
+
+        # LIMIT on matching rows alone would still walk every other kind.
+        # Find a time boundary in the unfiltered index, then seek its ties
+        # separately so a whole batch at one timestamp cannot consume it.
+        fence = db.execute(
+            "SELECT updated_at" + failed_index +
+            "AND updated_at>? AND updated_at<=? ORDER BY updated_at LIMIT 1 OFFSET ?",
+            (after, cutoff, index_window - 1)).fetchone()
+        stop = fence[0] if fence else cutoff
+        # Unary + leaves kind in the index order, avoiding a sort of all ties.
+        keys.extend(db.execute(
+            "SELECT updated_at,job_id" + failed_index +
+            "AND updated_at>? AND updated_at<? AND +kind=? AND job_id>0 "
+            "ORDER BY updated_at,kind,job_id LIMIT ?", (after, stop, kind, limit - len(keys))).fetchall())
+        if len(keys) < limit:
+            keys.extend(ties(stop, 0, limit - len(keys)))
+        position = None
+        if fence and len(keys) < limit and db.execute(
+                "SELECT 1" + failed_index + "AND updated_at>? AND updated_at<=? LIMIT 1",
+                (stop, cutoff)).fetchone():
+            # No target may be present. Record the end of the entire timestamp.
+            position = [stop, runtime.MAX_SQL_INTEGER, cutoff]
+        return keys, cutoff, position
+
+
+def _save_revival_cursor(ledger, key, expected, position):
+    """Merge only this kind's bookmark and never overwrite a concurrent pass."""
+    # JSON distinguishes an integer job id from an invalid float or boolean.
+    # Use that distinction both for a no-op and for the locked comparison.
+    previous = json.dumps(expected, sort_keys=True)
+    if json.dumps(position, sort_keys=True) == previous:
+        return
+    with _scheduler_transaction(ledger) as (sched, _):
+        if json.dumps(sched.get(key), sort_keys=True) != previous:
+            return
+        if position is None:
+            sched.pop(key, None)
+        else:
+            sched[key] = position
+        _sched_write(ledger, sched, commit=False)
+
+
 def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
                  yield_to_extraction=False) -> tuple[str, str]:
     """(patient-class + excluded-job SQL predicate, its json_each parameter).
@@ -450,6 +520,12 @@ def _class_scope(archived: bool, excluded, *, lane=None, held_after=None,
     return scope, json.dumps(sorted(excluded))
 
 
+def _legacy_arrival(payload):
+    """Only a notifiable arrival can migrate directly from a legacy job."""
+    return (read_version(payload) == LEGACY_VERSION and bool(payload.get('eligible'))
+            and not payload.get('notification_free'))
+
+
 def _adopt_pending_arrival(ledger, job, out=None):
     """Upgrade a selected legacy arrival from its actual unconsumed intent, without a corpus scan.
 
@@ -458,8 +534,7 @@ def _adopt_pending_arrival(ledger, job, out=None):
     payload = runtime.parse_payload(job)
     if is_current(payload):
         return job
-    if (read_version(payload) != LEGACY_VERSION or job['state'] != 'pending'
-            or not payload.get('eligible') or payload.get('notification_free')):
+    if job['state'] != 'pending' or not _legacy_arrival(payload):
         return None
     targets = payload.get('targets', [job['message_id']])
     if not isinstance(targets, list) or not targets or any(type(mid) is not int for mid in targets):

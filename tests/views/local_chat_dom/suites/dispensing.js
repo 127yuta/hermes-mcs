@@ -50,6 +50,21 @@ async function checkVisitOrders(run, model, root, row) {
     await button(root, "絞り込み解除").onclick();
     assert.deepEqual(destination, ["pharmacy.dispensing", undefined]);
 
+    const api = sandbox.api;
+    for (const cancelled of [false, true]) {
+      let complete;
+      sandbox.api = (route, params) => route === detail ? new Promise(resolve => {complete = resolve;}) : api(route, params);
+      await open({...target, order: null});
+      root.querySelector(".dispensing-entry").click();
+      await settle();
+      button(root.querySelector(".pharmacy-flow"), "報告書").focus();
+      const record = {...done, visit_created_at: 12, visit_status: cancelled ? "cancelled" : "planned"};
+      complete({record, prescription: {patient_id: 17, prescription_id: record.prescription_id, lines: []}});
+      await settle();
+      const expected = cancelled ? button(root, "絞り込み解除") : button(panel(), "報告書");
+      assert.ok(expected && document.activeElement === expected, "keep the same workflow action or the way out of a cancelled visit");
+    }
+    sandbox.api = api;
     rows = [done, second];
     await open({...target, order: null});
     assert.equal(root.querySelectorAll(".dispensing-entry").length, 2);
@@ -171,6 +186,46 @@ async function checkVisitOrders(run, model, root, row) {
       assert.equal(button(panel(), "セット確認表"), null);
     }
   } finally {Object.assign(sandbox, saved); Object.assign(model, prior);}
+}
+
+async function checkOrderReadFocus(root, row) {
+  const before = sandbox.api, hidden = document.hidden;
+  const other = {...row, order_id: 9, prescription_id: 24, patient_id: 18, patient_name: "合成 二郎"};
+  let resolve, reject;
+  try {
+    sandbox.api = async (route, params) => {
+      if (route.endsWith(".board")) return {items: [row, other]};
+      assert.ok(route.endsWith(".order"));
+      assert.equal(params.id, row.order_id);
+      return new Promise((ok, fail) => {resolve = ok; reject = fail;});
+    };
+    await button(root, "更新").onclick();
+    await settle();
+    const [first, next] = root.querySelectorAll(".dispensing-entry");
+    const detail = root.querySelector(".dispensing-detail");
+    first.click(); await settle();
+    assert.match(content(document.activeElement), /読み込んでいます/);
+    reject(new Error("synthetic")); await settle();
+    for (const [target, success] of [["next", false], ["back", false], ["next", true]]) {
+      button(detail, "再読込").click(); await settle();
+      const back = button(detail, "一覧に戻る");
+      (target === "back" ? back : next).focus();
+      document.hidden = target === "back";
+      if (success) resolve({record: row, prescription: {patient_id: row.patient_id, prescription_id: row.prescription_id, lines: []}});
+      else reject(new Error("synthetic"));
+      await settle();
+      document.hidden = hidden;
+      assert.equal(back, button(detail, "一覧に戻る"));
+      assert.equal(document.activeElement, target === "back" ? back : next);
+      const result = detail.querySelector(".sr-only");
+      assert.equal(result.getAttribute("role"), "status");
+      assert.equal(result.textContent, success ? "指図を読み込みました。" : "指図を取得できませんでした");
+      assert.equal(first.getAttribute("aria-current"), "true");
+    }
+    assert.match(content(detail), /合成 花子/);
+    button(detail, "一覧に戻る").click(); await settle();
+    assert.equal(document.activeElement, first);
+  } finally {sandbox.api = before; document.hidden = hidden;}
 }
 
 async function checkScheduleDraft(root, filter, row) {
@@ -412,6 +467,7 @@ async function checkDispensingBoard() {
     button(root, "一覧に戻る").click();
     assert.notEqual(open(), first);
     assert.equal(document.activeElement, open());
+    await checkOrderReadFocus(root, row);
     await checkScheduleDraft(root, select, row);
     assert.equal(open().getAttribute("aria-current"), null);
     Object.assign(row, {step: "audit", priority: "normal", due_on: run("shiftDay")(today, -1), assignee: 1, started: true});

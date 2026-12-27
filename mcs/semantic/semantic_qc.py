@@ -14,6 +14,7 @@ from inference_version import CURRENT_VERSION, VERSION_KEY, is_current
 
 import json
 import math
+import sys
 import time
 from collections import deque
 from contextlib import suppress
@@ -94,8 +95,10 @@ def skipped_current(db, project_id, message_id, source_id, source_hash, version,
 
 def qc_scope_sql(now: float, msg: str = "m") -> tuple[str, tuple]:
     """Shared post-age eligibility for QC seeding, processing, and display."""
-    return (f"({msg}.posted_at_ts IS NOT NULL AND {msg}.posted_at_ts >= ?)",
-            (now - QC_REALTIME_MAX_AGE_S,))
+    # SQLite orders nonnumeric text and blobs above numbers. Retain the
+    # inclusive age boundary and all finite future times, never infinity.
+    return (f"(typeof({msg}.posted_at_ts) IN ('integer','real') AND {msg}.posted_at_ts BETWEEN ? AND ?)",
+            (now - QC_REALTIME_MAX_AGE_S, sys.float_info.max))
 
 
 def _drop_stale_qc(ledger, mid: int, current_hash: str, *, new_requests=0) -> None:

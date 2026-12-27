@@ -202,6 +202,57 @@ def _rejecting_wire(sent, message):
 
 
 @pytest.mark.parametrize("message,sent_formats,rejection", [
+    ("model name is too long", ["json_schema"], "http_rejection"),
+    ("quota exceeded", ["json_schema"], "http_rejection"),
+    ("You exceeded your current quota. The request used structured output.", ["json_schema"], "http_rejection"),
+    ("The request used structured output. You exceeded your current quota.", ["json_schema"], "http_rejection"),
+    ("Structured output requests: you exceeded your current quota.", ["json_schema"], "http_rejection"),
+    ("Your structured output request was rejected because you exceeded your current quota.",
+     ["json_schema"], "http_rejection"),
+    ("Structured output requests: you have not exceeded your current quota.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("invalid grammar: Structured output requests: you exceeded your current quota.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("invalid schema: model_not_found field is required.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("Rate limit exceeded for structured output requests.", ["json_schema"], "http_rejection"),
+    ("Input token count exceeds 60,000 tokens per minute. Schema enabled.", ["json_schema"], "http_rejection"),
+    ("invalid grammar: quota exceeded", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ('Invalid grammar: "Unexpected literal. Structured output requests: quota exceeded."',
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ('Invalid grammar: "Unexpected literal. The maximum context window is 8,192 tokens. '
+     'However, you requested 10,000 tokens."', ["json_schema", "json_object", "plain"], "http_rejection"),
+    (r'Invalid schema: "Expected \"field\". context_length_exceeded"',
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ('Structured output: "You exceeded your current quota."', ["json_schema"], "http_rejection"),
+    ('Invalid grammar: "Unexpected literal. Quota exceeded." The maximum context window is 8,192 tokens. '
+     'However, you requested 10,000 tokens.', ["json_schema"], "context_overflow"),
+    ("structured output not supported for this context window",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("input token count exceeds maximum of 60000 tokens per minute", ["json_schema"], "http_rejection"),
+    ("field quota has invalid type", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("expected one update per minute", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("invalid grammar: model name is too long", ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("The input (10000 tokens) is too long for this context window (8192 tokens).",
+     ["json_schema"], "context_overflow"),
+    ("This model's maximum context length is 8,192 tokens", ["json_schema"], "context_overflow"),
+    ("This model's maximum context window is 8,192 tokens. However, you requested 10,000 tokens.",
+     ["json_schema"], "context_overflow"),
+    ("This model's context limit is 8192 tokens. However, you requested 10000 tokens.",
+     ["json_schema"], "context_overflow"),
+    ("The maximum context window is 8192 tokens. Unsupported response format.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("The request used structured output. The maximum context window is 8,192 tokens. "
+     "However, you requested 10,000 tokens.", ["json_schema"], "context_overflow"),
+    ("The request used structured output. The maximum context window is 8,192 tokens.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("invalid grammar: the maximum context window is 8,192 tokens. However, you requested 10,000 tokens.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("The context window is 8,192 tokens. However, you requested 100 tokens. Unsupported schema.",
+     ["json_schema", "json_object", "plain"], "http_rejection"),
+    ("maximum context size of 1,048,576 tokens", ["json_schema"], "context_overflow"),
+    ("input token count exceeds 8,192 tokens", ["json_schema"], "context_overflow"),
+    ("maximum context length is 8,19 tokens", ["json_schema", "json_object", "plain"], "http_rejection"),
     ("request (20000 tokens) exceeds the available context size (16384 tokens), try increasing it",
      ["json_schema"], "context_overflow"),
     ("number of repetitions exceeds sane defaults, please reduce the number of repetitions",
@@ -217,6 +268,46 @@ def test_formatted_chat_steps_down_only_for_a_refused_format(monkeypatch, messag
     assert sent == sent_formats
     assert (result.sends, result.downgrades, len(downgraded)) == (len(sent), len(sent) - 1, len(sent) - 1)
     assert result.outcome == "http_status" and result.response["rejection"] == rejection
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
+@pytest.mark.parametrize("error", [
+    {"code": "rate_limit_exceeded"}, {"type": "insufficient_quota"},
+    {"code": "rate_limit_exceeded", "message": "rate limit for structured output"},
+    {"type": "insufficient_quota", "message": "schema requests exceed available quota"},
+    {"code": "model_not_found", "message": "structured output unavailable"},
+    {"type": "model_not_found"},
+    {"code": "model_not_found", "message": 'Invalid grammar: "Unexpected literal. Quota exceeded."'},
+    {"message": 'Invalid grammar: "Unexpected literal. context_length_exceeded". You exceeded your current quota.'},
+    {"code": "invalid_request_error", "message": "Structured output requests: you exceeded your current quota."},
+    {"message": "You exceeded your current quota. The request used structured output."},
+    {"message": "This model's maximum context window is 8,192 tokens. However, you requested 10,000 tokens."},
+    {"message": "maximum context length is 8,192 tokens"},
+    {"message": "model name is too long"},
+    {"message": "input token count exceeds maximum of 60000 tokens per minute"},
+    {"code": "context_length_exceeded", "message": "schema"},
+])
+def test_probe_keeps_send_evidence_without_downgrading_an_unrelated_refusal(monkeypatch, status, error):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    memory, evidence, posts = {}, {}, []
+
+    def send(endpoint, method, body, timeout, deadline):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            return status, {}, json.dumps({"error": error}).encode()
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": '{"probe":"schema"}'}, "finish_reason": "stop"}]}).encode()
+
+    def probe(out):
+        return local_llm.probe_format_cached(local_llm.ENDPOINT, "synthetic", _SCHEMA, memory=memory,
+                                             client_route="mcs.extract", request_fn=send, error_out=out)
+
+    assert probe(evidence) is None and not memory
+    assert evidence["sent"] is True and evidence["statuses"] == [status] and evidence["status"] == status
+    assert posts == ["json_schema"]
+    assert probe({}) == "schema" and posts == ["json_schema", "json_schema"]
 
 
 @pytest.mark.parametrize("schema,statuses,probes_again", [
@@ -247,3 +338,47 @@ def test_plain_verdict_reached_past_a_server_error_is_not_remembered(
     recovered = "object" if schema is None else "schema"
     assert probe() == (recovered if probes_again else "plain")
     assert len(posts) == len(statuses) + probes_again
+
+
+@pytest.mark.parametrize("status,first_mode,expected_posts", [
+    (400, None, ["json_schema"]),  # deadline between formats
+    (408, None, ["json_schema"]),
+    (429, None, ["json_schema"]),
+    (503, None, ["json_schema"]),
+    (200, "plain", ["json_schema"]),  # malformed HTTP 200
+    (500, "object", ["json_schema", "json_object"]),
+])
+def test_transient_probe_failure_recovers_schema_on_next_call(
+        monkeypatch, status, first_mode, expected_posts):
+    monkeypatch.setattr(local_llm, "admission_enabled", lambda: False)
+    now = [100.0]
+    monkeypatch.setattr(local_llm.time, "monotonic", lambda: now[0])
+    posts = []
+    memory = {}
+
+    def send(endpoint, method, body, timeout, deadline):
+        if method == "GET":
+            return 200, {}, b"[]"
+        posts.append(body["response_format"]["type"])
+        if len(posts) == 1:
+            if status == 400:
+                now[0] = deadline
+            return status, {}, b""
+        text = '{"probe":"schema"}' if posts[-1] == "json_schema" else '{"ok":true}'
+        return 200, {}, json.dumps({"choices": [{
+            "message": {"content": text}, "finish_reason": "stop"}]}).encode()
+
+    def probe(error):
+        return local_llm.probe_format_cached(
+            local_llm.ENDPOINT, "synthetic", _SCHEMA, memory=memory,
+            client_route="mcs.extract", request_fn=send, error_out=error)
+
+    error = {}
+    assert probe(error) == first_mode
+    assert posts == expected_posts
+    assert error["sent"] is True
+    if first_mode is None:
+        assert not memory
+        assert error["statuses"] == [status]
+    assert probe({}) == "schema"
+    assert posts == [*expected_posts, "json_schema"]

@@ -466,7 +466,7 @@ async function checkRecordProblems() {
 
 async function checkMeetingForms() {
   const run = code => vm.runInContext(code, sandbox), before = sandbox.api;
-  const prior = run("({staff: hc.staff, meta: hc.meta})");
+  const prior = run("({staff: hc.staff, meta: hc.meta, assignmentRevision: hc.assignmentRevision})");
   try {
     run('hc.staff = [{staff_id: 7, name: "合成", active: true}, {staff_id: 9, name: "合成", active: false}];' +
         'hc.meta = {...hc.meta, meeting_kinds: {"core.care_team_meeting": "サービス担当者会議", "core.discharge_conference": "退院前カンファレンス"},' +
@@ -488,13 +488,59 @@ async function checkMeetingForms() {
     const values = run("formValues")(form, [["staff_ids", "", "attendees"], ["caremanager_organization_id", "", "organization"]]);
     assert.deepEqual([...values.staff_ids], [7, 9]);
     assert.equal(values.caremanager_organization_id, 2);
+    const org = field("caremanager_organization_id"), retry = button(form, "もう一度読み込む");
+    assert.ok(retry && !retry.hidden && !retry.closest("label"));
+    const choices = [{organization_id: 3, name: "合成居宅"}, {organization_id: 4, name: "合成居宅"}];
+    sandbox.api = async () => ({items: [...choices, null]});
+    await retry.onclick();
+    assert.ok(org.disabled && !retry.hidden);
+    assert.deepEqual(org.options.map(item => item.value), ["", "2"], "reject a partial list as a whole");
+    let finish, reads = 0;
+    sandbox.api = kind => {
+      assert.equal(kind, "hc/organizations");
+      reads++;
+      return new Promise(resolve => {finish = resolve;});
+    };
+    const reading = retry.onclick();
+    await retry.onclick();
+    assert.equal(reads, 1);
+    field("conveyed_note").focus();
+    field("conveyed_note").value = "合成の追記";
+    finish({items: [...choices, choices[0]]}); await reading;
+    assert.equal(document.activeElement, field("conveyed_note"));
+    assert.equal(field("conveyed_note").value, "合成の追記");
+    assert.equal(org.value, "2");
+    assert.ok(!org.disabled && retry.hidden);
+    assert.deepEqual(org.options.map(item => item.value), ["", "2", "3", "4"]);
+    assert.match(org.options[2].textContent, /事業所ID 3/);
+    assert.match(org.options[3].textContent, /事業所ID 4/);
+    sandbox.api = async () => ({items: []});
+    const empty = run("meetingForm")(1, null, () => {});
+    await settle();
+    assert.match(content(empty), /選べる事業所はありません/);
+    assert.ok(button(empty, "もう一度読み込む").hidden);
+    sandbox.api = async () => {throw new Error("synthetic");};
+    const stale = run("meetingForm")(1, {caremanager_organization_id: 2}, () => {});
+    await settle();
+    const oldRetry = button(stale, "もう一度読み込む");
+    const note = stale.querySelector('[name="conveyed_note"]');
+    note.value = "合成メモ";
+    run("hc").assignmentRevision = (prior.assignmentRevision || 0) + 1;
+    sandbox.api = async () => {reads++; return {items: choices};};
+    oldRetry.focus();
+    await oldRetry.onclick();
+    assert.equal(reads, 1, "a stale form cannot retry outside its range");
+    assert.ok(oldRetry.hidden);
+    assert.match(content(document.activeElement), /登録内容を開き直してください/);
+    assert.equal(note.value, "合成メモ");
+    assert.equal(stale.querySelector('[name="caremanager_organization_id"]').value, "2");
     const review = run('firstVisitReview([], "2026-01-10", [{staff_id: 7, start_time: "09:30", status: "planned", kind: "core.other"}])');
     assert.equal(review.accept, "別の訪問を追加");
     assert.match(review.fields[1][1], /09:30.*合成/);
     assert.equal(review.collect().staff_id, null, "the first staff member is never chosen by default");
     assert.equal(review.controls[0].querySelector('[name="kind"]').required, true);
   } finally {
-    run("hc").staff = prior.staff; run("hc").meta = prior.meta;
+    Object.assign(run("hc"), prior);
     sandbox.api = before;
   }
 }

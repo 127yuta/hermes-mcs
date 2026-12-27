@@ -133,8 +133,64 @@ function scheduleConference(date, staffId, reload, {inRoute = false} = {}) {
   return box;
 }
 
+// Replace only the choices. Keep the select itself, its saved value and the form's draft baseline.
+function meetingOrganizations(org) {
+  const held = org.value, label = org.parentNode, field = el("div", null, "hc-field");
+  const status = el("span", null, "hc-quiet", {role: "status", tabIndex: -1});
+  const retry = el("button", "もう一度読み込む", "text-button", {type: "button", hidden: true});
+  label.before(field);
+  field.append(label, status, retry);
+  org.disabled = true;
+  const {view, patient} = hc, range = careRangeGuard();
+  function checkTarget() {
+    if (!org.isConnected) return false;
+    if (view === hc.view && patient === hc.patient && range()) return true;
+    const restore = holdFocus(retry);
+    status.textContent = "表示範囲が変わりました。登録内容を開き直してください。";
+    retry.hidden = true;
+    if (!document.hidden && !org.closest("[hidden], [inert]")) restore(status);
+    return false;
+  }
+  async function read() {
+    const actor = hc.actor;
+    status.textContent = "事業所を読み込んでいます。";
+    const result = await api("hc/organizations").catch(() => null);
+    if (!checkTarget()) return;
+    const entries = new Map();
+    const valid = Array.isArray(result?.items) && result.items.every(item => {
+      const id = item?.organization_id;
+      if (!Number.isSafeInteger(id) || id <= 0 || typeof item.name !== "string" || !item.name.trim()) return false;
+      if (entries.has(id)) return entries.get(id).name === item.name;
+      entries.set(id, item);
+      return true;
+    });
+    if (!valid || actor !== hc.actor) {
+      status.textContent = actor !== hc.actor ? "操作者が変わりました。事業所を読み直してください。" :
+        "事業所を読み込めませんでした。この欄は変更されません。";
+      retry.hidden = false;
+      return;
+    }
+    const items = [...entries.values()], options = [org.firstChild];
+    if (held && !entries.has(Number(held))) options.push(org.options[1]);
+    for (const item of items) options.push(el("option", organizationLabel(item, items), "", {value: String(item.organization_id)}));
+    const restore = holdFocus(retry);
+    org.replaceChildren(...options);
+    org.value = held;
+    org.disabled = !held && !items.length;
+    retry.hidden = true;
+    status.textContent = org.disabled ? "選べる事業所はありません。" : "";
+    status.hidden = !org.disabled;
+    if (!document.hidden && !org.closest("[hidden], [inert]")) restore(org.disabled ? status : org);
+  }
+  bindReadButton(retry, read, checkTarget);
+  read();
+}
+
 // Meetings belong to a single patient. Adding a meeting never ends a hospital stay or schedules a visit.
 function meetingForm(patientId, record, saved) {
+  const held = record?.caremanager_organization_id;
+  const organizations = {"": "未選択"};
+  if (held) organizations[held] = `事業所ID ${held}（登録済み）`;
   const groups = [
     ["会議の日程", [
       ["kind", "会議の種類（必須）", "select", {"": "選択してください", ...hc.meta.meeting_kinds}],
@@ -145,7 +201,7 @@ function meetingForm(patientId, record, saved) {
     ]],
     ["照会とケアプラン", [
       ["meeting_reason", "開催の理由", "select", {"": "未選択", ...hc.meta.meeting_reasons}],
-      ["caremanager_organization_id", "主催の居宅介護支援事業所", "organization", {"": "未選択"}],
+      ["caremanager_organization_id", "主催の居宅介護支援事業所", "organization", organizations],
       ["attendance", "出欠", "select", {"": "未定", ...hc.meta.meeting_attendance}],
       ["conveyed_note", "伝えたことの要点", "textarea"], ["decided_note", "決まったことの要点", "textarea"],
       ["careplan_received_on", "ケアプラン受取日", "date"],
@@ -161,23 +217,7 @@ function meetingForm(patientId, record, saved) {
   initMeetingTravel(form);
   form.classList.add("meeting-form");
   const fieldFor = name => form.querySelector(`[name="${name}"]`);
-  const org = fieldFor("caremanager_organization_id");
-  const held = record?.caremanager_organization_id;
-  if (held) org.append(el("option", `事業所ID ${held}（登録済み）`, "", {value: String(held)}));
-  org.value = held ? String(held) : "";
-  org.disabled = true;
-  const status = el("span", "事業所を読み込んでいます。", "hc-quiet", {role: "status"});
-  org.parentNode.append(status);
-  api("hc/organizations").then(({items}) => {
-    for (const entry of items) {
-      if (entry.organization_id === held) {
-        org.querySelectorAll("option")[1].textContent = organizationLabel(entry, items);
-      } else org.append(el("option", organizationLabel(entry, items), "", {value: String(entry.organization_id)}));
-    }
-    org.disabled = false;
-    if (items.length || held) status.remove();
-    else status.textContent = "選べる事業所はありません。";
-  }).catch(() => {status.textContent = "事業所を読み込めませんでした。この欄は変更されません。";});
+  meetingOrganizations(fieldFor("caremanager_organization_id"));
   const kind = fieldFor("kind");
   const more = el("button", "ほかの会議の項目も入力", "text-button", {type: "button"});
   let expanded = false;

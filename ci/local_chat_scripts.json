@@ -1797,6 +1797,7 @@
   {
    "name": "visit_run.js",
    "provides": [
+    "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
     "visitRunCompletion"
@@ -1809,7 +1810,8 @@
      "readProblem"
     ],
     "app.js": [
-     "api"
+     "api",
+     "state"
     ],
     "record_forms.js": [
      "VISIT_ACTUAL_SPEC",
@@ -1854,6 +1856,7 @@
      "kindLabel",
      "ledgerPatient",
      "ledgerPatients",
+     "patientScopeDenied",
      "recordActions",
      "refreshAfterWrite",
      "scopeAllowsProject",
@@ -1861,7 +1864,9 @@
     ],
     "patient_sheet.js": [
      "readSheetBrief",
-     "sheetBrief"
+     "sheetBrief",
+     "sheetBriefMatches",
+     "validSheetBriefPanel"
     ]
    },
    "needs_at_load": {}
@@ -2124,6 +2129,7 @@
     "deviceGuideButton",
     "deviceModeLabel",
     "deviceSteps",
+    "displayProfessionalDirectory",
     "dutyFields",
     "dutyTime",
     "identityFields",
@@ -2131,10 +2137,15 @@
     "localAIAllowed",
     "loginSettings",
     "operatorLabel",
+    "professionalDirectoryRows",
+    "professionalPage",
     "renderAuditLog",
+    "renderMemberRoles",
+    "renderProfessionalPosts",
     "renderStaffDirectory",
     "renderStaffWorkspace",
     "showDeviceGuide",
+    "showProfessionalDirectory",
     "showStaff",
     "staffAssignmentForm",
     "staffAssignments",
@@ -2150,12 +2161,16 @@
    "needs": {
     "ui_kit.js": [
      "$",
+     "bindDebouncedSearch",
+     "bindReadButton",
      "boardTools",
      "captureTabStripFocus",
+     "card",
      "chip",
      "el",
      "fitReview",
      "fmt",
+     "postTime",
      "readProblem",
      "reviewAction",
      "setBoardToolsActive",
@@ -2165,6 +2180,7 @@
      "api",
      "closeDetail",
      "focusReadingStart",
+     "scopeParams",
      "shell"
     ],
     "record_forms.js": [
@@ -2194,6 +2210,7 @@
     "homecare.js": [
      "HC_ERRORS",
      "adder",
+     "careScopeGuard",
      "downloadBlob",
      "hc",
      "hcMain",
@@ -3000,6 +3017,7 @@
     "meetingEntry",
     "meetingFacts",
     "meetingForm",
+    "meetingOrganizations",
     "meetingSection",
     "meetingTravelText",
     "meetingTravelTotal",
@@ -3012,6 +3030,7 @@
      "bindReadButton",
      "chip",
      "el",
+     "holdFocus",
      "kv",
      "readProblem"
     ],
@@ -3041,6 +3060,7 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
+     "careRangeGuard",
      "dayLabel",
      "hc",
      "kindLabel",
@@ -3969,11 +3989,13 @@
     "restoreSheetDetails",
     "roomName",
     "sheetBrief",
+    "sheetBriefMatches",
     "sheetDetailsKey",
     "sheetDetailsState",
     "sheetInUse",
     "sheetOverview",
     "sheetStamp",
+    "validSheetBriefPanel",
     "visitChangeValue",
     "visitHistoryEntry",
     "visitItem"
@@ -7135,6 +7157,7 @@
     "NOTIF_TAB_DEDUP_MS",
     "TASK_TEMPLATES",
     "activeStaffOptions",
+    "addNotifToast",
     "animateRemoveNode",
     "appendNotifications",
     "applyPollSummary",
@@ -7199,6 +7222,7 @@
     "postLedgerPatient",
     "recordUserActivity",
     "refreshVisibleNotifViews",
+    "removeNotifToast",
     "renderNotifDrawer",
     "replaceNodeInPlace",
     "replaceNotifications",
@@ -7574,7 +7598,9 @@
      "bindCtrlEnterSubmit",
      "broadcastNotifSync",
      "collabStaff",
+     "dismissNotifDrawer",
      "insertAtCursor",
+     "leaveNotificationPrefs",
      "notifState",
      "pollNotifications",
      "setButtonBusy",

@@ -395,33 +395,38 @@ function latestPost(row, open) {
   return el("button", null, "sheet-post", {type: "button", onclick: open},
     el("span", `${postTime(row.posted_at_ts)}　${from}`, "hc-quiet"), postBody(row));
 }
-function readSheetBrief(patient, project, section, page) {
-  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page})).catch(() => null);
+function readSheetBrief(patient, project, {section, page, checkSnapshot, onError = () => null} = {}) {
+  return patientApi("hc/sheet-brief", scopeParams({patient, project, section, page}), null, checkSnapshot).catch(onError);
+}
+function sheetBriefMatches(result, patientId, link) {
+  if (!result?.data || !link) return false;
+  // The render names its rooms only for a paired channel; an absent key is the single room.
+  const rendered = {project_id: link.project_id};
+  if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
+  const rooms = channelIds(link);
+  // Check the room of every returned post, including panels not displayed in visit preparation.
+  const inRoom = panel => !Array.isArray(panel?.items) || panel.items.every(item =>
+    item == null || !Object.hasOwn(item, "project_id") || rooms.includes(item.project_id));
+  return result.patient_id === patientId && result.mcs &&
+    sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
+    sameChannel(rendered, link) && rooms.every(scopeAllowsProject) && inRoom(result.data.panel) &&
+    (!Array.isArray(result.data.sections) || result.data.sections.every(inRoom));
+}
+function validSheetBriefPanel(panel) {
+  return Array.isArray(panel?.items) && panel.items.every(item => item && typeof item === "object" && !Array.isArray(item)) &&
+    (panel.notes == null || Array.isArray(panel.notes));
 }
 async function sheetBrief(box, link, current, patientId, pending) {
   // The two requests may straddle a room reassignment or a completed visit.
-  const matches = result => {
-    if (!result?.data) return false;
-    // The render names its rooms only for a paired channel; an absent key is the single room.
-    const rendered = {project_id: link.project_id};
-    if (Object.hasOwn(result.data, "project_ids")) rendered.project_ids = result.data.project_ids;
-    return result.patient_id === patientId && result.mcs &&
-      sameChannel(result.mcs, link) && result.mcs.kind === link.kind && result.mcs.since === link.since &&
-      sameChannel(rendered, link) && channelIds(link).every(scopeAllowsProject);
-  };
-  const rooms = channelIds(link);
-  const validPanel = panel => Array.isArray(panel?.items) &&
-    panel.items.every(item => item && typeof item === "object" &&
-      (!Object.hasOwn(item, "project_id") || rooms.includes(item.project_id))) &&
-    (panel.notes == null || Array.isArray(panel.notes));
+  const matches = result => sheetBriefMatches(result, patientId, link);
   const result = await (pending?.project === link.project_id ? pending.result : readSheetBrief(patientId, link.project_id));
   if (!current() || !box.isConnected) return;
   const data = matches(result) ? result.data : null;
   if (!Array.isArray(data?.sections) || !data.sections.length || data.since !== link.since ||
-      !data.sections.every(section => section?.key && validPanel(section))) {
-    box.replaceChildren(readProblem("MCS の記録を確認できませんでした。", null,
+      !data.sections.every(section => section?.key && validSheetBriefPanel(section))) {
+    box.replaceChildren(pending?.problem?.() || readProblem("MCS の記録を確認できませんでした。", null,
       () => current() && openPatientTab(patientId, "sheet")));
-    return;
+    return false;
   }
   const grid = el("div", null, "brief-grid");
   // The panels come from one read and repeat its caveats (not fetched, not analysed). Say each once above them, and
@@ -447,11 +452,11 @@ async function sheetBrief(box, link, current, patientId, pending) {
     // Later pages come from the same snapshot route, counted from the same last visit.
     const show = (target, view) => target.replaceChildren(renderPanel(unlinked(view), async page => {
       target.dataset.page = page;
-      const next = await readSheetBrief(patientId, link.project_id, section.key, page);
+      const next = await readSheetBrief(patientId, link.project_id, {section: section.key, page});
       if (!current() || !target.isConnected) return;
       if (!matches(next) || next.data?.section !== section.key ||
           !data.snapshot?.generation_id || next.data.snapshot?.generation_id !== data.snapshot.generation_id ||
-          next.data.panel?.page !== page || !validPanel(next.data.panel)) {
+          next.data.panel?.page !== page || !validSheetBriefPanel(next.data.panel)) {
         delete target.dataset.page;
         target.replaceChildren(readProblem("MCS の記録の続きを確認できませんでした。", null,
           () => current() && openPatientTab(patientId, "sheet")));
@@ -461,4 +466,5 @@ async function sheetBrief(box, link, current, patientId, pending) {
     }));
     const target = el("div", null, "brief-item"); show(target, section); grid.append(target);
   }
+  return true;
 }

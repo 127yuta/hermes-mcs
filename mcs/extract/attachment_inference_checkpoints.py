@@ -183,10 +183,10 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
     anchor = None
     for row in ledger.db.execute("SELECT CASE WHEN typeof(content)='text' AND length(content)<=4194304 "
             "THEN content END, artifact_id, CASE WHEN json_valid(meta) THEN json_extract(meta,'$.repair_cursor') END, "
-            "created_at FROM artifacts WHERE kind=? AND project_id=? AND artifact_id>? "
+            "created_at FROM artifacts WHERE kind=? AND project_id=? AND message_id=? AND artifact_id>? "
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.source_key') END=? "
             "AND CASE WHEN json_valid(meta) THEN json_extract(meta,'$.binding') END=? "
-            "ORDER BY artifact_id", (KIND, source['project_id'],
+            "ORDER BY artifact_id", (KIND, source['project_id'], source['parent_message_id'],
                                      attachment_feedback.revision(ledger.db, source['project_id'],
                                                                   source['source_key'], source['_source_binding']),
                                      source['source_key'],
@@ -271,9 +271,10 @@ def local_checkpoints(ledger, source, cfg, *, write, retry_failed_before=None):
         with ledger.db:
             return ledger.db.execute(
                 "UPDATE artifacts SET meta=json_set(meta,'$.repair_cursor',json(?)) "
-                "WHERE artifact_id=? AND kind=? AND project_id=? AND json_valid(meta) "
+                "WHERE artifact_id=? AND kind=? AND project_id=? AND message_id=? AND json_valid(meta) "
                 "AND json_extract(meta,'$.source_key')=? AND json_extract(meta,'$.binding')=?",
-                (hint, anchor_id, KIND, source['project_id'], source['source_key'], payload_hash(identity))
+                (hint, anchor_id, KIND, source['project_id'], source['parent_message_id'],
+                 source['source_key'], payload_hash(identity))
             ).rowcount == 1
 
     def store(key, value=None, smaller=None):

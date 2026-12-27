@@ -1548,11 +1548,13 @@ async function checkScreenRegistryAndHash() {
   assert.equal(document.activeElement, byId("refresh"), "a delayed screen never takes back focus");
   assert.equal(params().get("section"), "closing", "the office link names the screen just opened");
   assert.equal(byId("panel-view").querySelector(".office-switch").querySelector("select").value, "closing");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "navigation also works without a staff session");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 10, "navigation also works without a staff session");
+  assert.equal(run('officeChoices().find(([key]) => key === "professionals")[1]'), "他職種一覧");
   run("hc.officeWide = false");
   await run('setScreen("office", {section: "staff"})');
   assert.equal(params().get("section"), "staff");
-  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 8, "restricted launches omit statistics");
+  assert.equal(byId("panel-view").querySelector(".tabs").children.length, 9, "restricted launches omit statistics");
+  assert.equal(run('officeChoices().some(([key]) => key === "stats")'), false);
   run("hc").officeWide = initialWide;
   assert.equal(document.body.dataset.listKind, "none", "the staff directory does not need a patient list");
   await run("loadHcPatients()");

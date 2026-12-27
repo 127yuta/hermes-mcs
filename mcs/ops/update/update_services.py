@@ -126,7 +126,7 @@ def pending_restart(state, sha, rollback_tag=None):
         _standalone_restart.pending(state, sha, rollback_tag, _standalone_status, MARKER_PATH)
 
 
-def acknowledge_restart(state, path, requested):
+def acknowledge_restart(state, path, requested, *, require_save=False, publish=None):
     """Only the last request remained. A failed cleanup must never undo a completed apply."""
     if requested is False and "standalone_restart" not in state:
         # The host can disappear between postcheck and the terminal save.
@@ -137,18 +137,28 @@ def acknowledge_restart(state, path, requested):
         if requested is not True:
             _standalone_restart.report(state, False, _report, {})
             return 1
-        with suppress(OSError):
-            journal_store.save_state(path, {k: v for k, v in state.items() if k != "standalone_restart"})
+        cleaned = {k: v for k, v in state.items() if k != "standalone_restart"}
+        if publish is not None:
+            if not publish(state, cleaned):
+                return 2
+        elif require_save:
+            # The parent still owns a durable hold. Keep it on any uncertain publication.
+            journal_store.save_state(path, cleaned)
+            state.pop("standalone_restart")
+        else:
+            with suppress(OSError):
+                journal_store.save_state(path, cleaned)
     return 0
 
 
-def resume_restart(state, head, path):
-    if _standalone_restart is None:
+def resume_restart(state, head, path, *, locks):
+    if not hasattr(_standalone_restart, "save_verified"):
         _report("restart_request_failed", "standalone restart helper unavailable")
         return 1
     success = (_restart_runtime_mode() == "standalone"
-               and _standalone_restart.resume(state, MARKER_PATH, head, _standalone_status,
-                                              lambda done: journal_store.save_state(path, done)))
+               and _standalone_restart.resume(
+                   state, MARKER_PATH, head, _standalone_status, lambda done: journal_store.save_state(path, done),
+                   locks=locks, load=lambda: journal_store.load_state(path)))
     _standalone_restart.report(state, success, _report, _last_report())
     return 0 if success else 1
 

@@ -120,6 +120,9 @@ def updater(tmp_path, monkeypatch):
         {"ProgramArguments": [str(selected), "synthetic-recovery.py"]}))
     monkeypatch.setattr(mcs_setup, "AGENTS_DIR", str(agents))
     patch_updater(monkeypatch, "AGENTS_DIR", str(agents))
+    # The plist above models interpreter selection only. No watchdog is deployed.
+    monkeypatch.setattr(update_apply, "_completion_watchdog_ready", lambda: True)
+    monkeypatch.setattr(update_planning, "_completion_watchdog_ready", lambda: True)
     monkeypatch.setattr(runtime_inspection, "probe_python", lambda exe: _facts())
     monkeypatch.setattr(update_preflight.http.client, "HTTPConnection",
                         lambda *args, **kwargs: (_ for _ in ()).throw(OSError("synthetic no LLM")))

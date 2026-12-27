@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "送信を保留した要約を新着通知から除外",
+  "summary": "要約の送信結果が分からない場合は、同じ投稿の新着通知にその要約を付けません。投稿の本文と、保留していない別の投稿の要約は引き続き通知します。",
+  "upgrade": "追加操作は不要です。通知先、既読化、承認の条件は変わりません。",
+  "details": ["送信直前にも保留を確認します。通知を一部送信した後に保留が分かった場合は、残りの送信を止めます。"],
+  "refs": ["mcs/notify/notify_event_format.py", "mcs/notify/notify_flush.py", "mcs/semantic/semantic_send_gate.py"]
+}

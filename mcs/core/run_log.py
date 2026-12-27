@@ -621,6 +621,23 @@ def _legacy(directory, name):
             os.close(child)
 
 
+def _legacy_snapshot(info):
+    return (*_identity(info), info.st_mode, info.st_uid, info.st_gid, info.st_nlink,
+            info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _require_unchanged(fd, before, *, legacy=False):
+    # The open checks already validated the owner, mode and link count. A change
+    # to any of them now is a race, not a file the operator can safely retire.
+    try:
+        current = _check(fd, legacy=legacy)
+    except RunLogError as error:
+        error.during_recheck = True
+        raise
+    if _legacy_snapshot(current) != _legacy_snapshot(before):
+        raise RunLogError("run_log_legacy_changed", during_recheck=True)
+
+
 def _rebind_source_device(directory, backup, state, name, source, info, record):
     """Reverify a committed import after a device number changes across mounts."""
     identity, offset = record.get("identity"), record.get("offset")
@@ -630,27 +647,30 @@ def _rebind_source_device(directory, backup, state, name, source, info, record):
             or type(offset) is not int or not 0 <= offset <= info.st_size):
         raise RunLogError("run_log_legacy_changed")
 
-    def snapshot(value):
-        return (*_identity(value), value.st_mode, value.st_uid, value.st_nlink,
-                value.st_size, value.st_mtime_ns, value.st_ctime_ns)
-
     with _file(backup, _stage_name(record.get("backup"))) as archived:
         archived_info = os.fstat(archived)
-        if (archived_info.st_size != offset or _digest(archived, offset) != record.get("sha256")
-                or _digest(source, offset) != record.get("sha256")):
-            raise RunLogError("run_log_legacy_changed")
+
+        def observed(copy, original):
+            return _digest(copy, archived_info.st_size), _digest(original, offset)
+
+        # A same-size rewrite can share both timestamps. Even a first mismatch
+        # must be repeatable before manual recovery may retire these bytes.
+        first = observed(archived, source)
         with _legacy(directory, name) as named, \
                 _file(backup, record["backup"]) as named_archive:
-            def same_files():
-                return (snapshot(_check(source, legacy=True)) == snapshot(info)
-                        and snapshot(_check(named, legacy=True)) == snapshot(info)
-                        and snapshot(_check(archived)) == snapshot(archived_info)
-                        and snapshot(_check(named_archive)) == snapshot(archived_info))
+            def check_files():
+                _require_unchanged(source, info, legacy=True)
+                _require_unchanged(named, info, legacy=True)
+                _require_unchanged(archived, archived_info)
+                _require_unchanged(named_archive, archived_info)
 
-            # A same-size rewrite can share both timestamps with the first read.
-            if (not same_files() or _digest(named_archive, offset) != record.get("sha256")
-                    or _digest(named, offset) != record.get("sha256") or not same_files()):
+            check_files()
+            if observed(named_archive, named) != first:
                 raise RunLogError("run_log_legacy_changed", during_recheck=True)
+            check_files()
+            expected = record.get("sha256")
+            if archived_info.st_size != offset or first != (expected, expected):
+                raise RunLogError("run_log_legacy_changed")
             state["sources"][name] = {**record, "identity": _identity(info)}
             # Publish the committed identity canonically before old helpers can advance its mirror.
             raw = _serialized(state)
@@ -668,12 +688,12 @@ def _archived_record(backup, source, info):
         while position < info.st_size:
             raw = os.pread(source, min(BLOCK, info.st_size - position), position)
             if not raw:
-                raise RunLogError("run_log_legacy_changed")
+                raise RunLogError("run_log_legacy_changed", during_recheck=True)
             _write(stage, raw)
             position += len(raw)
         digest = _digest(stage, info.st_size)
     if _identity(os.fstat(source)) != _identity(info) or _digest(source, info.st_size) != digest:
-        raise RunLogError("run_log_legacy_changed")
+        raise RunLogError("run_log_legacy_changed", during_recheck=True)
     return {"identity": _identity(info), "offset": info.st_size,
             "sha256": digest, "backup": stage_name}
 
@@ -691,12 +711,15 @@ def _migrate_one(directory, backup, state, name):
         old = state["sources"].get(name)
         offset = 0
         if old is not None:
-            if isinstance(old, dict) and old.get("identity") != _identity(info):
+            rebound = isinstance(old, dict) and old.get("identity") != _identity(info)
+            if rebound:
                 old = _rebind_source_device(directory, backup, state, name, source, info, old)
             if (not isinstance(old, dict) or old.get("identity") != _identity(info)
                     or type(old.get("offset")) is not int or not 0 <= old["offset"] <= info.st_size
                     or _digest(source, old["offset"]) != old.get("sha256")):
-                raise RunLogError("run_log_legacy_changed")
+                raise RunLogError("run_log_legacy_changed", during_recheck=rebound)
+            if rebound:
+                _require_unchanged(source, info, legacy=True)
             offset = old["offset"]
         if offset == info.st_size:
             return None

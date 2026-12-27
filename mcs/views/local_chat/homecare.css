@@ -3332,13 +3332,15 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
 .notif-drawer {
   position: fixed; top: 56px; right: 12px; z-index: 60;
   width: min(26rem, calc(100vw - 24px)); max-height: calc(100dvh - 72px);
-  display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto;
+  display: flex; flex-direction: column;
   border-radius: var(--radius); background: var(--bg); color: var(--ink);
   /* Dim the page behind, as the patient list does, so the panel's lower edge stands apart from posts. */
   box-shadow: 0 16px 40px rgb(16 47 60 / 24%), 0 0 0 100vmax #0d253763;
   overflow: hidden;
 }
-.notif-drawer:has(> .notif-drawer-list) { display: flex; flex-direction: column; overflow-y: auto; }
+.notif-drawer-page {
+  display: flex; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+}
 .notif-drawer-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); padding-block: var(--space-4); }
 .notif-drawer-controls > * { min-width: 0; }
 .notif-drawer-search, .notif-drawer-controls .hc-quiet { grid-column: 1 / -1; }
@@ -3397,6 +3399,37 @@ button.board-mark { min-height: 38px; min-width: var(--size-44); color: var(--ac
 .notif-toast-body { display: grid; gap: var(--space-2); text-align: left; padding: var(--space-2) 0; }
 .notif-toast-body strong { font-size: var(--fs-sm); color: var(--ink); }
 .notif-toast-body p { margin: 0; font-size: var(--fs-xs); color: var(--ink-2); }
+/* Live alerts share the dialog's focus boundary and never cover the list or its actions. */
+.notif-drawer > .notif-toasts {
+  position: relative; inset: auto; width: auto; z-index: auto; pointer-events: auto;
+  flex: none; max-height: 40dvh; background: var(--bg-soft);
+  grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(0, 1fr); gap: 0;
+}
+.notif-drawer > .notif-toasts:empty { display: none; }
+/* Each alert keeps its own heading in view even if the preceding message is long. */
+.notif-drawer .notif-toast {
+  border-top: 1px solid var(--line); border-radius: 0; box-shadow: none;
+  padding: var(--space-4) var(--space-8); gap: 0; overflow-wrap: anywhere; min-width: 0;
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain; grid-auto-rows: max-content; align-content: start;
+}
+.notif-drawer .notif-toast:has(> .notif-toast-body) {
+  grid-template-columns: minmax(0, 1fr); padding-inline-end: calc(var(--size-44) + var(--space-4));
+}
+.notif-drawer .notif-toast-head { position: relative; }
+.notif-drawer .notif-toast .notif-time { flex: none; }
+.notif-drawer .notif-toast:has(> .notif-toast-body) .notif-toast-close {
+  position: absolute; inset-block-start: 0; inset-inline-start: 100%;
+}
+.notif-drawer .notif-toast-close { min-width: var(--size-44); min-height: var(--size-44); }
+.notif-drawer .notif-toast-body { min-width: 0; min-height: var(--size-44); align-content: center; }
+/* Anchor the single overview action to the stack, outside the messages' scroll areas. */
+.notif-drawer > .notif-toasts:has(.notif-toast > .text-button) {
+  padding-block-end: var(--size-44); max-height: calc(40dvh + var(--size-44));
+}
+.notif-drawer .notif-toast > .text-button {
+  position: absolute; inset-inline: 0; inset-block-end: 0; height: var(--size-44); background: var(--bg-soft);
+}
+.notif-drawer .notif-toast.leaving { transform: none; pointer-events: none; }
 .notif-time { margin-left: auto; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
 
 .collab-body:has(> .inbox-list) { container: inbox / inline-size; grid-template-columns: minmax(0, 1fr); }
@@ -4323,8 +4356,9 @@ main:has(.collab-form:focus-within) { scroll-padding-block-end: max(12px, var(--
 }
 @media (max-height: 740px) {
   .notif-drawer { top: 6px; max-height: calc(100dvh - 12px); }
-  .notif-drawer:has(> .notif-drawer-list) > * { flex-shrink: 0; }
+  .notif-drawer-page:has(> .notif-drawer-list) > * { flex-shrink: 0; }
   .notif-drawer-list { overflow: visible; }
+  .notif-drawer:has(> .notif-toasts:not(:empty)) .notif-drawer-list { overflow-y: auto; flex-shrink: 1; }
   .notif-drawer-head { position: sticky; top: 0; z-index: 1; }
   .notif-drawer :is(button, input, select, summary) { scroll-margin-block-start: 4rem; }
 }
@@ -4454,6 +4488,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 .residual-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: end; gap: var(--space-4); }
 .residual-stepper .button { padding-inline: 0; }
 .residual-stepper input { text-align: center; width: 100%; }
+/* The adjacent controls already step the count. Scrolling to the next medicine must not step it too. */
+.residual-stepper input::-webkit-inner-spin-button { display: none; }
 .residual-counter .work-fields > span { grid-column: 1 / -1; overflow-wrap: anywhere; font-weight: 600; }
 
 /* 薬の年表（#1425）: the server returns dates and lanes; the stylesheet places them by ratio (--from, --span). */

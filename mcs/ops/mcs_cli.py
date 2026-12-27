@@ -75,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
         recovery = _JapaneseParser(prog="mcs recover", description="中断した更新を対話形式で復旧します")
         recovery.add_argument("--status", action="store_true", help="状態を JSON で表示する（変更しない）")
         opts = recovery.parse_args(rest)
+        import settings_migration_receipt
+        if not opts.status and settings_migration_receipt.completion_pending(Path(HOME) / "data"):
+            print("更新の後処理を確認できません。記録を削除せず、mcs update status で状態を確認し、管理者に連絡してください。")
+            return 2
         tool = Path.home() / ".mcs-recovery" / "mcs_recover.py"
         if not tool.is_file():
             print("復旧ツールが見つかりません。担当者に導入状態の確認を依頼してください。", file=sys.stderr)

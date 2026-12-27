@@ -15,6 +15,7 @@ import settings_migration_receipt  # noqa: E402
 from install_options_contract import valid  # noqa: E402
 
 KEY = 'install_args'
+_ARCHIVE_PREFIX = '.install-options-pre-v3-'
 
 
 def _unique_pairs(items):
@@ -66,7 +67,10 @@ def _read(path, limit):
 
 
 def _legacy(path):
-    raw = _read(path, 65536)
+    return _legacy_record(_read(path, 65536))
+
+
+def _legacy_record(raw):
     if raw is None:
         return None, None
     obj = _parse_json(raw)
@@ -134,10 +138,87 @@ def inspect(config_path, legacy_path, desired=None):
     if (central is not None and legacy is not None and central != legacy
             and desired not in (central, legacy)):
         raise ValueError('record_conflict')
+    return _token(central, legacy, digest)
+
+
+def _token(central, legacy, digest):
     if central is None and legacy is None:
         return 'empty'
     state = json.dumps([central, legacy, digest], separators=(',', ':')).encode()
     return hashlib.sha256(state).hexdigest()
+
+
+def _archive_name(data):
+    """A pre-v3 retirement has either not started or left one unambiguous candidate."""
+    import re
+
+    name = None
+    with os.scandir(data) as entries:
+        for index, entry in enumerate(entries):
+            if index >= 100000:
+                raise ValueError('legacy_archive_scan_limit')
+            if entry.name.startswith(_ARCHIVE_PREFIX):
+                suffix = entry.name[len(_ARCHIVE_PREFIX):]
+                if name is not None or not re.fullmatch('[0-9a-f]{32}', suffix):
+                    raise ValueError('legacy_archive_unverified')
+                name = entry.name
+    return name
+
+
+def require_unretired_legacy(path):
+    """Never retire a reappearing input over evidence of an earlier retirement."""
+    path = Path(path)
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return
+    data, _ = settings_migration_receipt._open_directory(path.parent)
+    try:
+        if _archive_name(data) is not None:
+            raise ValueError('legacy_archive_exists')
+    finally:
+        os.close(data)
+
+
+def _retired_legacy(path):
+    """Read a single intact retirement from the verified provider directory."""
+    from contextlib import ExitStack
+    import provider_settings_files as files
+
+    with ExitStack() as stack:
+        root = files._RootHandle(path.parent.parent)
+        stack.callback(root.close)
+        data = files._directory(root.fd, path.parent.name)
+        stack.callback(os.close, data)
+        before = files._identity(os.fstat(data))
+        files._must_be_absent(data, path.name)
+        name = _archive_name(data)
+        if not name:
+            raise ValueError('legacy_archive_missing')
+        archive = files._directory(data, name, private=True)
+        stack.callback(os.close, archive)
+        held = files._identity(os.fstat(archive))
+        raw, _ = files._read_file(archive, path.name, limit=65536)
+        if (raw is None or held != files._identity(os.stat(name, dir_fd=data, follow_symlinks=False))
+                or before != files._identity(os.stat(path.parent.name, dir_fd=root.fd, follow_symlinks=False))):
+            raise ValueError('legacy_archive_changed')
+        root.check()
+        return _legacy_record(raw)
+
+
+def consolidated_base(config_path, legacy_path, expected, *, retired=False):
+    """Prove the previous selection and derive its token after legacy retirement."""
+    central, embedded = _central(config_path)
+    if retired:
+        if not embedded:
+            raise ValueError('legacy_archive_unverified')
+        legacy, digest = _retired_legacy(Path(legacy_path))
+    else:
+        legacy, digest = _legacy(legacy_path)
+    if (embedded is None or (legacy is not None and legacy != central)
+            or _token(central, legacy, digest) != expected):
+        raise ValueError('install_options_changed')
+    return _token(central, None, None)
 
 
 def selection(config_path, legacy_path):
@@ -164,7 +245,7 @@ def retire_legacy(path, digest):
         if raw is None or hashlib.sha256(raw).hexdigest() != digest:
             raise ValueError('legacy_changed')
         # A new private directory lets rename capture the exact old file without overwriting a backup.
-        name = '.install-options-pre-v3-' + secrets.token_hex(16)
+        name = _ARCHIVE_PREFIX + secrets.token_hex(16)
         os.mkdir(name, 0o700, dir_fd=parent)
         os.fsync(parent)
         archive = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)

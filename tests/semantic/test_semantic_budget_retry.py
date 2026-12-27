@@ -803,7 +803,7 @@ def test_capped_semantic_revival_returns_once_per_execution_generation(tmp_path,
         now = time.time()
         later = now + semantic_drain.REVIVE_COOLDOWN_S + 1
         cfg = _cfg("shadow", extract_qc="annotate")
-        generation = ["synthetic-generation-a"]
+        generation = ["a" * 64]
         monkeypatch.setattr(semantic_drain.runtime, "execution_generation",
                             lambda scfg, **kw: generation[0])
         qc = _failed_qc_job(db, now, auto_retry=cap)
@@ -821,12 +821,12 @@ def test_capped_semantic_revival_returns_once_per_execution_generation(tmp_path,
         assert revive() == (1, 1)              # the legacy semantic job, once; QC stays capped
         state, pl = _revival(db, "semantic")
         assert state == "pending" and pl["auto_retry"] == cap + 1
-        assert pl["auto_retry_execution"] == "synthetic-generation-a"
+        assert pl["auto_retry_execution"] == "a" * 64
         fail_again()
         assert revive() == (0, 2)
-        generation[0] = "synthetic-generation-b"
+        generation[0] = "b" * 64
         assert revive() == (1, 1)
-        assert _revival(db, "semantic")[1]["auto_retry_execution"] == "synthetic-generation-b"
+        assert _revival(db, "semantic")[1]["auto_retry_execution"] == "b" * 64
         fail_again()
         assert revive() == (0, 2)
         assert db.db.execute("SELECT state FROM fetch_jobs WHERE job_id=?", (qc,)).fetchone()[0] == "failed"

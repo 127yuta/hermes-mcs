@@ -196,7 +196,7 @@ function pharmacyFlow(active, target, current) {
   ];
   for (const [key, label, open] of steps) {
     links.append(key === active ? el("span", label, "", {"aria-current": "step"}) :
-      el("button", label, "", {type: "button", onclick: () => valid() && open()}));
+      el("button", label, "", {type: "button", "data-pharmacy-step": key, onclick: () => valid() && open()}));
   }
   return nav;
 }

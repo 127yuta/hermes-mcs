@@ -179,13 +179,15 @@ def _validated_payload(db, raw, project_id, root) -> dict | None:
     if (not isinstance(targets, list) or not targets
             or any(type(mid) is not int or not 0 < mid < 2**63 for mid in targets)):
         return None
-    # A missing target is allowed by the legacy seed contract. A target that
-    # exists under another thread is known to be out of scope and must hold.
-    outside = db.execute(
-        'SELECT 1 FROM json_each(?) target JOIN messages m ON m.message_id=target.value '
-        'WHERE m.project_id IS NOT ? OR (m.message_id != ? AND COALESCE(m.parent_id,0) != ?) LIMIT 1',
-        (json.dumps(targets), project_id, root, root)).fetchone()
-    return value if outside is None else None
+    query, params = outside_targets_sql(targets, project_id, root)
+    return value if db.execute(query, params).fetchone() is None else None
+
+
+def outside_targets_sql(targets, project_id, root):
+    """Missing targets are valid legacy input. Known members of another thread must hold."""
+    return ('SELECT 1 FROM json_each(?) target JOIN messages m ON m.message_id=target.value '
+            'WHERE m.project_id IS NOT ? OR (m.message_id != ? AND COALESCE(m.parent_id,0) != ?) LIMIT 1',
+            (json.dumps(targets), project_id, root, root))
 
 
 def has_held_root(db, project_id, root):

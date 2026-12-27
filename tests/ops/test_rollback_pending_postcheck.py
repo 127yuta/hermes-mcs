@@ -37,7 +37,8 @@ class RollbackPostcheck(unittest.TestCase):
         entry = {"sha": NEW, "prev_sha": OLD, "tag": "v1.5.2", "command_id": "C1", "schema_bump": False}
         state = {**update_journal.default_state(), "applied": [entry], "stages": [{"stage": "done"}]}
         update_journal.save_state(self.path, state)
-        self.assertEqual(self.tool.recover(), 0)
+        with patch.object(self.tool.mcs_recovery_core, "_head", lambda: NEW):
+            self.assertEqual(self.tool.recover(), 0)
         self.state = update_journal.load_state(self.path)
         self.receipt = self.state["executed"]["C1"].copy()
         self.assertEqual(self.receipt["postcheck"], "pending")
@@ -116,7 +117,10 @@ class RollbackPostcheck(unittest.TestCase):
                            restart_services=lambda *a, **kw: None),
             patch.object(update_recovery.mcs_util, "load_config", lambda: {}),
         ):
-            self.assertEqual(update_recovery._finish_resumed(self.state, applying), 0)
+            with (Path(self.path).with_name("update.lock").open("a+b") as upd,
+                  Path(self.path).with_name("run.lock").open("a+b") as run,
+                  patch.object(update_recovery, "_head_sha", lambda: OLD)):
+                self.assertEqual(update_recovery._finish_resumed(self.state, applying, (upd.fileno(), run.fileno())), 0)
 
     def test_internal_resume(self):
         self.resume(independent=False)

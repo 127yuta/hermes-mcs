@@ -609,6 +609,9 @@ def _send_text_owned(ledger, ev, cfg, argv, target, res, deadline) -> None:
                                                        in_progress=bool(start or i), cfg=marker_cfg)
             elif render_hold_epoch is not None:
                 _check_render_intake(ledger.db, ev['project_id'], render_hold_epoch, render_roots)
+                if not semantic_send_gate.inline_summary_allowed(
+                        ledger.db, current, [entry[0] for entry in render_state]):
+                    raise _IntakeSnapshotChanged()
 
         def send_once(files):
             try:

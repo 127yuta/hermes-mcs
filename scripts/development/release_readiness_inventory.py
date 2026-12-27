@@ -24,6 +24,12 @@ finally:
 PINS = ("previous_release_sha", "production_before_sha", "candidate_sha", "production_verified_sha",
         "merged_sha", "release_sha", "published_sha")
 DEV_DOC = "docs/development/DEVELOPMENT.md"
+# The HTML originals listed in docs/assets/diagrams/README.md. Never infer
+# reviewed paths from the candidate's own documentation or a suffix alone.
+DIAGRAM_SOURCES = frozenset(f"docs/assets/diagrams/{name}.html" for name in (
+    "analytics-overview", "flow-journey", "flow-network", "flow-overview", "flow-pipeline",
+    "flow-signals", "flow-timeline", "notification-flow", "runtime-topology",
+))
 _GENERATED = re.compile(rb"<!-- BEGIN GENERATED:(modules|cli|stats|signals) -->.*?<!-- END GENERATED:\1 -->", re.S)
 # These select extra reviews; they never grant acceptance or replace the full audit.
 FOCUS = {
@@ -76,13 +82,20 @@ def _category(path):
 
 def classify(repo: Path, old: str, new: str) -> dict:
     paths = git.changed(repo, old, new)
-    counts = Counter(_category(name) for name in paths)
+    diagrams = paths & DIAGRAM_SOURCES
+    if diagrams:
+        for revision in (old, new):
+            files = git.tree(repo, revision)
+            diagrams = {path for path in diagrams if path in files and files[path][0] == "100644"}
+    counts = Counter("documentation" if name in diagrams else _category(name) for name in paths)
     generated = paths == {DEV_DOC} and _generated_only(repo, old, new)
     if generated:
         counts = {"generated_document": 1}
     sources = sum(owner.source_path(name) for name in paths)
     needs = {task for task, pattern in FOCUS.items()
              if any(re.search(pattern, path.lower()) for path in paths if not path.startswith(("docs/", "changes/")))}
+    if diagrams:
+        needs.add("frontend")
     if generated:
         needs.add("generated_document")
     if "migration" in counts or "database" in needs:
