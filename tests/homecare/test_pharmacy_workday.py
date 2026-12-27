@@ -712,3 +712,193 @@ def test_impact_preserves_each_recipient_the_observed_range_and_the_original_rep
     detail = impact(version, detail="document", id=old["id"], revision=after["revision"])["detail"]
     assert detail["provisions"][0]["reversed"] and detail["provisions"][1]["reverses"] == provided["provision_id"]
     assert frozen == w.db.execute("SELECT * FROM document_versions").fetchall()
+
+
+def _shift_rows(days):
+    return [line("合成薬A錠5mg", rp_no=1, days=days, usage="朝食後", comment="合成の朝の原文"),
+            line("合成薬A錠5mg", rp_no=2, days=14, usage="夕食後", comment="合成の夕の原文")]
+
+
+def _shift_board(w, actor, day, allowed):
+    return homecare_api.read(w.db, "pharmacy/change-worklist", {"date": day, "actor": actor},
+                             registry=REGISTRY, allowed=allowed,
+                             actor_context={"auth_method": "session", "resident": True, "staff_id": actor})
+
+
+def _shift_targets(w, actor, rx, visit, day):
+    import uuid
+
+    targets = w.read("pharmacy/home-observations", patient=w.pid)["targets"]
+    fields = ("prescription_id", "prescription_version", "position", "digest")
+    selected = {r["position"]: {key: r[key] for key in fields} for r in targets
+                if r["prescription_id"] == rx["prescription_id"]}
+    assert set(selected) == {1, 2}
+    for source, place, timing, position in [("direct", "calendar", "morning", 1), ("family", "bag", "evening", 2)]:
+        w.post("pharmacy/home-observation.save", actor=actor, expected_version=0,
+               request_key=f"{int(time.time() * 1000)}-{uuid.uuid4().hex}",
+               values=dict(patient_id=w.pid, visit_id=visit["visit_id"], visit_version=visit["version"],
+                           targets=[selected[position]], place_kind=place, place="居間" if place == "calendar" else "別袋",
+                           timing=timing, starts_on="2026-12-21", ends_on=day, result="set", source=source,
+                           precision="minute", observed_at=day + "T09:00"))
+
+
+def _shift_call(w, substitute, other, day, plan_id):
+    import uuid
+    import homecare_organizations as offices
+
+    with homecare_store.transaction(w.db):
+        office = offices.add_contact_tx(w.db, {"organization_id": w.physician, "name": "合成A院 外来"},
+                                         actor=w.pharmacist)["contact_id"]
+        b = offices.create(w.db, {"kind": "medical", "name": "合成B院"}, actor=w.pharmacist)["organization_id"]
+        another = offices.add_contact_tx(w.db, {"organization_id": b, "name": "合成B院 外来"},
+                                          actor=w.pharmacist)["contact_id"]
+        offices.link_tx(w.db, {"organization_id": b, "relation": "other", "patient_id": w.pid,
+                               "started_on": DAY}, actor=w.pharmacist)
+    for target in (office, another):
+        w.post("contact.record", patient=w.pid, values={
+            "purpose": "core.other", "recipient_kind": "organization", "recipient_id": target, "channel": "phone",
+            "direction": "out", "contacted_at": day + "T09:05", "result": "waiting", "memo": "合成の未着確認"})
+    proposal = w.post("pharmacy/inquiry.save", values={
+        "patient_id": w.pid, "kind": "proposal", "category": "other", "target_drug": "合成薬A錠5mg",
+        "content": "合成の照会", "rationale": "合成の確認", "to_whom": "合成A院", "channel": "phone"})
+    inquiry = proposal["inquiry_id"]
+    w.post("pharmacy/inquiry.send", actor=w.pharmacist, id=inquiry, expected_version=1, sent_at=day + "T09:10",
+           contact={"recipient_kind": "organization", "recipient_id": office})
+    selected = {"recipient_kind": "organization", "recipient_id": office}
+    session = {"auth_method": "session", "resident": True, "staff_id": w.clerk}
+    page = homecare_api.read(w.db, "contact-topics", {"patient": w.pid, "actor": w.clerk, **selected},
+                             registry=REGISTRY, actor_context=session, allowed={11})
+    assert len(page["items"]) == 2
+    topics = []
+    for row in page["items"]:
+        detail = homecare_api.read(w.db, "contact-topics", {
+            "patient": w.pid, "actor": w.clerk, **selected, "thread": row["thread_id"], "after": row["after"]},
+            registry=REGISTRY, actor_context=session, allowed={11})
+        answer = (dict(result="callback", answer_kind="none", next_staff_id=substitute, due_date=day, due_time="14:00")
+                  if detail["inquiry"] else dict(result="replied", answer_kind="direct", memo="合成の発送済み回答"))
+        topics.append({**{key: row[key] for key in ("thread_id", "after", "source_stamp")}, **answer})
+    assert [r["result"] for r in topics].count("callback") == 1
+    body = {"patient": w.pid, "actor": w.clerk, "request_key": f"{int(time.time() * 1000)}-{uuid.uuid4()}",
+            "common": {**selected, "recipient_version": page["recipient_version"], "direction": "out",
+                       "channel": "phone", "contacted_at": day + "T09:15"}, "topics": topics}
+
+    def post():
+        return homecare_api.write(w.db, "contact.topics", body, registry=REGISTRY, allowed={11}, actor_context=session)
+
+    first = post()
+    w.post("visit.update", actor=substitute, id=plan_id, expected_version=1,
+           values={"visit_date": "2026-12-28", "staff_id": substitute})
+    counts = w.db.total_changes
+    assert first == post() and counts == w.db.total_changes
+    assert not w.db.execute("SELECT 1 FROM contact_logs WHERE patient_id=?", (other,)).fetchone()
+    unresolved = w.db.execute("SELECT answered_at,reflected_prescription_id FROM pharmacy_inquiries WHERE inquiry_id=?",
+                              (inquiry,)).fetchone()
+    assert tuple(unresolved) == (None, None)
+    assert not w.db.execute("SELECT 1 FROM pharmacy_intervention_outcomes WHERE inquiry_id=?", (inquiry,)).fetchone()
+    assert not w.db.execute("SELECT 1 FROM contact_logs WHERE patient_id=? AND recipient_id=? AND result='callback' "
+                            "AND due_time!='14:00'", (w.pid, office)).fetchone()
+    assert w.db.execute("SELECT COUNT(*) FROM contact_logs WHERE recipient_id=? AND recipient_kind='organization'",
+                        (another,)).fetchone()[0] == 1
+
+
+def _shift_closing(path, day):
+    import closing_view
+    import mcs_operations
+
+    now = datetime.fromisoformat(day + "T17:00:00+09:00").timestamp()
+    with closing(ledger.Ledger(str(path))) as store, store.db as db:
+        db.execute("INSERT INTO patients(project_id,patient_name,fetch_state,history_floor,last_complete_fetch) "
+                   "VALUES(11,'合成 花子','complete',-1,?)", (now,))
+        db.execute("INSERT INTO messages(message_id,project_id,sender_name,posted_at_ts,first_seen,body_text,"
+                   "body_state,content_hash) VALUES(1,11,'合成 看護師',?,?,'合成の連絡','full',?)",
+                   (now - 3600, now - 3600, "a" * 64))
+        data = closing_view.closing_input(db, day, [11], now=now)
+        assert data["message_ids"] == [1]
+        error, result = mcs_operations._apply_daily_close_tx(db, {
+            "close_date": day, "input_hash": data["input_hash"], "project_ids": [11],
+            "actor": "合成 職員", "command_id": "a" * 32}, now)
+        assert not error and result["version"] == 1
+
+
+def _synthetic_shift(w, change_day, publication):
+    import homecare_document_lifecycle as lifecycle
+    import homecare_keypersons
+    import homecare_testkit as kit
+    import pharmacy_evidence
+    import pharmacy_home_observations as observations
+    import pharmacy_prescriptions as rx
+
+    day = "2026-12-23"
+    substitute = kit.staff(w.db, w.pharmacist, name="合成 代行", codes=["pharmacy.pharmacist"])["staff_id"]
+    outside = kit.staff(w.db, w.pharmacist, name="合成 別担当", codes=["pharmacy.pharmacist"])["staff_id"]
+    other = kit.patient(w.db, w.pharmacist, name="合成 花代")["patient_id"]
+    homecare_links.link(w.db, other, 12, actor=w.pharmacist)
+    another = rx.create(w.db, {"patient_id": other, "issued_on": DAY, "lines": _shift_rows(14)}, actor=outside)
+    previous, = w.db.execute("SELECT * FROM pharmacy_prescriptions WHERE patient_id=?", (w.pid,))
+    rx.update(w.db, previous["prescription_id"], {"lines": _shift_rows(14), "prep_groups": [], "mixes": []},
+              actor=w.pharmacist, expected_version=previous["version"])
+    original = register(w)
+    key = original["prescription_id"]
+    order = dispense(w, original)
+    visit, record = record_visit(w)
+    doctor = confirm(w, prepare(w, visit, record))
+    deliver(w, doctor)
+    manager = w.confirm(w.generate(w.open(visit, "caremanager")))
+    change_day(day)
+    updated = w.post("pharmacy/prescription.update", actor=w.pharmacist, id=key, expected_version=original["version"],
+                     values={"lines": _shift_rows(7), "prep_groups": [], "mixes": []})
+    initial = _shift_board(w, w.pharmacist, day, {11})
+    assert (initial["patients"], initial["total"]) == (1, 3)
+    assert {r["id"] for r in initial["items"] if r["kind"] == "document"} == {doctor["document_id"], manager["document_id"]}
+    current = w.read("pharmacy/dispensing.order", id=order["order_id"])["record"]
+    restarted = w.post("pharmacy/dispensing.step", id=order["order_id"], actor=w.pharmacist, step=current["step"],
+                       action="restart", expected_version=current["version"], expected_digest=current["current_digest"])
+    w.post("pharmacy/dispensing.step", id=order["order_id"], step="input", action="done", expected_version=restarted["version"])
+    assert dispense(w, updated)["ready"]
+    family = homecare_keypersons.create(w.db, w.pid, {"name": "合成 家族", "relation": "長女"},
+                                       actor=w.pharmacist)["keyperson_id"]
+    w.post("contact.record", patient=w.pid, values={
+        "purpose": "core.other", "recipient_kind": "keyperson", "recipient_id": family, "channel": "phone",
+        "direction": "in", "contacted_at": day + "T08:30", "result": "replied", "memo": "合成の別袋の申告"})
+    _shift_targets(w, w.pharmacist, updated, visit, day)
+    assert [r["kind"] for r in _shift_board(w, substitute, day, {11})["items"]] == ["document", "document"]
+    later = w.post("visit.create", values={"patient_id": w.pid, "staff_id": w.pharmacist, "visit_date": day,
+                                           "kind": "pharmacy.home_visit", "start_time": "16:00"})
+    _shift_call(w, substitute, other, day, later["visit_id"])
+    evidence = list(pharmacy_evidence.rows(w.db, w.pid, "prescriptions", DAY, DAY, (), detail=False))
+    assert [p for p, _, _ in evidence] == [(DAY, key, 2), (DAY, key, 1)]
+    for pos, version, fields in evidence:
+        exact, = pharmacy_evidence.rows(w.db, w.pid, "prescriptions", DAY, DAY, pos, detail=True)
+        assert exact == (pos, version, fields) and ("夕食後" if pos[2] == 2 else "朝食後") in fields[0][1]
+    with homecare_store.transaction(w.db):
+        edit = lifecycle.start_correction_tx(w.db, REGISTRY, doctor["document_id"], "朝の処方の合成訂正",
+                                              actor=w.pharmacist, expected_version=doctor["version"], today=day)
+    corrected = w.confirm(w.generate(edit))
+    assert corrected["confirmed_version"] == 2
+    deliver(w, corrected)
+    _shift_closing(publication, day)
+    final = _shift_board(w, substitute, "2026-12-24", {11})
+    assert final["visits"] == 0 and final["patients"] == 1
+    callback, document = final["items"]
+    assert (callback["kind"], callback["due"], callback["time"], callback["staff_id"]) == ("contact", day, "14:00", substitute)
+    assert document["kind"] == "document" and document["id"] == manager["document_id"]
+    assert not next(row for row in w.status() if row["document_id"] == manager["document_id"])["provided_on"]
+    seen = observations.history(w.db, w.pid)
+    assert {(x["source"], x["place_kind"], x["timing"], x["witnessed"], x["ends_on"]) for x in seen} == {
+        ("direct", "calendar", "morning", True, day), ("family", "bag", "evening", False, day)}
+    assert _shift_board(w, w.pharmacist, "2026-12-24", {11}) == final
+    revoked = _shift_board(w, substitute, "2026-12-24", set())
+    assert revoked["total"] == revoked["patients"] == revoked["visits"] == 0 and not revoked["items"]
+    assert rx.prescription(w.db, another["prescription_id"])["version"] == another["version"]
+    return day, outside, initial, final
+
+
+def test_shift_resumes_original_work_across_roles_and_a_lost_receipt(desk, monkeypatch, tmp_path):
+    w = desk
+    day, outside, initial, final = _synthetic_shift(w, lambda value: monkeypatch.setattr(
+        homecare_visits, "site_today", lambda: value), tmp_path / "shift.db")
+    assert initial["total"] == 3 and final["total"] == 2
+    with pytest.raises(ValueError, match="pharmacist_required"):
+        _shift_board(w, w.clerk, day, {11})
+    assert _shift_board(w, outside, day, {12}) == {
+        "date": day, "items": [], "visits": 0, "total": 0, "patients": 0, "more": False}

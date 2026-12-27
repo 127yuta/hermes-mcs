@@ -104,3 +104,55 @@ module.exports = [
   whenPharmacy(collected("1588 非表示と職員交代を越えて旧患者を表示しない", changeScope)),
   whenPharmacy(collected("1588 同日再訪を一括で読み職員交代後は開かない", visitBatch)),
 ];
+
+// Each role sees the same day. The two visits used the same medicine name, never the same observed range.
+async function shiftChange() {
+  for (const role of ["assigned", "cover_pharmacist", "office", "out_of_scope"]) {
+    await workday(async ({host, home, rows, moves, calls, signal, reply}) => {
+      const actor = {assigned: 1, cover_pharmacist: 2, office: 3, out_of_scope: 4}[role];
+      home.actor = actor;
+      home.staff = [{staff_id: actor, name: "合成 職員", active: true,
+        qualifications: role === "office" ? ["core.clerk"] : ["pharmacy.pharmacist"]}];
+      if (role === "office") home.meta.write_level = "nonclinical_write";
+      if (role === "out_of_scope") Object.assign(home, {scope: "mine", scopeResolved: {patients: [2]}});
+      const pending = [rows[1], {...rows[2], recipient: "合成 居宅", label: "文書の処方を再確認"}];
+      const before = [{...rows[0]}, {...rows[2], id: 8, organization: 21, recipient: "合成 医院"}, pending[1]];
+      let state = before;
+      sandbox.api = async (route, params) => {
+        assert.equal(route, "hc/pharmacy/change-worklist");
+        assert.equal(params.actor, actor);
+        calls.push(route);
+        return role === "out_of_scope" ? {...reply([]), patients: 0} : reply(state);
+      };
+      const panel = sandbox.todayChangeWork(signal, null, null, sandbox.todayBoardPlace);
+      host.append(panel.box);
+      await panel.load(DAY);
+      if (role === "office" || role === "out_of_scope") {
+        assert.equal(panel.box.hidden, true);
+        assert.equal(calls.length, role === "office" ? 0 : 1);
+        assert.doesNotMatch(content(host), /合成|折返し/);
+        return;
+      }
+      assert.match(content(host), /旧版で準備/);
+      assert.match(content(host), /合成 医院/);
+      assert.equal(host.querySelectorAll(".change-action").length, 3);
+      state = pending;
+      await panel.load(DAY);
+      assert.doesNotMatch(content(host), /旧版で準備|合成 医院/);
+      assert.match(content(host), /折返し　14:00/);
+      assert.equal(host.querySelectorAll(".change-action").length, 2);
+      button(host, "文書の処方を再確認　合成 居宅　文書 5").onclick();
+      assert.equal(moves.length, 1);
+      assert.equal(moves[0][0].patient_id, 1);
+      assert.equal(moves[0][0].document_id, 5);
+      assert.equal(moves[0][2].workTarget.organization, 19);
+      const morning = {starts_on: "2026-12-21", ends_on: DAY, timing: "morning", place_kind: "calendar",
+        place: "居間", source: "direct", current: true, result: "set"};
+      const bag = {...morning, timing: "evening", place_kind: "bag", place: "別袋", source: "family"};
+      assert.match(sandbox.homeObservationText(morning), /カレンダー.*2026-12-23.*朝.*職員が現認/);
+      assert.match(sandbox.homeObservationText(bag), /別袋.*夕.*家族の申告/);
+      assert.doesNotMatch(sandbox.homeObservationText(bag), /現認/);
+    });
+  }
+}
+module.exports.push(whenPharmacy(collected("1588 同姓・同名薬の引継ぎで再監査と再提供を別に扱う", shiftChange)));
