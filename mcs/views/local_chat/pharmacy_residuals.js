@@ -60,8 +60,10 @@ async function residualForm(patient, reload, row = {}, counter = null) {
 // A write that gets no answer is settled by reading the ledger, never by sending again blind.
 function residualCount(patient, visit, row, current, counted) {
   const name = row.drug_name;
-  const quantity = el("input", null, "", {name: "quantity", type: "number", step: "any", value: row.quantity ?? "", autocomplete: "off"});
-  const unit = el("input", null, "", {name: "unit", type: "text", value: row.unit || "", autocomplete: "off"});
+  // The stepper moves the name out of the label, so each field carries the medicine in its own name.
+  const quantity = el("input", null, "", {name: "quantity", type: "number", step: "any", value: row.quantity ?? "", autocomplete: "off",
+    "aria-label": name + "の数量"});
+  const unit = el("input", null, "", {name: "unit", type: "text", value: row.unit || "", autocomplete: "off", "aria-label": name + "の単位"});
   const status = el("div", null, "record-result", {role: "status"});
   const root = el("div", null, "visit-task-form residual-counter", {},
     el("div", null, "work-fields", el("label", null, "hc-field", el("span", name), quantity), el("label", "単位", "hc-field", unit)), status);
@@ -183,7 +185,15 @@ function residualCount(patient, visit, row, current, counted) {
     const problem = doubt ? "" : refusal();
     if (problem) {say(problem); mark(); return;}
     root.setAttribute("aria-busy", "true");
-    sending = doubt ? resolveDoubt().then(told => told === null ? (unsent() && !refusal() ? write() : !unsent()) : told === true) : write();
+    // A write that never arrived, with the screen back at what the ledger holds, leaves nothing to send.
+    const settled = () => {
+      const problem = unsent() ? refusal() : "";
+      if (problem) {say(problem); return false;}
+      if (unsent()) return write();
+      say(saved.item_key ? "保存しました。" : "");
+      return true;
+    };
+    sending = doubt ? resolveDoubt().then(told => told === null ? settled() : told === true) : write();
     let stored = false;
     try {stored = await sending;} finally {
       sending = null;

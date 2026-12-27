@@ -663,6 +663,8 @@ async function checkRunResidualsInDraft() {
     const [first, second] = box.querySelectorAll(".residual-counter");
     const count = first.querySelector('[name="quantity"]');
     assert.equal(first.dataset.autosave, "true");
+    assert.deepEqual([count.getAttribute("aria-label"), first.querySelector('[name="unit"]').getAttribute("aria-label")],
+      ["合成薬Aの数量", "合成薬Aの単位"], "each field says which medicine it counts");
     assert.equal(button(first, "残薬を保存"), null, "there is no button to press for each medicine");
     assert.equal(button(box, "残薬なし"), null, "the draft's own mark says there are none");
     assert.match(content(box), /自動で保存します/);
@@ -758,6 +760,23 @@ async function checkRunResidualsInDraft() {
     await runTimers();
     assert.equal(writes.length, 10);
     assert.equal(reviews, 0);
+    // A count taken back while its result was unknown: once the ledger is read and nothing arrived, the question goes away.
+    const third = second;
+    answer = lost;
+    offline = true;
+    type(third.querySelector('[name="quantity"]'), "6");
+    await runTimers();
+    assert.match(content(third), /保存できたか確認できていません/);
+    type(third.querySelector('[name="quantity"]'), "1");
+    offline = false;
+    answer = null;
+    ledger = [{...visit, item_key: 9, version: 1, drug_name: "合成薬B", quantity: 1, unit: "包"}];
+    const sentBefore = writes.length;
+    await third.saveNow();
+    assert.equal(writes.length, sentBefore);
+    assert.match(content(third), /保存しました/);
+    assert.doesNotMatch(content(third), /確認できていません/);
+    assert.ok(!third.needsSave());
     box.remove();
     // A result recorded apart from the draft keeps its own control.
     version = 2;
