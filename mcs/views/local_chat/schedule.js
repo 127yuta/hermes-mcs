@@ -92,9 +92,12 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     range = {from, canShare: boardReadScope(), pending: null, hasCancelled: false};
   }
   const toggle = el("button", "7日分", "button day-week", {type: "button", "aria-controls": "day-week", "aria-expanded": String(weekOpen)});
-  toggle.onclick = () => toggle.setAttribute("aria-expanded", String(toggle.getAttribute("aria-expanded") !== "true"));
+  const expanded = () => toggle.getAttribute("aria-expanded") === "true";
+  toggle.onclick = () => toggle.setAttribute("aria-expanded", String(!expanded()));
   const navigate = (next, key) => current() && changeScheduleDay(next, {from, range, focus: key,
-    weekOpen: key === "week-day" || toggle.getAttribute("aria-expanded") === "true"});
+    weekOpen: key === "week-day" || expanded()});
+  // Keep the dates the reader is comparing, but start a fresh count on a retry.
+  const retryDay = () => current() && changeScheduleDay(date, {from, weekOpen: expanded()});
   const nav = dayNav(date, navigate), week = el("div", null, "day-week-content", {id: "day-week"}), body = el("div");
   nav.append(toggle);
   const loading = el("p", `${longDay(date)}の予定を読み込んでいます。`, "empty is-loading", {role: "status"});
@@ -191,7 +194,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
     const visitTarget = saved?.visit ? {next: saved.visit, source: "saved"} : fromList;
     if (chartTarget && (chartTarget.date !== date || !awaitingChartReturn(chartTarget))) chartTarget = null;
     board = dayBoard(date, data, groups && {items: groups}, meetingJump, {searchedEvent: found, visitTarget,
-      returnStaff: chartTarget?.staff, signal, week: strip});
+      returnStaff: chartTarget?.staff, signal, week: strip, retry: retryDay});
     board.querySelector(".day-visits").append(meetings);
     placeUnassigned();
     placeMeetings();
@@ -1557,12 +1560,12 @@ function dayStaffControls(staff, selected, selectStaff, entriesBox) {
   return {people, owner, shortcuts, sync, reveal};
 }
 
-function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week} = {}) {
+function dayBoard(date, data, roundsData, meetingJump, {searchedEvent, visitTarget, returnStaff, signal, week,
+  retry = () => changeScheduleDay(date)} = {}) {
   if (data?.items) data = {...data, items: scopedRows(data.items, "patient")};
   if (roundsData) roundsData = {...roundsData, items: (roundsData.items || []).filter(roundInScope)};
   const board = el("div", null, "day-board"), list = el("section", null, "day-visits");
   const entriesBox = el("div", null, "day-entries", {id: "day-entries"});
-  const retry = () => changeScheduleDay(date);
   const targetLabel = visitTarget?.source === "saved" ? "変更した訪問" :
     visitTarget?.source === "checks" ? "「予定チェック」で選んだ訪問" : "「今日の対応」で選んだ訪問予定";
   list.setAttribute("aria-label", "この日の訪問・会議と職員の予定");

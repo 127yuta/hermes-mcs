@@ -2441,13 +2441,17 @@ async function checkDayScheduleAndOutput() {
     sandbox.api = async (kind, params) => {
       if (kind === "hc/schedule") return {visits: [refreshed ? done : one, two], events: []};
       if (kind === "hc/rounds") return rounds([done, two]);
+      if (kind === "hc/days") return {days: Array.from({length: 7}, (_, i) => ({
+        date: run("shiftDay")(params.from, i), planned: 2, done: 0, cancelled: 0}))};
       return scheduleApi(kind, params);
     };
-    await run("showDay")(day);
+    await run("showDay")(day, {from: "2026-06-14", weekOpen: true});
     const retry = page().querySelector(".day-board").querySelector(".read-problem").querySelector("button");
     refreshed = true;
     await retry.onclick();
     assert.equal(run("hc.day"), day);
+    assert.equal(page().querySelectorAll(".week-day")[2].getAttribute("aria-current"), "date");
+    assert.equal(page().querySelector(".day-week").getAttribute("aria-expanded"), "true");
     assert.match(content(page().querySelector(".day-filters")), /実施 1/);
     assert.match(content(page().querySelector(".round-card")), /実際 23:40〜翌 00:25/);
     assert.ok(page().querySelector(".output-form"));
