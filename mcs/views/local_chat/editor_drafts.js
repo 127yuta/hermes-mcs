@@ -145,7 +145,7 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     if (bound.signal.aborted || !form.isConnected) return;
     if (!note.isConnected && text) {
       const target = document.activeElement;
-      const anchor = target?.closest?.("label") || target;
+      const anchor = form.querySelector("[data-draft-anchor]") || target?.closest?.("label") || target;
       if (anchor && form.contains(anchor) && anchor !== form) anchor.after(note);
       else form.prepend(note);
     }
