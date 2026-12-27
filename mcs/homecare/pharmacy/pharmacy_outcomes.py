@@ -106,7 +106,7 @@ def live_history(db, patient, start, end, *, by_use=False, include_stale=False):
     if not calendar_date(start) or not calendar_date(end) or end < start:
         raise InvalidFields(["from", "to"])
     # Keep the actual report date. Only an explicit link to a live use moves it to that day's comparison.
-    # A timeline may also show the uncorrected observations that lost their prescription binding.
+    # Keep obsolete editions for review, but cancelled proposals and prescriptions belong only in history.
     # They must never inherit a drug, a route or a usage link from the new edition at that position.
     history = "SELECT x.*,0 AS stale FROM live x"
     if include_stale:
@@ -115,7 +115,8 @@ def live_history(db, patient, start, end, *, by_use=False, include_stale=False):
             FROM proposals p JOIN pharmacy_intervention_outcomes o
               ON o.inquiry_id=p.inquiry_id AND o.patient_id=p.patient_id
             LEFT JOIN live x ON x.outcome_id=o.outcome_id
-            WHERE NOT EXISTS (SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id)"""
+            WHERE NOT p.cancelled AND NOT EXISTS (
+                SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id)"""
     anchor = "coalesce(substr(nullif(u.observed_at,''),1,10),day)" if by_use else "day"
     return [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}), {_LIVE}, history AS ({history})

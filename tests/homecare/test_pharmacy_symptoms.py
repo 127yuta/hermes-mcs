@@ -94,6 +94,16 @@ def test_p03_p04_reassessment_only_links_an_explicit_current_use(db, events):
     assert not any(r["use_id"] for r in revised["items"] if r["kind"] == "assessment")
     pharmacy_prescriptions.void(db, rid, "duplicate", "", expected_version=1, actor=actor)
     assert _read(db, pid)["items"] == []
+    assert not _read(db, pid)["summary"]["review_needed"]
+    for day in (DAY, NEXT):
+        daily = pharmacy_api.read(db, "life-timeline", dict(patient=pid, day=day), registry=kit.REGISTRY, allowed={11})
+        assert not daily["unmatched"] and not any(row["uses"] or row["reports"] for row in daily["items"])
+    prior = next(row["reference"] for row in revised["items"] if row["kind"] == "assessment")
+    with pytest.raises(homecare_store.Conflict):
+        _read(db, pid, detail=prior)
+    proposal, = pharmacy_api.read(db, "outcomes", dict(patient=pid, filter="all"), allowed={11})["items"]
+    assert proposal["cancelled"] and len(proposal["history"]) == 6
+    assert all(event["stale"] for event in proposal["history"])
 
 
 def test_repeated_prn_uses_stay_pending_until_each_has_an_explicit_assessment(db, events):

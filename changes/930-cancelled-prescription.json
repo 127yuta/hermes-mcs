@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "取り消した処方の使用記録を再確認の対象から除外",
+  "summary": "処方を取り消すと、「症状と頓用」と「生活と服薬」の再確認欄から、その処方に結び付いた使用記録と再評価が外れます。",
+  "upgrade": "追加の設定は不要です。",
+  "details": [
+    "取り消し前の使用記録や再評価は、提案の履歴で確認できます。処方を取り消さずに処方医名などを訂正した場合は、以前の記録を再確認欄に残し、現在の使用回数には加えません。"
+  ],
+  "refs": [
+    "mcs/homecare/pharmacy/pharmacy_outcomes.py",
+    "tests/homecare/test_pharmacy_symptoms.py"
+  ]
+}
