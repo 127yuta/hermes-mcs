@@ -2,6 +2,7 @@
 from datetime import datetime
 import json
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import homecare_api
@@ -271,3 +272,123 @@ def test_correcting_the_origin_retires_presence_even_before_replanning(db):
     again = onsite._read(db, params)["items"][0]
     onsite._write(db, params, onsite._body(params, again, action="plan", methods=["present"], reason="家族同席"))
     assert present() is True
+
+
+def _scheduled_work(db, params, **context):
+    page = homecare_api.read(db, "schedule", {"date": "2026-12-02"}, **onsite._context(params), **context)
+    return page["visits"][0]["visit_history"]["work"]
+
+
+def test_split_presence_survives_only_proven_task_updates(db):
+    params, _ = onsite._two_uses(db)
+    first, second = onsite._read(db, params)["items"]
+    onsite._write(db, params, onsite._body(params, first, action="plan", methods=["present"], reason="昼だけ家族同席"))
+    onsite._write(db, params, onsite._body(params, second, action="plan", methods=["self"]))
+    assert _scheduled_work(db, params)["present"] is True
+    saved = homecare_api.write(db, "pharmacy/visit-tasks.save", dict(
+        id=params["visit"], actor=params["actor"], expected_version=params["version"],
+        values={"paperwork": "done"}), **onsite._context(params))["record"]
+    params["version"] = saved["version"]
+    first, second = onsite._read(db, params)["items"]
+    assert first["methods"] == ["present"] and second["methods"] == ["self"]
+    assert _scheduled_work(db, params)["present"] is True
+    onsite._write(db, params, onsite._body(params, first, action="plan", methods=["self"]))
+    assert _scheduled_work(db, params)["present"] is False
+    current = onsite._read(db, params)["items"][0]
+    onsite._write(db, params, onsite._body(params, current, action="plan", methods=["present"], reason="再指定"))
+    assert _scheduled_work(db, params)["present"] is True
+    db.execute("UPDATE visits SET version=version+1 WHERE visit_id=?", (params["visit"],))
+    assert _scheduled_work(db, params)["present"] is False
+
+
+def test_only_the_current_dated_use_can_request_presence(db):
+    params, _ = onsite._two_uses(db)
+    first = onsite._read(db, params)["items"][0]["reviews"][0]
+
+    def correct(previous, version, day):
+        values = dict(kind="use", result="used", source_kind="direct", observed_at="2026-12-01T12:00",
+                      precision="minute", informant="本人", evidence="合成の使用記録", position=1,
+                      prescription_id=first["prescription_id"], review_on=day, reason="確認予定日の訂正")
+        body = dict(actor=params["actor"], id=first["inquiry_id"], patient=params["patient"], inquiry_version=3,
+                    target_version=1, reflection_version=None, expected_version=version, supersedes=previous, values=values)
+        return homecare_api.write(db, "pharmacy/outcome.record", body, **onsite._context(params))["record"]
+
+    dated = correct(first["outcome_id"], 2, "2026-12-02")
+    item, = [r for r in onsite._read(db, params)["items"] if r["source"] == "outcome"]
+    onsite._write(db, params, onsite._body(params, item, action="plan", methods=["present"], reason="家族同席"))
+    assert _scheduled_work(db, params)["present"] is True
+    correct(dated["outcome_id"], 3, "")
+    assert not any(r["source"] == "outcome" for r in onsite._read(db, params)["items"])
+    assert _scheduled_work(db, params)["present"] is False
+
+
+def test_discharge_post_needs_detail_even_when_excluded(db):
+    params = onsite._setup(db)
+    calls = []
+    binding = "synthetic-edition"
+
+    def posts(patient, pairs, *, full=False):
+        assert patient == params["patient"] and pairs in (None, [(11, 7)])
+        calls.append(full)
+        return {"state": "ok", "posts": [dict(project_id=11, message_id=7, binding=binding, content_hash="synthetic",
+                posted_at_ts=1798359000, text="合成の抜粋")]}
+
+    reader = SimpleNamespace(patient_posts=posts)
+    context = dict(onsite._context(params), care_events=reader)
+
+    def save(**values):
+        body = dict(actor=params["actor"], values=dict(patient_id=params["patient"], **values), expected_version=0)
+        return homecare_api.write(db, "pharmacy/discharge.save", body, **context)["record"]
+
+    def read(**kwargs):
+        return homecare_api.read(db, "pharmacy/discharge", dict(patient=params["patient"], **kwargs), **context)
+
+    source, = read(sources="1")["posts"]["items"]
+    ref = {k: source[k] for k in ("kind", "source_id", "row_key", "source_version")}
+    header = save(hospital="合成病院", post=ref)
+    save(transition_id=header["root_id"], transition_version=1, state="excluded", reason="合成対象外", drug="合成薬")
+    for binding, expected in (("synthetic-correction", 1), ("synthetic-edition", 0)):
+        calls.clear()
+        work = _scheduled_work(db, params, care_events=reader)
+        assert not calls and "合成の抜粋" not in str(work)
+        assert read()["counts"]["pending"] == expected
+        assert work["verify_posts"] == 1
+
+
+def test_work_reports_failed_sources_separately_from_unassigned_presence(db):
+    params = onsite._setup(db)
+    new = kit.staff(db, params["actor"], codes=("pharmacy.pharmacist",))["staff_id"]
+    other = _scheduled_work(db, dict(params, actor=new))
+    assert other["present"] is None and not other.get("failed")
+    with patch.object(effort.pharmacy_home_observations, "pending_counts", side_effect=sqlite3.OperationalError), \
+            patch.object(effort.pharmacy_discharge, "counts_many", side_effect=sqlite3.OperationalError):
+        work = _scheduled_work(db, params)
+        assert set(work["failed"]) == {"physical", "discharge", "present"}
+        assert all(work[key] is None for key in work["failed"])
+        assert set(_scheduled_work(db, dict(params, actor=new))["failed"]) == {"physical", "discharge"}
+    with patch.object(effort, "_present", side_effect=sqlite3.OperationalError):
+        work = _scheduled_work(db, params)
+        assert work["failed"] == ["present"] and work["present"] is None
+
+
+def test_schedule_batches_split_review_evidence_for_assigned_visits(db):
+    params, _ = onsite._two_uses(db)
+    first = onsite._read(db, params)["items"][0]
+    onsite._write(db, params, onsite._body(params, first, action="plan", methods=["present"], reason="家族同席"))
+    appointments = [homecare_visits.visit(db, params["visit"])]
+    ctx = SimpleNamespace(**onsite._context(params))
+    counts = []
+    for size in (1, 40, 200):
+        while len(appointments) < size:
+            appointments.append(_appointment(db, params["actor"], params["patient"], visit_date="2026-12-02",
+                                             start_time=None))
+        trace = []
+        db.set_trace_callback(trace.append)
+        try:
+            work = effort.work(db, {a["visit_id"]: a for a in appointments}, ctx=ctx)
+        finally:
+            db.set_trace_callback(None)
+        assert [key for key, row in work.items() if row["present"]] == [params["visit"]]
+        assert sum("pharmacy_intervention_outcomes" in sql for sql in trace) == 1
+        counts.append(len(trace))
+    assert counts[0] == counts[1] == counts[2]

@@ -5,7 +5,7 @@
   "upgrade": "設定の変更は不要です。訪問の予定時間、順番、担当は自動で変わりません。通知や外部への送信は増えません。",
   "details": [
     "予定の行を開くと、過去の対象期間、件数、所要時間の中央値と範囲、集計から除いた理由が分かります。その行から訪問前の確認へ進めます。",
-    "薬局内の準備状況は別に表示します。読み取れなかった項目は未取得と表示し、用件の数から所要時間を予測しません。"
+    "薬局内の準備状況は別に表示します。未取得と読み取りの失敗を区別し、用件の数から所要時間を予測しません。"
   ],
   "refs": ["#651", "mcs/homecare/pharmacy/pharmacy_visit_effort.py", "mcs/views/local_chat/pharmacy_visit_effort.js", "tests/homecare/test_pharmacy_visit_effort.py"]
 }
