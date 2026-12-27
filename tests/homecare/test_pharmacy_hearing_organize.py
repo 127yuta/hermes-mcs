@@ -130,6 +130,42 @@ def test_ten_deliveries_one_change_and_no_work_for_another_patient(scene):
     assert len(audits) == 8 and all(FIRST not in row for row in audits)
 
 
+def _manual_record(w, key, decision):
+    args = dict(patient=w.patient, visit=w.visit, id=key)
+    current = api.read(w.db, "pharmacy/hearing-reuse", args, registry=kit.REGISTRY, actor_context=w.session)
+    target = next(item for item in current["targets"] if item["purpose"] == "record" and item["field"] == "consultation")
+    body = dict(args, actor=w.actor, expected_visit_version=current["visit"]["version"],
+                expected_version=current["version"], operation_id=uuid.uuid4().hex, start=0, end=len(FIRST),
+                target=target["token"], decision=decision, addition="")
+    receipt = api.write(w.db, "pharmacy/hearing-reuse.save", body, registry=kit.REGISTRY, actor_context=w.session, allowed=None)
+    assert api.write(w.db, "pharmacy/hearing-reuse.save", body, registry=kit.REGISTRY, actor_context=w.session,
+                     allowed=None) == receipt
+    assert pharmacy_reuse.decisions(w.db, w.patient, [key])[key] == [(body["operation_id"], decision)]
+
+
+@pytest.mark.parametrize("state", ["disabled", "pending", "partial", "empty", "available"])
+def test_the_same_manual_record_can_be_saved_before_or_after_organization(scene, state):
+    w = scene
+    key = w.save(purposes=["record", "organize"])
+    if state != "disabled":
+        w.authorise()
+    if state == "empty":
+        w.state["indices"] = []
+    if state == "partial":
+        w.state["failure"] = "timeout"
+    if state != "pending":
+        w.prepare()
+    calls = list(w.calls)
+    assert w.read()["state"] == state
+    assert hearings.current(w.db, w.patient, key, 1, "record")["quote"] == FIRST
+    _manual_record(w, key, "saved")
+    assert not w.read()["items"] and not w.read()["matches"]
+    w.prepare()
+    assert w.calls == calls
+    draft, = w.db.execute("SELECT consultation,status FROM pharmacy_visit_records WHERE visit_id=?", (w.visit,))
+    assert tuple(draft) == (FIRST, "draft")
+
+
 @pytest.mark.parametrize("event", ["adopted", "rejected", "pending", "conflict", "memo", "withdraw", "cancel",
                                     "model", "off", "unlink", "deactivate", "substitute"])
 def test_late_job_cannot_replace_a_human_decision_or_a_newer_source(scene, event, monkeypatch):
@@ -159,13 +195,7 @@ def test_late_job_cannot_replace_a_human_decision_or_a_newer_source(scene, event
         elif event == "deactivate":
             w.db.execute("UPDATE staff SET active=0,version=version+1 WHERE staff_id=?", (w.actor,))
         elif event in ("adopted", "rejected"):
-            args = dict(patient=w.patient, visit=w.visit, id=key)
-            current = api.read(w.db, "pharmacy/hearing-reuse", args, registry=kit.REGISTRY, actor_context=w.session)
-            target = next(item for item in current["targets"] if item["purpose"] == "record")
-            body = dict(args, actor=w.actor, expected_visit_version=current["visit"]["version"],
-                        expected_version=current["version"], operation_id=uuid.uuid4().hex, start=0, end=1,
-                        target=target["token"], decision="saved" if event == "adopted" else event, addition="")
-            api.write(w.db, "pharmacy/hearing-reuse.save", body, registry=kit.REGISTRY, actor_context=w.session, allowed=None)
+            _manual_record(w, key, "saved" if event == "adopted" else event)
         else:
             monkeypatch.setattr(pharmacy_reuse, "decisions", lambda *args: {key: [("synthetic", event)]})
     w.state["during"] = change

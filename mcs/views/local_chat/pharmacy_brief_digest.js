@@ -25,7 +25,7 @@ function briefDigest(groups, places, created, sections) {
       const count = known ? "全" + sections.reduce((n, view) => n + view.total, 0) + "件" : "全件数は未確認";
       box.append(el("h4", "同じ投稿からの引用（自動整理）"),
         el("p", Number.isFinite(created) ? postTime(created) + " 作成" : "作成時刻は未確認", "hc-quiet"),
-        el("p", "下の一覧は" + count + "（同じ投稿の重複を含む）。各欄から原文を開けます。", "hc-quiet"));
+        el("p", "上の一覧は" + count + "（同じ投稿の重複を含む）。各欄から原文を開けます。", "hc-quiet"));
     }
     const links = el("div", null, "panel-item-meta", el("small", `${targets.length}か所`));
     targets.forEach((button, i) => {
@@ -41,4 +41,29 @@ function briefDigest(groups, places, created, sections) {
   }
   if (!box.children.length) box.hidden = true;
   return box;
+}
+
+// The fixed grid owns the reader's place. Append the optional result after the fixed sections, never above them.
+function deferBriefDigest(box, data, places, sections, current) {
+  const scope = careScopeGuard();
+  Promise.resolve().then(() => {
+    if (!current() || !scope() || !box.isConnected ||
+        Object.values(places).some(place => Number(place.target.dataset.page))) return;
+    const host = box.querySelector(".previsit-parts");
+    if (!host) return;
+    if (data.digest?.length) {
+      host.append(briefDigest(data.digest, places, data.digest_at, sections));
+      return;
+    }
+    const status = {
+      disabled: "引用の自動整理は無効です。",
+      pending: "引用はまだ整理されていません。",
+      empty: "まとめる引用はありません。",
+      partial: "引用の整理を完了できませんでした。各欄で原文を確認できます。"
+    }[data.digest_state];
+    if (!status) return;
+    const note = el("p", status, "hc-quiet brief-digest actor-restricted");
+    note.refreshActor = note.refreshActorRead = () => {if (!scope()) note.remove();};
+    host.append(note);
+  });
 }

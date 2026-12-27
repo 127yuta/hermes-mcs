@@ -142,15 +142,18 @@ def test_two_nights_one_patient_and_fixed_fallback(world):
     w = world
     assert list(digest.targets(w.db, day(1), day(2))) == [w.patient]
     assert "digest" not in w.show() and not w.calls
+    assert w.show()["digest_state"] == "pending"
     w.prepare()
     w.prepare()
     data = w.show()
+    assert data["digest_state"] == "available"
     assert data["digest"] == [{"quote": QUOTE, "refs": [
         {"section": "changes", "message_id": 50}, {"section": "replies", "message_id": 50}]}]
     assert "digest" not in w.show(w.clerk)
     assert "digest" not in w.show(allowed={11})
     assert "digest" not in w.show(target=w.second)
     w.original["ready"] = False
+    assert w.show()["digest_state"] == "disabled"
     assert w.show()["sections"] == data["sections"] and "digest" not in w.show()
     w.prepare()
     assert len(w.calls) == 1
@@ -327,6 +330,8 @@ def test_fallback_keeps_every_unresolved_item_even_before_the_comparison_window(
     for target in (w.visit, w.second):
         data = w.show(target=target)
         assert "digest" not in data and "digest_at" not in data
+        if target == w.visit:
+            assert data["digest_state"] == ("disabled" if state == "off" else "partial")
         assert data["sections"] == fixed and fixed[-1]["items"][0]["text"] == "合成・未解消"
         rows = homecare_api.read(w.db, "visit-carryovers", {"patient": w.patient}, registry=w.registry)["items"]
         assert [row["carryover_id"] for row in rows if row["state"] == "open"] == expected
