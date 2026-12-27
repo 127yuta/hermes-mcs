@@ -131,6 +131,20 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   // So does a write whose result is not known: the ledger may hold text the screen no longer shows.
   const open = () => composing || Boolean(sending) || Boolean(doubt) || unsent();
   root.needsSave = () => !stopped && open();
+  // A separate hearing write has its own receipt. Merge only onto the exact clean draft it extended.
+  root.receiveHearing = (patient, source, prior, receipt, value) => {
+    if (!active() || stopped || open() || patient !== patientId || source.visit_id !== visit.visit_id ||
+        source.version !== visitVersion || (record?.version || 0) !== prior.target_version ||
+        (record?.record_id || 0) !== prior.target_id || receipt.target_version !== prior.target_version + 1 ||
+        fields.get(prior.field)?.value !== prior.value) return false;
+    fields.get(prior.field).value = value;
+    record = {...record, record_id: receipt.target_id, version: receipt.target_version, visit_version: visitVersion,
+      visit_id: visit.visit_id, patient_id: patientId, status: "draft", [prior.field]: value};
+    saved = snapshot();
+    describe();
+    say("聞き取りを下書きに保存しました。");
+    return true;
+  };
   function mark() {
     if (!active()) return;
     const dirty = open();

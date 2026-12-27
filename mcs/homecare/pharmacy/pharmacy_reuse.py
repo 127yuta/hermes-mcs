@@ -1,7 +1,5 @@
 """聞き取りの使い道を一件ずつ選び、現在の欄・宛先と保存結果を比較する。"""
 import json
-
-from mcs_util import payload_hash
 from contextlib import nullcontext
 
 import homecare_document_context as context
@@ -11,11 +9,13 @@ import homecare_profiles as profiles
 import homecare_records as records
 import pharmacy_hearings as hearings
 import pharmacy_record_fields as fields
+import pharmacy_reuse_writes as writes
 import pharmacy_visit_report as report
 import pharmacy_wishes as wishes
 from homecare_auth import require_level
-from homecare_store import Conflict, read_snapshot
+from homecare_store import Conflict, read_snapshot, transaction
 from homecare_visits import site_today
+from mcs_util import payload_hash
 from pharmacy_hearing_evidence import RELATIONS, applicable, confirmed_ranges
 from pharmacy_staff import PHARMACIST
 
@@ -117,23 +117,78 @@ def read(db, params, ctx):
     patient, visit = (records.record_id(params.get(k)) for k in ("patient", "visit"))
     session = ctx.actor_context or {}
     actor = session.get("staff_id")
-    if session.get("auth_method") != "session" or type(actor) is not int:
+    if (session.get("auth_method") != "session" or type(actor) is not int
+            or "actor" in params and records.record_id(params["actor"]) != actor):
         raise ValueError("auth_required")
     with nullcontext() if db.in_transaction else read_snapshot(db):
         clinical = _actor(db, actor, patient, ctx.allowed)
         ident = records.record_id(params.get("id"))
         entry = hearings._visit(db, patient, visit)
-        fact = next((row for row in hearings.read(db, {"patient": patient, "id": ident}, ctx)["items"]
-                     if row["visit_id"] == visit), None)
-        if not fact:
-            raise Conflict("version_conflict")
+        links.require_row_patient_scope(db, "pharmacy_hearing_facts", "fact_id", ident, ctx.allowed)
+        if "operation_id" in params:
+            record = writes.lookup(db, actor, patient, visit, ident, params["operation_id"], clinical)
+            return {"patient_id": patient, "visit": entry, "fact_id": ident, "record": record,
+                    "status": record["status"] if record else "unknown"}
+        fact = _fact(db, ctx, patient, visit, ident)
+        history = [{k: v for k, v in writes.receipt(r).items() if k != "operation_id"} for r in db.execute(
+            "SELECT * FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND visit_id=? ORDER BY use_id DESC",
+            (patient, ident, visit)) if clinical or r["purpose"] not in (*RELATIONS.values(), "plan")]
         targets = list(_targets(db, ctx, fact, actor, clinical))
         for target in targets:
             if not target.get("link"):
                 target["token"] = _token(fact, actor, target)
-        return {"patient_id": patient, "visit": entry, "fact_id": ident, "version": fact["version"], "targets": targets}
+        return {"patient_id": patient, "visit": entry, "fact_id": ident, "version": fact["version"],
+                "targets": targets, "history": history}
 
 
 def _token(fact, actor, target):
     return payload_hash([fact["patient_id"], fact["visit_id"], fact["current_visit_version"], fact["fact_id"],
-                         fact["version"], actor, target])
+                         fact["version"], fact["link_generation"], actor, target])
+
+
+def write(db, body, op, ctx):
+    """An operation key covers exactly one source range and destination, including the actor's addition."""
+    if (type(ctx.staff_id) is not int or ctx.staff_id != ctx.actor or type(body.get("actor")) is not int
+            or body["actor"] != ctx.actor):
+        raise ValueError("actor_required")
+    require_level("clinical_confirm")
+    if records.unknown_fields(body, ("patient", "visit", "id", "actor", "expected_version", "expected_visit_version",
+                                     "target", "operation_id", "start", "end", "addition", "decision")):
+        raise records.InvalidFields(["values"])
+    patient, visit, ident = (records.record_id(body.get(k)) for k in ("patient", "visit", "id"))
+    if (type(body.get("start")) is not int or type(body.get("end")) is not int
+            or not 0 <= body["start"] < body["end"] <= 1000000 or type(body.get("target")) is not str):
+        raise records.InvalidFields(["start", "end", "target"])
+    with transaction(db):
+        clinical = _actor(db, ctx.actor, patient, ctx.allowed)
+        entry = hearings._visit(db, patient, visit)
+        previous = writes.lookup(db, ctx.actor, patient, visit, ident, body.get("operation_id"), clinical, body=body)
+        if previous:
+            return {"record": previous}
+        records.require_same_version(entry, body.get("expected_visit_version"))
+        fact = _fact(db, ctx, patient, visit, ident)
+        records.require_same_version(fact, body.get("expected_version"))
+        for target in _targets(db, ctx, fact, ctx.actor, clinical):
+            if target.get("link") or _token(fact, ctx.actor, target) != body.get("target"):
+                continue
+            if _already_saved(db, patient, ident, target, body):
+                raise Conflict("version_conflict")
+            return {"record": writes.apply(db, ctx, body, fact, target)}
+        raise Conflict("version_conflict")
+
+
+def _already_saved(db, patient, ident, target, body):
+    # A second tab can choose a new key. Never append the same range twice to the same field.
+    return db.execute(
+        "SELECT 1 FROM pharmacy_hearing_uses WHERE patient_id=? AND fact_id=? AND purpose=? AND field=? AND start=? "
+        "AND end=? AND status='saved' AND (purpose='carryover' OR target_id=?) LIMIT 1",
+        (patient, ident, target["purpose"], target["field"], body.get("start"), body.get("end"), target["target_id"])
+    ).fetchone() is not None
+
+
+def _fact(db, ctx, patient, visit, ident):
+    for row in hearings.read(db, {"patient": patient, "id": ident}, ctx)["items"]:
+        if row["visit_id"] == visit:
+            row["link_generation"] = links.history_heads(db, patient_id=patient).get(patient)
+            return row
+    raise Conflict("version_conflict")

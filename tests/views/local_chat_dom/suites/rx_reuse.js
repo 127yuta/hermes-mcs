@@ -13,7 +13,8 @@ async function scenario(test) {
       target_version: 3, field: "key_message", label: "一番伝えたいこと", value: i ? "居宅への追記" : "以前の入力",
       token: String(i).repeat(64), ranges: [[6, 10]]}))};
   let valid = true, invalidations = 0;
-  const old = sandbox.navBadgesStale;
+  const old = sandbox.navBadgesStale, previousKey = sandbox.newRequestKey;
+  sandbox.newRequestKey = () => "synthetic-only-0001";
   sandbox.navBadgesStale = () => {};
   h.answers["hc/pharmacy/hearing-reuse"] = () => data;
   const view = sandbox.hearingReuse({patient: 1, visit, fact, guard: () => valid, invalidate: () => invalidations++,
@@ -32,7 +33,7 @@ async function scenario(test) {
   } finally {
     sandbox.trackEditor(view, false);
     view.remove();
-    sandbox.navBadgesStale = old;
+    sandbox.navBadgesStale = old; sandbox.newRequestKey = previousKey;
     h.restore();
   }
 }
@@ -63,4 +64,42 @@ async function compareOnly() {
   });
 }
 
-module.exports = [compareOnly].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));
+async function outcomeUnknown() {
+  for (const found of [true, false]) await scenario(async ({h, view, data, invalidations}) => {
+    button(view, "引用する　朝に支援").onclick();
+    let receipt;
+    h.writes["pharmacy/hearing-reuse.save"] = body => {
+      receipt = {patient_id: 1, visit_id: 7, fact_id: 11, fact_version: 1, operation_id: body.operation_id,
+        start: 6, end: 10, purpose: "doctor", target_id: 4, field: "key_message", status: "saved", target_version: 4};
+      return h.posts.length === 1 ? {unknown: true} : {ok: true, data: {record: receipt}};
+    };
+    const save = button(view, "下書きに追記");
+    await Promise.all([save.onclick(), save.onclick()]);
+    assert.equal(h.posts.length, 1);
+    assert.ok(invalidations() > 0 && sandbox.hasEditors(view));
+    assert.doesNotMatch(JSON.stringify(h.posts), /勤務変更|以前の入力|朝に支援/);
+    h.answers["hc/pharmacy/hearing-reuse"] = params => {
+      assert.equal(params.operation_id, receipt.operation_id);
+      return {...data, status: found ? "saved" : "unknown", record: found ? receipt : null};
+    };
+    await button(view, "保存結果を確認する").onclick();
+    assert.equal(h.posts.length, 1);
+    if (!found) {
+      await button(view, "同じ内容を再送する").onclick();
+      assert.deepEqual(h.posts[0], h.posts[1]);
+    }
+    assert.match(content(view), /保存済み/);
+    assert.ok(!sandbox.hasEditors(view));
+  });
+}
+
+async function changingActor() {
+  await scenario(async ({h, view, leave}) => {
+    button(view, "引用する　朝に支援").onclick();
+    sandbox.reviewAction = async () => {leave(); return true;};
+    await button(view, "下書きに追記").onclick();
+    assert.equal(h.posts.length, 0);
+  });
+}
+
+module.exports = [compareOnly, outcomeUnknown, changingActor].map(test => whenPharmacy(collected("聞き取りを反映する欄の確認 " + test.name, test)));

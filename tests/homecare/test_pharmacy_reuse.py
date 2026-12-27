@@ -1,8 +1,12 @@
 """合成の訪問で、採用する範囲と手書きの欄、宛先ごとの根拠を照合する。"""
+import json
+import uuid
+
 import pytest
 
 import homecare_api
 import homecare_store
+import homecare_memos
 import pharmacy_reuse
 from test_pharmacy_hearings import BODY, kit, post, scene, select, sources
 
@@ -41,3 +45,90 @@ def test_unconfirmed_memo_offers_only_explicit_internal_targets(db):
         db.execute("UPDATE visits SET visit_date='2026-12-17',version=version+1 WHERE visit_id=?", (visit,))
     with pytest.raises(homecare_store.Conflict):
         read(db, *args)
+
+
+def choice(db, args, purpose, field=None, **extra):
+    actor, patient, visit, ident = args
+    data = read(db, *args)
+    target = next(t for t in data["targets"] if t["purpose"] == purpose and (not field or t["field"] == field))
+    return {"actor": actor, "patient": patient, "visit": visit, "id": ident, "expected_version": data["version"],
+            "expected_visit_version": data["visit"]["version"], "operation_id": uuid.uuid4().hex, "target": target["token"],
+            "start": 0, "end": len(BODY), "addition": "", "decision": "saved", **extra}
+
+
+def save(db, body, *, allowed=None):
+    return homecare_api.write(db, "pharmacy/hearing-reuse.save", body, registry=kit.REGISTRY, allowed=allowed,
+                              actor_context=session(body["actor"]))["record"]
+
+
+def test_partial_results_replay_scope_and_changed_inputs(db):
+    args = example(db)
+    for purpose in ("record", "carryover", "profile"):
+        body = choice(db, args, purpose)
+        assert read(db, *args, operation_id=body["operation_id"])["status"] == "unknown"
+        row = save(db, body)
+        assert save(db, body) == row
+        assert read(db, *args, operation_id=body["operation_id"])["record"] == row
+        with pytest.raises(homecare_store.Conflict):
+            save(db, dict(body, addition="別の入力"))
+        with pytest.raises(homecare_store.Conflict):
+            save(db, choice(db, args, purpose))
+    assert len(read(db, *args)["history"]) == 3
+    assert db.execute("SELECT COUNT(*) FROM visit_carryovers").fetchone()[0] == 1
+    refusal = choice(db, args, "record", "guidance", decision="rejected")
+    assert save(db, refusal)["status"] == "rejected"
+    assert not db.execute("SELECT guidance FROM pharmacy_visit_records").fetchone()[0]
+    assert db.execute("SELECT body FROM visit_memos").fetchone()[0] == BODY
+    with pytest.raises(ValueError):
+        homecare_api.write(db, "pharmacy/hearing-reuse.save", body, registry=kit.REGISTRY, allowed=None,
+                           actor_context={"resident": True, "staff_id": body["actor"], "auth_method": "network"})
+
+
+def reports(db, monkeypatch):
+    from test_pharmacy_visit_report import World, copying, records_reports, report_review
+
+    monkeypatch.setattr(copying, "generic_resolver", lambda: None)
+    monkeypatch.setattr(report_review.pharmacy_drug_search, "config", lambda: {})
+    world = World(db)
+    world.setting("core.office.name", "合成 薬局")
+    world.setting("pharmacy.report.document_form", True)
+    visit = world.visit()
+    world.coverage()
+    actor, patient, vid = world.pharmacist, world.pid, visit["visit_id"]
+    homecare_memos.add(db, vid, BODY, actor=actor)
+    memo, = sources(db, patient, vid)["sources"]
+    fact, = post(db, actor, patient, vid, facts=[select(memo, 0, len(BODY), speaker="family",
+        purposes=["record", "doctor", "care_manager", "plan", "carryover"])])
+    args = actor, patient, vid, fact
+    record = world.record(visit, confirm=False)
+    save(db, choice(db, args, "record", "consultation", addition="家族の事情"))
+    with homecare_store.transaction(db):
+        records_reports.confirm_tx(db, kit.REGISTRY, record["record_id"], expected_version=2, actor=actor)
+    docs = [world.generate(world.open(visit, rel)) for rel in ("physician", "caremanager")]
+    return world, args, docs
+
+
+def test_private_details_are_not_copied_and_retries_do_not_overwrite_an_edit(db, monkeypatch):
+    world, args, docs = reports(db, monkeypatch)
+    for doc in docs:
+        assert doc["values"]["consultation"] == "合成の相談"
+        assert BODY not in json.dumps(doc, ensure_ascii=False)
+    doctor = choice(db, args, "doctor", start=BODY.index("来月"))
+    manager = choice(db, args, "care_manager", start=BODY.index("朝"))
+    proof = save(db, doctor)
+    assert read(db, *args, operation_id=manager["operation_id"])["status"] == "unknown"
+    world.save(docs[1], {"key_message": "別の職員の追記"})
+    with pytest.raises(homecare_store.Conflict):
+        save(db, manager)
+    manager = choice(db, args, "care_manager", start=BODY.index("朝"))
+    proof2 = save(db, manager)
+    assert read(db, *args, operation_id=manager["operation_id"])["record"] == proof2
+    assert save(db, doctor) == proof
+    assert save(db, manager) == proof2
+    for doc, text in zip(docs, ["来月から朝の準備が難しい。", "別の職員の追記\n朝の準備が難しい。"]):
+        fresh = world.generate(world.get(doc))
+        assert fresh["values"]["key_message"] == text
+        assert fresh["status"] == "draft"
+        assert len(fresh["evidence"]["key_message"]) == 1
+    assert db.execute("SELECT COUNT(*) FROM document_provisions").fetchone()[0] == 0
+    assert db.execute("SELECT COUNT(*) FROM pharmacy_hearing_uses").fetchone()[0] == 3
