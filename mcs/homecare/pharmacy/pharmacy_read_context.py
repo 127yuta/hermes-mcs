@@ -40,6 +40,13 @@ class SourceLine:
     quantity_unit: str | None
     unknown_reasons: tuple[str, ...]
     has_usage_supplement: bool = False  # 311 の有無。編集中の照合だけに使い、調剤資料には不明理由を残す。
+    form_unresolved: bool = False  # R02: 剤形 9 の未解決
+    has_conversion: bool = False  # R03: 原本に 211 単位変換係数あり
+    conversion_unresolved: bool = False  # R03: 211 換算が未解決
+    has_portions: bool = False  # R04: 原本に 221 不均等用量あり
+    portions_unresolved: bool = False  # R04: 221 内訳が未解決
+    original_portions: tuple[str, ...] = ()
+    original_portion_codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -67,6 +74,9 @@ class Read:
     usage_rules: tuple[tuple[str, int | None, str | None], ...]  # 台帳の剤形・明示回数・原本の用法コード
     mapping_versions: MappingProxyType
     expires: float
+    read_key_version: int | None = None
+    legacy_read_key: str | None = None
+    paper_origin_json: str | None = None
 
     @property
     def patient_version(self):
@@ -94,7 +104,11 @@ class Read:
         return {key: getattr(self, key) for key in (
             "source_kind", "source_version", "date_basis", "source_position", "dispensing_no", "source_issued_on",
             "dispensed_on", "patient_match", "own_pharmacy", "source_institution", "source_department",
-            "source_institution_code", "source_lines")}
+            "source_institution_code", "source_lines", "read_key_version", "legacy_read_key")}
+
+    def paper_origin(self):
+        """紙の許可済み構造化原指示の複製を返す（参照共有を防ぐ）。手帳では None。"""
+        return json.loads(self.paper_origin_json) if self.paper_origin_json else None
 
 
 def date_basis(kind):
@@ -123,20 +137,37 @@ def _basis(usage):
 def source_lines(parsed, rx, draft):
     """書かれた値を薬の選択前の位置で保持する。1処方内の位置と元の RP 番号は別々に数える。"""
     blocks = parsed.get("source", {}).get("rps")
+    is_rx = parsed.get("format") == "rx"
     lines = []
     for number, block in enumerate(rx["rps"], 1):
         usage = block["usage"] or {}
         supplemented = block.get("has_usage_supplement", False)
         original = blocks[number - 1] if blocks else usage
+        src_drugs = original.get("drugs") or () if is_rx else ()
+        form_unresolved = is_rx and original.get("form") == "9"
         basis = _basis({**usage, "quantity": original.get("quantity")})
-        for drug in block["drugs"]:
+        for drug_index, drug in enumerate(block["drugs"]):
             position = len(lines) + 1
-            problems = [check["kind"] for check in draft["checks"]
-                        if (check.get("line") == position or check.get("rp") == number)
-                        and check["kind"] != "instruction" and not (check["kind"] == "usage" and check.get("source"))]
+            src_drug = src_drugs[drug_index] if drug_index < len(src_drugs) else {}
+            line_checks = [check for check in draft["checks"]
+                           if check.get("line") == position or check.get("rp") == number]
+            problems = [check["kind"] for check in line_checks
+                        if check["kind"] != "instruction" and not (check["kind"] == "usage" and check.get("source"))]
             if supplemented:
                 # 311 は紙の 181 と異なり種別がない。先頭行のコメントだけでは RP の用法を比較できない。
                 problems.append("usage")
+            if form_unresolved:
+                problems.append("form")
+            has_conversion = is_rx and src_drug.get("conversion") is not None
+            conversion_unresolved = is_rx and any(check["kind"] == "conversion" for check in line_checks)
+            if conversion_unresolved:
+                problems.append("conversion")
+            raw_portions = src_drug.get("portions") if is_rx else None
+            has_portions = raw_portions is not None
+            portions_unresolved = is_rx and any(
+                check["kind"] == "portions" and check.get("reason") for check in line_checks)
+            if portions_unresolved:
+                problems.append("portions")
             if basis == "unknown":
                 problems.append("amount_basis")
             amount = drug.get("amount")
@@ -150,7 +181,12 @@ def source_lines(parsed, rx, draft):
                 unit=drug["unit"] or None, potency=drug.get("potency"), usage=usage.get("name") or None,
                 usage_code_type=original.get("code_type"), usage_code=original.get("code"),
                 quantity=original.get("quantity"), quantity_unit=usage.get("unit") or None,
-                unknown_reasons=tuple(dict.fromkeys(problems)), has_usage_supplement=supplemented))
+                unknown_reasons=tuple(dict.fromkeys(problems)), has_usage_supplement=supplemented,
+                form_unresolved=form_unresolved, has_conversion=has_conversion,
+                conversion_unresolved=conversion_unresolved, has_portions=has_portions,
+                portions_unresolved=portions_unresolved,
+                original_portions=tuple(raw_portions or ()),
+                original_portion_codes=tuple(src_drug.get("portion_codes") or ())))
     return tuple(lines)
 
 

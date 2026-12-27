@@ -6,10 +6,11 @@ from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import re
+import sqlite3
+import time
 import unicodedata
 
-from homecare_records import InvalidFields
-import pharmacy_jahis_rx as jahis_rx
+from homecare_records import InvalidFields, calendar_date
 import pharmacy_read_sources as read_sources
 
 # R06: 調剤作業・再監査に影響する項目と、受付・期間確認・資料関連・参考表示のみの項目を分離する。
@@ -166,6 +167,7 @@ def extract_paper_origin(parsed, index=0):
                 "potency": "2" if drug.get("potency") is True else "1",
                 "single": _normalize_decimal(src_drug.get("single")) if src_drug.get("single") is not None else "",
                 "portions": [_normalize_decimal(p) for p in (src_drug.get("portions") or ())],
+                "portion_codes": [_check_clean_text(c) for c in (src_drug.get("portion_codes") or ())],
                 "standard_unit": "",
                 "conversion": _normalize_decimal(src_drug.get("conversion")) if src_drug.get("conversion") is not None else "",
                 "usage": usage.get("name") or "",
@@ -574,8 +576,6 @@ def _v2_projection(parsed, index=0):
             "usage": {
                 "name": _check_clean_text(usage.get("name")),
                 "frequency": _check_clean_text(usage.get("frequency")),
-                "code_type": _check_clean_text(src_rp.get("code_type")),
-                "code": _check_clean_text(src_rp.get("code")) or None,
             },
             "prep": _sorted_unique(block.get("prep")),
             "usage_supplements": [
@@ -630,6 +630,8 @@ def paper_read_key_v2(parsed, index=0):
 
 def paper_legacy_read_key(parsed, index=0):
     """Q01 互換投影（``legacy_projection``）から旧方式の読取キーを再現する。"""
+    import pharmacy_jahis_rx as jahis_rx
+
     if not isinstance(parsed, dict) or parsed.get("format") != "rx":
         raise InvalidFields(["read"])
     rx_list = parsed.get("prescriptions") or []
@@ -964,3 +966,254 @@ def three_layer_view(paper, registered, dispensed):
             "layers_separated": True,
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# R06/R08 永続化・読戻し・一括取得・旧クライアント保護・コピー非複写（0080）
+# ---------------------------------------------------------------------------
+
+_PAPER_ORIGIN_KEYS = frozenset({
+    "source_kind", "source_version", "issued_on", "prescription_kind",
+    "institution", "department", "prescriber", "expires_on", "residual_instruction",
+    "split", "refill_count", "note_prep", "note_divided", "prep_groups", "mixes",
+    "lines", "version", "basis", "work_digest",
+})
+_PAPER_LINE_KEYS = frozenset({
+    "origin_key", "origin_position", "position", "rp_no", "seq",
+    "drug_name", "drug_code", "code_type", "code_system",
+    "amount", "unit", "potency", "single", "portions", "portion_codes",
+    "standard_unit", "conversion", "usage", "usage_code", "form", "route",
+    "per_day", "days", "times", "split_current", "split_total",
+    "change_restrictions", "brand_preference", "prep", "usage_supplements", "supplements",
+})
+_ALLOWED_PREP_KINDS = frozenset({"one_pack", "crush"})
+_ALLOWED_RESTRICTIONS = frozenset({
+    "generic_prohibited", "form_prohibited", "strength_prohibited", "form_and_strength_prohibited",
+})
+
+
+def _clean_positive_int_opt(value, low, high):
+    if value is None:
+        return None
+    if type(value) is not int or not low <= value <= high:
+        raise InvalidFields(["paper_origin"])
+    return value
+
+
+def clean_paper_origin(raw):
+    """紙の原指示入力を許可項目のみで正規化・検証する。保険・82番号・自由文は拒否する。"""
+    if isinstance(raw, dict) and raw.get("format") == "rx" and "prescriptions" in raw:
+        return extract_paper_origin(raw)
+    if not isinstance(raw, dict) or raw.keys() - _PAPER_ORIGIN_KEYS:
+        raise InvalidFields(["paper_origin"])
+    source_kind = raw.get("source_kind", "rx")
+    source_version = raw.get("source_version", "11")
+    if source_kind != "rx" or source_version != "11":
+        raise InvalidFields(["paper_origin"])
+    issued_on = _check_clean_text(raw.get("issued_on") or "")
+    if issued_on and not calendar_date(issued_on):
+        raise InvalidFields(["paper_origin"])
+    expires_on = raw.get("expires_on")
+    if expires_on is not None:
+        expires_on = _check_clean_text(expires_on)
+        if not calendar_date(expires_on) or (issued_on and expires_on < issued_on):
+            raise InvalidFields(["paper_origin"])
+    residual = raw.get("residual_instruction")
+    if residual is not None and residual not in ("inquiry", "reduce_inform"):
+        raise InvalidFields(["paper_origin"])
+    split = raw.get("split")
+    if split is not None:
+        if not isinstance(split, dict) or set(split) != {"total", "current"}:
+            raise InvalidFields(["paper_origin"])
+        total = _clean_positive_int_opt(split["total"], 2, 99)
+        current = _clean_positive_int_opt(split["current"], 1, 99)
+        if current > total:
+            raise InvalidFields(["paper_origin"])
+        split = {"total": total, "current": current}
+    refill = raw.get("refill_count")
+    if refill is not None and (type(refill) is not int or refill not in (2, 3)):
+        raise InvalidFields(["paper_origin"])
+    raw_note_prep = raw.get("note_prep") or []
+    if not isinstance(raw_note_prep, list):
+        raise InvalidFields(["paper_origin"])
+    note_prep = []
+    for item in raw_note_prep:
+        if (not isinstance(item, dict) or set(item) - {"seq", "kind"}
+                or item.get("kind") not in _ALLOWED_PREP_KINDS):
+            raise InvalidFields(["paper_origin"])
+        seq = _clean_positive_int_opt(item.get("seq"), 1, 999) if item.get("seq") is not None else None
+        note_prep.append({"seq": seq, "kind": item["kind"]})
+    note_prep.sort(key=lambda x: (x["seq"] or 0, x["kind"]))
+    note_divided = raw.get("note_divided", False)
+    if type(note_divided) is not bool:
+        raise InvalidFields(["paper_origin"])
+
+    raw_lines = raw.get("lines") or []
+    if not isinstance(raw_lines, list):
+        raise InvalidFields(["paper_origin"])
+    lines = []
+    for idx, entry in enumerate(raw_lines, 1):
+        if not isinstance(entry, dict) or entry.keys() - _PAPER_LINE_KEYS:
+            raise InvalidFields(["paper_origin"])
+        norm = _normalize_line_entry(entry, idx)
+        for text_key in ("origin_key", "drug_name", "drug_code", "code_system", "code_type",
+                         "unit", "standard_unit", "usage", "usage_code", "form", "route"):
+            _check_clean_text(norm.get(text_key))
+        raw_codes = entry.get("portion_codes") or ()
+        if not isinstance(raw_codes, (list, tuple)):
+            raise InvalidFields(["paper_origin"])
+        norm["portion_codes"] = [_check_clean_text(c) for c in raw_codes]
+        restrictions = norm["change_restrictions"]
+        if any(r not in _ALLOWED_RESTRICTIONS for r in restrictions):
+            raise InvalidFields(["paper_origin"])
+        sc = _clean_positive_int_opt(norm.get("split_current"), 1, 999)
+        st = _clean_positive_int_opt(norm.get("split_total"), 1, 999)
+        if (sc is None) != (st is None) or (sc is not None and sc > st):
+            raise InvalidFields(["paper_origin"])
+        norm["split_current"], norm["split_total"] = sc, st
+        lines.append(norm)
+
+    return {
+        "source_kind": "rx",
+        "source_version": "11",
+        "issued_on": issued_on,
+        "prescription_kind": _check_clean_text(raw.get("prescription_kind") or "regular") or "regular",
+        "institution": _check_clean_text(_institution_name(raw.get("institution"))),
+        "department": _check_clean_text(raw.get("department") or ""),
+        "prescriber": _check_clean_text(raw.get("prescriber") or ""),
+        "expires_on": expires_on,
+        "residual_instruction": residual,
+        "split": split,
+        "refill_count": refill,
+        "note_prep": note_prep,
+        "note_divided": note_divided,
+        "prep_groups": deepcopy(raw.get("prep_groups") or []),
+        "mixes": deepcopy(raw.get("mixes") or []),
+        "lines": lines,
+    }
+
+
+def check_not_copied_ephemeral(raw):
+    """コピー／前回Do 時に当回の期限・分割回・リフィル・原資料メタの無条件複写を拒否する（R06）。"""
+    if not isinstance(raw, dict):
+        raise InvalidFields(["paper_origin"])
+    if (raw.get("expires_on") is not None
+            or raw.get("split") is not None
+            or raw.get("refill_count") is not None
+            or raw.get("source_kind") is not None
+            or raw.get("source_version") is not None):
+        raise InvalidFields(["paper_origin"])
+    for line in raw.get("lines") or ():
+        if isinstance(line, dict) and (line.get("split_current") is not None or line.get("split_total") is not None):
+            raise InvalidFields(["paper_origin"])
+
+
+def has_line_dependent_origin(origin):
+    """明細変更時に旧クライアントが paper_origin を省略すると失われる指示があるか判定する。"""
+    if not isinstance(origin, dict):
+        return False
+    if any(origin.get(k) for k in ("residual_instruction", "split", "refill_count", "note_prep", "note_divided")):
+        return True
+    for line in origin.get("lines") or ():
+        if any(line.get(k) for k in ("split_current", "split_total", "change_restrictions",
+                                     "brand_preference", "portions", "portion_codes", "conversion", "single")):
+            return True
+    return False
+
+
+def save_paper_origin_tx(db, prescription_id, version, patient_id, actor, snapshot, *, basis="rx_original"):
+    """紙の許可済み構造化原指示を処方版ごとに 0080 テーブルへ追記保存する（R06）。"""
+    if not db.in_transaction:
+        raise RuntimeError("paper origin write outside transaction")
+    if basis not in ("rx_original", "corrected"):
+        raise InvalidFields(["paper_origin"])
+    origin = clean_paper_origin(snapshot)
+    work_digest = dispensing_work_digest(origin)
+    split = origin.get("split")
+    encoded = json.dumps(origin, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    db.execute(
+        """INSERT INTO pharmacy_paper_prescriptions(
+            prescription_id, version, patient_id, basis, source_version,
+            expires_on, residual_instruction, split_total, split_current, refill_count,
+            work_digest, origin_json, actor_staff_id, created_at
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            prescription_id, version, patient_id, basis, origin["source_version"],
+            origin["expires_on"], origin["residual_instruction"],
+            split["total"] if split else None, split["current"] if split else None,
+            origin["refill_count"], work_digest, encoded, actor, time.time(),
+        ),
+    )
+    return {**origin, "version": version, "basis": basis, "work_digest": work_digest}
+
+
+def _decode_paper_row(row):
+    data = json.loads(row["origin_json"])
+    data.update(version=row["version"], basis=row["basis"], work_digest=row["work_digest"])
+    return data
+
+
+def load_paper_origins(db, prescription_ids):
+    """指定した処方ID群の最新版紙原指示を1クエリで一括取得する。旧スキーマでは空を返す。"""
+    ids = [pid for pid in prescription_ids if type(pid) is int and pid > 0]
+    if not ids:
+        return {}
+    try:
+        rows = db.execute(
+            """SELECT p.prescription_id, p.version, p.basis, p.work_digest, p.origin_json
+               FROM pharmacy_paper_prescriptions p
+               JOIN (
+                   SELECT prescription_id, MAX(version) AS max_ver
+                   FROM pharmacy_paper_prescriptions
+                   WHERE prescription_id IN (SELECT value FROM json_each(?))
+                   GROUP BY prescription_id
+               ) latest ON latest.prescription_id = p.prescription_id AND latest.max_ver = p.version""",
+            (json.dumps(ids),),
+        )
+    except sqlite3.OperationalError:
+        return {}
+    return {row["prescription_id"]: _decode_paper_row(row) for row in rows}
+
+
+def attach_paper_origins(db, records):
+    """処方一覧・単票へ紙原指示を一括付与する。紙由来でない処方にはキーを追加しない。"""
+    ids = [row["prescription_id"] for row in records if "prescription_id" in row]
+    loaded = load_paper_origins(db, ids)
+    for row in records:
+        origin = loaded.get(row["prescription_id"])
+        if origin is not None:
+            row["paper_origin"] = origin
+
+
+def original_paper_origin(db, prescription_id):
+    """処方の第1版（読取時の紙原指示）を返す。未保存または旧スキーマでは None。"""
+    try:
+        row = db.execute(
+            """SELECT prescription_id, version, basis, work_digest, origin_json
+               FROM pharmacy_paper_prescriptions
+               WHERE prescription_id=? ORDER BY version ASC LIMIT 1""",
+            (prescription_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    return _decode_paper_row(row) if row is not None else None
+
+
+def history_for_prescription(db, prescription_id):
+    """処方の紙原指示の全版履歴を版昇順で返す。"""
+    try:
+        rows = db.execute(
+            """SELECT prescription_id, version, basis, work_digest, origin_json
+               FROM pharmacy_paper_prescriptions
+               WHERE prescription_id=? ORDER BY version ASC""",
+            (prescription_id,),
+        )
+    except sqlite3.OperationalError:
+        return []
+    return [_decode_paper_row(row) for row in rows]
+
+
+def three_layer_view_for_prescription(db, prescription_id, registered, *, dispensed=None, paper=None):
+    """DB保存済みの紙原指示（第1版）・登録処方・調剤結果から3層分離投影を返す（R08）。"""
+    paper_src = paper if paper is not None else original_paper_origin(db, prescription_id)
+    return three_layer_view(paper_src, registered, dispensed)

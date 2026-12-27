@@ -588,7 +588,55 @@ async function checkReadOriginLines() {
   } finally {h.restore();}
 }
 
+// R01〜R05・R07: 52期限・62残薬・63分割・64リフィル・211換算・221不均等(補足コード)・241一回量・81曖昧範囲・旧投影競合の理由表示
+async function checkPaperReadReasonTextsAndPlacement() {
+  const h = rxWorkspaceHarness({readBasis: "rx_51"}), text = h.run("rxReadText");
+  try {
+    assert.match(text({kind: "expires_on", date: "2026-12-24", read: "2026-12-24"}), /使用期限 2026-12-24/);
+    assert.match(text({kind: "refill", count: 3}), /リフィル処方箋（総使用回数 3回）/);
+    assert.match(text({kind: "split", total: 3, current: 1}), /分割調剤（3回中 1回目）/);
+    assert.match(text({kind: "residual", instruction: "inquiry"}), /疑義照会した上で調剤/);
+    assert.match(text({kind: "residual", instruction: "reduce_inform"}), /減量した上で.*情報提供/);
+    assert.match(text({kind: "conversion", line: 1, read: "250", reason: "potency_conflict"}), /単位変換係数 250（力価区分と単位が矛盾/);
+    assert.match(text({kind: "conversion", line: 1, read: "0", reason: "invalid_conversion"}), /換算係数が不正/);
+    assert.match(text({kind: "portions", line: 1, read: "1.5、0.5", portion_codes: ["C1", "C2"]}), /不均等用量 1\.5、0\.5［補足コード C1・C2］/);
+    assert.match(text({kind: "portions", line: 1, read: "1.5、1.5", reason: "sum_mismatch"}), /内訳の合計が1日量と一致しません/);
+    assert.match(text({kind: "single", line: 1, read: "半錠", reason: "unparsed"}), /1回服用量 半錠（数値として解釈できません）/);
+    assert.match(text({kind: "prep", prep_kind: "one_pack", scope: "rx", reason: "ambiguous_scope"}), /備考の一包化指示（複数の内服剤があるため自動設定していません/);
+    assert.match(text({kind: "prep", prep_kind: "crush", scope: "rx", reason: "no_oral_rp"}), /備考の粉砕指示（内服剤がないため自動設定していません/);
+    assert.match(text({kind: "paper_conflict", reason: "same_scan_legacy_projection", count: 2}), /同じ撮影内に旧方式の照合値が一致する別の処方箋が2件/);
+    assert.match(text({kind: "paper_conflict", reason: "legacy_projection_only", own: true, shown: {issued_on: "2026-12-17", prescription_id: 42}}), /処方ID 42/);
+
+    const item = draft("rx-r01-r05");
+    Object.assign(item, {source_kind: "rx", source_version: "11", date_basis: "issued", dispensed_on: null});
+    item.record.issued_on = "2026-12-17";
+    item.checks = [
+      {kind: "expires_on", date: "2026-12-24", read: "2026-12-24"},
+      {kind: "refill", count: 2},
+      {kind: "prep", prep_kind: "one_pack", scope: "rx", reason: "ambiguous_scope"},
+      {kind: "conversion", line: 1, read: "250", reason: "no_target"},
+      {kind: "portions", line: 1, read: "1.5、0.5", portion_codes: ["C1", "C2"], reason: "sum_mismatch"},
+      {kind: "single", line: 1, read: "半錠", reason: "unparsed"},
+    ];
+    const form = h.run("rxForm")(1, item.record, () => {});
+    const notes = h.run("rxReadNotes")(form, item);
+    const topText = content(notes.top);
+    assert.match(topText, /使用期限 2026-12-24/);
+    assert.match(topText, /総使用回数 2回/);
+    assert.match(topText, /備考の一包化指示（複数の内服剤があるため自動設定していません/);
+    const row = form.grid.rows()[0];
+    const qtyText = content(row.querySelector(".rx-c-qty"));
+    assert.match(qtyText, /単位変換係数 250（換算先のマスター品目を特定できません）/);
+    assert.match(qtyText, /不均等用量 1\.5、0\.5［補足コード C1・C2］（内訳の合計が1日量と一致しません）/);
+    assert.match(qtyText, /1回服用量 半錠（数値として解釈できません）/);
+    assert.ok(row.more.conversion.getAttribute("aria-describedby"));
+    assert.ok(row.more.single.getAttribute("aria-describedby"));
+    assert.ok(row.inputs.amount.getAttribute("aria-describedby"));
+  } finally {h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1600 checkReadOriginLines", checkReadOriginLines)),
+  whenPharmacy(collected("1621 checkPaperReadReasonTextsAndPlacement", checkPaperReadReasonTextsAndPlacement)),
   whenPharmacy(collected("1608 checkParkedHandbookComparison", checkParkedHandbookComparison)),
   whenPharmacy(collected("1608 checkBookCorrectionDates", checkBookCorrectionDates)),
   whenPharmacy(collected("1608 checkHandbookDateChoice", checkHandbookDateChoice)),

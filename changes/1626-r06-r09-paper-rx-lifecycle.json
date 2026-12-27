@@ -1,17 +1,23 @@
 {
   "category": "added",
-  "title": "紙の院外処方箋QRの版付き原指示・再確認判定・v2読取キー・3層分離投影を追加",
-  "summary": "紙の院外処方箋QRについて、原指示と訂正後の指示を版ごとに保持して調剤作業に影響する変更（用量・用法・日数・変更制限・残薬/分割/リフィル・調剤方法）だけを再確認対象にする判定、52期限・62残薬・63分割・64リフィル等を含む新方式読取キーと旧行互換照合（旧行との二重登録拒否・旧投影一致の要選択競合判定）、および紙と手帳を同時に読んでも原指示・登録処方・調剤結果を混ぜずに示す3層分離投影を追加しました。",
-  "upgrade": "追加操作は不要です。既定の動作・DBスキーマ・既存の旧読取キー行に変更はありません。",
+  "title": "紙の院外処方箋QRの版付き原指示永続化・v2読取キー・3層分離表示を本番経路へ接続",
+  "summary": "紙の院外処方箋QRについて、許可された構造化原指示を処方版ごとに永続化（移行0080）し、読取・確認・登録・訂正・一覧・一括取得・前回Do非複写・旧クライアント保護・服用スケジュール変更時の期間確認リセットまで本番経路へ接続しました。あわせて新方式v2読取キーと旧互換キーの競合判定を撮影・確認・保存経路へ配線し、紙の原指示・登録処方・手帳の調剤結果を混ぜずに示す3層分離表示コンポーネントを画面へ組み込みました。",
+  "upgrade": "起動時に薬局DB移行 0080_paper_prescriptions.sql（pharmacy_paper_prescriptions テーブル追加）が自動適用されます。既存の処方・旧読取キー行・調剤指紋への遡及変更はなく、追加操作は不要です。",
   "details": [
-    "R06 (#1626): pharmacy_paper_lifecycle.py に許可された構造化原指示の抽出（extract_paper_origin）・版履歴追記（append_version）・作業影響ダイジェスト（dispensing_work_digest）・再確認対象判定（recheck_targets）を実装し、52使用期限や受付・参考表示だけの変更で再監査を発生させない影響項目表を定義した。",
-    "R07 (#1627): paper_read_key_v2・paper_legacy_read_key・paper_read_keys・classify_key_relation・check_paper_read_conflict を追加し、pharmacy_read_sources.paper_conflicts と接続して旧行との双方向二重登録拒否と旧投影一致の要選択競合判定（他患者情報の非開示）を実装した。",
-    "R08 (#1628): three_layer_view で紙の原指示・登録処方・手帳の調剤結果を混ぜずに分離投影し、同時撮影・紙先行・手帳先行・後着紙・閲覧のみの操作種別と増加件数予測を構造化した。",
-    "R09 (#1629): tests/homecare/test_pharmacy_paper_r06_r09.py に R06〜R09 の完全合成テストおよび check_pharmacy_qr 連携・一時DBでの両形式通し検証を追加した。"
+    "R06 (#1626): 移行 0080_paper_prescriptions.sql（append-only）と pharmacy_tables.py のバックアップ対象登録を追加し、pharmacy_prescriptions.py から保存・読戻し・一括取得・確認ダイジェスト連携・訂正時の旧クライアント保護・コピー/前回Do時の当回期限/分割回/原資料非複写を配線した。あわせて X03 要件として _same_periods が instructions の schedule 変更で期間確認をリセットするよう接続した。",
+    "R07 (#1627): pharmacy_read_session.py から paper_read_keys と paper_conflicts を呼び出し、verify が read_key_version=2 と legacy_read_key を返却し、create_tx が新キー＋旧互換キーを保存、_responses が legacy_keys 付きで新対旧ブロックおよび旧投影一致要選択競合を判定するよう配線した。",
+    "R08 (#1628): pharmacy_read_review.js に 3層分離表示コンポーネント rxThreeLayerView を実装して rxReadNotes へ配線し、pharmacy_prescriptions.three_layer_view / draft からも DB 保存済み紙原指示・登録処方・調剤結果の3層投影を返せるようにした。",
+    "R09 (#1629): test_pharmacy_paper_r06_r09.py の調剤オーダー stale 検証を着手後の実運用経路に修正し、pharmacy_read_session + pharmacy_prescriptions を通した通し試験と DOM スイート（rx_read_review, rx_paper）を追加した。"
   ],
   "refs": [
+    "mcs/homecare/pharmacy/migrations/0080_paper_prescriptions.sql",
+    "mcs/homecare/pharmacy/pharmacy_tables.py",
     "mcs/homecare/pharmacy/pharmacy_paper_lifecycle.py",
-    "mcs/homecare/pharmacy/pharmacy_read_sources.py",
-    "tests/homecare/test_pharmacy_paper_r06_r09.py"
+    "mcs/homecare/pharmacy/pharmacy_prescriptions.py",
+    "mcs/homecare/pharmacy/pharmacy_read_session.py",
+    "mcs/homecare/pharmacy/pharmacy_read_context.py",
+    "mcs/views/local_chat/pharmacy_read_review.js",
+    "tests/homecare/test_pharmacy_paper_r06_r09.py",
+    "tests/views/local_chat_dom/suites/rx_paper.js"
   ]
 }

@@ -6,18 +6,22 @@ from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
+import sqlite3
 
 import pytest
 
 from homecare_records import InvalidFields
+import homecare_registry
+import homecare_settings
 import homecare_store as store
-from homecare_testkit import connect, patient as create_patient, staff_and_patient
+from homecare_testkit import REGISTRY, connect, patient as create_patient, staff_and_patient
 import pharmacy_copy
 import pharmacy_dispensing as dispensing
 import pharmacy_jahis as jahis
 import pharmacy_jahis_rx as paper_rx
 import pharmacy_paper_lifecycle as lifecycle
 import pharmacy_prescriptions as prescriptions
+import pharmacy_read_session as read_session
 import pharmacy_read_sources as read_sources
 import pharmacy_rx_products as products
 import pharmacy_techo as techo
@@ -405,35 +409,341 @@ def test_r09_check_pharmacy_qr_synthetic_print_manifest_and_dual_format_describe
     assert any(d.get("format") == "rx" and d.get("error") == "unsupported_version" for d in mixed_err["documents"])
 
 
-def test_r09_end_to_end_paper_and_techo_db_values_and_counts(tmp_path):
+def _enable_read(db, actor):
+    with store.transaction(db):
+        homecare_settings.update_tx(db, REGISTRY, actor, [
+            {"key": read_session.SETTING_ENABLED, "value": True, "expected_version": 0},
+            {"key": read_session.SETTING_CODE, "value": "1349000001", "expected_version": 0},
+        ], reason="合成の理由", admin=True, resident=True)
+
+
+def _scan_symbols(db, actor, pid, symbols, *, scan_id=None, store_obj=None):
+    body = {"patient_id": pid, "scan_id": scan_id, "symbols": list(symbols), "unreadable": 0}
+    return read_session.scan(db, REGISTRY, body, actor=actor, staff_id=actor, allowed=None, store=store_obj)
+
+
+def test_r01_r07_same_scan_different_52_64_keeps_both_with_selection_conflict(tmp_path, monkeypatch):
     cases = origin.cases(raw)
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
+    session_store = read_session.Store()
+
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor, _ = staff_and_patient(db)
+        pid = create_patient(db, actor, name="合成 花子", kana="ゴウセイ ハナコ", birth_date="1955-01-01")["patient_id"]
+        _enable_read(db, actor)
+
+        # 1. 同一撮影に 52 期限違い 2 枚 + 1 枚目の再撮影を混在 → mixed にならず論理 2 件 + 要選択競合
+        sym_leg = cases["legacy"].symbols[0]
+        sym_exp = cases["expiry"].symbols[0]
+        sym_ref = cases["refill"].symbols[0]
+        res_52 = _scan_symbols(db, actor, pid, [sym_leg, sym_exp, sym_leg], store_obj=session_store)
+        assert res_52["reason"] == "complete"
+        assert res_52["detected"] == 3 and res_52["prescription_count"] == 2
+        assert len(res_52["drafts"]) == 2
+        for draft in res_52["drafts"]:
+            assert draft["blocked"] is None and draft["read_id"] is not None
+            assert draft["paper_conflict"]["status"] == "same_scan_legacy_projection"
+            assert draft["paper_conflict"]["requires_selection"] is True
+            assert any(c["kind"] == "paper_conflict" for c in draft["checks"])
+
+        # 64 リフィル違い 2 枚も同様に mixed 全体拒否にならず両方有効候補
+        res_64 = _scan_symbols(db, actor, pid, [sym_leg, sym_ref], store_obj=session_store)
+        assert res_64["reason"] == "complete" and len(res_64["drafts"]) == 2
+
+        # 2. 1 枚目を verify → create_tx で登録（v2 キー＋旧互換キーを保存）
+        first_draft = res_52["drafts"][0]
+        values = {
+            "patient_id": pid,
+            "issued_on": first_draft["record"]["issued_on"],
+            "institution": first_draft["record"]["institution"],
+            "department": first_draft["record"]["department"],
+            "prescriber": first_draft["record"]["prescriber"],
+            "lines": first_draft["record"]["lines"],
+        }
+        verified = read_session.verify(
+            db, REGISTRY, {"id": first_draft["read_id"], "row_ids": [1]}, values,
+            staff_id=actor, allowed=None, store=session_store,
+        )
+        assert verified["read_key_version"] == 2 and verified["legacy_read_key"] == origin.legacy_key("legacy")
+        assert verified["paper_origin"]["expires_on"] in ("2026-12-20", "2026-12-21")
+        preview = prescriptions.draft(db, values, read=verified)
+        with store.transaction(db):
+            saved = prescriptions.create_tx(db, values, actor=actor, read=verified, expected_digest=preview["digest"])
+            dispensing.from_registration_tx(db, saved, actor)
+        read_session.consume(first_draft["read_id"], store=session_store)
+
+        src_row = db.execute("SELECT read_key, read_key_version, legacy_read_key FROM pharmacy_read_sources").fetchone()
+        assert src_row["read_key_version"] == 2 and src_row["legacy_read_key"] == origin.legacy_key("legacy")
+
+        # 3. 登録済みと同じ紙の再スキャンは already_registered、52 期限違い紙は legacy_projection_only 要選択競合
+        again = _scan_symbols(db, actor, pid, [sym_leg, sym_exp], store_obj=session_store)
+        blocked_items = [d for d in again["drafts"] if d["blocked"] == "already_registered"]
+        selectable_items = [d for d in again["drafts"] if d["blocked"] is None]
+        assert len(blocked_items) == 1 and len(selectable_items) == 1
+        sel = selectable_items[0]
+        assert sel["paper_conflict"]["status"] == "legacy_projection_only"
+        assert sel["paper_conflict"]["requires_selection"] is True
+        assert sel["paper_conflict"]["shown"]["prescription_id"] == saved["prescription_id"]
+
+        # 2 枚目は同日・同処方元競合があるため registration_choice なしでは自動登録されない
+        v2 = read_session.verify(
+            db, REGISTRY, {"id": sel["read_id"], "row_ids": [1]},
+            {**values, "lines": sel["record"]["lines"]}, staff_id=actor, allowed=None, store=session_store,
+        )
+        p2 = prescriptions.draft(db, {**values, "lines": sel["record"]["lines"]}, read=v2)
+        assert "registration" in p2
+        with pytest.raises(InvalidFields), store.transaction(db):
+            prescriptions.create_tx(db, {**values, "lines": sel["record"]["lines"]},
+                                    actor=actor, read=v2, expected_digest=p2["digest"])
+
+
+def test_r02_r03_r04_server_verify_rejects_ui_cleared_unresolved_fields(tmp_path, monkeypatch):
+    known = {
+        **origin.lookup(("690000011",)),
+        "690000010": {"name": "合成点眼液", "unit": "mL", "form_code": "6", "generic_name": "", "generic": False},
+    }
+    monkeypatch.setattr(products, "_lookup", lambda codes: {c: known[c] for c in codes if c in known})
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
+    session_store = read_session.Store()
+
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor, _ = staff_and_patient(db)
+        pid = create_patient(db, actor, name="合成 空", birth_date="1998-08-17")["patient_id"]
+        _enable_read(db, actor)
+
+        # R02: 剤形 9 未解決
+        rx_form9 = raw([*HEAD, "101,1,9,貼付,5", "111,1,1,,合成用法,", "201,1,1,1,1,,合成貼付薬,2,1,枚"])
+        d9 = _scan_symbols(db, actor, pid, [(rx_form9, None)], store_obj=session_store)["drafts"][0]
+        held9 = session_store.read(d9["read_id"], staff_id=actor, patient_id=pid, allowed=None)
+        assert held9.source_lines[0].form_unresolved is True
+        line9 = deepcopy(d9["record"]["lines"][0])
+        with pytest.raises(InvalidFields) as err9:
+            read_session.verify(db, REGISTRY, {"id": d9["read_id"], "row_ids": [1]},
+                                {"patient_id": pid, "lines": [line9]}, staff_id=actor, allowed=None, store=session_store)
+        assert "lines.1.direction.form" in err9.value.fields and "lines.1.dosage.amount" in err9.value.fields
+        line9["direction"].update(form="3", code="0X0XXXXXXXXX0000")
+        line9["dosage"]["amount"] = "10"
+        assert read_session.verify(db, REGISTRY, {"id": d9["read_id"], "row_ids": [1]},
+                                   {"patient_id": pid, "lines": [line9]}, staff_id=actor, allowed=None,
+                                   store=session_store)["read_key_version"] == 2
+
+        # R03: 211 換算未解決（UI で conversion/standard_unit を空にしただけでは解除できない）
+        rx_conv = raw([*HEAD, "101,1,3,,1", "111,1,1,,合成外用,",
+                       "201,1,1,1,2,690000010,合成点眼液,3,1,容器", "211,1,1,0"])
+        d_conv = _scan_symbols(db, actor, pid, [(rx_conv, None)], store_obj=session_store)["drafts"][0]
+        held_c = session_store.read(d_conv["read_id"], staff_id=actor, patient_id=pid, allowed=None)
+        assert held_c.source_lines[0].conversion_unresolved is True
+        line_c = deepcopy(d_conv["record"]["lines"][0])
+        line_c.update(
+            drug_name="合成点眼液", code_system="mhlw_medicine", drug_code="690000010",
+            selection_digest=products.selection_digest("mhlw_medicine", "690000010", known["690000010"]),
+        )
+        line_c["dosage"].update(standard_unit="", conversion="")
+        with pytest.raises(InvalidFields) as err_c:
+            read_session.verify(db, REGISTRY, {"id": d_conv["read_id"], "row_ids": [1]},
+                                {"patient_id": pid, "lines": [line_c]}, staff_id=actor, allowed=None, store=session_store)
+        assert err_c.value.fields == ["lines.1.dosage.conversion"]
+        line_c["dosage"].update(standard_unit="mL", conversion="250")
+        assert read_session.verify(db, REGISTRY, {"id": d_conv["read_id"], "row_ids": [1]},
+                                   {"patient_id": pid, "lines": [line_c]}, staff_id=actor, allowed=None,
+                                   store=session_store)["read_key_version"] == 2
+
+        # R04: 221 内訳未解決（UI で portions を消して均等に見せかけても解除できない）
+        rx_port = raw([*HEAD, "101,1,1,,7", "111,1,1,,合成内服,2",
+                       "201,1,1,1,1,,合成錠,2,1,錠", "221,1,1,1.5,1.5,,,,,,,,"])
+        d_port = _scan_symbols(db, actor, pid, [(rx_port, None)], store_obj=session_store)["drafts"][0]
+        held_p = session_store.read(d_port["read_id"], staff_id=actor, patient_id=pid, allowed=None)
+        assert held_p.source_lines[0].portions_unresolved is True
+        line_p = deepcopy(d_port["record"]["lines"][0])
+        line_p["dosage"].update(amount="2", portions=[])
+        with pytest.raises(InvalidFields) as err_p:
+            read_session.verify(db, REGISTRY, {"id": d_port["read_id"], "row_ids": [1]},
+                                {"patient_id": pid, "lines": [line_p]}, staff_id=actor, allowed=None, store=session_store)
+        assert err_p.value.fields == ["lines.1.dosage.portions"]
+        line_p["dosage"].update(amount="2", portions=["1.5", "0.5"])
+        assert read_session.verify(db, REGISTRY, {"id": d_port["read_id"], "row_ids": [1]},
+                                   {"patient_id": pid, "lines": [line_p]}, staff_id=actor, allowed=None,
+                                   store=session_store)["read_key_version"] == 2
+
+
+def test_r06_0080_persistence_old_client_guard_copy_non_duplication_and_x03_schedule(tmp_path, monkeypatch):
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
+    session_store = read_session.Store()
+    rows = [
+        *HEAD,
+        "52,5081224",
+        "62,1",
+        "63,3,1",
+        "64,2",
+        "101,1,1,,42",
+        "102,1,14,42",
+        "111,1,1,,１日２回朝夕食後　服用,2",
+        "201,1,1,1,2,690000011,合成先発錠５ｍｇ,2,1,錠",
+        "281,1,1,1,3,後発品変更不可,",
+    ]
+    rx_bytes = raw(rows)
+
+    with closing(connect(tmp_path / "homecare.db")) as db:
+        actor, _ = staff_and_patient(db)
+        pid = create_patient(db, actor, name="合成 空", birth_date="1998-08-17")["patient_id"]
+        _enable_read(db, actor)
+
+        scanned = _scan_symbols(db, actor, pid, [(rx_bytes, None)], store_obj=session_store)["drafts"][0]
+        rec = scanned["record"]
+        line_val = deepcopy(rec["lines"][0])
+        line_val["started_on"] = "2026-12-17"
+        values = {
+            "patient_id": pid,
+            "issued_on": rec["issued_on"],
+            "institution": rec["institution"],
+            "department": rec["department"],
+            "prescriber": rec["prescriber"],
+            "lines": [line_val],
+        }
+        verified = read_session.verify(
+            db, REGISTRY, {"id": scanned["read_id"], "row_ids": [1]}, values,
+            staff_id=actor, allowed=None, store=session_store,
+        )
+        preview = prescriptions.draft(db, values, read=verified)
+        assert preview["paper_origin"]["expires_on"] == "2026-12-24"
+        assert preview["three_layer"]["layers"]["paper_origin"]["present"] is True
+        with store.transaction(db):
+            saved = prescriptions.create_tx(db, values, actor=actor, read=verified, expected_digest=preview["digest"])
+        rid = saved["prescription_id"]
+        assert saved["paper_origin"]["expires_on"] == "2026-12-24"
+        assert saved["paper_origin"]["split"] == {"total": 3, "current": 1}
+        assert saved["paper_origin"]["refill_count"] == 2
+        assert saved["paper_origin"]["lines"][0]["change_restrictions"] == ["generic_prohibited"]
+        assert prescriptions.for_ids(db, [rid])[rid]["paper_origin"] == saved["paper_origin"]
+
+        # append_only トリガー検証
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("UPDATE pharmacy_paper_prescriptions SET expires_on='2026-12-25' WHERE prescription_id=?", (rid,))
+        with pytest.raises(sqlite3.IntegrityError, match="append_only"):
+            db.execute("DELETE FROM pharmacy_paper_prescriptions WHERE prescription_id=?", (rid,))
+
+        # 旧クライアント保護: 無関係変更（note のみ）では維持され、明細変更で paper_origin 欠落時は stale_client
+        kept = prescriptions.update(db, rid, {"note": "受付確認済み"}, actor=actor, expected_version=1)
+        assert kept["paper_origin"]["expires_on"] == "2026-12-24"
+        with pytest.raises(ValueError, match="^stale_client$"):
+            prescriptions.update(db, rid, {"lines": [line_val], "prep_groups": [], "mixes": []},
+                                 actor=actor, expected_version=2)
+
+        # 新クライアント: paper_origin + expected_digest で第2版を追記保存
+        revised_origin = deepcopy(kept["paper_origin"])
+        revised_origin["lines"][0]["days"] = 10
+        revised_line = deepcopy(line_val)
+        revised_line["days"] = 10
+        edit_vals = {"lines": [revised_line], "prep_groups": [], "mixes": [], "paper_origin": revised_origin}
+        edit_preview = prescriptions.draft(db, edit_vals, prescription_id=rid, expected_version=2)
+        updated = prescriptions.update(db, rid, edit_vals, actor=actor, expected_version=2,
+                                       expected_digest=edit_preview["digest"])
+        assert updated["paper_origin"]["version"] == 3 and updated["paper_origin"]["basis"] == "corrected"
+        assert len(lifecycle.history_for_prescription(db, rid)) == 2
+        tl = prescriptions.three_layer_view(db, rid)
+        assert tl["layers"]["paper_origin"]["lines"][0]["days"] == 14
+        assert tl["layers"]["registered"]["lines"][0]["days"] == 10
+
+        # コピー／前回Do: 当回期限・分割回・リフィル・原資料を複写しない & 明示複写も拒否
+        copy_line = rx_line("合成先発錠５ｍｇ", amount="2", usage=origin.USAGE,
+                            code="1012040400000000", drug_code="690000011", days=14, started_on="2026-12-24")
+        copy_vals = {"patient_id": pid, "issued_on": "2026-12-24", "copied_from": rid,
+                     "lines": [copy_line], "prep_groups": [], "mixes": []}
+        copied = prescriptions.create(db, copy_vals, actor=actor, expected_source_version=updated["version"])
+        assert "paper_origin" not in copied
+        with pytest.raises(InvalidFields) as bad_copy:
+            prescriptions.draft(db, {**copy_vals, "paper_origin": kept["paper_origin"]},
+                                expected_source_version=updated["version"])
+        assert bad_copy.value.fields == ["paper_origin"]
+
+        # X03: confirm_periods 後に kind=="packing" の追加では維持、kind=="schedule" の変更で期間確認リセット
+        confirmed = prescriptions.confirm_periods(db, copied["prescription_id"],
+                                                  expected_version=1, actor=actor, registry=REGISTRY)
+        assert confirmed["period_confirmed_by"] == actor
+        pack_inst = [{"kind": "packing", "status": "confirmed", "origin": {"kind": "manual"},
+                      "targets": [{"scope": "line", "number": 1}], "value": {"method": "one_pack"}}]
+        p_pack = prescriptions.draft(db, {"instructions": pack_inst}, prescription_id=copied["prescription_id"],
+                                     expected_version=confirmed["version"])
+        after_pack = prescriptions.update(db, copied["prescription_id"], {"instructions": pack_inst},
+                                          actor=actor, expected_version=confirmed["version"],
+                                          expected_digest=p_pack["digest"])
+        assert after_pack["period_confirmed_by"] == actor
+        sched_inst = [*pack_inst, {"kind": "schedule", "status": "confirmed", "origin": {"kind": "manual"},
+                                   "targets": [{"scope": "line", "number": 1}],
+                                   "value": {"pattern": "every_other_day"}}]
+        p_sched = prescriptions.draft(db, {"instructions": sched_inst}, prescription_id=copied["prescription_id"],
+                                      expected_version=after_pack["version"])
+        after_sched = prescriptions.update(db, copied["prescription_id"], {"instructions": sched_inst},
+                                           actor=actor, expected_version=after_pack["version"],
+                                           expected_digest=p_sched["digest"])
+        assert after_sched["period_confirmed_by"] is None and after_sched["period_confirmed_at"] is None
+
+
+def test_r09_end_to_end_paper_and_techo_db_values_and_counts(tmp_path, monkeypatch):
+    cases = origin.cases(raw)
+    monkeypatch.setattr(read_session, "_candidate_lookup", lambda codes, names: {})
+    session_store = read_session.Store()
     paper_parsed = paper_rx.parse_rx([jahis.piece(d, a) for d, a in cases["paper"].symbols])
     book_doc, = techo.assemble([techo.read_part(cases["book"].symbols[0][0])])["documents"]
     book_parsed = techo.parse(book_doc)
     paper_keys = lifecycle.paper_read_keys(paper_parsed)
 
     with closing(connect(tmp_path / "homecare.db")) as db:
-        actor, pid = staff_and_patient(db)
+        actor, _ = staff_and_patient(db)
+        pid = create_patient(db, actor, name="合成 花子", kana="ゴウセイ ハナコ", birth_date="1955-01-01")["patient_id"]
+        _enable_read(db, actor)
 
-        # 1. 紙の登録（v2 キー＋旧互換キー）
-        rx_record = _create_rx(db, actor, pid, {**paper_keys, "terms": {}})
+        # 1. pharmacy_read_session.scan → verify → prescriptions.create_tx を通した紙の登録（v2 キー＋旧互換キー＋原指示）
+        scanned = _scan_symbols(db, actor, pid, cases["paper"].symbols, store_obj=session_store)["drafts"][0]
+        rec = scanned["record"]
+        values = {
+            "patient_id": pid,
+            "issued_on": rec["issued_on"],
+            "institution": rec["institution"],
+            "department": rec["department"],
+            "prescriber": rec["prescriber"],
+            "lines": rec["lines"],
+        }
+        verified = read_session.verify(
+            db, REGISTRY, {"id": scanned["read_id"], "row_ids": [1]}, values,
+            staff_id=actor, allowed=None, store=session_store,
+        )
+        assert verified["read_key"] == paper_keys["read_key"]
+        assert verified["read_key_version"] == 2 and verified["legacy_read_key"] == paper_keys["legacy_read_key"]
+        digest = prescriptions.draft(db, values, read=verified)["digest"]
+        with store.transaction(db):
+            rx_record = prescriptions.create_tx(db, values, actor=actor, read=verified, expected_digest=digest)
+            order = dispensing.from_registration_tx(db, rx_record, actor)
+        read_session.consume(scanned["read_id"], store=session_store)
         rid = rx_record["prescription_id"]
         assert rx_record["issued_on"] == origin.ISSUED
         assert rx_record["issued_on_basis"] == "rx_51"
         assert rx_record["read_source_kind"] == "rx" and rx_record["read_source_version"] == "11"
+        assert rx_record["paper_origin"]["issued_on"] == origin.ISSUED
 
-        # 処方・調剤作業・読取元の件数がすべて 1
+        # 処方・調剤作業・読取元・紙原指示の件数がすべて 1
         assert db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE voided_at IS NULL").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM pharmacy_dispensing_orders WHERE status!='cancelled'").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM pharmacy_read_sources WHERE released_at IS NULL").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM pharmacy_paper_prescriptions").fetchone()[0] == 1
 
-        # 2. 同じ紙の再読取は二重登録拒否（件数不変）
+        # 2. 同じ紙の再読取は scan 段階で already_registered かつ DB でも二重登録拒否（件数不変）
+        rescan = _scan_symbols(db, actor, pid, cases["paper"].symbols, store_obj=session_store)["drafts"][0]
+        assert rescan["blocked"] == "already_registered"
         with pytest.raises(store.Conflict, match="^read_registered$"):
             _create_rx(db, actor, pid, {**paper_keys, "terms": {}})
         assert db.execute("SELECT count(*) FROM pharmacy_prescriptions WHERE voided_at IS NULL").fetchone()[0] == 1
         assert db.execute("SELECT count(*) FROM pharmacy_dispensing_orders WHERE status!='cancelled'").fetchone()[0] == 1
 
-        # 3. メタ変更のみの更新 → 調剤作業の指紋・状態が不変
+        # 3. 調剤オーダーに着手（packaging start で content_digest を記録）してから訂正を検証
+        ctx = homecare_registry.context(registry=REGISTRY, actor=actor)
+        started = dispensing.write(
+            db, {"id": order["order_id"], "expected_version": order["version"], "step": "packaging", "action": "start"},
+            "dispensing.step", ctx,
+        )["record"]
+        assert started["content_digest"] is not None and started["stale"] is False
+
+        # メタ変更のみの更新 → 調剤作業の指紋・状態が不変（stale=False）
         before_digest = dispensing.content_digest(prescriptions.prescription(db, rid))
         edited_meta = prescriptions.update(db, rid, {"note": "受付確認のみ"}, actor=actor, expected_version=1)
         assert dispensing.content_digest(edited_meta) == before_digest
@@ -449,8 +759,8 @@ def test_r09_end_to_end_paper_and_techo_db_values_and_counts(tmp_path):
         orders_after_days = dispensing.for_prescription(db, edited_days)
         assert len(orders_after_days) == 1 and orders_after_days[0]["stale"] is True
 
-        # 5. 紙原指示・登録処方（訂正後）・手帳調剤結果の3層投影
-        view = lifecycle.three_layer_view(paper_parsed, edited_days, book_parsed)
+        # 5. DB 保存済みの紙原指示・登録処方（訂正後）・手帳調剤結果の3層投影
+        view = prescriptions.three_layer_view(db, rid, dispensed=book_parsed)
         assert view["layers"]["paper_origin"]["lines"][0]["days"] == 14
         assert view["layers"]["registered"]["lines"][0]["days"] == 10
         assert view["layers"]["dispensed"]["lines"][0]["days"] == 10
