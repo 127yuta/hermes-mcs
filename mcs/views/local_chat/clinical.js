@@ -187,6 +187,7 @@ function patientConditionsEditor(patient = null) {
     if (!chosen.length || chosen.some(line => saved.has(line))) primaryOrder.clear();
     for (const line of chosen) primaryOrder.add(line);
     renumber();
+    draft.value = snapshot();
   }
   // Dynamic additions must not change the positions of the other patient fields.
   // Keep saved rows attached to their exact IDs and versions, never to an added row.
@@ -215,6 +216,7 @@ function patientConditionsEditor(patient = null) {
       if (entry === null && row) {
         if (row.primary_flag && primary) return null;
         if (row.primary_flag) primary = true;
+        values["condition-" + id] = fromRecord(row);
         continue;
       }
       if (!entry || typeof entry !== "object" || Object.keys(entry).length !== spec.length ||
