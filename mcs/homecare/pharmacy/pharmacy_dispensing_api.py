@@ -19,6 +19,7 @@ import pharmacy_prescriptions as prescriptions
 import pharmacy_read_matches as matching
 import pharmacy_read_session as session
 import pharmacy_read_sources as origins
+import pharmacy_rx_products as products
 import pharmacy_sources
 import pharmacy_staff
 
@@ -395,14 +396,24 @@ def review_combined(db, body, draft, read, ctx, *, saving=False):
         if document["state"] not in ("pending", "stale"):
             raise Conflict("version_conflict")
 
-    entered = [comparison._entered(pos, row) for pos, row in enumerate(draft["lines"], 1)]
+    if draft["issued_on"] > document["dispensed_on"]:
+        raise Conflict("version_conflict")
     originals = [comparison._original(row) for row in document["lines"]]
-    prescribed = {row["position"]: comparison._prescribed(db, row) for row in entered}
-    dispensed = {row["position"]: comparison._dispensed(db, row) for row in originals}
+    entered = [comparison._prescribed(row, pos, rp_no)
+               for pos, (row, rp_no) in enumerate(zip(draft["lines"], draft["rp_numbers"], strict=True), 1)]
+    rx_facts = matching._facts(draft["lines"], include_schedule=False)
+    source_facts = matching._facts(originals, include_schedule=False)
+    known = products._lookup({drug[1] for drug in rx_facts[0] + source_facts[0]
+                              if drug and drug[0] == "mhlw_medicine"})
+    prescribed = {row["position"]: comparison._facts(row, *facts, known)
+                  for row, *facts in zip(entered, *rx_facts, strict=True)}
+    dispensed = {row["position"]: comparison._facts(row, *facts, known)
+                 for row, *facts in zip(originals, *source_facts, strict=True)}
     reviewed = []
     if "pairs" in link:
-        documents.checked_edges(link["pairs"], set(dispensed), {pos: None for pos in prescribed})
-        reviewed = _compact(link["pairs"])
+        edges = documents.checked_edges(link["pairs"], set(dispensed), {pos: None for pos in prescribed})
+        reviewed = _compact([{"source_position": left, "prescription_position": right, "unmatched_reason": reason}
+                             for left, right, _, reason in sorted(edges, key=lambda row: (row[0] or 0, row[1] or 0))])
         proposals = []
         unmatched = [row for row in reviewed if row.get("unmatched_reason")]
     else:

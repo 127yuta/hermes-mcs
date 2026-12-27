@@ -69,3 +69,42 @@ function rxRegistrationReview(patientId, checked, current) {
     },
   };
 }
+
+// Q17/Q18: 処方の新規受付（prescription.preview/create）へ任意の dispensing_link を束ねる際の
+// 共通確認・送信契約ヘルパー。pharmacy_editor.js の確認経路へそのまま差し込める。
+function rxDispensingLinkReview(patientId, checked, linkSpec, current) {
+  const linked = checked?.dispensing_link;
+  if (!linked || !linkSpec) return null;
+  const fromRead = typeof linkSpec.read_id === "string" && linkSpec.read_id.length > 0;
+  const fromSource = Number.isSafeInteger(linkSpec.read_source_id) && linkSpec.read_source_id > 0 &&
+    Number.isSafeInteger(linkSpec.expected_version) && linkSpec.expected_version > 0;
+  if (fromRead === fromSource) {
+    throw new Error("調剤資料の関連付け指定を確認できません。もう一度やり直してください。");
+  }
+  const rxLines = (checked.lines || []).map((line, index) => ({...line, position: index + 1}));
+  const editor = rxDispensingCompareEditor(
+    {...linked, prescription: {lines: rxLines}},
+    {initialPairs: Array.isArray(linkSpec.pairs) && linkSpec.pairs.length ? linkSpec.pairs : linked.pairs},
+  );
+  const summary = el("p", null, "rx-dispensing-link-summary",
+    el("strong", "新規処方と調剤資料を同時に確定します"),
+    el("span", fromRead
+      ? "処方 +1 ／ 調剤作業 +1 ／ 調剤資料 +1（確定後に読取を消費します）"
+      : `処方 +1 ／ 調剤作業 +1 ／ 調剤資料 +0（調剤資料ID ${linkSpec.read_source_id} の版を更新します）`));
+  const active = rxMatchScope(patientId, summary, current);
+  return {
+    evidence: [summary, editor.node],
+    collect(problems = null) {
+      if (!active()) return null;
+      const {pairs, errors} = editor.collect();
+      if (errors.length) {
+        problems?.show?.(errors.map(text => ({input: editor.node.querySelector("select, input"), text})));
+        return null;
+      }
+      const dispensing_link = fromRead
+        ? {read_id: linkSpec.read_id, ...(linkSpec.patient_confirmed ? {patient_confirmed: true} : {}), pairs}
+        : {read_source_id: linkSpec.read_source_id, expected_version: linkSpec.expected_version, pairs};
+      return {dispensing_link};
+    },
+  };
+}
