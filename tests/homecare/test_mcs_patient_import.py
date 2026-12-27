@@ -772,7 +772,8 @@ class PatientImportTest(unittest.TestCase):
         actor = self.staff()
         rows = [room(11, chart=None)]
         original = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
-        intake = {"project": 11, "expected_room": original["rooms"][0]["revision"], "reason": "合成確認"}
+        intake = {"project": 11, "expected_room": original["rooms"][0]["revision"],
+                  "expected_intake": original["rooms"][0]["intake_revision"], "reason": "合成確認"}
         request = {"actor": actor, "request_key": "synthetic-intake-key",
                    "values": {"name": "合成 花子", "phone": "000", "intake_room": intake}}
 
@@ -810,13 +811,45 @@ class PatientImportTest(unittest.TestCase):
         self.assertIsNone(links.patient_of(self.db, 11))
         self.assertEqual(len(records.patient_list(self.db)), 1)
 
+    def test_intake_pins_reason_and_candidate_set_independently_of_the_room(self):
+        actor = self.staff()
+        rows = [room(11)]
+        first = self.manual(actor, "合成 花子")
+        self.sync(*rows)
+
+        def preview():
+            form = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
+            return form["rooms"][0]
+
+        def submit(seen):
+            intake = {"project": 11, "expected_room": seen["revision"], "expected_intake": seen["intake_revision"]}
+            values = {"name": "合成 新規", "phone": "000", "intake_room": intake}
+            with self.assertRaisesRegex(homecare_store.Conflict, "version_conflict"):
+                homecare_api.write(self.db, "patient.create", {"actor": actor, "values": values}, registry=REGISTRY,
+                                   allowed=None, mcs_patients=lambda: rows)
+            result = homecare_api.write(self.db, "link.bulk", {"actor": actor, "rows": [{**intake, "patient": first}]},
+                                        registry=REGISTRY, allowed=None, mcs_patients=lambda: rows)
+            self.assertEqual(result["results"][0]["error"], "version_conflict")
+            self.assertIsNone(links.patient_of(self.db, 11))
+
+        seen = preview()
+        self.assertEqual(seen["reason"], "same_name")
+        self.manual(actor, "合成 花子")
+        self.assertEqual(preview()["revision"], seen["revision"])
+        submit(seen)
+        seen = preview()
+        with patch.object(homecare_mcs_import, "deferrals", return_value=[{"project_ids": [11], "reason": "no_name"}]):
+            submit(seen)
+        self.assertEqual(len(records.patient_list(self.db)), 2)
+
     def test_intake_checks_both_rooms_and_rolls_back_if_publication_changes(self):
         actor = self.staff()
         self.manual(actor, "合成 花子")
         rows = [room(11, "patient"), room(22)]
         self.sync(*rows)
         form = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, mcs_patients=lambda: rows)
-        intake = {"project": 22, "expected_room": form["rooms"][0]["revision"]}
+        intake = {"project": 22, "expected_room": form["rooms"][0]["revision"],
+                  "expected_intake": form["rooms"][0]["intake_revision"]}
         body = {"actor": actor, "values": {"name": "合成 別人", "phone": "000", "intake_room": intake}}
         server = SimpleNamespace(homecare=self.path, homecare_registry=REGISTRY, snapshot=self.path, allowed={22},
                                  read_only=False, route_settings=None, tailnet_host="synthetic")

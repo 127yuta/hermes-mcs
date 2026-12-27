@@ -200,10 +200,13 @@ function acceptRoomForm(room, patients, current) {
       } else {
         label = "対応付け";
         const linked = await hcPost("link.bulk", {reason: plan.reason, rows: [{patient: person.patient_id, project: room.project_id,
-          expected_room: room.revision, expected_history: person.expected_history,
+          expected_room: room.revision, expected_intake: room.intake_revision, expected_history: person.expected_history,
           expected_patient_version: person.expected_patient_version}]}, {quiet: true, verify: data => typeof data.results?.[0]?.ok === "boolean"});
         if (!live()) return;
-        if (!linked.results[0].ok) throw new Error(HC_ERRORS[linked.results[0].error] || "表示を更新して確かめてください。");
+        if (!linked.results[0].ok) {
+          const code = linked.results[0].error;
+          throw Object.assign(new Error(HC_ERRORS[code] || "表示を更新して確かめてください。"), {code});
+        }
         changed = true;
         say(label, "対応付けました。");
       }
@@ -227,6 +230,20 @@ function acceptRoomForm(room, patients, current) {
       if (label === "患者の登録" && plan.create.request_key) {
         // Once an answer was lost, only the server's word that the key is unused releases the request.
         pending = !error.requestKeyUnused && (pending || unknown) ? plan : null;
+      }
+      if (!changed && ["already_linked", "version_conflict"].includes(error.code)) {
+        pending = null;
+        if (!canContinue()) return finish(true);
+        outcome.textContent = "現在の対応付けを確認しています…";
+        const latest = await linkedPatientHeader(room.project_id).catch(() => null);
+        if (!canContinue()) return finish(true);
+        const person = latest?.kind === "patient_room" && latest.patient;
+        comparison.replaceChildren();
+        patient.value = "";
+        outcome.textContent = person?.patient_id
+          ? `現在の対応付けは${ledgerIdentity(person.name, person.patient_id)}です。この画面からは変更していません。`
+          : "候補か部屋の状況が変わったため、保存していません。候補を更新して確認してください。";
+        return finish();
       }
       say(label, unknown ? "保存結果を確認できませんでした。" : `できませんでした。${error.message}`);
       if (pending) {
@@ -258,7 +275,7 @@ function acceptRoomForm(room, patients, current) {
     const problem = levels?.problem();
     if (problem) {outcome.textContent = problem; return;}
     const existing = selected(), reviewed = careScopeGuard();
-    if (!room.revision || !existing && target.value !== "create") {
+    if (!room.revision || !room.intake_revision || !existing && target.value !== "create") {
       outcome.textContent = "候補を更新して、患者と部屋を選び直してください。";
       return;
     }
@@ -277,7 +294,7 @@ function acceptRoomForm(room, patients, current) {
       }
     } else {
       plan.create = {values: {name: name.value.trim(), kana: kana.value.trim(), phone: halfWidthNumber(phone.value.trim()),
-        intake_room: {project: room.project_id, expected_room: room.revision, reason: why}}};
+        intake_room: {project: room.project_id, expected_room: room.revision, expected_intake: room.intake_revision, reason: why}}};
       const key = hc.meta?.request_key_ops?.includes?.("patient.create") && newRequestKey();
       if (key) plan.create.request_key = key;
     }

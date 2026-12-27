@@ -99,7 +99,7 @@ async function checkRoomIntake() {
   const choices = [8, 9].map(patient_id => ({patient_id, name: "合成 花子", kana: "ゴウセイ ハナコ",
     birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: []}));
   sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: choices,
-    rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
+    rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", intake_revision: "cohort", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
     waiting: [{project_ids: [21, 22, 23], patient_name: "合成 太郎", reason: "duplicate_rooms", first_seen_at: null, notify_levels: {21: "reduced"}}],
     quiet: null} : kind === "hc/patient" ? {team: []} : {items: [], next_cursor: null};
   sandbox.reviewAction = async review => {reviews.push(review); return true;};
@@ -132,7 +132,7 @@ async function checkRoomIntake() {
     await form.onsubmit({preventDefault() {}});
     assert.equal(reviews.length, 1);
     assert.deepEqual(posted.map(([op]) => op), ["patient.create", "team.assign"]);
-    assert.deepEqual(posted[0][1].values.intake_room, {project: 11, expected_room: "seen", reason: ""});
+    assert.deepEqual(posted[0][1].values.intake_room, {project: 11, expected_room: "seen", expected_intake: "cohort", reason: ""});
     assert.equal(posted[1][1].patient, 10);
     assert.match(content(form), /患者の登録：[\s\S]*対応付け：対応付けました[\s\S]*担当：できませんでした/);
     assert.match(content(form), /登録した内容は残っています/);
@@ -193,7 +193,7 @@ async function checkRoomIntake() {
       assert.deepEqual(posted.map(([op, body]) => [op, body.actor]), expected.map(op => [op, 1]));
       assert.match(content(intake), /対応付けました[\s\S]*操作者/);
       if (after === "patient.create") assert.match(content(intake), /登録しました/);
-      else assert.deepEqual(posted[0][1].rows, [{patient: 9, project: 11, expected_room: "seen",
+      else assert.deepEqual(posted[0][1].rows, [{patient: 9, project: 11, expected_room: "seen", expected_intake: "cohort",
         expected_history: 2, expected_patient_version: 3}]);
       run("hc.actor = 1");
       await intake.onsubmit({preventDefault() {}});
@@ -201,6 +201,19 @@ async function checkRoomIntake() {
       assert.equal(posted.length, expected.length, "returning and refreshing never replays settled writes");
     }
     sandbox.fetch = send;
+    // Another operator resolved this room while the confirmation was open.
+    posted.length = 0;
+    sandbox.api = async (kind, values) => kind === "hc/linked" ? {kind: "patient_room",
+      patient: {patient_id: 12, name: "合成 確定"}} : answered(kind, values);
+    answers["patient.create"] = null;
+    await run("showLinkReview()");
+    button(view, "受け入れる").onclick();
+    const stale = view.querySelector(".notify-level-form");
+    stale.querySelector('[name="phone"]').value = "000";
+    await stale.onsubmit({preventDefault() {}});
+    assert.match(content(stale), /現在の対応付けは合成 確定.*患者ID 12/);
+    await stale.onsubmit({preventDefault() {}});
+    assert.deepEqual(posted.map(([op]) => op), ["patient.create"]);
     // Unlocking gives the focus back only to a person who is still in the form.
     const lock = run("lockIntake"), held = view.querySelector("form") || document.createElement("form"), submit = document.createElement("button");
     const elsewhere = document.createElement("input");
