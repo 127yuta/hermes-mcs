@@ -9,9 +9,8 @@ import homecare_records as records
 from homecare_store import Conflict, audit
 import pharmacy_count_exceptions as exceptions
 import pharmacy_counting as counting
+import pharmacy_visit_limits as limits
 
-MONTHLY_LIMIT = 4
-EXCEPTION_MONTHLY_LIMIT = 8
 ROAD_LIMIT_KM = 16.0
 _CHECK_NEAR = 0.85  # 上限に近い、の目安
 
@@ -137,15 +136,26 @@ def check(db, registry, patient_id, month, *, patients=None):
     staff_week = counting.staff_week_counts(db, decl, records.week_start(first, decl.week_first_day))
     has_exception = bool(exceptions.for_patient(db, patient_id, day=first.isoformat()))
     items = []
-    monthly_limit = EXCEPTION_MONTHLY_LIMIT if has_exception else MONTHLY_LIMIT
+    # For a mid-month change, the first visit over the applicable limit remains reviewable.
+    rule = limits.applicable("month", first.isoformat(), exception=has_exception)
+    if monthly:
+        kinds = decl.visit_counting["pharmacy.monthly"]
+        for number, row in enumerate(db.execute(
+                f"SELECT v.visit_date,{limits.VISIT_FACTS} FROM visits v WHERE v.patient_id=? AND v.status='done' "
+                f"AND v.visit_date>=? AND v.visit_date<? AND v.kind IN ({','.join('?' for _ in kinds)}) "
+                "ORDER BY v.visit_date,v.visit_id", (patient_id, first.isoformat(), f"{month}-32", *kinds)), 1):
+            rule = limits.applicable("month", row["visit_date"], exception=bool(row["has_exception"]))
+            if number > rule.value:
+                break
+    monthly_limit = rule.value
     if monthly > monthly_limit:
         items.append({"code": "monthly_over", "level": "confirm",
                       "label": f"月の回数が目安（{monthly_limit}回）を超えています。理由の記録を確かめてください"})
     elif monthly >= monthly_limit * _CHECK_NEAR:
         items.append({"code": "monthly_near", "level": "note", "label": "月の回数が目安に近づいています"})
-    if not has_exception and monthly > MONTHLY_LIMIT:
+    if not rule.exception and monthly > monthly_limit:
         items.append({"code": "over_without_reason", "level": "confirm",
-                      "label": "月初日に有効な回数の例外がなく、月の目安を超えています"})
+                      "label": "訪問日に有効な回数の例外がなく、月の目安を超えています"})
     filing = filing_state(db, registry)
     if not filing["filed"]:
         items.append({"code": "filing_missing", "level": "confirm", "label": "届出済みの記録がありません。届出の状況を確認してください"})
@@ -170,7 +180,7 @@ def check(db, registry, patient_id, month, *, patients=None):
     else:
         distance_status = "within"
     return {"patient_id": patient_id, "month": month, "monthly_count": monthly,
-            "per_kind": counts["per_kind"], "monthly_kinds": list(decl.visit_counting["pharmacy.monthly"]),
+            "monthly_criterion": rule.evidence(), "per_kind": counts["per_kind"], "monthly_kinds": list(decl.visit_counting["pharmacy.monthly"]),
             "staff_week": staff_week, "has_count_exception": has_exception,
             "filing": filing, "building_candidates": candidates,
             "office_coordinates_configured": office is not None,
