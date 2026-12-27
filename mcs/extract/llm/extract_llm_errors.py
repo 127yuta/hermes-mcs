@@ -204,20 +204,23 @@ def _revival_window(db, now, after, highwater, *, limit=32768):
             f"SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind='{KIND}'").fetchone()[0]
     # Keep the error predicate inside CASE: even a run of clean rows must advance
     # the cursor and stop at the same raw read limit, independent of history size.
-    ids = {}
+    ids, capped = {}, {}
     with contextlib.closing(db.execute(
-            "SELECT artifact_id, CASE WHEN created_at<=? AND typeof(message_id)='integer' "
+            "SELECT artifact_id, CASE WHEN typeof(message_id)='integer' THEN message_id END, "
+            "CASE WHEN created_at<=? AND typeof(message_id)='integer' "
             "AND typeof(meta)='text' AND octet_length(meta)<=131072 THEN CASE "
             f"WHEN json_extract({json_or_null('meta')},'$.error')=1 "
             "AND json_type(meta,'$.attempts')='integer' AND json_extract(meta,'$.attempts')>=5 "
             "AND COALESCE(json_extract(meta,'$.invalidated'),0)=0 "
             f"AND json_extract(meta,'$.extract_version')={EXTRACT_VERSION} "
             f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
-            f"AND {_revival_source_sql()} THEN message_id END END FROM artifacts WHERE kind='{KIND}' "
+            f"AND {_revival_source_sql()} THEN {_AUTO_RETRY_SQL}>=? END END FROM artifacts WHERE kind='{KIND}' "
             "AND artifact_id>? AND artifact_id<=? ORDER BY artifact_id LIMIT ?",
-            (now - REVIVE_COOLDOWN_S, after, highwater, limit))) as cursor:
-        for after, mid in cursor:
-            if mid is not None:
+            (now - REVIVE_COOLDOWN_S, REVIVE_PER_INPUT, after, highwater, limit))) as cursor:
+        for after, mid, at_cap in cursor:
+            if at_cap:
+                capped[mid] = capped.get(mid, 0) + 1
+            elif at_cap == 0:
                 ids.setdefault(mid, after)
                 if len(ids) >= REVIVE_MAX * 4:
                     break
@@ -226,7 +229,10 @@ def _revival_window(db, now, after, highwater, *, limit=32768):
             f"SELECT 1 FROM artifacts WHERE kind='{KIND}' AND artifact_id>? AND artifact_id<=? LIMIT 1",
             (after, highwater)).fetchone():
         after = highwater
-    return ids, after, highwater
+    # Mixed histories are counted once by the body-specific planner. A capped
+    # row by itself uses raw scan space but never takes a candidate slot.
+    skipped = sum(count for mid, count in capped.items() if mid not in ids)
+    return ids, after, highwater, skipped
 
 
 def _revival_history_sql(*, limit=256):
@@ -236,7 +242,7 @@ def _revival_history_sql(*, limit=256):
             f"HAVING COUNT(*)<={limit} AND COALESCE(MAX(octet_length(meta)),0)<=131072")
 
 
-def _revival_snapshot(db, mid):
+def _revival_snapshot(db, mid, encoding):
     """Prefer exact body matches. Only fall back to hashless history when no such failure exists."""
     # Bind the indexed lookup to a size check in the SAME statement, also inside
     # the write transaction before the worker's retry aggregates are evaluated.
@@ -261,14 +267,14 @@ def _revival_snapshot(db, mid):
                 break
             if created is None or content is None or raw is None:
                 return []
-            snapshot.append((aid, pid, created, content.decode(),
-                             None if model is None else model.decode(), raw.decode()))
+            snapshot.append((aid, pid, created, content.decode(encoding),
+                             None if model is None else model.decode(encoding), raw.decode(encoding)))
     except UnicodeDecodeError:
         return []
     return snapshot
 
 
-def _plan_revival(rows, now):
+def _plan_revival(rows, now, encoding):
     """One body shares the highest spent count. Reject partial or ambiguous histories."""
     exhausted, spent = {}, 0
     if len(rows) > REVIVE_MAX:
@@ -292,14 +298,14 @@ def _plan_revival(rows, now):
         for aid, meta in exhausted.items():
             meta.update(attempts=4, next_try=now, auto_retry=spent + 1)
             updates[aid] = json.dumps(meta, ensure_ascii=False)
-            if len(updates[aid].encode("utf-8")) > 131072:
+            if len(updates[aid].encode(encoding)) > 131072:
                 return {}, 0
         return updates, 0
     except (ValueError, TypeError, RecursionError):
         return {}, 0
 
 
-def _revive_body(db, mid, rows, updates, now):
+def _revive_body(db, mid, rows, updates, now, encoding):
     """Atomically re-open every blocking row, or none when the worker would still be blocked."""
     with db:
         if not _writer_current(full=True):
@@ -323,7 +329,7 @@ def _revive_body(db, mid, rows, updates, now):
                 return 0
         # Recheck even non-exhausted siblings: an inserted/capped row must
         # neither consume this body's last revival nor count as progress.
-        if _revival_snapshot(db, mid) != expected:
+        if _revival_snapshot(db, mid, encoding) != expected:
             # A race on an untouched sibling is a no-op. A write that failed
             # its own postcondition is still a hard integrity failure.
             for aid, pid, created, content, model, updated in expected:
@@ -351,7 +357,9 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     # The retry walk has its own checkpoint and never advances stale-artifact cleanup.
     cursor_kind = "extract_retry_scan"
     exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind, restart_invalid=True)
-    ids, after, highwater = _revival_window(db, now, after, highwater)
+    ids, after, highwater, out["skipped_cap"] = _revival_window(db, now, after, highwater)
+    # SQLite encodes TEXT cast to BLOB using the database's own byte order.
+    encoding = db.execute("PRAGMA encoding").fetchone()[0]
     # Prefer single records over duplicate sets. Bound each sibling probe before
     # applying source filters, including a history made up of superseded rows.
     groups = []
@@ -362,15 +370,15 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     for _count, first, mid in sorted(groups):
         if not _writer_current(full=True):
             return out
-        rows = _revival_snapshot(db, mid)
-        updates, capped = _plan_revival(rows, now)
+        rows = _revival_snapshot(db, mid, encoding)
+        updates, capped = _plan_revival(rows, now, encoding)
         out["skipped_cap"] += capped
         if not updates:
             continue
         if out["revived"] + len(updates) > REVIVE_MAX:
             after = min(after, first - 1)
             continue
-        out["revived"] += _revive_body(db, mid, rows, updates, now)
+        out["revived"] += _revive_body(db, mid, rows, updates, now, encoding)
     if after >= highwater:
         after = highwater = 0
     if exists or highwater:

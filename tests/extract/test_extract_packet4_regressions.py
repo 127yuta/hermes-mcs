@@ -4,6 +4,7 @@ import extract_llm_resident
 import extract_llm_runner
 import extract_validation
 
+from contextlib import closing
 from functools import partial
 import json
 import os
@@ -24,7 +25,7 @@ import rollup
 import structured_view
 from semantic_projection import PROJECTION_VERSION
 from extract_testkit import _hash, _message
-from common_testkit import ledger_fixture
+from common_testkit import ledger_fixture, make_ledger
 
 
 db = ledger_fixture(name="db", patients=(1,))
@@ -195,6 +196,32 @@ def test_revival_uses_highest_body_count_and_preserves_room_for_other_posts(db):
     assert _worker_retries(db, now) == {1: 4, 2: 4}
     assert {json.loads(r[0])["auto_retry"] for r in db.db.execute(
         "SELECT meta FROM artifacts WHERE message_id=1")} == {extract_llm.REVIVE_PER_INPUT}
+
+
+@pytest.mark.parametrize("encoding", ["UTF-16le", "UTF-16be"])
+def test_revival_decodes_checkpoint_and_history_in_database_encoding(tmp_path, monkeypatch, encoding):
+    with closing(sqlite3.connect(tmp_path / "ledger.db")) as init:
+        init.execute(f"PRAGMA encoding='{encoding}'")
+        init.execute("CREATE TABLE synthetic_encoding_anchor(x INTEGER)")
+    monkeypatch.setattr(extract_llm_errors, "_revival_window",
+                        partial(extract_llm_errors._revival_window, limit=4))
+    with closing(make_ledger(tmp_path)) as led:
+        assert led.db.execute("PRAGMA encoding").fetchone()[0].lower() == encoding.lower()
+        led.ensure_patient(1)
+        led.save_messages([_message(mid=i) for i in (1, 2)])
+        _revival_seed(led, 1, copies=4, attempts=0, error=False)
+        _revival_seed(led, 2)
+        with led.db:
+            led.db.execute("UPDATE artifacts SET content='合成本文🌸', model='合成モデル', "
+                           "meta=json_set(meta,'$.other','合成記録') WHERE message_id=2")
+        now = extract_llm.REVIVE_COOLDOWN_S + 1
+        assert extract_llm.revive_failed(led, now)["revived"] == 0
+        assert extract_llm.revive_failed(led, now)["revived"] == 1
+        assert _worker_retries(led, now).get(2) == 4
+        content, model, raw = led.db.execute(
+            "SELECT content,model,meta FROM artifacts WHERE message_id=2").fetchone()
+        meta = json.loads(raw)
+        assert (content, model, meta["other"], meta["auto_retry"]) == ("合成本文🌸", "合成モデル", "合成記録", 1)
 
 
 def test_revival_resumes_after_a_full_clean_page_without_chasing_arrivals(db, monkeypatch):

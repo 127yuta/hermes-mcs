@@ -484,7 +484,10 @@ def _read_artifact_cursor(db, kind, *, restart_invalid=False):
         return False, None, 0, 0
     old_payload = row[0]
     try:
-        state = strict_json(old_payload.decode() if isinstance(old_payload, bytes) else old_payload)
+        raw = old_payload
+        if isinstance(raw, bytes):
+            raw = raw.decode(db.execute("PRAGMA encoding").fetchone()[0])
+        state = strict_json(raw)
     except (TypeError, ValueError, RecursionError):
         state = None
     if (not isinstance(state, dict) or set(state) != {'version', 'cursor', 'highwater'}
