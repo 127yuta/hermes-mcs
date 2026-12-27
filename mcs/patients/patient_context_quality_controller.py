@@ -1685,6 +1685,15 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
         raise ValueError("patient_context_prompt_capacity")
     started = patient_context_refresh_state.time.monotonic()
     fmt = "plain"
+    prior_send = False
+
+    def _defer_before_send(reason):
+        # A refusal before this send cannot return the overview's generation
+        # allowance if an earlier probe or body already reached the wire.
+        if prior_send and schema_name == "patient_context_summary":
+            reason = "patient_context_endpoint_unavailable"
+        return patient_context_refresh_state.Deferred(reason)
+
     if provider is not None:
         selection = getattr(provider, "selection", None)
         import cloud_policy
@@ -1720,9 +1729,10 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                     client_route="mcs.patient_context", retry_s=_FORMAT_PROBE_RETRY_S,
                     timeout=10, deadline=deadline, slot=local_llm.request_slot(),
                     error_out=probe_err, verify=lambda text: loads_dict(text) is not None, clock=patient_context_refresh_state.time.monotonic)
+            prior_send = bool(probe_err.get("sent"))
             if probe is None:
                 kind = probe_err.get("kind")
-                raise patient_context_refresh_state.Deferred(
+                raise _defer_before_send(
                     "patient_context_turn_busy" if kind == "busy" else
                     "patient_context_endpoint_unavailable" if probe_err.get("status") == 503 else
                     "patient_context_endpoint_unsent")
@@ -1752,6 +1762,9 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
                 on_downgrade=_format_downgraded)
         response = result.response
         fmt = result.format
+        # A downgrade requires an HTTP response. A sender invocation alone
+        # could instead have been refused before transmission.
+        prior_send = prior_send or result.downgrades > 0
     if call_metrics is not None and isinstance(response, dict):
         usage = response.get("usage") if isinstance(response.get("usage"), dict) else {}
         row = {"seconds": round(max(0.0, patient_context_refresh_state.time.monotonic() - started), 3),
@@ -1764,12 +1777,9 @@ def _ask(cfg, payload, deadline, admit, *, provider=None, evidence_out=None, loc
             row["output_tokens"] = output_tokens
         call_metrics.append(row)
     if response and response.get("admission"):
-        raise patient_context_refresh_state.Deferred("patient_context_admission_deferred")
+        raise _defer_before_send("patient_context_admission_deferred")
     if provider is None and response is None and err.get("kind") in ("busy", "unreachable", "not_sent"):
-        # nothing reached the model (lane 2 held the GPU turn, connection
-        # refused, request never sent): like extraction/semantic, a hold
-        # without charging the patient an attempt
-        raise patient_context_refresh_state.Deferred(
+        raise _defer_before_send(
             "patient_context_turn_busy" if err.get("kind") == "busy" else "patient_context_endpoint_unsent")
     if provider is None and response and response.get("status") == 503:
         # still loading the model: the call did no work, same no-charge hold
