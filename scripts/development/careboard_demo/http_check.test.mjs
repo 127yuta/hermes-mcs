@@ -3,7 +3,7 @@ import {execFile} from "node:child_process";
 import test from "node:test";
 import {fileURLToPath} from "node:url";
 import {check, exitCode} from "./http_check.mjs";
-import {fromFiles} from "./site.mjs";
+import {fromFiles, withStyle} from "./site.mjs";
 import {release} from "./site_fixture.test.mjs";
 import {startServer} from "./site_server.mjs";
 
@@ -46,6 +46,7 @@ test("each wrong answer has its own code", async t => {
   for (const [match, change, expected] of [
     [/\/seed\//, reply => answer({...reply, body: Buffer.from("other")}), ["content"]],
     [/\.wasm$/, set("content-type", "text/plain"), ["type"]],
+    [/\.sqlite\.gz$/, set("content-encoding", "gzip"), ["content_encoding"]],
     [/\/worker\//, set("content-security-policy", "frame-ancestors 'none'"), ["content_security_policy"]],
     [/\/map\//, set("cache-control", "public, max-age=0"), ["cache_control"]],
     [/version\.json$/, set("cache-control", "public, max-age=31536000, immutable"), ["cache_control"]],
@@ -111,4 +112,22 @@ test("bad CLI arguments exit with code 2 rather than undecided", async () => {
   ]) {
     assert.equal((await run(...args)).code, 2, args.join(" "));
   }
+});
+
+test("after switching releases, old validators get 200 on changed entries and 304 on unchanged assets", async t => {
+  const before = fromFiles(release()), after = withStyle(before);
+  const server = await startServer(before);
+  t.after(() => server.close());
+  const firstPage = await fetch(server.home);
+  const mapPath = [...before.assets.keys()].find(path => path.endsWith(".sqlite.gz"));
+  const firstMap = await fetch(server.home + mapPath);
+
+  server.switchTo(after);
+  const updatedPage = await fetch(server.home, {headers: {"If-None-Match": firstPage.headers.get("etag")}});
+  assert.equal(updatedPage.status, 200);
+  const keptMap = await fetch(server.home + mapPath, {headers: {"If-None-Match": firstMap.headers.get("etag")}});
+  assert.equal(keptMap.status, 304);
+
+  const result = await check(server.home, {site: after});
+  assert.deepEqual([result.state, result.failures], ["passed", []]);
 });
