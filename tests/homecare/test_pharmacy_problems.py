@@ -164,6 +164,11 @@ def test_problem_correction_and_unlink_are_atomic_in_either_order(world, first):
     assert w.read(id=ident)["items"] == []
     linked = w.write("link", created, relation="action", source=source)
     row, = w.read(id=ident)["items"]
+    event = w.db.execute("SELECT kind,entity_id,before_json,after_json FROM audit_events "
+                         "ORDER BY event_id DESC LIMIT 1").fetchone()
+    assert (event["kind"], event["entity_id"]) == ("pharmacy.problem.link", ident)
+    assert json.loads(event["before_json"])["link"] is None
+    assert json.loads(event["after_json"])["link"]["link_id"] == row["link_id"]
     commands = {"update": dict(values=dict(w.values, assessment="訂正済み")),
                 "unlink": dict(link_id=row["link_id"], expected_link_version=row["version"])}
     second = "update" if first == "unlink" else "unlink"
@@ -191,6 +196,11 @@ def test_problem_correction_and_unlink_are_atomic_in_either_order(world, first):
     assert bool(detail["items"]) == (first == "update")
     assert len(committed["audit_events"]) == len(initial["audit_events"]) + 1
     assert w.db.execute("SELECT kind FROM audit_events ORDER BY event_id DESC LIMIT 1").fetchone()[0] == "pharmacy.problem." + first
+    if first == "unlink":
+        event = w.db.execute("SELECT before_json,after_json FROM audit_events WHERE kind='pharmacy.problem.unlink' "
+                             "AND entity_id=?", (ident,)).fetchone()
+        assert json.loads(event["before_json"])["link"]["removed_at"] is None
+        assert json.loads(event["after_json"])["link"]["removed_by"] == w.actor
 
 
 def test_shared_visit_reference_closed_history_and_read_only_plan(world):
