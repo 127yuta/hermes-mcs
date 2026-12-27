@@ -3,5 +3,9 @@
   "title": "電話の用件を開くときに職員の利用状態を再確認",
   "summary": "利用できなくなった職員を選んだまま、相手ごとの用件やその詳細を読み直せないようにしました。",
   "upgrade": "追加の設定は不要です。",
+  "details": [
+    "相手を選んだときや「最終連絡と根拠」を開いたときに、選択中の職員が有効かどうかを確かめます。",
+    "サインイン中は本人と異なる職員の指定を受け付けません。"
+  ],
   "refs": ["mcs/homecare/core/homecare_contact_topics.py", "mcs/views/local_chat/contact_topics.js"]
 }
