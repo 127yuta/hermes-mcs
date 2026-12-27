@@ -281,10 +281,11 @@ function bindEditorDraft(form, identity, permitted = () => true) {
       return now.length === fields.length && fields.every((f, i) => now[i] === f) &&
         signature === JSON.stringify(now.map(draftFieldSignature));
     };
+    const audience = /^(message|task)/.test(identity[0]) ? {audience: true} : {};
     const request = async body => {
       const id = await key;
       if (!sameOwner()) throw new Error();
-      const result = await csrfPost("api/hc/editor-draft", {...body, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
+      const result = await csrfPost("api/hc/editor-draft", {...body, ...audience, actor, key: id, write_level: level}, csrf, {signal: globalThis.AbortSignal?.timeout?.(10000)});
       if (!result.ok) throw Object.assign(new Error(), {status: result.status});
       return result.data;
     };
@@ -360,7 +361,15 @@ function bindEditorDraft(form, identity, permitted = () => true) {
   listen("focusout", () => {if (!composing) active?.stream.flush();});
   editorDrafts.set(form, {async retire() {
     if (composing || applying) return false;
-    return !active || active.stream.retire();
+    const editor = active;
+    if (!editor) return true;
+    const retired = await editor.stream.retire();
+    if (editor !== active) return false;
+    if (!editor.sameOwner()) {
+      display("担当や表示範囲が変わったため一時保存を止めました。");
+      return false;
+    }
+    return retired;
   }, clear() {
     if (!active) return;
     clearing = active.stream.clear();

@@ -70,6 +70,17 @@ class Drafts(unittest.TestCase):
         self.handler._cookie_header.return_value = f"{hc.SESSION_COOKIE}={cookie}"
         return cookie
 
+    def test_staff_replacement_invalidates_communication_only(self):
+        normal = self.save()
+        saved = self.save(audience=True)
+        self.db.execute("UPDATE staff SET active=0 WHERE staff_id=?", (self.other,))
+        self.db.execute("INSERT INTO staff(name,created_at,updated_at) VALUES('合成 乙',2,2)")
+        self.call("read", saved["version"], audience=True, status=409)
+        self.call("drop", saved["version"], audience=True, status=409)
+        self.assertIsNone(self.call(audience=True)["value"])
+        self.assertEqual(self.call()["version"], normal["version"])
+        self.call(audience=1, status=400)
+
     def test_same_retry_only_and_no_late_resurrection(self):
         before = list(self.db.iterdump())
         first = self.call()

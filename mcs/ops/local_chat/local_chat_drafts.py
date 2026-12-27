@@ -124,7 +124,7 @@ class Store:
 STORE = Store()
 
 
-def _identity(handler, db, actor, write_level):
+def _identity(handler, db, actor, write_level, audience):
     """Recheck authorization after reading the body, without opening any writable connection."""
     server = handler.server
     staff = db.execute("SELECT version,admin FROM staff WHERE staff_id=? AND active=1", (actor,)).fetchone()
@@ -163,19 +163,23 @@ def _identity(handler, db, actor, write_level):
     review = db.execute("SELECT max(event_id) FROM audit_events INDEXED BY audit_events_kind_entity "
                         "WHERE kind='import.mcs_channel.review'").fetchone()[0]
     allowed = None if server.allowed is None else sorted(server.allowed)
+    # Only messages and tasks resolve names against the active directory. Keep the snapshot
+    # server-side so a stale browser cannot restore a draft to a namesake after a staff change.
+    directory = [tuple(row) for row in db.execute(
+        "SELECT staff_id,name FROM staff WHERE active=1 ORDER BY staff_id")] if audience else None
     # The resident CSRF secret may survive a relaunch. ChatServer.token never does.
     return payload_hash([server.token, session, actor, tuple(staff), homecare_records.qualifications(db, actor),
-                         assignments, links, review, allowed])
+                         assignments, links, review, allowed, directory])
 
 
-def _scope(handler, actor, write_level):
+def _scope(handler, actor, write_level, audience):
     server = handler.server
     if server.homecare is None or server.read_only:
         raise PermissionError
     path = Path(server.homecare)
     before = path.stat()
     with hc.directory_snapshot(path) as db:
-        identity = _identity(handler, db, actor, write_level)
+        identity = _identity(handler, db, actor, write_level, audience)
     after = path.stat()
     if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino):
         raise _Conflict
@@ -188,7 +192,12 @@ def handle(handler, body):
         return handler._error(400, "bad_request")
     op, actor, key, version = (body.get(field) for field in ("op", "actor", "key", "version"))
     write_level = body.get("write_level")
+    audience = "audience" in body
+    if audience and body["audience"] is not True:
+        return handler._error(400, "bad_request")
     fields = {"op", "actor", "key", "version", "write_level"}
+    if audience:
+        fields.add("audience")
     if op == "save":
         fields.add("value")
     if (op not in ("read", "save", "drop") or body.keys() != fields or not positive(actor)
@@ -207,9 +216,9 @@ def handle(handler, body):
         except (ValueError, RecursionError):
             return handler._error(400, "bad_request")
     try:
-        scope = _scope(handler, actor, write_level)
+        scope = _scope(handler, actor, write_level, audience)
         result = STORE.apply(actor, scope, key, op, version, value)
-        if op == "read" and result["value"] is not None and scope != _scope(handler, actor, write_level):
+        if op == "read" and result["value"] is not None and scope != _scope(handler, actor, write_level, audience):
             raise _Conflict
     except _Conflict:
         return handler._error(409, "version_conflict")

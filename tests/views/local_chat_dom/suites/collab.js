@@ -472,6 +472,108 @@ async function checkCollabWriteSafety(run) {
     sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-" + String(++keyCounter).padStart(12, "0")};
     run(`hc.meta = {...(hc.meta || {}), request_key_ops: ["message.create", "task.comment", "task.create"]}`);
 
+    // A restored @name cannot silently follow a replacement. A post must wait for its draft to retire.
+    {
+      const {bindEditorDraft, retireEditorDraft, hcPost} = sandbox;
+      const staff = run("hc.staff"), bindings = [], posted = [];
+      let release;
+      sandbox.bindEditorDraft = (form, key, permitted) => {
+        form.dataset.draftBound = "true";
+        bindings.push({key, permitted});
+      };
+      sandbox.retireEditorDraft = form => new Promise(resolve => {
+        release = ok => {
+          if (ok) delete form.dataset.draftBound;
+          resolve(ok);
+        };
+      });
+      sandbox.hcPost = async (op, data) => {
+        posted.push(data);
+        throw Object.assign(new Error(), {code: "outcome_unknown"});
+      };
+      try {
+        run('hc.staff = [...hc.staff, {staff_id: 711, name: "合成係", active: true}]');
+        const composer = run("buildComposer")("message", {});
+        host.append(composer);
+        composer.open = true;
+        const body = composer.querySelector('[name="body"]');
+        const channel = composer.querySelector('[name="channel"]');
+        channel.value = "direct";
+        channel.onchange();
+        body.value = "@合成係 合成の連絡";
+        body.listeners.input({});
+        const submit = () => composer.querySelector("form").onsubmit({preventDefault() {}});
+        const bound = bindings.at(-1);
+        assert.equal(bound.permitted(), true);
+        run("hc.staff.at(-1).staff_id = 712");
+        assert.equal(bound.permitted(), false);
+        const other = run("buildComposer")("message", {});
+        assert.notEqual(JSON.stringify(bindings.at(-1).key), JSON.stringify(bound.key));
+        other.remove();
+        run("hc.staff.at(-1).staff_id = 711");
+        const failed = submit();
+        release(false);
+        await failed;
+        assert.equal(posted.length, 0);
+        assert.match(content(composer), /送信していません/);
+        assert.equal(body.value, "@合成係 合成の連絡");
+        const changed = submit();
+        body.value += "追記";
+        body.listeners.input({});
+        release(true);
+        await changed;
+        assert.equal(posted.length, 0);
+        const uncertain = submit();
+        assert.equal(posted.length, 0);
+        release(true);
+        await uncertain;
+        assert.equal(posted.length, 1);
+        const before = bindings.length;
+        body.value += "続き";
+        body.listeners.input({});
+        assert.equal(bindings.length, before, "an unknown result must not restart recovery without its key");
+        await composer.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送").onclick();
+        assert.equal(posted.length, 2);
+        assert.ok(posted[0].request_key);
+        assert.deepEqual(posted[1], posted[0]);
+        composer.remove();
+
+        // A changed patient or an unconfirmed drop must also stop replies and task notes.
+        for (const kind of ["message", "task"]) {
+          const form = document.createElement("form"), input = document.createElement("textarea");
+          const submit = document.createElement("button"), retry = document.createElement("button");
+          form.append(input, submit, retry);
+          host.append(form);
+          const parent = {[kind + "_id"]: 871, version: 1};
+          run("bindCollabReply")({form, input, submit, retry, kind, parent, onSaved() {}});
+          input.value = "合成の追記";
+          const send = () => form.onsubmit({preventDefault() {}});
+          const rejected = send();
+          release(false);
+          await rejected;
+          assert.equal(posted.length, 2);
+          assert.equal(input.value, "合成の追記");
+          assert.equal(submit.disabled, false);
+          const patient = run("hc.patient");
+          try {
+            const switching = send();
+            run("hc.patient = 7001");
+            release(true);
+            await switching;
+            assert.equal(posted.length, 2);
+            assert.equal(submit.disabled, false);
+          } finally {
+            run("hc").patient = patient;
+            form.remove();
+          }
+        }
+      } finally {
+        Object.assign(sandbox, {bindEditorDraft, retireEditorDraft, hcPost});
+        run("hc").staff = staff;
+        run("pageDrafts.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
+      }
+    }
+
     // A confirmed retry sends the original exactly once and preserves a subsequent edit.
     {
       const composer = run("buildComposer")("message", {});

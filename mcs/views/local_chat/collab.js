@@ -730,6 +730,38 @@ function collabRecordLinks(item) {
   return controls;
 }
 
+// The server resolves @names against active staff. A replacement with the same name is a different audience.
+// The directory is part of the local key digest only. It never travels with the draft or the post.
+function collabDraftAudience() {
+  const directory = new Map(activeStaffOptions().map(row => [row.staff_id, row.name.trim()]));
+  const seen = [...directory].sort(([a], [b]) => a - b);
+  function current() {
+    let count = 0;
+    for (const row of hc.staff || []) {
+      if (!row.active) continue;
+      if (directory.get(row.staff_id) !== row.name.trim()) return false;
+      count++;
+    }
+    return count === directory.size;
+  }
+  function bind(form, identity) {
+    bindEditorDraft(form, [...identity, seen], current);
+  }
+  function checkTarget(unchanged) {
+    const allowed = careScopeGuard(), patient = hc.patient;
+    return retired => {
+      if (!retired) {
+        return "一時保存の終了を確認できないため、送信していません。入力を残したまま、下書きの状態を確認してください。";
+      }
+      if (!allowed() || patient !== hc.patient || !current() || !unchanged()) {
+        return "入力内容または宛先が変わったため、送信していません。内容と宛先を確認してください。";
+      }
+      return "";
+    };
+  }
+  return {bind, checkTarget};
+}
+
 function collabDraftTarget(row) {
   return [row.patient_id, row.project_id, row.mcs_message_id, row.visit_id, row.source_message_id];
 }
@@ -740,7 +772,8 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
   const id = kind === "task" ? parent.task_id : parent.message_id;
   const task = kind === "task", op = task ? "task.comment" : "message.create";
   const reset = guardForm(form, task ? "タスクの経過メモ" : "メッセージの返信");
-  bindEditorDraft(form, [task ? "taskCommentNew" : "messageReplyNew", id, parent.version, ...collabDraftTarget(parent)]);
+  const audience = collabDraftAudience();
+  let bound = false;
   const actor = hc.actor, pending = collabState.pendingReplies, slot = actor + "/" + kind + "/" + id;
   const current = () => hc.actor === actor && !closingSession && form.isConnected;
   const review = el("button", "記録を再読み込み", "button", {type: "button", onclick: () => {
@@ -762,6 +795,10 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
     if (sent && input.value.trim() === sent) {
       input.value = "";
       reset();
+    }
+    if (!bound && !pending.has(slot)) {
+      audience.bind(form, [task ? "taskCommentNew" : "messageReplyNew", id, parent.version, ...collabDraftTarget(parent)]);
+      bound = true;
     }
     status.textContent = notice || "";
     sync();
@@ -785,6 +822,19 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
     status.textContent = "";
     setButtonBusy(submit, true, task ? "追加中…" : "送信中…");
     sync();
+    if (!retrying && form.dataset.draftBound) {
+      const check = audience.checkTarget(() => current() && input.value.trim() === text);
+      const retired = await retireEditorDraft(form).catch(() => false);
+      if (retired) bound = false;
+      if (pending.get(slot) !== attempt) return;
+      const problem = check(retired);
+      if (problem) {
+        pending.delete(slot);
+        setButtonBusy(submit, false);
+        attempt.finish(null, problem);
+        return;
+      }
+    }
     try {
       await hcPost(op, body, {quiet: true});
     } catch (err) {
@@ -1112,7 +1162,7 @@ function buildMessageCard(msg, handlers) {
         });
         editForm.append(tIn, attachMentionAutocomplete(bIn), el("div", null, "card-actions", saveBtn, cancelBtn));
         const resetEdit = guardForm(editForm, "メッセージの編集");
-        bindEditorDraft(editForm, ["messageEdit", msg.message_id, msg.version, ...collabDraftTarget(msg)]);
+        collabDraftAudience().bind(editForm, ["messageEdit", msg.message_id, msg.version, ...collabDraftTarget(msg)]);
         bindCtrlEnterSubmit(bIn, editForm);
         editForm.onsubmit = ev => {
           ev.preventDefault();
@@ -1168,7 +1218,7 @@ function buildMessageCard(msg, handlers) {
           });
           rf.append(attachMentionAutocomplete(rb, participants), el("div", null, "card-actions", rs, rc));
           const resetRepEdit = guardForm(rf, "返信の編集");
-          bindEditorDraft(rf, ["messageReplyEdit", msg.message_id, msg.version, rep.message_id, rep.version,
+          collabDraftAudience().bind(rf, ["messageReplyEdit", msg.message_id, msg.version, rep.message_id, rep.version,
             ...collabDraftTarget(msg)]);
           bindCtrlEnterSubmit(rb, rf);
           rf.onsubmit = ev => {
@@ -1512,7 +1562,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
   resetEdit = guardForm(editForm, "タスクの編集");
-  bindEditorDraft(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
+  collabDraftAudience().bind(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
   bindCtrlEnterSubmit(detailIn, editForm);
 
   editForm.onsubmit = async ev => {

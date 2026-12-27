@@ -534,16 +534,17 @@ function buildComposer(kind, {onCreated, preset = null}) {
   let dueRead = null, reviewingDue = false;
   const raw = () => ({...editor.read(), patientId: patient?.value || null});
   // A restored message never picks its audience. Select the same patient and recipients first.
+  const audience = collabDraftAudience();
   let boundTarget;
   function bindComposer() {
-    if (patient?.value && !patient.ready) return;
+    if (draft.pending || draft.uncertain || draft.expired || (patient?.value && !patient.ready)) return;
     const target = [task ? "taskNew" : "messageNew", quick, preset?.patientId || patient?.value || null,
       preset?.projectId, preset?.mcsMessageId, preset?.visitId, preset?.sourceMessageId,
       task ? draft.assignee : draft.channel, draft.mentions];
     const key = JSON.stringify(target);
     if (key === boundTarget) return;
     boundTarget = key;
-    bindEditorDraft(form, target);
+    audience.bind(form, target);
   }
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const dirty = () => Boolean(draft.expired) || draft.dueState === "manual" ||
@@ -610,6 +611,18 @@ function buildComposer(kind, {onCreated, preset = null}) {
   discard.onclick = discardChanges;
 
   async function send(current, values, reuseKey = null) {
+    // Only the original request key can settle a lost response. Retire its recoverable copy before posting.
+    if (!reuseKey && form.dataset.draftBound) {
+      const check = audience.checkTarget(() => active() && notifEnabled() && same(current, raw()));
+      const retired = await retireEditorDraft(form).catch(() => false);
+      if (retired) boundTarget = null;
+      const problem = check(retired);
+      if (problem) {
+        draft.pending = null;
+        draft.error = problem;
+        return {saved: false};
+      }
+    }
     const startedAt = Date.now();
     const op = kind + ".create";
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
@@ -625,7 +638,6 @@ function buildComposer(kind, {onCreated, preset = null}) {
       if (edited && !reuseKey) {
         for (const key of editor.text) if (draft[key] === current[key]) draft[key] = "";
       } else if (!edited) {
-        clearEditorDraft(form);
         Object.assign(initial, task ? freshTaskDraft() : freshMessageDraft());
         Object.assign(draft, initial);
         dueRead = null;
