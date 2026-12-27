@@ -622,7 +622,7 @@ async function checkStaySuggestions() {
 }
 async function checkParticipationCard() {
   const run = code => vm.runInContext(code, sandbox), panel = document.getElementById("panel-view");
-  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; hc.patientView = "unified"; hc.patient = null');
+  run('hc.enabled = true; hc.scope = "all"; hc.scopeResolved = null; hc.mode = "patients"; preparePatientScreen({})');
   const prior = sandbox.api;
   sandbox.api = async kind => {
     if (kind === "hc/participation") return {
