@@ -29,25 +29,54 @@ function hearingSelection(src, start, end, prior, operation, remove) {
   if (operation === "supersedes") spec.push(["reason", "訂正理由（必須）"]);
   const defaults = operation === "supersedes" ? {...prior, reason: ""} :
     {kind: "statement", speaker: "unknown", subject: "unknown", certainty: "unknown"};
-  const fields = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
-  const uses = el("fieldset", null, "hc-checks hc-field", el("legend", "使える範囲（選ばなければ記録の閲覧のみ）"));
+  const controls = Object.fromEntries(spec.map(s => [s[0], rxPaperField(s, defaults[s[0]])]));
+  const pair = (...keys) => el("div", null, "work-fields", keys.map(k => controls[k]));
+  const people = pair("speaker", "subject");
+  const aliases = el("details", null, "hc-details hearing-names", el("summary", "続柄・呼び名を補う（任意）"),
+    pair("speaker_name", "subject_name"));
+  const showNames = () => {
+    aliases.open = ["speaker", "subject"].some(k => controls[k + "_name"].querySelector("input").value ||
+      ["family", "other", "staff"].includes(controls[k].querySelector("select").value));
+  };
+  showNames();
+  for (const input of people.querySelectorAll("select")) input.addEventListener("input", showNames);
+  const fields = el("div", null, "hearing-fields", people, aliases, pair("kind", "certainty"),
+    controls.observed_on, el("strong", "この情報が当てはまる期間", "hearing-title"), pair("starts_on", "ends_on"));
+  if (controls.reason) fields.append(controls.reason);
+  const uses = el("fieldset", null, "hearing-uses", el("legend", "利用を許可する範囲"),
+    el("p", "選ばなければ閲覧のみです。ここで保存しても、書類への転記や送信は行いません。", "hc-quiet"));
+  const groups = [
+    ["記録と支援", ["record", "profile", "carryover", "schedule", "dispensing"]],
+    ["計画書と宛先別の報告", ["plan", "doctor", "care_manager"]],
+    ["事業所内での自動整理", ["organize"]]
+  ];
   const correcting = operation === "supersedes";
   const previous = correcting && !prior.stale ? prior.purposes : null;
   const unchanged = previous && hearingSame(prior, src) && start === prior.start && end === prior.end;
   const names = keys => keys.map(key => HEARING_USES[key]).join("、") || "閲覧のみ";
   const checks = [];
-  for (const [key, text] of Object.entries(HEARING_USES)) {
-    if (!clinical && ["doctor", "care_manager", "plan", "organize"].includes(key)) continue;
-    const checkbox = el("input", null, "", {type: "checkbox", name: "purpose", value: key});
-    checkbox.checked = Boolean(unchanged && previous.includes(key));
-    checks.push(checkbox);
-    uses.append(el("label", null, "", checkbox, el("span", text)));
+  const scope = el("p", "", "hearing-scope", {role: "status", "aria-atomic": "true"});
+  const allowed = () => checks.filter(c => c.checked).map(c => c.value);
+  const updateScope = () => {scope.textContent = "保存後の利用範囲　" + names(allowed());};
+  for (const [title, keys] of clinical ? groups : groups.slice(0, 1)) {
+    const group = el("fieldset", null, "hc-checks", el("legend", title));
+    uses.append(group);
+    for (const key of keys) {
+      const checkbox = el("input", null, "", {type: "checkbox", name: "purpose", value: key});
+      checkbox.checked = Boolean(unchanged && previous.includes(key));
+      checkbox.addEventListener("change", updateScope);
+      checks.push(checkbox);
+      group.append(el("label", null, "", checkbox, el("span", HEARING_USES[key])));
+    }
   }
+  updateScope();
+  uses.append(scope);
   if (correcting) {
     const before = el("p", previous ? "訂正前の使い道　" + names(previous) : "訂正前の使い道を照合できません。", "hc-quiet");
     const notice = el("p", "", "hc-caution", {role: "status"});
     const reset = () => {
       for (const input of checks) input.checked = false;
+      updateScope();
       notice.textContent = "訂正後に使える範囲を選び直してください。選ばずに保存すると閲覧のみになります。";
     };
     if (!unchanged) reset();
@@ -60,7 +89,7 @@ function hearingSelection(src, start, end, prior, operation, remove) {
   selected.append(el("legend", title + " ・ " + src.label), el("p", quote, "hc-memo-old"), fields, uses,
     hearingButton("選択を外す", () => remove(selected)));
   selected.values = () => ({...Object.fromEntries(HEARING_ORIGIN.map(k => [k, src[k]])), start, end,
-    ...formValues(fields, spec), purposes: checks.filter(c => c.checked).map(c => c.value),
+    ...formValues(fields, spec), purposes: allowed(),
     ...(operation ? {[operation]: prior.fact_id, expected_version: prior.version} : {})});
   selected.review = () => {
     const value = selected.values();
@@ -95,34 +124,48 @@ function hearingOrigin(src, choose) {
     notice.textContent = "";
     choose(src, start, end);
   });
-  const node = el("details", null, "hc-details hearing-source", el("summary", src.label + " ・ " + postTime(src.recorded_at)),
-    source, add, notice);
+  const node = el("details", null, "hc-details hearing-source", el("summary", src.label + " ・ " + postTime(src.recorded_at)));
   for (const [start, end] of src.ranges) node.append(hearingButton("この文を使う　" + hearingQuote(src, start, end),
     () => choose(src, start, end)));
+  const partial = el("details", null, "hc-details", el("summary", "原文から一部分を選ぶ"), source, add, notice);
+  partial.open = !src.ranges.length;
+  node.append(partial);
   return node;
 }
 
 function hearingWork(data, guard, refresh, invalidate) {
   const patient = data.patient_id, visit = data.visit;
-  const form = el("form", null, "visit-task-form"), options = el("div", null, "hearing-originals"),
+  const form = el("form", null, "visit-task-form hearing-work"), options = el("div", null, "hearing-originals"),
     selections = el("div", null, "hearing-selections"), existing = el("div");
   const status = el("p", "", "state-note", {role: "status", tabIndex: -1});
   const save = el("button", "使い道を保存", "button button-primary", {type: "submit", hidden: true});
   const chooseAgain = el("p", "", "hc-quiet", {role: "status"});
+  const resume = hearingButton("未保存の入力に戻る", () => {
+    if (guard() && !pending) focusChangedEditor(editingControls(form));
+  });
+  resume.hidden = true;
   let target = null, pending = false, uncertain = false;
   const cards = () => [...selections.children];
   const reasons = () => [...existing.querySelectorAll("input")].filter(input => input.value);
+  const resumeState = () => {
+    const editors = editingControls(form);
+    resume.hidden = !editors.length;
+    resume.textContent = uncertain || changedField.get(editors[0])?.getAttribute("role") === "status" ?
+      "保存結果の確認に戻る" : "未保存の入力に戻る";
+  };
   const dirty = (announce = true) => {
     const changed = Boolean(target || cards().length || pending || uncertain || reasons().length);
     save.hidden = !cards().length;
     trackEditor(form, changed, "記録の使い道");
     if (changed) {
       form.dataset.unsaved = "true";
-      changedField.set(form, selections.querySelector("select") || reasons()[0] || chooseAgain.querySelector("button") || status);
+      changedField.set(form, uncertain ? again : reasons()[0] || chooseAgain.querySelector("button") ||
+        selections.querySelector("select") || status);
     } else {
       delete form.dataset.unsaved;
       changedField.delete(form);
     }
+    resumeState();
     if (announce && !pending && !uncertain) status.textContent = changed ? "使い道は未保存です。" : "";
   };
   function choose(src, start, end) {
@@ -136,9 +179,12 @@ function hearingWork(data, guard, refresh, invalidate) {
     });
     selections.append(card);
     target = null;
+    for (const detail of options.querySelectorAll(".hearing-source")) detail.open = false;
     chooseAgain.replaceChildren();
     dirty();
-    card.querySelector("select").focus();
+    const first = card.querySelector("select");
+    first.focus();
+    changedField.set(form, first);
   }
   function change(row, op) {
     if (!guard() || pending || uncertain) return;
@@ -208,7 +254,16 @@ function hearingWork(data, guard, refresh, invalidate) {
     if (row && !reason.value.trim()) {status.textContent = "撤回理由を入力してください。"; reason.focus(); return;}
     if (!row && !cards().length) return;
     const facts = cards().map(c => c.values());
-    if (facts.some(f => f.supersedes && !f.reason.trim())) {status.textContent = "訂正理由を入力してください。"; return;}
+    for (const [i, fact] of facts.entries()) {
+      const missing = fact.supersedes && !fact.reason.trim();
+      if (missing || fact.starts_on && fact.ends_on && fact.ends_on < fact.starts_on) {
+        status.textContent = missing ? "訂正理由を入力してください。" : "適用終了日は開始日以降の日付を選んでください。";
+        const input = cards()[i].querySelector(missing ? '[name="reason"]' : '[name="ends_on"]');
+        changedField.set(form, input);
+        input.focus();
+        return;
+      }
+    }
     const review = row ? [["撤回する記録", row.quote || "記録 " + row.fact_id], ["理由", reason.value.trim()]] :
       cards().map(c => c.review());
     const label = row ? "使い道を撤回" : "使い道を保存";
@@ -242,14 +297,17 @@ function hearingWork(data, guard, refresh, invalidate) {
     const originals = data.sources.map(src => hearingOrigin(src, choose));
     options.append(chooseAgain, ...originals);
     if (originals.length === 1 && !activeRows.length) originals[0].open = true;
-    form.append(el("div", null, "hearing-compare", options, selections), save);
+    selections.addEventListener("input", event => {
+      if (!pending && !uncertain && selections.contains(event.target)) changedField.set(form, event.target);
+    });
+    form.append(resume, el("div", null, "hearing-compare", options, selections), save);
   }
   form.onsubmit = event => submit(event);
   form.append(status, existing);
   for (const row of data.items) {
     if (row.replaced_by || row.withdrawn) continue;
-    const node = el("details", null, "hc-details", el("summary", row.stale ? "記録 " + row.fact_id + " ・ 元の記録を再確認" :
-      hearingInfo(row)), el("p", row.stale ? "元の版を照合できません。使い道を選び直してください。" : row.quote, "hc-memo-old"));
+    const heading = el("span", row.stale ? "記録 " + row.fact_id + " ・ 元の記録を再確認" : hearingInfo(row));
+    const node = el("details", null, "hc-details", el("summary", null, "", heading), el("p", row.stale ? "元の版を照合できません。使い道を選び直してください。" : row.quote, "hc-memo-old"));
     node.dataset.hearingFact = String(row.fact_id);
     node.dataset.hearingVersion = String(row.version);
     if (!row.stale) node.append(el("p", row.purposes.map(k => HEARING_USES[k]).join("、") || "閲覧のみ", "hc-quiet"),
@@ -261,9 +319,17 @@ function hearingWork(data, guard, refresh, invalidate) {
       reason.addEventListener("input", () => dirty());
       const remove = el("details", null, "hc-details", el("summary", "撤回する"), el("label", "撤回理由", "hc-field", reason),
         hearingButton("使い道を撤回", event => submit(event, row, reason)));
-      if (canConfirmClinical() && !row.stale && row.purposes.some(p => p !== "organize")) node.append(hearingReuse({
-        patient, visit, fact: row, guard, invalidate, refresh, labels: HEARING_USES, button: hearingButton
-      }));
+      if (canConfirmClinical() && !row.stale && row.purposes.some(p => p !== "organize")) {
+        const marker = el("span", "", "hc-caution", {role: "status"});
+        heading.append(marker);
+        node.append(hearingReuse({
+          patient, visit, fact: row, guard, invalidate, refresh: () => refresh(row), labels: HEARING_USES, button: hearingButton,
+          onState: state => {
+            if (marker.textContent !== state) marker.textContent = state;
+            resumeState();
+          }
+        }));
+      }
       node.append(action(row, "使い道を訂正", "supersedes"));
       if (!row.stale) node.append(hearingButton("使う箇所を選び直す", () => change(row, "supersedes")),
         action(row, "追記する", "supplements"));
@@ -304,7 +370,7 @@ function hearingPanel(row, current) {
     const choices = el("details", null, "hc-details hearing-choices", el("summary", "記録の使い道"));
     let changed = false, addon;
     const invalidate = () => addon?.invalidateHearing?.();
-    const refresh = async () => {
+    const refresh = async fact => {
       if (!guard()) return;
       if (hasEditors(root)) {
         notice.replaceChildren("未保存の入力が残っています。", hearingButton("保存した内容を確認する", () =>
@@ -314,7 +380,13 @@ function hearingPanel(row, current) {
       await reload();
       if (panel.open && panel.isConnected) {
         const next = panel.querySelector(".hearing-choices");
-        if (next) {next.open = true; next.querySelector("summary").focus();}
+        if (!next) return;
+        next.open = true;
+        const saved = Number.isSafeInteger(fact?.fact_id) && next.querySelector(`[data-hearing-fact="${fact.fact_id}"]`);
+        if (saved && saved.dataset.hearingVersion === String(fact.version)) {
+          saved.open = true;
+          saved.querySelector("summary").focus();
+        } else next.querySelector("summary").focus();
       }
     };
     const memo = memoEditor(local, null, dirty => {
@@ -342,7 +414,14 @@ function hearingPanel(row, current) {
       addon = hearingOrganization(patient, row, guard, work.activeRows);
       choices.append(addon);
     }
-    root.append(memo, notice, choices);
+    if (latest) {
+      const editor = el("details", null, "hc-details hearing-memo", el("summary", "保存した訪問メモ"), memo);
+      editor.open = true;
+      choices.ontoggle = () => {
+        if (choices.open && !hasEditors(memo)) editor.open = false;
+      };
+      root.append(editor, notice, choices);
+    } else root.append(memo, notice, choices);
     return root;
   }, {current, className: "hc-details"});
   return panel;

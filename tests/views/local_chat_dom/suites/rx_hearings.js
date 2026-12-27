@@ -91,6 +91,8 @@ async function missingReply() {
     assert.match(content(panel), /保存結果が分かりません/);
     await form.onsubmit(event);
     assert.equal(h.posts.length, 1);
+    button(panel, "保存結果の確認に戻る").onclick();
+    assert.equal(document.activeElement, button(panel, "保存できたか確かめる"));
     await button(panel, "保存できたか確かめる").onclick();
     await settle();
     assert.equal(h.posts.length, 1);
@@ -124,6 +126,8 @@ async function memoChanged() {
     });
     const area = panel.querySelector(".hc-memo-text");
     change(area, "合成の訂正");
+    panel.querySelector(".hearing-choices").ontoggle();
+    assert.equal(panel.querySelector(".hearing-memo").open, true);
     const saving = button(panel, "メモを保存").onclick();
     change(area, "合成の訂正中の加筆");
     release();
@@ -184,5 +188,44 @@ async function correctionPurposes() {
   });
 }
 
-module.exports = [pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
+async function peopleScopeAndReturn() {
+  await withHearing(async ({h, panel, select, form}) => {
+    const choices = panel.querySelector(".hearing-choices");
+    choices.ontoggle();
+    assert.equal(panel.querySelector(".hearing-memo").open, false);
+    const card = select(2, 5);
+    const speaker = card.querySelector('[name="speaker"]'), subject = card.querySelector('[name="subject"]');
+    assert.equal(document.activeElement, speaker);
+    assert.equal(choices.querySelector(".hearing-source").open, false);
+    assert.match(content(card.querySelector(".hearing-scope")), /閲覧のみ/);
+    change(speaker, "patient");
+    change(subject, "patient");
+    const aliases = card.querySelector(".hearing-names");
+    assert.equal(aliases.open, false);
+    change(speaker, "family");
+    assert.equal(aliases.open, true);
+    change(card.querySelector('[name="speaker_name"]'), "母");
+    change(subject, "other");
+    change(subject, "patient");
+    assert.equal(card.values().speaker_name, "母");
+    assert.equal(card.values().subject_name, "");
+    const doctor = card.querySelectorAll('[name="purpose"]').find(i => i.value === "doctor");
+    doctor.checked = true;
+    doctor.dispatchEvent(new sandbox.Event("change", {bubbles: true}));
+    assert.match(content(card.querySelector(".hearing-scope")), /医師への報告/);
+    assert.doesNotMatch(content(card.querySelector(".hearing-scope")), /ケアマネ/);
+    const end = card.querySelector('[name="ends_on"]');
+    change(card.querySelector('[name="starts_on"]'), "2027-03-01");
+    change(end, "2027-02-01");
+    await form.onsubmit(event);
+    assert.equal(document.activeElement, end);
+    assert.match(content(form), /開始日以降/);
+    speaker.focus();
+    button(form, "未保存の入力に戻る").onclick();
+    assert.equal(document.activeElement, end);
+    assert.deepEqual([h.reads.length, h.posts.length], [1, 0]);
+  });
+}
+
+module.exports = [peopleScopeAndReturn, pickTwo, correctionPurposes, missingReply, retireHearing, memoChanged, foldedUncertainSave].map(test =>
   whenPharmacy(collected("聞き取りの部分選択・再確認 " + test.name, test)));
