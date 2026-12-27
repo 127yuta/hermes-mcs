@@ -861,6 +861,8 @@
     "noticeRow",
     "noticeTallies",
     "noticeToolbar",
+    "noticeWriteTurn",
+    "noticeWrites",
     "noticesCard",
     "outsideChannels",
     "outsideKind",
