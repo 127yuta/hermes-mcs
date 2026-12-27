@@ -61,24 +61,26 @@ def _read_local(path: str, limit: int) -> bytes:
     return raw
 
 
-def _scan_provider_names(data_fd, fixed_names):
-    """The final scan keeps a positive result but still checks for errors and overflow."""
+def _scan_provider_names(data_fd, fixed_names, *, stop_at_remnant):
+    """Keep a fixed name even if it disappears before stat. Preserve later scan errors."""
     present = False
     with os.scandir(data_fd) as entries:
         for index, entry in enumerate(entries):
             if index >= 100000:
                 raise ValueError("provider_artifact_scan_limit")
             name = entry.name
-            if name.startswith((".provider-settings-backup-", ".provider-settings-stage-")) or name in fixed_names:
-                if not fixed_names:
+            if name.startswith((".provider-settings-backup-", ".provider-settings-stage-")):
+                if stop_at_remnant:
                     return True
+                present = True
+            elif name in fixed_names:
                 present = True
     return present
 
 
-def _provider_artifact_present(data_fd):
-    """Find an existing migration remnant without reading its contents."""
-    return _scan_provider_names(data_fd, ())
+def _provider_artifact_present(data_fd, fixed_names=()):
+    """Stop at the first backup or stage entry as in the original migration probe."""
+    return _scan_provider_names(data_fd, fixed_names, stop_at_remnant=True)
 
 
 def _provider_fixed_present(fd, names):
@@ -168,7 +170,7 @@ def _check_provider_config(path, *, final, expected=...):
                 before = os.fstat(fd)
                 if retry_identity is not None and identity(before) != retry_identity:
                     raise ValueError("provider_settings_changed")
-                present = _provider_artifact_present(fd)
+                present = _provider_artifact_present(fd, fixed) if final else _provider_artifact_present(fd)
                 present = _provider_fixed_present(fd, fixed) or present
                 times_changed = check_directory(fd, before)
                 # Runtime writes move the directory times. Retry once, but
@@ -183,7 +185,7 @@ def _check_provider_config(path, *, final, expected=...):
                 # A rollback can remove all traces of a transient body or gap.
                 # We checked pending between samples. Check names again on this
                 # same fd, with pending before authority to catch a completed save.
-                present = _scan_provider_names(fd, fixed)
+                present = _scan_provider_names(fd, fixed, stop_at_remnant=False)
                 authority, pending, providers = fixed
                 present = _provider_fixed_present(fd, (pending, authority, providers)) or present
                 check_directory(fd, before)
