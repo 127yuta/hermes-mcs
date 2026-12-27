@@ -65,6 +65,52 @@ def test_day_has_two_background_slots_and_active_rt_allows_both(tmp_path, monkey
         assert {rt, bg1, bg2} == {0, 1, 2}
 
 
+@pytest.mark.parametrize("night,reserve,occupied", [
+    (False, False, (1, 2)), (True, False, (0, 1, 2)), (True, True, (0, 1)),
+])
+def test_full_slots_skip_broker_then_recheck_when_capacity_returns(
+        tmp_path, monkeypatch, night, reserve, occupied):
+    monkeypatch.setattr(schedule, "night", lambda: night)
+    events = []
+    clock = [1000.0]
+    with ExitStack() as holders:
+        for slot in occupied:
+            assert holders.enter_context(turn(tmp_path, preferred=slot)) == slot
+
+        def release(seconds):
+            events.append("wait")
+            clock[0] += seconds
+            holders.close()
+
+        def held():
+            events.append("broker")
+            return {1}  # An unconfirmed request still holds the preferred slot.
+
+        monkeypatch.setattr(schedule, "time", SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=release, time=lambda: 1000.0))
+        with schedule.turn(tmp_path, realtime=False, preferred=1, reserve_realtime=reserve,
+                           held_slots=held, deadline=1001.0) as selected:
+            assert selected == 2
+            assert events == ["wait", "broker"]
+
+
+def test_broker_wait_cannot_borrow_slot_zero_after_daybreak(tmp_path, monkeypatch):
+    monkeypatch.setattr(schedule, "night", lambda: True)
+    clock = [1000.0]
+
+    def held():
+        monkeypatch.setattr(schedule, "night", lambda: False)
+        return {1, 2}
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(schedule, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], sleep=sleep, time=lambda: 1000.0))
+    with schedule.turn(tmp_path, realtime=False, preferred=0, held_slots=held, deadline=1001.0) as slot:
+        assert slot is None
+
+
 def test_night_borrows_three_slots_and_waiting_rt_gets_next_free(tmp_path, monkeypatch):
     monkeypatch.setattr(schedule, "night", lambda: True)
     rt_started, release_rt, bg_started = threading.Event(), threading.Event(), threading.Event()
