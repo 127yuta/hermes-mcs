@@ -3182,6 +3182,74 @@ async function checkMoveWhileSwitchingStaff(visit) {
 }
 
 // Month reads have counts only. Details follow a day click, with no names or numeric staff IDs in the address.
+function checkScheduleRotation() {
+  const hc = vm.runInContext("hc", sandbox), page = hc.page, active = document.activeElement;
+  const area = new Element("div"), target = new Element("summary"), handlers = {}, controller = new AbortController();
+  area.className = "visit-wrap";
+  area.append(target);
+  hc.page = area;
+  const stubs = {innerWidth: 390, innerHeight: 844, scroller: () => area,
+    postStart: () => target.top - 48, getComputedStyle: () => ({scrollPaddingBottom: "10px"}),
+    addEventListener: (name, run, {signal}) => {
+      assert.equal(signal, controller.signal);
+      handlers[name] = run;
+      signal.addEventListener("abort", () => delete handlers[name]);
+    }};
+  const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+  Object.assign(sandbox, stubs);
+  const resize = (width, height) => {
+    sandbox.innerWidth = width;
+    area.clientHeight = sandbox.innerHeight = height;
+    handlers.resize();
+  };
+  const focus = () => {
+    target.focus();
+    handlers.focusin({target});
+  };
+  try {
+    const matches = target.matches.bind(target);
+    target.matches = selector => selector.includes(":focus-visible") || matches(selector);
+    target.getBoundingClientRect = () => ({height: 44, top: target.top, bottom: target.top + 44});
+    sandbox.watchScheduleRotation(controller.signal);
+    target.top = 400;
+    focus();
+    resize(390, 250);
+    assert.equal(area.scrollTop, 0, "a keyboard or address bar changing only height leaves the reader alone");
+    resize(640, 320);
+    assert.equal(area.scrollTop, 134);
+    assert.equal(document.activeElement, target);
+    target.top = 20;
+    resize(390, 844);
+    assert.equal(area.scrollTop, 106, "keep focus below the fixed heading");
+    target.top = 100;
+    resize(640, 320);
+    assert.equal(area.scrollTop, 106);
+    target.top = 940;
+    for (const name of ["wheel", "pointerdown", "touchstart", "compositionstart", "keydown"]) {
+      focus();
+      handlers[name]({key: "PageDown"});
+      resize(390, 844);
+      resize(640, 320);
+      assert.equal(area.scrollTop, 106, name);
+    }
+    focus();
+    new Element("input").focus();
+    resize(390, 844);
+    assert.equal(area.scrollTop, 106);
+    focus();
+    target.remove();
+    resize(640, 320);
+    assert.equal(area.scrollTop, 106);
+    controller.abort();
+    assert.deepEqual(Object.keys(handlers), []);
+  } finally {
+    controller.abort();
+    hc.page = page;
+    document.activeElement = active;
+    for (const [key, value] of Object.entries(saved)) if (value === undefined) delete sandbox[key]; else sandbox[key] = value;
+  }
+}
+
 async function checkVisitPeriods(visit) {
   const run = code => vm.runInContext(code, sandbox), home = run("hc"), page = () => home.page;
   const saved = {api: sandbox.api, reviewAction: sandbox.reviewAction, writeHashParams: sandbox.writeHashParams};
@@ -4715,6 +4783,7 @@ module.exports = [
   whenPharmacy(collected("checkSuggestionKeepsInputsWhileAway", checkSuggestionKeepsInputsWhileAway)),
   collected("checkPatientPickerFailure", checkPatientPickerFailure),
   whenPharmacy(collected("checkClaimHint", checkClaimHint)),
+  direct(checkScheduleRotation),
   direct(checkDayScheduleAndOutput),
   direct(checkDayAvailability),
   direct(checkConferenceFields),
