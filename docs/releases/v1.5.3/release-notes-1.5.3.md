@@ -78,6 +78,33 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### クラウド解析の待機中も設定の変更を確認
+
+- 対象を選んだときの設定や履歴と照合できない場合は、通常の待ち時間に戻します。最長5分の待ち時間には、待機中に設定や履歴を確認する時間も含めます。
+- 根拠: mcs/llm/cloud_backlog.py、mcs/llm/cloud_history_scope.py、mcs/extract/llm/extract_llm_selection.py、mcs/semantic/semantic_due_selection.py
+
+#### 投稿の確認記録を表示するときの照合を削減
+
+- 表示時刻以降に行われた確認のうち、指定した時点で撤回されていないものを先に調べます。複数の部屋にまたがる通知や、投稿が別の部屋に移った場合も、これまでと同じ表示記録を使います。
+- 根拠: mcs/views/confirmation_view.py、tests/views/test_confirmation_view.py
+
+#### 抽出の品質チェックで使うAIに合わせて停止を通知
+
+- 実行予定が15分以内で、今の抽出結果に未回答の質問がある品質チェックを停止の判定に含めます。
+- ローカル判定や回答の再利用では、外部Jevの停止を解除しません。外部Jevに戻したときは、復旧を確認できるまで停止理由を表示します。
+- 根拠: mcs/ingest/backlog_health.py、mcs/ingest/health_alert_text.py、mcs/semantic/semantic_qc.py
+
+#### Jevの支払いエラーをまちそいの管理者に通知
+
+- Jevの1日の利用上限と、旧形式の支払いエラーや利用上限の記録も引き続き判定します。
+- 根拠: mcs/ops/local_chat/local_chat_notifications.py
+
+#### 新着が続いても、保存できなかった添付資料を再び確認
+
+- 新着、優先する患者の資料、履歴を調べる順番や、1回に調べる件数の上限は変わりません。
+- 失敗後の待ち時間と再試行の上限、品質確認で解析を止める条件、クラウドへの送信条件、通知、既読化、承認条件、既定値は変わりません。
+- 根拠: mcs/extract/attachment_ocr.py、mcs/extract/attachment_inference.py
+
 #### 薬局を使っていない事業所のレポートと、無効にした職種の訪問の名前を直しました
 
 - 薬局の表が1つもない台帳では、事業所レポートに薬局の節を出しません。表の一部だけがないときは、これまでどおり「取得できない」と示します。
