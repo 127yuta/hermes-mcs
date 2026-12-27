@@ -1,6 +1,6 @@
 "use strict";
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {sandbox, content, settle, find} = require("../runtime");
+const {sandbox, content, settle, find, findAll} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
 const {rxWorkspaceHarness} = require("../rx_support");
 const run = code => vm.runInContext(code, sandbox);
@@ -23,6 +23,8 @@ async function daily() {
     const pick = find(panel, n => n.tagName === "select");
     pick.value = "lunch"; pick.onchange();
     assert.doesNotMatch(content(panel), /合成別薬/);
+    assert.deepEqual(findAll(panel, n => n.tagName === "dt").map(n => n.textContent).filter(
+      t => ["準備", "持参", "介助", "実際の使用"].includes(t)), ["準備", "持参", "介助", "実際の使用"]);
     assert.equal(h.reads.length, 1);
     find(panel, n => n.textContent === "翌日" && n.tagName === "button").onclick();
     await settle();

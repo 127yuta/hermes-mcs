@@ -20,6 +20,15 @@ async function living() {
     assert.match(content(panel), /昼食.*不定.*合成施設.*持参.*合成 一郎/);
     assert.match(content(panel), /担当未確認.*通常の分担.*通所休業（確定）/s);
     assert.match(content(panel), /この変更を取り消す/);
+    const morning = {...rule, scene: "breakfast", role: "check", rule_id: 6};
+    data.rules.push(morning, {...morning, role: "prepare", rule_id: 7});
+    h.answers[route] = params => ({...data, day: params.day || day, items: params.day ? [] : data.rules, exceptions: []});
+    const ordered = run("pharmacyLife")(1, () => true);
+    ordered.open = true; await ordered.ontoggle();
+    assert.deepEqual(findAll(ordered, n => n.tagName === "h4").map(n => n.textContent), ["朝食", "昼食"]);
+    assert.deepEqual(findAll(ordered, n => n.tagName === "strong").slice(0, 3).map(n => n.textContent),
+      ["準備　合成 一郎", "確認　合成 一郎", "持参　合成 一郎"]);
+    assert.match(content(ordered), /表示日（月）/);
     find(panel, n => n.textContent === "翌日" && n.tagName === "button").onclick();
     await settle();
     assert.equal(h.reads.at(-1)[1].day, "2026-12-22");

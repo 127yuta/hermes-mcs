@@ -1,9 +1,8 @@
 "use strict";
-const LIFE_ORDER = {waking: "起床", breakfast: "朝食", lunch: "昼食", daycare: "通所", dinner: "夕食",
-  bedtime: "就寝", other: "その他", prn: "頓用", unknown: "定時予定に置けない薬"};
+const LIFE_ORDER = {...LIFE_SCENES, prn: "頓用", unknown: "定時予定に置けない薬"};
 function lifeOrderBasis(patient, row, original, reload) {
   const label = ["処方 " + row.prescription_id, "第" + row.prescription_version + "版", row.position + "行目",
-    row.issued_on, row.institution].filter(Boolean).join(" ・ ");
+    row.issued_on && dayLabel(row.issued_on) + "発行", row.institution].filter(Boolean).join(" ・ ");
   return pharmacyEvidence(label, async () => {
     const {items} = await original("hc/pharmacy/prescriptions", {id: row.prescription_id});
     const rx = items?.[0];
@@ -12,30 +11,38 @@ function lifeOrderBasis(patient, row, original, reload) {
   }, reload);
 }
 function lifeOrder(row, patient, original, reload) {
-  return el("div", null, "hc-section-body", el("strong", row.drug_name),
-    row.drug_code ? el("p", "薬品コード " + row.drug_code, "hc-quiet") : null,
-    row.reason ? el("p", row.reason, "state-note") : null,
+  const period = row.start || row.end ? (row.start || "開始日不明") + " 〜 " + (row.end || "終了日不明") : "服用期間は未確認";
+  return el("div", null, "life-order",
+    el("div", null, "life-drug", el("strong", row.drug_name),
+      row.drug_code ? el("span", "薬品コード " + row.drug_code, "hc-quiet") : null),
     el("p", [row.usage, rxDose(row) || "量未確認"].filter(Boolean).join(" ・ ")),
-    el("p", (row.start || "開始日不明") + " 〜 " + (row.end || "終了日不明"), "hc-quiet"),
+    row.reason ? el("p", row.reason, "state-note") : null,
+    row.reason === "開始日不明" && !row.end ? null : el("p", period, "hc-quiet"),
     lifeOrderBasis(patient, row, original, reload));
 }
 function lifeScene(data, scene, original, reload, valid, saved) {
-  const place = el("div", null, "hc-section-body", el("strong", "生活と分担"));
-  const orders = el("div", null, "hc-section-body", el("strong", scene === "unknown" || scene === "prn" ? "処方" : "処方上の予定"));
+  const place = el("div", null, "life-place-column", el("h5", "生活と分担"));
+  const orders = el("div", null, "life-orders", el("h5", scene === "unknown" || scene === "prn" ? "処方" : "処方上の予定"));
   const rules = data.rules.filter(r => r.scene === scene), rows = data.items.filter(r => r.scene === scene);
   if (!rules.length) place.append(el("p", "時刻・担当未確認", "hc-quiet"));
-  for (const rule of rules) {
-    place.append(el("p", lifeTitle(rule)), lifeBasis(rule));
-    if (rule.unconfirmed) place.append(el("p", "時刻・担当を確認してください。", "state-note"));
+  const shown = new Set();
+  place.append(...lifeAssignments(rules, (line, rule) => {
+    for (const change of rule.exceptions || []) {
+      line.append(lifeChangeBasis(change));
+      shown.add(change.exception_id);
+    }
+  }));
+  for (const change of data.exceptions.filter(c => c.scene === scene && !shown.has(c.exception_id))) {
+    if (change.day !== data.day) place.append(el("p", "前日から続く変更", "state-note"));
+    place.append(lifeChangeBasis(change));
   }
-  for (const change of data.exceptions.filter(c => c.scene === scene)) place.append(lifeChangeBasis(change));
   if (!rows.length) orders.append(el("p", "対応する処方を確認できません。", "hc-quiet"));
   for (const row of rows) {
     const order = lifeOrder(row, data.patient_id, original, reload);
     order.append(lifeProgress(data, row, valid, saved));
     orders.append(order);
   }
-  return el("section", null, "hc-section-body", el("h4", LIFE_ORDER[scene]), el("div", null, "period-fields", place, orders));
+  return el("section", null, "life-scene", el("h4", LIFE_ORDER[scene]), el("div", null, "life-compare", place, orders));
 }
 function pharmacyLifeTimeline(patient, current, options = {}) {
   let day = options.day, scene = "", saved = false;
@@ -43,11 +50,17 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
     const data = await original("hc/pharmacy/life-timeline", day ? {day} : {});
     if (data.patient_id !== patient || day && data.day !== day || data.items.some(r => r.day !== data.day)) throw new Error();
     day = data.day;
-    const list = el("div", null, "previsit-lines");
+    const list = el("div", null, "life-panel");
     const pick = field(["scene", "場面", "select", {"": "すべての場面", ...LIFE_ORDER}], scene, "timeline");
     const input = pick.querySelector("select"), body = el("div", null, "previsit-lines");
-    const move = value => {day = value; summary.focus(); reload();};
-    const refresh = () => {saved = true; summary.focus(); return reload();};
+    const notice = el("p", "", "state-note", {role: "status"});
+    const blocked = () => {
+      if (!valid()) return true;
+      notice.textContent = hasEditors(list) ? "記録を保存するか、入力を取り消してから表示を切り替えてください。" : "";
+      return Boolean(notice.textContent);
+    };
+    const move = value => {if (!blocked()) {day = value; summary.focus(); reload();}};
+    const refresh = () => {if (!valid()) return; saved = true; summary.focus(); return reload();};
     const show = () => {
       const scenes = scene ? [scene] : Object.keys(LIFE_ORDER).filter(key =>
         [data.items, data.rules, data.exceptions].some(rows => rows.some(row => row.scene === key)));
@@ -55,7 +68,7 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
       if (!scenes.length) body.append(el("p", "この日に対応する分担・処方は見つかりません。", "hc-quiet"));
     };
     input.onchange = () => {
-      if (!valid() || hasEditors(list)) {input.value = scene; return;}
+      if (blocked()) {input.value = scene; return;}
       scene = input.value;
       show();
     };
@@ -65,7 +78,8 @@ function pharmacyLifeTimeline(patient, current, options = {}) {
       saved = false;
     }
     const update = el("button", "この日の記録を再読込", "text-button", {type: "button", onclick: () => move(day)});
-    list.append(lifeDayControl(day, move, () => hasEditors(list)), pick, update, body, lifeUnmatched(data, valid, refresh));
+    list.append(el("div", null, "life-controls", lifeDayControl(day, move, () => hasEditors(list)),
+      el("div", null, "life-picker", pick, update)), notice, body, lifeUnmatched(data, valid, refresh));
     return list;
   }, {current, className: "hc-details"});
 }
@@ -129,8 +143,9 @@ function lifeEventEditor(data, row, valid, reload, old = null, cancel = false) {
         verify: record => record.event_id > 0 && record.patient_id === patient, saved: reload}});
   });
 }
-function lifeEventBasis(event) {
-  return el("details", null, "hc-details", el("summary", LIFE_EVENTS[event.kind] + " ・ " + event.source),
+function lifeEventBasis(event, inRow = false) {
+  const label = LIFE_EVENTS[event.kind] + " ・ " + event.source;
+  return el("details", null, "hc-details life-event", el("summary", inRow ? event.source : label, "", {"aria-label": label}),
     kv([["記録", event.event_id + " ・ 第" + event.version + "版"], ["記録者", event.actor_name + " ・ " + fmt(event.created_at)],
       ["処方", event.prescription_id + " ・ 第" + event.prescription_version + "版 ・ " + event.position + "行目"],
       ["変更元", event.supersedes && "記録 " + event.supersedes],
@@ -141,17 +156,20 @@ function lifeEventBasis(event) {
 function lifeProgress(data, row, valid, reload) {
   const editable = hc.actor && canWriteNonclinical() && row.timing !== "unknown";
   const block = el("div", null, "previsit-lines");
+  const steps = el("dl", null, "life-steps");
   for (const kind of ["prepare", "carry", "assist", "use"]) {
-    const found = row.events.filter(e => e.kind === kind);
-    if (!found.length && kind !== "use") block.append(el("p", LIFE_EVENTS[kind] + "　未確認", "hc-quiet"));
-    for (const event of found) {
-      const detail = lifeEventBasis(event);
+    const events = row.events.filter(e => e.kind === kind);
+    const value = el("dd");
+    if (kind === "use") value.append(el("strong", row.uses.length ? row.uses.length + "回" : "未確認"), ...row.uses.map(lifeUseBasis));
+    else if (!events.length) value.append(el("span", "未確認", "hc-quiet"));
+    for (const event of events) {
+      const detail = lifeEventBasis(event, kind !== "use");
       if (editable) detail.append(lifeEventEditor(data, row, valid, reload, event), lifeEventEditor(data, row, valid, reload, event, true));
-      block.append(detail);
+      value.append(detail);
     }
+    steps.append(el("div", null, kind === "use" ? "life-use" : "", el("dt", kind === "use" ? "実際の使用" : LIFE_EVENTS[kind]), value));
   }
-  block.append(el("strong", row.uses.length ? "実際の使用　" + row.uses.length + "回" : "実際の使用　未確認"));
-  for (const use of row.uses) block.append(lifeUseBasis(use));
+  block.append(steps);
   if (row.reports.length) block.append(el("p", "同じ使用回の報告・再評価", "hc-quiet"), ...row.reports.map(lifeUseBasis));
   if (row.timing !== "unknown" && row.events.some(e => e.kind === "carry") && !row.uses.length)
     block.append(el("p", "持参の記録があります。本人や持参先に、実際に使ったかを確認してください。", "state-note"));

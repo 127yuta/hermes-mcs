@@ -1,22 +1,46 @@
 "use strict";
-const LIFE_SCENES = {breakfast: "朝食", lunch: "昼食", dinner: "夕食", bedtime: "就寝", waking: "起床", daycare: "通所", other: "その他"};
+const LIFE_SCENES = {waking: "起床", breakfast: "朝食", lunch: "昼食", daycare: "通所", dinner: "夕食", bedtime: "就寝", other: "その他"};
 const LIFE_ROLES = {prepare: "準備", carry: "持参", remind: "声かけ", assist: "介助", check: "確認", unknown: "役割不明", none: "支援なし"};
 const LIFE_BANDS = {unknown: "時刻不明", irregular: "不定", morning: "朝", noon: "昼", evening: "夕", night: "夜", clock: "時刻を指定"};
 const lifeRange = rule => rule.starts_on === rule.ends_on ? rule.starts_on : rule.starts_on + " 〜 " + (rule.ends_on || "終了日なし");
-function lifeTitle(row) {
+function lifeDuty(row) {
   const who = row.supporter || (row.role === "none" ? "" : "担当未確認");
   const role = row.stale && row.role === "none" && row.supporter_kind === "unknown" ? "支援の有無を確認" : LIFE_ROLES[row.role];
-  return [LIFE_SCENES[row.scene], row.at_time || LIFE_BANDS[row.time_band], row.place, role, who].filter(Boolean).join(" ・ ");
+  return [role, who];
 }
-function lifeBasis(row) {
+function lifeTitle(row) {
+  return [LIFE_SCENES[row.scene], row.at_time || LIFE_BANDS[row.time_band], row.place, ...lifeDuty(row)].filter(Boolean).join(" ・ ");
+}
+function lifeBasis(row, label = "分担の根拠 ・ 第" + row.version + "版") {
   const days = row.weekdays.map(d => WEEKDAY_LABELS[d]).join("・");
-  const basis = el("details", null, "hc-details", el("summary", "分担の根拠 ・ 第" + row.version + "版"),
-    kv([["期間", lifeRange(row)], ["曜日", days], ["出所", row.source],
+  const basis = el("details", null, "hc-details life-basis", el("summary", label, "", {"aria-label": label + "　" + lifeTitle(row)}),
+    kv([["分担", row.rule_id + " ・ 第" + row.version + "版"], ["期間", lifeRange(row)], ["曜日", days], ["出所", row.source],
       ["聞き取り", row.fact?.quote], ["外部予定", row.external_id ? "予定 " + row.external_id + " ・ 第" + row.external_version + "版" : ""],
       ["記録者", row.actor_name]].filter(([, value]) => value)));
   if (!row.stale) return basis;
   const message = row.external_id && (!row.fact_id || row.fact) ? "外部予定が変わりました。" : "元の記録が変わりました。";
   return el("div", null, "previsit-lines", el("p", message + "今の分担を確認してください。", "state-note"), basis);
+}
+function lifeAssignments(rows, render) {
+  const groups = new Map(), roles = Object.keys(LIFE_ROLES);
+  for (const row of rows) {
+    const time = row.at_time || (row.time_band === "irregular" ? "時刻不定" : LIFE_BANDS[row.time_band]);
+    const key = [time, row.place].filter(Boolean).join("　");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return Array.from(groups, ([title, duties]) => el("div", null, "life-duties",
+    el("p", title, "life-place"), duties.sort((a, b) => roles.indexOf(a.role) - roles.indexOf(b.role)).map(row => {
+      const [role, name] = lifeDuty(row);
+      const line = el("div", null, "life-duty",
+        el("strong", [role, name].filter(Boolean).join("　"), row.unconfirmed ? "life-owner life-pending" : "life-owner"),
+        lifeBasis(row, "根拠"));
+      if (row.unconfirmed && name !== "担当未確認" && !row.stale)
+        line.append(el("p", "時刻・担当を確認してください。", "state-note"));
+      if (row.conflict) line.append(el("p", "同じ決定状況の変更が複数あります。両方の根拠を確認してください。", "state-note"));
+      render?.(line, row);
+      return line;
+    })));
 }
 function lifeFactField(data) {
   const facts = {"": "紐付けなし"};
@@ -72,10 +96,10 @@ function lifeEditor(data, valid, reload, row = null, close = false) {
   });
 }
 function lifeDayControl(day, change, blocked) {
-  const dayField = field(["selected_day", "表示日", "date"], day, "life");
+  const dayField = field(["selected_day", "表示日（" + WEEKDAYS[dayOf(day).getUTCDay()] + "）", "date"], day, "life");
   const input = dayField.querySelector("input"), note = el("p", "", "state-note", {role: "status"});
   function move(value) {
-    if (!value || value === day) return;
+    if (!value || value === day) {input.value = day; return;}
     if (blocked()) {
       input.value = day;
       note.textContent = "入力中の内容を保存するか、入力欄を閉じてから日付を変えてください。";
@@ -85,7 +109,7 @@ function lifeDayControl(day, change, blocked) {
   }
   input.onchange = () => move(input.value);
   const step = (label, by) => el("button", label, "button", {type: "button", onclick: () => move(shiftDay(day, by))});
-  return el("div", null, "hc-section-body", dayField, el("div", null, "relationship-form", step("前日", -1), step("翌日", 1)), note);
+  return el("div", null, "life-date", dayField, step("前日", -1), step("翌日", 1), note);
 }
 const LIFE_CHANGES = {closed: "通所休業", away: "外泊", absent: "担当者の不在", discharge: "退院", move: "転居", change: "支援の変更", other: "その他"};
 const LIFE_STATES = {planned: "予定", confirmed: "確定", cancelled: "取消"};
@@ -96,7 +120,7 @@ function lifeChangeLabel(row) {
 function lifeChangeBasis(row) {
   return el("details", null, "hc-details", el("summary", lifeChangeLabel(row)), kv([
     ["場面", LIFE_SCENES[row.scene] + " ・ " + LIFE_ROLES[row.role] + " ・ " + row.place],
-    ["実際の時間", row.starts_at ? row.starts_at.replace("T", " ") + " 〜 " + row.ends_at.replace("T", " ") : "時刻不明"],
+    ["実際の時間", row.starts_at && row.ends_at ? row.starts_at.replace("T", " ") + " 〜 " + row.ends_at.replace("T", " ") : "時刻不明"],
     ["理由", row.reason], ["聞き取り", row.fact?.quote], ["記録者", row.actor_name],
     ["元の分担", "分担 " + row.rule_id + " ・ 第" + row.rule_version + "版"],
     ["変更の記録", "変更 " + row.exception_id + " ・ 第" + row.version + "版"]].filter(([, v]) => v)));
@@ -130,7 +154,8 @@ function lifeExceptionEditor(data, valid, refresh, rule, previous = null, cancel
   });
 }
 function lifeChangeActions(data, valid, refresh, rule, change, editable) {
-  const area = el("div", null, "hc-section-body", lifeChangeBasis(change));
+  const area = lifeChangeBasis(change);
+  area.classList.add("life-change");
   if (editable && rule && change.current && change.status !== "cancelled") {
     if (!change.stale && rule.current && change.day === data.day) area.append(lifeExceptionEditor(data, valid, refresh, rule, change));
     area.append(lifeExceptionEditor(data, valid, refresh, rule, change, true));
@@ -143,26 +168,47 @@ function pharmacyLife(patient, current) {
     const data = await original("hc/pharmacy/life-support", day ? {day} : {});
     if (data.patient_id !== patient || day && day !== data.day || data.rules.some(r => r.patient_id !== patient)) throw new Error();
     day = data.day;
-    const list = el("div", null, "previsit-lines");
-    const move = value => {day = value; summary.focus(); reload();};
-    const refresh = () => {saved = true; summary.focus(); return reload();};
-    list.append(lifeDayControl(day, move, () => hasEditors(list)));
+    const list = el("div", null, "life-panel");
+    const move = value => {if (valid()) {day = value; summary.focus(); reload();}};
+    const refresh = () => {if (!valid()) return; saved = true; summary.focus(); return reload();};
+    const controls = el("div", null, "life-controls", lifeDayControl(day, move, () => hasEditors(list)));
+    list.append(controls);
     if (saved) {list.prepend(el("p", "分担を保存しました。", "state-note", {role: "status"})); saved = false;}
+    if (data.exceptions?.length) {
+      const notices = data.exceptions.map(c => {
+        const scope = LIFE_SCENES[c.scene] + "の" + LIFE_ROLES[c.role];
+        const status = LIFE_STATES[c.status] + (c.stale ? "・要再確認" : "");
+        const time = c.starts_at && c.ends_at ? "　" + c.starts_at.slice(11, 16) + "〜" +
+          (c.starts_at.slice(0, 10) !== c.ends_at.slice(0, 10) ? "翌" : "") + c.ends_at.slice(11, 16) : "";
+        return el("p", (c.day === day ? "この日の変更" : "前日から継続") + "　" + scope + "　" +
+          LIFE_CHANGES[c.kind] + "（" + status + "）" + time);
+      });
+      controls.append(el("div", null, "life-alert", notices));
+    }
     if (!data.items.length) list.append(el("p", "この日の分担は登録されていません。", "hc-quiet"));
     const editable = hc.actor && canWriteNonclinical();
     const rulesById = new Map(data.rules.map(r => [r.rule_id, r]));
     const shown = new Set();
-    for (const r of data.items) {
-      const row = el("div", null, "hc-section-body", el("strong", lifeTitle(r)), lifeBasis(r));
-      const base = rulesById.get(r.rule_id);
-      if (r.changed && base && !r.stale) row.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
-      if (r.conflict) row.append(el("p", "同じ決定状況の変更が複数あります。両方の根拠を確認してください。", "state-note"));
-      for (const change of r.exceptions || []) {
-        row.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
-        shown.add(change.exception_id);
-      }
-      if (editable && base && !base.stale) row.append(lifeExceptionEditor(data, valid, refresh, base));
-      list.append(row);
+    for (const [scene, name] of Object.entries(LIFE_SCENES)) {
+      const rows = data.items.filter(r => r.scene === scene);
+      if (!rows.length) continue;
+      const group = el("section", null, "life-scene", el("h4", name));
+      group.append(...lifeAssignments(rows, (line, r) => {
+        const base = rulesById.get(r.rule_id);
+        if (r.changed && base && !r.stale) line.append(el("p", "通常の分担　" + lifeTitle(base), "hc-quiet"));
+        for (const change of r.exceptions || []) {
+          line.append(lifeChangeActions(data, valid, refresh, rulesById.get(change.rule_id), change, editable));
+          shown.add(change.exception_id);
+        }
+        if (editable && base && !base.stale) {
+          const edit = lifeExceptionEditor(data, valid, refresh, base);
+          edit.classList.add("life-adjust");
+          edit.firstChild.className = "text-button";
+          edit.firstChild.setAttribute("aria-label", "この日だけ変更　" + lifeTitle(r));
+          line.append(edit);
+        }
+      }));
+      list.append(group);
     }
     for (const change of data.exceptions || []) {
       if (shown.has(change.exception_id)) continue;
