@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
-const {document, Element, content, button, settle} = require("../runtime");
-const {rxWorkspaceHarness, rxPreviousRecord} = require("../rx_support");
+const {sandbox, document, Element, content, button, settle} = require("../runtime");
+const {rxWorkspaceHarness, rxPreviousRecord, rxElectronicLine, rxChecked, RX_TEST_AM} = require("../rx_support");
 const {whenPharmacy, collected} = require("../registry");
 
 const route = "hc/pharmacy/prescriptions";
@@ -12,40 +12,47 @@ const book = {date_basis: "dispensed", dispensed_on: "2026-12-18", record: {issu
 const saved = rxPreviousRecord({issued_on: match.issued_on, institution: match.institution});
 const row = dialog => dialog.querySelector(".lookup-row");
 
-async function withMatches(test) {
-  const h = rxWorkspaceHarness(), make = h.run("rxMatchButton");
+async function withDialog(test) {
+  const h = rxWorkspaceHarness();
   const focus = document.activeElement, show = Element.prototype.showModal, close = Element.prototype.close;
-  const form = document.createElement("form"), day = document.createElement("input");
-  day.name = "issued_on";
-  day.value = "2026-12-16";
-  form.append(day);
-  document.body.append(form);
   let dialog;
   try {
     Element.prototype.showModal = function() {dialog = this; this.open = true;};
     Element.prototype.close = function() {this.open = false; this.onclose?.();};
-    const open = (data = book, current = () => true) => {
-      const trigger = make(1, data, current);
-      assert.equal(trigger.type, "button");
-      assert.equal(trigger.getAttribute("aria-haspopup"), "dialog");
-      form.append(trigger);
-      trigger.focus();
-      trigger.click();
-      assert.ok(dialog?.open);
-      return {trigger, dialog};
-    };
-    await test(h, open);
-    assert.equal(day.value, "2026-12-16");
-    assert.deepEqual(h.posts, []);
-    assert.deepEqual(h.reviews, []);
+    await test(h, () => dialog);
   } finally {
     if (dialog?.open) dialog.close();
-    form.remove();
     if (show) Element.prototype.showModal = show; else delete Element.prototype.showModal;
     if (close) Element.prototype.close = close; else delete Element.prototype.close;
     document.activeElement = focus;
     h.restore();
   }
+}
+
+async function withMatches(test) {
+  await withDialog(async (h, shown) => {
+    const form = document.createElement("form"), day = document.createElement("input");
+    day.name = "issued_on";
+    day.value = "2026-12-16";
+    form.append(day);
+    document.body.append(form);
+    const open = (data = book, current = () => true) => {
+      const trigger = h.run("rxMatchButton")(1, data, current);
+      assert.equal(trigger.type, "button");
+      assert.equal(trigger.getAttribute("aria-haspopup"), "dialog");
+      form.append(trigger);
+      trigger.focus();
+      trigger.click();
+      assert.ok(shown()?.open);
+      return {trigger, dialog: shown()};
+    };
+    try {
+      await test(h, open);
+      assert.equal(day.value, "2026-12-16");
+      assert.deepEqual(h.posts, []);
+      assert.deepEqual(h.reviews, []);
+    } finally {form.remove();}
+  });
 }
 
 async function matchSummaries() {
@@ -221,5 +228,157 @@ async function invalidMatchSummary() {
   });
 }
 
-module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged, invalidMatchSummary]
+// Enter through the register, including scan-start and the single-paper shortcut.
+async function withScannedMatch(kind, test) {
+  await withDialog(async (h, shown) => {
+    const paper = kind === "rx", fixture = require("../../../fixtures/rx_read_scan.json").complete;
+    const draft = {source_kind: kind, source_version: paper ? "11" : "08", read_id: "match-" + kind,
+      date_basis: paper ? "issued" : "dispensed", dispensed_on: paper ? null : book.dispensed_on,
+      matches: [paper ? {...match, reason: "same_source", conflict: true} : match], checks: [],
+      record: {institution: match.institution, department: match.department, issued_on: paper ? match.issued_on : "",
+        prescriber: "", prescription_kind: "", lines: [rxElectronicLine("合成の読取薬", {selection_digest: "d".repeat(64)})],
+        product_units: {"1": "錠"}, direction_masters: {[RX_TEST_AM.code]: RX_TEST_AM}}};
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: true}}};
+    h.answers[route] = {items: [saved], more: false, previous: []};
+    h.writes["pharmacy/prescription.scan"] = () => ({ok: true, data: {...fixture, drafts: [draft],
+      rp_count: 1, line_count: 1}});
+    h.writes["pharmacy/prescription.scan-start"] = () => ({ok: true, data: {ok: true}});
+    h.writes["pharmacy/prescription.scan-discard"] = () => ({ok: true, data: {}});
+    const crypto = sandbox.crypto;
+    const card = h.run("rxHistory")(1, () => true);
+    document.body.append(card);
+    let panel;
+    try {
+      sandbox.crypto = {randomUUID: () => "00000000-0000-4000-8000-000000000010"};
+      await settle();
+      button(card, "QRを読む").click();
+      panel = card.querySelector(".rx-scan");
+      const file = panel.querySelector("input");
+      file.files = [{size: 20}];
+      await file.onchange();
+      await button(panel, "処方入力へ").onclick();
+      await settle();
+      assert.equal(h.posts.filter(([path]) => path.endsWith(".scan-start")).length, 1);
+      await test({h, card, panel, shown});
+    } finally {
+      panel?.leave();
+      card.remove();
+      if (crypto === undefined) delete sandbox.crypto; else sandbox.crypto = crypto;
+    }
+  });
+}
+
+async function prescriptionScanMatch() {
+  await withScannedMatch("rx", async ({h, card, panel, shown}) => {
+    const form = panel.querySelector(".rx-workspace"), trigger = form.querySelector(".rx-match-button");
+    assert.equal(trigger.textContent, "候補を確認");
+    trigger.click();
+    assert.match(content(shown()), /読み取り時の内容と比較/);
+    row(shown()).click();
+    await settle();
+    assert.match(content(shown().querySelector(".rx-read")), /見本錠A/);
+    shown().close();
+    assert.equal(form.grid.rows()[0].inputs.drug_name.value, "合成の読取薬");
+    // A reference candidate remains until save. Only the edited date and the original row are sent.
+    const day = form.querySelector('[name="issued_on"]');
+    h.type(form, "2026-12-19", day);
+    h.writes["pharmacy/prescription.preview"] = body => {
+      const result = rxChecked(body, {matches: [{...match, id: 73, issued_on: day.value, reason: "same_drugs",
+        differences: {drug: "same", usage: "same", days: "same"}}]});
+      result.data.header.issued_on_basis = "corrected";
+      return result;
+    };
+    h.writes["pharmacy/prescription.create"] = ({values}) => ({ok: true, data: {record: {
+      ...values, prescription_id: 31, patient_id: 1, version: 1, entry_method: "read", issued_on_basis: "corrected",
+      dispensed_on: null, read_source_kind: "rx", read_source_version: "11", rp_numbers: [1]}}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.created().length, 1);
+    const body = h.created()[0][1];
+    assert.deepEqual(body.read, {id: "match-rx", row_ids: [1], excluded: []});
+    assert.equal(body.values.issued_on, "2026-12-19");
+    assert.equal(body.values.lines[0].drug_name, "合成の読取薬");
+    assert.doesNotMatch(JSON.stringify(body), /matches|見本錠A/);
+    assert.equal(card.querySelector(".rx-scan"), null);
+    assert.equal(form.querySelector(".rx-match-button"), null);
+    trigger.click();
+    assert.ok(!shown().open);
+  });
+}
+
+async function bookScanMatch() {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
+    assert.equal(panel.querySelector("form"), null);
+    const choose = panel.querySelector(".rx-match-button");
+    choose.click();
+    assert.match(content(shown()), /調剤日以前/);
+    shown().close();
+    button(panel, "新しい処方として入力する").click();
+    await settle();
+    const form = panel.querySelector(".rx-workspace"), day = form.querySelector('[name="issued_on"]');
+    const trigger = form.querySelector(".rx-match-button");
+    h.flush();
+    await settle();
+    trigger.click();
+    row(shown()).click();
+    await settle();
+    assert.match(content(shown().querySelector(".rx-read")), /見本錠A/);
+    shown().close();
+    assert.equal(day.value, "");
+    assert.ok(!h.posts.some(([path]) => path.endsWith(".preview")));
+
+    const pending = new Map();
+    h.writes["pharmacy/prescription.preview"] = body => new Promise(resolve =>
+      pending.set(body.values.issued_on, matches => resolve(rxChecked(body, {matches}))));
+    const edit = async date => {
+      h.type(form, date, day);
+      h.flush();
+      await settle();
+      assert.ok(pending.has(date));
+    };
+    await edit("2026-12-15");
+    await edit("2026-12-17");
+    pending.get("2026-12-17")([{...match, reason: "same_source", conflict: true, id: 72}]);
+    await settle();
+    pending.get("2026-12-15")([]);
+    await settle();
+    assert.equal(form.querySelector(".rx-match-button"), trigger);
+    trigger.click();
+    assert.match(content(shown()), /入力内容と比較[\s\S]*処方ID 72/);
+    shown().close();
+    await edit("2026-12-16");
+    trigger.click();
+    assert.match(content(shown()), /読み取り時の内容と比較[\s\S]*処方ID 7・/);
+    shown().close();
+    await button(panel, "やめる").onclick();
+    pending.get("2026-12-16")([{...match, id: 81}]);
+    await settle();
+    assert.equal(card.querySelector(".rx-scan"), null);
+    trigger.click();
+    choose.click();
+    assert.ok(!shown().open);
+    assert.equal(h.created().length, 0);
+  });
+}
+
+async function switchedChartDuringMatch() {
+  await withScannedMatch("techo", async ({h, card, panel, shown}) => {
+    const trigger = panel.querySelector(".rx-match-button");
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    trigger.click();
+    row(shown()).click();
+    h.model.patient = 2;
+    finish({items: [saved]});
+    await settle();
+    assert.ok(!shown().open);
+    assert.doesNotMatch(content(shown()), /合成のメモ|見本錠A/);
+    assert.equal(card.querySelector(".rx-scan"), null);
+    assert.equal(h.posts.filter(([path]) => path.endsWith(".scan-discard")).length, 1);
+    assert.equal(h.created().length, 0);
+  });
+}
+
+module.exports = [matchSummaries, matchReadOnly, matchRejected, lateMatch, previewDuringMatch, matchScopeChanged,
+  invalidMatchSummary, prescriptionScanMatch, bookScanMatch, switchedChartDuringMatch]
   .map(test => whenPharmacy(collected("1609 " + test.name, test)));
