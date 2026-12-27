@@ -2428,8 +2428,10 @@
     "visitRunCompletion",
     "visitRunContact",
     "visitRunNext",
+    "visitRunPane",
     "visitRunReturn",
-    "visitRunSteps"
+    "visitRunSteps",
+    "visitRunViews"
    ],
    "needs": {
     "ui_kit.js": [

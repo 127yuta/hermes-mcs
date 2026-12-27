@@ -119,7 +119,7 @@ function visitRunSteps(steps, stages, body, foot) {
     for (const button of foot.querySelectorAll("button")) button.disabled = pending;
   };
   return {
-    lock,
+    strip, lock,
     show(selected, back, next, skipping) {
       index = selected;
       actions = {"-1": back, 1: next};
@@ -139,6 +139,34 @@ function visitRunSteps(steps, stages, body, foot) {
       heading.classList.remove("sr-only");
     },
   };
+}
+// Multiple views of a single mounted visit. The full layout needs no additional navigation.
+function visitRunPane(target) {
+  if (target?.closest(".visit-run-side")) return "events";
+  if (target?.closest(".visit-run-main")) return target.closest(".visit-run-rx") ? "rx" : "notes";
+}
+function visitRunViews(section, body, proceed) {
+  const views = [["events", "到着・受取"], ["rx", "処方"], ["notes", "聞き取り"]];
+  const group = el("div", null, "visit-run-views", {role: "group", "aria-label": "訪問中の表示"});
+  const select = key => {
+    section.dataset.visitPane = key;
+    [...group.children].forEach((button, index) => button.setAttribute("aria-pressed", String(views[index][0] === key)));
+  };
+  for (const [key, label] of views) group.append(el("button", label, "tab", {
+    type: "button", "aria-controls": section.id, onclick: () => key !== section.dataset.visitPane && proceed(() => {
+      if (!group.isConnected) return;
+      select(key);
+      body.scrollTop = 0;
+    }),
+  }));
+  // Shrinking the desktop layout keeps the panel containing the field in focus.
+  if (!section.selectPane) section.addEventListener("focusin", event => {
+    const key = visitRunPane(event.target);
+    if (key && section.dataset.visitPane !== key) section.selectPane(key);
+  });
+  section.selectPane = select;
+  select(section.dataset.visitPane || "rx");
+  return group;
 }
 // No editor or DOM node survives the trip to the post. The day board will verify the visit again.
 function visitRunReturn(place, current) {
@@ -310,7 +338,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       return {section, heading, label, slot};
     });
     const navigation = visitRunSteps(steps, stages, body, foot);
-    const go = slot => show(stages.findIndex(stage => stage.slot === slot));
+    const go = (slot, pane) => show(stages.findIndex(stage => stage.slot === slot), pane);
     let completion = null;
     const handovers = hc.meta.visit_purposes ? el("div") : null;
     const unsaved = "保存できていません。入力した内容を先に保存してください。";
@@ -329,9 +357,10 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
 
     const canMove = () => active() && !completing && !needsReadBack && !completed &&
       !flow?.saving() && !body.querySelector('form[aria-busy="true"]');
-    const show = index => {
+    const show = (index, pane) => {
       if (!canMove()) return;
       const {section, heading, slot} = stages[index];
+      if (slot === "onsite" && pane) section.dataset.visitPane = pane;
       if (slot !== "followup") completion?.leave?.();
       stages.forEach(stage => {stage.section.hidden = stage.section !== section;});
       if (!section.dataset.ready) {
@@ -357,7 +386,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         const onsite = slot === "onsite";
         const side = onsite ? el("div", null, "visit-run-side") : section;
         const main = onsite ? el("div", null, "visit-run-main") : section;
-        const part = flow?.stage(slot, go);
+        // Missing arrival or receipt details lead to their own field, even on the first visit to this stage.
+        const part = flow?.stage(slot, target => go(target, "events"));
         if (part) side.append(part);
         if (onsite && hc.meta.visit_purposes) {
           const previous = visitRunCarryovers(row, active);
@@ -408,14 +438,14 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
-      section.revealField = () => show(index);
+      section.revealField = () => show(index, visitRunPane(editingControls(section)[0]));
       foot.replaceChildren(status);
       settling?.disconnect();
       status.textContent = "";
       flow?.shown(slot, section);
       const backStep = index ? () => show(index-1) : null;
       if (backStep) foot.append(el("button", "戻る", "button", {type: "button", onclick: backStep}));
-      const advance = recordDeparture => settleDrafts(section, () => {
+      const proceed = move => settleDrafts(section, () => {
         if (!active() || section.hidden) return;
         if (held(section)) {
           // Showing the stage again also redraws the foot, so explain the reason after locating the field.
@@ -424,7 +454,11 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           clearWhenSaved(section);
           return;
         }
-        if (!canMove()) return;
+        if (canMove()) return move();
+      });
+      if (slot === "onsite" && root.classList.contains("visit-run-pharmacy"))
+        foot.append(visitRunViews(section, body, proceed));
+      const advance = recordDeparture => proceed(() => {
         if (recordDeparture && !index && flow?.depart()) return flow.departNow(() => show(index+1));
         show(index+1);
       });
@@ -439,6 +473,17 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     };
     go(back && steps.some(([slot]) => slot === back.run.slot) ? back.run.slot : flow?.initial || "prepare");
     root.scrollIntoView({block: "nearest"});
+    // A narrow screen scrolls the document. A wide screen scrolls the visit list instead.
+    if (globalThis.ResizeObserver && root.classList.contains("visit-run-pharmacy")) {
+      const strip = navigation.strip;
+      const size = new ResizeObserver(() => {
+        if (!root.isConnected || !strip.isConnected) {size.disconnect(); return;}
+        body.style.setProperty("--visit-step-height", strip.offsetHeight + "px");
+        if (active() && root.contains(document.activeElement)) root.scrollIntoView({block: "nearest"});
+      });
+      size.observe(root);
+      size.observe(strip);
+    }
   };
   start.onclick = () => open(null);
   start.resumeRun = open;

@@ -1962,6 +1962,16 @@ async function checkPharmacyRun() {
     assert.match(content(folds[0].querySelector("summary")), /往診への同行/);
     assert.match(content(folds[1].querySelector("summary")), /未記録\s*処方箋の受け取り/);
     assert.ok(!folds[1].open);
+    const views = () => host.querySelector(".visit-run-views");
+    assert.deepEqual([...views().children].map(button => button.textContent), ["到着・受取", "処方", "聞き取り"]);
+    assert.equal(views().children[1].getAttribute("aria-pressed"), "true");
+    await views().children[2].onclick();
+    assert.equal(split.dataset.visitPane, "notes");
+    await views().children[0].onclick();
+    assert.equal(split.dataset.visitPane, "events");
+    assert.equal(host.querySelectorAll(".visit-run-fold")[1], folds[1]);
+    await views().children[1].onclick();
+    assert.equal(writes.length, 0, "switching views of a visit records no event");
     await tap("訪問を終える");
     assert.equal(host.querySelector('[name="actual_start_time"]').value, "", "an arrival of another day is not this visit's start");
     const work = [...host.querySelectorAll(".visit-run-work")].map(node => [node.tagName, content(node)]);
@@ -1999,6 +2009,7 @@ async function checkPharmacyRun() {
     assert.equal(writes.length, 0);
     assert.equal(receiptForms, 0, "the form for a receipt is not made before it is opened");
     await tap("処方箋を受け取ったか");
+    assert.equal(views().children[0].getAttribute("aria-pressed"), "true");
     assert.ok(host.querySelectorAll(".visit-run-fold")[1].open, "the missing record is opened where it is entered");
     assert.equal(receiptForms, 1);
     assert.equal(document.activeElement, button(host, "受け取りなし"));
@@ -2087,8 +2098,13 @@ async function checkPharmacyRun() {
     };
     const refuse = async () => {
       const joined = host.querySelector('[name="doctor"]');
+      await views().children[0].onclick();
       joined.value = "合成 二郎";
       joined.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      await views().children[1].onclick();
+      assert.equal(views().children[0].getAttribute("aria-pressed"), "true");
+      assert.match(content(host), waiting);
+      assert.equal(joined.value, "合成 二郎");
       await tap("訪問を終える");
       assert.match(content(host), waiting);
       return joined.closest("form");
