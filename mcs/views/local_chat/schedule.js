@@ -177,7 +177,7 @@ async function showDay(date, {from = date, focus = "", weekOpen = false, range =
   };
   const readDay = async () => {
     const [schedule, rounds] = await Promise.all([
-      api("hc/schedule", {date}, {signal}).catch(() => null),
+      api("hc/schedule", {date, actor: hc.actor}, {signal}).catch(() => null),
       api("hc/rounds", {date}, {signal}).catch(() => null),
     ]);
     if (!current()) return;

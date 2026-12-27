@@ -1236,6 +1236,7 @@ async function drawPatient(patientId, tab, current, section = "", listed = null,
     params.register = "1";
     if (hc.meta.modules?.some(({name}) => hc.modules[name]?.registerProfile)) params.profile = "1";
   } else if (tab === "profile" || tab === "visits" && !patientVisitTarget(section)) params[tab] = "1";
+  if (hc.actor != null && (tab === "sheet" || params.register || params.visits)) params.actor = hc.actor;
   const primary = answer || (tab === "timeline" ? patientApi("hc/sheet-timeline", scopeParams(params))
     : tab === "sheet" ? patientApi("hc/sheet", scopeParams(fullSheet ? params : {...params, part: "overview"}))
     : patientApi("hc/patient", params));

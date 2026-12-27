@@ -114,7 +114,13 @@ async function checkSheetRereadKeepsContent() {
       const sheet = new Element("div"); sheet.className = "hc-sheet"; sheet.append(run("sheetStamp")(7, () => true));
       page.replaceChildren(sheet);
     };
-    sandbox.api = async kind => {assert.equal(kind, "hc/sheet"); return answer();};
+    sandbox.api = async (kind, params) => {
+      assert.equal(kind, "hc/sheet");
+      assert.equal(params.actor, home.actor);
+      return answer();
+    };
+    answer = async () => ({patient: {patient_id: 7}});
+    await run("drawPatient")(7, "sheet", () => false);
     for (const read of [() => stamp.reread(), () => button(stamp, "読み直す").onclick()]) {
       open();
       answer = async () => {throw new Error("合成の通信失敗");};

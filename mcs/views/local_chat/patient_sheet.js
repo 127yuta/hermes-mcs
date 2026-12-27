@@ -191,7 +191,7 @@ function sheetStamp(patientId, current) {
     let data;
     try {
       // The new sheet reads its MCS part from the generation it adopts, so find out about a newer one first.
-      [data] = await Promise.all([patientApi("hc/sheet", scopeParams({patient: patientId})), checkSnapshotGeneration()]);
+      [data] = await Promise.all([patientApi("hc/sheet", scopeParams({patient: patientId, actor: hc.actor})), checkSnapshotGeneration()]);
     } catch (error) {
       if (!active()) return;
       if (patientScopeDenied(error) || [401, 403, 404].includes(error.status)) return invalidatePatient();

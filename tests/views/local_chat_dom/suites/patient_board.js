@@ -780,7 +780,7 @@ async function checkDirectPatientDirectory() {
     assert.equal(lists, 0, "an explicit register target does not need the entire directory");
     await first;
     assert.equal(directoryReads.calls.length, 1);
-    assert.deepEqual(asked("hc/patient"), [{patient: 1, register: "1"}]);
+    assert.deepEqual(asked("hc/patient"), [{patient: 1, register: "1", actor: hc.actor}]);
     assert.equal(hc.people.length, 0, "a previous operator's rows cannot be used");
     assert.equal(run("ledgerPatient(1)").name, patient.name);
     const prior = document.activeElement;
@@ -865,7 +865,7 @@ async function checkDirectPatientDirectory() {
     const participation = byId("panel-view").querySelector(".hc-participation");
     assert.ok(participation);
     assert.match(content(participation), /MCS未連携 0人/);
-    assert.deepEqual(asked("hc/patient"), Array(7).fill({patient: 1, register: "1"}));
+    assert.deepEqual(asked("hc/patient"), Array(7).fill({patient: 1, register: "1", actor: hc.actor}));
     assert.deepEqual(asked("hc/sheet-timeline"), [{patient: 1}]);
     assert.deepEqual(asked("people"), Array(6).fill({q: ""}));
     assert.equal(directoryReads.calls.length, 7 + 1 + 6 + 1);

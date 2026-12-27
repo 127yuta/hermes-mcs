@@ -1123,17 +1123,17 @@ async function checkVisitTargetReads() {
     sandbox.api = async (route, params) => {
       if (route === "hc/patient" || route === "hc/visits") reads.push([route, {...params}]);
       if (route === "hc/patient") return params.visits === "1"
-        ? {patient, register: {visits: {params: {patient: "4"}, data: page}}} : {patient};
+        ? {patient, register: {visits: {params: {patient: "4", actor: "2"}, data: page}}} : {patient};
       return route === "hc/visits" ? page : {items: []};
     };
     for (const target of [undefined, {date}]) {
       assert.equal((await open(target)).getAttribute("aria-expanded"), "false");
-      assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4, visits: "1"}]], "reuse the ordinary history page");
+      assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4, visits: "1", actor: 2}]], "reuse the ordinary history page");
     }
     assert.equal((await open({visit: 30, date})).getAttribute("aria-expanded"), "true");
-    assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4}], ["hc/visits", {patient: 4, on: date}]]);
+    assert.deepEqual(reads.splice(0), [["hc/patient", {patient: 4}], ["hc/visits", {patient: 4, on: date, actor: 2}]]);
     await button(hc.page.querySelector(".visit-history-filter"), "すべて").onclick();
-    assert.deepEqual(reads.splice(0), [["hc/visits", {patient: 4, on: ""}]], "clearing the day reads the complete list");
+    assert.deepEqual(reads.splice(0), [["hc/visits", {patient: 4, on: "", actor: 2}]], "clearing the day reads the complete list");
     hc.meta.modules = [{name: "synthetic"}];
     hc.modules = {synthetic: {patientTab: {key: "synthetic", label: "合成", render: () => sandbox.el("div")}}};
     const work = {patient: 4, visit: 30, back: {date, created: 123}, prescription: 23, current: sandbox.careScopeGuard()};
@@ -1144,7 +1144,7 @@ async function checkVisitTargetReads() {
       await hc.page.querySelector(".card").registerReady;
       parts.keep(hc.page.querySelector(".card"));
       assert.equal(hc.page.querySelector(".hc-toggle").getAttribute("aria-expanded"), String(created === 123));
-      assert.deepEqual(reads.splice(0).at(-1), ["hc/visits", {patient: 4, on: date}]);
+      assert.deepEqual(reads.splice(0).at(-1), ["hc/visits", {patient: 4, on: date, actor: 2}]);
     }
     await run("showHcPatient")(5, "visits", {visit: 30, date});
     assert.deepEqual(reads, [], "a shortcut cannot read a patient outside the chosen scope");
@@ -2181,7 +2181,11 @@ async function checkMoveWhileSwitchingStaff(visit) {
           staff_id: query.staff_id}, warnings: [], day_token: "day"};
         if (kind === "hc/days") return {days: Array.from({length: 7}, (_, i) => ({date: "2026-06-" + (16 + i),
           planned: i ? 0 : 1, done: 0, cancelled: 0, by_staff: i ? {} : {[latest.staff_id]: {planned: 1}}}))};
-        if (kind === "hc/schedule") {reads++; return {visits: [latest], events: []};}
+        if (kind === "hc/schedule") {
+          assert.equal(query.actor, hc.actor);
+          reads++;
+          return {visits: [latest], events: []};
+        }
         if (kind === "hc/rounds" || kind === "hc/meetings-on") return {items: []};
         return previous.api(kind, query);
       };

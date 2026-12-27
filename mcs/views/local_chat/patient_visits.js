@@ -497,7 +497,7 @@ async function patientVisits(box, patient, reload, current, first, date, filter,
     Object.hasOwn(hc.meta.done_requires || {}, v.kind);
   const page = async (read, query) => {
     if (missing) return read(work.missingMarks, query);
-    const data = await read("hc/visits", query);
+    const data = await read("hc/visits", {...query, actor: hc.actor});
     if (!showMarks || !data?.items?.length) return data;
     const ids = data.items.filter(needsMarks).map(v => v.visit_id);
     if (!ids.length) return data;
