@@ -508,6 +508,10 @@ def binding_problems(db, registry, row, *, actor=None, allowed=None, today=None,
                            values=values, observations=observations, drafting=True)[0]
 
 
+# The document's permission to disclose its saved values can change independently of the versioned pins.
+DISCLOSURE = "core.disclosure"
+
+
 def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, values=None, observations=None,
                     drafting=False):
     """(問題の符号, 変わった根拠)。drafting は、まだ確定していない下書きの束縛のとき真にする。
@@ -533,6 +537,11 @@ def _binding_review(db, registry, row, *, actor=None, allowed=None, today=None, 
     problems = [code for code in context.inspect_session(db, probe, drafter.sources, allowed=allowed, today=today,
                                                          observations=observations, changed=changed)
                 if actor is not None or code != "unknown_actor"]
+    check = getattr(drafter, "can_share", None)
+    if values is not None and check and not check(db, session, values, generating=False):
+        if "evidence_missing" not in problems:
+            problems.append("evidence_missing")
+        changed.append([DISCLOSURE, row["document_id"]])
     if drafting and values is not None and (refs := manual_references(row["binding_json"])):
         reader = _manual_reader(drafter, refs)
         if reader and (unresolved := reader.unresolved_adoptions(db, row, refs, values)):

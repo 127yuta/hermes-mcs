@@ -15,7 +15,7 @@ import homecare_visits as visits
 import pharmacy_copy as copying
 import pharmacy_coverages as coverages
 import pharmacy_directions as directions
-from pharmacy_hearing_evidence import HEARING, report_fields
+from pharmacy_hearing_evidence import HEARING, report_fields, shareable
 import pharmacy_prescriptions as prescriptions
 import pharmacy_records_reports as records_reports
 import pharmacy_report_shorten as shorten
@@ -524,8 +524,15 @@ def header(db, request):
     return shown
 
 
+def _can_share(db, session, values, *, generating):
+    relation = session.recipient.relation if session.recipient else None
+    return all(shareable(db, pin.row_id, session.patient_id, relation, values, generating=generating)
+               for pin in session.pins if pin.source == VISIT_RECORD.code)
+
+
 DRAFTER = Drafter(sources=(VISIT_DAY, VISIT_RECORD, COVERAGE, PRESCRIPTION, VISIT_PURPOSE, SELECTION, HEARING), collect=collect,
-                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE)
+                  compose=compose, header=header, candidates=shorten.candidates, candidate_purpose=shorten.CODE,
+                  can_share=_can_share)
 
 
 def report_rows(db, *, search=False):

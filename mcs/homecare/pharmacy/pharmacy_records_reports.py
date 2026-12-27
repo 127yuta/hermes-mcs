@@ -13,7 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
-from pharmacy_hearing_evidence import report_fields, require_record_current, review_record
+from pharmacy_hearing_evidence import report_fields, require_record_current, review_record, shareable
 import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
@@ -403,6 +403,13 @@ def draft_report_tx(db, registry, record_id, recipient_kind, *, recipient="", ac
             "status": "draft", "version": 1}
 
 
+def _shareable_snapshot(db, row):
+    values = json.loads(row["snapshot_json"])
+    if not shareable(db, row["record_id"], row["patient_id"], row["recipient_kind"], values):
+        raise Conflict("evidence_missing")
+    return values
+
+
 def _for_write(db, report_id, expected_version):
     if not db.in_transaction:
         raise RuntimeError("report write outside transaction")
@@ -418,6 +425,7 @@ def confirm_report_tx(db, registry, report_id, *, expected_version, actor, expec
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
     _source(db, row["record_id"], row["patient_id"], expected_record_version, expected_visit_version)
+    _shareable_snapshot(db, row)
     # Name and footer come from the live ledger and can change without a new report version.
     if expected_digest is not None and render_report_html(db, report_id)["digest"] != expected_digest:
         raise Conflict("version_conflict")
@@ -436,6 +444,7 @@ def record_provided_tx(db, report_id, values, *, expected_version, actor, expect
         raise Conflict("not_confirmed")
     if row["provided_on"]:
         raise Conflict("already_provided")
+    _shareable_snapshot(db, row)
     if expected_visit_version is not None:
         _source(db, row["record_id"], row["patient_id"], expected_visit_version=expected_visit_version)
     if not isinstance(values, dict):
@@ -474,7 +483,7 @@ def reports_of_patient(db, patient_id, *, summary=False):
 def render_report_html(db, report_id, *, patient_id=None, expected_version=None):
     """Use the saved draft text, including notes on residual medication. Name comes from the patient's ledger."""
     row = _report(db, report_id, expected_version, patient_id)
-    snapshot = json.loads(row["snapshot_json"])
+    snapshot = _shareable_snapshot(db, row)
     patient = db.execute("SELECT name FROM patients WHERE patient_id=?", (row["patient_id"],)).fetchone()
     if patient is None:
         raise ValueError("not_found")

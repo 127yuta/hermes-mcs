@@ -65,6 +65,7 @@ def require_shareable(registry, document):
     if document["changed"] is None or not drafter or "unknown_evidence_source" in document["problems"]:
         raise Conflict("invalid_binding")
     protected = {source.code for source in drafter.sources if source.requires_current_permission}
+    protected.add(documents.DISCLOSURE)
     if any(code in protected for code, _ in document["changed"]):
         raise Conflict("evidence_missing")
 

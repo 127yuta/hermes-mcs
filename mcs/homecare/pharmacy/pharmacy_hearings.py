@@ -45,6 +45,11 @@ def _digest(data):
     return hashlib.sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
+def record_matches(fact, body):
+    """A later record version can still carry the exact field that was classified earlier."""
+    return fact["source_digest"] == _digest(["record", fact["source_id"], fact["source_version"], fact["field"], body])
+
+
 def _source(kind, ident, version, field, body, visit, recorded, confirmed=False):
     return dict(source_kind=kind, source_id=ident, source_version=version, field=field, body=body, visit_id=visit,
                 source_digest=_digest([kind, ident, version, field, body]), recorded_at=recorded, confirmed=confirmed,

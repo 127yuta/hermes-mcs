@@ -43,20 +43,93 @@ def require_record_current(db, record):
             raise Conflict("version_conflict")
 
 
-def report_fields(db, key, source):
-    """Remove internal adoptions before either rule-based copying or shortening. Ambiguous edits stay internal."""
+def _direct(db, key):
+    # Corrections and withdrawals must never release the original text to automatic copying.
+    if not table_exists(db, "pharmacy_hearing_facts"):
+        return []
+    return db.execute("SELECT fact_id,source_id,source_version,source_digest,field,start,end "
+                      "FROM pharmacy_hearing_facts WHERE source_kind='record' AND source_id=? "
+                      "AND patient_id=(SELECT patient_id FROM pharmacy_visit_records WHERE record_id=?)",
+                      (key, key)).fetchall()
+
+
+def _filtered(source, facts, uses):
     result = dict(source)
-    for use in record_uses(db, key):
-        field = use["field"]
-        if not use["length"] or field not in result or not result[field]:
+    hidden = defaultdict(list)
+    for fact in facts:
+        field = fact["field"]
+        value = result.get(field)
+        if not value:
             continue
-        value = result[field]
+        if not hearings.record_matches(fact, value):
+            result[field] = ""
+            continue
+        # Never splice a claim together with its qualifier or negation removed.
+        for part in hearings.sentences(value):
+            if part["start"] < fact["end"] and part["end"] > fact["start"]:
+                hidden[field].append(spans.cut(value, part["start"], part["end"]))
+    for use in uses:
+        field = use["field"]
+        value = result.get(field)
+        if not use["length"] or not value:
+            continue
         if not adopted(use, value):
             result[field] = ""
             continue
-        start, stop = spans.cut(value, use["offset"], use["offset"] + use["length"])
-        result[field] = value[:start] + value[stop:]
+        hidden[field].append(spans.cut(value, use["offset"], use["offset"] + use["length"]))
+    for field, ranges in hidden.items():
+        text, offset, kept = result[field], 0, []
+        for start, stop in sorted(ranges):
+            kept.append(text[offset:start])
+            offset = max(offset, stop)
+        result[field] = "".join(kept) + text[offset:]
     return result
+
+
+def report_fields(db, key, source):
+    """Exclude internal adoptions and direct statements from every automatic copy and shortening input."""
+    return _filtered(source, _direct(db, key), record_uses(db, key))
+
+
+def _safe_excerpt(value, safe):
+    # Shortening copies complete sentences in their original order.
+    parts = (part["text"] for part in hearings.sentences(safe))
+    return value == safe or all(line in parts for line in value.split("\n"))
+
+
+def _exposed(source, facts, uses, values):
+    safe = _filtered(source, facts, uses)
+    for field in {f["field"] for f in facts}:
+        value = values.get(field)
+        if field == "leftover" and source["leftover_none"] and value:
+            value = value.removeprefix("残薬なし").removeprefix("　")
+        if any(text and not _safe_excerpt(text, safe[field] or "")
+               for text in (value, values.get(field + "_excerpt"))):
+            yield field
+
+
+def shareable(db, key, patient, relation, values, *, generating=False):
+    """Check a frozen report against restrictions added after its record was copied."""
+    facts = [f for f in _direct(db, key) if values.get(f["field"]) or values.get(f["field"] + "_excerpt")]
+    if not facts:
+        return True
+    source = db.execute("SELECT * FROM pharmacy_visit_records WHERE record_id=? AND patient_id=?",
+                        (key, patient)).fetchone()
+    if not source:
+        return False
+    uses = record_uses(db, key)
+    fields = set(_exposed(source, facts, uses, values))
+    if not fields:
+        return True
+    purpose = RELATIONS.get(relation)
+    if generating or not purpose:
+        return False
+    affected = [f for f in facts if f["field"] in fields]
+    current = hearings.available(db, patient, purpose, ids=[f["fact_id"] for f in affected])
+    valid = [f for f in current if f["confirmed"] and applicable(f, f["visit_date"])]
+    allowed = wishes.allowed_facts(db, patient, purpose, valid)
+    restricted = [f for f in affected if f["fact_id"] not in allowed]
+    return not any(_exposed(source, restricted, uses, values))
 
 
 def confirmed_ranges(db, fact, record, *, uses=None, permits=None):
