@@ -36,7 +36,8 @@ function rxPaperAction(label, build) {
   return el("div", null, "", add.button, add.area);
 }
 
-function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {preview = null, inline = null, failure = null, guard = null} = {}) {
+function rxPaperForm(label, op, spec, defaults, reload, request, context = [],
+  {preview = null, inline = null, failure = null, guard = null, onReviewChanged = null} = {}) {
   const form = el("form", null, "visit-task-form"), actions = recordActions(label, reload);
   const grid = el("div", null, "work-fields", spec.map(s => rxPaperField(s, defaults[s[0]])));
   const submit = el("button", label, "button button-primary", {type: "submit"});
@@ -68,6 +69,7 @@ function rxPaperForm(label, op, spec, defaults, reload, request, context = [], {
     const body = request(values);
     if (typeof body === "string") {actions.message.textContent = body; return;}
     const decision = {op: "pharmacy/" + op, body, clearDraft: reset, saved: "保存しました。",
+      onReviewChanged: onReviewChanged ? () => onReviewChanged(reset) : null,
       review: {title: "記録内容の確認", fields, accept: label},
       failure: inline ? error => "保存できていません。" + error.message : failure,
       onResult: inline ? ({record}) => {
@@ -175,6 +177,7 @@ function rxPaperList(title, route, patient, current, render, create = null, para
     const part = pharmacyPart(title, current, () => fetchPage(0), (data, reload) => {
       const list = el("div");
       if (params.prescription) summary.textContent = title + "（" + data.items.length + (data.more ? "件以上" : "件") + "）";
+      if (data.unanswered_count > 0) list.append(el("p", "回答の記録なし　" + data.unanswered_count + "件", "hc-quiet"));
       if (data.profile_status) list.append(el("p", "プロフィールでの処方箋の状況　" + data.profile_status, "hc-quiet"));
       if (create) list.append(create(reload));
       if (!data.items.length) list.append(el("p", "該当する記録はありません。", "hc-quiet"));

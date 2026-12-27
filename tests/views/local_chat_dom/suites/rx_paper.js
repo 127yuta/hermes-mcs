@@ -152,12 +152,73 @@ async function inquiryStates() {
   assert.match(content(final), /反映後に処方の内容が変わりました/);
   assert.match(content(final), /反映範囲　合成薬A/);
   assert.match(content(final), /一部反映/);
-  assert.ok(button(final, "反映先の現在の処方を開く"));
-  assert.ok(button(draw({status: "reflected", reflected_prescription_id: 2, reflected_version: 3, current_version: 3}),
-    "反映した処方を開く"));
+  assert.match(content(final.querySelector(".rx-inquiry-sources")), /反映先の現在の処方を開く/);
+  assert.match(content(draw({status: "reflected", reflected_prescription_id: 2, reflected_version: 3, current_version: 3})),
+    /反映した処方を開く/);
+  assert.match(content(draw({status: "partial", reflected_prescription_id: 2, updated_at: 1798000000})),
+    /結果確定（一部反映）　時刻未確認[\s\S]*反映時の版は未確認/);
   assert.equal(button(final, "記録を取り消す"), null);
 }
 module.exports.push(whenPharmacy(collected("436 inquiry states", inquiryStates)));
+
+async function inquiryComparison() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness();
+  const row = {patient_id: 1, inquiry_id: 3, kind: "inquiry", channel: "phone", category: "other", version: 4,
+    target_drug: "合成薬A", status: "partial", sent_at: "2026-12-10T09:00", answered_at: "2026-12-10T09:30",
+    prescription_id: 5, reflected_prescription_id: 5, current_version: 3, reflected_version: 2,
+    resolved_at: Date.UTC(2026, 11, 10, 1, 30) / 1000};
+  const detail = sandbox.inquiryEntry(row, () => {});
+  document.body.append(detail);
+  try {
+    const panels = detail.querySelector(".rx-inquiry-sources").querySelectorAll("details");
+    assert.equal(panels.length, 1, "the same target and reflected prescription needs only one panel");
+    assert.match(content(detail), /疑義照会日時　2026-12-10 09:00[\s\S]*回答日時　2026-12-10 09:30[\s\S]*結果確定（一部反映）　2026-12-10 10:30/);
+    detail.open = true;
+    detail.ontoggle();
+    assert.equal(h.reads.length, 0);
+    const panel = panels[0];
+    const open = async () => {panel.open = true; await panel.ontoggle();};
+    const rx = {patient_id: 1, prescription_id: 5, version: 3, issued_on: "2026-12-10", lines: [], institution: "合成医院"};
+    h.answers["hc/pharmacy/inquiries"] = {items: [row]};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    await open();
+    assert.match(content(panel), /対象薬　合成薬A[\s\S]*合成医院/);
+    detail.open = false;
+    detail.ontoggle();
+    assert.doesNotMatch(content(panel), /合成医院/);
+    detail.open = true;
+    for (const mismatch of [{version: 4}, {patient_id: 2}, {prescription_id: 4}]) {
+      h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, ...mismatch}]};
+      await open();
+      assert.match(content(panel), /照合できません/);
+      assert.doesNotMatch(content(panel), /合成医院/);
+    }
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{...row, version: 5}]};
+    await open();
+    assert.doesNotMatch(content(panel), /合成医院/);
+    let finish;
+    sandbox.api = async route => route.endsWith("/inquiries") ? {items: [row]} :
+      new Promise(resolve => {finish = resolve;});
+    const pending = open();
+    const view = h.model.view;
+    h.model.view = view + 2;
+    finish({items: [rx]});
+    await pending;
+    assert.doesNotMatch(content(panel), /合成医院/);
+    h.model.view = view;
+    sandbox.api = async () => ({items: [{...row, status: "sent", answered_at: null}], unanswered_count: 6});
+    const list = sandbox.rxPaperList("照会", "inquiries", 1, () => true, sandbox.inquiryEntry);
+    detail.append(list);
+    list.open = true;
+    list.ontoggle();
+    await settle();
+    assert.match(content(list), /回答の記録なし　6件/);
+    assert.equal(h.posts.length, 0);
+  } finally {detail.remove(); h.restore();}
+}
+module.exports.push(whenPharmacy(collected("436 compare the confirmed answer and the current prescription", inquiryComparison)));
 
 function residualCounts() {
   const draw = quantity => sandbox.residualEntry({patient_id: 1, item_key: 2, drug_name: "合成薬A",

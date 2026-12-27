@@ -174,12 +174,24 @@ def attach_counts(db, patient, rows):
         row["inquiry_count"] = counts.get(row["prescription_id"], 0)
 
 
-def _entries(db, where, args, order, limit, offset=0):
+def _entries(db, where, args, order, limit, offset=0, *, count_unanswered=False):
     """Inquiries as the list shows them: with the sender, the visit day, both prescriptions' state and whether the
     dispensing content changed since the answer was reflected."""
+    # Count across all pages of this list. An answered proposal still awaits a separate decision.
+    count = ("count(*) FILTER (WHERE i.status='sent' AND i.answered_at IS NULL AND t.voided_at IS NULL) "
+             "OVER () AS unanswered_count, " if count_unanswered else "")
+    # The result's time is the audited decision, never the prescription date or a later edit.
     rows = [dict(row) for row in db.execute(
-        "SELECT i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at, "
-        "r.voided_at AS reflected_voided_at,r.version AS current_version FROM pharmacy_inquiries i "
+        f"SELECT {count}i.*, s.name AS sender, v.visit_date, t.voided_at AS target_voided_at,t.version AS target_version, "
+        "r.voided_at AS reflected_voided_at,r.version AS current_version, "
+        "CASE WHEN i.status='rejected' OR i.reflected_version IS NOT NULL THEN ("
+        "SELECT CASE WHEN count(*)=1 THEN max(a.at) END FROM audit_events a "
+        "WHERE a.kind='pharmacy.inquiry.resolve' AND a.entity_id=i.inquiry_id AND CASE WHEN json_valid(a.after_json) THEN "
+        "json_extract(a.after_json,'$.patient_id')=i.patient_id AND json_extract(a.after_json,'$.version')=i.version "
+        "AND json_extract(a.after_json,'$.status')=i.status "
+        "AND json_extract(a.after_json,'$.reflected_prescription_id') IS i.reflected_prescription_id "
+        "AND json_extract(a.after_json,'$.reflected_version') IS i.reflected_version END) END AS resolved_at "
+        "FROM pharmacy_inquiries i "
         "LEFT JOIN pharmacy_prescriptions t ON t.prescription_id=i.prescription_id "
         "LEFT JOIN pharmacy_prescriptions r ON r.prescription_id=i.reflected_prescription_id "
         "LEFT JOIN staff s ON s.staff_id=i.sent_by LEFT JOIN visits v ON v.visit_id=i.visit_id "
@@ -199,9 +211,12 @@ def listing(db, patient, params, prescription=None):
         args += (prescription, prescription)
 
     def fetch(limit, offset):
-        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset)
+        return _entries(db, where, args, "i.inquiry_id DESC", limit, offset, count_unanswered=not offset and "id" not in params)
 
     result = page(fetch, params, size=50)
+    for item in result["items"]:
+        if "unanswered_count" in item:
+            result["unanswered_count"] = item.pop("unanswered_count")
     dispensing.attach_removals(db, patient, result["items"], "inquiry_id")
     return result
 
