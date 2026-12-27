@@ -10,10 +10,6 @@ const RX_FORM = [["issued_on", "処方日（必須）", "date"], ["received_at",
 const RX_KEY_HINTS = "↑↓ 候補を選ぶ　Enter 決定・次の欄　Tab・Shift+Tab 次・前の操作　Alt+Enter 行の操作　Esc 閉じる　Ctrl+Enter（⌘+Enter）確認へ。" +
   " 薬品を選び、用量・単位・力価区分、剤形・用法、日数か回数の順に入力します。Enter で空行を追加せず、次の剤へ進みます。" +
   " 同じ剤に続けて入力するには、力価区分で Shift+Enter を押すか「＋ 薬品を追加」を選びます。";
-function rxPatient(patientId) {
-  const person = ledgerPatient(patientId);
-  return person ? patientRef(person) : ["患者", `患者ID ${patientId}`];
-}
 // Do not attach a new version to the old name on the chart.
 function rxPatientMatches(selected, patient) {
   const id = selected?.patient_id;
@@ -355,7 +351,6 @@ function rxConfirmation(patientId, record, onSaved, form, lock = null, open = on
 // Now, to the minute, in Japan time: the value of a datetime-local field.
 const rxReceivedNow = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 16);
 const rxRpCount = record => new Set(record.rp_numbers?.length === record.lines.length ? record.rp_numbers : rxRpNumbers(record.lines)).size;
-const rxSourceName = source => [source.institution || "処方元未登録", source.department].filter(Boolean).join(" ");
 function rxPreviousMenu(menu, place, button, sources, label, choose) {
   menu.show(place, "rx-do-menu", "前回Do の処方元", sources.map((source, index) => {
     const hint = index < 9 ? String(index + 1) : "";
@@ -700,9 +695,21 @@ function rxForm(patientId, record, onSaved, options = {}) {
   let read = options.read ? rxReadNotes(form, options.read) : null;
   // A parked form remains connected, but belongs to its original scan and operator.
   const canUseRead = () => !read || options.canEnterRead?.() !== false;
+  let matchButton = null, matched = null;
+  const showMatches = data => {
+    if (matched === data) return;
+    matched = data;
+    if (matchButton) matchButton.updateMatches(data);
+    else if (data?.matches?.length) {
+      matchButton = rxMatchButton(patientId, data, () =>
+        !blocked && !busy && !pending && !current && canUseRead() && rxShown(form));
+      if (matchButton) context.append(matchButton);
+    }
+  };
   if (read) {
     form.readOriginal = read.original;
     form.insertBefore(read.top, main);
+    showMatches(options.read);
   }
   starts.dataset.noDraft = "true";
   const draftsEnabled = hc.editorDrafts !== false && globalThis.crypto?.subtle;
@@ -862,6 +869,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
     if (error.fields?.some(key => key.endsWith(".selection_digest"))) return "薬を検索し、候補から選び直してください。";
     if (Object.hasOwn(reasons, error.code) && error.code !== "read_rows") {
       blocked = true;
+      showMatches(null);
       options.onReadState?.(error.code);
     }
     return Object.hasOwn(reasons, error.code) ? reasons[error.code] : "";
@@ -878,6 +886,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
       const data = await inspect(input);
       if (turn !== previewTurn || !scope.current()) return;
       read?.duplicate(data.duplicate);
+      showMatches(data);
       rxDrawMarks(grid, data);
       outlook.replaceChildren(...comparisonParts(data));
     } catch (error) {
@@ -903,6 +912,11 @@ function rxForm(patientId, record, onSaved, options = {}) {
     }}));
   function changed(checked = false) {
     if (!ready) return;
+    // Before a new comparison, only the original scan can still be quoted.
+    if (matched && matched !== options.read) {
+      read?.duplicate(null);
+      showMatches(read && !blocked ? options.read : null);
+    }
     if (!checked) {rowDraft?.sync(); reset.compare(); markUnsaved();}
     refreshNext();
     rxDrawMarks(grid);
@@ -1499,6 +1513,7 @@ function rxForm(patientId, record, onSaved, options = {}) {
         lock(false); return;
       }
       read?.duplicate(checked.duplicate);
+      showMatches(checked);
       rxDrawMarks(grid, checked);
       outlook.replaceChildren(...comparisonParts(checked));
       const method = current ? current.entry_method : copiedFrom ? "copy" : options.origin?.kind || "manual";
@@ -1669,6 +1684,8 @@ function rxForm(patientId, record, onSaved, options = {}) {
       return;
     } finally {sending = false;}
     starts.replaceChildren();
+    matchButton?.remove();
+    matched = matchButton = null;
     if (read) {
       delete form.readOriginal;
       read.remove();

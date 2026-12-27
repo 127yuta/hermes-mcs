@@ -5903,7 +5903,9 @@
     "pharmacyVisitUpdated",
     "pharmacyWithoutPrescription",
     "pharmacyWorkVisit",
-    "preparationSteps"
+    "preparationSteps",
+    "rxPatient",
+    "rxSourceName"
    ],
    "needs": {
     "ui_kit.js": [
@@ -5927,8 +5929,10 @@
      "dayLabel",
      "explainPatientScope",
      "hc",
+     "ledgerPatient",
      "openPatient",
      "patientChartOrigin",
+     "patientRef",
      "patientScopeDenied",
      "refreshAfterWrite",
      "scopeAllowsPatient",
@@ -5988,9 +5992,7 @@
      "shiftDay"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
-    ],
-    "pharmacy_editor.js": [
+     "pharmacyReadPanel",
      "rxPatient"
     ],
     "pharmacy_receipts.js": [
@@ -6085,13 +6087,13 @@
      "carryoverSource"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_home_observations.js": [
      "pharmacyHomeObservations"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_matching.js": [
@@ -6196,13 +6198,11 @@
      "recordActions"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_lines.js": [
      "RX_TIMINGS"
-    ],
-    "pharmacy_editor.js": [
-     "rxPatient"
     ],
     "pharmacy_receipts.js": [
      "rxPaperAction",
@@ -6250,7 +6250,8 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence",
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_life.js": [
      "LIFE_SCENES",
@@ -6265,9 +6266,6 @@
      "homeObservationText",
      "homeTiming",
      "pharmacyHomeObservations"
-    ],
-    "pharmacy_editor.js": [
-     "rxPatient"
     ],
     "pharmacy_receipts.js": [
      "rxPaperAction",
@@ -6701,8 +6699,45 @@
      "careScopeGuard",
      "hc"
     ],
+    "pharmacy_read_matches.js": [
+     "rxMatchButton"
+    ],
     "pharmacy_editor.js": [
      "rxForm"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_read_matches.js",
+   "provides": [
+    "rxMatchButton",
+    "rxMatchDialog",
+    "rxMatchSummary"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "readProblem",
+     "sectionRuntime",
+     "watchReviewOwner"
+    ],
+    "app.js": [
+     "api",
+     "restoreFocus"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "dayLabel",
+     "hc",
+     "scopeAllowsPatient"
+    ],
+    "pharmacy_parts.js": [
+     "rxPatient",
+     "rxSourceName"
+    ],
+    "pharmacy_history.js": [
+     "rxReadView"
     ]
    },
    "needs_at_load": {}
@@ -6760,7 +6795,6 @@
     "rxFitWorkspace",
     "rxForm",
     "rxMatchesReview",
-    "rxPatient",
     "rxPatientHeading",
     "rxPatientMatches",
     "rxPatientReview",
@@ -6777,7 +6811,6 @@
     "rxSamePrescriptionLine",
     "rxServerProblem",
     "rxSourceLabel",
-    "rxSourceName",
     "rxSourcePicker",
     "rxVisibleTime",
     "rxWrite",
@@ -6844,11 +6877,14 @@
      "hc",
      "hcPost",
      "ledgerPatient",
-     "patientRef",
      "pickList",
      "refreshAfterWrite",
      "scopeAllowsPatient",
      "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "rxPatient",
+     "rxSourceName"
     ],
     "pharmacy_lines.js": [
      "RX_EP_BASIS",
@@ -6878,6 +6914,9 @@
     ],
     "pharmacy_defaults.js": [
      "rxDefaultBar"
+    ],
+    "pharmacy_read_matches.js": [
+     "rxMatchButton"
     ],
     "pharmacy_read_review.js": [
      "rxReadNotes"
@@ -6952,10 +6991,10 @@
     "pharmacy_parts.js": [
      "pharmacyPart",
      "pharmacyPatientOpen",
-     "pharmacyRxLabel"
+     "pharmacyRxLabel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxReceivedNow"
     ],
     "pharmacy_residuals.js": [
@@ -7008,10 +7047,10 @@
      "recordActions"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_receipts.js": [
@@ -7159,10 +7198,10 @@
     ],
     "pharmacy_parts.js": [
      "inquiryState",
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession",
      "rxReceivedNow"
     ],
@@ -7224,7 +7263,8 @@
     ],
     "pharmacy_parts.js": [
      "inquiryState",
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_lines.js": [
      "rxNotify"
@@ -7234,7 +7274,6 @@
      "rxDrugCount"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession",
      "rxReceivedNow"
     ],
@@ -7311,13 +7350,13 @@
      "visitWhen"
     ],
     "pharmacy_parts.js": [
-     "pharmacyPart"
+     "pharmacyPart",
+     "rxPatient"
     ],
     "pharmacy_home_observations.js": [
      "pharmacyHomeObservations"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession",
      "rxReceivedNow"
     ],
@@ -7384,10 +7423,10 @@
      "pharmacyOpenRegister",
      "pharmacyPatientOpen",
      "pharmacyReadPanel",
-     "pharmacyRxLabel"
+     "pharmacyRxLabel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_receipts.js": [
@@ -7499,7 +7538,9 @@
      "pharmacyRegisterFlow",
      "pharmacySelectWork",
      "pharmacyTarget",
-     "pharmacyWithoutPrescription"
+     "pharmacyWithoutPrescription",
+     "rxPatient",
+     "rxSourceName"
     ],
     "pharmacy_lines.js": [
      "RX_CODE_SYSTEMS",
@@ -7542,12 +7583,10 @@
      "RX_PATIENT_CHANGED",
      "rxConfirmation",
      "rxForm",
-     "rxPatient",
      "rxPatientMatches",
      "rxPatientReview",
      "rxPreviousMenu",
-     "rxSourceLabel",
-     "rxSourceName"
+     "rxSourceLabel"
     ],
     "pharmacy_receipts.js": [
      "RECEIPT_CHANNELS",
@@ -7613,7 +7652,8 @@
      "pharmacyOpenRegister",
      "pharmacyReadPanel",
      "pharmacyReferenceDenied",
-     "pharmacyRxLabel"
+     "pharmacyRxLabel",
+     "rxPatient"
     ],
     "pharmacy_home_observations.js": [
      "homeObservationBasis",
@@ -7621,7 +7661,6 @@
      "pharmacyHomeObservations"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_goals.js": [
@@ -7889,13 +7928,13 @@
      "siteToday"
     ],
     "pharmacy_parts.js": [
-     "INQUIRY_STATE"
+     "INQUIRY_STATE",
+     "rxPatient"
     ],
     "pharmacy_defaults.js": [
      "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_inquiries.js": [
@@ -8251,7 +8290,8 @@
     "pharmacy_parts.js": [
      "pharmacyEvidence",
      "pharmacyReadPanel",
-     "pharmacyRxLabel"
+     "pharmacyRxLabel",
+     "rxPatient"
     ],
     "pharmacy_home_observations.js": [
      "homeObservationBasis",
@@ -8259,7 +8299,6 @@
      "homeTargetText"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_receipts.js": [
@@ -8323,8 +8362,10 @@
      "recordActions",
      "scopeAllowsPatient"
     ],
+    "pharmacy_parts.js": [
+     "rxPatient"
+    ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_problem_candidates.js": [
@@ -8465,8 +8506,10 @@
      "patientWriteGuard",
      "recordActions"
     ],
+    "pharmacy_parts.js": [
+     "rxPatient"
+    ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ]
    },
@@ -8555,7 +8598,9 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyEvidence",
-     "pharmacyPart"
+     "pharmacyPart",
+     "rxPatient",
+     "rxSourceName"
     ],
     "pharmacy_home_observations.js": [
      "pharmacyHomeObservations"
@@ -8567,10 +8612,8 @@
      "rxRpNumbers"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxPatientHeading",
-     "rxProfession",
-     "rxSourceName"
+     "rxProfession"
     ],
     "pharmacy_receipts.js": [
      "rxPaperForm"
@@ -8829,10 +8872,10 @@
     ],
     "pharmacy_parts.js": [
      "pharmacyDispensingTarget",
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_history.js": [
@@ -8896,10 +8939,10 @@
      "scopeAllowsPatient"
     ],
     "pharmacy_parts.js": [
-     "pharmacyReadPanel"
+     "pharmacyReadPanel",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "pharmacy_receipts.js": [
@@ -9193,13 +9236,13 @@
      "pharmacyPart",
      "pharmacySelectVisit",
      "pharmacyTarget",
-     "pharmacyWorkVisit"
+     "pharmacyWorkVisit",
+     "rxPatient"
     ],
     "pharmacy_rp_table.js": [
      "rxSelect"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxPatientHeading",
      "rxProfession"
     ],
@@ -9361,13 +9404,13 @@
      "documentBundlePrint"
     ],
     "pharmacy_parts.js": [
-     "pharmacyEvidence"
+     "pharmacyEvidence",
+     "rxPatient"
     ],
     "pharmacy_defaults.js": [
      "rxPrepChangeNotes"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxProfession"
     ],
     "search_all.js": [
@@ -9455,13 +9498,13 @@
     "pharmacy_parts.js": [
      "isDayValue",
      "pharmacyEvidence",
-     "pharmacyPart"
+     "pharmacyPart",
+     "rxPatient"
     ],
     "pharmacy_defaults.js": [
      "rxPrepWarning"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxPatientHeading",
      "rxProfession"
     ],
@@ -9566,10 +9609,10 @@
      "pharmacyOpenRegister",
      "pharmacyPart",
      "pharmacySelectVisit",
-     "pharmacyTarget"
+     "pharmacyTarget",
+     "rxPatient"
     ],
     "pharmacy_editor.js": [
-     "rxPatient",
      "rxPatientHeading",
      "rxProfession"
     ],
@@ -9691,7 +9734,7 @@
      "setScreen",
      "showHcPatient"
     ],
-    "pharmacy_editor.js": [
+    "pharmacy_parts.js": [
      "rxPatient"
     ]
    },

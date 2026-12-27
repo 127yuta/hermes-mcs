@@ -1,0 +1,16 @@
+{
+  "category": "added",
+  "title": "処方の入力を続けながら、登録済みの候補と見比べられます",
+  "summary": "お薬手帳の一覧や処方の入力画面から、候補が挙がった理由と薬・用法・日数の違いを確認できます。入力欄が空のときは読み取り時の内容を使い、入力がそろったときは入力内容との比較に切り替えます。",
+  "upgrade": "設定の変更は不要です。",
+  "details": [
+    "「処方を見る」を選ぶと、同じ患者の処方か、候補に挙がった版から変わっていないかを確かめて表示します。候補を開いている間に次の照合が終わっても、閲覧中の内容を入れ替えません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_read_matches.js",
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_editor.js",
+    "tests/views/local_chat_dom/suites/rx_read_matches.js",
+    "#1609"
+  ]
+}

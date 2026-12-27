@@ -506,6 +506,12 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         el("span", note));
       const actions = el("div", null, "rx-scan-actions");
       if (available(entry)) {
+        const matches = rxMatchButton(patientId, entry.draft, () =>
+          live(entry) && !current && !deciding && available(entry) && !entry.uncertain);
+        if (matches) {
+          matches.setAttribute("aria-label", matches.textContent + "　" + title);
+          actions.append(matches);
+        }
         const handbook = book(entry.draft);
         if (handbook) actions.append(el("button", "既存の処方を確認する", "button rx-read-history",
           {type: "button", "aria-label": "既存の処方を確認する　" + title, onclick: () => history(entry)}));
