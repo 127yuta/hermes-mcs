@@ -2091,6 +2091,7 @@
      "ledgerIdentity",
      "openPatient",
      "patientRef",
+     "patientScopeDenied",
      "recordActions",
      "scopeAllowsPatient",
      "scopedRows",
@@ -2419,6 +2420,7 @@
    "name": "visit_run.js",
    "provides": [
     "VISIT_RUN_STEPS",
+    "resumeVisitCarryovers",
     "visitAccessLost",
     "visitPreparationPosts",
     "visitRunButton",
@@ -4271,11 +4273,13 @@
     "visitTimeReview",
     "visitTimeSpec",
     "visitWork",
+    "watchScheduleRotation",
     "weekStrip",
     "writeVisitPeriod"
    ],
    "needs": {
     "ui_kit.js": [
+     "$",
      "boardTools",
      "chip",
      "el",
@@ -5571,7 +5575,9 @@
     "documentOperations",
     "documentProblem",
     "documentRecipientChange",
+    "documentRuleRecovery",
     "documentSaving",
+    "documentSourceButton",
     "documentSourceLink",
     "documentSourceRow",
     "documentSuggestionReader",
@@ -7036,7 +7042,8 @@
      "preserveEditors"
     ],
     "homecare.js": [
-     "WRITE_GUARD_MOVED"
+     "WRITE_GUARD_MOVED",
+     "patientWriteGuard"
     ],
     "pharmacy_parts.js": [
      "pharmacyReadPanel",
@@ -7518,6 +7525,7 @@
      "rxMentionReview"
     ],
     "pharmacy_change_impact.js": [
+     "rxChartReference",
      "rxImpactPanel"
     ]
    },
@@ -7530,6 +7538,7 @@
     "RX_IMPACT_STEP",
     "RX_IMPACT_WHY",
     "rxChangePanel",
+    "rxChartReference",
     "rxImpactClinical",
     "rxImpactDocument",
     "rxImpactEvidence",
@@ -7555,6 +7564,8 @@
      "WRITE_GUARD_MOVED",
      "careScopeGuard",
      "hc",
+     "invalidatePatient",
+     "patientScopeDenied",
      "scopeAllowsPatient"
     ],
     "document_paper.js": [
@@ -7651,7 +7662,8 @@
      "siteToday"
     ],
     "pharmacy_parts.js": [
-     "pharmacyOpenRegister"
+     "pharmacyOpenRegister",
+     "pharmacyReferenceDenied"
     ],
     "pharmacy_editor.js": [
      "rxProfession"
@@ -7749,6 +7761,7 @@
     "dtCauseJoin",
     "dtCauseLines",
     "dtCauseName",
+    "dtChangeReasons",
     "dtChanges",
     "dtCompare",
     "dtContextMark",
@@ -7863,6 +7876,9 @@
      "rxComparisonLabel",
      "rxDose",
      "rxLineCount"
+    ],
+    "pharmacy_change_impact.js": [
+     "rxChartReference"
     ],
     "pharmacy_change_reasons.js": [
      "rxChangeReasons"
@@ -8267,6 +8283,7 @@
      "formValues",
      "guardForm",
      "leaveEditors",
+     "preserveEditors",
      "staffOptionLabel"
     ],
     "patient_visits.js": [
@@ -9197,6 +9214,7 @@
     "visitReportForm",
     "visitReportKeptProblem",
     "visitReportMaker",
+    "visitReportMissingFinding",
     "visitReportOpenVisit",
     "visitReportPeriod",
     "visitReportPeriodCheck",
@@ -9280,6 +9298,7 @@
     ],
     "document_paper.js": [
      "carePaper",
+     "documentBlank",
      "documentPaper",
      "documentPaperTitle",
      "documentRecipientKey",
@@ -9292,6 +9311,7 @@
      "documentControlText",
      "documentEditor",
      "documentEditors",
+     "documentEvidenceCheck",
      "documentHasEdits",
      "documentIntent",
      "documentKinds",

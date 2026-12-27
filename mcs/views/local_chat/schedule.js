@@ -214,21 +214,21 @@ function savedScheduleAction(record) {
 // Track only the active schedule. A reader scrolling away has chosen a different place.
 function watchScheduleRotation(signal) {
   if (!signal || !globalThis.addEventListener) return;
-  let width = innerWidth, landscape = width > innerHeight, focused = null;
+  let width = globalThis.innerWidth, landscape = width > globalThis.innerHeight, focused = null;
   const options = {signal, passive: true, capture: true};
   const release = () => {focused = null;};
-  addEventListener("focusin", ({target}) => {
+  globalThis.addEventListener("focusin", ({target}) => {
     focused = target.matches("button:focus-visible, summary:focus-visible") && !target.closest("form") &&
       target.closest(".day-nav, .day-week-content, .calendar-moves, .calendar-day, .day-staff, .visit-wrap, .time-grid-scroll") ? target : null;
   }, options);
-  for (const type of ["wheel", "pointerdown", "touchstart", "compositionstart"]) addEventListener(type, release, options);
-  addEventListener("keydown", event => {
+  for (const type of ["wheel", "pointerdown", "touchstart", "compositionstart"]) globalThis.addEventListener(type, release, options);
+  globalThis.addEventListener("keydown", event => {
     if (event.isComposing || ["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown"].includes(event.key)) release();
   }, options);
-  addEventListener("resize", () => {
-    if (width === innerWidth) return;
-    width = innerWidth;
-    const next = width > innerHeight;
+  globalThis.addEventListener("resize", () => {
+    if (width === globalThis.innerWidth) return;
+    width = globalThis.innerWidth;
+    const next = width > globalThis.innerHeight;
     if (landscape === next) return;
     landscape = next;
     const target = focused;
