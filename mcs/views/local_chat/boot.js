@@ -187,7 +187,7 @@ if (globalThis.ResizeObserver) {
     const compact = compactHeader?.matches, reading = body.dataset.view === "mcs";
     const tabs = sub.querySelector(".patient-tabs");
     const panel = $("timeline-panel");
-    for (const strip of [tabs, panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
+    for (const strip of [tabs, sub.querySelector(".collab-tabs"), panel.querySelector(".profile-tabs"), panel.querySelector(".day-staff .tabs")]) {
       if (!strip) continue;
       if (strip.scrollWidth > strip.clientWidth) {
         const selected = strip.querySelector(":focus") || strip.querySelector("[aria-selected=true]");

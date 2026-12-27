@@ -1,0 +1,17 @@
+{
+  "category": "changed",
+  "title": "MCSの投稿を読む画面と事業所内で対応する画面を分けました",
+  "summary": "「MCSチャット」で投稿の原文、返信、解析結果を確認できます。「連絡・タスク」では届いた通知への対応、事業所内の相談、タスクの割り当て、シフトの申し送りができます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "「連絡・タスク」の「メッセージ」を「事業所内連絡」に変更しました。連絡の入力欄にはMCSに送信しないことを表示します。",
+    "通知の「絞込み」からMCSの投稿一覧を開けます。通知に届くMCSの新着は設定によって変わります。",
+    "投稿をもとに事業所内の連絡やタスクを作成し、元の投稿を開けます。閲覧範囲と通知の条件、既読の扱い、最初に開くタブは変わりません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/chat.js",
+    "mcs/views/local_chat/collab.js",
+    "mcs/views/local_chat/collab_composer.js",
+    "mcs/views/local_chat/notifications.js"
+  ]
+}

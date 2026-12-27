@@ -4,7 +4,7 @@
 // skeleton/revalidation loading primitives, @mention autocomplete, and message templates.
 const NOTIF_CATEGORIES = {
   mcs_urgent: {label: "緊急MCS", tone: "warn"},
-  mcs_post: {label: "MCS受信", tone: "planned"},
+  mcs_post: {label: "MCS新着", tone: "planned"},
   mention: {label: "メンション", tone: "warn"},
   message: {label: "事業所内の連絡", tone: "info"},
   task_assigned: {label: "タスク割当", tone: "planned"},

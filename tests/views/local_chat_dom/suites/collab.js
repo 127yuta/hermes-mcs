@@ -299,6 +299,8 @@ async function checkCollabComposer(run) {
     assert.equal(document.activeElement, elsewhere, "a later focus choice wins over the fallback");
     assert.equal(sends.length, 0, "opening and closing blank editors does not post");
     const draftDialog = build("message", {preset: {}});
+    assert.equal(draftDialog.getAttribute("aria-label"), "事業所内で連絡");
+    assert.match(content(draftDialog), /MCSには送信しません/);
     const target = draftDialog.querySelector(".compose-channel"), address = input(draftDialog, "channel");
     assert.equal(target.textContent, "事業所全体");
     address.value = "direct"; address.onchange();
@@ -322,6 +324,8 @@ async function checkCollabComposer(run) {
     run("hc.readOnly = false; updateAccountMenu()");
     run('collabState.taskDraftsByActor.set(hc.actor, {...freshTaskDraft(), dueDate: "2000-01-01"})');
     const message = build("message", {}), task = build("task", {});
+    assert.equal(content(message).split("MCSには送信しません").length, 2);
+    assert.doesNotMatch(content(task), /MCSには送信しません/);
     assert.equal(input(task, "due_date").value, run("siteToday()"));
     assert.equal(searches.length, 0, "opening either form never fetches a patient roster");
     message.open = true;
@@ -1804,7 +1808,7 @@ async function checkNotificationPrefsDraft(run, findBtn) {
     assert.equal(field.checked, false);
 
     discard = false;
-    button(document.getElementById("heading-actions"), "メッセージ").onclick();
+    button(document.getElementById("heading-actions"), "事業所内連絡").onclick();
     await tick();
     assert.deepEqual(decisions.slice(start), ["未保存の入力があります"]);
     assert.equal(prefs(page), inline);
@@ -1871,8 +1875,17 @@ async function checkCollabTabReads(run) {
     await tick();
     assert.equal(state.notifItems.length, 1);
     assert.equal(state.notifNextBefore, 70);
+    const browse = button(page, "MCSチャットで投稿を見る");
+    const open = sandbox.openMenuScreen;
+    try {
+      let target;
+      sandbox.openMenuScreen = (key, options) => {target = [key, options.showFeed];};
+      browse.onclick();
+      assert.deepEqual(target, ["chats", true]);
+      assert.equal(state.notifItems.length, 1);
+    } finally {sandbox.openMenuScreen = open;}
     const refreshing = state.reloadList(), oldList = next("hc/notifications");
-    button(heading, "メッセージ").onclick();
+    button(heading, "事業所内連絡").onclick();
     const messages = next("hc/messages");
     assert.ok(oldList.signal.aborted && prefs.signal.aborted, "the local tab switch stops both panel reads");
     assert.equal(messages.params.q, "返信");
@@ -2466,7 +2479,7 @@ async function checkTenantCollabAndNotifications() {
     try {await run('setScreen("collab", {section: "messages", id: 599})');} finally {sandbox.reviewAction = askLeave;}
     assert.deepEqual(leaveAsked, ["未保存の入力があります"], "leaving with the quoted reply asks once");
     await new Promise(r => setImmediate(r));
-    assert.match(content(panelView), /指定のメッセージを開けません/);
+    assert.match(content(panelView), /指定の事業所内連絡を開けません/);
     assert.equal(panelView.querySelector(".collab-msg-card"), null);
     let indexRows = panelView.querySelectorAll(".feed-row");
     assert.equal(indexRows.length, 2);
@@ -3288,7 +3301,7 @@ async function checkTenantCollabAndNotifications() {
     pWidget.refreshActor();
     assert.doesNotMatch(content(pWidget), /職員1だけの秘密の個別連絡/, "previous operator contents clear immediately on switch");
     await new Promise(r => setImmediate(r));
-    assert.match(content(pWidget), /メッセージ・未完了タスクなし/);
+    assert.match(content(pWidget), /事業所内連絡・未完了タスクなし/);
     run("hc.actor = 1");
 
     // A mismatched patient must never appear in either summary or scoped feed.

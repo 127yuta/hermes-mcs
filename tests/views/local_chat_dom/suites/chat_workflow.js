@@ -819,6 +819,14 @@ async function checkChatArrangement() {
     assert.equal(col("feed").classList.contains("chat-col-collapsed"), true);
     assert.equal(feedFold().getAttribute("aria-expanded"), "false", "the fold keeps a way back");
     assert.equal(run('chatColumnShown(chatColumn("feed"))'), false, "a folded feed is not read");
+    const prior = order();
+    run('chatMaximize("p102")');
+    await run('setScreen("chats", {showFeed: true})');
+    assert.equal(run("chatWorkspace.activeKey"), "feed");
+    assert.equal(run("chatWorkspace.maximized"), null);
+    assert.equal(run("chatWorkspace.feedCollapsed"), false);
+    assert.equal(order(), prior, "the inbox opens the feed without removing patient columns");
+    feedFold().onclick();
     for (const project of [101, 103, 104]) await run(`closeChatColumn(${project})`);
     assert.equal(run("chatWorkspace.feedCollapsed"), true);
     await run("closeChatColumn(102)");
