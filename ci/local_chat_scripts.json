@@ -980,6 +980,8 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "hasEditors",
+     "leaveEditors",
+     "preserveEditors",
      "restrictToActor",
      "staffLabel"
     ],
@@ -987,6 +989,7 @@
      "contactFollowups",
      "contactsEnabled",
      "noticeContact",
+     "syncContactRefresh",
      "visitContactPanel"
     ],
     "office_status.js": [
@@ -1033,6 +1036,7 @@
      "showNotice",
      "siteDateTime",
      "siteToday",
+     "todayReloadGuard",
      "visitChip"
     ],
     "patient_sheet.js": [
@@ -1961,6 +1965,7 @@
     "rereadVisitContacts",
     "roundContactVisit",
     "roundLastContact",
+    "syncContactRefresh",
     "visitContactAdder",
     "visitContactForm",
     "visitContactPanel",

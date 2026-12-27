@@ -534,7 +534,189 @@ async function checkNoticesBeforeContacts() {
   });
 }
 
+async function checkTodayOperatorDraft() {
+  await withBoard(async h => {
+    const {home, run, answers} = h;
+    const state = run("state"), {onSelect, onSearch} = state;
+    const doc = Object.create(document), ids = new Map();
+    doc.body = document.createElement("body");
+    doc.getElementById = id => {
+      if (!ids.has(id)) ids.set(id, document.createElement(id === "hc-actor" ? "select" : "div"));
+      return ids.get(id);
+    };
+    const operator = doc.getElementById("hc-actor");
+    const noop = () => {};
+    const stubs = {document: doc, loadSections: noop, loadScopeBar: () => true, watchScreenLinks: noop, installAccountMenu: noop,
+      installQuickCreate: noop, restoreScreenFromHash: noop, checkSnapshotGeneration: noop, startNotificationCenter: noop,
+      updateAccountMenu: noop, chatCheckEpoch: noop, reviewAction: async () => false, fail: error => {throw error;}};
+    const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+    const memo = document.createElement("textarea");
+    try {
+      Object.assign(sandbox, stubs);
+      Object.assign(answers, {session: () => ({homecare: true, resident: false, user: null}), "hc/meta": () => home.meta,
+        "hc/staff": () => ({items: [1, 2].map(staff_id => ({staff_id, name: "合成" + staff_id, active: true}))})});
+      home.actor = null;
+      await sandbox.initHomecare();
+      assert.equal(home.actor, null);
+      const page = await h.open(), card = page.querySelector(".hc-notices");
+      const choose = id => {operator.value = String(id); return operator.onchange();};
+      card.append(memo);
+      memo.value = "合成の連絡";
+      sandbox.trackEditor(memo, true, "連絡を記録");
+      await choose(1);
+      assert.equal(home.actor, 1);
+      assert.equal(home.page, page, "the first selection keeps the unowned memo");
+      assert.ok(sandbox.hasEditors(page));
+      await choose(2);
+      assert.equal(home.actor, 1);
+      assert.equal(String(operator.value), "1");
+      assert.ok(sandbox.hasEditors(page));
+      assert.equal(document.activeElement, memo);
+      sandbox.reviewAction = async () => true;
+      await choose(2);
+      assert.equal(home.actor, 2);
+      assert.notEqual(home.page, page);
+      assert.equal(home.page.contains(memo), false);
+    } finally {
+      sandbox.trackEditor(memo, false);
+      Object.assign(sandbox, saved);
+      Object.assign(state, {onSelect, onSearch});
+    }
+  });
+}
+
+async function checkTodayFilterDraft() {
+  await withBoard(async h => {
+    const page = await h.open(), card = page.querySelector(".hc-notices");
+    const pick = document.getElementById("followup-filter"), memo = document.createElement("textarea");
+    const review = sandbox.reviewAction;
+    card.append(memo);
+    memo.value = "合成の連絡";
+    sandbox.trackEditor(memo, true, "連絡を記録");
+    try {
+      const choose = async () => {
+        pick.value = "urgent";
+        pick.dataset.snapshotDirty = "1";
+        await pick.onchange();
+      };
+      let asked = 0;
+      sandbox.reviewAction = async () => {asked++; return false;};
+      await choose();
+      assert.equal(asked, 1);
+      assert.equal(pick.value, "");
+      assert.equal(pick.dataset.snapshotDirty, undefined);
+      assert.equal(h.home.todayKind, "");
+      assert.equal(document.activeElement, memo);
+      assert.equal(h.home.page, page);
+      assert.ok(sandbox.hasEditors(page));
+      // A notice may begin saving before the user finishes deciding.
+      sandbox.reviewAction = async () => {card.saving = true; return true;};
+      await choose();
+      assert.equal(h.home.page, page);
+      assert.ok(sandbox.hasEditors(page), "a blocked change keeps the editor protected");
+      card.saving = false;
+      sandbox.reviewAction = async () => true;
+      await choose();
+      assert.equal(h.home.todayKind, "urgent");
+      assert.notEqual(h.home.page, page);
+      assert.equal(sandbox.hasEditors(page), false);
+    } finally {
+      sandbox.reviewAction = review;
+      sandbox.trackEditor(memo, false);
+    }
+  });
+}
+
+async function checkNoticeDraft() {
+  await withBoard(async h => {
+    const row = id => ({notice_id: "test:" + id, patient_id: id, patient: "合成 " + id, label: "合成の連絡" + id});
+    h.answers["hc/notices"] = () => ({items: [row(1), row(2)], acked_items: []});
+    const review = sandbox.noticeReview, decision = sandbox.reviewAction, connected = connectByParent;
+    const panel = document.getElementById("panel-view"), mounted = panel.isConnected;
+    panel.isConnected = connectByParent = true;
+    try {
+      for (const failed of [false, true]) {
+        h.home.actor = null;
+        const page = await h.open(), card = page.querySelector(".hc-notices");
+        const [first, second] = card.querySelectorAll(".notice-row");
+        h.home.actor = 1;
+        const form = document.createElement("form"), memo = document.createElement("textarea");
+        const add = sandbox.adder("連絡する", () => form, true);
+        first.append(add.button, add.area);
+        form.append(memo);
+        sandbox.guardForm(form, "連絡を記録");
+        const type = () => {memo.value = "合成のメモ"; form.listeners.input({target: memo}); memo.focus();};
+        let posted = 0;
+        sandbox.noticeReview = async () => ({notice_id: "test:2", until: "", note: "合成"});
+        const action = second.querySelector(".notice-action"), receipt = second.querySelector(".notice-outcome");
+        sandbox.hcPost = async () => {
+          posted++;
+          if (failed) {
+            h.home.actor = 2;
+            receipt.refreshActor();
+          }
+          throw Object.assign(new Error(), {code: "outcome_unknown"});
+        };
+        try {
+          if (!failed) type();
+          await action.onclick();
+          if (!failed) {
+            assert.ok(page.querySelector(".hc-today").holdForRecord(), "the operator was chosen after opening Today");
+            h.home.actor = 2;
+            receipt.refreshActor();
+          }
+          assert.equal(page.querySelector(".hc-today").holdForRecord(), false);
+          assert.equal(action.dataset.keepSnapshot, undefined, "a previous operator's result cannot block refresh");
+          assert.ok(receipt.hidden);
+          h.home.actor = 1;
+          receipt.refreshActor();
+          assert.equal(action.dataset.keepSnapshot, "notice");
+          assert.ok(page.querySelector(".hc-today").holdForRecord());
+          const before = h.reads("hc/notices").length;
+          if (failed) h.answers["hc/notices"] = () => {type(); throw new Error("合成の取得失敗");};
+          await button(second, "お知らせを更新する").onclick();
+          assert.equal(h.reads("hc/notices").length - before, failed ? 1 : 0);
+          assert.equal(card.querySelector("textarea"), memo);
+          assert.equal(memo.value, "合成のメモ");
+          assert.ok(sandbox.hasEditors(card));
+          const refresh = card.querySelector(".draft-refresh").querySelector("button");
+          if (failed) assert.equal(document.activeElement, memo);
+          assert.equal(posted, 1);
+          let blocked, replacement;
+          sandbox.hcPost = async () => {
+            blocked = refresh.disabled;
+            await sandbox.rereadVisitContacts();
+            replacement = card.querySelector(".draft-refresh").querySelector("button");
+            blocked = blocked && replacement.disabled;
+            throw new Error("合成の記録失敗");
+          };
+          await first.querySelector(".notice-action").onclick();
+          assert.notEqual(refresh, replacement);
+          assert.ok(blocked, "a retry in another list cannot release a draft guard during a write");
+          assert.equal(replacement.disabled, false);
+          let closedBeforeRead;
+          h.answers["hc/notices"] = () => {
+            closedBeforeRead = !add.area.firstChild && add.area.hidden && add.button.getAttribute("aria-expanded") === "false";
+            return {items: [row(1), row(2)], acked_items: []};
+          };
+          sandbox.reviewAction = async () => true;
+          await replacement.onclick();
+          assert.ok(closedBeforeRead, "discarded fields cannot be submitted under a new operator while the read waits");
+        } finally {sandbox.trackEditor(form, false);}
+      }
+    } finally {
+      sandbox.noticeReview = review;
+      sandbox.reviewAction = decision;
+      connectByParent = connected;
+      panel.isConnected = mounted;
+    }
+  });
+}
+
 module.exports = [
+  collected("today protects the previous operator's contact", checkTodayOperatorDraft),
+  collected("today queue changes keep unconfirmed input", checkTodayFilterDraft),
+  collected("today notice refresh keeps another contact draft", checkNoticeDraft),
   collected("today names an open contact once", checkOpenContactsNamedOnce),
   collected("today notices before the open contacts", checkNoticesBeforeContacts),
   collected("today board return to a waiting contact", checkContactReturn),
