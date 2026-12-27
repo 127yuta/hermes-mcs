@@ -197,8 +197,16 @@ systemctl --user status hermes-mcs-lineworks.service
 `service.stderr.log`は移行元のログとして扱い、現在の保存先と区別します。公開 HTTPS Callback の reverse proxy は
 別途維持します。Hermes gateway の導入・再起動で代用しません。
 
-LINE WORKSアダプターを更新した場合は `check` の後に独立プロセスを再起動します。
-macOSの導入済みサービスは `launchctl kickstart -k "gui/$(id -u)/ai.mcs.lineworks"`、
+<a id="lineworks-update"></a>
+
+### 更新後に確認すること
+
+文章だけの通知（`notify.interactive=off`）ではアダプターの常駐は不要です。カードを使う場合は `"$PY" -m lineworks_adapter check` でローカル診断を行い、更新後のコードでアダプターが起動したことを確かめます。
+
+- MCS単独（Path B）では独立hostがアダプターを起動します。`"$PY" -m mcs_standalone status` で状態を確認し、独立サービスや `run` を重ねて起動しないでください。
+- Hermes連携（Path A）でmacOSのサービスを使っている場合は、更新ツールが独立アダプターの再起動を要求します。`launchctl print "gui/$(id -u)/ai.mcs.lineworks"` で実際の稼働を確認してください。
+
+Hermes連携で手動更新などにより旧版のままなら、診断後に再起動します。macOSの導入済みサービスは `launchctl kickstart -k "gui/$(id -u)/ai.mcs.lineworks"`、
 Linuxは `systemctl --user restart hermes-mcs-lineworks.service` を使います。
 手動起動の場合は既存プロセスを停止してから `run` します。配置先を移動した場合は
 サービス候補を再生成・配置してから起動します。
