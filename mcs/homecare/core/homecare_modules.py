@@ -729,6 +729,7 @@ class Registry:
                    if self.meeting_forms else {}),
                 "check_rules": self.check_rules,
                 "transitions": {record: homecare_states.described(table) for record, table in self.transitions.items()},
+                "record_actions": homecare_states.record_actions(),
                 "code_labels": self.code_labels,
                 "documents": self._document_kinds(),
                 "document_subjects": self._document_subjects(),

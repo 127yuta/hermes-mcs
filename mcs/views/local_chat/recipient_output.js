@@ -139,7 +139,7 @@ function buildRecipientOutput(view, target, data, reopen) {
   }
   else if (!recipient.active) view.append(el("p", "現在利用していない相手です。履歴を確認できます。", "state-note"));
   else {
-    if (schedule.length) {
+    if (schedule.length && canRecordAction("core.output", data.issued_at == null ? "new" : "issued", "output")) {
       const action = recordActions("予定表の発行", reset);
       const issue = el("button", "印刷内容を確認", "button button-primary", {type: "button"});
       printButton = issue;
@@ -166,9 +166,11 @@ function buildRecipientOutput(view, target, data, reopen) {
       action.controls.append(issue);
       view.append(action.box);
     }
-    view.append(handoverEditor(target, fields, locked, reset, active => {
-      if (printButton) printButton.disabled = active;
-    }));
+    if (canRecordAction("core.handover", "new", "handover.record")) {
+      view.append(handoverEditor(target, fields, locked, reset, active => {
+        if (printButton) printButton.disabled = active;
+      }));
+    }
   }
   if (handovers.length) view.append(handoverHistory(target, handovers, locked, reset, view, data.partial === true));
   if (handovers.some(event => !event.reversed)) view.append(recipientCommunications(target, {month, heading: "相手の確認"}));
@@ -211,7 +213,7 @@ function handoverHistory(target, rows, locked, reload, owner, readOnly = false) 
     const entry = el("div", null, "handover-entry", el("h4", handoverLabel(row)));
     if (row.at != null) entry.append(el("p", `記録日時　${postTime(row.at)}`, "hc-quiet"));
     if (row.reversed) entry.append(chip("打ち消し済み", "muted"));
-    else if (!readOnly) {
+    else if (!readOnly && canRecordAction("core.handover", "recorded", "handover.reverse")) {
       const task = recordActions("渡した記録の打ち消し", reload);
       const change = el("button", "この記録を打ち消す", "text-button", {type: "button"});
       change.onclick = () => {

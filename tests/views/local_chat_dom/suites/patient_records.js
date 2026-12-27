@@ -296,6 +296,47 @@ function checkPatientFiles() {
   }
 }
 
+function checkRecordActions() {
+  const run = code => vm.runInContext(code, sandbox), site = run("hc");
+  const prior = {meta: site.meta, enabled: site.enabled, resident: site.resident, user: site.user};
+  const patient = {patient_id: 78, name: "合成 一郎"};
+  const target = {recipient_type: "patient", recipient_id: 78, month: "2026-12", name: patient.name};
+  const history = [{date: "2026-12-01", method: "hand", id: 1, reversed: false}];
+  const draw = (issued, partial = false) => {
+    const view = document.createElement("div");
+    sandbox.buildRecipientOutput(view, target, {recipient: {active: 1}, fields: ["date"], schedule: [{date: "2026-12-01"}],
+      handovers: [], issued_at: issued, partial}, () => {});
+    return view;
+  };
+  const files = () => run("filesCard")(patient, [{file_id: 1, title: "合成書類", kind: "document", format: "pdf", size: 1}],
+    {kinds: {document: "書類"}, limit: 20}, () => true);
+  const canUndo = rows => button(sandbox.handoverHistory(target, rows, {}, () => {}, document.createElement("div")), "この記録を打ち消す");
+  try {
+    Object.assign(site, {enabled: true, resident: true, user: {staff_id: 1}, meta: {transitions: {}}});
+    assert.ok(button(draw(1), "印刷内容を確認"), "an older server has no record_actions");
+    assert.ok(canUndo(history));
+    site.meta.record_actions = {"core.output": {new: ["output"]}, "core.file": {active: ["file.view"]}, "core.handover": {}};
+    assert.ok(button(draw(null), "印刷内容を確認"));
+    assert.equal(button(draw(1), "印刷内容を確認"), null);
+    assert.equal(button(draw(null, true), "印刷内容を確認"), null);
+    assert.equal(draw(null).querySelector(".handover-sheet"), null);
+    assert.equal(canUndo(history), null);
+    assert.ok(files().querySelector("a"));
+    assert.equal(button(files(), "取り下げる"), null);
+    assert.equal(button(files(), "写真・書類を登録"), null);
+    site.meta.record_actions["core.handover"] = {recorded: ["handover.reverse"], new: ["handover.record"]};
+    assert.ok(canUndo(history));
+    assert.equal(canUndo([{...history[0], reversed: true}]), null);
+    assert.ok(draw(null).querySelector(".handover-sheet"));
+    assert.equal(draw(null, true).querySelector(".handover-sheet"), null);
+    site.meta.record_actions["core.file"] = {active: "file.view", new: ["file.upload"]};
+    assert.equal(files().querySelector("a"), null, "malformed rules do not enable file viewing");
+    assert.ok(button(files(), "写真・書類を登録"));
+  } finally {
+    Object.assign(site, prior);
+  }
+}
+
 function checkSheetPrescriptions() {
   const run = code => vm.runInContext(code, sandbox);
   if (!run("Boolean(hc.modules.pharmacy)")) return;
@@ -938,6 +979,7 @@ module.exports = [
   direct(checkInitialConditions),
   direct(checkPatientProfile),
   direct(checkPatientFiles),
+  direct(checkRecordActions),
   direct(checkSheetPrescriptions),
   direct(checkRegisterNavigation),
   direct(checkDeferredRegisterReads),

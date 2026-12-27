@@ -5,8 +5,11 @@ import json
 import pytest
 
 import homecare_catalog
+import homecare_files
+import homecare_handovers
 import homecare_modules
 import homecare_outputs
+import homecare_recipient_schedules
 import homecare_records
 import homecare_states as states
 import homecare_store
@@ -150,3 +153,55 @@ def test_confirming_and_revising_pharmacy_records_ask_their_table(db, planned, m
     assert run(plans.confirm_tx, REGISTRY, plan, expected_version=1)["status"] == "confirmed"
     refused(plans, "not_confirmed", "care_plan", plans.revise_tx, plan, {}, expected_version=2)
     assert run(plans.revise_tx, plan, {}, expected_version=2)["status"] == "draft"
+
+
+def test_append_only_actions_and_audits_agree_with_the_screen():
+    expected = {
+        ("core.handover", "new", "handover.record"): "handover.record",
+        ("core.handover", "recorded", "handover.reverse"): "handover.record",
+        ("core.output", "new", "output"): "output_events",
+        ("core.output", "issued", "output"): "output_events",
+        ("core.file", "new", "file.upload"): "file.add",
+        ("core.file", "active", "file.withdraw"): "file.withdraw",
+        ("core.file", "active", "file.view"): "file.view",
+    }
+    meta = json.loads(json.dumps(REGISTRY.describe()))["record_actions"]
+    assert meta == homecare_modules.Registry([]).describe()["record_actions"]
+    assert {(record, state, action) for record, table in meta.items()
+            for state, actions in table.items() for action in actions} == set(expected)
+    records = {*meta, "unknown"}
+    statuses = {state for table in meta.values() for state in table} | {"unknown", "reversed", "reversal", "withdrawn"}
+    actions = {key[2] for key in expected} | {"unknown", "output.cancel", "file.restore", "handover.update"}
+    for key in itertools.product(records, statuses, actions):
+        if key in expected:
+            assert states.require_record_action(*key) == expected[key]
+        else:
+            with pytest.raises(ValueError, match="not_found"):
+                states.require_record_action(*key)
+
+
+def test_record_writers_obey_the_shared_rules_inside_the_transaction(db, planned, monkeypatch):
+    actor, visit = planned
+    pid, day = visit["patient_id"], visits.site_today()
+    values = {"recipient_type": "patient", "recipient_id": pid, "month": day[:7], "method": "hand", "handed_on": day}
+    rid = homecare_handovers.record(db, REGISTRY, values, actor=actor)["handover_id"]
+    target = (db, REGISTRY, "patient", pid, day[:7])
+    homecare_recipient_schedules.issue(*target, actor=actor)
+    table = states.RECORD_ACTIONS
+    monkeypatch.delitem(table["core.handover"]["recorded"], "handover.reverse")
+    monkeypatch.delitem(table["core.output"]["issued"], "output")
+    monkeypatch.delitem(table["core.file"]["active"], "file.withdraw")
+    monkeypatch.delitem(table["core.file"]["active"], "file.view")
+    fid = homecare_files.add(db, {"patient_id": pid, "kind": "document", "title": "合成の書類"},
+                             b"%PDF-1.4\n%%EOF", actor=actor)["file_id"]
+    audits = db.execute("SELECT count(*) FROM audit_events").fetchone()[0]
+    for operation, args in [(homecare_handovers.reverse, (db, rid)), (homecare_recipient_schedules.issue, target),
+                            (homecare_files.withdraw, (db, fid)), (homecare_files.serve, (db, fid))]:
+        with pytest.raises(ValueError, match="not_found"):
+            operation(*args, actor=actor)
+        assert not db.in_transaction
+    assert db.execute("SELECT count(*) FROM audit_events").fetchone()[0] == audits
+    assert db.execute("SELECT count(*) FROM schedule_handovers").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM output_events").fetchone()[0] == 1
+    assert db.execute("SELECT count(*) FROM output_event_chain").fetchone()[0] == 1
+    assert [row["file_id"] for row in homecare_files.of_patient(db, pid)] == [fid]

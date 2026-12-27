@@ -7,6 +7,7 @@ import time
 import homecare_absences
 import homecare_records as records
 import homecare_recipient_schedules as recipient_schedules
+import homecare_states
 import homecare_store as store
 import homecare_visits as visits
 from homecare_store import transaction
@@ -46,12 +47,14 @@ def _insert_tx(db, row, digest, *, reverses, actor):
     if not db.in_transaction:
         raise RuntimeError("handover write outside transaction")
     records.require_actor(db, actor)
+    event = (homecare_states.require_record_action("core.handover", "new", "handover.record") if reverses is None
+             else homecare_states.require_record_action("core.handover", "recorded", "handover.reverse"))
     cursor = db.execute(
         "INSERT INTO schedule_handovers(recipient_type,recipient_id,month,hash,method,handed_on,note,reverses,actor,created_at) "
         "VALUES(?,?,?,?,?,?,?,?,?,?)",
         (row["recipient_type"], row["recipient_id"], row["month"], digest, row["method"], row["handed_on"],
          row["note"], reverses, actor, time.time()))
-    store.audit(db, actor, "handover.record", cursor.lastrowid, None,
+    store.audit(db, actor, event, cursor.lastrowid, None,
                 {"recipient_type": row["recipient_type"], "recipient_id": row["recipient_id"], "month": row["month"],
                  "method": row["method"], "reverses": reverses})
     return {"handover_id": cursor.lastrowid, **row, "hash": digest, "reverses": reverses}

@@ -154,7 +154,7 @@ function careReviewPanel(patientId, data, reload) {
     controls.append(open);
   }
   add("申請・区分変更", () => careReviewForm(patient, data, reload, false));
-  if (canOpenPatientFiles()) add("証の写しを保存", () => {
+  if (canUploadPatientFiles()) add("証の写しを保存", () => {
     const names = Object.fromEntries(CARE_PROOFS), kind = field(["proof", "保存する証", "select", names], "certificate_id", "care");
     const upload = fileForm(patient, data.file_rules, reload, "介護保険証");
     kind.querySelector("select").onchange = event => {
@@ -164,8 +164,8 @@ function careReviewPanel(patientId, data, reload) {
   });
   add("証を確認・履歴に追加", () => careReviewForm(patient, data, reload, true));
   box.append(controls, editor);
-  if (!canOpenPatientFiles()) box.append(el("p", "写しの登録・閲覧には職員認証付きのまちそいを使います。", "hc-quiet"));
-  else {
+  if (!fileSession()) box.append(el("p", "写しの登録・閲覧には職員認証付きのまちそいを使います。", "hc-quiet"));
+  else if (canOpenPatientFiles()) {
     const notice = sharedPdfNotice(data.documents);
     if (notice) box.append(el("p", notice, "hc-quiet"));
   }

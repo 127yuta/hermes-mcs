@@ -119,7 +119,9 @@ function fileForm(patient, rules, reload, documentTitle = "") {
   return form;
 }
 
-const canOpenPatientFiles = () => Boolean(hc.enabled && hc.resident && hc.user);
+const fileSession = () => Boolean(hc.enabled && hc.resident && hc.user);
+const canOpenPatientFiles = () => fileSession() && canRecordAction("core.file", "active", "file.view");
+const canUploadPatientFiles = () => fileSession() && canRecordAction("core.file", "new", "file.upload");
 const sharedPdfNotice = rows => isSharedPC() && rows?.some(row => row.format === "pdf") ?
   "交代前にPDFのタブを閉じてください。「職員切替」では閉じません。" : "";
 
@@ -136,18 +138,18 @@ function filesCard(patient, rows, rules, current) {
     if (!add || !hasEditors(add.area)) {title.tabIndex = -1; title.focus();}
     return Array.isArray(data?.items);
   };
-  const add = canOpen && rules ? sectionAdder("写真・書類を登録", saved => fileForm(patient, rules, saved), reload) : null;
+  const add = canUploadPatientFiles() && rules ? sectionAdder("写真・書類を登録", saved => fileForm(patient, rules, saved), reload) : null;
   function item(row) {
     const actions = recordActions("写真・書類の操作", reload);
     const category = rules?.kinds[row.kind] || row.kind;
     const details = [category, row.taken_on, row.format.toUpperCase(), fileSize(row.size)].filter(Boolean).join(" · ");
-    if (canOpen) actions.controls.append(fileViewer(patient, row));
+    if (canOpen && row.withdrawn_at == null) actions.controls.append(fileViewer(patient, row));
     const withdraw = el("button", "取り下げる", "text-button", {type: "button", "aria-label": `「${row.title}」を取り下げる`});
     withdraw.onclick = () => actions.submit({op: "file.withdraw", body: {id: row.file_id}, saved: "写真・書類を取り下げました。",
       review: {title: "写真・書類を取り下げる", fields: [patientRef(patient), ["題名", row.title], ["内容", details],
         ["登録日時", fmt(row.added_at)], ["登録番号", String(row.file_id)]],
         description: "一覧から外れ、ファイルは開けなくなります。登録と取り下げの記録は残ります。", accept: "取り下げる"}});
-    actions.controls.append(withdraw);
+    if (row.withdrawn_at == null && canRecordAction("core.file", "active", "file.withdraw")) actions.controls.append(withdraw);
     return el("li", null, "file-row", {"data-file-id": row.file_id}, el("div", null, "", el("h4", row.title),
       el("p", details, "hc-quiet"), el("p", `登録 ${fmt(row.added_at)} · 番号 ${row.file_id}`, "hc-quiet")), actions.box);
   }
@@ -159,8 +161,9 @@ function filesCard(patient, rows, rules, current) {
       add.area.inert = add.button.disabled && !add.area.querySelector(".record-result button");
     }
     const count = known && rules ? `${items.length}件登録済み（上限${rules.limit}件）` : "";
-    note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", canOpen ? "ファイルを開くと閲覧記録が残ります。" :
-      "ファイルを開いたり登録したりするには、職員認証付きのまちそいが必要です。"));
+    const message = canOpen ? "ファイルを開くと閲覧記録が残ります。" : fileSession() ? "ファイルの閲覧は利用できません。" :
+      "ファイルを開いたり登録したりするには、職員認証付きのまちそいが必要です。";
+    note.replaceChildren(...(count ? [el("span", count, "file-count")] : []), el("span", message));
     const notice = canOpen && known && sharedPdfNotice(items);
     if (notice) note.append(el("span", notice));
     if (!known) body.replaceChildren(readProblem("写真・書類の一覧を読み込めませんでした。", null, reload));

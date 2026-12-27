@@ -200,7 +200,7 @@ def issue(db, registry, recipient_type, recipient_id, year_month, *, actor, expe
         digest = _hash(built)
         output_id = outputs.record_output(db, actor, f"schedule-{recipient_type}",
                                           {"recipient": recipient_id, "month": year_month}, "print", recipient_type,
-                                          len(built))
+                                          len(built), reissue=checked["issued_at"] is not None)
         db.execute(
             "INSERT INTO schedule_output_summaries(recipient_type,recipient_id,month,hash,output_id,at) VALUES(?,?,?,?,?,?) "
             "ON CONFLICT(recipient_type,recipient_id,month) DO UPDATE SET hash=excluded.hash,output_id=excluded.output_id,"

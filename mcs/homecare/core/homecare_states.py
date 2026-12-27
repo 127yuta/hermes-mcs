@@ -37,3 +37,29 @@ def described(table) -> dict[str, list[str]]:
 def allows(table, current, target) -> bool:
     """``table`` で ``current`` から ``target`` へ変えてよいか。知らない状態からはどこへも変えない。"""
     return target in table.get(current, ())
+
+
+# 追記や閲覧を自己遷移にしない。現在の記録から可能な操作と監査先だけを表す。
+# 同じ相手にもう一度渡すときも新しい行を作る。打ち消しの行は reverses で元の行を示す。
+# 出力は output_events 自体が監査記録。再発行も新しい出力として記録し、前の行を変更しない。
+RECORD_ACTIONS = {
+    "core.handover": {"new": {"handover.record": "handover.record"},
+                      "recorded": {"handover.reverse": "handover.record"}, "reversed": {}, "reversal": {}},
+    "core.output": {"new": {"output": "output_events"}, "issued": {"output": "output_events"}},
+    "core.file": {"new": {"file.upload": "file.add"},
+                  "active": {"file.view": "file.view", "file.withdraw": "file.withdraw"}, "withdrawn": {}},
+}
+
+
+def record_actions():
+    """画面には操作名だけを返す。職員の権限と閲覧範囲は別に確かめる。"""
+    return {record: {state: list(actions) for state, actions in table.items()}
+            for record, table in RECORD_ACTIONS.items()}
+
+
+def require_record_action(record, state, action):
+    """書込み前に操作を照合し、監査の種類を返す。利用できないファイルの存在は明かさない。"""
+    event = RECORD_ACTIONS.get(record, {}).get(state, {}).get(action)
+    if not event:
+        raise ValueError("not_found")
+    return event

@@ -193,12 +193,13 @@ def _csv(rows, columns, fieldset, encoding):
         raise ValueError("output_unencodable") from exc
 
 
-def record_output(db, actor, report, scope, fmt, fieldset, row_count):
+def record_output(db, actor, report, scope, fmt, fieldset, row_count, *, reissue=False):
     """One append-only output event inside a caller's transaction, returning its ``output_id``; modules use this
     for their own outputs."""
     if not db.in_transaction:
         raise RuntimeError("output record outside transaction")
     records.require_actor(db, actor)
+    homecare_states.require_record_action("core.output", "issued" if reissue else "new", "output")
     output_id = db.execute("INSERT INTO output_events(at,actor_staff_id,report,scope_json,format,fieldset,row_count) "
                       "VALUES(?,?,?,?,?,?,?)",
                       (time.time(), actor, report, json.dumps(scope, ensure_ascii=False, separators=(",", ":")),
