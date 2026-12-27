@@ -424,24 +424,51 @@ AnthropicとOpenAIの処理を停止するときは、理由を付けて次の�
 
 ### 患者コンテキストを消去して作り直す
 
-患者コンテキストの結果と、その外部AIの会計記録を消去して、一から作り直せます。すでに使った額は引き継がれ、上限の判定と使用額の表示は消去の前と同じ額を数え続けます。
+`context-reset` は全患者のコンテキストだけを作り直すための消去手順です。投稿の抽出結果や意味解析の結果は消しません。投稿抽出の常駐処理で `--all` の対象になるのは、過去の未処理分と新着の投稿です。過去の未処理分が残っていても、新着を優先することがあります。`--revive-failed` は再試行の条件を満たす失敗を処理待ちに戻します。どちらも成功済みの投稿を一括で再抽出する操作ではありません。
+
+投稿の編集や解析条件（`semantic.model` など）の変更で意味解析の結果が古くなると、通常の定期処理で対象を順に見直します。最新の結果はそのまま使います。対象範囲、停止・保留、承認、費用上限の条件に変更はありません。
+
+全患者のコンテキストを一から作り直す場合だけ、次の手順を実行してください。消去すると公開中の概況はすぐに表示されなくなります。患者コンテキストの外部AIの会計記録も消えますが、使用額の表示と上限の判定には消去前の額を引き継ぎます。外部AIで作り直すと、すでに支払った処理と同じ内容を再び送信し、追加の費用がかかることがあります。
+
+1. `extract.patient_context.enabled` を `false` にし、外部AIへの送信を停止します。
 
 ```bash
-# 1. 設定で extract.patient_context.enabled を false にし、送信を止め、作り直しの見積りを取る
 "$PY" mcs/ops/mcs_setup.py cloud-llm stop --confirm-human --reason '患者コンテキストの作り直し'
-"$PY" mcs/ops/mcs_setup.py cloud-llm estimate --days 14
-# 2. 消去の内容と前提を確認する（変更しない）
-"$PY" mcs/ops/mcs_setup.py cloud-llm context-reset-plan
-# 3. 表示された preview_hash を渡して消去する（バックアップを取ってから消去）
-"$PY" mcs/ops/mcs_setup.py cloud-llm context-reset --preview-hash <preview_hash> --confirm-human --reason '患者コンテキストを作り直す'
-# 4. enabled を戻して再開する
-"$PY" mcs/ops/mcs_setup.py cloud-llm resume --confirm-human --reason '患者コンテキストを作り直す'
 ```
 
-`context-reset-plan` の `refusal` が `null` でない間は消去できません（`read_incomplete` は確認の読取りが上限に達したことを示します。`stop_reason` が `read_deadline` のときは、ほかの処理が少ない時間に再実行します。それ以外の理由は再実行しても通らないので、開発者に連絡してください）。
-バックアップは手順3の実行時に取り、1時間以内のものだけを使います。拒否されたときのバックアップは削除されます。消去の後は公開中の患者コンテキストがすぐ表示されなくなり、通常の処理で作り直されます。
-結果が分からないまま残っていた送信（`unsettled_reservations`）と同じ内容を、作り直しで改めて送ることがあります。
-`context-reset-plan` の `generation_records` は、消去で消える生成枠の記録のうち読めないもの（`unreadable`）と未来の時刻のもの（`future`）の件数です。これらは消去を止めません。`future` の件数は時刻とともに変わるため、確認から実行までの間に `preview_changed` になることがあります。そのときは `context-reset-plan` からやり直します。消去の後は、全患者の概況作成の1日の回数が0から数え直されます（その日に4回使った患者もすぐ作り直せます。使った額は引き継ぎます）。詳しい消去範囲は [患者背景情報の契約](../specs/patient-context.md) を参照してください。
+消去前に手順2で引き継ぐ使用額を確認し、実際の請求額は提供元の利用明細で確認してください。`cloud-llm estimate` の試算からは、過去の請求額も全患者分を作り直す追加費用も分かりません。未処理分の見積りでは、患者コンテキストを無効にするとその分は0件です。有効なときも、その時点で処理を待っている分だけを数えます。
+
+2. 消去する記録の件数と引き継ぐ使用額を確認します。次のコマンドは記録を変更しません。
+
+```bash
+"$PY" mcs/ops/mcs_setup.py cloud-llm context-reset-plan
+```
+
+`context-reset-plan` の `refusal` が `null` でない間は消去できません。`read_incomplete` と表示されたら、読取りの上限に達した理由を `stop_reason` で確認します。`read_deadline` ならほかの処理が少ない時間に再実行し、それ以外なら開発者に連絡してください。
+
+`unsettled_reservations` が1件以上なら、消去の前に `cloud-llm outstanding --full` と提供元の利用明細を確認してください。消去後は未精算の件数と予約額を引き継ぎますが、個々の送信結果は照合できなくなります。結果不明の送信も作り直しで再送されることがあります。
+
+3. 消去する場合は手順2の `preview_hash` と、今回の操作専用のUUIDを指定します。次の例の `<preview_hash>` と `<UUID>` を置き換え、実行前に両方の値を控えてください。UUIDは `"$PY" -c 'import uuid; print(uuid.uuid4())'` で発行できます。
+
+```bash
+"$PY" mcs/ops/mcs_setup.py cloud-llm context-reset --preview-hash '<preview_hash>' --command-id '<UUID>' --confirm-human --reason '患者コンテキストを作り直す'
+```
+
+消去直前にバックアップを取り、1時間以内のものだけを使います。消去を拒否したときはバックアップを削除します。
+
+成否が分からないときは、同じUUIDと同じ引数で手順3を再実行してください。承認記録があればその結果だけを表示します。記録がなければ消去を試みるため、消去を取りやめた場合は再実行しないでください。拒否されたことを確認してから改めて消去を依頼する場合は、原因を解消して新しいUUIDを使います。
+
+4. `outcome` が `applied` なら `extract.patient_context.enabled` を `true` に戻すと、通常の処理で作り直します。ローカルだけで処理する場合は外部送信を停止したままにします。停止中は外部Jevによる要約の品質確認も保留します。
+
+外部送信も再開する場合だけ、APIキーと費用上限を確認して次のコマンドを実行してください。`resume` は全提供元の停止をまとめて解除します。
+
+```bash
+"$PY" mcs/ops/mcs_setup.py cloud-llm resume --confirm-human --reason '患者コンテキストの作り直しに伴い外部送信を再開'
+```
+
+`context-reset-plan` の `generation_records` は、消去する生成枠の記録のうち読めないもの（`unreadable`）と未来の時刻のもの（`future`）の件数です。これらは消去を止めません。`future` の件数は時刻とともに変わるため、確認から実行までの間に `preview_changed` になることがあります。そのときは手順2からやり直してください。
+
+消去後は全患者について、1日の概況作成回数を0から数え直します。その日に4回使った患者もすぐに作り直せます。詳しい消去範囲は [患者背景情報の契約](../specs/patient-context.md) を参照してください。
 
 拒否されたときの理由と対処は次のとおりです。
 
@@ -451,12 +478,13 @@ AnthropicとOpenAIの処理を停止するときは、理由を付けて次の�
 | `cloud_not_paused` | `cloud-llm stop` で外部AIの送信を止める |
 | `quality_claim_active`・`generation_active`・`cloud_in_flight`・`jev_in_flight` | 実行中の処理が終わるまで（10分程度）待って再実行する。`generation_active` は、今も有効な概況作成の担当があるときだけ出ます。読めない生成枠の記録や未来の時刻の記録では出ず、それらは消去で消えます |
 | `accounting_unverified`・`accounting_inconsistent` | 会計記録を確認できないため消去しない。`cloud-llm check` の内容を開発者に連絡する |
-| `preview_changed`・`spend_changed` | 確認の後に記録が変わった。`context-reset-plan` からやり直す |
+| `preview_changed` | 手順2で確認した内容と現在の内容が異なる。`context-reset-plan` で再確認する |
+| `spend_changed` | 消去の前後で使用額、要求件数、未精算件数などの会計集計が一致しなかったため、消去を取り消した。再実行せず、開発者に不一致の調査を依頼する |
 | `backup_missing`・`backup_disk_low` | バックアップを取れない、または確かめられない。空き容量を確保して手順3から再実行する |
 | `config_unreadable` | 設定ファイルを読めない。`setup check` で確認する |
-| `command_id_conflict` | 別の操作の `--command-id` を指定している。指定を外すか新しい値にする |
+| `command_id_conflict` | 別の操作のUUIDを指定している。成否の確認には今回の消去で控えたUUIDを `--command-id` に指定する |
 
-消去前のバックアップ（`data/backups/patient-context-reset-*.db`）へ戻すときは、通常のバックアップと同じ手順（[ローカル backup の復元](BACKUP.md#local)の `mcs_local_backup.py restore`）で復元します。復元すると外部AIの送信は自動で止まり、消去の後の作り直しで使った額の記録は復元後のDBにありません。提供元の利用明細を確認してから `cloud-llm resume` で再開してください。
+消去前のバックアップ（`data/backups/patient-context-reset-*.db`）へ戻すときは、通常のバックアップと同じ手順（[ローカル backup の復元](BACKUP.md#local)の `mcs_local_backup.py restore`）で復元します。復元すると外部AIの送信は自動で止まり、消去の後の作り直しで使った額の記録は復元後のDBにありません。外部送信を再開する場合は、提供元の利用明細を確認してから `cloud-llm resume` を実行してください。
 
 DBをバックアップの状態へ戻したときは、外部AIの新しい送信を自動で停止します。
 復元した時点より後の送信と課金の記録が復元後のDBにないため、再開すると同じ内容を再び送ることがあり、その分は上限の集計にも入りません。
