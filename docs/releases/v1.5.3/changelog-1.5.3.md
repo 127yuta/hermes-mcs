@@ -80,6 +80,33 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 訪問前の確認で最後に選んだページを表示
+
+- 確認欄を閉じて開き直すと、前回の指導記録を基準に先頭から表示します。入力の保存を待つ間に職員が変わった場合は原文へ移動しません。
+- 根拠: mcs/views/local_chat/patient_sheet.js
+
+#### 体験版では入力途中の下書き保存を停止
+
+- 患者背景の再確認とその確定も体験版では実行できません。
+- 根拠: scripts/development/careboard_demo/operations.json、scripts/development/careboard_demo/board_gateway.py
+
+#### 患者情報の複数選択や追加した病名を下書きに保持
+
+- 復元した内容は入力欄で確認できます。病名の登録や終了には、これまでどおり保存の操作が必要です。
+- 根拠: mcs/views/local_chat/patient_profile.js、mcs/views/local_chat/clinical.js
+
+#### 同じ連絡を二つの画面から送信するのを防止
+
+- 送った連絡や返信を編集するときも、下書きの復元後に職員の名簿が変わっていれば保存を止めます。
+- 結果が分からないときは「連絡・タスク」の「事業所内連絡」を更新して送信状況を確認できます。患者情報の入力中に下書きが見つかっても、タブを切り替えられます。
+- 訪問ルートで手入力した移動時間は、同じ日と担当者で予定、地図、訪問順と保留の状態が一致した場合に限って復元できます。復元だけでは試算も予定への反映も行いません。
+- 根拠: mcs/ops/local_chat/local_chat_drafts.py、mcs/views/local_chat/visit_route.js、mcs/views/local_chat/collab_composer.js
+
+#### 処方に剤や薬を追加した後も入力を一時保存
+
+- 検索で選び直した薬のコードや確認済みの印は引き継ぎません。復元後に薬と用量を確かめ、必要に応じて候補を選び直してください。調剤や日数の一括入力で、まだ表に反映していない内容は対象外です。
+- 根拠: mcs/views/local_chat/pharmacy_rp_table.js、mcs/views/local_chat/pharmacy_editor.js
+
 #### 課題と根拠の監査記録を照合
 
 - 記録する内容や操作方法は変わりません。
