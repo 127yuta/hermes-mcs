@@ -622,7 +622,7 @@ function pharmacyRunRecord(visit, current, residuals = null, checklist = null, v
       if (!editable) return el("div", null, "", pharmacyRunDiff(visit, current, null),
         record && el("div", null, "", el("p", "下書き保存済み"), pharmacyRecordContents(record)), visitRecordLogin(), residuals?.(false));
       if (checklist) {
-        const list = checklist(patientId, visit, record, limits, reload, data, {leftover: residuals?.(true), voice});
+        const list = checklist(patientId, visit, record, limits, reload, data, {leftover: residuals?.(true), voice, current});
         return el("div", null, "", pharmacyRunDiff(visit, current, list), list);
       }
       const form = visitRecordForm(patientId, {...visit, actual_start_time: null}, record, limits, reload, data, voice);

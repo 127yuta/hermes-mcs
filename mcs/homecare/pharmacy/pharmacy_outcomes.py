@@ -1,0 +1,273 @@
+"""処方提案の対象行を人が選び、反映範囲、実施確認、再評価を独立して追記する。"""
+from collections import defaultdict
+import json
+import time
+
+import homecare_links
+import homecare_scope
+from homecare_records import (InvalidFields, calendar_date, page_offset, record_id, require_same_version,
+                              text_field, unknown_fields)
+from homecare_store import Conflict, audit, transaction
+from pharmacy_receipts import local_minute
+from pharmacy_staff import require_pharmacist
+
+RESULTS = {"scope": ("included", "excluded", "unknown"), "use": ("used", "unused", "unknown"),
+           "assessment": ("better", "same", "worse", "uncertain")}
+BASIS = ("inquiry_version", "target_version", "reflection_version")
+PAGE = 25
+
+# Replacing prescription lines may reuse a position for a different drug. Even an unchanged
+# position belongs to its original edition until reviewed again by a pharmacist.
+_PROPOSALS = """
+SELECT i.patient_id,i.inquiry_id,i.version AS inquiry_version,i.channel,i.status,i.sent_at,i.target_drug,
+       i.content,i.rationale,i.answered_at,i.answer,i.answer_source,i.reflected_scope,
+       i.prescription_id,i.reflected_prescription_id,i.reflected_version,
+       t.version AS target_version,r.version AS reflection_version,
+       (i.status='withdrawn' OR t.voided_at IS NOT NULL OR r.voided_at IS NOT NULL) AS cancelled
+FROM pharmacy_inquiries i
+LEFT JOIN pharmacy_prescriptions t ON i.prescription_id=t.prescription_id AND i.patient_id=t.patient_id
+LEFT JOIN pharmacy_prescriptions r ON i.reflected_prescription_id=r.prescription_id AND i.patient_id=r.patient_id
+WHERE i.patient_id=? AND i.kind='proposal' AND i.sent_at IS NOT NULL
+"""
+
+
+_LIVE = """
+    live AS (
+        SELECT o.* FROM proposals p JOIN pharmacy_intervention_outcomes o
+        ON o.inquiry_id=p.inquiry_id AND o.patient_id=p.patient_id AND o.inquiry_version=p.inquiry_version
+        AND o.target_version IS p.target_version AND o.reflection_version IS p.reflection_version
+        WHERE NOT p.cancelled AND NOT EXISTS (
+            SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=o.outcome_id))
+"""
+
+
+def live_history(db, patient, start, end):
+    """Timeline for an already scoped patient. An unknown date stays unknown even on the recording day."""
+    if not calendar_date(start) or not calendar_date(end) or end < start:
+        raise InvalidFields(["from", "to"])
+    return [dict(row) for row in db.execute(f"""
+        WITH proposals AS ({_PROPOSALS}), {_LIVE}
+        SELECT x.*,l.line_kind,l.route,l.drug_code,l.code_system,u.outcome_id IS NOT NULL AS use_valid,
+               u.observed_at AS use_observed_at,u.precision AS use_precision,u.version AS use_version,
+               coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
+        FROM live x LEFT JOIN live u ON u.outcome_id=x.use_id
+        LEFT JOIN pharmacy_prescription_lines l ON l.prescription_id=x.prescription_id AND l.position=x.position
+        WHERE x.kind IN ('use','assessment') AND day BETWEEN ? AND ? ORDER BY day,x.observed_at,x.outcome_id""",
+        (record_id(patient), start, end))]
+
+
+def _open_plans(db, patient):
+    return [dict(row) for row in db.execute(
+        "SELECT c.patient_id,c.carryover_id,c.body,v.visit_date FROM visit_carryovers c JOIN visits v ON v.visit_id=c.from_visit_id "
+        "WHERE c.patient_id=? AND v.patient_id=? AND v.status!='cancelled' AND NOT EXISTS "
+        "(SELECT 1 FROM visit_carryover_marks m WHERE m.carryover_id=c.carryover_id AND m.action!='carried') "
+        "ORDER BY c.carryover_id", (patient, patient))]
+
+
+def _lines(db, patient, ids):
+    rows = defaultdict(list)
+    if ids:
+        for row in db.execute(
+                "SELECT l.prescription_id,l.position,l.drug_name,l.dose,l.usage,l.line_kind FROM pharmacy_prescription_lines l "
+                "JOIN pharmacy_prescriptions p USING(prescription_id) WHERE p.patient_id=? AND p.prescription_id "
+                "IN (SELECT value FROM json_each(?)) ORDER BY l.prescription_id,l.position", (patient, json.dumps(sorted(ids)))):
+            rows[row["prescription_id"]].append(dict(row))
+    return rows
+
+
+def _attach(db, patient, proposals):
+    by_id = {p["inquiry_id"]: p for p in proposals}
+    ids = {p[key] for p in proposals for key in ("prescription_id", "reflected_prescription_id") if p[key]}
+    lines = _lines(db, patient, ids)
+    for p in proposals:
+        p.update(version=0, history=[], lines=[])
+        for rx in dict.fromkeys((p["prescription_id"], p["reflected_prescription_id"])):
+            if rx:
+                p["lines"].extend(lines[rx])
+    for row in db.execute(
+            "SELECT o.*,s.name AS evaluator,n.outcome_id AS replaced_by FROM pharmacy_intervention_outcomes o "
+            "JOIN staff s ON s.staff_id=o.actor LEFT JOIN pharmacy_intervention_outcomes n ON n.supersedes=o.outcome_id "
+            "WHERE o.patient_id=? AND o.inquiry_id IN (SELECT value FROM json_each(?)) ORDER BY o.outcome_id",
+            (patient, json.dumps(list(by_id)))):
+        proposal = by_id[row["inquiry_id"]]
+        stale = bool(proposal["cancelled"]) or any(row[key] != proposal[key] for key in BASIS)
+        proposal["history"].append(dict(row, stale=stale))
+        proposal["version"] = row["version"]
+    for proposal in proposals:
+        uses = {e["outcome_id"] for e in proposal["history"]
+                if e["result"] == "used" and e["source_kind"] == "direct" and not e["stale"] and not e["replaced_by"]}
+        for event in proposal["history"]:
+            if event["use_id"] and event["use_id"] not in uses:
+                event["stale"] = True
+
+
+def read(db, params, ctx):
+    """Filter whole proposals before paging. Only explicitly selected lines participate in evaluation."""
+    patient = record_id(params.get("patient"))
+    args = [patient]
+    where = ""
+    if "id" in params:
+        ident = record_id(params["id"])
+        homecare_links.require_row_patient_scope(db, "pharmacy_inquiries", "inquiry_id", ident, ctx.allowed)
+        where = " AND i.inquiry_id=?"
+        args.append(ident)
+    conditions = {
+        "all": "1",
+        "withdrawn": "p.cancelled",
+        "answered": "NOT p.cancelled AND p.status='sent' AND p.answered_at IS NOT NULL",
+        "unplanned": "NOT p.cancelled AND p.status!='rejected'",
+        "undated": """NOT p.cancelled AND p.status!='rejected' AND NOT EXISTS (
+            SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='')""",
+        "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
+        "pending": """NOT p.cancelled AND p.status!='rejected' AND
+            (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
+             EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND NOT EXISTS (
+                 SELECT 1 FROM reviewable a WHERE a.inquiry_id=x.inquiry_id AND a.prescription_id IS x.prescription_id
+                 AND a.position IS x.position AND a.kind='assessment')))""",
+    }
+    selected = params.get("filter", "all")
+    condition = conditions.get(selected) if isinstance(selected, str) else None
+    if not condition:
+        raise ValueError("bad_request")
+    plans = _open_plans(db, patient)
+    if params.get("planned") == "1" or selected == "unplanned":
+        if "carryovers" in params:
+            raw = params["carryovers"]
+            if not isinstance(raw, str):
+                raise ValueError("bad_request")
+            selected_ids = {record_id(key) for key in raw.split(",")}
+            plans = [plan for plan in plans if plan["carryover_id"] in selected_ids]
+        # A changed basis requires review. Do not drop an open handover when it becomes stale.
+        condition += " AND NOT p.cancelled AND " + ("NOT " if selected == "unplanned" else "") + """EXISTS (
+            SELECT 1 FROM pharmacy_intervention_outcomes x WHERE x.inquiry_id=p.inquiry_id AND x.patient_id=p.patient_id
+            AND x.carryover_id IN (SELECT value FROM json_each(?))
+            AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_outcomes n WHERE n.supersedes=x.outcome_id))"""
+        args.append(json.dumps([item["carryover_id"] for item in plans]))
+    offset = page_offset(params)
+    items = [dict(row) for row in db.execute(f"""
+        WITH proposals AS ({_PROPOSALS}{where}), {_LIVE},
+        reviewable AS (
+            SELECT x.* FROM live x WHERE x.use_id IS NULL OR EXISTS (
+                SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct'))
+        SELECT p.*,count(*) OVER () AS total FROM proposals p WHERE {condition}
+        ORDER BY p.inquiry_id DESC LIMIT ? OFFSET ?""", (*args, PAGE, offset))]
+    count = items[0]["total"] if items else 0
+    _attach(db, patient, items)
+    by_id = {p["inquiry_id"]: p for p in items if not p["cancelled"]}
+    if by_id:
+        for ref in db.execute(
+                "SELECT l.source_id,l.source_version,p.problem_id,p.title,p.version FROM pharmacy_problems p "
+                "JOIN pharmacy_problem_links l USING(problem_id) WHERE p.patient_id=? AND l.kind='inquiry' "
+                "AND l.removed_at IS NULL AND l.source_id IN (SELECT value FROM json_each(?)) ORDER BY l.link_id DESC",
+                (patient, json.dumps(list(by_id)))):
+            proposal = by_id[ref["source_id"]]
+            if ref["source_version"] == str(proposal["inquiry_version"]):
+                proposal.setdefault("problems", []).append({k: ref[k] for k in ("problem_id", "title", "version")})
+    return {"items": items, "plans": plans, "count": count, "more": offset + len(items) < count,
+            "history_revision": homecare_scope.ledger_version(db)}
+
+
+def _clean(values, correcting):
+    if not isinstance(values, dict):
+        raise InvalidFields(["values"])
+    assessment = values.get("kind") == "assessment"
+    fields = {"informant": 100, "evidence": 1000, "item": 100, "value": 200, "unit": 40, "scale": 100, "reason": 200}
+    bad = unknown_fields(values, (*fields, "kind", "result", "observed_at", "precision", "prescription_id", "position",
+                                   "source_kind", "use_id", "review_on"))
+    kind, result = values.get("kind"), values.get("result")
+    if not isinstance(kind, str) or result not in RESULTS.get(kind, ()):
+        raise InvalidFields(["kind", "result"])
+    when, precision = values.get("observed_at"), values.get("precision")
+    if not ((precision == "minute" and local_minute(when)) or
+            (kind == "use" and ((precision == "day" and calendar_date(when)) or (precision == "unknown" and when == "")))):
+        bad.append("observed_at")
+    review_on = values.get("review_on", "")
+    if review_on != "" and not calendar_date(review_on):
+        bad.append("review_on")
+    source = values.get("source_kind", "unknown")
+    if source not in ("direct", "reported", "quote", "unknown"):
+        bad.append("source_kind")
+    required = {"informant", "evidence"}
+    if assessment:
+        required.add("item")
+        if result != "uncertain":
+            required.add("value")
+    if correcting:
+        required.add("reason")
+    clean = {key: text_field(values, bad, key, limit, required=key in required) for key, limit in fields.items()}
+    if not assessment:
+        bad.extend(k for k in ("item", "value", "unit", "scale") if clean[k])
+    if not correcting and clean["reason"]:
+        bad.append("reason")
+    if bad:
+        raise InvalidFields(bad)
+    return dict(clean, review_on=review_on, source_kind=source, kind=kind, result=result, observed_at=when, precision=precision)
+
+
+def write(db, body, op, ctx):
+    """The proposal's independent history version prevents a retry from appending twice."""
+    with transaction(db):
+        if (ctx.staff_id is not None and (type(ctx.staff_id) is not int or ctx.staff_id != ctx.actor)
+                or "actor" in body and (type(body["actor"]) is not int or body["actor"] != ctx.actor)):
+            raise ValueError("actor_required")
+        require_pharmacist(db, ctx.actor, ctx.registry)
+        if unknown_fields(body, ("actor", "id", "patient", "expected_version", *BASIS, "values", "carryover_id", "supersedes")):
+            raise InvalidFields(["values"])
+        patient, ident = record_id(body.get("patient")), record_id(body.get("id"))
+        source = db.execute(_PROPOSALS + " AND i.inquiry_id=?", (patient, ident)).fetchone()
+        if source is None:
+            raise InvalidFields(["id"])
+        p = dict(source)
+        if p["cancelled"]:
+            raise Conflict("bad_transition")
+        for key in BASIS:
+            if key not in body or type(body[key]) is not type(p[key]) or body[key] != p[key]:
+                raise Conflict("version_conflict")
+        _attach(db, patient, [p])
+        require_same_version(p, body.get("expected_version"))
+        previous = body.get("supersedes")
+        values = body.get("values")
+        fields = _clean(values, previous is not None)
+        if fields["kind"] == "scope" and not p["reflected_prescription_id"]:
+            raise InvalidFields(["kind"])
+        rx, position = values.get("prescription_id"), values.get("position")
+        if p["prescription_id"] or p["reflected_prescription_id"]:
+            rx, position = record_id(rx), record_id(position)
+            line = next((line for line in p["lines"] if line["prescription_id"] == rx and line["position"] == position), None)
+            if not line:
+                raise InvalidFields(["position"])
+            drug = line["drug_name"]
+        else:
+            if rx is not None or position is not None:
+                raise InvalidFields(["position"])
+            drug = p["target_drug"]
+        if previous is not None:
+            previous = record_id(previous)
+            old = next((row for row in p["history"] if row["outcome_id"] == previous), None)
+            if not old or old["replaced_by"] or old["kind"] != fields["kind"]:
+                raise Conflict("version_conflict")
+        use = values.get("use_id")
+        if use is not None:
+            use = record_id(use)
+            linked = next((row for row in p["history"] if row["outcome_id"] == use), None)
+            if (not linked or linked["replaced_by"] or linked["stale"] or linked["source_kind"] != "direct"
+                    or linked["result"] != "used" or linked["prescription_id"] != rx or linked["position"] != position
+                    or previous == use
+                    or (fields["kind"] == "assessment" and fields["observed_at"] < linked["observed_at"])
+                    or (fields["kind"] != "assessment" and not (
+                        fields["result"] == "used" and fields["source_kind"] in ("reported", "quote")))):
+                raise InvalidFields(["use_id"])
+        carryover = body.get("carryover_id")
+        if carryover is not None:
+            carryover = record_id(carryover)
+            if not any(row["carryover_id"] == carryover for row in _open_plans(db, patient)):
+                raise InvalidFields(["carryover_id"])
+        fields.update(inquiry_id=ident, patient_id=patient, version=p["version"] + 1, **{key: p[key] for key in BASIS},
+                      prescription_id=rx, position=position, drug_name=drug, carryover_id=carryover,
+                      supersedes=previous, use_id=use, actor=ctx.actor, created_at=time.time())
+        names = ",".join(fields)
+        outcome = db.execute(f"INSERT INTO pharmacy_intervention_outcomes({names}) VALUES({','.join('?' for _ in fields)})",
+                             tuple(fields.values())).lastrowid
+        fields["outcome_id"] = outcome
+        audit(db, ctx.actor, "pharmacy.outcome.record", outcome, None, fields)
+        return {"record": fields}

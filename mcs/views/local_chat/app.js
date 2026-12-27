@@ -607,6 +607,29 @@ function visibleChannel(row) {
   const ids = channelIds(row);
   return ids.length > 0 && ids.every(id => Number.isSafeInteger(id) && id > 0 && scopeAllowsProject(id));
 }
+// A panel and its source lookup must still belong to the same reader when their responses arrive.
+function patientReadGuard(project) {
+  const range = careScopeGuard();
+  return () => state.project === project && range();
+}
+// A staff or assignment change also retires already rendered observations and their return points.
+function checkPatientStateScope() {
+  if (hc.previsitPlace?.valid && !hc.previsitPlace.valid()) hc.previsitPlace = null;
+  if (state.panel !== "states" || state.project == null || !state.observationReader || state.observationReader()) return;
+  stopPatientReads();
+  sectionReads.counts.cancel();
+  state.project = state.lastProject = state.openPatient = state.countBox = state.countNotes = null;
+  state.panelPage = 0;
+  closeDetail();
+  loadSideStatus();
+  $("view-bar").hidden = true;
+  patientRoomUnavailable();
+  if (hc.mode === "patients") {
+    hc.patient = hc.infoProject = hc.patientSection = null;
+    markPatient(null);
+    writeScreenHash();
+  }
+}
 function checkPatientRead(project, data) {
   // An import or a new hold can change the pair even when the primary ID stays the same.
   // Mirror the server's omission: an absent key is a single room, never an invalid pair.
@@ -1076,6 +1099,7 @@ function openItemPanel(node, opener = null) {
 // reads stay independent. Keep the request counters too: a response can win the abort race.
 let patientReads = null;
 function stopPatientReads() {
+  state.observationReader = null;
   clearPostSearch();
   patientReads?.controller.abort();
   patientReads = null;
@@ -1192,6 +1216,7 @@ function selectPatient(patient, {fresh = false, button = null, firstPage = null,
   loadCounts(fresh && patient.open_signals && patient.replies ? patient : null);
   if (!linked) state.onSelect?.(patient.project_id);
   if (linked?.target === "context") togglePatientContext();
+  if (linked?.target === "states") return showView("states");
   if (linked?.target === "search") {
     setSearchOpen(true);
     $("message-search").focus();

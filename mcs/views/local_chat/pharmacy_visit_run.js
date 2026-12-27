@@ -4,10 +4,7 @@ async function pharmacyVisitRun(row, current, stop) {
   if (!row.kind.startsWith("pharmacy.")) return null;
   const params = {patient: row.patient_id, visit: row.visit_id};
   const read = () => api("hc/pharmacy/visit-run", params);
-  const matches = (data, version = row.version, status = "planned") => data?.visit?.visit_id === row.visit_id &&
-    data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
-    (data.visit.patient_id == null || data.visit.patient_id === row.patient_id) &&
-    (row.created_at == null || data.visit.created_at === row.created_at);
+  const matches = (data, version, status) => pharmacyRunMatches(row, data, version, status);
   let run = await read();
   if (!matches(run) || typeof run.supported !== "boolean") throw new Error();
   if (!run.supported) return null;
@@ -294,7 +291,14 @@ async function pharmacyVisitRun(row, current, stop) {
     },
     finish({status, ...values}) {
       return {op: "pharmacy/visit-run.finish", body: {...versions(), values},
-        verify: (saved, record) => matches(saved, record?.version, status) && saved.episode?.phase === "visit_finished"};
+        verify: (saved, record) => matches(saved, record?.version, status) && saved.visit.staff_id === record?.staff_id &&
+          saved.episode?.phase === "visit_finished",
+        async recorded() {
+          const latest = await read();
+          return current() && latest.supported && matches(latest, latest.visit?.version, status) &&
+            latest.visit.version > row.version && latest.visit.staff_id === values.staff_id &&
+            latest.episode?.phase === "visit_finished";
+        }};
     },
   };
 }

@@ -5,6 +5,7 @@ MCS の変化の節は MCS 側の visit_brief が持つので、ここでは台�
 """
 import pharmacy_copy as copying
 import pharmacy_directions
+import pharmacy_discharge
 import pharmacy_expected as expected
 import pharmacy_records_reports as records_reports
 
@@ -57,6 +58,7 @@ def sheet(db, patient_id, *, diff_only=False):
                                       ("record_id", "visit_id", "visit_date", "start_time", "visit_status", "visit_version", "version")}]}
     return {"patient_id": patient_id,
             "prescription_diff": diff_section,
+            "discharge": pharmacy_discharge.counts(db, patient_id),
             "expected_next": expected_day,
             "carryover": carryover,
             "note": "訪問の記録は入力した順ではなく、訪問日と時刻の順に確認できます。"}

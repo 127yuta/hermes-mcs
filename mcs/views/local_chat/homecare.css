@@ -1095,6 +1095,12 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .rx-source-tasks .record-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-6) var(--space-14); padding: 7px 0; }
 .rx-source-tasks .record-actions span { overflow-wrap: anywhere; }
 .rx-source-tasks .record-operations + .record-operations { border-top: 1px solid var(--line); }
+/* Keep the answer beside the prescription only while someone is comparing the two. */
+.rx-inquiry-compare { display: grid; gap: var(--space-12); overflow-wrap: anywhere; }
+.rx-inquiry-compare > * { min-width: 0; }
+@container prescription (width > 38em) {
+  .rx-inquiry-compare:has(.rx-inquiry-sources > details[open]) { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
+}
 @container prescription (max-width: 38em) {
   .rx-headline { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 1px var(--space-8); }
   .rx-headline::after { grid-column: 3; grid-row: 1; }
@@ -1477,7 +1483,25 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
 .hc-clip { display: block; max-width: 28em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
 .hc-form-row > td { padding: var(--space-4) var(--space-12) var(--space-16) 26px; background: var(--bg-soft); }
 .hc-form-row:hover { background: none; }
+.problem-list { display: grid; grid-template-columns: minmax(0, 1fr); }
+.problem-list > button { justify-content: space-between; flex-wrap: wrap; text-align: start; white-space: normal; overflow-wrap: anywhere; border-bottom: 1px solid var(--line); }
+.problem-history { table-layout: fixed; }
+[data-register-section="problems"] .board-options { margin-block: var(--space-8); }
+[data-register-section="problems"] .work-fields { width: 100%; align-items: end; }
+[data-register-section="problems"] .card-actions { flex-wrap: wrap; justify-content: start; }
+.problem-history .problem-heading { display: none; }
+.problem-history.hc-table td { vertical-align: top; }
+[data-register-section="problems"] :is(button, input, select) { min-height: var(--size-44); }
+.problem-edit .record-actions { display: grid; gap: var(--space-12); }
+.symptom-comparison { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.symptom-comparison > header { position: sticky; top: var(--ledger-after-index, 0); z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); }
+.symptom-comparison > header p { margin-block: var(--space-4); }
+.symptom-comparison .period-fields { align-items: end; }
+.symptom-comparison .hc-table > tbody > tr > th { white-space: normal; vertical-align: top; width: 30%; }
+.symptom-comparison .hc-table > tbody > tr > td { vertical-align: top; }
+.symptom-comparison,
 .hc-section-body:has(> .visit-records),
+[data-register-section="problems"] > .hc-section-body,
 [data-register-section="cooperation"] > .hc-section-body { container: register-rows / inline-size; }
 @container register-rows (max-width: 45rem) {
   .hc-table thead { position: absolute; overflow: hidden; clip-path: inset(50%); width: 1px; height: 1px; display: block; }
@@ -1485,6 +1509,11 @@ body[data-directory] .hc-page { margin-inline: auto; max-width: none; }
   .hc-table tr { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-10); padding: var(--space-8) var(--space-4); border-bottom: 1px solid var(--line); }
   .hc-table td { display: block; min-width: 0; max-width: 100%; padding: 0; border: 0; font-size: var(--fs-sm); }
   .hc-table td.hc-none { display: none; }
+  .symptom-comparison .hc-table > tbody > tr > th { width: auto; padding: var(--space-6); border: 0; }
+  .symptom-comparison .hc-table > tbody > tr > th > div { display: flex; flex-wrap: wrap; gap: var(--space-6); }
+  .symptom-comparison .hc-table > tbody > tr,
+  .problem-history.hc-table tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
+  .problem-history .problem-heading { display: inline; font-weight: 600; margin-inline-end: var(--space-6); }
   .visit-records .hc-open > td:nth-child(n+3) { flex-basis: 100%; padding-block: 3px; }
   .visit-records .hc-open > td:nth-child(n+3)::before { color: var(--muted); display: block; }
   .visit-records .hc-open > td:nth-child(3)::before { content: "目的"; }

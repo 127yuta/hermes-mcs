@@ -414,7 +414,7 @@ LATER_TABLES = tuple(table for table, (module, introduced) in homecare_backup_ta
 def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch):
     _live, paired = _paired_homecare(world, monkeypatch)
     inventory = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(inventory["counts"]) == 63
+    assert len(inventory["counts"]) == 68
     assert {table: inventory["counts"][table] for table in backup_evidence.HOMECARE_COUNT_TABLES_ADDED} == {
         "pharmacy_patient_prep_defaults": 0, "pharmacy_prep_reasons": 0, "pharmacy_rx_entry_stats": 0,
         "pharmacy_prescription_prep_groups": 0, "pharmacy_prescription_prep_members": 0,
@@ -449,7 +449,9 @@ def test_homecare_inventory_counts_the_added_pharmacy_tables(world, monkeypatch)
         "contact_log_visits": 0,
         "patient_team_reviews": 0, "patient_professional_sources": 0,
         "pharmacy_chart_copies": 0, "pharmacy_visit_run_details": 0,
-        "pharmacy_change_causes": 0, "pharmacy_supply_observations": 0}
+        "pharmacy_change_causes": 0, "pharmacy_supply_observations": 0,
+        "pharmacy_discharge_entries": 0, "pharmacy_problems": 0, "pharmacy_problem_links": 0,
+        "pharmacy_problem_revisions": 0, "pharmacy_intervention_outcomes": 0}
     assert backup_evidence.homecare_inventory_matches(paired, inventory)
     changed = {**inventory, "counts": {**inventory["counts"], "pharmacy_prescription_mixes": 1}}
     assert not backup_evidence.homecare_inventory_matches(paired, changed)
@@ -529,7 +531,7 @@ def test_grouped_restore_accepts_complete_older_inventories(world, monkeypatch, 
     saved = json.loads((target / "bundle_members.json").read_text())["members"][1]["inventory"]
     assert len(saved["counts"]) == size and saved["migrations"]["pharmacy"] == version
     current = backup_evidence.homecare_inventory_snapshot(paired)
-    assert len(current["counts"]) == 63
+    assert len(current["counts"]) == 68
     assert all(current["counts"][table] is None for table in LATER_TABLES)
     assert current["counts"][USAGE_PRESETS] == {24: None, 25: 22, 30: 28}[version]
     for wrong in ({**saved["counts"], "patients": 1},
@@ -800,3 +802,52 @@ def test_offsite_removes_transcript_bytes_and_disables_reprocessing(world, monke
             assert restored.execute("SELECT DISTINCT state,segment_count FROM visit_transcripts").fetchall() == [
                 ("offsite_excluded", 0)]
             assert restored.execute("PRAGMA freelist_count").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("version", [51, 52, 53, 54, 55, 56])
+def test_pharmacy_followup_counts_follow_the_saved_schema(tmp_path, version):
+    """An older inventory omits future tables. Once introduced, even an empty table must be counted."""
+    path = tmp_path / "synthetic.db"
+    module = _pharmacy_through(tmp_path, version)
+    homecare_store.connect(path, [homecare_modules.CORE, module]).close()
+    saved = backup_evidence.homecare_inventory_snapshot(path)
+    added = {"pharmacy_discharge_entries": 53, "pharmacy_problems": 54, "pharmacy_problem_links": 54,
+             "pharmacy_problem_revisions": 54, "pharmacy_intervention_outcomes": 55}
+    assert "pharmacy_brief_digests" not in saved["counts"]
+    for table, introduced in added.items():
+        if version < introduced:
+            assert saved["counts"].pop(table) is None
+        else:
+            assert saved["counts"][table] == 0
+            missing = dict(saved["counts"])
+            missing.pop(table)
+            assert not backup_evidence.homecare_inventory_matches(path, {**saved, "counts": missing})
+    assert backup_evidence.homecare_inventory_matches(path, saved)
+
+
+@pytest.mark.parametrize(("core", "pharmacy"), [(66, 48), (80, 51), (82, 55)])
+def test_followup_upgrade_keeps_the_original_backup_verifiable(tmp_path, core, pharmacy):
+    prior, updated = tmp_path / "before.db", tmp_path / "updated.db"
+    modules = [_through(homecare_modules.CORE, tmp_path, core), _pharmacy_through(tmp_path, pharmacy)]
+    homecare_store.connect(prior, modules).close()
+    saved = backup_evidence.homecare_inventory_snapshot(prior)
+    assert saved["migrations"] == {"core": core, "pharmacy": pharmacy}
+    updated.touch(mode=0o600)
+    updated.write_bytes(prior.read_bytes())
+    for _ in range(2):
+        db = homecare_store.connect(updated, [homecare_modules.CORE, pharmacy_module.MODULE])
+        try:
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
+            assert "review_on" in {row[1] for row in db.execute("PRAGMA table_info(pharmacy_intervention_outcomes)")}
+        finally:
+            db.close()
+    current = backup_evidence.homecare_inventory_snapshot(updated)
+    assert current["migrations"] == {"core": 82, "pharmacy": 56}
+    assert len(current["counts"]) == 68
+    if pharmacy == 55:
+        assert saved["counts"]["schema_migrations"] == 137
+        assert current["counts"] == {**saved["counts"], "schema_migrations": 138}
+    assert backup_evidence.homecare_inventory_matches(prior, saved)
+    assert backup_evidence.homecare_inventory_matches(updated, current)
+    assert not backup_evidence.homecare_inventory_matches(updated, saved)
+    assert not backup_evidence.homecare_inventory_matches(prior, current)

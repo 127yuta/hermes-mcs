@@ -360,7 +360,11 @@ async function checkVisitSupplyDays() {
     enter(form, {state: "days", days: "7"});
     await submit();
     assert.deepEqual(h.posts, [], "the visit day's share is never assumed");
-    enter(form, {includes: "yes", covers: "previous"});
+    enter(form, {includes: "yes", covers: "previous", days: ""});
+    await submit();
+    assert.deepEqual(h.posts, [], "clearing days never declares a checked zero");
+    assert.deepEqual(h.reviews, [], "there is no zero to confirm");
+    enter(form, {days: "7"});
     h.refusal = refused("version_conflict");
     await submit(); await settle();
     assert.deepEqual(JSON.parse(JSON.stringify(h.posts)), [["pharmacy/supply-observation.save", {expected_version: 0,

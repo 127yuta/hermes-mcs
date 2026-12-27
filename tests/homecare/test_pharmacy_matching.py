@@ -1,0 +1,225 @@
+"""合成の薬の言及を照合し、根拠の版と人の判断を別々に検証する。"""
+from types import SimpleNamespace
+
+import pytest
+
+import drug_map
+import drug_reconciliation
+import drug_timeline
+import homecare_api
+import homecare_links
+import homecare_precheck as check
+import homecare_testkit as kit
+import patient_post_matching as source
+import pharmacy_matching as matching
+import pharmacy_prescriptions as rx
+from rx_testkit import line
+
+
+def mention(**values):
+    med = {"name": "合成薬Ａ錠5mg", "action": "stop", "status": "current", "workflow_status": "performed",
+           "epistemic": "reported", "polarity": "affirmed", "subject": "patient", **values}
+    return {"mention": med, "change": drug_timeline.change_details(med, med["subject"], None),
+            "subject_bucket": med["subject"]}
+
+
+@pytest.mark.parametrize("fields", [
+    {"subject": "family"}, {"subject": "other"}, {"subject": "unknown"}, {"negated": True},
+    {"polarity": "negated"}, {"status": "planned"}, {"status": "past"}, {"workflow_status": "ordered"},
+    {"workflow_status": "cancelled"}, {"epistemic": "speculated"}, {"action": "cancelled"},
+    {"name_state": "ambiguous"}, {"unverified": True},
+])
+def test_excludes_other_subjects_plans_withdrawals_and_past(fields):
+    assert not source._observed(mention(**fields))
+
+
+def test_current_valid_time_requires_verified_evidence():
+    item = mention(status=None, valid_time="current", validation_status="verified")
+    assert source._observed(item)
+    item["mention"]["validation_status"] = "unverified"
+    assert not source._observed(item)
+
+
+def test_general_name_with_approved_product_code_and_distinct_strength():
+    entry = drug_map.Entry("mhlw:general:GEN000000001", "general_name", "合成一般錠5mg",
+                           source_codes=("690000001",))
+    dictionary = drug_map.DrugMap("synthetic", "a" * 64, None, {drug_map.fold(entry.display): (entry,)})
+    medicine = {"name": "合成薬Ａ錠5mg", "code_system": "mhlw_medicine", "drug_code": "690000001",
+                "mark": "period", "start": "2026-01-01", "end": "2026-01-10", "route": "", "dose": "1錠"}
+    refs = drug_reconciliation.medicine_references(dictionary, [medicine])
+    matches = drug_reconciliation.compare_medicine(dictionary, entry.display, refs)
+    assert matches[0]["match_basis"] == "single_identity_candidate"
+    assert source._reason({"action": "start"}, matches, "2026-01-05") is None
+    assert source._reason({"action": "stop"}, matches, "2026-01-05") == "stop"
+    assert source._reason({"action": "stop"}, matches, "2026-01-15") == "period_unknown"
+    assert source._reason({"action": "increase", "dose": "2錠"}, matches, "2026-01-05") == "dose"
+    assert source._reason({"action": "start"}, [], "2026-01-05") == "not_listed"
+    other = drug_reconciliation.compare_medicine(None, "合成薬Ａ錠10mg", refs)
+    assert source._reason({"action": "change"}, other, "2026-01-05") == "surface"
+
+
+@pytest.fixture
+def world(tmp_path):
+    db = kit.connect(tmp_path / "matching.db")
+    actor, patient = kit.staff_and_patient(db)
+    homecare_links.link(db, patient, 11, actor=actor)
+    changes = {"binding": "a" * 64, "artifact": 4}
+    reads = []
+
+    def read(selected, reader, **options):
+        assert selected == patient
+        reads.append(options)
+        return {"state": "partial", "items": [{"project_id": 11, "post_id": 9, **changes,
+                                              "name": "合成薬B", "reason": "not_listed", "matches": []}]}
+
+    context = {"registry": kit.REGISTRY, "allowed": {11}, "care_events": SimpleNamespace(patient_read=read),
+               "actor_context": {"staff_id": actor, "auth_method": "session", "resident": True}}
+
+    def fetch():
+        return homecare_api.read(db, "pharmacy/matching", {"patient": patient}, **context)
+
+    def save(key, outcome="ledger"):
+        return homecare_api.write(db, "pharmacy/matching.review",
+                                  {"actor": actor, "patient_id": patient, "key": key, "outcome": outcome}, **context)
+
+    yield db, actor, patient, changes, reads, fetch, save
+    db.close()
+
+
+def test_combines_current_periods_from_different_sources_without_overwriting_rx(world):
+    db, actor, patient, changes, reads, fetch, save = world
+    assert fetch()["state"] == "no_prescription"
+    assert not reads
+    def add(day, site, name, days):
+        return rx.create(db, {"patient_id": patient, "issued_on": day, "institution": site,
+                              "lines": [line(name, days=days)]}, actor=actor)["prescription_id"]
+    add("2025-11-01", "合成医療機関 甲", "合成薬A", 5)
+    add("2025-12-10", "合成医療機関 乙", "合成薬長期", 60)
+    latest = add("2026-01-10", "合成医療機関 甲", "合成薬C", 7)
+    before = rx.prescription(db, latest)
+    item = fetch()["items"][0]
+    assert reads[-1]["since_day"] == "2026-01-10"
+    assert [row["name"] for row in reads[-1]["lines"]] == ["合成薬C", "合成薬長期"]
+    assert db.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 0
+    save(item["key"], "changed")
+    assert fetch()["items"][0]["decision"] == "changed"
+    assert rx.prescription(db, latest) == before
+    with pytest.raises(ValueError, match="version_conflict"):
+        save(item["key"])
+    add("2026-01-10", "合成医療機関 丙", "合成薬D", 7)
+    assert fetch()["items"][0]["recheck"] == "prescription"
+    changes["binding"] = "b" * 64
+    fresh = fetch()["items"][0]
+    assert fresh["decision"] is None and fresh["key"] != item["key"] and fresh["recheck"] == "source"
+    changes["artifact"] += 1
+    with pytest.raises(ValueError, match="version_conflict"):
+        save(fresh["key"])
+    key = fetch()["items"][0]["key"]
+    add("2026-01-11", "合成医療機関 乙", "合成薬B", 9)
+    with pytest.raises(ValueError, match="version_conflict"):
+        save(key)
+    assert db.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 1
+
+
+def test_ledger_link_and_launch_scope_are_checked_again(world):
+    db, actor, patient, _, _, fetch, save = world
+    rx.create(db, {"patient_id": patient, "issued_on": "2025-12-10", "lines": [line(days=7)]}, actor=actor)
+    key = fetch()["items"][0]["key"]
+    homecare_links.unlink(db, patient, 11, actor=actor)
+    homecare_links.link(db, patient, 11, actor=actor)
+    with pytest.raises(ValueError, match="version_conflict"):
+        save(key)
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        homecare_api.read(db, "pharmacy/matching", {"patient": patient}, registry=kit.REGISTRY, allowed={22})
+    assert matching._course(db, patient)[1][0]["mark"] == "period"
+
+
+@pytest.mark.parametrize(("name", "days", "difference", "found"), [
+    ("合成薬Ａ錠８ｍｇ", "", "surface", "８ｍｇ"),
+    ("合成薬A錠", "2日分", "days", "2日分"),
+    ("合成薬Ａ錠５ｍｇ", "７日分", None, None),
+])
+def test_shared_examples_with_document_precheck_without_sharing_decisions(name, days, difference, found):
+    medicine = {"name": "合成薬A錠5mg", "mark": "period", "days": 7, "start": "2026-01-01", "end": "2026-01-07"}
+    refs = drug_reconciliation.medicine_references(None, [medicine])
+    matches = drug_reconciliation.compare_medicine(None, name, refs)
+    assert source._reason({"action": "start", "days": days}, matches, "2026-01-02") == difference
+    material = check.Material((check.Drug("合成薬A錠", ("5mg",), days=("7日",)),))
+    document = check.compare([check.Text("memo", "メモ", name + days)], material)
+    assert [i.found for i in document.issues] == ([found] if found else [])
+
+
+def test_held_mention_can_only_be_reopened(world, monkeypatch):
+    db, actor, patient, _, _, _, _ = world
+    rx.create(db, {"patient_id": patient, "issued_on": "2026-01-01", "lines": [line(days=7)]}, actor=actor)
+    earlier = {**mention(event_time="2025-01-01", action="start"), "source_artifact_id": 14,
+               "message_id": 5, "posted_at_ts": 1767337200}
+    view = SimpleNamespace(db=None)
+    monkeypatch.setattr(drug_map, "active_dictionary", lambda *_: (None, "inactive"))
+    monkeypatch.setattr(source, "source_bindings", lambda *args: ["a" * 64])
+    monkeypatch.setattr(drug_timeline, "timeline", lambda *args, **kwargs: {
+        "items": [earlier], "next_cursor": None, "coverage": {"history_complete": True}})
+
+    def read(selected, reader, **options):
+        assert selected == patient
+        if reader is source.original:
+            return {"project_id": 11, "message_id": options["item"]["post_id"]}
+        return reader(view, (11,), cfg={}, **options)
+
+    context = {"registry": kit.REGISTRY, "allowed": {11}, "care_events": SimpleNamespace(patient_read=read),
+               "actor_context": {"staff_id": actor, "auth_method": "session", "resident": True}}
+    result = homecare_api.read(db, "pharmacy/matching", {"patient": patient}, **context)
+    assert result["items"] == []
+    (held,) = result["held"]
+    assert held["reason"] == "before_issued" and result["latest"]["issued_on"] == "2026-01-01"
+    post = homecare_api.read(db, "pharmacy/matching", {"patient": patient, "key": held["key"]}, **context)
+    assert post["original"]["message_id"] == 5
+    with pytest.raises(ValueError, match="version_conflict"):
+        homecare_api.write(db, "pharmacy/matching.review", {"actor": actor, "patient_id": patient,
+                           "key": held["key"], "outcome": "ledger"}, **context)
+    assert db.execute("SELECT count(*) FROM suggestions").fetchone()[0] == 0
+
+
+def test_source_selection_and_unreadable_course_are_separate_from_mcs_candidates(world):
+    import pharmacy_previsit
+
+    db, actor, patient, _, _, fetch, save = world
+
+    def add(day, institution, name):
+        return rx.create(db, {"patient_id": patient, "issued_on": day, "institution": institution,
+                              "lines": [line(name, days=7)]}, actor=actor)["prescription_id"]
+
+    def diff():
+        return pharmacy_previsit.sheet(db, patient, diff_only=True)["prescription_diff"]
+
+    first = add("2026-01-01", "合成A院", "合成薬A錠5mg")
+    middle = add("2026-01-08", "合成B院", "合成薬B錠5mg")
+    missing = diff()
+    assert missing["state"] == "no_same_source" and missing["items"] == []
+    assert missing["unchosen"]["prescription_id"] == first
+    latest = add("2026-01-15", "合成A院", "合成薬A錠5mg")
+    unchanged = diff()
+    assert unchanged["state"] == "no_change" and unchanged["items"] == []
+    assert [row["prescription_id"] for row in unchanged["evidence"]] == [latest, first]
+    assert all(row["prescription_id"] != middle for row in unchanged["evidence"])
+    before = [tuple(r) for r in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY prescription_id")]
+    candidate, = fetch()["items"]
+    assert candidate["reason"] == "not_listed"
+    save(candidate["key"], "changed")
+    assert [tuple(r) for r in db.execute("SELECT * FROM pharmacy_prescription_lines ORDER BY prescription_id")] == before
+    assert diff() == unchanged
+    db.execute("UPDATE pharmacy_prescription_lines SET direction=? WHERE prescription_id=?",
+               ('{"form":"1","form_name":"","supplements":null}', latest))
+    unreadable = diff()
+    assert unreadable["state"] == "unreadable_direction" and unreadable["items"] == []
+    _, lines = matching._course(db, patient)
+    pair = drug_reconciliation.compare_medicine(None, "合成薬A錠5mg", drug_reconciliation.medicine_references(None, lines))
+    assert source._reason({"action": "start"}, pair, "2026-01-16") == "unreadable_direction"
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_a_missing_strength_is_not_a_confirmed_match_or_a_different_strength(action):
+    line = {"name": "合成薬A錠5mg", "mark": "period", "start": "2026-01-01", "end": "2026-01-07"}
+    refs = drug_reconciliation.medicine_references(None, [line])
+    pair = drug_reconciliation.compare_medicine(None, "合成薬A錠", refs)
+    assert source._reason({"action": action}, pair, "2026-01-02") == "strength_unknown"

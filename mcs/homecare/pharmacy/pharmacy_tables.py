@@ -8,6 +8,12 @@ _COOPERATION_AUDIT = "audited as pharmacy.cooperation.* through the import actor
 _ABBREVIATED_INDEXES = "indexes use an abbreviated table prefix (coop_/rx_lines), predating the <table>_* convention"
 
 TABLES = {
+    "pharmacy_brief_digests": Table(PROJECTION),
+    "pharmacy_discharge_entries": Table(APPEND_ONLY),
+    "pharmacy_problems": Table(MUTABLE_ROOT, audit="audited as pharmacy.problem.*"),
+    "pharmacy_problem_links": Table(MUTABLE_ROOT, audit="audited as pharmacy.problem.link and unlink"),
+    "pharmacy_problem_revisions": Table(APPEND_ONLY),
+    "pharmacy_intervention_outcomes": Table(APPEND_ONLY),
     "pharmacy_rx_entry_stats": Table(PROJECTION),
     "pharmacy_prep_reasons": Table(APPEND_ONLY),
     "pharmacy_patient_prep_defaults": Table(APPEND_ONLY),
@@ -109,6 +115,11 @@ BACKUP_TABLES = {
     "pharmacy_chart_copies": 45,
     "pharmacy_change_causes": 46,
     "pharmacy_supply_observations": 49,
+    "pharmacy_discharge_entries": 53,
+    "pharmacy_problems": 54,
+    "pharmacy_problem_links": 54,
+    "pharmacy_problem_revisions": 54,
+    "pharmacy_intervention_outcomes": 55,
 }
 
 # Not counted: the inventory was fixed before these were considered for it, and adding one changes the
@@ -116,6 +127,7 @@ BACKUP_TABLES = {
 # Moving a table from here to BACKUP_TABLES makes backup_evidence refuse every inventory saved while the
 # table existed uncounted, unless that older shape is added to its _HOMECARE_ORIGINAL_TABLES.
 BACKUP_UNCOUNTED = frozenset({
+    "pharmacy_brief_digests",  # Rebuilt from current evidence, no clinical text.
     "pharmacy_building_confirmations", "pharmacy_care_plan_revisions", "pharmacy_care_plans",
     "pharmacy_care_reviews", "pharmacy_cooperation_cases", "pharmacy_cooperation_direct_contacts",
     "pharmacy_cooperation_enrollments", "pharmacy_cooperation_events", "pharmacy_cooperation_import_state",

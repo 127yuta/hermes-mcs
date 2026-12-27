@@ -566,3 +566,56 @@ def test_the_section_is_for_the_care_board_only(ledger_db):
     before = json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str)
     _panel(ledger_db)
     assert json.dumps([tuple(row) for row in ledger_db.db.execute("SELECT * FROM artifacts")], default=str) == before
+
+
+def test_invalidated_nutrition_does_not_restore_the_previous_value_or_hide_pain():
+    earlier = _fact(1, "nutrition", "本日、食事は半量。")
+    pain = _fact(2, "symptoms", "本日、腰痛なし。", details=PAIN)
+    withdrawn = _fact(3, "nutrition", "本日、食事は全量。")
+    rows = _by_post(_rows(earlier, pain, invalidated=[withdrawn]))
+    assert set(rows) == {1, 2}
+    assert rows[1]["state"] == "unconfirmed" and rows[2]["state"] == "latest"
+    assert "全量" not in str(rows)
+    partial = {**withdrawn, "extraction_partial": {"incomplete": 1}}
+    assert _rows(partial)[0]["state"] == "unconfirmed"
+    later = {**_fact(4, "nutrition", "本日、食事は全量。", day=1), "extraction_partial": {"incomplete": 1}}
+    rows = _by_post(_rows(earlier, pain, later))
+    assert {mid: row["state"] for mid, row in rows.items()} == {1: "unconfirmed", 2: "latest", 4: "unconfirmed"}
+
+
+def test_fallback_does_not_reveal_an_edited_or_relinked_post(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    assert all(row["source_revision"] >= 1 for row in _panel(ledger_db, evidence=ev)["states"])
+    ledger_db.db.execute("UPDATE messages SET body_state='deleted' WHERE message_id=2")
+    panel = _panel(ledger_db, evidence={**ev, "as_of": None})
+    assert {row["message_id"] for row in panel["states"]} == {1}
+    assert "全量" not in str(panel)
+    other = {**ev, "context_facts": [{**f, "project_id": 2} for f in ev["context_facts"]]}
+    assert not _panel(ledger_db, evidence=other)["states"]
+
+
+def test_zero_pain_and_units_survive_a_change_of_day():
+    first = _fact(1, "observations", "本日、痛みはNRS 0点。", day=-1, details=(("value", "0"), ("unit", "点")))
+    second = _fact(2, "observations", "本日、痛みはVAS 3mm。", details=(("value", "3"), ("unit", "mm")))
+    rows = _by_post(_rows(first, second))
+    assert [(rows[mid]["observed_day"], rows[mid]["values"]) for mid in (1, 2)] == [
+        ("2026-10-14", [{"key": "value", "value": "0", "unit": "点"}]),
+        ("2026-10-15", [{"key": "value", "value": "3", "unit": "mm"}])]
+
+
+def test_state_history_is_scoped_to_an_item_and_traces_the_post_revision(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    overview = _panel(ledger_db, state_item="overview")
+    assert all(row["history_count"] == 2 and "版）" in row["source"] for row in overview["states"])
+    assert any("公開した資料の時点" in line for line in overview["notes"])
+    history = _panel(ledger_db, state_item="nutrition")
+    assert [row["message_id"] for row in history["states"]] == [2, 1]
+    assert all(row["item"] == "nutrition" for row in history["states"])
+    assert not _panel(ledger_db, state_item="pain")["states"]
+    for key in ("", "missing"):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            _panel(ledger_db, state_item=key)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    with pytest.raises(ValueError, match="bad_arguments"):
+        _panel(ledger_db, evidence={**ev, "project_id": 2})

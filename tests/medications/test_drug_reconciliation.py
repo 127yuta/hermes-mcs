@@ -6,6 +6,7 @@ import pytest
 import drug_map
 import drug_reconciliation
 import drug_timeline
+import patient_post_matching
 import test_drug_timeline as timeline_kit
 from test_drug_timeline import current, view_of
 from medications_testkit import _dictionary, _source_document
@@ -241,3 +242,40 @@ def test_canonical_reconciliation_uses_grounded_name_or_retains_unknown(corpus, 
         assert item["reason"] == "mention_name_not_established"
         assert not item["comparisons"]
     assert item["absence_confirmed"] is False
+
+
+def test_bounded_comparison_reads_only_visible_posts_but_timeline_counts_full_period(corpus, monkeypatch):
+    for mid in range(1, 4):
+        current(corpus, mid, [med()])
+    calls = []
+    read = drug_timeline.mentions
+
+    def trace(reader, mid, **options):
+        calls.append(mid)
+        return read(reader, mid, **options)
+
+    monkeypatch.setattr(drug_timeline, "mentions", trace)
+    view = view_of(corpus)
+    limited = drug_timeline.timeline(view, 1, limit=1, page_only=True)
+    assert calls == [3] and limited["next_cursor"]
+    assert limited["coverage"]["stored_posts"] == 1 and limited["coverage"]["extraction_scope"] == "page"
+    calls.clear()
+    full = drug_timeline.timeline(view, 1, limit=1)
+    assert sorted(calls) == [1, 2, 3]
+    assert full["coverage"]["stored_posts"] == 3
+    assert full["items"] == limited["items"]
+
+
+def test_prescription_matching_reads_only_current_patient_changes_and_reopens_the_bound_source(corpus):
+    current(corpus, 1, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported")])
+    current(corpus, 2, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported", subject="family")])
+    current(corpus, 3, [med("キラナ", dose="2錠", workflow_status="performed", epistemic="reported", status="planned")])
+    line = {"name": "キラナ", "mark": "period", "drug_code": "", "code_system": "",
+            "start": "2026-09-15", "end": "2026-09-22", "route": "", "dose": "1錠"}
+    view = view_of(corpus)
+    result = patient_post_matching.mentions(view, (1,), cfg={}, since_day="2026-09-15", lines=[line])
+    (item,) = result["items"]
+    assert item["reason"] == "dose" and item["name_only"] and item["post_id"] == 1
+    assert patient_post_matching.original(view, (1,), item=item)["message_id"] == 1
+    assert patient_post_matching.original(view, (2,), item=item) is None
+    assert patient_post_matching.mentions(view, (1,), cfg={}, since_day="2026-09-20", lines=[line])["items"] == []

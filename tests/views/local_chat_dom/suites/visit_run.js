@@ -2,7 +2,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, realApi, reply, listeners, withoutTags, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {visitParts} = require("./visit_parts");
+const {visitParts, assertPendingVisitDraft} = require("./visit_parts");
 
 // The synthetic DOM does not mark descendants disconnected when their container is removed.
 function discardRunEditors(host, parts = visitParts()) {
@@ -817,6 +817,7 @@ module.exports = [
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
+  whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
@@ -880,7 +881,7 @@ async function checkRunAccess() {
 
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
-  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4};
+  const visit = {visit_id: 7, patient_id: 3, visit_date: "2026-12-20", version: 4, start_time: "13:00"};
   const item = {patient_id: 3, from_visit_id: 2, from_visit_date: "2026-12-19", carryover_id: 5, carried: 2,
     state: "open", body: "合成の申し送り"};
   const form = document.createElement("form"), input = document.createElement("textarea");
@@ -891,7 +892,10 @@ async function checkVisitTodo() {
   try {
     let diff = {state: "ok", items: ["合成の変更A", "合成の変更B"]};
     sandbox.api = async route => route === "hc/visit-carryovers" ?
-      {items: [item, {...item, state: "checked"}, {...item, from_visit_date: visit.visit_date}]} :
+      {items: [{...item, from_visit_version: 3}, {...item, state: "checked"},
+        {...item, from_visit_date: visit.visit_date, body: "時刻が不明な訪問"},
+        {...item, from_visit_date: visit.visit_date, from_visit_status: "done", from_actual_start_time: "09:00",
+          carryover_id: 6, body: "午前中に確かめた別件"}]} :
       {sheet: {patient_id: 3, prescription_diff: diff}};
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body});
@@ -901,13 +905,16 @@ async function checkVisitTodo() {
     const carry = sandbox.visitRunCarryovers(visit, () => true), changes = draw();
     host.append(carry, changes, form);
     await settle();
-    assert.equal(carry.querySelectorAll("input").length, 1);
+    assert.equal(carry.querySelectorAll("input").length, 2);
+    assert.match(content(carry), /午前中に確かめた別件[\s\S]*順序未確認[\s\S]*時刻が不明な訪問/);
     assert.ok([...host.querySelectorAll("input")].every(check => !check.checked));
     assert.equal(input.value, "");
     const mark = carry.querySelector("input");
     mark.checked = true;
     await Promise.all([mark.onchange(), mark.onchange()]);
-    assert.equal(carry.querySelectorAll("input").length, 0);
+    assert.equal(carry.querySelectorAll("input").length, 1);
+    assert.equal(document.activeElement, carry.querySelector("input"));
+    assert.equal(writes[0].body.expected_source_version, 3);
     assert.equal(writes[0].op, "visit_carryover.mark");
     assert.equal(writes[0].body.expected_version, 3);
     assert.equal(writes[0].body.expected_visit_version, 4);
@@ -1021,6 +1028,88 @@ async function checkRunResiduals() {
 }
 
 // Inside the visit record's draft a count has no button and no review: it is kept like the rest of the draft.
+async function checkRunResidualDelay() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const visit = {patient_id: 3, visit_id: 5, version: 4};
+  const counter = sandbox.residualCount;
+  const host = document.createElement("div"), writes = [];
+  let release;
+  try {
+    hc.actor = 1;
+    const row = counter(3, visit, {drug_name: "合成薬A錠 5mg", unit: "錠"}, () => true);
+    const other = counter(3, visit, {drug_name: "合成薬B錠 5mg", unit: "錠"}, () => true);
+    host.append(row, other);
+    document.body.append(host);
+    const input = row.querySelector('[name="quantity"]'), unit = row.querySelector('[name="unit"]');
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      if (writes.length === 1) await new Promise(resolve => {release = resolve;});
+      return {record: {...body.values, item_key: 9, version: writes.length}};
+    };
+    button(row, "−").click();
+    await runTimers();
+    assert.deepEqual([input.value, writes.length], ["", 0]);
+    button(row, "＋").click();
+    button(row, "−").click();
+    await runTimers();
+    assert.equal(writes[0].expected_visit_version, 4);
+    assert.equal(writes[0].values.quantity, 0);
+    unit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    input.value = "3";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    release();
+    await settle();
+    assertPendingVisitDraft(row, input, "3");
+    assert.equal(other.querySelector('[name="quantity"]').value, "");
+    unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await sandbox.settleDrafts(host, () => {});
+    await runTimers();
+    assert.deepEqual(writes.map(body => [body.values.quantity, body.expected_version]), [[0, undefined], [3, 1]]);
+    assert.ok(!sandbox.hasEditors(host));
+    assert.match(content(row), /保存しました/);
+    // Clearing a new count before its timer fires sends neither a zero nor an empty row.
+    const quantity = other.querySelector('[name="quantity"]');
+    button(other, "＋").click();
+    quantity.value = "";
+    quantity.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await runTimers();
+    assert.equal(writes.length, 2);
+    assert.equal(other.needsSave(), false);
+    sandbox.hcPost = async () => {writes.push(null); throw Object.assign(new Error("合成の通信断"), {code: "outcome_unknown"});};
+    sandbox.api = async () => ({check: visit, items: [{...visit, visit_id: 6, drug_name: "合成薬B錠 5mg"}]});
+    button(other, "＋").click();
+    await other.saveNow();
+    await other.saveNow();
+    assert.equal(writes.length, 3, "a response containing another visit is not evidence of an absent save");
+    assert.match(content(other), /保存できたか確認できていません/);
+    let reply;
+    sandbox.api = () => new Promise(resolve => {reply = resolve;});
+    const otherUnit = other.querySelector('[name="unit"]');
+    button(other, "＋").click();
+    await runTimers();
+    otherUnit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    otherUnit.value = "ほ";
+    otherUnit.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    reply({check: visit, items: []});
+    await settle();
+    assert.equal(writes.length, 3, "rechecking a lost save must not send a unit still being composed");
+    assert.ok(other.needsSave());
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      return {record: {...body.values, item_key: 12, version: 1}};
+    };
+    otherUnit.value = "包";
+    otherUnit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    await sandbox.settleDrafts(host, () => {});
+    assert.deepEqual([writes.length, writes.at(-1).values.quantity, writes.at(-1).values.unit], [4, 2, "包"]);
+    assert.ok(!sandbox.hasEditors(host));
+  } finally {
+    finishRun(host, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
+}
+
 async function checkRunResidualsInDraft() {
   const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1177,11 +1266,41 @@ async function checkRunResidualsInDraft() {
     assert.doesNotMatch(content(third), /確認できていません/);
     assert.ok(!third.needsSave());
     box.remove();
+    // Reopening uses the ledger's versions. Only a newly changed medicine has anything to send.
+    ledger = [{...visit, item_key: 9, version: 9, drug_name: "合成薬A", quantity: 0, unit: "錠"},
+      {...visit, item_key: 10, version: 2, drug_name: "合成薬B", quantity: 1, unit: "包"}];
+    box = await open();
+    const resumed = box.querySelectorAll(".residual-counter");
+    assert.deepEqual(resumed.map(row => String(row.querySelector('[name="quantity"]').value)), ["0", "1"]);
+    await sandbox.settleDrafts(box, () => {});
+    assert.equal(writes.length, sentBefore);
+    button(resumed[0], "＋").click();
+    await sandbox.settleDrafts(box, () => {});
+    await runTimers();
+    assert.deepEqual(writes.slice(sentBefore).map(({body}) =>
+      [body.item_key, body.expected_version, body.values.quantity]), [[9, 9, 1]]);
+    assert.ok(!sandbox.hasEditors(box));
+    box.remove();
     // A result recorded apart from the draft keeps its own control.
     version = 2;
     ledger = [];
     box = await open();
     assert.ok(button(box, "残薬なし"));
+    const delayed = box.querySelector(".residual-counter");
+    answer = lost;
+    offline = true;
+    type(delayed.querySelector('[name="quantity"]'), "5");
+    await delayed.saveNow();
+    const total = writes.length;
+    let releaseRead;
+    sandbox.api = () => new Promise(resolve => {releaseRead = resolve;});
+    const checking = button(delayed, "保存できたか確かめる").onclick();
+    hc.actor = 2;
+    releaseRead({items: [], check: visit});
+    await checking;
+    assert.equal(writes.length, total, "a change of operator during the second read cannot resend the count");
+    assert.match(content(delayed), /再送を止めました/);
+    assert.equal(delayed.querySelector("input"), null);
   } finally {
     other.remove();
     finishRun(box, () => {hc.actor = actor; Object.assign(sandbox, old);});
@@ -1775,6 +1894,33 @@ async function checkPharmacyRun() {
     assert.doesNotMatch(content(begun.closest("form")), /到着の記録から入れました/);
     begun.value = "";
     begun.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await tap("戻る");
+    await tap("訪問を終える");
+    assert.equal(begun.value, "", "an intentionally cleared start is not repopulated from arrival");
+    await tap("閉じる");
+    // A different staff assignment or a second visit on the same day may not take this editor over.
+    for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8}]) {
+      run = {...sample, visit: {...sample.visit, ...change}};
+      await open();
+      assert.match(content(host), /訪問の進みを確認できませんでした/);
+      assert.equal(button(host, "訪問を終える"), null);
+      await tap("閉じる");
+    }
+    // The terminal lost its receipt. Show the state held by the ledger and leave the submit control disabled.
+    run = {...sample, missing: [], receipt: {...sample.receipt, state: "no"}};
+    await open();
+    await tap("訪問を終える");
+    const lostForm = button(host, "実施として記録").closest("form");
+    lostForm.querySelector('[name="staff_id"]').value = "1";
+    failure = "outcome_unknown";
+    run = {...run, visit: {...sample.visit, version: 4, status: "done"},
+      episode: {...sample.episode, phase: "visit_finished", version: 5}};
+    const attempts = writes.length;
+    await submit(lostForm);
+    assert.match(content(lostForm), /台帳ではこの訪問は実施済み/);
+    assert.ok(button(lostForm, "画面を更新する"));
+    await submit(lostForm);
+    assert.equal(writes.length, attempts + 1);
     await tap("閉じる");
     run = {supported: false, visit: sample.visit};
     await open();
@@ -1786,6 +1932,8 @@ async function checkPharmacyRun() {
     hc.actor = 2;
     editor.refreshActor();
     assert.match(content(editor), /開き直して/);
+    assert.doesNotMatch(content(editor), /合成 花子|合成 一郎/);
+    assert.equal(editor.querySelector(".visit-run-stage"), null);
     assert.equal(uses.length, count);
   } finally {
     Object.assign(proto, attributeWrites);

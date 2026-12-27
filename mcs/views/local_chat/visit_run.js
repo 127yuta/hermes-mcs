@@ -85,6 +85,10 @@ function visitPreparationPosts(patientId, patient, active) {
   return posts;
 }
 
+function visitAccessLost(error) {
+  return patientScopeDenied(error) || ["actor_mismatch", "auth_required", "session_expired"].includes(error?.code);
+}
+
 // A visit has three parts for every profession: before leaving, at the patient's, and after.
 const VISIT_RUN_STEPS = [["prepare", "行く前"], ["onsite", "訪問中"], ["followup", "終えたら"]];
 // Stages are positions in this editor only. The visit stays planned until the reviewed write succeeds.
@@ -137,7 +141,14 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       root.hidden = true;
       settling?.disconnect();
       if (typeof audioRecheck === "function") audioRecheck();
-      root.remove(); voice.giveBack(); start.hidden = false;
+      root.remove();
+      if (retired) {
+        start.hidden = false;
+        start.textContent = "訪問予定を更新してください";
+        return;
+      }
+      voice.giveBack();
+      start.hidden = false;
       // Setting out or arriving changes the row's progress without a new version of the visit itself.
       root.outdated ||= Boolean(flow?.progressed());
       const sending = flow?.sending();
@@ -192,7 +203,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
     const modules = hc.meta.modules.map(m => hc.modules[m.name]?.visitRun).filter(Boolean);
     const status = el("div", "訪問を読み込んでいます…", "record-result", {role: "status"});
     foot.append(status);
-    let expired = false;
+    let expired = false, retired = false;
     const stop = text => {
       expired = true;
       settling?.disconnect();
@@ -201,7 +212,16 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       status.textContent = text + " 訪問予定を更新して開き直してください。";
     };
     root.classList.add("actor-restricted");
-    root.refreshActor = () => {if (!current()) stop("操作者か表示範囲が変わりました。");};
+    root.expireVisit = () => {
+      if (retired) return;
+      retired = true;
+      stop("操作者か表示範囲が変わりました。");
+      for (const control of editingControls(root)) trackEditor(control, false);
+      head.replaceChildren(head.querySelector("button"));
+      body.replaceChildren();
+      start.disabled = true;
+    };
+    root.refreshActor = root.refreshActorRead = () => {if (!current()) root.expireVisit();};
     const active = () => !expired && current();
     let flow;
     try {
@@ -214,8 +234,9 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
         if (!active()) return;
         if (flow) break;
       }
-    } catch {
-      if (active()) stop("訪問の進みを確認できませんでした。");
+    } catch (error) {
+      if (active() && visitAccessLost(error)) root.expireVisit();
+      else if (active()) stop("訪問の進みを確認できませんでした。");
       return;
     }
     const steps = flow?.steps || VISIT_RUN_STEPS;
@@ -453,7 +474,7 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
     const values = {status: "done", staff_id: staffId, ...actual};
     const changedRound = row.round_id && staffId !== row.staff_id;
     const version = row.version;
-    let sent = false;
+    let sent = false, checkResult;
     return actions.submit(async () => {
       const notice = await visitWork()?.review(row.patient_id, {...row, ...values}, row.visit_tasks);
       const finish = flow?.finish(values);
@@ -471,6 +492,10 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
             ["種類", kindLabel(row.kind)], ["実施した職員", staffLabel(staffId)], ["実際の時刻", visitActualText(actual) || "未入力"]],
           description: changedRound ? "担当が変わるため、施設の巡回から外れます。" : "訪問記録の下書きは確定しません。"},
         failure: error => {
+          if (finish?.recorded && error.code === "outcome_unknown") {
+            checkResult = finish.recorded;
+            return "保存結果を確認しています…";
+          }
           if (error.code === "invalid_fields" && !flow?.missing(error.fields)) issues.show(recordProblems(form, [staffSpec, ...VISIT_ACTUAL_SPEC], error));
           return `保存できていません。${error.message}`;
         },
@@ -478,8 +503,22 @@ function visitRunCompletion(row, root, reload, flow, active, finished, setComple
           record.version > version && Object.keys(values).every(key => record[key] === values[key]),
         onResult: finish ? data => {clearDraft(); finished(data);} : null,
         clearDraft, saved: "訪問を実施として記録しました。"};
-    }, {guard: () => active() && allowed() && version === row.version && !flow?.incomplete()}).finally(() => {
+    }, {guard: () => active() && allowed() && version === row.version && !flow?.incomplete()}).finally(async () => {
       if (!sent) return;
+      if (checkResult && active()) {
+        // A different terminal may have finished the visit. Report the ledger state, never claim our write succeeded.
+        const done = await checkResult().catch(error => {
+          if (active() && visitAccessLost(error)) root.expireVisit();
+          return false;
+        });
+        if (active() && form.isConnected) {
+          const retry = actions.message.querySelector("button");
+          if (retry) retry.textContent = "画面を更新する";
+          const text = done ? "台帳ではこの訪問は実施済みです。画面を更新して記録を確認してください。" :
+            "保存結果を確認できません。画面を更新して訪問予定を確かめてください。";
+          actions.message.replaceChildren(el("p", text), ...[retry].filter(Boolean));
+        }
+      }
       if (form.dataset.unsaved !== "true") trackEditor(form, false);
       // The shared action keeps the controls locked on an unknown outcome or a stale version.
       return setCompleting(false, actions.controls.disabled);
@@ -501,15 +540,20 @@ function visitRunCarryovers(visit, current, preview = false) {
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
-      const open = await openCarryovers(visit.patient_id, visit);
+      const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
       if (!current() || !box.isConnected) return;
+      const unresolved = unknown.length ? el("div", null, "hc-quiet",
+        el("h4", `同日の訪問・順序未確認（${unknown.length}件）`),
+        ...unknown.map(item => el("p", item.body, "", carryoverSource(visit.patient_id, item, current)))) : null;
       if (preview) {
         box.replaceChildren();
         if (open.length) box.append(el("h4", "前回からの申し送り"),
           ...open.map(item => el("p", item.from_visit_date + "　" + item.body)));
+        if (unresolved) box.append(unresolved);
         return;
       }
-      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" : "前回までの未確認の申し送りはありません。";
+      status.textContent = open.length ? "申し送りに印を付けると、その場で「確かめた」と記録します。" :
+        unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
       for (const item of open) {
         const input = el("input", null, "", {type: "checkbox", checked: false});
         const label = el("label", null, "hc-check", input, el("span", item.from_visit_date + "　" + item.body));
@@ -519,13 +563,15 @@ function visitRunCarryovers(visit, current, preview = false) {
           label.setAttribute("aria-busy", "true");
           try {
             await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action: "checked",
-              expected_version: item.carried + 1, visit: visit.visit_id, expected_visit_version: visit.version},
+              expected_version: item.carried + 1, expected_source_version: item.from_visit_version, visit: visit.visit_id, expected_visit_version: visit.version},
               {quiet: true, verify: data => data.mark?.carryover_id === item.carryover_id &&
                 data.mark.visit_id === visit.visit_id && data.mark.action === "checked"});
             if (!current() || !label.isConnected) return;
+            const checks = [...box.querySelectorAll("input")];
+            const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
-            status.focus();
+            (next || status).focus();
           } catch (error) {
             if (!current() || !label.isConnected) return;
             input.checked = false;
@@ -540,6 +586,7 @@ function visitRunCarryovers(visit, current, preview = false) {
         };
         box.append(label);
       }
+      if (unresolved) box.append(unresolved);
     } catch (error) {
       if (current() && box.isConnected) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }

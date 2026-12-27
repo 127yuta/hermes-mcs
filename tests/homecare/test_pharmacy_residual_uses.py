@@ -33,6 +33,16 @@ def use(db, actor, row, record, op="use", allowed=None, **values):
     return pharmacy_api.write(db, "residual." + op, body, actor=actor, registry=kit.REGISTRY, allowed=allowed)
 
 
+def test_use_rejects_mismatched_units_without_deducting(world):
+    db, actor, clerk, row, record = world
+    changed = pharmacy_api.write(db, "residual.save", {"item_key": row["item_key"], "expected_version": row["version"],
+                                                       "values": {"unit": "包"}}, actor=clerk)["record"]
+    with pytest.raises(ValueError, match="invalid_fields"):
+        use(db, actor, changed, record, used_quantity=1)
+    current, = pharmacy_api.read(db, "residuals", {"patient": row["patient_id"]})["items"]
+    assert current["remaining"] == 14 and current["unit"] == "包" and not current["uses"]
+
+
 @pytest.mark.parametrize("days", [6, 7])
 def test_use_once_even_with_two_receipts_and_separate_confirmation(world, days):
     db, actor, clerk, row, record = world
@@ -233,11 +243,14 @@ def test_cancelled_visit_with_active_use_still_blocks_earlier_count_for_another_
         return item["recounted_on"]
 
     assert recounted_on() == visit["visit_date"]
+    assert pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})["items"] == []
     for op in ("preview", "use"):
         with pytest.raises(ValueError, match="residual_recounted"):
             use(db, actor, older, other, op, days=7)
     use(db, actor, used, record, "cancel-use", reason="合成の訂正")
     assert recounted_on() is None
+    reopened, = pharmacy_api.read(db, "residuals", {"patient": pid, "part": "previsit"})["items"]
+    assert reopened["item_key"] == older["item_key"]
     assert use(db, actor, older, other, days=7)["record"]["remaining"] == 0
 
 

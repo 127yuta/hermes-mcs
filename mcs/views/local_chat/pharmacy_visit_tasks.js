@@ -685,8 +685,8 @@ function todayVisitWork(board) {
 // The board's two taps are the visit run's own records, sent with the versions the list showed.
 async function advanceVisit(visit, to) {
   const {run} = await hcPost("pharmacy/visit-run.progress", {visit: visit.visit_id, expected_visit_version: visit.version,
-    expected_episode_version: visit.progress.version, to}, {quiet: true, verify: ({run}) => run?.visit?.visit_id === visit.visit_id &&
-      run.episode?.phase === to && run.episode.version > visit.progress.version});
+    expected_episode_version: visit.progress.version, to}, {quiet: true, verify: ({run}) => pharmacyRunMatches(visit, run) &&
+      run.supported && run.episode?.phase === to && run.episode.version > visit.progress.version});
   return run;
 }
 

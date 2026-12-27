@@ -1572,6 +1572,16 @@ def _main() -> int:
         finally:
             os.close(lock_fd)
 
+    # The MCS writer lock and ledger are closed. Only use spare time on a successful background tick.
+    if (args.jobs_only and result.get("ok") and result.get("snapshot") and not result.get("account_mismatch")
+            and not result["incomplete"] and time.monotonic() < deadline
+            and all(collection_diagnostics.classify(error) == "deferred" for error in result["errors"])):
+        try:
+            if writer_lock.code_stamp() == _CODE_STAMP:
+                from homecare_inference_runs import prepare_brief_digests
+                prepare_brief_digests(cfg, HOME, deadline)
+        except (OSError, RuntimeError, sqlite3.Error, ValueError):
+            result["brief_digest"] = "unavailable"
     result["elapsed_s"] = round(time.time() - started, 1)
     _print_result(result)
     return 0

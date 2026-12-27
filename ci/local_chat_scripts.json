@@ -209,6 +209,7 @@
     "attachmentSearchMark",
     "channelIds",
     "checkPatientRead",
+    "checkPatientStateScope",
     "checkSnapshotGeneration",
     "chronological",
     "clearPatientSearch",
@@ -294,6 +295,7 @@
     "patientList",
     "patientListRead",
     "patientNoResults",
+    "patientReadGuard",
     "patientReads",
     "patientRoomUnavailable",
     "patientRowBlock",
@@ -446,6 +448,7 @@
      "closingSession"
     ],
     "homecare.js": [
+     "careScopeGuard",
      "hc",
      "hcScreens",
      "markPatient",
@@ -572,6 +575,7 @@
      "openDetail",
      "patientApi",
      "patientHeadingHeight",
+     "patientReadGuard",
      "post",
      "preserveFollowing",
      "readEvidence",
@@ -2240,6 +2244,7 @@
      "visitWhen"
     ],
     "patient_sheet.js": [
+     "carryoverOrder",
      "latestPost"
     ],
     "collab_composer.js": [
@@ -2252,6 +2257,7 @@
    "name": "visit_run.js",
    "provides": [
     "VISIT_RUN_STEPS",
+    "visitAccessLost",
     "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
@@ -2343,6 +2349,7 @@
      "visitTagLine"
     ],
     "patient_sheet.js": [
+     "carryoverSource",
      "memberReviewLink",
      "openCarryovers",
      "previsitCheck",
@@ -4484,6 +4491,7 @@
     "app.js": [
      "api",
      "channelIds",
+     "checkPatientStateScope",
      "checkSnapshotGeneration",
      "clearPatientSearch",
      "clearTimeline",
@@ -4778,6 +4786,8 @@
    "provides": [
     "LATEST_POSTS",
     "SHEET_STALE_MS",
+    "carryoverOrder",
+    "carryoverSource",
     "completeSheet",
     "contactPairs",
     "drawSheet",
@@ -4919,6 +4929,7 @@
      "roleLabel",
      "scopeAllowsPatient",
      "scopeAllowsProject",
+     "setScreen",
      "showHcPatient",
      "telLink",
      "visitChip",
@@ -4934,6 +4945,15 @@
     "patient_documents.js": [
      "documentsEnabled",
      "patientDocumentsCard"
+    ],
+    "patient_evidence_search.js": [
+     "patientEvidenceSearch"
+    ],
+    "pharmacy_outcomes.js": [
+     "proposalOutcomeList"
+    ],
+    "pharmacy_brief_digest.js": [
+     "briefDigest"
     ],
     "collab.js": [
      "patientCollabCard",
@@ -5435,8 +5455,48 @@
    "needs_at_load": {}
   },
   {
+   "name": "patient_evidence_search.js",
+   "provides": [
+    "patientEvidenceSearch",
+    "patientEvidenceSection"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "bindDebouncedSearch",
+     "el",
+     "fitReviewViewport",
+     "icon",
+     "postTime",
+     "sectionRuntime"
+    ],
+    "app.js": [
+     "focusSearchTarget",
+     "patientApi",
+     "scopeParams",
+     "searchMark"
+    ],
+    "homecare.js": [
+     "careScopeGuard",
+     "dayOf",
+     "hc",
+     "invalidatePatient",
+     "patientScopeDenied",
+     "scopeAllowsPatient",
+     "scopeAllowsProject",
+     "shiftDay",
+     "siteToday"
+    ],
+    "search_all.js": [
+     "searchResultText"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_parts.js",
    "provides": [
+    "INQUIRY_STATE",
+    "inquiryState",
     "isDayValue",
     "pharmacyDayFlow",
     "pharmacyDaySelection",
@@ -5449,7 +5509,9 @@
     "pharmacyPart",
     "pharmacyPatientFlow",
     "pharmacyPatientOpen",
+    "pharmacyReadPanel",
     "pharmacyRegisterFlow",
+    "pharmacyRunMatches",
     "pharmacyRxLabel",
     "pharmacySelectVisit",
     "pharmacySelectWork",
@@ -5477,10 +5539,14 @@
      "visitActionLabel"
     ],
     "homecare.js": [
+     "WRITE_GUARD_MOVED",
      "careRangeGuard",
+     "careScopeGuard",
      "dayLabel",
      "explainPatientScope",
+     "hc",
      "patientChartOrigin",
+     "patientScopeDenied",
      "refreshAfterWrite",
      "scopeAllowsPatient",
      "setScreen",
@@ -6057,6 +6123,7 @@
     "RECEIPT_INSTRUCTION",
     "pharmacyReceipts",
     "receiptEntry",
+    "receiptState",
     "rxChoicePages",
     "rxPagedChoices",
     "rxPaperAction",
@@ -6064,6 +6131,7 @@
     "rxPaperField",
     "rxPaperForm",
     "rxPaperList",
+    "rxPaperReadGuard",
     "rxReceiptFile",
     "visitEntryAssignment",
     "visitPaperSection",
@@ -6088,6 +6156,7 @@
     "homecare.js": [
      "adder",
      "careRangeGuard",
+     "careScopeGuard",
      "hc",
      "historyPages",
      "recordActions",
@@ -6115,19 +6184,20 @@
    "needs_at_load": {}
   },
   {
-   "name": "pharmacy_inquiries.js",
+   "name": "pharmacy_outcomes.js",
    "provides": [
-    "INQUIRY_CATEGORY",
-    "INQUIRY_CHANNEL",
-    "INQUIRY_KIND",
-    "INQUIRY_STATE",
-    "inquiryDraft",
-    "inquiryEntry",
-    "inquirySend",
-    "paperDrugSearch",
-    "pharmacyInquiries",
-    "rxInquiryLinks",
-    "visitProposals"
+    "OUTCOME_LABEL",
+    "OUTCOME_RESULT",
+    "OUTCOME_SOURCE",
+    "outcomeCaption",
+    "outcomeEntry",
+    "outcomeForm",
+    "outcomeLineKey",
+    "outcomeLineName",
+    "outcomeLive",
+    "outcomeResult",
+    "proposalOutcomeList",
+    "proposalOutcomes"
    ],
    "needs": {
     "ui_kit.js": [
@@ -6137,7 +6207,60 @@
      "api"
     ],
     "record_forms.js": [
+     "field",
+     "leaveEditors"
+    ],
+    "homecare.js": [
+     "hc",
+     "historyPages",
+     "setScreen"
+    ],
+    "pharmacy_parts.js": [
+     "inquiryState",
+     "pharmacyReadPanel"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession",
+     "rxReceivedNow"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperForm"
+    ],
+    "pharmacy_matching.js": [
+     "inquiryReplyEvidence"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_inquiries.js",
+   "provides": [
+    "INQUIRY_CATEGORY",
+    "INQUIRY_CHANNEL",
+    "INQUIRY_KIND",
+    "inquiryDraft",
+    "inquiryEntry",
+    "inquiryPrescription",
+    "inquiryResolution",
+    "inquirySend",
+    "paperDrugSearch",
+    "pharmacyInquiries",
+    "rxInquiryLinks",
+    "visitProposals"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
      "canWriteNonclinical",
+     "hasEditors",
      "restrictToActor"
     ],
     "contacts.js": [
@@ -6150,6 +6273,10 @@
     "homecare.js": [
      "hc",
      "visitWhen"
+    ],
+    "pharmacy_parts.js": [
+     "inquiryState",
+     "pharmacyReadPanel"
     ],
     "pharmacy_lines.js": [
      "rxNotify"
@@ -6168,7 +6295,16 @@
      "rxPaperChoices",
      "rxPaperForm",
      "rxPaperList",
+     "rxPaperReadGuard",
      "visitPaperSection"
+    ],
+    "pharmacy_outcomes.js": [
+     "proposalOutcomeList",
+     "proposalOutcomes"
+    ],
+    "pharmacy_matching.js": [
+     "inquiryReplyEvidence",
+     "inquiryReplyPicker"
     ],
     "pharmacy_history.js": [
      "rxSheetEntry"
@@ -6249,6 +6385,9 @@
     "pharmacy_history.js": [
      "rxEntry"
     ],
+    "pharmacy_record_checklist.js": [
+     "visitAutosaveGuard"
+    ],
     "pharmacy_dispensing.js": [
      "removalHistory"
     ]
@@ -6258,6 +6397,54 @@
      "HC_ERRORS"
     ]
    }
+  },
+  {
+   "name": "pharmacy_matching.js",
+   "provides": [
+    "MENTION_OUTCOMES",
+    "MENTION_REASON",
+    "inquiryPost",
+    "inquiryReplyEvidence",
+    "inquiryReplyPicker",
+    "matchingDays",
+    "matchingPanel",
+    "rxMentionReview"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "field"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "hc",
+     "recordActions"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence",
+     "pharmacyOpenRegister",
+     "pharmacyPatientOpen",
+     "pharmacyReadPanel",
+     "pharmacyRxLabel"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPaperAction",
+     "rxPaperForm"
+    ]
+   },
+   "needs_at_load": {}
   },
   {
    "name": "pharmacy_history.js",
@@ -6407,6 +6594,9 @@
     ],
     "pharmacy_inquiries.js": [
      "rxInquiryLinks"
+    ],
+    "pharmacy_matching.js": [
+     "rxMentionReview"
     ]
    },
    "needs_at_load": {}
@@ -6538,6 +6728,9 @@
      "showPrintPreview",
      "siteToday"
     ],
+    "pharmacy_parts.js": [
+     "INQUIRY_STATE"
+    ],
     "pharmacy_defaults.js": [
      "rxPrepWarning"
     ],
@@ -6547,7 +6740,6 @@
     ],
     "pharmacy_inquiries.js": [
      "INQUIRY_KIND",
-     "INQUIRY_STATE",
      "inquiryEntry"
     ],
     "pharmacy_history.js": [
@@ -6723,6 +6915,7 @@
     "pharmacy_parts.js": [
      "pharmacyDayFlow",
      "pharmacyPatientFlow",
+     "pharmacyRunMatches",
      "pharmacyRxLabel",
      "pharmacyVisitFlow",
      "pharmacyVisitUpdated",
@@ -6820,6 +7013,213 @@
    "needs_at_load": {}
   },
   {
+   "name": "pharmacy_brief_digest.js",
+   "provides": [
+    "briefDigest"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "postTime"
+    ],
+    "panels.js": [
+     "rowPost"
+    ],
+    "homecare.js": [
+     "careScopeGuard"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_discharge.js",
+   "provides": [
+    "DISCHARGE_HANDOFF",
+    "DISCHARGE_LINE",
+    "DISCHARGE_SCHEDULE",
+    "DISCHARGE_STATES",
+    "dischargeChoices",
+    "dischargeClinical",
+    "dischargeEditor",
+    "dischargeFacts",
+    "dischargeLabel",
+    "dischargeList",
+    "dischargeName",
+    "dischargeSources",
+    "pharmacyDischarge"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt",
+     "kv"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "canWriteNonclinical",
+     "staffLabel"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "hc",
+     "patientWriteGuard"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence",
+     "pharmacyReadPanel",
+     "pharmacyRxLabel"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
+    ],
+    "pharmacy_receipts.js": [
+     "rxPagedChoices",
+     "rxPaperAction",
+     "rxPaperChoices",
+     "rxPaperForm"
+    ],
+    "pharmacy_history.js": [
+     "rxSummary"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_problems.js",
+   "provides": [
+    "PROBLEM_CHANGES",
+    "PROBLEM_KINDS",
+    "PROBLEM_RELATIONS",
+    "pharmacyProblems",
+    "problemButton",
+    "problemNote",
+    "problemOriginal",
+    "problemRevision",
+    "problemWhen"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "boardTools",
+     "card",
+     "el",
+     "kv",
+     "plainRow",
+     "postTime",
+     "readProblem",
+     "rowTable",
+     "setBoardToolsActive"
+    ],
+    "app.js": [
+     "patientApi"
+    ],
+    "record_forms.js": [
+     "field",
+     "formValues",
+     "guardForm",
+     "leaveEditors",
+     "staffOptionLabel"
+    ],
+    "patient_visits.js": [
+     "visitPurposeText"
+    ],
+    "homecare.js": [
+     "hc",
+     "invalidatePatient",
+     "patientScopeDenied",
+     "patientWriteGuard",
+     "recordActions",
+     "scopeAllowsPatient"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatient",
+     "rxProfession"
+    ],
+    "pharmacy_outcomes.js": [
+     "proposalOutcomes"
+    ],
+    "pharmacy_history.js": [
+     "rxReadView"
+    ],
+    "pharmacy_records.js": [
+     "pharmacyRecordContents",
+     "recordVisitLabel"
+    ],
+    "pharmacy_plans.js": [
+     "planInfo"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
+   "name": "pharmacy_symptoms.js",
+   "provides": [
+    "SYMPTOM_ITEM",
+    "SYMPTOM_KIND",
+    "SYMPTOM_REASON",
+    "SYMPTOM_SOURCE",
+    "pharmacySymptoms",
+    "symptomAxis",
+    "symptomCoverage",
+    "symptomEvents",
+    "symptomKind",
+    "symptomLink",
+    "symptomMeasure",
+    "symptomPlot",
+    "symptomSummary",
+    "symptomWhen"
+   ],
+   "needs": {
+    "ui_kit.js": [
+     "el",
+     "fmt",
+     "plainRow",
+     "rowTable"
+    ],
+    "app.js": [
+     "api"
+    ],
+    "record_forms.js": [
+     "canConfirmClinical",
+     "hasEditors"
+    ],
+    "absences.js": [
+     "ABSENCE_KINDS"
+    ],
+    "homecare.js": [
+     "WRITE_GUARD_MOVED",
+     "careScopeGuard",
+     "shiftDay"
+    ],
+    "pharmacy_parts.js": [
+     "pharmacyEvidence",
+     "pharmacyReadPanel"
+    ],
+    "pharmacy_editor.js": [
+     "rxPatientHeading",
+     "rxProfession"
+    ],
+    "pharmacy_outcomes.js": [
+     "outcomeResult",
+     "proposalOutcomes"
+    ],
+    "pharmacy_drug_timeline.js": [
+     "dtBands",
+     "dtBar",
+     "dtDays",
+     "dtGap",
+     "dtGapLabel",
+     "dtItemName",
+     "dtMonths",
+     "dtPlace"
+    ]
+   },
+   "needs_at_load": {}
+  },
+  {
    "name": "pharmacy_previsit.js",
    "provides": [
     "PREVISIT_RESIDUALS",
@@ -6833,8 +7233,11 @@
     "pharmacyRunDiff",
     "previsitCarry",
     "previsitChange",
+    "previsitDetails",
+    "previsitForecast",
     "previsitNext",
     "previsitRead",
+    "previsitReader",
     "previsitResiduals",
     "previsitReview",
     "supplyCorrections",
@@ -6851,6 +7254,7 @@
    ],
    "needs": {
     "ui_kit.js": [
+     "bindReadButton",
      "card",
      "el",
      "kv",
@@ -6873,9 +7277,11 @@
     "homecare.js": [
      "VISIT_STATUS",
      "adder",
+     "careScopeGuard",
      "dayLabel",
      "hc",
      "longDay",
+     "patientScopeDenied",
      "patientWriteGuard",
      "recordActions",
      "setScreen",
@@ -6897,10 +7303,19 @@
     "pharmacy_residuals.js": [
      "residualDescription"
     ],
+    "pharmacy_matching.js": [
+     "rxMentionReview"
+    ],
     "pharmacy_history.js": [
      "RX_DIFF_EXCLUDED",
      "RX_DIFF_FIELDS",
      "rxSummary"
+    ],
+    "pharmacy_discharge.js": [
+     "pharmacyDischarge"
+    ],
+    "pharmacy_symptoms.js": [
+     "pharmacySymptoms"
     ],
     "pharmacy_records.js": [
      "pharmacyRecordContents"
@@ -6942,7 +7357,8 @@
      "documentOpener"
     ],
     "pharmacy_parts.js": [
-     "pharmacyOpenRegister"
+     "pharmacyOpenRegister",
+     "pharmacyRunMatches"
     ],
     "pharmacy_receipts.js": [
      "visitReceipts"
@@ -7063,6 +7479,7 @@
    "name": "pharmacy_record_checklist.js",
    "provides": [
     "RECORD_CHECK_ROWS",
+    "visitAutosaveGuard",
     "visitRecordChecklist"
    ],
    "needs": {
@@ -7080,8 +7497,12 @@
      "leaveEditors",
      "trackEditor"
     ],
+    "visit_run.js": [
+     "visitAccessLost"
+    ],
     "homecare.js": [
      "HC_ERRORS",
+     "careScopeGuard",
      "hc",
      "hcPost",
      "refreshAfterWrite"
@@ -7897,6 +8318,9 @@
     "pharmacy_requirements.js": [
      "pharmacyRequirements"
     ],
+    "pharmacy_problems.js": [
+     "pharmacyProblems"
+    ],
     "pharmacy_previsit.js": [
      "pharmacyPrevisit",
      "previsitReview",
@@ -8013,6 +8437,7 @@
      "visitWhen"
     ],
     "pharmacy_parts.js": [
+     "inquiryState",
      "pharmacyEvidence",
      "pharmacyFlow",
      "pharmacyMatchesVisit",
@@ -8028,8 +8453,7 @@
      "rxPaperField"
     ],
     "pharmacy_inquiries.js": [
-     "INQUIRY_KIND",
-     "INQUIRY_STATE"
+     "INQUIRY_KIND"
     ],
     "pharmacy_residuals.js": [
      "residualDescription"

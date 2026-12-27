@@ -53,16 +53,6 @@ def _get(db, ident):
     return dict(row)
 
 
-def _settle_entry(db, visit_id, actor):
-    """Keep the visit's prescription entry in step with the receipts it holds now."""
-    if visit_id is None:
-        return
-    received, linked = db.execute("SELECT count(*),count(prescription_id) FROM pharmacy_rx_receipts "
-                                  "WHERE visit_id=? AND cancelled_at IS NULL", (visit_id,)).fetchone()
-    if received:  # cancelling the only receipt says nothing about whether an entry is still to come
-        episodes.settle_entry_work(db, visit_id, waiting=linked < received, actor=actor)
-
-
 def record_tx(db, values, *, actor):
     if not db.in_transaction:
         raise RuntimeError("receipt outside transaction")
@@ -102,7 +92,7 @@ def record_tx(db, values, *, actor):
         "prescriber,issued_on,file_id,note,residual_instruction,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (patient, channel, values["received_at"], visit, receiver, institution, prescriber, issued,
          file_id, note, instruction, actor, now, now)).lastrowid
-    _settle_entry(db, visit, actor)
+    episodes.settle_entry_work(db, visit, actor=actor)
     after = _get(db, ident)
     audit(db, actor, "pharmacy.receipt.record", ident, None, after)
     return after
@@ -177,7 +167,7 @@ def change_tx(db, op, body, *, actor):
                 extra["next_source_id"] = earliest[0]
             _set_reception(db, old, earliest[1] if earliest else None, actor, now)
     if op != "receipt.instruction":
-        _settle_entry(db, before["visit_id"], actor)
+        episodes.settle_entry_work(db, before["visit_id"], actor=actor)
     after = _get(db, ident)
     audit(db, actor, "pharmacy." + op, ident, before, {**after, **extra})
     return after

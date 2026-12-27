@@ -279,7 +279,14 @@ def open_phase_work(db, episode_id, phase, *, actor):
             create_work_item_tx(db, {"episode_id": episode_id, "kind": kind, "title": title}, actor=actor)
 
 
-def settle_entry_work(db, visit_id, *, waiting, actor):
+def _entry_waiting(db, visit_id):
+    """No active receipt yet leaves entry work undecided, including cancellation of the only receipt."""
+    received, linked = db.execute("SELECT count(*),count(prescription_id) FROM pharmacy_rx_receipts "
+                                  "WHERE visit_id=? AND cancelled_at IS NULL", (visit_id,)).fetchone()
+    return linked < received if received else None
+
+
+def settle_entry_work(db, visit_id, *, actor):
     """Keep the visit's prescription entry in step with its receipts, inside the receipt's own transaction.
 
     Nothing waiting completes the unfinished entry; a receipt that waits again after that opens a new one, because
@@ -287,8 +294,13 @@ def settle_entry_work(db, visit_id, *, waiting, actor):
     """
     if not db.in_transaction:
         raise RuntimeError("work item write outside transaction")
+    if visit_id is None:
+        return
+    waiting = _entry_waiting(db, visit_id)
+    if waiting is None:
+        return
     kinds = ",".join("?" * len(EPISODE_KINDS))
-    row = db.execute("SELECT e.episode_id FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
+    row = db.execute("SELECT e.episode_id,e.phase FROM pharmacy_visit_episodes e " + _VISIT_JOIN +
                      f"WHERE e.visit_id=? AND e.phase!='cancelled' AND v.status!='cancelled' AND v.kind IN ({kinds})",
                      (visit_id, *EPISODE_KINDS)).fetchone()
     if row is None:
@@ -296,7 +308,8 @@ def settle_entry_work(db, visit_id, *, waiting, actor):
     entries = db.execute("SELECT work_item_id,status FROM pharmacy_work_items WHERE episode_id=? AND kind='entry' "
                          "ORDER BY work_item_id", (row["episode_id"],)).fetchall()
     if waiting:
-        if any(entry["status"] == "done" for entry in entries):
+        # A late receipt can arrive after finishing without a prescription or without departing.
+        if row["phase"] in ("departed", "onsite", "visit_finished") or any(entry["status"] == "done" for entry in entries):
             open_phase_work(db, row["episode_id"], "departed", actor=actor)
         return
     for entry in entries:
@@ -362,7 +375,9 @@ def transition_episode_tx(db, registry, episode_id, to_phase, *, reason, expecte
         " VALUES(?,?,?,?,?,?)", (episode_id, before["phase"], to_phase, reason, actor, now))
     if to_phase == "visit_finished":
         _finish_visit(db, registry, before["visit_id"], actor=actor, values=values)
-    open_phase_work(db, episode_id, to_phase, actor=actor)
+    # A receipt and its prescription may both have arrived before departure.
+    if to_phase != "departed" or _entry_waiting(db, before["visit_id"]) is not False:
+        open_phase_work(db, episode_id, to_phase, actor=actor)
     if to_phase == "cancelled":
         for row in db.execute("SELECT work_item_id FROM pharmacy_work_items WHERE episode_id=? AND status IN (?,?,?)"
                               " ORDER BY work_item_id", (episode_id, *UNFINISHED)).fetchall():

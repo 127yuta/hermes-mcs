@@ -31,34 +31,34 @@ def prepare_reader():
 
 
 def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None,
-            evidence=None, talk=None, care=None) -> dict:
+            evidence=None, talk=None, care=None, state_item=None, since_label="前回の訪問") -> dict:
     """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
     ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
     snapshot."""
     if key in BOARD_SECTIONS:
         _check_page(role, page)
-        return _state_card(db, project_id, key, cfg=cfg, now=now, page=page, evidence=evidence)
+        return _state_card(db, project_id, key, cfg=cfg, now=now, page=page, evidence=evidence, state_item=state_item)
     if evidence is not None or talk is not None or care is not None:
         from patient_context_view import first_changes_baseline
         _check_section(key, role, page)
         baseline = first_changes_baseline(now) if since is None else since
         result = notify_views.patient_context_list(
             db, project_id, key, cfg=cfg, since=baseline, now=now, role=role, page=page,
-            first_view=since is None, keep_message_id=True, since_label="前回の訪問", evidence=evidence,
+            first_view=since is None, keep_message_id=True, since_label=since_label, evidence=evidence,
             talk=talk, care=care)
         return _card(project_id, key, result)
     return _sections(db, project_id, (key,), cfg=cfg, now=now, since=since, role=role, page=page,
-                     reply_statuses=reply_statuses)[0]
+                     reply_statuses=reply_statuses, since_label=since_label)[0]
 
 
-def _sections(db, project_id, keys, *, cfg, now, since, role, page=0, reply_statuses=None):
+def _sections(db, project_id, keys, *, cfg, now, since, since_label, role, page=0, reply_statuses=None):
     from patient_context_view import first_changes_baseline
     for key in keys:
         _check_section(key, role, page)
     baseline = first_changes_baseline(now) if since is None else since
     cards = notify_views.patient_visit_cards(
         db, project_id, keys, cfg=cfg, since=baseline, now=now, role=role, page=page,
-        first_view=since is None, keep_message_id=True, since_label="前回の訪問", reply_statuses=reply_statuses)
+        first_view=since is None, keep_message_id=True, since_label=since_label, reply_statuses=reply_statuses)
     return [_card(project_id, key, card) for key, card in zip(keys, cards, strict=True)]
 
 
@@ -97,6 +97,8 @@ def _state_source(row, now):
     else:   # a source record without a published reading has no observation day to state
         observed = "日付不明" if row["state"] else ""
     where = f"#{row['message_id']}" if row["message_id"] else "連携サマリー"
+    if row.get("source_revision"):
+        where += f"（第{row['source_revision']}版）"
     if row["source"] == "attachment_ocr":
         where = f"添付 #{row['attachment_id']} · {row['page']}ページ" if row.get("page") else "添付資料"
     return " · ".join(part for part in (
@@ -105,13 +107,28 @@ def _state_source(row, now):
         "推定を含む記載" if row["certainty"] == "inferred" else None, where) if part)
 
 
-def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
+def _state_overview(rows):
+    """Keep conflicting sources side by side, with a separate entry for each subject and state."""
+    counts, selected = {}, {}
+    for row in rows:
+        item = row["item"]
+        counts[item] = counts.get(item, 0) + 1
+        identity = (item, row["subject"], row["state"])
+        if row["state"] not in ("history", None):
+            identity += (row["fact_id"],)
+        selected.setdefault(identity, row)
+    return [dict(row, history_count=counts[row["item"]]) for row in selected.values()]
+
+
+def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_item=None):
     """患者の状態: each item's records with their own time, person and state."""
     import patient_context_status
     import patient_context_view
     from patient_state_items import EXPECTED
     from snapshot_access import snapshot_meta
 
+    if state_item not in (None, "overview") and state_item not in STATE_ITEMS:
+        raise ValueError("bad_arguments")
     ev = patient_context_view.evidence(db, project_id, cfg=cfg) if evidence is None else evidence
     if ev["project_id"] != project_id:
         raise ValueError("bad_arguments")
@@ -136,7 +153,13 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
     if rows and not view["published"]:
         head.append("状態のまとめを表示できないため、元の記録を新しい順に表示しています。")
     absent = "、".join(STATE_ITEMS[item] for item in EXPECTED if all(row["item"] != item for row in rows))
-    if rows and absent:
+    if state_item == "overview":
+        rows = _state_overview(rows)
+    elif state_item:
+        rows = sorted((row for row in rows if row["item"] == state_item),
+                      key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0), reverse=True)
+        head.append(f"{STATE_ITEMS[state_item]}の経過（観察日の新しい順、日付不明は末尾）")
+    if rows and absent and state_item in (None, "overview"):
         head.append(("記載の有無が未確認の項目: " if incomplete else "記載が見つからない項目: ") + absent)
     if view["replaced"]:
         notes.append("訂正・撤回された記録は除いています。")
@@ -153,6 +176,10 @@ def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
     elif fresh["new_input"] or fresh["analysis"] in ("scan_pending", "audit_pending", "summary_pending",
                                                      "attachment_extraction_pending", "cloud_extraction_pending"):
         notes.append("反映を待つか、急ぐ場合はMCSで原文を確認してください。")
+    if state_item:
+        notes.append("公開した資料の時点: " + datetime.fromtimestamp(now, JST).strftime("%Y/%m/%d %H:%M"))
+        if not ev.get("as_of"):
+            notes.append("状態の反映時点は未確認です。各項目の原資料を確認してください。")
     size = notify_views.CONTEXT_PAGE_SIZE
     pages = max(1, -(-len(rows) // size))
     page = min(page, pages - 1)
@@ -205,11 +232,11 @@ def open_signals(db, project_id, *, limit=50) -> dict:
             "empty": "確認できた範囲では該当なし。" if unconfirmed else "未解消シグナルなし。"}
 
 
-def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS) -> dict:
+def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SECTIONS, since_label="前回の訪問") -> dict:
     """Everything a visit sheet reads from MCS for one patient, from one published snapshot.
 
-    ``since`` is the previous visit time when the caller knows it, so 前回から変わったこと
-    means 'since the last visit'; without it the 7-day first-view baseline applies."""
+    ``since_label`` names the verified visit or guidance time in ``since``. Without a known
+    time the 7-day first-view baseline applies."""
     if type(project_id) is not int or project_id <= 0:
         raise ValueError("bad_project")
     if since is not None and (isinstance(since, bool) or not isinstance(since, (int, float)) or since < 0):
@@ -221,5 +248,5 @@ def visit_brief(view, project_id, *, cfg, since=None, role="", sections=VISIT_SE
     now = view.meta["generated_at"]
     return {"project_id": project_id, "snapshot": view.meta, "read_only": True,
             "since": since, "sections": _sections(view.db, project_id, tuple(sections), cfg=cfg, now=now,
-                                                  since=since, role=role),
+                                                  since=since, since_label=since_label, role=role),
             "signals": open_signals(view.db, project_id)}

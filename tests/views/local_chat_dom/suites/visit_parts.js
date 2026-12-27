@@ -2,7 +2,7 @@
 // Keep the actual visit controls before a redraw can replace their row or form.
 // The same visit can also have a live list elsewhere on the shared page.
 const assert = require("node:assert/strict"), vm = require("node:vm");
-const {sandbox} = require("../runtime");
+const {sandbox, content} = require("../runtime");
 
 function visitParts() {
   const boxes = new Set(), selector = ".visit-audio, .visit-transcript";
@@ -26,4 +26,14 @@ function visitParts() {
   return {keep, close};
 }
 
-module.exports = {visitParts};
+// The previous save may have succeeded while the person was still composing the next value.
+function assertPendingVisitDraft(editor, field, expected) {
+  assert.equal(field.value, expected);
+  assert.equal(editor.dataset.unsaved, "true");
+  assert.ok(sandbox.hasEditors(editor.parentNode), "leaving still protects the unsent input");
+  const status = content(editor.querySelector(".record-check-status") || editor.querySelector(".record-result"));
+  assert.match(status, /未保存/);
+  assert.doesNotMatch(status, /保存しました|保存済み/);
+}
+
+module.exports = {visitParts, assertPendingVisitDraft};

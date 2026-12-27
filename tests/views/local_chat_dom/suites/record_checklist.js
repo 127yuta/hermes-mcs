@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict"), vm = require("node:vm");
 const {document, sandbox, content, button, settle, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {visitParts} = require("./visit_parts");
+const {visitParts, assertPendingVisitDraft} = require("./visit_parts");
 
 const VISIT = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: "planned", visit_date: "2026-12-02", version: 2};
 
@@ -84,6 +84,16 @@ async function checkRowsSayWhatIsWritten() {
     assert.match(content(h.list), /3 \/ 9 項目に記入/);
     h.type("leftover_none", true, "change");
     assert.match(h.rows()[2], /残薬なし/);
+    for (const key of ["condition_change", "storage", "concurrent", "support", "guidance", "consultation", "points"])
+      h.type(key, "合成の下書き");
+    h.type("patient_specific", "");
+    assert.match(content(h.list), /9 \/ 9 項目に記入/);
+    assert.match(content(h.list), /記入数は下書きの目安/);
+    assert.match(h.rows()[8], /確定時に必須/);
+    await h.list.saveNow();
+    assert.deepEqual(h.posts.map(([op]) => op), ["pharmacy/visit-record.create"]);
+    assert.equal(h.posts[0][1].values.patient_specific, "");
+    assert.equal(h.posts[0][1].values.interactions, "");
   }, {extras: {leftover}});
 }
 
@@ -187,6 +197,26 @@ async function checkChangeDuringAWrite() {
   await withChecklist(async h => {
     let release;
     h.answer = (op, body) => new Promise(resolve => {
+      release = () => resolve({record: {...body.values, record_id: 9, version: 1, status: "draft"}});
+    });
+    h.type("support", "合成の支援");
+    await runTimers();
+    const area = h.field("support");
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("support", "合成の支援を追記");
+    release();
+    await settle();
+    assertPendingVisitDraft(h.list, area, "合成の支援を追記");
+    assert.equal(h.posts.length, 1);
+    h.answer = null;
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    assert.equal(h.posts[1][1].values.support, "合成の支援を追記");
+    assert.match(h.status(), /下書き保存済み/);
+  });
+  await withChecklist(async h => {
+    let release;
+    h.answer = (op, body) => new Promise(resolve => {
       release = () => resolve({record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: h.posts.length, ...body.values}});
     });
     h.type("adherence", "合成の誤入力", "change");
@@ -262,6 +292,49 @@ async function checkCandidatesAreSavedWithTheirRequest() {
 // After a lost answer the ledger is read before anything is sent again.
 async function checkLostAnswerIsReadBack() {
   const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown", fields: []});};
+  // A timer may start a read before conversion begins. Its reply cannot commit a partial sentence.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の支援");
+    await h.list.saveNow();
+    h.answer = null;
+    let reply;
+    sandbox.api = () => new Promise(resolve => {reply = resolve;});
+    h.type("support", "合成の支援を");
+    await runTimers();
+    const area = h.field("support");
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("support", "合成の支援をへん");
+    reply({records: []});
+    await settle();
+    assert.equal(h.posts.length, 1, "the read did not authorize sending text under conversion");
+    assert.ok(sandbox.hasEditors(h.host));
+    area.value = "合成の支援を変更";
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.deepEqual(h.posts.map(([, body]) => body.values.support), ["合成の支援", "合成の支援を変更"]);
+    assert.ok(!sandbox.hasEditors(h.host));
+  });
+  // The first read failed. A new operator or assignment arrives while checking whether the write reached the ledger.
+  for (const key of ["actor", "assignmentRevision"]) await withChecklist(async h => {
+    const hc = vm.runInContext("hc", sandbox), initial = hc[key];
+    try {
+      h.answer = lost;
+      h.type("guidance", "合成の指導");
+      await h.list.saveNow();
+      let release;
+      sandbox.api = () => new Promise(resolve => {release = resolve;});
+      const pending = button(h.list, "保存できたか確かめる").onclick();
+      hc[key] = 2;
+      release({records: []});
+      await pending;
+      assert.equal(h.posts.length, 1);
+      assert.match(content(h.list), /再送を止めました/);
+      assert.equal(h.field("guidance"), null);
+      assert.ok(!sandbox.hasEditors(h.host));
+    } finally {hc[key] = initial;}
+  });
   // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
   await withChecklist(async h => {
     h.answer = lost;

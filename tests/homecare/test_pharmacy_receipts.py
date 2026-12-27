@@ -57,6 +57,26 @@ def test_one_prescription_in_either_order(world, first, second, reverse):
     assert len(rows) == 2 and all(r["voided_at"] and r["residual_instruction"] == "" for r in rows)
 
 
+@pytest.mark.parametrize("first,second", [("fax", "original"), ("original", "fax")])
+def test_late_accounting_data_preserves_both_receipts_across_retries(world, first, second):
+    db, actor, pid, _ = world
+    a, b = record(db, actor, pid, first), record(db, actor, pid, second, "2026-12-10T10:00")
+    assert len(pharmacy_api.read(db, "receipts.pending", {})["items"]) == 2
+    # Synthetic fields available only after accounting. Never treat the arrival as a third receipt.
+    late = {"issued_on": "2026-12-10", "prescriber": "合成医", "lines": [line("合成薬A", days=7)]}
+    rid = rx.create(db, {"patient_id": pid, **late}, actor=actor)["prescription_id"]
+    linked = change(db, actor, a, "link", prescription=rid)
+    with pytest.raises(ValueError, match="version_conflict"):
+        change(db, actor, a, "link", prescription=rid)
+    change(db, actor, b, "link", prescription=rid)
+    unlinked = change(db, actor, linked, "unlink", reason="合成の訂正")
+    change(db, actor, unlinked, "link", prescription=rid)
+    rows = pharmacy_api.read(db, "receipts", {"patient": pid})["items"]
+    assert sorted((r["received_at"], r["channel"], r["prescription_id"]) for r in rows) == [
+        (a["received_at"], first, rid), (b["received_at"], second, rid)]
+    assert db.execute("SELECT count(*) FROM pharmacy_prescriptions").fetchone()[0] == 1
+
+
 def test_scope_patient_and_visit(world):
     db, actor, pid, other = world
     visit = homecare_visits.create(db, kit.REGISTRY, {"kind": "pharmacy.home_visit", "patient_id": pid,

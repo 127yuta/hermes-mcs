@@ -8,6 +8,7 @@ async function receiptStates() {
   const draw = props => sandbox.receiptEntry({...row, ...props}, () => {});
   const pending = draw({});
   assert.match(content(pending), /未確認/);
+  assert.match(content(draw({visit_id: 5})), /訪問 5 ・ 受取 1 ・ 第1版/);
   assert.match(content(draw({residual_instruction: "reduce_inform"})), /減量した上で/);
   assert.match(content(draw({residual_instruction: "inform"})), /以前の様式/);
   assert.match(content(draw({residual_instruction: "none"})), /指示なし/);
@@ -123,10 +124,12 @@ async function inquiryStates() {
     content: "合成の照会", category: "other", sent_at: "2026-12-10T09:00", version: 2};
   const draw = props => sandbox.inquiryEntry({...row, ...props}, () => {});
   const sent = draw({});
-  assert.match(content(sent), /照会済/);
+  assert.match(content(sent), /照会済・回答の記録なし/);
   assert.ok(button(sent, "回答を記録"));
   assert.equal(button(sent, "結果を確定"), null);
   const answered = draw({answered_at: "2026-12-10T09:30", answer: "合成の回答"});
+  assert.match(content(answered), /回答あり・反映未確認/);
+  assert.doesNotMatch(content(draw({status: "withdrawn", answered_at: row.sent_at})), /反映未確認|回答の記録なし/);
   assert.ok(button(answered, "回答を訂正"));
   const model = require("node:vm").runInContext("hc", sandbox);
   const old = {staff: model.staff, actor: model.actor, resident: model.resident};
@@ -142,17 +145,87 @@ async function inquiryStates() {
   } finally {Object.assign(model, old);}
   assert.match(content(sandbox.rxInquiryLinks({patient_id: 1, prescription_id: 2, inquiry_count: 3})), /3件/);
   assert.match(content(draw({reflected_voided_at: 1})), /反映先の処方は取消済み/);
-  const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A"});
+  const final = draw({status: "partial", reflected_prescription_id: 2, reflected_scope: "合成薬A",
+    reflected_version: 3, current_version: 4, content_changed: true});
+  assert.match(content(final), /疑義照会 1 ・ 第2版/);
+  assert.match(content(final), /反映時は第3版 ・ 現在は第4版/);
+  assert.match(content(final), /反映後に処方の内容が変わりました/);
+  assert.match(content(final), /反映範囲　合成薬A/);
   assert.match(content(final), /一部反映/);
-  assert.ok(button(final, "反映した処方を開く"));
+  assert.match(content(final.querySelector(".rx-inquiry-sources")), /反映先の現在の処方を開く/);
+  assert.match(content(draw({status: "reflected", reflected_prescription_id: 2, reflected_version: 3, current_version: 3})),
+    /反映した処方を開く/);
+  assert.match(content(draw({status: "partial", reflected_prescription_id: 2, updated_at: 1798000000})),
+    /結果確定（一部反映）　時刻未確認[\s\S]*反映時の版は未確認/);
   assert.equal(button(final, "記録を取り消す"), null);
 }
 module.exports.push(whenPharmacy(collected("436 inquiry states", inquiryStates)));
 
+async function inquiryComparison() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness();
+  const row = {patient_id: 1, inquiry_id: 3, kind: "inquiry", channel: "phone", category: "other", version: 4,
+    target_drug: "合成薬A", status: "partial", sent_at: "2026-12-10T09:00", answered_at: "2026-12-10T09:30",
+    prescription_id: 5, reflected_prescription_id: 5, current_version: 3, reflected_version: 2,
+    resolved_at: Date.UTC(2026, 11, 10, 1, 30) / 1000};
+  const detail = sandbox.inquiryEntry(row, () => {});
+  document.body.append(detail);
+  try {
+    const panels = detail.querySelector(".rx-inquiry-sources").querySelectorAll("details");
+    assert.equal(panels.length, 1, "the same target and reflected prescription needs only one panel");
+    assert.match(content(detail), /疑義照会日時　2026-12-10 09:00[\s\S]*回答日時　2026-12-10 09:30[\s\S]*結果確定（一部反映）　2026-12-10 10:30/);
+    detail.open = true;
+    detail.ontoggle();
+    assert.equal(h.reads.length, 0);
+    const panel = panels[0];
+    const open = async () => {panel.open = true; await panel.ontoggle();};
+    const rx = {patient_id: 1, prescription_id: 5, version: 3, issued_on: "2026-12-10", lines: [], institution: "合成医院"};
+    h.answers["hc/pharmacy/inquiries"] = {items: [row]};
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    await open();
+    assert.match(content(panel), /対象薬　合成薬A[\s\S]*合成医院/);
+    detail.open = false;
+    detail.ontoggle();
+    assert.doesNotMatch(content(panel), /合成医院/);
+    detail.open = true;
+    for (const mismatch of [{version: 4}, {patient_id: 2}, {prescription_id: 4}]) {
+      h.answers["hc/pharmacy/prescriptions"] = {items: [{...rx, ...mismatch}]};
+      await open();
+      assert.match(content(panel), /照合できません/);
+      assert.doesNotMatch(content(panel), /合成医院/);
+    }
+    h.answers["hc/pharmacy/prescriptions"] = {items: [rx]};
+    h.answers["hc/pharmacy/inquiries"] = {items: [{...row, version: 5}]};
+    await open();
+    assert.doesNotMatch(content(panel), /合成医院/);
+    let finish;
+    sandbox.api = async route => route.endsWith("/inquiries") ? {items: [row]} :
+      new Promise(resolve => {finish = resolve;});
+    const pending = open();
+    const view = h.model.view;
+    h.model.view = view + 2;
+    finish({items: [rx]});
+    await pending;
+    assert.doesNotMatch(content(panel), /合成医院/);
+    h.model.view = view;
+    sandbox.api = async () => ({items: [{...row, status: "sent", answered_at: null}], unanswered_count: 6});
+    const list = sandbox.rxPaperList("照会", "inquiries", 1, () => true, sandbox.inquiryEntry);
+    detail.append(list);
+    list.open = true;
+    list.ontoggle();
+    await settle();
+    assert.match(content(list), /回答の記録なし　6件/);
+    assert.equal(h.posts.length, 0);
+  } finally {detail.remove(); h.restore();}
+}
+module.exports.push(whenPharmacy(collected("436 compare the confirmed answer and the current prescription", inquiryComparison)));
+
 function residualCounts() {
   const draw = quantity => sandbox.residualEntry({patient_id: 1, item_key: 2, drug_name: "合成薬A",
-    quantity, unit: "錠", version: 1}, () => {});
+    quantity, unit: "錠", visit_id: 5, version: 1}, () => {});
   assert.match(content(draw(null)), /未計数/);
+  assert.match(content(draw(null)), /訪問 5 ・ 明細 2 ・ 第1版/);
+  assert.doesNotMatch(content(draw(null)), /0錠|残薬なし/);
   assert.match(content(draw(0)), /0錠/);
   assert.equal(button(draw(0), "持ち帰り・返納を記録"), null);
   assert.ok(button(draw(7), "持ち帰り・返納を記録"));
@@ -277,6 +350,22 @@ async function visitPaperInputs() {
     button(host, "下書きを直す").onclick();
     await settle();
     assert.equal(host.querySelector('[name="visit_id"]').value, "5");
+    // What was chosen in the review may be superseded before the pharmacist submits the result.
+    sandbox.api = async () => ({items: [{patient_id: 7, prescription_id: 12, version: 6, issued_on: "2026-12-10"}]});
+    const resolution = await sandbox.inquiryResolution({...visit, inquiry_id: 4, version: 3, answer: "合成の回答"}, () => {}, []);
+    host.replaceChildren(resolution);
+    assert.match(content(resolution), /第6版/);
+    resolution.querySelector('[name="status"]').value = "partial";
+    resolution.querySelector('[name="reflected_prescription_id"]').value = "12";
+    resolution.querySelector('[name="reflected_scope"]').value = "合成薬Aのみ";
+    sandbox.hcPost = async (op, body) => {
+      sent = {op, body};
+      return {record: {inquiry_id: 4, version: 4, status: "partial"}};
+    };
+    await resolution.onsubmit({preventDefault() {}});
+    assert.equal(sent.op, "pharmacy/inquiry.resolve");
+    assert.deepEqual({...sent.body}, {id: 4, expected_version: 3, status: "partial", reflected_prescription_id: 12,
+      reflected_scope: "合成薬Aのみ", prescription_version: 6});
   } finally {
     host.remove();
     Object.assign(sandbox, saved);
@@ -284,6 +373,68 @@ async function visitPaperInputs() {
   }
 }
 module.exports.push(whenPharmacy(collected("436 visit paper inputs", visitPaperInputs)));
+
+async function paperReadSwitches() {
+  const {document} = require("../runtime");
+  const h = require("../rx_support").rxWorkspaceHarness();
+  const host = document.createElement("div"), originalView = h.model.view;
+  document.body.append(host);
+  try {
+    for (const change of ["actor", "patient", "scope", "back"]) {
+      let finish;
+      const original = {actor: h.model.actor, patient: h.model.patient, scope: h.model.scope, view: h.model.view};
+      sandbox.api = () => new Promise(resolve => {finish = resolve;});
+      const choices = sandbox.rxPaperChoices(1);
+      if (change === "actor") h.model.actor = 2;
+      if (change === "patient") h.model.patient = 2;
+      if (change === "scope") h.model.scope = "changed";
+      if (change === "back") h.model.view = originalView + 2;
+      finish({items: [{patient_id: 1, prescription_id: 9, version: 3, institution: "合成の旧表示"}]});
+      await assert.rejects(choices, /画面を更新して/);
+      Object.assign(h.model, original);
+    }
+    let finish;
+    const open = sandbox.rxPaperAction("合成の処方を開く", () => new Promise(resolve => {
+      finish = text => {
+        const note = document.createElement("p");
+        note.textContent = text;
+        resolve(note);
+      };
+    }));
+    host.append(open);
+    const start = button(open, "合成の処方を開く");
+    start.click();
+    h.model.view = originalView + 2;
+    finish("合成の古い内容");
+    await settle();
+    assert.doesNotMatch(content(open), /合成の古い内容/);
+    start.click();
+    finish("合成の最新内容");
+    await settle();
+    assert.match(content(open), /合成の最新内容/);
+    h.model.view = originalView;
+    sandbox.api = async () => ({items: [{patient_id: 2, item_key: 8, quantity: 4, drug_name: "合成の別人"}]});
+    const list = sandbox.rxPaperList("残薬", "residuals", 1, () => true, sandbox.residualDescription);
+    host.append(list);
+    list.open = true;
+    list.ontoggle();
+    await settle();
+    assert.doesNotMatch(content(list), /合成の別人/);
+    assert.match(content(list), /読み込めませんでした/);
+    let allowed = true;
+    const form = sandbox.rxPaperForm("回答を記録", "inquiry.answer", [], {}, () => {}, () => ({id: 8}), [],
+      {guard: () => allowed});
+    host.replaceChildren(form);
+    sandbox.reviewAction = async () => {allowed = false; return true;};
+    await form.onsubmit({preventDefault() {}});
+    assert.equal(allowed, false);
+    assert.equal(h.posts.length, 0);
+  } finally {
+    host.remove();
+    h.restore();
+  }
+}
+module.exports.push(whenPharmacy(collected("436 paper scope and review", paperReadSwitches)));
 
 async function residualVisitReads() {
   const {document} = require("../runtime");

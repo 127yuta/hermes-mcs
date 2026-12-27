@@ -5,6 +5,15 @@
 
 const isDayValue = value => /^\d{4}-\d{2}-\d{2}$/.test(value || "");
 
+const INQUIRY_STATE = {draft: "下書き", sent: "提案済", reflected: "反映", partial: "一部反映",
+  rejected: "不採用", withdrawn: "取消"};
+
+function inquiryState(row) {
+  if (row.status !== "sent") return INQUIRY_STATE[row.status];
+  const sent = row.kind === "inquiry" ? "照会済" : "提案済";
+  return sent + (row.answered_at ? "・回答あり・反映未確認" : "・回答の記録なし");
+}
+
 // Opens the register of one patient at one section.
 function pharmacyPatientOpen(patientId, section) {
   return () => setScreen("patients", {patient: patientId, tab: "edit", section});
@@ -116,6 +125,14 @@ function pharmacyUpdateReturn(back, row, active) {
 function pharmacyMatchesVisit(target, row, created = row.visit_created_at) {
   const expected = target.back?.created ?? target.created;
   return row.patient_id === target.patient && row.visit_id === target.visit && (expected == null || expected === created);
+}
+
+// Both the day board and the open visit check the exact appointment the operator saw.
+function pharmacyRunMatches(row, data, version = row.version, status = "planned") {
+  const target = {patient: row.patient_id, visit: row.visit_id, created: row.created_at};
+  return Boolean(data?.visit && pharmacyMatchesVisit(target, data.visit, data.visit.created_at) &&
+    data.visit.kind === row.kind && data.visit.version === version && data.visit.status === status &&
+    (status !== "planned" || data.visit.staff_id === row.staff_id));
 }
 
 function pharmacyVisitTarget(row, current, created = row.created_at) {
@@ -317,4 +334,56 @@ function pharmacyEvidence(label, read, refresh) {
   };
   details.ontoggle = load;
   return details;
+}
+
+// Lazy patient sections outlive neither a selection nor a change of operator. Keep focus on the
+// same summary when closing. A form with unsaved changes is kept until the page's leave guard runs.
+function pharmacyReadPanel(patient, label, render, {current = () => true, initial = label,
+  loading = label + "を読み込んでいます…", failure = label + "を読み込めませんでした。", className = "review-evidence"} = {}) {
+  const summary = el("summary", initial);
+  summary.style.minHeight = "var(--control)";
+  const body = el("div", null, "pharmacy-evidence");
+  const panel = el("details", null, className + " actor-restricted", summary, body);
+  let turn = 0;
+  const clear = () => {turn++; body.replaceChildren();};
+  panel.refreshActorRead = panel.refreshActor = () => {
+    clear();
+    summary.textContent = label;
+    panel.open = false;
+  };
+  const reload = async () => {
+    if (hasEditors(panel)) return;
+    clear();
+    if (!panel.open) return;
+    const request = turn, same = careScopeGuard(), selected = hc.patient;
+    const valid = () => request === turn && panel.isConnected && panel.open && current() && same() &&
+      selected === hc.patient && scopeAllowsPatient(patient);
+    summary.textContent = label;
+    if (!valid()) return;
+    body.append(el("p", loading, "hc-quiet", {role: "status"}));
+    // Rechecking an original can invalidate the surrounding counts and excerpts as well.
+    const original = async (route, params) => {
+      if (!valid()) throw new Error(WRITE_GUARD_MOVED);
+      try {
+        const data = await api(route, {...params, patient});
+        if (!valid()) throw new Error(WRITE_GUARD_MOVED);
+        return data;
+      } catch (error) {
+        if (valid() && (patientScopeDenied(error) || error?.code === "version_conflict")) {
+          summary.focus();
+          if (patientScopeDenied(error)) panel.refreshActorRead();
+          else await reload();
+        }
+        throw error;
+      }
+    };
+    try {
+      const node = await render(reload, valid, summary, original);
+      if (valid()) body.replaceChildren(node);
+    } catch (error) {
+      if (valid()) body.replaceChildren(readProblem(failure, error, reload));
+    }
+  };
+  panel.ontoggle = reload;
+  return panel;
 }

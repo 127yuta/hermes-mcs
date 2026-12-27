@@ -15,7 +15,7 @@ import pharmacy_outlook as outlook
 import pharmacy_prescriptions as prescriptions
 import pharmacy_sources as sources
 import pharmacy_visit_candidates as candidates
-from rx_testkit import historical
+from rx_testkit import historical, line
 from test_write_levels import NORMAL, session, write
 
 START = "2026-01-05"
@@ -225,6 +225,23 @@ def test_none_left_and_not_checked_are_different_and_saving_again_never_adds_up(
         _save(db, actor, visit, rx, 7, version=2)
     kinds = [row[0] for row in db.execute("SELECT kind FROM audit_events WHERE kind LIKE 'pharmacy.supply%'")]
     assert kinds == ["pharmacy.supply-observation.save"] * 3
+
+
+def test_stale_prescription_cannot_replace_or_confirm_the_count(world):
+    db, actor, pid = world
+    rx = prescriptions.create(db, {"patient_id": pid, "issued_on": START, "institution": "合成医院",
+                                   "lines": [line("合成薬", days=14, started_on=START)]}, actor=actor)
+    visit = _visit(db, actor, pid)
+    held = _save(db, actor, visit, rx, 4, confirm=False)
+    updated = prescriptions.update(db, rx["prescription_id"], {"prescriber": "合成の訂正"},
+                                   expected_version=rx["version"], actor=actor)
+    for days in (4, 0, None):
+        with pytest.raises(ValueError, match="version_conflict"):
+            _save(db, actor, visit, rx, days, version=held["version"])
+    saved, = db.execute("SELECT remaining_days,version,confirmed_by,basis_version FROM pharmacy_supply_observations")
+    assert tuple(saved) == (4, held["version"], None, rx["version"])
+    confirmed = _save(db, actor, visit, updated, 4, version=held["version"])
+    assert (confirmed["basis_version"], confirmed["confirmed_by"]) == (updated["version"], actor)
 
 
 def test_an_office_clerks_count_waits_for_a_pharmacist(world):

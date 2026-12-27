@@ -453,12 +453,14 @@ def sheet_reader(snapshot, allowed, *, pinned=None, record_access=None):
                     if part == "meds":
                         return local_chat_view.panel(view, scope, source, part, page=page, message_id=message)
                     return local_chat_view.read(view, scope, part, source, message_id=message, cursor=cursor)
+                # Only the ledger's verified comparison can change the visit label on the initial and later pages.
+                since_label = "前回の指導記録" if link.get("from_guidance") else "前回の訪問"
                 if section is None:
-                    return local_chat_view.brief(view, scope, project, since=since)
+                    return local_chat_view.brief(view, scope, project, since=since, since_label=since_label)
                 if section not in (*VISIT_SECTIONS, "signals"):
                     raise ValueError("bad_arguments")
                 return local_chat_view.panel(view, scope, project, section, page=page,
-                                             since=None if section == "signals" else since)
+                                             since=None if section == "signals" else since, since_label=since_label)
 
             yield _related_rooms(view, allowed, projects), render
     return read
@@ -620,7 +622,7 @@ _CARE_EVENT_WORDS = ("入院", "退院", "出院", "退去", "転居")
 _CARE_EVENT_ERRORS = (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError)
 
 
-def care_event_reader(db, snapshot, allowed, *, record_access=None):
+def care_event_reader(db, snapshot, allowed, *, record_access=None, pin_publication=None):
     """The MCS-side reader for #568: verified care events of the patients' own rooms, from the published snapshot.
 
     ``read(rooms, since, until)`` answers every patient of ``rooms`` with a state and the posts naming a stay; a room
@@ -714,7 +716,39 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
     def content_hash(project, message):
         return content_hashes([(project, message)]).get((project, message))
 
-    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes)
+    def patient_read(patient, reader, *, with_config=True, **options):
+        """One checked publication for a patient's linked personal rooms, including when saving a choice."""
+        import homecare_professionals
+        from mcs_util import load_config
+
+        signature = _snapshot_signature(snapshot, allowed)
+        if pin_publication:
+            pin_publication(signature)
+        with closing(View(snapshot)) as view:
+            rooms = local_chat_view.patient_names(view, allowed)
+            requested = set(homecare_links.projects_of(db, patient))
+            owners = homecare_professionals.verified_owners(
+                db, {patient}, requested, allowed=allowed, mcs_patients=lambda: rooms)
+            if not owners:
+                return None
+            for project in owners:
+                if record_access and not record_access(project):
+                    raise AccessLogError("access_log_unavailable")
+            result = reader(view, tuple(sorted(owners)), cfg=load_config() if with_config else None, **options)
+        if signature != _snapshot_signature(snapshot, allowed):
+            raise homecare_store.Conflict("version_conflict")
+        return result
+
+    def patient_posts(patient, pairs=None, *, full=False):
+        import patient_post_matching
+        try:
+            result = patient_read(patient, patient_post_matching.posts, pairs=pairs, full=full)
+        except (OSError, sqlite3.Error):
+            result = None
+        return result or {"state": "missing", "posts": []}
+
+    return SimpleNamespace(read=read, content_hash=content_hash, content_hashes=content_hashes,
+                           patient_posts=patient_posts, patient_read=patient_read)
 
 
 def identity_candidates(snapshot):
@@ -1330,6 +1364,8 @@ def mcs_subject(method, route, query, body, result):
 
 
 _READ_FIELDS = {
+    "pharmacy/problem": frozenset({"patient", "id", "version", "plan", "order", "kind", "from", "to", "offset", "history", "actor"}),
+    "pharmacy/problem-sources": frozenset({"patient", "id", "version", "link", "kind", "offset", "actor", "source_id", "row_key"}),
     "audio-clip": frozenset({"patient", "visit", "audio", "version", "segment", "offset"}),
     "pharmacy/outstanding-visits": frozenset({"through", "scope", "actor", "staff", "task", "method", "offset"}),
     "visit-move-preview": frozenset({"id", "patient", "staff_id", "visit_date", "start_time", "as_planned",
@@ -1337,7 +1373,7 @@ _READ_FIELDS = {
     "visit-move-slots": frozenset({"id", "day", "days"}),
     "patient-workspace": frozenset({"patient", "project", "part", "scope", "actor"}),
     "sheet": frozenset({"patient", "part", "scope", "actor"}),
-    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare"}),
+    "sheet-brief": frozenset({"patient", "project", "section", "page", "scope", "actor", "compare", "visit"}),
     "sheet-timeline": frozenset({"patient", "project", "cursor", "scope", "actor", "shortcut"}),
     "sheet-post": frozenset({"patient", "project", "message", "part", "page", "cursor", "scope", "actor"}),
     "professional-directory": frozenset({"scope", "actor"}),
@@ -1399,18 +1435,31 @@ def _read_params(route, query):
 
 @contextmanager
 def _team_publication(server, db, route, *, intake=False):
-    """Do not commit a contact or intake decision across an atomic snapshot replacement."""
-    if not intake and route not in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}:
-        yield
+    """Pin the edition actually read by a writer, through its outermost commit."""
+    professional = route in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}
+    if not intake and not professional and route not in {
+            "pharmacy/matching.review", "pharmacy/matching.link", "pharmacy/inquiry.answer",
+            "pharmacy/problem.link", "pharmacy/discharge.save"}:
+        yield None
         return
-    with homecare_store.transaction(db):
-        signature = _snapshot_signature(server.snapshot, server.allowed)
+
+    signature = None
+
+    def pin(current):
+        nonlocal signature
         importer = getattr(server, "patient_import", None)
-        if importer is not None and importer.signature != signature:
+        if ((signature is not None and signature != current)
+                or (importer is not None and importer.signature != current)):
             raise homecare_store.Conflict("version_conflict")
-        yield
-        if signature != _snapshot_signature(server.snapshot, server.allowed):
-            raise homecare_store.Conflict("version_conflict")
+        signature = current
+
+    with homecare_store.transaction(db):
+        if professional or intake:
+            pin(_snapshot_signature(server.snapshot, server.allowed))
+        # Manual entries remain possible without a snapshot. A referenced post pins it on first read.
+        yield pin
+        if signature is not None:
+            pin(_snapshot_signature(server.snapshot, server.allowed))
 
 
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
@@ -1462,7 +1511,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                                          server.snapshot, server.allowed, project_ids, homecare_db=db),
                                      allowed=server.allowed,
                                      due_snoozes=due_snoozes, actor_context=actor_context,
-                                     care_events=care_event_reader(db, server.snapshot, server.allowed))
+                                     care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
             return (with_room_facts(db, registry, server.snapshot, server.allowed, result)
                     if route == "link-candidates" else result)
         if resident and route == "patient-professional.review":
@@ -1472,7 +1521,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
         intake = (route == "patient.create" and isinstance(values, dict) and "intake_room" in values
                   or route == "link.bulk" and isinstance(rows, list) and len(rows) == 1
                   and isinstance(rows[0], dict) and "expected_intake" in rows[0])
-        with _team_publication(server, db, route, intake=intake):
+        with _team_publication(server, db, route, intake=intake) as pin_publication:
             result = homecare_api.write(
                 db, route, body, registry=registry, allowed=server.allowed,
                 sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
@@ -1484,7 +1533,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                 map_downloads=getattr(server, "map_downloads", None),
                 actor_context=actor_context,
                 room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access),
-                care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
+                care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access,
+                                              pin_publication=pin_publication))
         if (route in ("link", "link.bulk", "unlink", "patient.update")
                 or route == "patient.create" and "linked_project" in result) and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.

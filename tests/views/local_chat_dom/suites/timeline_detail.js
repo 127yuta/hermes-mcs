@@ -440,6 +440,75 @@ async function checkPanel() {
   assert.equal(summary.children[1].textContent, "未完了タスク: なし");
   await checkPanelRetry();
 }
+async function checkStateHistory() {
+  const run = code => vm.runInContext(code, sandbox);
+  const view = document.getElementById("panel-view"), oldApi = sandbox.api, active = document.activeElement;
+  const state = run("state"), hc = run("hc");
+  const initial = {project: state.project, lastProject: state.lastProject, panel: state.panel, panelPage: state.panelPage,
+    observationReader: state.observationReader, openPatient: state.openPatient, countBox: state.countBox, countNotes: state.countNotes};
+  const prior = {actor: hc.actor, scope: hc.scope, assignmentRevision: hc.assignmentRevision, previsitPlace: hc.previsitPlace,
+    mode: hc.mode, patient: hc.patient, infoProject: hc.infoProject, patientSection: hc.patientSection};
+  const originalHash = run("hashParams()");
+  const calls = [];
+  const pain = {item: "pain", group: "痛み", history_count: 3, state: "conflicting", state_label: "相反する報告"};
+  const reports = [{...pain, message_id: 21, quotes: ["合成の痛みなし"]}, {...pain, message_id: 22, quotes: ["合成の痛みあり"]}];
+  const answer = item => {
+    const states = item === "overview" ? reports : [...reports, {...pain, message_id: 23, quotes: ["以前の合成報告"]}];
+    return {project_id: 101, state_item: item, panel: {title: "患者の状態", items: states, states}};
+  };
+  try {
+    Object.assign(state, {project: 101, panel: "states", panelPage: 0});
+    sandbox.api = async (kind, params) => {calls.push([kind, params.state_item]); return answer(params.state_item);};
+    await run("loadPanel()");
+    assert.deepEqual(calls, [["panel", "overview"]]);
+    assert.doesNotMatch(content(view), /以前の合成報告/);
+    assert.equal(view.querySelector(".state-comparison").querySelectorAll(".panel-item").length, 2);
+    assert.equal(view.querySelectorAll("button").filter(node => node.getAttribute("aria-controls") === "detail").length, 2);
+    await button(view, "痛みの経過を見る").onclick();
+    assert.match(content(view), /以前の合成報告/);
+    await button(view, "患者の状態に戻る").onclick();
+    assert.deepEqual(calls, [["panel", "overview"], ["panel", "pain"], ["panel", "overview"]]);
+    assert.equal(document.activeElement, button(view, "痛みの経過を見る"));
+    let done;
+    sandbox.api = () => new Promise(resolve => {done = resolve;});
+    const delayed = button(view, "痛みの経過を見る").onclick();
+    await tick();
+    state.project = 102;
+    done(answer("pain"));
+    await delayed;
+    assert.doesNotMatch(content(view), /合成の痛み|以前の合成報告/);
+    for (const change of [{actor: 42}, {scope: "mine"}, {assignmentRevision: 2}]) {
+      Object.assign(state, {project: 101, lastProject: 101, panel: "states", panelPage: 0});
+      Object.assign(hc, {mode: "patients", patient: 7, actor: 1, scope: "all", assignmentRevision: 1, previsitPlace: {}});
+      run('writeScreenHash({patient: 7, project: 101})');
+      hc.previsitPlace.valid = run("careScopeGuard()");
+      sandbox.api = async (kind, params) => {
+        calls.push([kind, params.state_item]);
+        const data = answer(params.state_item);
+        data.panel.head = ["全3件中 1〜3件目"];
+        return data;
+      };
+      await run('loadPanel(true, null, {item: "pain", page: 0})');
+      const back = button(view, "患者の状態に戻る"), n = calls.length;
+      assert.match(content(view), /全3件/);
+      assert.match(content(view), /以前の合成報告/);
+      Object.assign(hc, change);
+      run("updateAccountMenu()");
+      assert.equal(hc.previsitPlace, null);
+      assert.deepEqual([state.project, state.lastProject, hc.patient], [null, null, null]);
+      assert.doesNotMatch(run("hashParams().toString()"), /patient=|project=/);
+      assert.doesNotMatch(content(view), /全3件|合成報告|患者の状態に戻る/);
+      await back.onclick();
+      assert.equal(calls.length, n);
+    }
+  } finally {
+    Object.assign(hc, prior);
+    run("writeHashParams")(originalHash);
+    Object.assign(state, initial);
+    sandbox.api = oldApi;
+    document.activeElement = active;
+  }
+}
 async function checkPanelRetry() {
   const run = code => vm.runInContext(code, sandbox);
   const view = document.getElementById("panel-view"), active = document.activeElement;
@@ -1524,6 +1593,7 @@ module.exports = [
   direct(checkPatientContext),
   direct(checkSupersededReadsAbort),
   direct(checkPanel),
+  direct(checkStateHistory),
   direct(checkMedsOutOfOrder),
   direct(checkStateChips),
   direct(checkPostSummaryFrame),

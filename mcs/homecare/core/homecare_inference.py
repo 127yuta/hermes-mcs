@@ -15,6 +15,7 @@ from owned_process import run_owned
 
 WORKER = Path(__file__).with_name("homecare_inference_worker.py")
 MAX_PARTS = 32
+WORKER_GRACE = 30
 FAILURES = ("busy", "unavailable", "timeout", "invalid", "too_long")
 
 
@@ -27,6 +28,11 @@ def _environment(root):
     env.update(MCS_ROOT=str(root), MCS_LLM_SCHEDULE_DIR=str(root / "data"), MCS_LLM_WORK_CLASS="BACKLOG",
                MCS_LLM_RESERVE_REALTIME="1")
     return env
+
+
+def call_budget(purpose, prompt):
+    """One unsplit local call, including queueing and the worker's retirement allowance."""
+    return local_llm.wire_floor(purpose.system + prompt, purpose.max_tokens) + contract.WAIT + WORKER_GRACE
 
 
 def ask(db, registry, code, material, cfg, *, root, source=None, checkpoint=None, spawn_guard=None):
@@ -98,8 +104,8 @@ def _one(code, purpose, data, target, root, source, deadline, spawn_guard):
         return "too_long", None
     try:
         options = {} if spawn_guard is None else {"spawn_guard": spawn_guard(deadline - floor)}
-        result = run_owned([sys.executable, "-I", "-B", str(WORKER)], contract.LIMIT + 30,
-                           _environment(root), input_text=request.decode(), deadline=deadline + 30, **options)
+        result = run_owned([sys.executable, "-I", "-B", str(WORKER)], contract.LIMIT + WORKER_GRACE,
+                           _environment(root), input_text=request.decode(), deadline=deadline + WORKER_GRACE, **options)
     except StaleRequest:
         return "stale", None
     except subprocess.TimeoutExpired:

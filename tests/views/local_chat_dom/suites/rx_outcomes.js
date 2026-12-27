@@ -1,0 +1,200 @@
+"use strict";
+const assert = require("node:assert/strict");
+const {document, sandbox, content, button, settle} = require("../runtime");
+const {collected, whenPharmacy} = require("../registry");
+const {rxWorkspaceHarness} = require("../rx_support");
+
+const route = "hc/pharmacy/outcomes";
+const proposal = {patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 0, status: "partial",
+  content: "合成の処方日数を調整", target_drug: "合成薬A・合成薬B", sent_at: "2026-12-10T10:00",
+  answered_at: "2026-12-10T11:00", answer: "合成の回答", answer_source: "合成医から電話",
+  reflected_prescription_id: 6, target_version: null, reflection_version: 2, reflected_version: 2, reflected_scope: "合成薬A",
+  lines: [1, 2].map(position => ({prescription_id: 6, position, drug_name: position === 1 ? "合成薬A" : "合成薬B"})),
+  history: []};
+const sample = {items: [proposal], count: 1, more: false, plans: [{patient_id: 1, carryover_id: 7, visit_date: "2026-12-10", body: "合成の確認"}]};
+
+async function outcomeRead() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    h.answers[route] = sample;
+    const panel = sandbox.proposalOutcomeList(1, () => true, [7]);
+    host.append(panel);
+    assert.deepEqual(h.reads, []);
+    panel.open = true;
+    await panel.ontoggle();
+    assert.deepEqual(h.reads, [[route, {patient: 1, filter: "all", planned: "1", carryovers: "7", offset: 0}]]);
+    assert.match(content(panel), /一部反映/);
+    assert.match(content(panel), /未評価/);
+    assert.match(content(panel), /実施の記録なし/);
+    const filter = panel.querySelector('[name="filter"]');
+    filter.value = "worse";
+    filter.onchange();
+    await settle();
+    assert.equal(h.reads.at(-1)[1].filter, "worse");
+    panel.open = false;
+    await panel.ontoggle();
+    assert.doesNotMatch(content(panel), /合成の回答/);
+    let finish;
+    h.answers[route] = () => new Promise(resolve => {finish = resolve;});
+    panel.open = true;
+    const loading = panel.ontoggle();
+    h.model.patient = 2;
+    finish(sample);
+    await loading;
+    assert.doesNotMatch(content(panel), /合成の回答/);
+    h.model.patient = 1;
+    h.answers[route] = sample;
+    await panel.ontoggle();
+    assert.match(content(panel), /合成の回答/);
+    h.model.actor = 2;
+    panel.refreshActor();
+    assert.doesNotMatch(content(panel), /合成の回答/);
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); h.restore();}
+}
+
+async function previsitPlan() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const item = {...sample.plans[0], state: "open", from_visit_id: 6, from_visit_date: "2026-12-10"};
+    h.answers["hc/visit-carryovers"] = {items: [item]};
+    const use = {patient_id: 1, inquiry_id: 3, kind: "use", result: "unknown", outcome_id: 8, carryover_id: 7,
+      observed_at: "2026-12-10", precision: "day", review_on: "2026-12-11", ...proposal.lines[0]};
+    h.answers[route] = {...sample, items: [{...proposal, history: [use]}]};
+    const view = sandbox.previsitCarryovers(1, {visit_id: 8, visit_date: "2026-12-22"}, () => true, e => {throw e;});
+    host.append(view.box);
+    await view.ready;
+    assert.equal(h.reads.length, 1);
+    const panels = view.box.querySelectorAll("details");
+    assert.equal(panels.length, 1);
+    panels[0].open = true;
+    await panels[0].ontoggle();
+    assert.equal(h.reads[1][1].carryovers, "7");
+    assert.match(content(view.box), /確認予定日　2026-12-11/);
+    assert.match(content(view.box), /未評価/);
+    assert.doesNotMatch(content(view.box), /不変/);
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); h.restore();}
+}
+
+async function outcomeWrite() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    h.answers[route] = sample;
+    const panel = sandbox.proposalOutcomes({...proposal, version: 4});
+    host.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    button(panel, "再評価を記録").click();
+    await settle();
+    const form = panel.querySelector("form");
+    const values = {target: "6:2", result: "uncertain", item: "合成の痛み", informant: "本人", source_kind: "direct",
+      evidence: "合成の聴取", observed_at: "2026-12-11T09:50", review_on: "2026-12-16", carryover_id: "7"};
+    for (const [key, value] of Object.entries(values)) form.querySelector('[name="' + key + '"]').value = value;
+    h.writes["pharmacy/outcome.record"] = body => ({ok: true, data: {record: {
+      ...body.values, patient_id: 1, actor: 1, inquiry_id: 3, version: 1, inquiry_version: 4, outcome_id: 22}}});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.equal(h.posts.length, 1);
+    const [path, body] = h.posts[0];
+    assert.equal(path, "api/hc/pharmacy/outcome.record");
+    assert.equal(body.id, 3);
+    assert.equal(body.inquiry_version, 4);
+    assert.equal(body.expected_version, 0);
+    assert.equal(body.carryover_id, 7);
+    assert.equal(body.values.review_on, "2026-12-16");
+    assert.equal(body.values.position, 2);
+    assert.equal(body.values.result, "uncertain");
+    assert.equal(body.values.use_id, null);
+    assert.equal(body.values.kind, "assessment");
+  } finally {host.remove(); h.restore();}
+}
+
+async function outcomeInvalidation() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    h.answers[route] = sample;
+    const panel = sandbox.proposalOutcomes({...proposal, version: 4});
+    host.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    button(panel, "実施確認を記録").click();
+    await settle();
+    const form = panel.querySelector("form");
+    for (const [key, value] of Object.entries({target: "6:1", result: "unused", precision: "unknown",
+      informant: "本人", source_kind: "direct", evidence: "合成の聴取"})) form.querySelector('[name="' + key + '"]').value = value;
+    h.review(() => {h.model.actor = 2; return true;});
+    await form.onsubmit({preventDefault() {}});
+    await settle();
+    assert.deepEqual(h.posts, []);
+    panel.refreshActor();
+    assert.equal(panel.querySelector("form"), null);
+    h.model.actor = 1;
+    h.model.staff[0].qualifications = ["core.clerk"];
+    panel.open = true;
+    await panel.ontoggle();
+    assert.equal(button(panel, "再評価を記録"), null);
+    assert.match(content(panel), /実施の記録なし/);
+    h.answers[route] = {...sample, items: [{...proposal, inquiry_version: 5}]};
+    await panel.ontoggle();
+    assert.doesNotMatch(content(panel), /実施の記録なし/);
+  } finally {host.remove(); h.restore();}
+}
+
+async function specificUse() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const use = {patient_id: 1, inquiry_id: 3, inquiry_version: 4, version: 1, outcome_id: 21,
+      prescription_id: 6, position: 1, drug_name: "合成薬A", observed_at: "2026-12-10T23:55", source_kind: "direct",
+      kind: "use", result: "used", evaluator: "合成職員", informant: "本人", evidence: "合成の根拠"};
+    const row = {...proposal, version: 1, history: [use]};
+    h.answers[route] = {...sample, items: [row]};
+    const panel = sandbox.proposalOutcomes({patient_id: 1, inquiry_id: 3, version: 4}, use);
+    host.append(panel);
+    panel.open = true;
+    await panel.ontoggle();
+    button(panel, "この使用回を再評価").click();
+    await settle();
+    const form = panel.querySelector("form");
+    for (const [key, expected] of [["target", "6:1"], ["use_id", "21"]]) {
+      const input = form.querySelector('[name="' + key + '"]');
+      assert.equal(input.value, expected);
+      assert.equal(input.disabled, true);
+    }
+    h.answers[route] = {...sample, items: [{...row, history: [{...use, replaced_by: 22}]}]};
+    await panel.ontoggle();
+    assert.equal(button(panel, "この使用回を再評価"), null);
+    assert.match(content(panel), /使用回を選び直して/);
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); h.restore();}
+}
+
+async function outcomeProblem() {
+  const h = rxWorkspaceHarness({pharmacist: true}), host = document.createElement("div");
+  document.body.append(host);
+  try {
+    const source = {kind: "inquiry", source_id: 3, source_version: "4", proposal_id: 3};
+    const original = sandbox.problemOriginal(source, 1);
+    host.append(original);
+    const panel = original.querySelector("details");
+    h.answers[route] = sample;
+    panel.open = true;
+    await panel.ontoggle();
+    assert.match(content(panel), /未評価/);
+    assert.equal(button(panel, "再評価を記録"), null);
+    assert.equal(sandbox.problemOriginal({...source, proposal_id: null}, 1).querySelector("details"), null);
+    assert.deepEqual(h.posts, []);
+  } finally {host.remove(); h.restore();}
+}
+
+module.exports = [whenPharmacy(collected("1581 postponed visit keeps one uncompleted review", previsitPlan)),
+  whenPharmacy(collected("1581 linked problem is read-only", outcomeProblem)),
+  whenPharmacy(collected("1581 outcome patient and actor scope", outcomeRead)),
+  whenPharmacy(collected("1581 stale proposal and revoked actor", outcomeInvalidation)),
+  whenPharmacy(collected("1581 one use stays pinned until corrected", specificUse)),
+  whenPharmacy(collected("1581 explicit assessment for one selected row", outcomeWrite))];

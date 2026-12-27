@@ -376,6 +376,7 @@ _ONLY_FOR = {
     "replies_cursor": ("chats",), "partial_id": ("patients", "people"), "messages": ("evidence",),
     "badge": ("followups",), "side": ("context",), "days": ("digest",), "limit": ("search-all",),
     "facility": ("facility-board",), "focus": ("patients",), "section": ("panel",), "since": ("brief", "panel"),
+    "state_item": ("panel",),
     "id": ("item",), "registered_at": ("registered",), "view": ("people",)}
 # Which of the shared parameters (project, message, q, cursor) a view takes. The room views absent here are
 # checked by local_chat_view.read. Any other absent view is unknown.
@@ -441,6 +442,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
         raise ValueError("bad_arguments")
     item = hc.one_param(params, "item")
     section = hc.one_param(params, "section")
+    state_item = hc.one_param(params, "state_item")
     page = int(hc.one_param(params, "page", "0"))
     role = hc.one_param(params, "role", "")
     since = hc.one_param(params, "since")
@@ -613,7 +615,7 @@ def response(snapshot, allowed, route, query, *, homecare_path=None, patient_ids
             return local_chat_view.brief(view, allowed, project, since=since)
         if route == "panel":
             return local_chat_view.panel(view, allowed, project, section, page=page, role=role,
-                                         message_id=int(message) if message else None, since=since)
+                                         message_id=int(message) if message else None, since=since, state_item=state_item)
         return local_chat_view.read(view, allowed, route, project, query=text,
                                     cursor=cursor, message_id=int(message) if message else None, side=side == "1")
     finally:

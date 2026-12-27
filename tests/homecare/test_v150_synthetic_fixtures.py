@@ -226,3 +226,25 @@ def test_facility_fixture_loads_into_temporary_homecare_and_original_ledgers(tmp
     finally:
         ledger_db.close()
         db.close()
+
+
+def test_previsit_handoff_keeps_questions_sources_missing_measurements_and_guidance_separate():
+    spec = importlib.util.spec_from_file_location("score_previsit_handoff",
+                                                 ROOT / "scripts/development/score_previsit_handoff.py")
+    scoring = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(scoring)
+    data = load_json(scoring.CASES)
+    assert data["synthetic"] and [case["case"] for case in data["cases"]] == ["A", "B"]
+    for case in data["cases"]:
+        assert len(case["key"]) == len(data["questions"]) == 10
+        assert {ref for answer in case["key"] for ref in answer[1:]} == set(case["sources"])
+    attempt = {key: values[0] for key, values in scoring.GROUPS.items()} | dict.fromkeys(scoring.COUNTS, 0)
+    attempt.update(guided=False, wait_ms=40, reading_ms=800, results=["correct"] * 10,
+                   first_view={"patient": "correct", "reference_day": "not_run", "next_action": "unavailable"})
+    interrupted = {**attempt, "lost_edits": 1, "reading_ms": None, "results": ["abandoned"] + ["not_run"] * 9}
+    initial, guided = scoring.summarize([attempt, interrupted, {**attempt, "guided": True}])
+    assert initial["reading_ms"]["missing"] == 1 and initial["questions"] == 20
+    assert initial["by_question"][0] == {"correct": 1, "abandoned": 1}
+    assert initial["review_required"] and not guided["review_required"]
+    assert guided["first_view"]["next_action"]["correct_rate"] is None
+    assert guided["first_view"]["patient"]["correct_rate"] == 1

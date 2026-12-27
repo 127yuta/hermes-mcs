@@ -1,0 +1,8 @@
+{
+  "category": "added",
+  "title": "退院時の照合で会議と投稿の訂正を確認できるようにした",
+  "summary": "退院前の会議や投稿を根拠に選べます。元の版を確認できなくなった薬は、もう一度照合するまで未解決として表示します。退院予定が変わったときは、計画の見直し候補を示します。",
+  "upgrade": "追加の操作は不要です。投稿の候補は、閲覧できる本人の部屋から直近25件までを表示します。",
+  "details": ["訪問準備の一覧では投稿の再照合を待つ件数を示します。「退院時の薬の照合」を開くと元の版を照合します。計画書や報告書は変更しません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_discharge.py", "mcs/views/local_chat/pharmacy_discharge.js", "mcs/views/local_chat/pharmacy_parts.js", "mcs/views/local_chat/pharmacy_symptoms.js"]
+}

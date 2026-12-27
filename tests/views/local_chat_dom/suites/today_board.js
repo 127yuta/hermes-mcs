@@ -257,9 +257,12 @@ async function checkBoardRecords() {
       h.posts.push([op, {...body}]);
       if (refuse) throw Object.assign(new Error("合成の拒否"), {code: refuse});
       phase = progress(body.to, phase.version + 1);
-      const saved = {run: {visit: {visit_id: 1}, episode: {phase: body.to, version: phase.version}}};
+      const saved = {run: {visit: visit(1), supported: true, episode: {phase: body.to, version: phase.version}}};
       assert.ok(verify(saved));
-      assert.ok(!verify({run: {...saved.run, visit: {visit_id: 2}}}) && !verify({}), "another visit's receipt is not this record");
+      for (const mismatch of [{visit_id: 2}, {patient_id: 2}, {staff_id: 2}, {created_at: 20},
+        {version: 4}, {kind: "pharmacy.delivery"}, {status: "done"}])
+        assert.ok(!verify({run: {...saved.run, visit: visit(1, mismatch)}}), "the day row still belongs to the same visit");
+      assert.ok(!verify({}) && !verify({run: {...saved.run, supported: false}}));
       return saved;
     };
     await h.open();

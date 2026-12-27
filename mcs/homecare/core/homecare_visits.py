@@ -553,11 +553,25 @@ def next_planned(db, today):
         "WHERE v.status='planned' AND v.visit_date>=?) WHERE n=1", (today,))}
 
 
-def done(db, patient_id, *, limit=3):
+def comparison_limit(target=None):
+    """Exclusive local minute boundary for visit preparation. A day alone starts at midnight."""
+    now = site_now()
+    # Stored times are HH:MM. Include the minute in progress, never a future visit.
+    until = (now.date().isoformat(), now.strftime("%H:%M:%S"))
+    if target is not None:
+        until = min(until, (target["visit_date"], target.get("actual_start_time") or target["start_time"] or "00:00"))
+    return until
+
+
+BEFORE_VISIT = " AND (v.visit_date,COALESCE(v.actual_start_time,v.start_time,'00:00')) < (?,?) "
+
+
+def done(db, patient_id, *, limit=3, before=None):
     """The latest visits that took place, newest first."""
     return [visit_row(row) for row in db.execute(
-        _CARE_LISTED + "AND v.status='done' ORDER BY v.visit_date DESC, "
-        "COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?", (patient_id, limit))]
+        _CARE_LISTED + "AND v.status='done' " + (BEFORE_VISIT if before else "") +
+        "ORDER BY v.visit_date DESC, COALESCE(v.actual_start_time, v.start_time) DESC, v.visit_id DESC LIMIT ?",
+        (patient_id, *(before or ()), limit))]
 
 
 def first_done_date(db, patient_id):

@@ -294,7 +294,7 @@ function carryoverActions(item, visit, update) {
       busy = true;
       for (const child of group.children) child.disabled = true;
       try {
-        const data = await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action, expected_version: item.carried + 1,
+        const data = await hcPost("visit_carryover.mark", {carryover: item.carryover_id, action, expected_version: item.carried + 1, expected_source_version: item.from_visit_version,
           ...source ? {} : {visit: visit.visit_id, expected_visit_version: visit.version}},
           {verify: data => data.mark?.carryover_id === item.carryover_id && data.mark.action === action});
         if (action === "carried") {
@@ -320,9 +320,10 @@ function previousCarryovers(form, patient, record, changed) {
   const message = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
   form.querySelector(".visit-purposes").before(panel);
   let items = [];
-  function draw(feedback = "") {
+  function draw(feedback = "", next = null) {
+    const target = day.value === record?.visit_date ? record : {visit_date: day.value};
     const candidates = items.filter(item => item.state === "open" && item.from_visit_id !== record?.visit_id &&
-      (!day.value || item.from_visit_date < day.value));
+      (!day.value || carryoverOrder(item, target) === "earlier"));
     panel.replaceChildren(message);
     panel.hidden = !candidates.length && !feedback;
     message.textContent = feedback;
@@ -343,10 +344,11 @@ function previousCarryovers(form, patient, record, changed) {
         note.focus();
       };
       panel.append(el("p", `${item.from_visit_date}　${item.body}（持ち越し${item.carried}回）`), copy);
-      if (!hc.readOnly && record && record.status !== "cancelled" && item.from_visit_date < record.visit_date && day.value === record.visit_date) {
+      if (item === next) copy.focus();
+      if (!hc.readOnly && record && record.status !== "cancelled" && day.value === record.visit_date) {
         panel.append(carryoverActions(item, record, text => {
           changed?.(item);
-          draw(text);
+          draw(text, candidates[candidates.indexOf(item) + 1]);
         }));
       }
     }
@@ -367,10 +369,23 @@ function nextCarryoverForm(visit, saved) {
   const form = el("form", null, "visit-carryovers", el("label", "次回への申し送り", "hc-field", input), submit);
   const reset = guardForm(form, "次回への申し送り");
   const op = "visit_carryover.add";
-  let pending;
+  let pending, expired = false;
+  const retired = () => {
+    if (expired) return true;
+    if (!pending || pending.current() && form.isConnected) return false;
+    expired = true;
+    pending = null;
+    input.value = "";
+    reset();
+    submit.disabled = input.disabled = input.readOnly = true;
+    submit.textContent = "画面を更新して申し送りを確認してください";
+    return true;
+  };
+  form.classList.add("actor-restricted");
+  form.refreshActor = form.refreshActorRead = retired;
   form.onsubmit = async event => {
     event.preventDefault();
-    if (submit.disabled || !input.value.trim()) return;
+    if (submit.disabled || retired() || !input.value.trim()) return;
     const retrying = Boolean(pending);
     if (retrying && (Date.now() < pending.at || Date.now() - pending.at > RESEND_WINDOW_MS)) {
       submit.disabled = true;
@@ -381,25 +396,29 @@ function nextCarryoverForm(visit, saved) {
       const body = {visit: visit.visit_id, body: input.value, expected_visit_version: visit.version};
       const key = hc.meta.request_key_ops?.includes(op) && newRequestKey();
       if (key) body.request_key = key;
-      pending = {body, at: Date.now()};
+      pending = {body, at: Date.now(), current: careScopeGuard()};
     }
     submit.disabled = input.disabled = true;
     try {
       const data = await hcPost(op, pending.body, {verify: data => data.carryover?.from_visit_id === visit.visit_id});
+      if (retired()) return;
       pending = null;
       input.value = "";
       reset();
       saved({...data.carryover, state: "open", carried: 0});
     } catch (error) {
+      if (retired()) return;
       if (error.requestKeyUnused || (!retrying && error.code !== "outcome_unknown")) pending = null;
       fail(error);
     } finally {
-      input.disabled = false;
-      submit.disabled = Boolean(pending && !pending.body.request_key);
-      input.readOnly = Boolean(pending);
-      submit.textContent = submit.disabled ? "画面を更新して申し送りを確認してください" :
-        pending ? "同じ申し送りを再送" : "申し送りを追加";
-      (pending && !submit.disabled ? submit : input).focus();
+      if (!expired) {
+        input.disabled = false;
+        submit.disabled = Boolean(pending && !pending.body.request_key);
+        input.readOnly = Boolean(pending);
+        submit.textContent = submit.disabled ? "画面を更新して申し送りを確認してください" :
+          pending ? "同じ申し送りを再送" : "申し送りを追加";
+        (pending && !submit.disabled ? submit : input).focus();
+      }
     }
   };
   return form;

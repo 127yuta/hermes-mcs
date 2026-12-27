@@ -104,6 +104,27 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
         write(w, saved, "finish", values={})
 
 
+def test_same_day_reassignment_rejects_stale_progress_and_finish_retry(desk):
+    other = start(desk)
+    current = start(desk)
+    target = current["visit"]["visit_id"]
+    staff = desk.staff("合成 代行", ["pharmacy.pharmacist"])
+    visits.update(desk.db, REGISTRY, target, {"staff_id": staff}, expected_version=current["visit"]["version"],
+                  actor=desk.pharmacist)
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        write(desk, current, "progress", to="departed")
+    fresh = read(desk, target)
+    assert fresh["visit"]["staff_id"] == staff and fresh["episode"] is None
+    ready = write(desk, fresh, "save", receipt="no", accompany={"state": "no", "absence": "schedule"})["run"]
+    done = write(desk, ready, "finish", values={"staff_id": staff})["run"]
+    assert done["visit"]["staff_id"] == staff and done["episode"]["phase"] == "visit_finished"
+    total = desk.db.total_changes
+    with pytest.raises(store.Conflict, match="version_conflict"):
+        write(desk, ready, "finish", values={"staff_id": staff})
+    assert desk.db.total_changes == total
+    assert read(desk, other["visit"]["visit_id"]) == other
+
+
 def test_followup_is_read_once_after_each_change_and_failure_rolls_back(desk):
     run = start(desk)
     vid = run["visit"]["visit_id"]
@@ -155,6 +176,25 @@ def test_block_resume_and_cancel_untouched_entry(desk):
     assert finished["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
     assert {i["kind"]: i["status"] for i in episodes.work_items(w.db)} == {"entry": "cancelled", "delivery": "cancelled"}
     assert not w.db.execute("SELECT 1 FROM audit_events WHERE after_json LIKE '%合成の中断理由%'").fetchone()
+
+
+@pytest.mark.parametrize("departed", [False, True])
+def test_late_receipts_after_finish_open_only_one_entry(desk, departed):
+    w = desk
+    run = start(w)
+    if departed:
+        run = write(w, run, "progress", to="departed")["run"]
+    run = write(w, run, "save", receipt="no", accompany={"state": "no", "absence": "no_house_call"})["run"]
+    run = write(w, run, "finish", values={})["run"]
+    vid = run["visit"]["visit_id"]
+    for channel in ("visit_physician", "visit_family"):
+        with store.transaction(w.db):
+            receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": channel,
+                                      "received_at": "2026-11-24T16:00"}, actor=w.clerk)
+    items = episodes.work_items(w.db)
+    assert [item["kind"] for item in items if item["status"] != "cancelled"] == ["entry"]
+    assert read(w, vid)["receipt"] == {"state": "yes", "count": 2, "waiting": 2}
+    assert sum(item["status"] == "cancelled" for item in items) == 1 + departed
 
 
 def test_receipt_without_episode_and_rejected_no(desk):
@@ -399,6 +439,24 @@ def test_day_list_without_the_module_is_unchanged(desk):
     assert "progress" not in day_rows(desk, homecare_modules.Registry([], bundled=homecare_catalog.AVAILABLE.values()))[vid]
 
 
+def test_departure_after_linked_receipts_needs_entry_only_on_unlink(desk):
+    w = desk
+    vid = start(w)["visit"]["visit_id"]
+    rid = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                      "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+    with store.transaction(w.db):
+        row = receipts.record_tx(w.db, {"patient_id": w.patient, "visit_id": vid, "channel": "visit_family",
+                                       "received_at": "2026-11-24T09:00"}, actor=w.clerk)
+        linked = receipts.link_tx(w.db, row["receipt_id"], rid, expected_version=1, actor=w.clerk)
+    write(w, read(w, vid), "progress", to="departed")
+    assert not episodes.work_items(w.db)
+    with store.transaction(w.db):
+        receipts.change_tx(w.db, "receipt.unlink", {"id": row["receipt_id"], "expected_version": linked["version"],
+                                                    "reason": "合成の訂正"}, actor=w.clerk)
+    entry, = episodes.work_items(w.db)
+    assert (entry["visit_id"], entry["kind"], entry["status"]) == (vid, "entry", "open")
+
+
 def test_linking_the_last_receipt_completes_the_entry_and_unlinking_reopens_it(desk):
     w = desk
     run = write(w, start(w), "progress", to="departed")["run"]
@@ -451,6 +509,44 @@ def test_cancelling_the_last_waiting_receipt_completes_the_entry_only_when_anoth
             receipts.change_tx(w.db, "receipt.cancel", {"id": row["receipt_id"], "expected_version": 1,
                                                         "reason": "合成の誤記録"}, actor=w.clerk)
     assert [x["status"] for x in episodes.work_items(w.db) if x["kind"] == "entry"] == [expected]
+
+
+@pytest.mark.parametrize("declared", ["unknown", "no"])
+def test_cancelling_both_receipts_keeps_only_an_explicit_no_and_the_entry_history(desk, declared):
+    w = desk
+    run = write(w, start(w), "progress", to="departed")["run"]
+    if declared == "no":
+        run = write(w, run, "save", receipt="no")["run"]
+    vid = run["visit"]["visit_id"]
+    rid = prescriptions.create(w.db, {"patient_id": w.patient, "issued_on": "2026-11-24",
+                                      "lines": [line("合成薬A", days=7)]}, actor=w.clerk)["prescription_id"]
+
+    def check(state, ids, waiting, entry):
+        current = read(w, vid)
+        assert current["receipt"] == {"state": state, "count": len(ids), "waiting": waiting}
+        assert ("receipt" in current["missing"]) == (state == "unknown")
+        assert current["followup"][0] == {"kind": "entry", "state": entry, "ids": ids}
+
+    def cancel(row):
+        w.write("receipt.cancel", {"id": row["receipt_id"], "expected_version": row["version"],
+                                   "reason": "合成の重複受取"}, actor=w.clerk)
+
+    first, second = [w.write("receipt.record", {"values": {"patient_id": w.patient, "visit_id": vid,
+                             "channel": channel, "received_at": "2026-11-24T10:20"}}, actor=w.clerk)
+                     for channel in ("visit_physician", "visit_family")]
+    ids = [first["receipt_id"], second["receipt_id"]]
+    check("yes", ids, 2, "open")
+    linked = w.write("receipt.link", {"id": ids[0], "expected_version": 1, "prescription": rid}, actor=w.clerk)
+    check("yes", ids, 1, "open")
+    cancel(second)
+    check("yes", ids[:1], 0, "done")
+    assert prescriptions.prescription(w.db, rid)["received_at"] == first["received_at"]
+    cancel(linked)
+    check(declared, [], 0, "none")
+    assert prescriptions.prescription(w.db, rid)["received_at"] is None
+    assert [row["status"] for row in episodes.work_items(w.db) if row["kind"] == "entry"] == ["done"]
+    history = w.db.execute("SELECT channel,cancelled_at FROM pharmacy_rx_receipts WHERE visit_id=? ORDER BY receipt_id", (vid,))
+    assert [(channel, bool(at)) for channel, at in history] == [("visit_physician", True), ("visit_family", True)]
 
 
 @pytest.mark.parametrize("state", ["no_episode", "blocked_entry", "cancelled_visit"])

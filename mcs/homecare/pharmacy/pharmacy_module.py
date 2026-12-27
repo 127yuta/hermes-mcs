@@ -75,7 +75,8 @@ MODULE = Module(
     unavailable_events=("pharmacy.counter_shift", *TASKS),
     importers={"pharmacy.cooperation_import": "在宅協力薬局のMCS取込"},
     system_actors={"pharmacy.cooperation_import": SystemActor(
-        "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",))},
+        "在宅協力薬局のMCS取込", ("pharmacy.cooperation.",)),
+        "pharmacy.brief_digest": SystemActor("訪問前の引用照合", ("inference.request", "inference.result"))},
     # 訪問薬剤管理 done is a pharmacist's clinical record; clerks plan it, enter prescriptions and deliver.
     # Staff may handle collection, contract and delivery. Clinical follow-up requires a pharmacist.
     done_requires={kind: ("pharmacy.pharmacist",) for kind in
@@ -94,7 +95,7 @@ MODULE = Module(
     code_labels={"pharmacy.prescription.void_kind": pharmacy_prescriptions.VOID_KINDS},
     settings=pharmacy_settings.SETTINGS,
     # The browser sees these codes as they have always been spelled (#1025).
-    errors=frozenset({"residual_duplicate", "residual_recounted", "order_exists", "same_person_audit", "audit_incomplete",
+    errors=frozenset({"residual_duplicate", "residual_recounted", "residual_conflict", "order_exists", "same_person_audit", "audit_incomplete",
                       "prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
                       "source_merged", "episode_exists", "invalid_visit_kind",
                       "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
@@ -108,6 +109,12 @@ MODULE = Module(
                  "pharmacy_spacing_six_days": "訪問の間隔を確認",
                  "pharmacy_spacing_exception": "例外対象者の訪問を確認"},
     audit_kinds={
+        "pharmacy.discharge.save": "退院時の薬の照合",
+        "pharmacy.outcome.record": "提案後の実施確認・再評価",
+        "pharmacy.matching.review": "薬の言及と処方の照合",
+        "pharmacy.problem.create": "薬学的課題の登録", "pharmacy.problem.update": "薬学的課題の更新",
+        "pharmacy.problem.close": "薬学的課題の終了", "pharmacy.problem.reopen": "薬学的課題の再開",
+        "pharmacy.problem.link": "薬学的課題への根拠の追加", "pharmacy.problem.unlink": "薬学的課題の根拠の解除",
         "pharmacy.residual.use": "残薬の活用", "pharmacy.residual.cancel-use": "残薬の活用の取消し",
         "pharmacy.residual.balance": "残薬の残数更新",
         "pharmacy.residual.check": "残薬の確認", "pharmacy.residual.save": "薬ごとの残薬の記録",

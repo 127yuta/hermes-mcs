@@ -959,8 +959,20 @@ async function checkPrevisitRecordEvidence() {
       requests.push([route, structuredClone(params)]);
       return {records};
     };
-    const review = run("previsitReview")(7, () => true, async () => ({sheet}));
+    const reads = [];
+    let release;
+    const review = run("previsitReview")(7, () => true, async route => {
+      reads.push(route);
+      if (route === "hc/pharmacy/previsit-sheet") return {sheet};
+      return new Promise(resolve => {release = resolve;});
+    });
     await settle();
+    assert.match(content(review.node), /次回処方の見込みを読み込んでいます[\s\S]*直近の確定記録から/);
+    assert.deepEqual(reads, ["hc/pharmacy/previsit-sheet", "hc/pharmacy/expected-next"]);
+    const opened = review.node.querySelector(".review-evidence");
+    release({patient_id: 7, expected: null, correctable: []});
+    await settle();
+    assert.equal(review.node.querySelector(".review-evidence"), opened, "the late trend leaves the evidence row in place");
     const detail = review.node.querySelector(".review-evidence");
     assert.deepEqual(requests, []);
     const toggle = async open => {detail.open = open; await detail.ontoggle();};
@@ -979,6 +991,13 @@ async function checkPrevisitRecordEvidence() {
     await toggle(false);
     await toggle(true);
     assert.equal(requests.length, count, "a missing selector must not read the whole history");
+    const revoked = run("previsitReview")(7, () => true, async route => {
+      if (route === "hc/pharmacy/previsit-sheet") return {sheet};
+      throw Object.assign(new Error(), {status: 403});
+    });
+    await settle();
+    assert.match(content(revoked.node), /閲覧範囲が変わりました/);
+    assert.doesNotMatch(content(revoked.node), /直近の確定記録から|前回の処方との違い/);
   } finally {sandbox.api = api;}
 }
 
@@ -988,12 +1007,12 @@ async function checkPharmacyExpectationAndCandidates() {
   const run = code => vm.runInContext(code, sandbox);
   if (!run("Boolean(hc.modules.pharmacy)")) return;
   const prior = {api: sandbox.api, setScreen: sandbox.setScreen};
-  const sheet = {prescription_diff: {state: "none", evidence: [], items: []}, carryover: {state: "none", evidence: [], items: []},
+  const sheet = {patient_id: 1, prescription_diff: {state: "none", evidence: [], items: []}, carryover: {state: "none", evidence: [], items: []},
     expected_next: "2026-12-29"};
   let width = null;
   const readPart = async kind => {
     if (kind === "hc/pharmacy/previsit-sheet") return {sheet};
-    if (kind === "hc/pharmacy/expected-next") {if (width instanceof Error) throw width; return {expected: width};}
+    if (kind === "hc/pharmacy/expected-next") {if (width instanceof Error) throw width; return {patient_id: 1, expected: width};}
     throw new Error(`unexpected ${kind}`);
   };
   const moves = [];

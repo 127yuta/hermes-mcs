@@ -23,7 +23,7 @@ async function withCheck(check) {
   const kept = Object.fromEntries(["meta", "scope", "scopeResolved", "enabled", "patient", "actor", "user", "readOnly"].map(key => [key, hc[key]]));
   const stubs = {api: sandbox.api, openLinkedMessage: sandbox.openLinkedMessage};
   const calls = [], opened = [], answers = {
-    "hc/sheet-brief": () => brief(),
+    "hc/sheet-brief": ({visit}) => brief(visit ? {...LINK, comparison_visit: {visit_id: visit, version: 1}} : LINK),
     "hc/visit-carryovers": () => ({items: [
       {patient_id: 7, state: "open", from_visit_id: 4, from_visit_date: "2026-01-10", body: "合成の申し送り"},
       {patient_id: 7, state: "checked", from_visit_id: 4, from_visit_date: "2026-01-10", body: "閉じた申し送り"}]})};
@@ -70,11 +70,34 @@ const checkPrevisitOrder = () => withCheck(async ({calls, show, answers}) => {
   assert.doesNotMatch(text, /全9件中|載せない節|閉じた申し送り/);
   assert.match(text, /前回の訪問より後の依頼[\s\S]*電話済み・返答待ちの依頼[\s\S]*前回の訪問より前からの依頼[\s\S]*前からの依頼[\s\S]*投稿日時未確認の依頼[\s\S]*時刻のない依頼/);
   assert.match(text, /申し送り　1〜1件目 \/ 1件[\s\S]*合成の申し送り/);
+  assert.equal(calls.find(([kind]) => kind === "hc/sheet-brief")[1].visit, 9);
+  assert.ok(button(box, "2026-01-10の訪問を見る"));
   const actual = {...LINK, since_visit: {...LINK.since_visit, actual_start_time: "10:05"}};
   answers["hc/sheet-brief"] = () => brief(actual);
   assert.match(content(await show()), /10:05 ・ 訪問/);
   answers["hc/sheet-brief"] = () => brief({...LINK, since_visit: {...LINK.since_visit, start_time: null}});
   assert.match(content(await show()), /時刻の記録なし・当日0時を起点/);
+});
+
+const checkSameDayCarryovers = () => withCheck(async ({answers, calls, show}) => {
+  const visit = {visit_id: 9, patient_id: 7, visit_date: "2026-01-20", start_time: "13:00", kind: "care"};
+  const row = {patient_id: 7, state: "open", from_visit_date: visit.visit_date, from_visit_status: "done",
+    from_actual_start_time: "09:00", from_start_time: "15:20", from_actual_end_time: "10:00"};
+  answers["hc/visit-carryovers"] = () => ({items: [
+    {...row, from_visit_id: 90, body: "午前の依頼", carried: 1, marks: [{action: "carried", at: LINK.since, note: "電話済み、返答待ち"}]},
+    {...row, from_visit_id: 4, body: "同日不明", from_actual_start_time: null, from_start_time: null},
+    {...row, from_visit_id: 3, body: "開始が同時", from_actual_start_time: "13:00"},
+    {...row, from_visit_id: 5, body: "終了未定", from_actual_end_time: "15:00"},
+    {...row, from_visit_id: 9, body: "自訪問"},
+    {...row, from_visit_id: 2, body: "未来の依頼", from_actual_start_time: "14:30"},
+    {...row, from_visit_id: 1, body: "取下げ済み", state: "withdrawn"},
+  ]});
+  const box = await show({visit});
+  assert.match(content(box), /申し送り　1〜4件目 \/ 4件[\s\S]*午前の依頼[\s\S]*持越し 1回・未確認[\s\S]*電話済み、返答待ち/);
+  assert.match(content(box), /同日の訪問・順序未確認（3件）[\s\S]*同日不明[\s\S]*開始が同時[\s\S]*終了未定/);
+  assert.doesNotMatch(content(box), /自訪問|未来の依頼|取下げ済み/);
+  assert.ok(button(box, "2026-01-20 09:00の訪問を見る"));
+  assert.deepEqual(calls.map(([kind]) => kind).sort(), ["hc/sheet-brief", "hc/visit-carryovers"]);
 });
 
 const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answers}) => {
@@ -101,36 +124,47 @@ const checkPrevisitFirstAndUnlinked = () => withCheck(async ({calls, show, answe
   assert.match(content(unknown), /合成の変化/);
 });
 
-const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => {
+const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls, opened}) => {
   const recent = {...LINK, guidance_key: "current", since: LINK.since + 86400,
     since_visit: {...LINK.since_visit, visit_date: "2026-01-11", visit_id: 5}};
   const earlier = {...LINK, guidance_key: "current", from_guidance: true};
   assert.doesNotMatch(content(await show()), /前回の指導記録から/);
   const read = ({compare, section, page}) => {
-    if (compare === "visit") return brief(recent);
-    assert.equal(compare, "current");
+    if (compare === "visit") {
+      const result = brief(recent);
+      result.data.sections[1].head.push("前回の訪問: 1/11");
+      return result;
+    }
+    assert.ok(["guidance", "current"].includes(compare));
     const result = brief(earlier);
     result.data.sections[1].head.push("両室とも　前回の訪問: 1/10");
     if (section) result.data = {...result.data, sections: undefined, section,
-      panel: card(section, [row(32, LINK.since, "指導以降の続き")], {page, pages: 2})};
+      panel: card(section, [row(32, LINK.since, "指導以降の続き")],
+        {page, pages: 2, head: ["前回の指導記録: 1/10"]})};
     return result;
   };
   answers["hc/sheet-brief"] = read;
   calls.length = 0;
   const box = await show();
-  assert.match(content(box), /1月11日/);
-  await button(box, "前回の指導記録から").onclick(); await settle();
   assert.match(content(box), /前回の指導記録[\s\S]*1月10日[\s\S]*前回の指導記録より後の依頼[\s\S]*両室とも　前回の指導記録:/);
   await button(box, "次のページ").onclick(); await settle();
-  assert.match(content(box), /指導以降の続き/);
-  await button(box, "前回の訪問から").onclick(); await settle();
-  assert.match(content(box), /1月11日/);
-  assert.doesNotMatch(content(box), /指導以降の続き/);
-  assert.deepEqual(calls.filter(([k]) => k === "hc/sheet-brief").map(([, p]) => p.compare),
-    ["visit", "current", "current", "visit"]);
+  assert.match(content(box), /前回の指導記録: 1\/10[\s\S]*指導以降の続き/);
+  await box.querySelector('[data-post="32"]').onclick();
+  const [project, message, source] = opened.at(-1);
+  assert.deepEqual([project, message, source.patient, source.room.since_visit.visit_id], [11, 32, 7, 4]);
   assert.equal(calls.filter(([k]) => k === "hc/visit-carryovers").length, 1);
-  await button(box, "前回の指導記録から").onclick(); await settle();
-  await box.querySelector('[data-post="31"]').onclick();
+  const returned = await show({open: false});
+  assert.match(content(returned), /前回の指導記録: 1\/10[\s\S]*指導以降の続き/);
+  assert.equal(document.activeElement, returned.querySelector('[data-post="32"]'));
+  const before = calls.filter(([k]) => k === "hc/visit-carryovers").length;
+  await button(returned, "前回の訪問から").onclick(); await settle();
+  assert.match(content(returned), /1月11日[\s\S]*前回の訪問: 1\/11/);
+  assert.doesNotMatch(content(returned), /指導以降の続き|前回の指導記録: 1\/10/);
+  assert.deepEqual(calls.filter(([k]) => k === "hc/sheet-brief").map(([, p]) => p.compare),
+    ["guidance", "current", "current", "current", "visit"]);
+  assert.equal(calls.filter(([k]) => k === "hc/visit-carryovers").length, before);
+  await button(returned, "前回の指導記録から").onclick(); await settle();
+  await returned.querySelector('[data-post="31"]').onclick();
   answers["hc/sheet"] = () => ({patient: {patient_id: 7}, mcs: recent});
   const resumed = await show({project: undefined, open: false});
   assert.match(content(resumed), /1月10日/);
@@ -142,7 +176,7 @@ const checkPrevisitGuidance = () => withCheck(async ({show, answers, calls}) => 
   assert.match(content(resumed), /合成の申し送り/);
   answers["hc/sheet-brief"] = read;
   await button(resumed, "もう一度読み込む").onclick(); await settle();
-  assert.match(content(resumed), /1月11日/);
+  assert.match(content(resumed), /1月10日/);
 });
 
 const checkPrevisitFailuresStayApart = () => withCheck(async ({show, answers}) => {
@@ -244,6 +278,43 @@ const checkPrevisitReturn = () => withCheck(async ({run, hc, calls, opened, show
   assert.equal(hc.previsitPlace, null);
 });
 
+const checkIndependentForecast = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const sheet = {patient_id: 7, prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
+    carryover: {items: [{label: "前回の留意点", text: "合成の確定記録"}], evidence: [{visit_date: "2026-01-10", visit_status: "done"}]},
+    expected_next: null};
+  const trend = "hc/pharmacy/expected-next", primary = "hc/pharmacy/previsit-sheet";
+  answers[primary] = () => ({sheet});
+  answers["hc/pharmacy/residuals"] = () => ({patient_id: 7, items: [], more: false});
+  let reject, resolve;
+  answers[trend] = () => new Promise((yes, no) => {resolve = yes; reject = no;});
+  const box = await show();
+  assert.match(content(box), /合成の処方差分[\s\S]*次回処方の見込みを読み込んでいます[\s\S]*合成の確定記録/);
+  reject(new Error("見込みのみ失敗"));
+  await settle();
+  assert.match(content(box), /傾向による目安を読み込めませんでした/);
+  const retry = button(box.querySelector(".previsit-next"), "もう一度読み込む").onclick();
+  resolve({patient_id: 7, expected: null, correctable: []});
+  await retry; await settle();
+  assert.doesNotMatch(content(box), /見込みのみ失敗/);
+  assert.equal(calls.filter(([kind]) => kind === primary).length, 1);
+  assert.equal(calls.filter(([kind]) => kind === trend).length, 2);
+  const moved = await show();
+  moved.open = false; await moved.ontoggle();
+  resolve({patient_id: 7, expected: null, earliest_runout: {date: "2026-03-10", institution: "旧患者の合成処方元"}});
+  await settle();
+  assert.doesNotMatch(content(moved), /旧患者|合成の確定記録/);
+  answers[trend] = () => ({patient_id: 8, expected: null, earliest_runout: {date: "2026-03-10", institution: "別患者の合成処方元"}});
+  moved.open = true; await moved.ontoggle(); await settle();
+  assert.match(content(moved), /合成の処方差分[\s\S]*次回処方の見込みを読み込めませんでした/);
+  assert.doesNotMatch(content(moved), /旧患者|別患者/);
+  assert.equal(calls.filter(([kind]) => kind === primary).length, 3);
+  answers[trend] = () => {throw Object.assign(new Error(), {code: "bad_scope"});};
+  const revoked = await show();
+  assert.match(content(revoked), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(revoked), /合成 花子|合成の処方差分|合成の確定記録|合成の変化|合成の申し送り/);
+});
+
 const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answers}) => {
   hc.meta.modules = [{name: "pharmacy"}];
   const source = {prescription_id: 3, issued_on: "2026-01-15", institution: "合成A院", department: "", version: 1};
@@ -251,9 +322,9 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
     carryover: {state: "none", items: [], evidence: []}, expected_next: null};
   const residual = (key, more = {}) => ({item_key: key, patient_id: 7, drug_name: `合成薬${key}`, quantity: key, unit: "錠", visit_date: "2026-01-10", ...more});
   answers["hc/pharmacy/previsit-sheet"] = () => ({sheet});
-  answers["hc/pharmacy/expected-next"] = () => ({expected: null, correctable: []});
-  answers["hc/pharmacy/residuals"] = () => ({items: [1, 2, 3, 4, 5, 6].map(key => residual(key))
-    .concat(residual(7, {taken_at: "2026-01-11T10:00"}), residual(8, {recounted_on: "2026-01-12"})), more: false});
+  answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, expected: null, correctable: []});
+  answers["hc/pharmacy/residuals"] = ({part}) => part === "previsit-count" ? {patient_id: 7, revision: 8, total: 6} :
+    {patient_id: 7, revision: 8, items: [6, 5, 4, 3, 2].map(key => residual(key)), more: true};
   const box = await show({project: null}), text = content(box);
   assert.match(text, /要確認・食い違い[\s\S]*処方を前回と比べられません[\s\S]*前回からの変化[\s\S]*処方と残薬[\s\S]*前回の処方がないため、まだ比較できません[\s\S]*前回の持越し[\s\S]*確定した訪問の記録がまだありません/);
   assert.match(text, /1〜5件目 \/ 6件/);
@@ -261,7 +332,7 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   assert.equal(calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length, 1, "the parts share one read");
   assert.doesNotMatch(text, /先に切れる可能性/);
   const supply = (first, earliest, institution = "合成B院") => {
-    answers["hc/pharmacy/expected-next"] = () => ({correctable: [], earliest_runout: {date: earliest, institution, department: "合成内科"},
+    answers["hc/pharmacy/expected-next"] = () => ({patient_id: 7, correctable: [], earliest_runout: {date: earliest, institution, department: "合成内科"},
       expected: first && {expected: "2026-02-20", first_runout: {date: first, human_adjustment: {calculated: null}}}});
   };
   supply("2026-02-10", "2026-01-29");
@@ -278,19 +349,100 @@ const checkPrevisitPharmacyPart = () => withCheck(async ({hc, calls, show, answe
   const wrong = content(await show());
   assert.match(wrong, /合成の変化[\s\S]*処方の違いを読み込めませんでした/);
   assert.doesNotMatch(wrong, /合成薬B/);
-  // The counts cover every page, even when the first one has nothing left at hand.
-  const pages = [Array.from({length: 50}, (_, index) => residual(100 + index, {taken_at: "2026-01-11T10:00"})),
-    Array.from({length: 7}, (_, index) => residual(index + 1))];
-  const offsets = [];
-  answers["hc/pharmacy/residuals"] = ({offset}) => {
-    offsets.push(offset);
-    // A record added in the meantime moves the last one of the first page onto the second.
-    return {items: offset ? [pages[0].at(-1), pages[1][0], ...pages[1]] : pages[0], more: !offset};
+  assert.doesNotMatch(text, /合成薬1・/);
+});
+
+const checkPrevisitResidualPages = () => withCheck(async ({hc, calls, show, answers}) => {
+  hc.meta.modules = [{name: "pharmacy"}];
+  const route = "hc/pharmacy/residuals";
+  const row = key => ({patient_id: 7, item_key: key, drug_name: "合成薬" + key, quantity: key, unit: "錠"});
+  const page = (end, size, more = false) => ({patient_id: 7, revision: 57, more,
+    items: Array.from({length: size}, (_, i) => row(end - i))});
+  const count = {patient_id: 7, revision: 57, total: 57};
+  answers["hc/pharmacy/previsit-sheet"] = () => ({sheet: {patient_id: 7,
+    prescription_diff: {state: "ok", items: ["合成の処方差分"], evidence: [], unchosen: null},
+    carryover: {items: [{label: "前回の留意点", text: "合成の確定記録"}], evidence: [{visit_date: "2026-01-10", visit_status: "done"}]}}});
+  answers["hc/pharmacy/expected-next"] = () => new Promise(() => {});
+  for (const size of [0, 1, 5]) {
+    calls.length = 0;
+    answers[route] = () => page(size, size);
+    const box = await show();
+    assert.equal(calls.filter(([kind]) => kind === route).length, 1);
+    assert.ok(content(box).includes(size ? `1〜${size}件目 / ${size}件` : "手元に残る薬の記録は見つかりません"));
+  }
+  const queries = [];
+  let answerCount, answerLast;
+  answers[route] = params => {
+    queries.push(params);
+    if (params.part === "previsit-count") return new Promise(resolve => {answerCount = resolve;});
+    if (params.before === 53) return page(52, 50, true);
+    if (params.before === 3) return new Promise(resolve => {answerLast = resolve;});
+    return page(57, 5, true);
   };
-  const all = content(await show());
-  assert.deepEqual(offsets, [0, 50]);
-  assert.match(all, /1〜5件目 \/ 7件/);
-  assert.doesNotMatch(all, /手元に残る薬の記録は見つかりません/);
+  const first = await show();
+  assert.match(content(first), /合成の処方差分[\s\S]*5件を表示中 ・ 総数を確認しています[\s\S]*合成の確定記録/);
+  assert.doesNotMatch(content(first.querySelector(".previsit-residuals")), /1〜5件目|合成薬52/);
+  assert.deepEqual(queries.map(p => p.part), ["previsit", "previsit-count"]);
+  answerCount(count); await settle();
+  assert.match(content(first), /1〜5件目 \/ 57件/);
+  assert.equal(queries.length, 2, "the count does not fetch more details");
+  await button(first, "次の50件を見る（残り52件）").onclick();
+  assert.match(content(first), /1〜55件目 \/ 57件/);
+  assert.match(content(document.activeElement), /合成薬52/);
+  const last = button(first, "残り2件を見る"), pending = last.onclick();
+  await last.onclick();
+  assert.deepEqual(queries.map(p => p.before), [undefined, undefined, 53, 3]);
+  await first.querySelector('[data-post="31"]').onclick();
+  const late = answerCount;
+  const back = await show({open: false});
+  assert.equal(document.activeElement, back.querySelector('[data-post="31"]'), "restore before the total, forecast and prior last page arrive");
+  assert.notEqual(late, answerCount);
+  answerLast(page(2, 2)); await pending;
+  assert.doesNotMatch(content(back), /1〜57件目|合成薬2・/);
+  answerCount(count); await settle();
+  assert.equal(document.activeElement, back.querySelector('[data-post="31"]'));
+  const parts = () => calls.filter(([kind]) => kind === "hc/pharmacy/previsit-sheet").length;
+  const reads = parts();
+  answers[route] = () => {throw new Error("合成の通信断");};
+  await button(back, "次の50件を見る（残り52件）").onclick();
+  assert.match(content(back), /合成薬53[\s\S]*残薬の続きを読み込めませんでした/);
+  answers[route] = () => page(52, 50, true);
+  await button(back, "次の50件を見る（残り52件）").onclick();
+  answers[route] = () => page(2, 2);
+  await button(back, "残り2件を見る").onclick();
+  assert.match(content(back), /1〜57件目 \/ 57件/);
+  assert.equal((content(back).match(/合成薬\d+・/g) || []).length, 57);
+  assert.equal(parts(), reads, "the sheet is not reloaded with the list");
+
+  for (const invalid of [{...page(2, 2), revision: 58}, page(3, 2), {...page(2, 2), items: [row(2), row(2)]},
+    {...page(2, 2), items: [row(2), {...row(1), patient_id: 8}]}]) {
+    answers[route] = ({part, before}) => part === "previsit-count" ? {...count, total: 7} : before ? invalid : page(7, 5, true);
+    const updated = await show();
+    await button(updated, "残り2件を見る").onclick();
+    assert.match(content(updated), /残薬の記録が変わりました/);
+    assert.equal(document.activeElement, button(updated.querySelector(".previsit-residuals"), "もう一度読み込む"));
+    assert.doesNotMatch(content(updated), /合成薬\d+・/);
+  }
+  answers[route] = ({part}) => {
+    if (part === "previsit-count") throw new Error("合成の通信断");
+    return page(6, 5, true);
+  };
+  const failed = await show();
+  assert.match(content(failed), /総数は未確認/);
+  assert.doesNotMatch(content(failed), /1〜5件目/);
+  answers[route] = () => ({...count, revision: 60, total: 6});
+  await button(failed.querySelector(".previsit-residuals"), "もう一度読み込む").onclick();
+  assert.match(content(failed), /残薬の記録が変わりました/);
+  answers[route] = () => page(5, 5);
+  await button(failed.querySelector(".previsit-residuals"), "もう一度読み込む").onclick();
+  assert.match(content(failed), /1〜5件目 \/ 5件/);
+  answers[route] = ({part}) => {
+    if (part === "previsit-count") throw Object.assign(new Error(), {status: 403});
+    return page(6, 5, true);
+  };
+  const denied = await show();
+  assert.match(content(denied), /閲覧範囲が変わりました/);
+  assert.doesNotMatch(content(denied), /合成薬|合成の確定記録|合成 花子/);
 });
 
 // The place lasts for the room of the opened post and the way back, not for a later visit to the chart.
@@ -343,14 +495,49 @@ const checkPrevisitAnswerIsChecked = () => withCheck(async ({show}) => {
   } finally {sandbox.readSheetBrief = read;}
 });
 
+const checkBriefDigest = () => withCheck(async ({hc, answers, show, calls}) => {
+  const quote = "合成薬Aを1錠使用しました。", same = row(2, LINK.since + 10, quote);
+  const answer = brief(LINK, [card("changes", [same]), card("replies", [same]), card("signals", [])]);
+  answer.data.digest_at = 1768300000;
+  answer.data.digest = [{quote, refs: [{section: "changes", message_id: 2}, {section: "replies", message_id: 2}]}];
+  answers["hc/sheet-brief"] = () => answer;
+  const box = await show(), group = box.querySelector(".brief-digest");
+  assert.match(content(group), /自動整理[\s\S]*作成[\s\S]*全2件[\s\S]*原文[\s\S]*2か所/);
+  for (const jump of group.querySelectorAll("button")) {
+    jump.click();
+    assert.equal(document.activeElement.dataset.post, "2");
+    assert.equal(document.activeElement.closest(".brief-item").querySelector("h2").textContent, jump.textContent);
+  }
+  assert.equal(box.querySelectorAll('[data-post="2"]').length, 2);
+  assert.ok(calls.every(([kind]) => ["hc/sheet-brief", "hc/visit-carryovers"].includes(kind)));
+  await document.activeElement.onclick();
+  const saved = answer.data.digest;
+  delete answer.data.digest;
+  const back = await show({open: false});
+  assert.ok(!back.querySelector(".brief-digest"));
+  assert.equal(document.activeElement.dataset.post, "2");
+  assert.equal(document.activeElement.closest(".brief-item").querySelector("h2").textContent, "連絡・返答の確認");
+  answer.data.digest = saved;
+  const current = await show();
+  hc.actor = 2;
+  current.querySelector(".brief-digest").refreshActor();
+  assert.ok(!current.querySelector(".brief-digest"));
+  answer.data.digest[0].quote = "合成薬Aを10錠使用しました。";
+  assert.ok(!content(await show()).includes("10錠"));
+});
+
 module.exports = [
+  whenPharmacy(collected("previsit citations point to fixed rows", checkBriefDigest)),
   collected("previsit guidance comparison", checkPrevisitGuidance),
   collected("previsit check order and counts", checkPrevisitOrder),
   collected("previsit check answer is checked", checkPrevisitAnswerIsChecked),
+  collected("previsit same day carryovers", checkSameDayCarryovers),
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),
   collected("previsit check return", checkPrevisitReturn),
   collected("previsit check place ends elsewhere", checkPrevisitPlaceEndsElsewhere),
+  whenPharmacy(collected("previsit forecast is independent", checkIndependentForecast)),
+  whenPharmacy(collected("previsit current residual pages", checkPrevisitResidualPages)),
   whenPharmacy(collected("previsit check pharmacy part", checkPrevisitPharmacyPart)),
 ];

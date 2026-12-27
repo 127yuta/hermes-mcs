@@ -8,6 +8,11 @@ SETTINGS = {
         "description": "有効にすると「報告を作る」が新しい様式に替わります。保存済みの報告は引き続き閲覧・確定でき、提供を記録できます。変更後は画面を再読み込みしてください。",
         "admin_only": True, "implemented": True, "reload": True,
     },
+    "pharmacy.brief_digest.enabled": {
+        "label": "訪問前に同じ投稿の引用をまとめる", "type": "bool", "default": False, "clinical": True,
+        "description": "評価の承認後、翌日・翌々日の個人宅への訪問に向けて、このMacで同じ引用を照合します。元の一覧もそのまま読めます。",
+        "security_sensitive": True, "resident_required": True, "admin_only": True, "implemented": True,
+    },
     "pharmacy.inference.visit_conversation": {
         "label": "訪問会話の下書きを作る", "type": "bool", "default": False, "clinical": True,
         "description": "承認済みの評価と合格基準がそろうと、文字にした訪問の会話から訪問記録の下書きを作れます。",

@@ -185,3 +185,14 @@
 @media (min-width: 960px) {
   .hc-sheet > .profile-alerts.kv { grid-template-columns: repeat(auto-fit, minmax(min(24rem, 100%), 1fr)); }
 }
+
+/* The same search controls as the top bar, with the whole patient identity and date bounds visible. */
+.patient-evidence .search-top { justify-content: space-between; }
+.patient-evidence .search-toolbar { overflow-wrap: anywhere; }
+.patient-evidence .profile-row :is(input, select) { min-height: var(--size-44); font-size: var(--fs-field); }
+@container search-window (max-height: 30rem) {
+  .patient-evidence .search-toolbar { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .patient-evidence .search-top { display: flex; justify-content: flex-end; }
+  .patient-evidence .search-toolbar:first-child { display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; }
+  .patient-evidence .search-line { grid-area: auto; }
+}

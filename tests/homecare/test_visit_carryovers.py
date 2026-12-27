@@ -47,3 +47,27 @@ def test_carryover_remains_until_checked(world):
         for sql in (f"DELETE FROM {table}", f"UPDATE {table} SET actor=actor"):
             with pytest.raises(sqlite3.IntegrityError, match="append_only"):
                 db.execute(sql)
+
+
+def test_same_day_earlier_done_visit_only(world):
+    db, registry, actor, values = world
+
+    def create(**extra):
+        return visits.create(db, registry, dict(values, **extra), actor=actor)["visit_id"]
+
+    def write(op, **body):
+        return homecare_api.write(db, "visit_carryover." + op, dict(body, actor=actor), registry=registry, allowed=None)
+
+    later = create(start_time="13:00")
+    source = create(status="done", start_time="15:00", actual_start_time="09:00", actual_end_time="10:00")
+    key = write("add", visit=source, body="合成の午前の依頼")["carryover"]["carryover_id"]
+    for refused in (source, create(), create(start_time="08:59"), create(start_time="09:00"), create(start_time="09:30")):
+        with pytest.raises(homecare_records.InvalidFields):
+            write("mark", carryover=key, visit=refused, action="checked")
+    with pytest.raises(homecare_store.Conflict):
+        write("mark", carryover=key, visit=later, action="checked", expected_source_version=2)
+    write("mark", carryover=key, visit=later, action="carried", expected_source_version=1)
+    item, = homecare_api.read(db, "visit-carryovers", {"patient": values["patient_id"]}, registry=registry)["items"]
+    assert (item["state"], item["carried"], item["from_visit_status"], item["from_actual_start_time"]) == (
+        "open", 1, "done", "09:00")
+    write("mark", carryover=key, visit=later, action="checked", expected_version=2)

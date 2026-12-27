@@ -13,6 +13,7 @@ import homecare_settings
 import homecare_states
 import homecare_visits
 from homecare_document_render import document, review_digest
+import pharmacy_residuals
 import pharmacy_settings
 from homecare_store import Conflict, audit
 from mcs_util import positive
@@ -33,7 +34,7 @@ METHODS = {"hand": "手渡し", "fax": "FAX", "mail": "郵送", "electronic": "�
 TRANSITIONS = {"draft": frozenset({"confirmed"}), "confirmed": frozenset()}
 
 
-def _clean_record(values, previous=None):
+def _clean_record(db, values, previous=None):
     if not isinstance(values, dict):
         raise records.InvalidFields(["values"])
     # Editors predating the new fields send a complete old-form record. Only explicit blanks clear these fields.
@@ -55,6 +56,8 @@ def _clean_record(values, previous=None):
         row[field] = value if isinstance(value, str) else ""
     if bad:
         raise records.InvalidFields(bad)
+    if previous is not None and values.get("leftover_none"):
+        pharmacy_residuals.require_empty(db, previous["patient_id"], previous["visit_id"])
     return row
 
 
@@ -157,7 +160,7 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
     if not db.in_transaction:
         raise RuntimeError("visit record write outside transaction")
     records.require_actor(db, actor)
-    row = _clean_record(values)
+    row = _clean_record(db, values)
     visit_id, patient_id = values.get("visit_id"), values.get("patient_id")
     # The record belongs to a pharmacy visit of that very patient.
     if not positive(visit_id) or not positive(patient_id) or db.execute(
@@ -169,6 +172,8 @@ def create_tx(db, values, *, actor, expected_visit_version=None, inference_reque
     if db.execute("SELECT 1 FROM pharmacy_visit_records WHERE visit_id=?", (visit_id,)).fetchone():
         raise Conflict("version_conflict")
     leftover_none = 1 if values.get("leftover_none") else 0
+    if leftover_none:
+        pharmacy_residuals.require_empty(db, patient_id, visit_id)
     now = time.time()
     cursor = db.execute(
         "INSERT INTO pharmacy_visit_records(visit_id,patient_id,leftover_none,created_at,updated_at,"
@@ -186,7 +191,7 @@ def update_tx(db, record_id, values, *, expected_version, actor, expected_visit_
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if row["status"] != "draft":
         raise Conflict("already_confirmed")
-    cleaned = _clean_record(values, row)
+    cleaned = _clean_record(db, values, row)
     reference = _draft_reference(db, actor, row["visit_id"], inference_request)
     _write_record(db, record_id, cleaned, values)
     audit(db, actor, "visit_record.update", record_id, None, {"version": expected_version + 1, **reference})
@@ -202,6 +207,8 @@ def confirm_tx(db, registry, record_id, *, expected_version, actor, expected_vis
     row = _record_for_write(db, record_id, expected_version, expected_visit_version)
     if not homecare_states.allows(TRANSITIONS, row["status"], "confirmed"):
         raise Conflict("already_confirmed")
+    if row["leftover_none"]:
+        pharmacy_residuals.require_empty(db, row["patient_id"], row["visit_id"])
     if not (row["patient_specific"] or "").strip():
         raise records.InvalidFields(["patient_specific"])
     now = time.time()
@@ -232,7 +239,7 @@ def correct_tx(db, record_id, values, *, reason, expected_version, actor, expect
         raise Conflict("not_confirmed")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
         raise records.InvalidFields(["reason"])
-    cleaned = _clean_record(values, row)
+    cleaned = _clean_record(db, values, row)
     if not cleaned["patient_specific"].strip():
         raise records.InvalidFields(["patient_specific"])  # a confirmed record keeps what made it confirmable
     snapshot = _snapshot(row)
