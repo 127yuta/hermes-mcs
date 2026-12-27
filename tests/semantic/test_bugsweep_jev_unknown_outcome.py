@@ -1,4 +1,4 @@
-"""A sent Jev request whose outcome is unknown is never resent, and a late paid answer is kept."""
+"""Unknown outcomes use bounded retries, and a late paid answer is kept."""
 import json
 
 import pytest
@@ -59,7 +59,7 @@ def test_non_retryable_failure_class_is_never_resent(clock):
 
 @pytest.mark.parametrize("error", [bounded_http.NotSentTimeout("http worker deadline exceeded"),
                                    ConnectionRefusedError("http worker connection refused")])
-def test_provably_unsent_attempt_still_retries(clock, error):
+def test_pre_send_timeout_and_connection_refusal_still_retry(clock, error):
     sent = []
 
     def post(body, timeout):
