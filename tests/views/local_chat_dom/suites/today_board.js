@@ -531,6 +531,99 @@ async function checkNoticesBeforeContacts() {
   });
 }
 
+async function checkTodayOperatorDraft() {
+  await withBoard(async h => {
+    const {home, run, answers} = h;
+    const state = run("state"), {onSelect, onSearch} = state;
+    const doc = Object.create(document), ids = new Map();
+    doc.body = document.createElement("body");
+    doc.getElementById = id => {
+      if (!ids.has(id)) ids.set(id, document.createElement(id === "hc-actor" ? "select" : "div"));
+      return ids.get(id);
+    };
+    const operator = doc.getElementById("hc-actor");
+    const noop = () => {};
+    const stubs = {document: doc, loadSections: noop, loadScopeBar: () => true, watchScreenLinks: noop, installAccountMenu: noop,
+      installQuickCreate: noop, restoreScreenFromHash: noop, checkSnapshotGeneration: noop, startNotificationCenter: noop,
+      updateAccountMenu: noop, chatCheckEpoch: noop, reviewAction: async () => false, fail: error => {throw error;}};
+    const saved = Object.fromEntries(Object.keys(stubs).map(name => [name, sandbox[name]]));
+    const memo = document.createElement("textarea");
+    try {
+      Object.assign(sandbox, stubs);
+      Object.assign(answers, {session: () => ({homecare: true, resident: false, user: null}), "hc/meta": () => home.meta,
+        "hc/staff": () => ({items: [1, 2].map(staff_id => ({staff_id, name: "合成" + staff_id, active: true}))})});
+      home.actor = null;
+      await sandbox.initHomecare();
+      assert.equal(home.actor, null);
+      const page = await h.open(), card = page.querySelector(".hc-notices");
+      const choose = id => {operator.value = String(id); return operator.onchange();};
+      card.append(memo);
+      memo.value = "合成の連絡";
+      sandbox.trackEditor(memo, true, "連絡を記録");
+      await choose(1);
+      assert.equal(home.actor, 1);
+      assert.equal(home.page, page, "the first selection keeps the unowned memo");
+      assert.ok(sandbox.hasEditors(page));
+      await choose(2);
+      assert.equal(home.actor, 1);
+      assert.equal(String(operator.value), "1");
+      assert.ok(sandbox.hasEditors(page));
+      assert.equal(document.activeElement, memo);
+      sandbox.reviewAction = async () => true;
+      await choose(2);
+      assert.equal(home.actor, 2);
+      assert.notEqual(home.page, page);
+      assert.equal(home.page.contains(memo), false);
+    } finally {
+      sandbox.trackEditor(memo, false);
+      Object.assign(sandbox, saved);
+      Object.assign(state, {onSelect, onSearch});
+    }
+  });
+}
+
+async function checkTodayFilterDraft() {
+  await withBoard(async h => {
+    const page = await h.open(), card = page.querySelector(".hc-notices");
+    const pick = document.getElementById("followup-filter"), memo = document.createElement("textarea");
+    const review = sandbox.reviewAction;
+    card.append(memo);
+    memo.value = "合成の連絡";
+    sandbox.trackEditor(memo, true, "連絡を記録");
+    try {
+      const choose = async () => {
+        pick.value = "urgent";
+        pick.dataset.snapshotDirty = "1";
+        await pick.onchange();
+      };
+      let asked = 0;
+      sandbox.reviewAction = async () => {asked++; return false;};
+      await choose();
+      assert.equal(asked, 1);
+      assert.equal(pick.value, "");
+      assert.equal(pick.dataset.snapshotDirty, undefined);
+      assert.equal(h.home.todayKind, "");
+      assert.equal(document.activeElement, memo);
+      assert.equal(h.home.page, page);
+      assert.ok(sandbox.hasEditors(page));
+      // A notice may begin saving before the user finishes deciding.
+      sandbox.reviewAction = async () => {card.saving = true; return true;};
+      await choose();
+      assert.equal(h.home.page, page);
+      assert.ok(sandbox.hasEditors(page), "a blocked change keeps the editor protected");
+      card.saving = false;
+      sandbox.reviewAction = async () => true;
+      await choose();
+      assert.equal(h.home.todayKind, "urgent");
+      assert.notEqual(h.home.page, page);
+      assert.equal(sandbox.hasEditors(page), false);
+    } finally {
+      sandbox.reviewAction = review;
+      sandbox.trackEditor(memo, false);
+    }
+  });
+}
+
 async function checkNoticeDraft() {
   await withBoard(async h => {
     const row = id => ({notice_id: "test:" + id, patient_id: id, patient: "合成 " + id, label: "合成の連絡" + id});
@@ -579,6 +672,8 @@ async function checkNoticeDraft() {
 }
 
 module.exports = [
+  collected("today protects the previous operator's contact", checkTodayOperatorDraft),
+  collected("today queue changes keep unconfirmed input", checkTodayFilterDraft),
   collected("today notice refresh keeps another contact draft", checkNoticeDraft),
   collected("today names an open contact once", checkOpenContactsNamedOnce),
   collected("today notices before the open contacts", checkNoticesBeforeContacts),

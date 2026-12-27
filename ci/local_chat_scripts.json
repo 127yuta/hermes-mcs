@@ -965,6 +965,7 @@
     "record_forms.js": [
      "canWriteNonclinical",
      "hasEditors",
+     "leaveEditors",
      "preserveEditors",
      "restrictToActor",
      "staffLabel"
@@ -1019,6 +1020,7 @@
      "showNotice",
      "siteDateTime",
      "siteToday",
+     "todayReloadGuard",
      "visitChip"
     ],
     "collab.js": [

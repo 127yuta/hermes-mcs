@@ -1403,6 +1403,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   }
   host.prepend(staleBand());
   hcMain(host);
+  // The first operator can take over unowned input. A later change must clear the previous operator's form.
+  hc.page.reloadForActor = () => showToday({focusHeading: true});
   // Each part of the board reads on its own; none of them holds the queue back.
   const above = [visits?.read(), board?.start()];
   // Back from a waiting contact: its line takes focus once, after the lists above it can no longer push it out of view.
@@ -1451,16 +1453,20 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     focusReadingStart(holdNote);
     return true;
   };
+  // These actions also rebuild the notices and contacts, even when only the queue changes.
+  function changeQueue(container, proceed) {
+    if (!current() || !host.isConnected || holdForRecord(container)) return false;
+    if (!hasEditors(hc.page)) return proceed();
+    return leaveEditors(hc.page, proceed, {current: todayReloadGuard("today")});
+  }
   const chooseKind = (kind, focus) => {
-    if (!current() || !host.isConnected) return;
-    if (holdForRecord(controls)) {
-      filter.value = hc.todayKind || "";
-      delete filter.dataset.snapshotDirty;
-      return;
-    }
-    cancelAdoption();
-    hc.todayKind = kind;
-    return showToday(focus, header.current() ? header : undefined);
+    filter.value = hc.todayKind || "";
+    delete filter.dataset.snapshotDirty;
+    return changeQueue(controls, () => {
+      cancelAdoption();
+      hc.todayKind = kind;
+      return showToday(focus, header.current() ? header : undefined);
+    });
   };
   filter.onchange = () => chooseKind(filter.value, {focusFilter: true});
   filter.id = "followup-filter";
@@ -1581,7 +1587,7 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     if (missingRecords.has(key)) return;
     missingRecords.set(key, text);
     readWarnings.replaceChildren(readProblem([...missingRecords.values()].join(" "), null,
-      () => !holdForRecord(readWarnings) && showToday({focusQueue: true})));
+      () => changeQueue(readWarnings, () => showToday({focusQueue: true}))));
   }
 
   let cursor = null;
@@ -1808,9 +1814,11 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     remaining.textContent = cursor ? `表示中のうち ${count}件` : `巡回対象 ${count}件`;
   }
   roundStart.onclick = () => {
-    if (readingQueue() || roundStart.disabled || holdForRecord(controls)) return;
-    cancelAdoption();
-    return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"}, outside);
+    if (readingQueue() || roundStart.disabled) return;
+    return changeQueue(controls, () => {
+      cancelAdoption();
+      return showRoundScreen(pendingRound(), labels, {...actionLabels, confirmed: "確認を記録"}, outside);
+    });
   };
 
   function showOverview(data) {
@@ -1862,9 +1870,9 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
     const ready = () => active() && !pendingRecord() && range() && sameReader() && state.generation === generation &&
       !connection.newer && !hasEditors(hc.page) && !snapshotEditing();
     const problem = readProblem(stale ? "一覧が変わりました。「もう一度読み込む」で先頭から更新します。" : label, stale ? null : error, async () => {
-      if (holdForRecord(problem)) return;
       const retry = {item: resumeItem && sameReader() && sameScope() ? resumeItem : null};
-      if (!stale) return showToday({retry});
+      if (!stale) return changeQueue(problem, () => showToday({retry}));
+      if (holdForRecord(problem)) return;
       // A cursor from the older publication cannot be appended to a new one.
       // A manual retry must not start a notification check or redraw the status band on another screen.
       if (!ready()) {
