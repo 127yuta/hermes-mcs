@@ -509,6 +509,7 @@ async function checkRunResiduals() {
   const box = sandbox.visitResiduals(visit, () => true);
   document.body.append(box);
   const writes = [];
+  let reviews = 0;
   try {
     hc.actor = 1;
     sandbox.api = async (route, params) => {
@@ -518,7 +519,7 @@ async function checkRunResiduals() {
       assert.equal(params.visit, 5);
       return {items: [], check: {...visit, state: "unchecked", declared: "unchecked", version: 0}};
     };
-    sandbox.reviewAction = async () => true;
+    sandbox.reviewAction = async () => {reviews++; return true;};
     sandbox.hcPost = async (op, body, options) => {
       writes.push({op, body});
       const answer = {record: {...body.values, item_key: 9, version: (body.expected_version || 0) + 1}};
@@ -535,12 +536,21 @@ async function checkRunResiduals() {
     const submit = form => form.onsubmit({preventDefault() {}});
     await submit(first);
     assert.equal(writes.length, 0);
+    const decrease = button(first, "−");
+    for (let i = 0; i < 10; i++) decrease.click();
+    assert.equal(input.value, "", "a medicine that has not been counted must stay blank");
+    assert.equal(document.activeElement, input);
+    assert.equal(sandbox.hasEditors(first), false);
+    await submit(first);
+    assert.equal(reviews, 0);
+    assert.equal(writes.length, 0);
     button(first, "＋").click();
     assert.equal(input.value, "1");
-    button(first, "−").click();
+    decrease.click();
     assert.equal(input.value, "0");
     button(second, "＋").click();
     await Promise.all([submit(first), submit(first)]);
+    assert.equal(reviews, 1);
     assert.equal(writes.length, 1);
     assert.equal(writes[0].op, "pharmacy/residual.save");
     assert.equal(writes[0].body.values.quantity, 0);
