@@ -8,6 +8,11 @@ function documentOpener(kind) {
   const open = documentKinds[kind]?.open;
   return hc.meta?.documents?.[kind] && hc.meta.open_documents?.includes(kind) && typeof open === "function" ? open : null;
 }
+// A kind is made from a visit or for a period only when it is about one. An older server names no subjects.
+function documentFits(kind, visitId, period) {
+  const subjects = hc.meta?.document_subjects?.[kind];
+  return !subjects || ((visitId == null || subjects.includes("encounter")) && (!period || subjects.includes("period")));
+}
 const documentsEnabled = () => Object.keys(hc.meta?.documents || {}).length > 0;
 
 // The recipient as the office names it. The list carries only the numbers; names come from the organization register.
@@ -25,14 +30,15 @@ function documentRowText(row, organizations) {
 }
 
 // The kinds this operator can start here: one 「＋ …を作る」 each, with the limits the profession states.
-function documentMakers(patientId, visitId, made, onChanged) {
+// The server alone decides whether a period (its first and last day) is a valid one.
+function documentMakers(patientId, {visitId, period}, made, onChanged) {
   const box = el("div", null, "document-makers");
   for (const kind of Object.keys(hc.meta?.documents || {})) {
     const open = documentOpener(kind);
-    if (!open) continue;
+    if (!open || !documentFits(kind, visitId, period)) continue;
     if (!canDraftClinical()) return el("p", canWriteNonclinical() ?
       "下書きを作るには、常駐モードでログインしてください。" : "閲覧のみです。作成済みの文書を確認できます。", "hc-quiet");
-    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, onChanged, done: documentId => {
+    const add = adder(`＋ ${documentTitle({kind})}を作る`, () => open({patientId, visitId, ...(period ? {period} : {}), onChanged, done: documentId => {
       add.close();
       made(documentId);
     }}));
@@ -42,17 +48,19 @@ function documentMakers(patientId, visitId, made, onChanged) {
   return box.childElementCount ? box : null;
 }
 
-// The list of one patient, or of one visit when visitId is given. Opening a row draws the editor under the list;
+// The list of one patient, or only of one visit (visitId) or one period ([first day, last day]). Opening a row draws the editor under the list;
 // answers that arrive after the patient changed, or after a newer read, are dropped. A profession that shows some of the
 // same documents beside the list names them (covered), so printing them together is not offered twice, and hears what
 // was made or changed here (onChanged). Returns {node, refresh}.
-function patientDocuments(patientId, {visitId = null, read = api, covered = () => false, onChanged = null} = {}) {
+function patientDocuments(patientId, {visitId = null, period = null, read = api, covered = () => false, onChanged = null} = {}) {
   const box = el("div", null, "patient-documents");
   const status = el("p", null, "hc-quiet", {role: "status"});
   const list = el("ul", null, "document-list"), detail = el("div", null, "document-detail");
   const bundle = el("div", null, "document-bundle");
   const owner = {generation: 0}, reads = sectionRuntime(owner, "generation");
-  const empty = visitId ? "この訪問の文書はまだありません。" : "この患者の文書はまだありません。";
+  const empty = `この${visitId ? "訪問" : period ? "期間" : "患者"}の文書はまだありません。`;
+  const about = item => (visitId == null || item.visit_id === visitId) &&
+    (!period || JSON.stringify(item.period) === JSON.stringify(period));
   const pendingConfirmations = new Map();
   let shown = null, selection = 0;
   const valid = () => box.isConnected && hc.patient === patientId;
@@ -107,7 +115,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
       if (!Array.isArray(answer?.documents) || answer.documents.some(item => item.patient_id !== patientId)) {
         throw new Error("患者と文書を照合できませんでした。");
       }
-      rows = answer.documents.filter(item => visitId == null || item.visit_id === visitId);
+      rows = answer.documents.filter(about);
       organizations = register;
     } catch (error) {
       if (!current()) return;
@@ -149,7 +157,7 @@ function patientDocuments(patientId, {visitId = null, read = api, covered = () =
     return refresh(null, update?.uncertain ? update.documentId : null);
   };
   const made = documentId => {onChanged?.(); return refresh(documentId);};
-  const makers = documentMakers(patientId, visitId, made, moved);
+  const makers = documentMakers(patientId, {visitId, period}, made, moved);
   box.append(...(makers ? [makers] : []), status, bundle, list, detail);
   const ready = refresh();
   return {node: box, refresh, ready};

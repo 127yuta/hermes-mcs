@@ -131,6 +131,19 @@ def test_urgent_posts_stay_immediate_and_routine_posts_split_into_the_batch(led)
     assert json.loads(batches[0]["payload"])["message_ids"] == [101]
 
 
+def test_digest_only_never_delays_a_request_to_this_office(led):
+    _seed_thread(led)
+    _llm_extract(led, 100, {"urgency": "routine", "requests": [
+        {"kind": "request", "to": "薬剤師", "action": "合成確認"}]})
+    routine(led, 101)
+    level(led)
+    assert _dispatch(led, _intent(led), cfg=batch_cfg(), now=NOW)["dispatched"] is True
+    coverage = led.db.execute("SELECT coverage FROM notification_intent_cards").fetchone()[0]
+    assert json.loads(coverage) == [100]
+    batch, = batch_events(led)
+    assert json.loads(batch["payload"])["message_ids"] == [101]
+
+
 def test_default_off_and_all_level_do_not_batch(led):
     _seed_thread(led)
     routine(led, 100, 101)

@@ -12,6 +12,7 @@ import homecare_catalog
 import homecare_modules
 import homecare_profile_fields
 import homecare_records as records
+import homecare_retention
 import homecare_store
 import homecare_team as team
 import mcs_config
@@ -301,6 +302,91 @@ def test_inner_team_functions_check_their_input(db):
     assert team.current(db, row["patient_id"]) == []
 
 
+# --- how the office report sorts a module's visits (#1180) -------------------------------------------------------
+
+@pytest.mark.parametrize("slots, message", [
+    ({"regular_kinds": ("nursing.unknown",)}, "does not declare"),
+    ({"record_kinds": ("nursing.unknown",)}, "does not declare"),
+    ({"regular_kinds": ("nursing.visit",), "urgent_kinds": ("nursing.visit",)}, "both regular and urgent"),
+])
+def test_visit_classes_name_declared_kinds_and_never_overlap(slots, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, **slots)
+
+
+# --- shared qualifications (#1189) and declared tallies (#1187) ---------------------------------------------------
+
+def test_pharmacy_alone_offers_the_same_qualifications_as_before():
+    described = REGISTRY.describe()
+    assert described["qualifications"] == {"core.clerk": "事務", "core.other": "その他", "pharmacy.pharmacist": "薬剤師"}
+    assert described["qualification_labels"] == described["qualifications"]
+    assert REGISTRY.module("pharmacy").visit_limits == {}
+
+
+def _shared(name, **slots):
+    return homecare_modules.Module(name, "合成職種", shared_qualifications=("core.nurse",), **slots)
+
+
+def test_a_shared_qualification_is_offered_once_and_only_while_a_module_uses_it():
+    both = homecare_modules.Registry([_shared("nursing"), _shared("clinic")])
+    assert list(both.qualifications) == ["core.clerk", "core.other", "core.nurse"]
+    disabled = homecare_modules.Registry([], bundled=[_shared("nursing")])
+    assert "core.nurse" not in disabled.qualifications
+    assert disabled.describe()["qualification_labels"]["core.nurse"] == "看護師"
+
+
+def test_a_stored_visit_kind_is_named_even_when_it_cannot_be_chosen():
+    nursing = homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"})
+    disabled = homecare_modules.Registry([], bundled=[nursing])
+    assert [disabled.visit_kind_label(kind) for kind in ("nursing.visit", "core.other", "gone.visit")] == [
+        "合成の訪問", "その他の訪問", "訪問"]  # 同梱にも宣言のない種類は、内部の符号を出さない
+    assert list(disabled.describe()["visit_kinds"]) == ["core.other"]
+    assert disabled.describe()["visit_kind_labels"]["nursing.visit"] == "合成の訪問"
+    assert "visit_kind_labels" not in homecare_modules.Registry([nursing], bundled=[nursing]).describe()
+
+
+@pytest.mark.parametrize("codes", [("core.unknown",), ("core.clerk",), ("nursing.nurse",), "core.nurse"])
+def test_only_a_listed_shared_qualification_can_be_declared(codes):
+    with pytest.raises(ValueError, match="unknown shared qualification"):
+        homecare_modules.Module("nursing", "合成職種", shared_qualifications=codes)
+
+
+def test_a_module_requires_only_the_qualifications_it_employs():
+    kind = {"visit_kinds": {"clinic.visit": "合成の訪問"}}
+    for code in ("core.nurse", "nursing.aide"):  # shared but undeclared here; another module's own
+        clinic = homecare_modules.Module("clinic", "合成職種", done_requires={"clinic.visit": (code,)}, **kind)
+        with pytest.raises(ValueError, match="unknown qualification"):
+            homecare_modules.Registry([_shared("nursing", qualifications={"nursing.aide": "合成補助"}), clinic])
+    homecare_modules.Registry([_shared("clinic", done_requires={"clinic.visit": ("core.nurse", "core.clerk")}, **kind)])
+
+
+def test_two_modules_cannot_register_the_same_qualification_under_their_own_codes():
+    modules = [homecare_modules.Module(name, "合成職種", qualifications={f"{name}.nurse": "合成看護職"})
+               for name in ("nursing", "clinic")]
+    with pytest.raises(ValueError, match="same label"):
+        homecare_modules.Registry(modules)
+    with pytest.raises(ValueError, match="same label"):
+        homecare_modules.Registry(modules[:1], bundled=modules)
+
+
+@pytest.mark.parametrize("change", [{"kinds": ()}, {"kinds": "nursing.visit"}, {"label": ""}, {"unit": "hours"},
+                                    {"subject": "facility"}, {"period": "year"}, {"limit": 0}, {"limit": True}])
+def test_a_malformed_count_rule_is_refused(change):
+    with pytest.raises(ValueError, match="malformed count rule"):
+        homecare_modules.CountRule(**{"kinds": ("nursing.visit",), "label": "訪問日数", **change})
+
+
+@pytest.mark.parametrize("code,kinds,rules,message", [
+    ("clinic.days", ("nursing.visit",), {}, "outside its namespace"),
+    ("nursing.a.b", ("nursing.visit",), {}, "malformed visit limit"),
+    ("nursing.days", ("core.other",), {"nursing_days": "合成"}, "does not declare"),
+    ("nursing.days", ("nursing.visit",), {}, "check_rules label")])
+def test_a_visit_limit_names_its_own_kinds_and_a_labelled_finding(code, kinds, rules, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", visit_kinds={"nursing.visit": "合成の訪問"}, check_rules=rules,
+                                visit_limits={code: homecare_modules.CountRule(kinds, "訪問日数", limit=3)})
+
+
 # --- core screen text and names do not name a profession (#620) ---------------------------------------------------
 
 _PROFESSION = re.compile(r"薬剤師|薬局")
@@ -315,8 +401,8 @@ def test_opening_settings_must_belong_to_the_module_and_be_boolean():
             replace(module, document_open_settings={kind: key})
 
 
-PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed", "coverage_overlap",
-                   "source_merged", "episode_exists", "invalid_visit_kind", "visit_not_planned",
+PHARMACY_ERRORS = ("prescription_voided", "not_voided", "pharmacist_required", "copy_not_allowed",
+                   "source_merged", "episode_exists", "invalid_visit_kind",
                    "billing_on_hold", "visit_settled", "bad_transition", "episode_closed",
                    "supply_adjustment_exists", "already_cancelled", "visit_not_done", "drug_already_linked",
                    "order_exists", "audit_incomplete", "same_person_audit", "cause_already_linked",
@@ -346,7 +432,7 @@ def test_the_pharmacy_error_codes_reach_the_browser_unchanged_from_the_modules_d
 
 def test_core_screen_text_and_names_do_not_name_a_profession():
     script = "".join((ROOT / "mcs/views/local_chat" / name).read_text(encoding="utf-8")
-                     for name in ("homecare.js", "patient_sheet.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
+                     for name in ("homecare.js", "link_intake.js", "patient_tags.js", "patient_sheet.js", "patient_coverages.js", "patient_register.js", "resident_session.js", "schedule.js", "record_forms.js", "clinical.js", "patient_profile.js", "visit_memos.js", "visit_audio.js", "visit_transcript.js", "series.js", "absences.js", "coordination.js", "relationships.js", "patient_files.js", "patient_workflows.js", "contacts.js", "received_documents.js", "communications.js", "state_actions.js", "month_calendar.js", "visit_companions.js", "patient_visits.js", "visit_run.js", "facility_residents.js", "facility_sheet.js", "facilities.js", "round_planner.js", "office_screens.js", "staff.js", "urgent.js", "suggestions.js", "schedule_checks.js", "office_status.js", "office_calendar.js", "document_adaptations.js", "monthly_outputs.js", "recipient_output.js", "statistics.js", "meetings.js", "notifications.js", "collab.js", "collab_composer.js", "collab_feed.js", "chat_patient.js", "chat.js"))
     strings = re.findall(r'"((?:[^"\\\n]|\\.)*)"', script)
     assert [text for text in strings if _PROFESSION.search(text)] == []
     assert not _PROFESSION.search(str(homecare_profile_fields.PAGES))
@@ -356,3 +442,52 @@ def test_core_screen_text_and_names_do_not_name_a_profession():
     tables = [name for sql in homecare_modules.CORE.migrations.glob("*.sql")
               for name in re.findall(r"CREATE TABLE (?:IF NOT EXISTS )?(\w+)", sql.read_text(encoding="utf-8"))]
     assert tables and [name for name in tables if "pharm" in name] == []
+
+
+# --- how long records are kept (#1191) ----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("completed_on,years,until", [
+    ("2024-12-20", 2, "2026-12-20"),
+    ("2024-12-31", 5, "2029-12-31"),
+    ("2024-02-29", 2, "2026-02-28"),  # no February 29 two years later
+    ("2024-02-29", 4, "2028-02-29"),
+    ("2023-02-28", 1, "2024-02-28"),  # not moved to the 29th
+    ("9999-12-31", 2, "9999-12-31"),
+])
+def test_a_keeping_period_ends_on_the_same_date_years_later(completed_on, years, until):
+    assert homecare_retention.retention_until(completed_on, years) == until
+
+
+YEARS = {"label": "合成の保存期間（年）", "type": "int", "default": None, "nullable": True, "min": 1, "max": 100}
+
+
+def _keeping(name="nursing", completed_on=lambda db, patient_ids: [], **changes):
+    key = f"{name}.keep_years"
+    return homecare_modules.Module(name, name, settings={key: {**YEARS, **changes}}, record_retention={
+        f"{name}.record": homecare_modules.RecordRetention("合成の記録", key, completed_on)})
+
+
+@pytest.mark.parametrize("change", [{"type": "bool"}, {"nullable": False}, {"min": 0}, {"max": 101}, {"min": None}])
+def test_a_keeping_period_is_a_setting_in_years_that_may_be_unset(change):
+    assert _keeping().record_retention
+    with pytest.raises(ValueError, match="1 to 100 years"):
+        _keeping(**change)
+
+
+@pytest.mark.parametrize("kind,label,setting,reader,message", [
+    ("pharmacy.record", "合成", "nursing.keep_years", list, "namespace"),
+    ("nursing.record", "合成", "core.tasks.default_due_days", list, "1 to 100 years"),
+    ("nursing.record", "", "nursing.keep_years", list, "malformed"),
+    ("nursing.record", "合成", "nursing.keep_years", None, "malformed"),
+])
+def test_a_record_retention_names_its_own_record_setting_and_reader(kind, label, setting, reader, message):
+    with pytest.raises(ValueError, match=message):
+        homecare_modules.Module("nursing", "合成職種", settings={"nursing.keep_years": YEARS}, record_retention={
+            kind: homecare_modules.RecordRetention(label, setting, reader)})
+
+
+def test_pharmacy_alone_declares_no_keeping_period(db):
+    actor = first_staff(db)["staff_id"]
+    row = patient(db, actor)
+    assert "record_retention" not in REGISTRY.describe()
+    assert homecare_api.read(db, "record-retention", {"patient": str(row["patient_id"])}, registry=REGISTRY) == {"items": []}

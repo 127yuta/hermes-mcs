@@ -383,6 +383,7 @@ function recordCorrections(record) {
 function pharmacyConfirmation(record, reload) {
   const ready = !!record.patient_specific.trim();
   const view = el("div", null, "note-confirm", pharmacyRecordContents(record));
+  if (!canChange("pharmacy.visit_record", record.status, "confirmed")) return view;
   if (!canConfirmClinical()) {
     view.append(el("p", "訪問記録の確定は、薬剤師が常駐モードでログインして行います。", "hc-quiet"));
     return view;

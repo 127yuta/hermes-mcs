@@ -6,9 +6,11 @@ from homecare_records import record_id
 import local_chat_access
 import local_chat_homecare
 import mcs_requests
+import notify_levels
 import patient_channels
 import request_build
-from mcs_util import payload_hash, positive, valid_hash
+from mcs_util import canonical, payload_hash, positive, valid_hash
+from operation_contract import NOTIFY_LEVEL_BATCH_MAX
 
 CREATE_KEYS = frozenset({"action", "project_id", "source_message_id", "title", "assignee", "due_date", "reason",
                          "loop_artifact_id", "loop_match_confirmed"})
@@ -265,8 +267,10 @@ def preview(handler, body):
 
 # Commands the task, notify-level and off-MCS confirms enqueue. A notification's reasoned dismissal or error
 # report has its own confirm (local_chat_notifications.feedback_confirm), bound to its preview notification.
-CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside", "ops.patient_notify_level_set")
+CONFIRM_CMDS = ("request.create", "request.update", "ops.handled_outside", "ops.patient_notify_level_set",
+                "ops.patient_notify_level_batch")
 NOTIFY_LEVEL_KEYS = frozenset({"project_id", "level", "reason", "review_after_days", "command_id"})
+NOTIFY_LEVEL_BATCH_KEYS = NOTIFY_LEVEL_KEYS - {"project_id"} | {"project_ids"}
 
 
 def _notify_level_payload(handler, view, body):
@@ -280,7 +284,12 @@ def _notify_level_payload(handler, view, body):
                           (body["project_id"],)).fetchone()
     if row is None:
         raise ValueError("project_not_found")
-    payload = request_build.command_base(staff_actor(handler), body, body["project_id"], "ops.patient_notify_level_set")
+    return _with_level(request_build.command_base(
+        staff_actor(handler), body, body["project_id"], "ops.patient_notify_level_set"), body)
+
+
+def _with_level(payload, body):
+    """Add the level, its reason and review date to one command, then validate it like the runner will."""
     payload["level"] = body.get("level")
     payload["reason"] = body["reason"]
     if "review_after_days" in body and body["review_after_days"] is not None:
@@ -291,27 +300,73 @@ def _notify_level_payload(handler, view, body):
     return payload
 
 
+def _notify_level_batch(handler, view, body):
+    """The command that changes many rooms, and what the confirmation must show for each of them."""
+    if not isinstance(body, dict) or not set(body) <= NOTIFY_LEVEL_BATCH_KEYS:
+        raise ValueError("bad_request")
+    ids = body.get("project_ids")
+    if not isinstance(ids, list) or not 0 < len(ids) <= NOTIFY_LEVEL_BATCH_MAX or not all(map(positive, ids)) \
+            or len(set(ids)) != len(ids):
+        raise ValueError("bad_project_ids")
+    error = next(filter(None, (project_error(handler.server, project) for project in ids)), None) \
+        or request_build.reason_error(body)
+    if error is not None:
+        raise ValueError(error)
+    marks = ",".join("?" for _ in ids)
+    names = dict(view.db.execute(f"SELECT project_id,patient_name FROM patients WHERE project_id IN ({marks})",
+                                 ids).fetchall())
+    if len(names) != len(ids):
+        raise ValueError("project_not_found")
+    current = notify_levels.current_changes(view.db, ids)
+    payload = request_build.command_base(staff_actor(handler), body, ids[0], "ops.patient_notify_level_batch")
+    payload["entries"] = [{"project_id": project, "expected_change_id": current.get(project, (0,))[0]}
+                          for project in ids]
+    _with_level(payload, body)
+    if len(canonical(payload)) > mcs_requests.MAX_COMMAND_BYTES:
+        raise ValueError("command_too_large")
+    return payload, [{"project_id": project, "patient_name": names[project],
+                      "notify_level": current[project][1] if project in current else None} for project in ids]
+
+
+def _projects(payload):
+    """Every room one confirmed command touches."""
+    return [entry["project_id"] for entry in payload["entries"]] if "entries" in payload else [payload.get("project_id")]
+
+
 def notify_level_preview(handler, body):
     """Build and audit a preview for changing one authorized patient's notification level."""
+    _preview_level(handler, body, "patient_notify_level_set", "notify_level_preview",
+                   lambda view: (_notify_level_payload(handler, view, body), None))
+
+
+def notify_level_batch_preview(handler, body):
+    """Build and audit a preview for changing the notification level of many authorized rooms at once."""
+    _preview_level(handler, body, "patient_notify_level_batch", "notify_level_batch_preview",
+                   lambda view: _notify_level_batch(handler, view, body))
+
+
+def _preview_level(handler, body, operation, kind, build):
     denied = _gate(handler, write=True)
     if denied:
         handler._send(denied)
         return
     try:
         with handler._view() as view:
-            payload = _notify_level_payload(handler, view, body)
+            payload, rooms = build(view)
     except ValueError as exc:
         handler._error(400, fixed_code(exc))
         return
     except (OSError, sqlite3.Error):
         handler._error(503, "snapshot_unavailable")
         return
-    if not handler._audit("view", "notify_level_preview", project_id=payload["project_id"],
-                          patients=[payload["project_id"]], outcome="ok"):
+    projects = _projects(payload)
+    if not handler._audit("view", kind, project_id=projects[0] if len(projects) == 1 else None,
+                          patients=projects, outcome="ok"):
         handler._error(503, "access_log_unavailable")
         return
-    handler._json(200, {"operation": "patient_notify_level_set", "phase": "preview",
-                        "payload": payload, "payload_hash": payload_hash(payload)})
+    handler._json(200, {"operation": operation, "phase": "preview",
+                        "payload": payload, "payload_hash": payload_hash(payload),
+                        **({"rooms": rooms} if rooms is not None else {})})
 
 
 def _state_error(payload, view):
@@ -320,6 +375,16 @@ def _state_error(payload, view):
     if payload["cmd"] == "ops.patient_notify_level_set":
         row = view.db.execute("SELECT 1 FROM patients WHERE project_id=?", (payload["project_id"],)).fetchone()
         return None if row else "project_not_found"
+    if payload["cmd"] == "ops.patient_notify_level_batch":
+        # A room missing from this snapshot, or one whose level moved since the preview, stops the whole batch.
+        ids = _projects(payload)
+        marks = ",".join("?" for _ in ids)
+        if view.db.execute(f"SELECT count(*) FROM patients WHERE project_id IN ({marks})", ids).fetchone()[0] != len(ids):
+            return "project_not_found"
+        current = notify_levels.current_changes(view.db, ids)
+        moved = any(current.get(entry["project_id"], (0,))[0] != entry["expected_change_id"]
+                    for entry in payload["entries"])
+        return "notify_level_changed" if moved else None
     return request_build.verify_request_state(payload, view, payload["project_id"])
 
 
@@ -331,7 +396,7 @@ def confirmation_error(handler, body, commands=CONFIRM_CMDS):
     payload = body["payload"]
     if mcs_requests.validate(payload):
         return "invalid_command"
-    return project_error(handler.server, payload.get("project_id"))
+    return next(filter(None, (project_error(handler.server, project) for project in _projects(payload))), None)
 
 
 def confirm(handler, body):
@@ -345,7 +410,7 @@ def confirm(handler, body):
         return
     payload = body["payload"]
     operation = ("handled_outside" if payload["cmd"] == "ops.handled_outside"
-                 else "patient_notify_level_set" if payload["cmd"] == "ops.patient_notify_level_set"
+                 else payload["cmd"].removeprefix("ops.") if payload["cmd"].startswith("ops.patient_notify_level_")
                  else "request")
     enqueue_confirmed(handler, payload, _state_error, operation)
 
@@ -363,14 +428,15 @@ def enqueue_confirmed(handler, payload, state_error, operation):
         return
     # The operation is first a fact in the access log; an operation that cannot be
     # recorded is never enqueued.  No title, reason or body — kind and project only.
-    project = payload.get("project_id")
-    if not handler._audit("command", payload["cmd"], project_id=project, outcome="submit"):
+    projects = _projects(payload)
+    room = {"project_id": projects[0]} if len(projects) == 1 else {"project_id": None, "patients": projects}
+    if not handler._audit("command", payload["cmd"], **room, outcome="submit"):
         handler._error(503, "access_log_unavailable")
         return
     try:
         receipt = mcs_requests.enqueue(payload, str(handler.server.command_inbox))
     except (OSError, ValueError):
-        handler._audit("command", payload["cmd"], project_id=project, outcome="enqueue_failed")
+        handler._audit("command", payload["cmd"], **room, outcome="enqueue_failed")
         handler._error(503, "enqueue_failed")
         return
     handler._json(200, {"operation": operation, "phase": "confirm", "receipt": receipt})

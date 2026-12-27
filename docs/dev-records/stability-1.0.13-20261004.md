@@ -10,7 +10,7 @@
   v1.0.12はGitHub Release公開済み。fb099eeのci・Japanese release notesもsuccess。
 - 追跡550ファイル: Python318、shell8、Markdown93。
   mcs72、adapters36、tests176、docs107、deployment20、openwiki24などを全件メタデータで分類。
-- [直前の全体レビュー](refactor-1.0.12-20261004.md)の最終ソースと同じHEAD。
+- [直前の全体レビュー](https://github.com/127yuta/hermes-mcs/blob/739aa7d36de72d5bdf5cdaa30d01fa6c35b59a0f/docs/dev-records/refactor-1.0.12-20261004.md)の最終ソースと同じHEAD。
   runtimeソース差分がないことを確認し、同一領域の既存証拠を再利用。
   source/testを今回全行読み直したという意味ではない。
 - fresh確認は共有取得/job、rule urgency、緊急度表示/通知、送信journal/restore、
@@ -99,7 +99,7 @@ ci/mine_gatesが採掘するincident記録、合成gallery、生成wikiは保持
 削除対象は`docs/dev-records/handoff-1.0.11-claude-20261003.md`の1件、5497 bytes。
 完了済み統合作業の一時引継ぎで、現行README/docs/openwiki/tests/ciのbacklinkと
 incident IDはない。統合結果・受入・未検証事項は
-[merge記録](merge-1.0.11-20261003.md)、
+[merge記録](https://github.com/127yuta/hermes-mcs/blob/739aa7d36de72d5bdf5cdaa30d01fa6c35b59a0f/docs/dev-records/merge-1.0.11-20261003.md)、
 [1.0.11受入](../releases/v1.0.11/ACCEPTANCE_1.0.11.md)、
 [1.0.12受入](../releases/v1.0.12/ACCEPTANCE_1.0.12.md)と現計画へ引き継ぐ。
 Gitの`fb099ee:docs/dev-records/handoff-1.0.11-claude-20261003.md`で復旧可能。

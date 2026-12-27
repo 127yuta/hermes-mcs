@@ -826,12 +826,12 @@ def test_the_preview_pairs_a_brand_change_as_the_saved_comparison_does(ledger, m
 # ---- 4.2: 監査の呼び名 ----
 
 def test_the_audit_names_of_the_prescription_series():
-    assert homecare_history.kind_label("pharmacy.prescription.create") == "処方の登録"
-    assert homecare_history.kind_label("pharmacy.prescription.void") == "処方の取消し"
-    assert homecare_history.kind_label("pharmacy.prescription.confirm-periods") == "服用期間の確定"
-    assert homecare_history.kind_label("pharmacy.adopted-drug.add") == "採用薬の追加"
-    assert homecare_history.kind_label("pharmacy.usage-preset.reorder") == "用法の候補の並べ替え"
-    assert homecare_history.kind_label("pharmacy.source.merge") == "薬局の記録の統合"
+    assert homecare_history.kind_label("pharmacy.prescription.create", REGISTRY) == "処方の登録"
+    assert homecare_history.kind_label("pharmacy.prescription.void", REGISTRY) == "処方の取消し"
+    assert homecare_history.kind_label("pharmacy.prescription.confirm-periods", REGISTRY) == "服用期間の確定"
+    assert homecare_history.kind_label("pharmacy.adopted-drug.add", REGISTRY) == "採用薬の追加"
+    assert homecare_history.kind_label("pharmacy.usage-preset.reorder", REGISTRY) == "用法の候補の並べ替え"
+    assert homecare_history.kind_label("pharmacy.source.merge", REGISTRY) == "薬局の記録の統合"
 
 
 @pytest.mark.parametrize("section,field,value", [

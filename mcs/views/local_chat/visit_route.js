@@ -20,7 +20,10 @@ const ROUTE_REASON = {
   previous_stop: ["前の訪問が入らないため、時刻を計算していません", "前の訪問を直してから再計算してください。"],
   missing_return: ["帰りの移動時間を計算できません", "事業所へ戻る分数を入れ直してください。"],
   started: ["開始時刻を過ぎています", "予定はそのまま残ります。"],
+  in_progress: ["進行の記録がある訪問です", "予定はそのまま残ります。"],
+  progress_untimed: ["進行の記録がありますが、開始時刻が決まっていません", "訪問予定で開始時刻を入れてください。"],
   round_time: ["巡回の開始時刻が決まっていません", "訪問予定で巡回の開始時刻を設定してください。"],
+  companion_time: ["同行の職員がいますが、開始時刻が決まっていません", "同行の職員の予定も確かめて、訪問予定で開始時刻を入れてください。"],
   manual_destination: ["訪問先を自動で決めない用件です", "訪問先を確認し、この案とは別に時間を確保してください。"]
 };
 const ROUTE_PLACE_REASONS = new Set(["missing_address", "missing", "stale", "unconnected", "unreachable"]);
@@ -135,6 +138,7 @@ function routeStop(stop, choose, number) {
     const parts = [`訪問 ${travelLabel(stop.service_seconds)}${stop.estimated ? "（目安を含む）" : ""}`, "終了 " + stop.finish];
     if (stop.walk_seconds) parts.unshift("片道徒歩 " + travelLabel(stop.walk_seconds));
     if (stop.wait_seconds) parts.unshift("待機 " + travelLabel(stop.wait_seconds));
+    if (stop.minutes_review) parts.push("同じ患者の用件が複数（訪問時間を確認）");
     if (stop.buffer_seconds) parts.push("予備 " + travelLabel(stop.buffer_seconds));
     const travel = "移動 " + travelLabel(stop.travel_seconds);
     row.append(el("details", null, "route-journey",
@@ -504,13 +508,15 @@ async function openMapSettings() {
   box?.closest(".card")?.scrollIntoView?.({block: "start"});
 }
 const routeReady = data => data.state === "ready" && Boolean(data.origin);
+// A place where every visit is only gone along on is drawn on the map, but a route never stops there.
+const routeStopsAt = item => !item.joined || item.joined < item.visits;
 function routeSetup(data) {
-  const pending = data.items.filter(item => !item.position).length;
+  const stops = data.items.filter(routeStopsAt), pending = stops.filter(item => !item.position).length;
   if (["legacy", "invalid_region"].includes(data.state)) {
     return el("p", "管理者に、起動時に指定した地図の設定を確認するよう依頼してください。", "hc-quiet");
   }
   const steps = [["薬局の位置を登録", data.origin], ["薬局周辺の地図を取得", data.state === "ready"],
-    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), data.items.length && !pending]];
+    ["訪問先の位置を確認" + (pending ? `（残り${pending}か所）` : ""), stops.length && !pending]];
   return el("div", null, "route-setup", el("p", "道路で試算するには、次の順に準備してください。"),
     el("ol", null, "", steps.map(([label, done]) => el("li", null, "", el("span", label), done ? chip("済み", "done") : chip("未完了", "warn")))),
     el("p", "準備が終わる前でも、位置を確認した訪問先は「移動時間を手入力」で試算できます。", "hc-quiet"),
@@ -564,7 +570,7 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
       button.dataset.key = item.key;
       button.setAttribute("aria-pressed", String(selected === item.key));
       button.append(el("b", placeName(item, index)), el("span", [item.facility ? item.people + "人" : "",
-        item.next_time, item.visits + "件", item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
+        item.next_time, item.visits + "件" + (item.joined ? `（同行${item.joined}件）` : ""), item.absent ? `不在${item.absent}人` : ""].filter(Boolean).join(" ・ ")),
         el("small", PLACE_STATE[item.status], item.position ? "confirmed" : "pending"));
       list.append(button); count++;
     }
@@ -573,7 +579,8 @@ function visitPlaces({query, snapshot, opened, reset, loaded}) {
   filter.onchange = renderList;
   // A place without an address waits for the ledger, so it is counted above but not opened here.
   function nextPlace() {
-    const items = overview.items, open = items.filter(item => !item.position && item.status !== "missing_address");
+    const items = overview.items;
+    const open = items.filter(item => routeStopsAt(item) && !item.position && item.status !== "missing_address");
     if (!open.length) return null;
     return mapAction(`次の未確認へ（残り${open.length}か所）`, () => {
       const at = items.findIndex(item => item.key === visited);
@@ -742,12 +749,12 @@ function routeCard(date) {
     const same = sameScreen();
     return () => same() && !document.hidden && !recovery;
   };
-  const suggests = typeof pharmacyRouteSuggestions === "function" && !!hc.meta.visit_kinds?.["pharmacy.home_visit"];
+  const routeSuggestions = hc.meta.modules?.map(module => hc.modules[module.name]?.routeSuggestions).find(Boolean);
   const places = visitPlaces({query: () => ({date, staff, population: population.value, ...patientFilter()}),
     snapshot, opened: () => panel.open, reset: clear, loaded: (data, keep) => trial.use(data, keep)});
   const trial = routeTrial({date, person: () => staff, refusal, snapshot, places, reset: clear,
     // The next screen plans from today on, and only for a pharmacist. It must not quietly switch to someone else.
-    onward: () => suggests && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
+    onward: () => routeSuggestions && date >= siteToday() && routePharmacists().some(p => p.staff_id === staff) ?
       mapAction("この担当と日付で自動提案を開く", () => propose.onclick()) : null});
   const reload = mapAction("更新", () => {notice.textContent = ""; return places.refresh();});
   const normal = el("div", null, "route-standard",
@@ -764,7 +771,7 @@ function routeCard(date) {
       const shown = places.overview(), roads = shown ? routeReady(shown) : true;
       clear();
       switchView(true);
-      proposal = pharmacyRouteSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
+      proposal = routeSuggestions(suggestions, {date, staff, roads, current: snapshot(), requireReadBack,
         restarted: () => {notice.textContent = "";}});
     });
   });
@@ -804,7 +811,7 @@ function routeCard(date) {
   switchView(false);
   const content = el("div"), notice = el("p", null, "route-resume", {role: "status"});
   panel.append(summary, notice, content);
-  if (suggests) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
+  if (routeSuggestions) content.append(el("div", null, "map-buttons route-tabs", {role: "group", "aria-label": "ルートの操作"}, browse, propose));
   content.append(normal, suggestions);
   card.append(panel);
   function showStaff() {

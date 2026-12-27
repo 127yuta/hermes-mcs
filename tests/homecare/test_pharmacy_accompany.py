@@ -19,7 +19,7 @@ def test_accompany_creates_joint_visit(world):
     import pharmacy_api
     db, actor, pid = world
     with homecare_store.transaction(db):
-        row = external.create_tx(db, {"patient_id": pid, "kind": "house_call", "rule": "weekly", "weekday": 3,
+        row = external.create_tx(db, REGISTRY, {"patient_id": pid, "kind": "house_call", "rule": "weekly", "weekday": 3,
                                       "start_date": "2026-01-08", "start_time": "14:00"}, actor=actor)
     result = pharmacy_api.write(db, "external-visit.accompany",
                               {"id": row["external_id"], "date": "2026-01-08", "staff_id": actor},
@@ -43,7 +43,7 @@ def test_accompany_only_adds_the_reviewed_visit_on_a_day_in_the_rule(world):
     import pharmacy_api
     db, actor, pid = world
     with homecare_store.transaction(db):
-        row = external.create_tx(db, {"patient_id": pid, "kind": "house_call", "rule": "weekly", "weekday": 3,
+        row = external.create_tx(db, REGISTRY, {"patient_id": pid, "kind": "house_call", "rule": "weekly", "weekday": 3,
                                       "start_date": "2026-01-07", "start_time": "14:00"}, actor=actor)
     day = "2026-01-08"
     review = external.preview(db, row, pid, day=day)
@@ -64,7 +64,7 @@ def test_accompany_only_adds_the_reviewed_visit_on_a_day_in_the_rule(world):
     second = external.preview(db, row, pid, day=day)["days"][0]
     assert second["existing"] == 1
     with homecare_store.transaction(db):
-        external.update_tx(db, row["external_id"], {"start_time": "14:30"}, expected_version=row["version"], actor=actor)
+        external.update_tx(db, REGISTRY, row["external_id"], {"start_time": "14:30"}, expected_version=row["version"], actor=actor)
     with pytest.raises(homecare_store.Conflict, match="version_conflict"):
         add(expected_day=second)
     assert db.execute("SELECT start_time FROM visits").fetchall()[0][0] == "14:00"

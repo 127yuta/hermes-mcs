@@ -98,16 +98,3 @@ def patient_points(db, *, patient_id=None, active_only=False, day=None, parking=
 def patient_point(db, patient_id, *, day=None):
     """Resolve the address in the same snapshot as the saved point."""
     return next((point for _, point, _ in patient_points(db, patient_id=patient_id, day=day, parking=day is not None)), None)
-
-
-def saved_points(db, addresses):
-    """Read matching locations only for the selected patients, bounded for large facility rounds."""
-    ids = list(addresses)
-    for start in range(0, len(ids), 500):
-        batch = ids[start:start + 500]
-        for row in db.execute("SELECT patient_id,address_sha256,lon,lat,located_at FROM patient_locations "
-                              f"WHERE patient_id IN ({','.join('?' * len(batch))})", batch):
-            patient_id = row["patient_id"]
-            point = cached_point(addresses[patient_id], row)
-            if point is not None:
-                yield patient_id, point, row["located_at"]

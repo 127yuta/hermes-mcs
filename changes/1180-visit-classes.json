@@ -1,0 +1,18 @@
+{
+  "category": "changed",
+  "title": "定期・緊急・記録対象の訪問を職種ごとの宣言で数えるように変更",
+  "summary": "事業所レポートと台帳の統計は、定期・緊急・訪問記録の対象を職種ごとの宣言で数えます。薬局だけを使う環境では、表示も数字も変わりません。別の職種を足しても、その訪問で薬局の「記録なし」は増えません。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "訪問ルートの自動提案は、薬局の機能が有効なときに表示する。薬局だけを使う環境の表示は変わらない。",
+    "処方の未着などのお知らせ3種類と、次回処方などの見込み日3種類の名前を先に登録した。お知らせの行や日付はまだ増えない。",
+    "画面へ渡す設定情報に、文書の種別ごとの対象（document_subjects）を加えた。"
+  ],
+  "refs": [
+    "mcs/views/office_report_homecare.py",
+    "mcs/homecare/core/homecare_stats.py",
+    "mcs/homecare/core/homecare_modules.py",
+    "mcs/homecare/pharmacy/pharmacy_module.py",
+    "mcs/views/local_chat/visit_route.js"
+  ]
+}

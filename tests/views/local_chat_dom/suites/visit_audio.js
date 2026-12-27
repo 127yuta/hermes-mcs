@@ -4,7 +4,7 @@
 // closes it, tells the Mac why, and says in the band fixed to the screen what reached the board. A piece without an
 // answer is sent again, holding at most 10 seconds. The consent form preselects nothing a person did not choose.
 const vm = require("node:vm"), assert = require("node:assert/strict");
-const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, runTimers} = require("../runtime");
+const {document, listeners, sandbox, content, find, findAll, button, pharmacyLoaded, settle, runTimers, withoutTags} = require("../runtime");
 const {collected} = require("../registry");
 const {visitParts} = require("./visit_parts");
 
@@ -523,7 +523,7 @@ async function checkRunStopsBeforeReturningToAnOpenRow() {
       assert.deepEqual(reads.splice(0).filter(([path]) => path !== "hc/audio-status"), statements);
     };
     let clip, clipSignal;
-    sandbox.api = async (path, query, options) => {
+    sandbox.api = withoutTags(async (path, query, options) => {
       reads.push([path, {...query}]);
       if (path === "hc/audio-status") return status();
       if (path === "hc/transcript") return {recordings: [{audio_id: 5, version: 2, state: "ready",
@@ -535,7 +535,7 @@ async function checkRunStopsBeforeReturningToAnOpenRow() {
         return new Promise(resolve => {clip = resolve;});
       }
       throw new Error(`unexpected ${path}`);
-    };
+    });
     const voice = saved.parts.keep(sandbox.visitVoice(VISIT, PATIENT));
     const start = run("visitRunButton")(VISIT, () => {}, PATIENT);
     host.append(start, voice);

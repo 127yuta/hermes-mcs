@@ -10,6 +10,7 @@ from dataclasses import replace
 
 import homecare_auth
 import homecare_document_context as context
+import homecare_document_feedback as feedback
 import homecare_document_pipeline as pipeline
 import homecare_documents as documents
 import homecare_records as records
@@ -84,7 +85,7 @@ def _require_complete(registry, schema, row, values):
 
 
 def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, actor, allowed=None, today=None):
-    """下書きを確定し、確定版を1行足す。同じ確定の再送は、何も書かずに今の文書を返す。"""
+    """下書きを確定し、確定版と候補の扱いの記録を足す。同じ確定の再送は、何も書かずに今の文書を返す。"""
     row, schema = documents.operable(db, registry, document_id, actor=actor, allowed=allowed)
     _require_confirmer(db, schema, row, actor)
     if _is_resent(documents.latest_row(db, row), expected_version, expected_digest, actor):
@@ -107,6 +108,8 @@ def confirm_tx(db, registry, document_id, *, expected_version, expected_digest, 
                "binding_json,digest,draft_version,reason,confirmed_by,confirmed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                (document_id, number, row["schema_version"], row["draft_json"], canonical(header).decode("utf-8"),
                 row["binding_json"], digest, row["version"], row["correction_reason"], actor, now))
+    feedback.record_tx(db, registry, schema, row, number, values, actor=actor, now=now,
+                       retention=pipeline.SESSION_RETENTION)
     _update(db, row, now, status="confirmed", draft_json=None, binding_json=None, correction_reason="",
             confirmed_version=number)
     audit(db, actor, "document.confirm", document_id,

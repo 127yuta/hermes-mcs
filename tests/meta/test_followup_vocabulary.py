@@ -50,8 +50,12 @@ def test_spec_vocabulary_tables_match_python_constants():
 
     文言を変えるときは文書と Python 定数を同じ PR で変える規則の機械検査。
     """
-    from local_chat_vocabulary import ACQUISITION_STATES, FOLLOWUP_KINDS, FOLLOWUP_STATES
+    from local_chat_vocabulary import (ACQUISITION_STATES, FOLLOWUP_KINDS, FOLLOWUP_STATES, ITEM_STATES,
+                                       STATE_ITEMS, STATE_SOURCES)
 
     assert _spec_pairs("確認項目の種類") == FOLLOWUP_KINDS
     assert _spec_pairs("人の確認状態") == FOLLOWUP_STATES
     assert _spec_pairs("取得・判定の状態") == ACQUISITION_STATES
+    assert _spec_pairs("患者の状態の項目") == STATE_ITEMS
+    assert _spec_pairs("患者の状態の語") == ITEM_STATES
+    assert _spec_pairs("患者の状態の伝え方") == STATE_SOURCES

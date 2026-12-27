@@ -117,7 +117,7 @@ VISIT_PURPOSE = ContentReader("pharmacy.visit_purpose", _visit_purpose)
 SELECTION = ContentReader("pharmacy.visit_report_selection", lambda db, visit_id: _selection(db, visit_id))
 VISIT_RECORD = EvidenceSource("pharmacy.visit_record", "pharmacy_visit_records", "record_id", "patient_id",
                               status="status")
-COVERAGE = EvidenceSource("pharmacy.coverage", "pharmacy_patient_coverages", "coverage_id", "patient_id")
+COVERAGE = EvidenceSource("pharmacy.coverage", "patient_coverages", "coverage_id", "patient_id")
 
 # 訪問記録の欄のうち、報告書へそのまま写すもの（書面の並び）。上限は記録の列の上限。
 RECORD_ITEMS = ("consultation", "leftover", "leftover_adjustment", "adherence", "storage", "support",
