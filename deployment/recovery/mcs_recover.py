@@ -70,8 +70,7 @@ class _PinnedSourceLoader(importlib.abc.SourceLoader):
         return importlib.util.decode_source(self.raw)
 
 
-def _load_support():
-    root = os.path.dirname(os.path.abspath(__file__))
+def _verified_support(root):
     generation = hashlib.sha256(json.dumps(SUPPORT_FILES, sort_keys=True,
         separators=(",", ":")).encode("ascii")).hexdigest()
     bundled = os.path.join(root, "runtime-" + generation)
@@ -99,6 +98,11 @@ def _load_support():
         if len(raw) > 262144 or hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError("recovery_support_generation_mismatch")
         verified[filename] = (path, raw)
+    return bundled, folder, order, verified
+
+
+def _load_support():
+    bundled, folder, order, verified = _verified_support(os.path.dirname(os.path.abspath(__file__)))
     namespace = "_mcs_recovery_" + uuid.uuid4().hex
     while namespace in sys.modules:
         namespace = "_mcs_recovery_" + uuid.uuid4().hex
@@ -405,8 +409,16 @@ def recover(if_stale=False):
             root.close()
 
 
+def _completion_pending():
+    return _root_receipt_pending('.update-completion.pending')
+
+
 def _settings_migration_pending():
-    """The independent watchdog must retain an uncertain settings receipt."""
+    return _root_receipt_pending('.install-options-migration.pending')
+
+
+def _root_receipt_pending(name):
+    """The independent watchdog must retain an uncertain private receipt."""
     root = os.path.dirname(os.path.abspath(mcs_recovery_core.DATA))
     try:
         fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
@@ -420,7 +432,7 @@ def _settings_migration_pending():
                 or (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino)):
             return True
         try:
-            os.stat('.install-options-migration.pending', dir_fd=fd, follow_symlinks=False)
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             found = False
         else:
@@ -810,6 +822,8 @@ _HOLD_TEXT = {
     "rollback_direction_unverified": ("更新記録の操作名と巻戻しの指定が一致しないため、復旧を保留しました。"
                                       "data/ の中は変えずに、管理担当者に確認してください。",
                                       "journal tag and rollback flag disagree or are invalid"),
+    "update_completion_hold": ("更新の後処理を確認できません。記録を削除せず、--status で状態を確認し、管理者に連絡してください。",
+                               "update completion is unverified"),
     "release_entry_hold": ("リリース管理の記録があるか、その管理フォルダーを確認できないため、独立復旧監視は復旧を保留します。"
                            "記録を削除せず、mcs_update.py status で確認してください。",
                            "release owner state is present or its control directory is unverified"),
@@ -1136,6 +1150,8 @@ def _record_reverted(state, applied, now):
 
 def _recover_legacy(if_stale=False):
     mcs_recovery_core._check_recovery_root()
+    if _completion_pending():
+        return _hold("update_completion_hold", 2, record=False)
     state = mcs_recovery_core._load_state()
     # Without the locks a running apply looks like a hold: the periodic run
     # prints it but leaves the record to a stale journal or the locked check.
@@ -1179,6 +1195,8 @@ def _recover_legacy(if_stale=False):
         if editor_fd is None:
             return 2                        # an editor is publishing — retry
         mcs_recovery_core._check_recovery_root()
+        if _completion_pending():
+            return _hold("update_completion_hold", 2, record=False)
         state = mcs_recovery_core._load_state()               # fresh view under the locks
         record = not (if_stale and _journal_fresh(state))
         provider_state = _provider_settings_state()
@@ -1714,6 +1732,8 @@ def interactive_recovery():
         return 2
     print("MCS 復旧のご案内 — 中断した更新の状態を確認します。")
     print("手順 1/3: 状態を確認しています（この確認では変更しません）。")
+    if _completion_pending():
+        return _hold("update_completion_hold", 2, record=False)
     if _settings_migration_pending():
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return 2
@@ -1795,6 +1815,7 @@ def main():
     if "--status" in args:
         state = mcs_recovery_core._load_state()
         print(json.dumps({"state": state, "head": mcs_recovery_core._head(),
+                          "update_completion_pending": _completion_pending(),
                           "clean": mcs_recovery_core._clean(), "settings_migration_pending": _settings_migration_pending()},
                          ensure_ascii=False, indent=2, default=str))
         return 0

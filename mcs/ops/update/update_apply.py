@@ -69,6 +69,8 @@ from update_lifecycle_context import (
     _alert_key,
     _bounded_timeout,
     _call_legacy,
+    _completion_hold,
+    _completion_watchdog_ready,
     _enqueue_notice,
     _ensure_recovery_marker,
     _hold_after_interrupt,
@@ -216,6 +218,7 @@ def _stop_before_change(state, command_id) -> int | None:
 @dataclass
 class ApplyAttempt:
     """Remember a completed child even if its journal can no longer be read."""
+    post_merge_started: bool = False
     child_completed: bool = False
 
 
@@ -319,6 +322,11 @@ def _apply_pipeline(tag: str | None, sha: str | None, command_id: str | None,
                     candidate_sha=candidate_sha, confirm_human=confirm_human, reason=reason, not_after=not_after,
                     attempt=attempt)
     lifetime = ExitStack()
+    if _completion_hold():
+        return 2
+    if not _completion_watchdog_ready():
+        print("独立復旧ツールの版や導入状態を確認できないため、更新を開始しません。更新ガイドで、使用する更新ツールに対応した版を確認してください。")
+        return 2
     if settings_migration_receipt.pending(DATA):
         print('導入設定の移行結果を確認できません。保留記録と設定を保持し、担当者に確認してください。')
         return 2
@@ -373,7 +381,10 @@ class _ApplyRun:
         self.reason = reason                  # the human approval reason, not a bail reason
         self.not_after = not_after
         self.attempt = attempt if attempt is not None else ApplyAttempt()
+        self.attempt.post_merge_started = False
         self.attempt.child_completed = False
+        self.completion = None
+        self.failed_child_state = None
         self.release_owner = None
         self.borrowed = None
         self.candidate = False
@@ -467,10 +478,9 @@ class _ApplyRun:
                 rc = step()
                 if rc is not None or self.delegated:
                     return rc
-            self.attempt.child_completed = True
             return self._record_success()
         except Exception as e:
-            if self.attempt.child_completed:
+            if self.attempt.post_merge_started and self.failed_child_state is None:
                 # A terminal save can fail after publication. Leave the fresh
                 # journal to recovery, even if the child already removed the marker.
                 if not self.terminal:
@@ -498,6 +508,8 @@ class _ApplyRun:
                 _hold_after_interrupt(error)
             raise
         finally:
+            if self.completion is not None:
+                self.completion.close()
             if self.homecare_copy is not None and not self.tree_may_change:
                 local_backup.discard_homecare_preupdate(self.homecare_copy["path"])
             if self.quiesced and not self.consent_hold and not self.rollback_failed \
@@ -805,12 +817,40 @@ class _ApplyRun:
             _plan_runtime_migration(self.state, self.run_fd)
         else:
             self.release_owner._verify_merged_source(self.borrowed)
+        if not _completion_watchdog_ready():
+            raise UpdateError("recovery_tool_unverified")
         journal(self.state, "post_merge")
+        self.attempt.post_merge_started = True
+        self.completion = settings_migration_receipt.CompletionReceipt(
+            DATA, journal_store.completion_digest(self.state), self.upd_fd, self.run_fd)
+        self.completion.begin()
+        self.completion.check()
+        try:
+            self._invoke_child()
+        except Exception:
+            if self.attempt.child_completed:
+                raise
+            # Failure may follow the child's done publication. Only a matching
+            # unfinished operation can return to the ordinary rollback path.
+            fresh = journal_store.load_state(STATE_PATH, retry_eio=True)
+            if (fresh.get("applying") and fresh["applying"].get("rollback", False) is False
+                    and not fresh.get("restore_consent") and "standalone_restart" not in fresh
+                    and not any(row["stage"] == "done" for row in fresh["stages"])
+                    and journal_store.completion_digest(fresh, stage_count=len(self.state["stages"]))
+                    == self.completion.start_digest):
+                self.completion.finish()
+                self.failed_child_state = fresh
+            raise
+        self.completion.check()
+        return None
+
+    def _invoke_child(self):
         if self.borrowed is None:
             token = _POST_MERGE_UPDATE_FD.set(self.upd_fd)
             llm_token = _POST_MERGE_LLM_FD.set(self.llm_fd)
             try:
                 _run_post_merge(self.sha, run_lock_fd=self.run_fd)
+                self.attempt.child_completed = True
             finally:
                 _POST_MERGE_LLM_FD.reset(llm_token)
                 _POST_MERGE_UPDATE_FD.reset(token)
@@ -825,10 +865,10 @@ class _ApplyRun:
                 _verify_install_options_base({"install_options_base": self.options_base})
         else:
             _run_post_merge(self.sha, run_lock_fd=self.run_fd, _release_entry=self.borrowed)
-        return None
+            self.attempt.child_completed = True
 
     def _record_success(self) -> int:
-        self.state = _apply_record_success(self.tag, self.sha, self.command_id, self.state)
+        self.state = _apply_record_success(self.tag, self.sha, self.command_id, self.state, self.completion)
         self.terminal = True
         if self.homecare_copy is not None:
             local_backup.rotate_homecare_preupdate()
@@ -841,8 +881,20 @@ class _ApplyRun:
         # a synchronous restart would deadlock when this updater is a
         # gateway descendant (S12)
         applied_entry = self.state.get("applied") or [{}]
+        self._verify_terminal()
         requested = restart_services(self.cfg, applied_entry[-1].get("plugin_changed"), notice_handoff=True)
-        return acknowledge_restart(self.state, STATE_PATH, requested)
+        self._verify_terminal()
+        rc = acknowledge_restart(self.state, STATE_PATH, requested)
+        if self.completion is not None and (rc == 0 or "standalone_restart" in self.state):
+            self.completion.finish()
+        return rc
+
+    def _verify_terminal(self):
+        if self.completion is not None:
+            fresh = journal_store.load_state(STATE_PATH, retry_eio=True)
+            if json.dumps(fresh, sort_keys=True, allow_nan=False) != json.dumps(self.state, sort_keys=True, allow_nan=False):
+                raise UpdateError("apply_terminal_changed")
+            self.completion.check()
 
     # -- failure ------------------------------------------------------------
     def bail(self, reason: str) -> int:
@@ -880,7 +932,8 @@ class _ApplyRun:
         # A recovery hold can return before the final failure bookkeeping.
         # Preserve the apply error without consuming its command receipt.
         try:
-            failed_state = journal_store.load_state(STATE_PATH)
+            # The matching failed child has already been read under both locks.
+            failed_state = self.failed_child_state or journal_store.load_state(STATE_PATH)
             if failed_state.get("_corrupt"):
                 raise UpdateError("failure_journal_unreadable")
             if failed_state.get("applying") is None and "done" in [

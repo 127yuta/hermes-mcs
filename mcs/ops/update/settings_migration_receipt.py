@@ -1,4 +1,4 @@
-"""Hold an uncertain opt-out migration until its result is reconciled."""
+"""Private, operation-bound holds for settings migration and update completion."""
 import os
 import json
 import re
@@ -6,6 +6,7 @@ import secrets
 import stat
 
 NAME = '.install-options-migration.pending'
+COMPLETION_NAME = '.update-completion.pending'
 BODY = b'{"v":1,"kind":"install-options-migration"}\n'
 
 
@@ -24,6 +25,14 @@ def _open_directory(path):
 
 
 def pending(data):
+    return _pending(data, NAME)
+
+
+def completion_pending(data):
+    return _pending(data, COMPLETION_NAME)
+
+
+def _pending(data, name):
     """Any receipt or unverifiable existing directory is a hold."""
     data = os.path.abspath(data)
     root = os.path.dirname(data)
@@ -35,7 +44,7 @@ def pending(data):
         return True
     try:
         try:
-            os.stat(NAME, dir_fd=fd, follow_symlinks=False)
+            os.stat(name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             found = False
         else:
@@ -109,14 +118,12 @@ def read_evidence(data):
         os.close(directory)
 
 
-class Receipt:
+class _PrivateReceipt:
     """A private, exclusive receipt; cleanup is allowed only after a synced copy."""
-    def __init__(self, data, expected_base, legacy_digest):
+    def __init__(self, data, name, payload):
+        self.name = name
         self.data = os.path.abspath(data)
         self.root = os.path.dirname(self.data)
-        if any(type(value) is not str or re.fullmatch('[0-9a-f]{64}', value) is None
-               for value in (expected_base, legacy_digest)):
-            raise ValueError('migration_evidence_invalid')
         self.directory, self.identity = _open_directory(self.root)
         try:
             self.data_directory, self.data_identity = _open_directory(self.data)
@@ -124,10 +131,9 @@ class Receipt:
             os.close(self.directory)
             raise
         self.fd = None
-        self.body = (json.dumps({'v': 2, 'kind': 'install-options-migration',
+        self.body = (json.dumps({**payload,
                                  'operation': secrets.token_hex(16),
-                                 'root': list(self.identity), 'data': list(self.data_identity),
-                                 'legacy_sha256': legacy_digest, 'base_sha256': expected_base},
+                                 'root': list(self.identity), 'data': list(self.data_identity)},
                                 sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
 
     def _parent(self):
@@ -144,7 +150,7 @@ class Receipt:
 
     def begin(self):
         self._parent()
-        self.fd = os.open(NAME, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        self.fd = os.open(self.name, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                           0o600, dir_fd=self.directory)
         view = memoryview(self.body)
         while view:
@@ -161,7 +167,7 @@ class Receipt:
         if self.fd is None:
             raise ValueError('migration_receipt_missing')
         held = os.fstat(self.fd)
-        current = os.stat(NAME, dir_fd=self.directory, follow_symlinks=False)
+        current = os.stat(self.name, dir_fd=self.directory, follow_symlinks=False)
         if (not stat.S_ISREG(held.st_mode) or held.st_uid != os.getuid()
                 or stat.S_IMODE(held.st_mode) != 0o600 or held.st_nlink != 1
                 or (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino)
@@ -177,7 +183,7 @@ class Receipt:
 
     def finish(self):
         self.check()
-        os.unlink(NAME, dir_fd=self.directory)
+        os.unlink(self.name, dir_fd=self.directory)
         os.fsync(self.directory)
         self._parent()
 
@@ -187,3 +193,29 @@ class Receipt:
             self.fd = None
         os.close(self.data_directory)
         os.close(self.directory)
+
+
+class Receipt(_PrivateReceipt):
+    """Settings evidence understood by the existing reconciliation tool."""
+    def __init__(self, data, expected_base, legacy_digest):
+        if any(type(value) is not str or re.fullmatch('[0-9a-f]{64}', value) is None
+               for value in (expected_base, legacy_digest)):
+            raise ValueError('migration_evidence_invalid')
+        super().__init__(data, NAME, {'v': 2, 'kind': 'install-options-migration',
+                                     'legacy_sha256': legacy_digest, 'base_sha256': expected_base})
+
+
+class CompletionReceipt(_PrivateReceipt):
+    """Only the live parent can clear its own unresolved post-merge operation."""
+    def __init__(self, data, start_digest, update_fd, run_fd):
+        self.start_digest = start_digest
+        self.locks = (('update.lock', update_fd), ('run.lock', run_fd))
+        super().__init__(data, COMPLETION_NAME, {'v': 1, 'kind': 'update-completion',
+                                                'phase': 'post_merge', 'start_digest': start_digest})
+
+    def _parent(self):
+        super()._parent()
+        for name, fd in self.locks:
+            current = os.stat(name, dir_fd=self.data_directory, follow_symlinks=False)
+            if not stat.S_ISREG(current.st_mode) or not os.path.samestat(current, os.fstat(fd)):
+                raise ValueError('update_lock_changed')

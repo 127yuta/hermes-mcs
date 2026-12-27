@@ -37,6 +37,7 @@ from update_lifecycle_context import (
     _awaiting_consent_marker,
     _bounded_timeout,
     _service_paths,
+    _completion_watchdog_ready,
 )
 from update_preflight import (
     _candidate_args_valid,
@@ -207,6 +208,10 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         else:
             if bridge_needed and not _provider_bridge_verified(cur_sha, target_sha):
                 blockers.append("provider_update_bridge_required")
+    if not _completion_watchdog_ready():
+        blockers.append("recovery_tool_unverified")
+    if settings_migration_receipt.completion_pending(DATA):
+        blockers.append("update_completion_pending")
     try:
         if settings_migration_receipt.pending(DATA):
             migration_status = "pending"
@@ -220,7 +225,7 @@ def _plan(tag, cfg, state, current, target_sha, *, candidate: bool = False) -> d
         blockers.append("settings_migration_unverified")
     route = decision["route"]
     if {"insufficient_disk", "reinstall_model_budget_unverified", "provider_settings_unverified",
-            "provider_update_bridge_required"} & set(blockers):
+            "provider_update_bridge_required", "update_completion_pending", "recovery_tool_unverified"} & set(blockers):
         route = "blocked"
     if noop and migration_status == "required" and not blockers:
         if reinstall:

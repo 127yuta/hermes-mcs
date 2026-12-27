@@ -20,6 +20,8 @@ import mcs_requests
 import mcs_update
 import mcs_util
 import service_management
+import settings_migration_receipt
+import release_auto_holds
 import update_apply
 import update_cli
 import update_discovery
@@ -34,7 +36,7 @@ from ledger import Ledger
 from ledger_table_ddl import REQUEST_SCHEMA
 from mcs_update_testkit import PollClock, _apply_env
 from mcs_update_testkit import prepared_run_log as prepared_run_log, updater as updater
-from ops_testkit import _git, in_process_post_merge, patch_updater
+from ops_testkit import _git, _load, in_process_post_merge, patch_updater
 
 JST = timezone(timedelta(hours=9))
 DEV = "tailscale:dev@example.invalid"
@@ -428,7 +430,31 @@ def test_an_approval_that_cannot_start_ends_there_and_is_announced(world, monkey
     assert len(notices) == 1 and _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["base_sha"]
 
 
-@pytest.mark.parametrize("fault", ["once", "persistent", "missing", "corrupt", "other", "no_done", "after_save"])
+def test_unreadable_completion_receipt_fences_every_mutating_entry(updater, monkeypatch, capsys):
+    import update_recovery
+
+    path = Path(updater.STATE_PATH)
+    marker = Path(updater.MARKER_PATH)
+    marker.write_text("synthetic")
+    receipt = path.parent.parent / settings_migration_receipt.COMPLETION_NAME
+    receipt.write_bytes(b"{")
+    monkeypatch.setattr(update_cli, "_current_version", lambda: ("v1.5.3", "b" * 40))
+    monkeypatch.setattr(update_cli, "_v3_status_dto", lambda: None)
+    monkeypatch.setattr(update_journal, "save_state", lambda *_: pytest.fail("must not recreate history"))
+    monkeypatch.setattr(update_cli, "_give_up", lambda *_a, **_k: pytest.fail("must not announce"))
+    assert update_cli.cmd_status() == 0
+    assert json.loads(capsys.readouterr().out)["update_completion_pending"] is True
+    update_cli._settle_unstarted({"command_id": "reserved", "tag": "v1.5.3"})
+    assert update_apply._apply_pipeline("v1.5.3", "b" * 40, None) == 2
+    assert update_apply.rollback() == update_recovery.reinstall_done() == 2
+    assert update_cli.cmd_check() == update_recovery.recover_interrupted() == 2
+    assert not path.exists() and marker.read_text() == "synthetic" and receipt.read_bytes() == b"{"
+
+
+@pytest.mark.parametrize("fault", [
+    "once", "persistent", "missing", "corrupt", "other", "no_done", "after_save", "after_restart",
+    "spent", "wrong_sha", "changed_stages", "changed_lock", "wrong_plugin", "settings", "child_error",
+])
 def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         world, updater, prepared_run_log, monkeypatch, capsys, fault):
     repo, picked, notices, journal = world
@@ -439,7 +465,18 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
     update_journal.save_state(path, {**journal(), "applied": [prior], "executed": receipts})
     child = in_process_post_merge(updater, monkeypatch)
     read, save = update_journal.read_control_json, update_journal.save_state
-    kept, reads = [], []
+    kept, reads, requests = [], [], []
+    receipt = path.parent.parent / settings_migration_receipt.COMPLETION_NAME
+
+    def restart(*_args, **_kwargs):
+        assert receipt.is_file()
+        requests.append(1)
+        if fault == "after_restart":
+            raise OSError("synthetic dispatch error")
+        assert fault == "once"
+
+    def fail_settings(*_args):
+        raise update_apply.UpdateError("synthetic settings mismatch")
 
     def parent_read(name):
         if Path(name) == path:
@@ -449,18 +486,37 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         return read(name)
 
     def parent_save(name, state):
-        if fault != "after_save" or len(kept) != 1:
+        if fault not in ("once", "after_save", "after_restart") or len(kept) != 1:
             pytest.fail("cannot overwrite an unconfirmed journal")
         save(name, state)
         kept.append(path.read_bytes())
-        raise OSError(errno.EIO, "synthetic publication failure")
+        if fault == "after_save":
+            raise OSError(errno.EIO, "synthetic publication failure")
 
     def complete(*args, **kwargs):
         assert child(*args, **kwargs) == 0
         current = journal()
         assert current["stages"][-1]["stage"] == "done" and current["applied"][0] == prior
-        if fault == "missing":
+        if fault in ("missing", "settings", "child_error"):
             path.unlink()
+            if fault == "settings":
+                injected.setattr(update_apply, "_verify_install_options_base", fail_settings)
+        elif fault == "spent":
+            current["executed"]["reserved"] = {"result": "cancelled"}
+            save(path, current)
+        elif fault == "wrong_sha":
+            current["applied"][-1]["sha"] = "f" * 40
+            save(path, current)
+        elif fault == "changed_stages":
+            current["stages"][0]["at"] = 1
+            save(path, current)
+        elif fault == "wrong_plugin":
+            current["applied"][-1]["plugin_changed"] = not current["applied"][-1]["plugin_changed"]
+            save(path, current)
+        elif fault == "changed_lock":
+            lock = Path(updater.UPDATE_LOCK)
+            lock.unlink()
+            lock.touch(mode=0o600)
         elif fault == "corrupt":
             path.write_text("{")
         elif fault == "other":
@@ -472,28 +528,42 @@ def test_completed_child_never_becomes_an_unstarted_or_reverted_reservation(
         kept.append(path.read_bytes() if path.exists() else None)
         injected.setattr(update_journal, "read_control_json", parent_read)
         injected.setattr(update_journal, "save_state", parent_save)
+        if fault == "child_error":
+            raise update_apply.UpdateError("synthetic child error")
 
     monkeypatch.setattr(update_apply, "_run_post_merge", complete)
     monkeypatch.setattr(update_apply, "_rollback_tree", lambda *_a, **_k: pytest.fail("already applied"))
     monkeypatch.setattr(update_cli, "_settle_unstarted", lambda *_a: pytest.fail("already started"))
-    monkeypatch.setattr(update_apply, "restart_services", lambda *_a, **_k: pytest.fail("not confirmed"))
+    monkeypatch.setattr(update_apply, "restart_services", restart)
     with monkeypatch.context() as injected:
-        assert mcs_update.cmd_check() == 1
-    assert "結果を確定していません" in capsys.readouterr().out
+        assert mcs_update.cmd_check() == (0 if fault == "once" else 1)
     assert _git(repo, "rev-parse", "HEAD").stdout.strip() == picked["target_sha"]
     assert len(notices) == 1 and "更新を適用しました" in notices[0]
     assert kept[-1] == (path.read_bytes() if path.exists() else None)
-    assert marker.is_file()
-    if fault in ("once", "persistent"):
-        assert reads and journal()["executed"] == receipts
-        assert mcs_update.cmd_check() == 0  # only finish the child's existing done record
-        assert not marker.exists() and journal()["stages"] == []
-        assert len(notices) == 2 and "後処理を完了" in notices[-1]
-    if fault in ("once", "persistent", "after_save"):
+    if fault == "once":
+        assert len(reads) >= 2 and not receipt.exists() and not marker.exists()
+    else:
+        assert "結果を確定していません" in capsys.readouterr().out
+        assert receipt.is_file()
+        if fault != "after_restart":
+            assert marker.is_file()
+        before = receipt.read_bytes()
+        assert "update_completion_pending" in release_auto_holds.unresolved_holds(path.parent)
+        assert mcs_update.cmd_check() == mcs_update.recover_interrupted() == 2
+        tool = _load()
+        monkeypatch.setattr(tool.mcs_recovery_core, "DATA", str(path.parent))
+        assert tool._recover_legacy() == 2
+        assert receipt.read_bytes() == before
+        assert kept[-1] == (path.read_bytes() if path.exists() else None)
+        assert len(notices) == 1
+    assert requests == ([1] if fault in ("once", "after_restart") else [])
+    if fault in ("once", "after_save", "after_restart"):
         final = journal()
         assert final["applied"] == json.loads(kept[0])["applied"]
         assert final["executed"]["prior"] == receipts["prior"]
         assert final["executed"]["reserved"]["result"] == "applied"
+    elif fault == "persistent":
+        assert journal()["executed"] == receipts
 
 
 @pytest.mark.parametrize("withdrawn, offered, kept", [

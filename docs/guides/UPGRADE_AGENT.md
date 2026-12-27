@@ -63,7 +63,11 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 
 v1.5.2からv1.5.3への更新では独立復旧ツールも変わります。画面から予約した場合も、管理担当者が更新後に本体と復旧ツールの版を照合してください。
 
-- 計画が `recovery_tool_changed=true` で `route=apply` のときは、本体の更新だけでは独立復旧ツールに修正が反映されません。更新が正常に終わったことを確認し、承認を得て、更新済みの導入先で `./install.sh` に前回の導入形態と除外設定を指定し、`--no-services` を付けて再実行します。以前の引数が分からないときは推測せずに止めます。
+**どの版の更新ツールで開始するか**を先に確認してください。v1.5.2の画面予約や導入済みのv1.5.2から始めた更新には、新しい照合記録はありません。次の手順で更新後に確認します。
+
+v1.5.3以降の更新ツールは更新前に独立復旧ツールの `mcs_recover.py` と補助ファイルを確認します。§2で移行先の更新ツールを使う場合は、初回のv1.5.2からv1.5.3への更新も対象です。`recovery_tool_unverified` で止まったら、[更新前の照合手順](#recovery-before-update)に従ってください。独立復旧ツールも監視も未導入なら、追加の導入は不要です。
+
+- 計画が `recovery_tool_changed=true` で `route=apply` のときは、本体の更新だけでは独立復旧ツールに修正が反映されません。先行更新で版がそろっていれば再導入は不要です。旧版のままなら更新の正常終了を確認し、承認を得て、更新済みの導入先で `./install.sh` に前回の導入形態と除外設定を指定し、`--no-services` を付けて再実行します。以前の引数が分からないときは推測せずに止めます。
 - `route=reinstall` で復旧ツールも再導入した場合は繰り返しません。`--no-recovery` で導入を省いている場合は、今回の更新を理由に有効にしません。
 
 [§3-A](#3-a-提供元設定の保存形式が変わるときの復旧監視)の照合コマンドで、入口のハッシュ、補助ファイルの読込み、復旧監視の状態を確認します。更新の完了と復旧監視の稼働を分けて記録し、[§6](#6-後処理と検証)で収集と通知も確認してください。
@@ -202,7 +206,7 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 | `reinstall` | `install_sh_changed`（install.sh 変更）・`standalone_requirements_changed`（独立モード SDK 固定版の変更）・`ocr_requirements_changed`（前回 `--with-yomitoku` を選択し、OCR の依存一覧・固定版一覧・導入スクリプト・モデルの定義のいずれかが変わった場合） |
 | `schema_bump` | 原本DB（ledger）の版変更。あれば事前バックアップからの復元が巻戻しに含まれる |
 | `restarts` | 更新後に必要な再起動（`gateway`・`lineworks_adapter`・`local_chat`） |
-| `recovery_tool_changed` | 復旧 watchdog の変更。`reinstall` 経路なら自動で反映（`--no-recovery` を付けた場合を除く）。`apply` 経路では適用後に、承認を得て `./install.sh <opt-out> --no-services` を再実行する |
+| `recovery_tool_changed` | 独立復旧ツールの変更。`reinstall` 経路なら自動で反映（`--no-recovery` を付けた場合を除く）。`apply` 経路で導入済みのツールが旧版のままなら、適用後に承認を得て `./install.sh <opt-out> --no-services` を再実行する |
 | `install_args` | 前回の導入で省略した項目。設定の集約後は `~/.mcs/config.json` から読み取る。移行前だけ旧 `data/install_options.json` と照合する。`null` は未記録、読取不能、形式不正、または移行前の記録の不一致 |
 | `notes` | 現在版より新しく移行先までの各版の「更新時の注意」（CHANGELOG） |
 
@@ -269,6 +273,8 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | `tree_dirty` | `git -C "$REPO" status --short` を示し、**【ユーザー確認】**。他の作業者の変更の可能性がある。勝手に退避・破棄しない |
 | `config: …` / `new_config: …` | 現在 / 移行先の設定検証エラー。キーと理由を示し、承認後に `"$PY" "$REPO/mcs/ops/mcs_setup.py" init --set KEY=JSON` で直す（秘密値は扱わない） |
 | `update_in_progress_or_interrupted` | 前回の更新が途中。`"$PY" "$REPO/mcs/ops/mcs_update.py" status` を確認し、§7の移行先版の更新ツールで復旧してから再計画 |
+| `update_completion_pending` | 更新の後処理を確認できません。ほかの復旧処理を始めず、[§7の照合](#update-completion-hold)を優先します。 |
+| `recovery_tool_unverified` | 独立復旧ツールの版か導入状態を確認できません。[更新前の照合手順](#recovery-before-update)を確認します。 |
 | `runtime_migration_pending`（復旧レポート） | Pythonや接続用ライブラリの移行が途中。定期の復旧ツールは環境・更新記録を保持して停止する。通常の復旧を繰り返さず、§7の移行先版の更新ツールを確認する |
 | `restore_consent_pending` | DB復元の承認待ち、または承認した人の登録の確認待ち。[バックアップ・復元ガイド §8](BACKUP.md#consent) に従い、未承認ならユーザーが損失報告とバックアップのハッシュを確かめて承認する。登録を確認できない場合は、設定と在宅台帳を読める状態に戻してから更新ツールの `recover` で再確認する |
 | `hermes_not_resolvable` / `standalone_interpreter_unavailable` | 実行基盤が無い。`./install.sh --preflight` の `対処:` を確認しユーザーと対処 |
@@ -310,6 +316,27 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 計画に問題がなければ、途中の版の手順に従って承認を得て更新し、§6で動作を確認します。新しいHEAD・更新記録・導入形態を読み直した後、**移行先を当初の対象版（v1.5.2またはv1.5.3）に戻し**、§2から計画し直してください。途中の版の起動役や計画は流用できません。提供元の設定の保存形式が変わる場合は、適用前に§3-Aも確認します。
 
 上記のどれにも当てはまらない場合や、途中の版でも `provider_update_bridge_required` が残る場合は、移行元を確認できるまで停止します。
+
+<a id="recovery-before-update"></a>
+
+### 更新前に独立復旧ツールの版をそろえる場合
+
+まず担当者が復旧監視の所有者、対象の導入先、実行用のPython、起動設定、`mcs_recover.py` と補助ファイルを確認します。破損や所有先の不一致があれば停止します。前回の更新や復旧が未完了の場合は先に§7を確認してください。
+
+導入済みの版の更新ツールを使う場合は、その版の正規の導入手順で復旧ツールをそろえます。§2で移行先の更新ツールを使い、旧版の復旧ツールだけが原因で停止した場合は、次の順に進めます。
+
+1. 管理者が監視の停止と復旧ツールの先行更新を明示的に承認した場合だけ進めます。ほかの更新や復旧を止め、§3-Aの手順2で監視を停止します。停止を確認できなければ進めません。
+2. 導入先の外に所有者だけが読める退避先を用意します。`~/.mcs-recovery` 全体と監視の起動設定を退避し、`mcs_recover.py`、既存の `.prev`、各世代の補助ファイル、導入先の記録と起動設定を元に戻せることを確認します。先行更新で `.prev` は入れ替わります。
+3. §2と同じ確認済みの正式タグから、`deployment/recovery/` の6ファイルを専用の空ディレクトリに取り出します。以下ではこのディレクトリを `$BUNDLE` とします。タグと各ファイルの一致を確かめ、導入処理が使う次のコマンドで補助ファイルと `mcs_recover.py` を順に配置します。
+
+```bash
+"$PY" -I -B "$BUNDLE/prepare_recovery.py" "$BUNDLE/mcs_recover.py" "$HOME/.mcs-recovery"
+```
+
+4. §3-Aの照合コマンドで、比較元を `$REPO/deployment/recovery` から `$BUNDLE` に替えて `mcs_recover.py` のハッシュと `--help` の正常終了を確認します。監視を停止したまま§2の計画を取り直します。§3-Aの対象なら停止を繰り返さず手順3へ進みます。更新の承認は§4で確認します。
+5. 適用後は§3-Aで監視の稼働を確認します。再導入で起動していない場合は、更新の完了と起動設定を確認してから、承認を得て監視を再開します。
+
+先行更新を取り消せるのは、本体の変更前で、元の版と更新記録に変化がなく保留もないと確認できた場合だけです。管理者の承認を得て、元の版の照合済みの6ファイルを使い、同じ配置と確認を行ってから監視を再開します。切替状況が不明なら旧版を起動せず、退避と記録を残してください。
 
 ### 3-A. 提供元設定の保存形式が変わるときの復旧監視
 
@@ -473,6 +500,10 @@ rm "$WORK/mcs_upgrade.py" && rmdir "$WORK"
 ```
 
 ## 7. 失敗時・巻戻し
+
+<a id="update-completion-hold"></a>
+
+`mcs update status` か独立復旧ツールの `--status` で `update_completion_pending` が有効な場合は、以下の復旧や巻き戻しを始めません。管理者が `MCS_ROOT/.update-completion.pending`、`data/update_state.json`、承認記録、現在のコミット、設定と常駐処理の稼働状況を照合してください。履歴が読めるようになっても、再起動や通知の有無を推測して再実行したり、保留記録を手で消したりしないでください。この保留を自動で解除する手順はありません。
 
 施設設定の集約が更新中に止まった場合は、`"$PY" "$REPO/mcs/ops/mcs_update.py" recover` で復旧を再確認します。更新記録・移行元・ロック・処理の停止状態を確認でき、条件がそろった場合に移行を再開します。再導入が未完了の場合は、§3の `reinstall_incomplete` に従って手動で完了し、`"$PY" "$REPO/mcs/ops/mcs_update.py" reinstall-done` で完了を記録して復旧を再確認します。
 
