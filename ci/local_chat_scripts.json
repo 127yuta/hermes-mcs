@@ -64,7 +64,7 @@
   "setTimeout",
   "window"
  ],
- "max_mutual_needs": 78,
+ "max_mutual_needs": 77,
  "scripts": [
   {
    "name": "ui_kit.js",
@@ -313,6 +313,7 @@
     "post",
     "postAwaitingSummary",
     "postBody",
+    "postFacilityMatch",
     "postHasSummary",
     "postOriginal",
     "postPatient",
@@ -1757,8 +1758,10 @@
    "provides": [
     "PHOTO_EXIF_TRANSFORM",
     "canOpenPatientFiles",
+    "canUploadPatientFiles",
     "fileForm",
     "fileProblems",
+    "fileSession",
     "fileViewer",
     "filesCard",
     "photoDialogSeq",
@@ -1781,6 +1784,9 @@
      "formProblems",
      "guardForm",
      "hasEditors"
+    ],
+    "state_actions.js": [
+     "canRecordAction"
     ],
     "resident_session.js": [
      "isSharedPC"
@@ -2023,6 +2029,7 @@
    "name": "state_actions.js",
    "provides": [
     "canChange",
+    "canRecordAction",
     "codeLabels"
    ],
    "needs": {
@@ -2980,6 +2987,7 @@
     "closingNumbers",
     "configSummaryCard",
     "fileRows",
+    "llmStatusPanel",
     "loadModelPanel",
     "modelObservationPanel",
     "modelPanelRequests",
@@ -3034,7 +3042,13 @@
      "localAIAllowed"
     ],
     "llm_status.js": [
-     "llmStatusPanel"
+     "buildLlmStatusPanel"
+    ],
+    "llm_keys.js": [
+     "LLM_CLOUD_STATES",
+     "LLM_PROVIDERS",
+     "llmKeyControls",
+     "llmPolicySummary"
     ],
     "model_runs.js": [
      "modelPolls",
@@ -3066,34 +3080,9 @@
    "name": "llm_status.js",
    "provides": [
     "LLM_CLOUD_STOPS",
-    "llmActivityBreakdown",
-    "llmActivityMetric",
-    "llmKeyLabel",
-    "llmProviderLine",
-    "llmStatusContents",
-    "llmStatusPanel",
-    "llmTimestamp"
+    "buildLlmStatusPanel"
    ],
-   "needs": {
-    "ui_kit.js": [
-     "chip",
-     "el",
-     "postTime"
-    ],
-    "app.js": [
-     "acquisitionLabel",
-     "ageText"
-    ],
-    "office_status.js": [
-     "modelObservationPanel"
-    ],
-    "llm_keys.js": [
-     "LLM_CLOUD_STATES",
-     "LLM_PROVIDERS",
-     "llmKeyControls",
-     "llmPolicySummary"
-    ]
-   },
+   "needs": {},
    "needs_at_load": {}
   },
   {
@@ -3514,6 +3503,9 @@
     ],
     "communications.js": [
      "recipientCommunications"
+    ],
+    "state_actions.js": [
+     "canRecordAction"
     ],
     "monthly_outputs.js": [
      "HAND_METHODS",
@@ -4826,6 +4818,7 @@
      "patientApi",
      "pendingSnapshotGeneration",
      "postBody",
+     "postFacilityMatch",
      "roomSource",
      "sameChannel",
      "scopeParams",
@@ -6585,7 +6578,9 @@
     ],
     "patient_files.js": [
      "canOpenPatientFiles",
+     "canUploadPatientFiles",
      "fileForm",
+     "fileSession",
      "fileViewer",
      "sharedPdfNotice"
     ],
