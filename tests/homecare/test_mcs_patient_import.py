@@ -890,12 +890,45 @@ class PatientImportTest(unittest.TestCase):
                 self.assertEqual([p["patient_id"] for p in patients], [*same, other] if matched else [other, *same])
                 for patient in patients:
                     pid = patient["patient_id"]
-                    self.assertEqual(set(patient), {"patient_id", "name", "kana", "birth_date",
-                                                    "expected_patient_version", "expected_history", "candidates"})
+                    expected = {"patient_id", "name", "kana", "birth_date", "expected_patient_version",
+                                "expected_history", "candidates"}
+                    if allowed is None:
+                        expected.add("team")
+                        self.assertEqual(patient["team"], [])
+                    self.assertEqual(set(patient), expected)
                     self.assertEqual(patient["birth_date"], values["birth_date"] if allowed is None and pid in same else None)
                     self.assertEqual(patient["expected_patient_version"], 1)
                     self.assertEqual(patient["expected_history"], history if pid == same[1] else 0)
                     self.assertEqual([r["project_id"] for r in patient["candidates"]], matched if pid in same else [])
+
+    def test_intake_reads_only_current_teams_once_without_showing_them_in_a_limited_launch(self):
+        import homecare_team
+
+        staff = records.create(self.db, "staff", {"name": "合成 職員", "qualifications": ["pharmacy.pharmacist"]},
+                               actor=None, registry=REGISTRY)["staff_id"]
+        patients = [self.manual(staff, "合成 同名") for _ in range(3)]
+        assignment = homecare_team.assign(self.db, REGISTRY, patients[0], staff, "pharmacy.primary_pharmacist",
+                                          expected_assignments=[], actor=staff)
+        rows = [room(31, name="合成 同名")]
+
+        def read(allowed):
+            statements = []
+            self.db.set_trace_callback(statements.append)
+            try:
+                result = homecare_api.read(self.db, "link-candidates", {}, registry=REGISTRY, allowed=allowed,
+                                           mcs_patients=lambda: rows)
+            finally:
+                self.db.set_trace_callback(None)
+            self.assertEqual(sum("FROM care_team t" in sql for sql in statements), int(allowed is None))
+            return {p["patient_id"]: p for p in result["patients"]}
+
+        full = read(None)
+        self.assertEqual(full[patients[0]]["team"], [{"staff_id": staff, "staff_name": "合成 職員",
+                                                      "assignment_id": assignment, "role": "pharmacy.primary_pharmacist"}])
+        self.assertEqual(full[patients[1]]["team"], [])
+        self.assertTrue(all("team" not in person for person in read({31}).values()))
+        homecare_team.end(self.db, REGISTRY, assignment, actor=staff)
+        self.assertEqual(read(None)[patients[0]]["team"], [])
 
     def test_link_candidates_read_even_a_later_linked_note_before_matching(self):
         staff = self.staff()

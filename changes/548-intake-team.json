@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "MCSの部屋を受け入れる前に患者の担当を確認",
+  "summary": "全体表示で登録済みの患者を選ぶと、生年月日と現在の担当を一緒に確認できます。担当を交代する前に患者や担当が変わっていた場合は、保存を止めて候補の更新を案内します。",
+  "upgrade": "追加操作は不要です。閲覧範囲が限られた場合は、候補に担当情報を含めません。",
+  "details": ["登録済みの担当は、部屋の受け入れ候補と一緒に取得します。"],
+  "refs": ["mcs/views/local_chat/link_intake.js", "mcs/homecare/core/homecare_links.py"]
+}

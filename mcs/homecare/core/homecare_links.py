@@ -444,6 +444,23 @@ def attach_reasons(rooms, scope, deferrals, taken):
     return waiting
 
 
+def intake_teams(db, patients):
+    """Read only the current assignments of selectable people in an unrestricted intake list."""
+    if not patients:
+        return
+    teams = {person["patient_id"]: [] for person in patients}
+    for row in db.execute(
+            "SELECT t.patient_id,t.assignment_id,t.role,t.staff_id,s.name AS staff_name "
+            "FROM care_team t JOIN staff s USING(staff_id) WHERE t.ended_at IS NULL "
+            "AND t.patient_id IN (SELECT value FROM json_each(?)) ORDER BY t.patient_id,t.role,t.started_at,t.assignment_id",
+            (json.dumps(list(teams)),)):
+        member = dict(row)
+        patient_id = member.pop("patient_id")
+        teams[patient_id].append(member)
+    for person in patients:
+        person["team"] = teams[person["patient_id"]]
+
+
 def candidate_index(rooms, taken):
     """Fold each free room name once, retaining source order and all same-name candidates."""
     result = defaultdict(list)

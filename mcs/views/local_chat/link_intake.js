@@ -124,9 +124,11 @@ function acceptRoomForm(room, patients, current) {
     comparison.replaceChildren();
     if (!person) return;
     const column = (label, lines) => el("div", null, "", el("strong", label), el("span", lines.filter(Boolean).join("\n")));
+    const team = Array.isArray(person.team) ?
+      person.team.map(member => roleLabel(member.role) + "　" + teamMemberLabel(member)).join("\n") || "担当の登録なし" : "担当は未確認";
     comparison.append(column("MCSの部屋", [roomTitle(room), room.first_seen_at != null && `初回取得 ${shortDate(room.first_seen_at)}`]),
       column("選んだ患者", [ledgerIdentity(person.name, person.patient_id), person.kana,
-        person.birth_date ? `${person.birth_date}生` : "生年月日は確認できません"]));
+        person.birth_date ? `${person.birth_date}生` : "生年月日は確認できません", team]));
   }
   patient.addEventListener("change", compare);
   const fresh = [["name", "氏名（必須）", "text"], ["kana", "フリガナ", "text"], ["phone", "本人の電話番号（必須）", "tel"]]
@@ -168,6 +170,12 @@ function acceptRoomForm(room, patients, current) {
     patients.map(row => [row.patient_id, row.expected_patient_version, row.expected_history])]);
   const live = () => current() && form.isConnected && hc.scope === "all";
   const lock = locked => lockIntake(form, submit, locked);
+  function stale(message) {
+    patient.value = "";
+    compare();
+    outcome.textContent = message;
+    offerReload(submit, "候補を更新する");
+  }
   // A create whose answer was lost is sent again only as the same request, which the server stores once.
   let pending = null;
   async function perform(plan) {
@@ -289,12 +297,23 @@ function acceptRoomForm(room, patients, current) {
       plan.person = existing;
       if (plan.role) {
         lock(true);
-        try {holders = (await api("hc/patient", {patient: existing.patient_id})).team.filter(row => row.role === plan.role);}
-        catch (error) {if (live()) {lock(false); outcome.textContent = `いまの担当を確認できませんでした。${error.message}`;} return;}
+        let latest;
+        try {latest = await api("hc/patient", {patient: existing.patient_id});}
+        catch {if (live()) stale("いまの担当を確認できませんでした。候補を更新してください。"); return;}
         if (!live()) return;
-        lock(false);
-        if (!reviewed() || existing !== selected()) {outcome.textContent = "担当をもう一度確認してください。"; return;}
+        if (!reviewed() || existing !== selected() || latest?.clinical_restricted ||
+            latest?.patient?.patient_id !== existing.patient_id ||
+            latest.patient.version !== existing.expected_patient_version || !Array.isArray(latest.team)) {
+          return stale("操作者、患者情報、閲覧範囲のいずれかが変わりました。候補を更新してください。");
+        }
+        holders = latest.team.filter(row => row.role === plan.role);
         plan.assignments = holders.map(row => row.assignment_id);
+        const displayed = existing.team?.filter(row => row.role === plan.role);
+        if (displayed && (displayed.length !== holders.length ||
+            displayed.some(row => !plan.assignments.includes(row.assignment_id)))) {
+          return stale("担当が変わりました。候補を更新して患者と担当を選び直してください。");
+        }
+        lock(false);
       }
     } else {
       plan.create = {values: {name: name.value.trim(), kana: kana.value.trim(), phone: halfWidthNumber(phone.value.trim()),

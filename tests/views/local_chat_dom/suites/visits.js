@@ -97,11 +97,12 @@ async function checkRoomIntake() {
   sandbox.__intakeMeta = run("hc.meta"); sandbox.__intakeStaff = run("hc.staff");
   run('hc.enabled = true; hc.scope = "all"; hc.actor = 1; hc.csrf = "synthetic"; hc.patients = []; hc.staff = [{staff_id: 1, name: "合成 一", active: true, qualifications: ["synthetic.role"]}]; hc.meta = {roles: {"synthetic.lead": {label: "合成担当", requires: ["synthetic.role"], single: true}}}');
   const choices = [8, 9].map(patient_id => ({patient_id, name: "合成 花子", kana: "ゴウセイ ハナコ",
-    birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: []}));
-  sandbox.api = async kind => kind === "hc/link-candidates" ? {patients: choices,
+    birth_date: `196${patient_id}-01-02`, expected_history: 2, expected_patient_version: 3, candidates: [],
+    team: patient_id === 8 ? [{assignment_id: 33, role: "synthetic.lead", staff_id: 4, staff_name: "合成 先任"}] : []}));
+  sandbox.api = async (kind, params) => kind === "hc/link-candidates" ? {patients: choices,
     rooms: [{project_id: 11, patient_name: "合成 花子", revision: "seen", intake_revision: "cohort", reason: "no_chart", first_seen_at: 1000, notify_levels: {}}],
     waiting: [{project_ids: [21, 22, 23], patient_name: "合成 太郎", reason: "duplicate_rooms", first_seen_at: null, notify_levels: {21: "reduced"}}],
-    quiet: null} : kind === "hc/patient" ? {team: []} : {items: [], next_cursor: null};
+    quiet: null} : kind === "hc/patient" ? {patient: {patient_id: params.patient, version: 3}, team: []} : {items: [], next_cursor: null};
   sandbox.reviewAction = async review => {reviews.push(review); return true;};
   const answers = {"patient.create": {linked_project: 11, record: {patient_id: 10, name: "合成 花子", version: 1}},
     "link.bulk": {results: [{patient: 9, project: 11, ok: true}], linked: 1}, "team.assign": null};
@@ -170,13 +171,15 @@ async function checkRoomIntake() {
         choose(patient, "8");
         const evidence = intake.querySelector(".difference-choices");
         assert.match(content(evidence), /MCS ID 11[\s\S]*患者ID 8[\s\S]*1968-01-02/);
+        assert.match(content(evidence), /合成担当.*合成 先任/);
         choose(target, "create");
         assert.equal(content(evidence), "");
         choose(target, "existing");
         await intake.onsubmit({preventDefault() {}});
         assert.deepEqual(posted, [], "switching back requires a new selection");
         choose(patient, "9");
-        assert.doesNotMatch(content(evidence), /1968-01-02/);
+        assert.doesNotMatch(content(evidence), /1968-01-02|合成 先任/);
+        assert.match(content(evidence), /担当の登録なし/);
       } else intake.querySelector('[name="phone"]').value = "000";
       const role = intake.querySelector('[name="role"]');
       role.value = "synthetic.lead"; role.dispatchEvent(new StubEvent("change"));
@@ -201,6 +204,31 @@ async function checkRoomIntake() {
       assert.equal(posted.length, expected.length, "returning and refreshing never replays settled writes");
     }
     sandbox.fetch = send;
+    for (const mismatch of ["patient", "version", "assignment", "actor", "restricted", "failure"]) {
+      run("hc.actor = 1");
+      posted.length = 0;
+      const before = reviews.length;
+      sandbox.api = async (kind, values) => {
+        if (kind !== "hc/patient") return answered(kind, values);
+        if (mismatch === "actor") run("hc.actor = 2");
+        if (mismatch === "failure") throw new Error("合成の失敗");
+        return {patient: {patient_id: mismatch === "patient" ? 9 : 8, version: mismatch === "version" ? 4 : 3},
+          team: mismatch === "assignment" ? [] : choices[0].team, clinical_restricted: mismatch === "restricted"};
+      };
+      await run("showLinkReview()");
+      button(view, "受け入れる").onclick();
+      const intake = view.querySelector(".notify-level-form");
+      for (const [key, value] of [["target", "existing"], ["patient", "8"], ["role", "synthetic.lead"], ["staff", "1"]]) {
+        const field = intake.querySelector(`[name="${key}"]`);
+        field.value = value; field.dispatchEvent(new StubEvent("change"));
+      }
+      await intake.onsubmit({preventDefault() {}});
+      assert.equal(reviews.length, before, mismatch);
+      assert.deepEqual(posted, []);
+      assert.equal(content(intake.querySelector(".difference-choices")), "");
+      assert.ok(button(intake, "候補を更新する"));
+    }
+    run("hc.actor = 1");
     // Another operator resolved this room while the confirmation was open.
     posted.length = 0;
     sandbox.api = async (kind, values) => kind === "hc/linked" ? {kind: "patient_room",

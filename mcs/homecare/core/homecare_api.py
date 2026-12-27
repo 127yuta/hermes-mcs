@@ -1349,7 +1349,10 @@ def _read_link_candidates(db, params, ctx):
         # build the unrelated intake list for the final notification check.
         return {"patients": [], "rooms": [], "waiting": []}
     scope = {row["project_id"]: row for row in ctx.mcs_patients()}
-    return _link_candidates(db, scope, ctx.allowed)
+    result = _link_candidates(db, scope, ctx.allowed)
+    if ctx.allowed is None and result["rooms"]:
+        links.intake_teams(db, result["patients"])
+    return result
 
 
 def _link_candidates(db, scope, allowed):
