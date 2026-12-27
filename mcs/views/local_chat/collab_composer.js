@@ -654,7 +654,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
           ? (task ? "作成結果を確認できません。「同じ内容で再送」を押すと二重登録せず安全に再送できます。"
             : "送信結果を確認できません。「同じ内容で再送」を押すと二重送信せず安全に再送できます。")
           : (task ? "作成結果を確認できません。タスク一覧を更新し、登録状況を確認してください。"
-            : "送信結果を確認できません。メッセージ一覧を更新し、送信状況を確認してください。");
+            : "送信結果を確認できません。「連絡・タスク」の「事業所内連絡」を更新して、送信状況を確認してください。");
       } else if (err.fields?.includes("mentions")) {
         draft.uncertain = null; draft.uncertainKey = null; draft.uncertainAt = null;
         draft.error = "宛先を確認してください。個別連絡にはほかの在籍職員を指定します。";
