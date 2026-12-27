@@ -60,6 +60,9 @@ def changes(data):
         members = [index[key] for key in group["members"]]
         candidates = [r for r in members if moment(r) > last and r["source_kind"] != "quoted"]
         current = max(candidates, key=lambda r: (moment(r), r["key"]), default=None)
+        # A known minute cannot put an observation after a date-only report on the same day.
+        if current and moment(current)[:10] == last:
+            current = None
         decision, reason, delta = _evaluate(group, basis, current, data["available"] and data["status"] == "ok")
         if current and any(row is not current and moment(row) == moment(current) and
                            (row["confirmation"]["value"] != current["confirmation"]["value"] or

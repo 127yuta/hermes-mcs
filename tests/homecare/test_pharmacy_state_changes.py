@@ -5,6 +5,7 @@ import pytest
 
 import homecare_absences
 import homecare_api
+import homecare_records
 from state_review_testkit import REGISTRY, World, observation
 
 
@@ -105,3 +106,18 @@ def test_first_page_keeps_old_conflict_and_archive_reaches_last_observation(db):
     assert len([p for p in first["pairs"] if p["pending"]]) == 1
     with pytest.raises(ValueError):
         w.read(archive="0")
+
+
+def test_same_day_without_a_time_cannot_be_used_as_an_earlier_measurement(db):
+    w = World(db)
+    w.posts.append(observation(2, text="合成の朝食8割"))
+    w.confirm(1, "2026-01-03", "3", "self")
+    w.confirm(2, "2026-01-03T08:00", "8", "self")
+    group, = w.read()["baselines"]
+    refs = [dict(key=key, version=2) for key in group["candidates"]]
+    values = dict(starts_on="2026-01-01", ends_on="", observations=refs)
+    with pytest.raises(homecare_records.InvalidFields):
+        w.write(group, "baseline", "selected", values, "時点が同じ可能性あり")
+    w.write(group, "baseline", "reported", dict(values, observations=refs[:1]), "本人の申告")
+    current, = w.read()["changes"]
+    assert current["comparison"] == "unconfirmed" and current["delta"] is None

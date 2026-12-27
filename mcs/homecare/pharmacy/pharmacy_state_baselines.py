@@ -68,7 +68,9 @@ def _content(rows, decision):
         raise records.InvalidFields(["decision"])
     if decision == "selected":
         occurrences = {(r["source"]["kind"], r["source"]["row_key"], r["source"]["source_id"]) for r in rows}
-        if len(rows) < 2 or len(occurrences) != len(rows) or len(set(map(moment, rows))) != len(rows):
+        moments = set(map(moment, rows))
+        if (len(rows) < 2 or len(occurrences) != len(rows) or len(moments) != len(rows)
+                or any(len(stamp) > 10 and stamp[:10] in moments for stamp in moments)):
             raise records.InvalidFields(["observations"])
     if len({conditions(r) for r in rows}) > 1 or len({(c["method"], c["informant"]) for c in checks}) > 1:
         raise records.InvalidFields(["condition"])

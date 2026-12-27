@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "観察の順番が分からない同日の記録は比較を保留",
+  "summary": "時刻が不明な観察と同じ日の時刻付きの観察を、自動で別々の2回として数えません。どちらが後か分からない場合は普段との差を出しません。",
+  "upgrade": "追加操作は不要です。",
+  "details": ["異なる時刻が明記された同日の記録は引き続き選べます。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_state_baselines.py", "mcs/homecare/pharmacy/pharmacy_state_changes.py"]
+}
