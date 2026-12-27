@@ -19,9 +19,28 @@ function homeObservationText(row, range = row, withinPlace = false) {
 }
 function homeObservationBasis(r) {
   return kv([["対象", r.targets.map(homeTargetText).join(" ／ ") || "薬を特定できず"],
-    ["確認日時", r.observed_at?.replace("T", " ") || "不明"], ["訪問", r.visit_date + " ・ 訪問 " + r.visit_id],
+    ["確認日時", r.observed_at?.replace("T", " ") || "不明"],
+    ["記録時の訪問日", (r.recorded_visit_date || "不明") + " ・ 訪問 " + r.visit_id + " ・ 第" + r.visit_version + "版"],
+    ["現在の訪問日", r.visit_date !== r.recorded_visit_date && r.visit_date],
     ["記録者", r.actor_name + " ・ " + fmt(r.created_at)], ["補足", r.note],
     ["記録", "観察 " + r.observation_id + " ・ 第" + r.version + "版"], ["訂正・取消理由", r.reason]].filter(([, value]) => value));
+}
+// Editions share an identifier, but neither row numbers nor drug names establish a match across edits.
+function homePreviousEditions(items, target) {
+  const earlier = items.filter(row => row.targets.some(t => target.item_key ?
+    t.item_key === target.item_key && t.item_version < target.version :
+    t.prescription_id === target.prescription_id && t.prescription_version < target.version));
+  if (!earlier.length) return null;
+  const title = target.item_key ? "この残薬の以前の版" : "この処方の以前の版（現在の行との対応は未確認）";
+  const history = el("details", null, "hc-details", el("summary", title));
+  for (const row of earlier) {
+    const detail = el("details", null, "hc-details", el("summary", homeObservationText(row)));
+    detail.ontoggle = () => {
+      if (detail.open && detail.childElementCount === 1) detail.append(homeObservationBasis(row));
+    };
+    history.append(detail);
+  }
+  return history;
 }
 function homeReference(target) {
   const {prescription_id, prescription_version, position, item_key, item_version, digest} = target;
@@ -156,10 +175,14 @@ function pharmacyHomeObservations(patient, current, options = {}) {
           detail.append(homeEditor(data, valid, refresh, {visit}, r), homeEditor(data, valid, refresh, {visit}, r, true));
         }
       }
-      if (!first.current || first.stale) {history.append(detail); continue;}
+      if (observation) detail.open = true;
+      if (!first.current || first.stale) {
+        if (observation) history.open = true;
+        history.append(detail);
+        continue;
+      }
       if (!sections.has(label)) sections.set(label, [[], []]);
       sections.get(label)[compare && compared.visit_id !== first.visit_id ? 0 : 1].push(detail);
-      if (observation) detail.open = true;
     }
     for (const [label, [earlier, now]] of sections) {
       const group = el("div", null, "period-fields");
@@ -169,6 +192,10 @@ function pharmacyHomeObservations(patient, current, options = {}) {
     }
     if (!sections.size) result.append(el("p", "現時点の確認記録はありません。", "hc-quiet"));
     if (history.children.length > 1) result.append(history);
+    if (shown.length && !observation) {
+      const previous = homePreviousEditions(data.items, target);
+      if (previous) result.append(previous);
+    }
     if (visit && editable) {
       const active = data.visits.find(v => v.visit_id === visit.visit_id && v.staff_id === hc.actor);
       if (active) result.append(rxPaperAction("未確認の範囲を申し送る", () => {

@@ -75,7 +75,8 @@ def _rows(db, where, args, *, include_old=False):
         for target in row["targets"]:
             actual = catalog.get((row["patient_id"], _identity(target)))
             target["stale"] = not actual or actual["digest"] != target["digest"]
-        row["stale"] = bool(row["visit_cancelled"]) or any(t["stale"] for t in row["targets"])
+        row["stale"] = bool(row["visit_cancelled"] or row["recorded_visit_date"] != row["visit_date"]
+                            or any(t["stale"] for t in row["targets"]))
         row["witnessed"] = bool(row["current"] and not row["stale"] and row["targets"] and row["starts_on"]
                                 and row["timing"] in TIMING_WORDS and row["source"] == "direct"
                                 and row["result"] != "unclear")
@@ -205,7 +206,7 @@ def _fields(db, patient, values):
                 targets=_targets(db, patient, values.get("targets")))
 
 
-def _append(db, body, ctx, patient, visit):
+def _append(db, body, ctx, patient, visit, visit_date):
     previous = body.get("supersedes")
     cancelled = body.get("cancelled", False)
     if type(cancelled) is not bool or cancelled and previous is None:
@@ -231,8 +232,8 @@ def _append(db, body, ctx, patient, visit):
     else:
         fields = _fields(db, patient, values)
     row = dict(patient_id=patient, visit_id=visit, visit_version=values["visit_version"], actor_staff_id=ctx.actor,
-               supersedes=previous, version=body["expected_version"] + 1, cancelled=int(cancelled), reason=reason,
-               created_at=time.time(), **fields)
+               recorded_visit_date=visit_date, supersedes=previous, version=body["expected_version"] + 1,
+               cancelled=int(cancelled), reason=reason, created_at=time.time(), **fields)
     ident = db.execute(f"INSERT INTO pharmacy_home_observations({','.join(row)}) VALUES({','.join('?' for _ in row)})",
                        tuple(row.values())).lastrowid
     record = {"observation_id": ident, "version": row["version"]}
@@ -257,7 +258,7 @@ def write(db, body, op, ctx):
             raise records.InvalidFields(["values"])
         patient, visit = records.record_id(values.get("patient_id")), records.record_id(values.get("visit_id"))
         homecare_links.require_patient_scope(db, patient, ctx.allowed)
-        row = db.execute("""SELECT version,staff_id,kind,status FROM visits WHERE patient_id=? AND visit_id=?""",
+        row = db.execute("""SELECT version,staff_id,kind,status,visit_date FROM visits WHERE patient_id=? AND visit_id=?""",
                          (patient, visit)).fetchone()
         if not row or row["status"] == "cancelled" or row["kind"] not in EPISODE_KINDS:
             raise Conflict("version_conflict")
@@ -273,7 +274,7 @@ def write(db, body, op, ctx):
             if previous[0] != ctx.actor:
                 require_pharmacist(db, ctx.actor, ctx.registry)
         answer = homecare_write_requests.once(
-            db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, patient, visit),
+            db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, patient, visit, row["visit_date"]),
             staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)
         # The UI checks the patient; the stored replay receipt itself needs only the observation ID and version.
         return {"record": dict(answer["record"], patient_id=patient)}

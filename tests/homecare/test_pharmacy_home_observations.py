@@ -126,6 +126,25 @@ def test_home_other_patient_visit_scope_and_edited_line(db):
         _write(db, dict(request, values={**v, "visit_version": 2}))
 
 
+def test_home_observation_dates_belong_to_the_visit_version_at_save(db):
+    request = _case(db)
+    values = request["values"]
+    patient, visit = values["patient_id"], values["visit_id"]
+    saved = _write(db, request)
+    changed = homecare_visits.update(db, kit.REGISTRY, visit, {"visit_date": "2026-12-25"},
+                                     expected_version=values["visit_version"], actor=request["actor"])
+    old, = _read(db, patient)["items"]
+    assert (old["recorded_visit_date"], old["visit_date"]) == ("2026-12-23", "2026-12-25")
+    assert old["stale"] and not old["witnessed"]
+    with pytest.raises(Conflict):
+        home.current(db, patient, saved["observation_id"], saved["version"])
+    _write(db, dict(request, request_key=_key(), values=dict(values, visit_version=changed["version"]),
+                    expected_version=1, supersedes=saved["observation_id"], reason="訪問日を確認"))
+    corrected, old = _read(db, patient)["items"]
+    assert corrected["recorded_visit_date"] == "2026-12-25" and corrected["witnessed"]
+    assert old["recorded_visit_date"] == "2026-12-23" and not old["current"]
+
+
 def test_home_display_groups_only_adjacent_identical_places(db):
     request = _case(db)
     values = request["values"]

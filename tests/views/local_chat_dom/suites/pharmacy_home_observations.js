@@ -14,7 +14,10 @@ async function observations() {
     const row = {patient_id: 1, visit_id: 2, current: true, observation_id: 7, version: 1, starts_on: "2026-12-21",
       ends_on: "2026-12-23", timing: "morning", place_kind: "bag", place: "合成別室", source: "family",
       observed_at: "2026-12-21", targets: [t], result: "set", actor_name: "合成職員", created_at: 1700000000};
-    const data = {patient_id: 1, items: [row], visits: [visit], targets: [t], groups: [{ids: [7], ...row}]};
+    const previous = {...row, observation_id: 6, stale: true, place: "合成旧版の別袋", recorded_visit_date: "2026-12-20",
+      visit_date: "2026-12-22", visit_version: 3, targets: [{...t, stale: true, prescription_version: 1, position: 2}]};
+    const other = {...previous, observation_id: 5, place: "他院の合成同名薬", targets: [{...previous.targets[0], prescription_id: 8}]};
+    const data = {patient_id: 1, items: [row, previous, other], visits: [visit], targets: [t], groups: [{ids: [7], ...row}]};
     const route = "hc/pharmacy/home-observations";
     h.answers[route] = data;
     const panel = run("pharmacyHomeObservations")(1, () => true, {visit, target: {prescription_id: 4, version: 2, position: 1}});
@@ -22,6 +25,14 @@ async function observations() {
     panel.open = true; await panel.ontoggle();
     assert.match(content(panel), /合成錠.*薬品コード 690000001.*1日量 2錠/);
     assert.match(content(panel), /合成別室.*ほかの訪問.*家族の申告.*今回の訪問.*確認記録なし/s);
+    const history = find(panel, n => n.tagName === "details" && n.firstChild.textContent.includes("この処方の以前の版"));
+    assert.match(content(history), /現在の行との対応は未確認.*合成旧版の別袋/s);
+    const past = history.lastElementChild;
+    past.open = true; past.ontoggle();
+    assert.match(content(past), /第1版 ・ 2行目.*記録時の訪問日.*2026-12-20.*第3版.*現在の訪問日.*2026-12-22/s);
+    assert.doesNotMatch(content(panel), /他院の合成同名薬/);
+    assert.doesNotMatch(content(history), /新しい観察を記録|この観察を訂正/);
+    assert.match(content(sandbox.homeObservationBasis({...previous, recorded_visit_date: null})), /記録時の訪問日.*不明/s);
     find(panel, n => n.tagName === "button" && n.textContent === "新しい観察を記録").onclick();
     await settle();
     assert.equal(findAll(panel, n => n.name === "target" && n.checked).length, 1);
