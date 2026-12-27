@@ -88,6 +88,12 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 予定チェックで医療保険と介護保険の目安を比較
+
+- 回数の例外や事業所の設定で保険の別によらず判定できる訪問は、比較の対象外です。
+- 例外の目安が週の回数でも訪問の間隔でも、見出しと絞り込みには「例外対象者の訪問を確認」と表示します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_checks.py、mcs/homecare/pharmacy/pharmacy_module.py、mcs/views/local_chat/pharmacy.js、docs/specs/facility-home-care-primary-sources.md
+
 #### 連携先や更新の確認が止まった理由を区別
 
 - 定義したコードだけを記録します。エラーに含まれる入力内容やファイルの場所は記録しません。患者の要約の評価や、更新と復旧の条件は変わりません。
