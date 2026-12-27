@@ -113,6 +113,8 @@ function restrictToActor(control, allowed) {
   return control;
 }
 
+// Long enough to leave a sentence alone while it is typed; leaving a field saves at once.
+const RECORD_SAVE_DELAY = 1500;
 // Parts that save by themselves finish their pending save before a screen asks about unsaved input.
 // With nothing pending the screen moves on in the same turn, as it does without such a part.
 // A save that gets no answer does not hold the screen: after the wait, the part is still marked as saving and the

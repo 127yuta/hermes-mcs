@@ -1020,6 +1020,7 @@
     "DRAFT_SETTLE_WAIT",
     "RECORD_CHECKS",
     "RECORD_NAMES",
+    "RECORD_SAVE_DELAY",
     "RESEND_WINDOW_MS",
     "VISIT_ACTUAL_SPEC",
     "afterSave",
@@ -2167,6 +2168,7 @@
   {
    "name": "visit_run.js",
    "provides": [
+    "VISIT_RUN_STEPS",
     "visitPreparationPosts",
     "visitRunButton",
     "visitRunCarryovers",
@@ -2193,6 +2195,7 @@
      "canWriteNonclinical",
      "editingControls",
      "field",
+     "focusChangedEditor",
      "formProblems",
      "guardForm",
      "hasEditors",
@@ -6082,6 +6085,7 @@
     "pharmacyResiduals",
     "residualBase",
     "residualChecks",
+    "residualCount",
     "residualDescription",
     "residualDrugRows",
     "residualEntry",
@@ -6102,9 +6106,12 @@
      "api"
     ],
     "record_forms.js": [
+     "RECORD_SAVE_DELAY",
+     "changedField",
      "hasEditors",
      "leaveEditors",
-     "restrictToActor"
+     "restrictToActor",
+     "trackEditor"
     ],
     "homecare.js": [
      "HC_ERRORS",
@@ -6814,6 +6821,9 @@
      "guardForm",
      "hasEditors"
     ],
+    "visit_run.js": [
+     "VISIT_RUN_STEPS"
+    ],
     "homecare.js": [
      "careRangeGuard",
      "explainPatientScope",
@@ -6945,7 +6955,6 @@
    "name": "pharmacy_record_checklist.js",
    "provides": [
     "RECORD_CHECK_ROWS",
-    "RECORD_SAVE_DELAY",
     "visitRecordChecklist"
    ],
    "needs": {
@@ -6958,6 +6967,7 @@
      "api"
     ],
     "record_forms.js": [
+     "RECORD_SAVE_DELAY",
      "changedField",
      "leaveEditors",
      "trackEditor"

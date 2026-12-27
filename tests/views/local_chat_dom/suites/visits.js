@@ -1207,8 +1207,8 @@ async function checkVisitCompletionPending() {
       }, {name: "合成 太郎"});
       host.replaceChildren(start);
       await start.onclick();
-      button(host, pharmacy ? "処方箋へ" : "現地へ").onclick();
-      button(host, "後工程へ").onclick();
+      if (!pharmacy) button(host, "訪問中へ").onclick();
+      button(host, "訪問を終える").onclick();
       const form = button(host, "実施として記録").closest("form");
       assert.equal(actualField(form, "staff_id").value, "2");
       assert.equal(actualField(form, "actual_start_time").value, "");

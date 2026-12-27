@@ -21,6 +21,30 @@ async function pharmacyVisitRun(row, current, stop) {
   const button = (label, onclick) => el("button", label, "button", {type: "button", onclick});
   const message = el("p", "", "record-result", {role: "status"});
   const accompany = options(), receipt = options(), arrival = options(), follow = options(), gaps = options();
+  // Going along with a house call and receiving a prescription happen during the visit, in no fixed order.
+  // Each stays folded beside the record, with what is recorded so far in its heading.
+  const fold = title => {
+    const state = chip("");
+    const box = el("details", null, "hc-details visit-run-fold", el("summary", null, "", state, el("span", title)));
+    return {box, state};
+  };
+  const joining = fold("往診への同行"), receiving = fold("処方箋の受け取り");
+  joining.box.append(accompany);
+  receiving.box.append(receipt);
+  // The form for a receipt starts from the time and the doctor known when it is opened, not when the visit began.
+  let receipts = null;
+  const openReceipts = renew => {
+    if (receipts && (!renew || hasEditors(receipts))) return;
+    const next = visitReceipts(row, current, changed);
+    receipts?.remove();
+    receiving.box.append(next);
+    receipts = next;
+  };
+  receiving.box.ontoggle = () => {if (receiving.box.open) openReceipts(false);};
+  const mark = (part, text, done) => {
+    part.state.textContent = text;
+    part.state.className = done ? "chip chip-done" : "chip";
+  };
   let busy = false, sending = null, refreshing = false, turn = 0, navigate, finishButton;
   const labels = {accompany: "往診に同行したか", accompany_who: "同行した医師か医療機関",
     absence: "同行しない理由", receipt: "処方箋を受け取ったか"};
@@ -30,7 +54,9 @@ async function pharmacyVisitRun(row, current, stop) {
     if (finishButton) finishButton.disabled = true;
     gaps.replaceChildren(el("h4", "足りない記録"));
     for (const key of keys) gaps.append(button(labels[key], () => {
-      navigate(key === "receipt" ? "receipt" : "accompany");
+      navigate("onsite");
+      (key === "receipt" ? receiving : joining).box.open = true;
+      if (key === "receipt") openReceipts(false);
       const target = key === "receipt" ? receipt : accompany;
       const field = key === "absence" ? target.querySelector("select") : target.querySelector("input");
       (field || target.querySelector("button"))?.focus();
@@ -78,6 +104,7 @@ async function pharmacyVisitRun(row, current, stop) {
     if (run.receipt.waiting) receipt.append(el("p", "処方の入力待ち　" + run.receipt.waiting + "件"));
     if (run.receipt.state === "unknown") receipt.append(button("受け取りなし", () => write("save", {receipt: "no"})));
     if (run.receipt.state === "no") receipt.append(button("未記録に戻す", () => write("save", {receipt: "unknown"})));
+    mark(receiving, {yes: "受け取り済み", no: "受け取りなし", unknown: "未記録"}[run.receipt.state], run.receipt.state !== "unknown");
     summary();
   }
   async function changed() {
@@ -134,6 +161,8 @@ async function pharmacyVisitRun(row, current, stop) {
       run = saved;
       draw();
       if (values.accompany) {
+        // Who was joined decides the doctor a receipt starts from.
+        if (receipts) openReceipts(true);
         drawAccompany();
         if (!accompany.querySelector("details")) {
           section.inert = false;
@@ -177,6 +206,7 @@ async function pharmacyVisitRun(row, current, stop) {
       return write("save", {accompany: {...empty, ...values}});
     });
     accompany.replaceChildren();
+    mark(joining, {yes: "同行", no: "同行しない", unknown: "未記録"}[a.state], a.state !== "unknown");
     for (const call of run.planned_calls) accompany.append(choose(
       [call.start_time, call.organization].filter(Boolean).join(" ") + "の往診に同行する",
       {state: "yes", external_id: call.external_id, organization_id: call.organization_id,
@@ -220,19 +250,26 @@ async function pharmacyVisitRun(row, current, stop) {
   drawAccompany();
   draw();
   return {
-    steps: [["prepare", "準備・出発"], ["accompany", "同行"], ["onsite", "現地"], ["receipt", "処方箋"], ["followup", "後工程"]],
-    initial: phase() === "onsite" ? "onsite" : phase() === "departed" ? "accompany" : "prepare",
+    steps: VISIT_RUN_STEPS,
+    initial: ["onsite", "departed"].includes(phase()) ? "onsite" : "prepare",
     depart, departNow: after => write("progress", {to: "departed"}, after),
-    next: slot => slot === "prepare" ? depart() ? "出発を記録して次へ" : "次へ" : null,
+    next: slot => slot === "prepare" ? depart() ? "出発を記録して訪問中へ" : "訪問中へ" : null,
     stage(slot, go) {
       navigate = go;
-      if (slot === "accompany") return accompany;
-      if (slot === "onsite") return arrival;
-      if (slot === "receipt") return el("div", null, "", receipt, visitReceipts(row, current, changed));
+      if (slot === "onsite") return el("div", null, "", arrival, joining.box);
       if (slot === "followup") return el("div", null, "", follow, gaps);
       return null;
     },
-    after: slot => slot === "onsite" ? visitProposals(row, current, changed) : null,
+    after(slot) {
+      if (slot !== "onsite") return null;
+      return el("div", null, "", receiving.box, visitProposals(row, current, changed));
+    },
+    // The arrival recorded on the day of the visit is when the visit began, in the time of the office.
+    times() {
+      const at = run.episode?.onsite_at;
+      const local = at ? new Date((at + 9 * 3600) * 1000).toISOString() : "";
+      return local.slice(0, 10) === row.visit_date ? {actual_start_time: local.slice(11, 16)} : {};
+    },
     shown(slot, section) {
       message.remove();
       section.prepend(message);
