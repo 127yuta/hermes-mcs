@@ -1,35 +1,14 @@
 "use strict";
 // Candidate reads live only while this operator is looking at the same patient's chart.
 function matchingPanel(patient, label, render) {
-  const panel = el("details", null, "review-evidence actor-restricted", el("summary", label));
-  panel.querySelector("summary").style.minHeight = "var(--control)";
-  const body = el("div", null, "pharmacy-evidence");
-  panel.append(body);
-  let generation = 0;
-  const clear = () => {generation++; body.replaceChildren();};
-  panel.refreshActorRead = panel.refreshActor = () => {clear(); panel.open = false;};
-  const load = async () => {
-    if (hasEditors(panel)) return;
-    clear();
-    if (!panel.open) return;
-    const turn = generation, scope = careScopeGuard(), selected = hc.patient;
-    const current = () => turn === generation && panel.isConnected && panel.open && scope() &&
-      selected === hc.patient && scopeAllowsPatient(patient);
+  return pharmacyReadPanel(patient, label, (reload, valid) => {
     const read = async params => {
       const result = await api("hc/pharmacy/matching", {patient, ...params});
-      if (!current() || result.patient_id !== patient) throw new Error("患者または表示範囲が変わりました。");
+      if (!valid() || result.patient_id !== patient) throw new Error("患者または表示範囲が変わりました。");
       return result;
     };
-    body.append(el("p", "MCSの投稿を確認しています…", "hc-quiet", {role: "status"}));
-    try {
-      const result = await render(read, load, current);
-      if (current()) body.replaceChildren(result);
-    } catch (error) {
-      if (current()) body.replaceChildren(readProblem("投稿を確認できませんでした。", error, load));
-    }
-  };
-  panel.ontoggle = load;
-  return panel;
+    return render(read, reload, valid);
+  }, {loading: "MCSの投稿を確認しています…", failure: "投稿を確認できませんでした。"});
 }
 
 const MENTION_REASON = {
@@ -100,6 +79,78 @@ function rxMentionReview(patient) {
         actions.controls.append(choice, save);
         result.append(actions.box);
       }
+    }
+    return result;
+  });
+}
+
+function inquiryPost(item) {
+  return el("div", null, "", el("p", item.at.replace("T", " ") + "　" + item.by, "hc-quiet"),
+    el("p", item.text, "post-body"));
+}
+
+function inquiryReplyEvidence(row) {
+  return matchingPanel(row.patient_id, "回答の原文を確認", async read => {
+    const data = await read({inquiry: row.inquiry_id, version: row.version, saved: "1"});
+    if (data.inquiry_id !== row.inquiry_id || data.version !== row.version) throw new Error("照会が更新されました。");
+    if (data.state === "manual") return el("p", "MCSの投稿に結んだ回答はありません。");
+    if (data.state !== "ok") return el("p", "記録した回答と現在の投稿を照合できません。回答の根拠を確認してください。");
+    return inquiryPost(data.item);
+  });
+}
+
+function inquiryReplyPicker(row, reload, context, spec) {
+  const patient = row.patient_id;
+  const request = {inquiry: row.inquiry_id, version: row.version};
+  const base = {id: row.inquiry_id, expected_version: row.version};
+  return matchingPanel(patient, "MCSの返事を確認", async (read, refresh, current) => {
+    if (!hc.resident || !hc.actor) return el("p", "投稿の照合には職員のサインインが必要です。回答は手入力できます。");
+    const data = await read(request);
+    if (data.inquiry_id !== row.inquiry_id || data.version !== row.version) throw new Error("照会が更新されました。");
+    const result = el("div");
+    if (data.state === "missing") return el("p", "本人の部屋または自事業所の投稿を確認できませんでした。");
+    if (data.state === "changed") result.append(el("p", "元の投稿を照合できません。投稿を選び直してください。"));
+    if (data.state === "partial") result.append(el("p", "未取得・未解析または表示範囲外の投稿があります。"));
+    if (data.days >= 0) result.append(el("p", "伝えてから" + data.days + "日", "hc-quiet"));
+    const choices = el("div", null, "", el("p", "実施日に自事業所から送った元の投稿を選んでください。"));
+    for (const choice of data.choices) {
+      if (choice.key === data.origin?.key) continue;
+      const actions = recordActions("元の投稿を結ぶ", refresh);
+      const button = el("button", "この投稿を結ぶ", "button", {type: "button"});
+      button.onclick = () => actions.submit({op: "pharmacy/matching.link",
+        body: {...base, patient_id: patient, selection: choice.selection},
+        review: {title: "この投稿を提案・照会に結びますか？",
+          fields: [...context, ["投稿日時", choice.at], ["投稿者", choice.by], ["原文", choice.text]], accept: "投稿を結ぶ"},
+        verify: ({record}) => record?.patient_id === patient && record.inquiry_id === row.inquiry_id &&
+          record.selection === choice.selection, onResult: refresh}, {guard: current});
+      if (canWriteNonclinical()) actions.controls.append(button);
+      choices.append(inquiryPost(choice), actions.box);
+    }
+    if (!data.origin) {
+      if (!data.choices.length) result.append(el("p", "実施日の投稿を確認できませんでした。回答は手入力できます。"));
+      else result.append(choices);
+      return result;
+    }
+    result.append(el("strong", "元の投稿"), inquiryPost(data.origin));
+    if (data.choices.length > 1) result.append(el("details", null, "hc-details", el("summary", "投稿を選び直す"), choices));
+    if (!data.items.length && data.state === "ok") result.append(el("p", "MCSに返事の記載が見つかりません。"));
+    for (const item of data.items) {
+      const label = {receipt: "受け取りの記載あり", unknown: "返事の種類を確認できません", answer: "回答の候補"}[item.kind];
+      result.append(el("strong", label), inquiryPost(item));
+      if (item.kind !== "answer" || !canWriteNonclinical()) continue;
+      result.append(rxPaperAction("回答欄に日時と根拠を入れる", async () => {
+        const fresh = await read({...request, key: item.key});
+        if (fresh.inquiry_id !== row.inquiry_id || fresh.item?.key !== item.key || fresh.item.kind !== "answer") {
+          throw new Error("投稿が変わりました。画面を更新してください。");
+        }
+        const form = rxPaperForm("回答を記録", "inquiry.answer", spec,
+          {answered_at: item.answered_at, answer_source: item.answer_source}, reload, values => {
+            if (!current()) return WRITE_GUARD_MOVED;
+            return {...base, ...values, reply_evidence: {patient_id: patient, key: item.key}};
+          }, context, {guard: current});
+        for (const name of ["answered_at", "answer_source"]) form.querySelector('[name="' + name + '"]').readOnly = true;
+        return form;
+      }));
     }
     return result;
   });

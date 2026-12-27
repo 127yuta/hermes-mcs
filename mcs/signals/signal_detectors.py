@@ -667,17 +667,22 @@ def _inquiry_replied(db, pid, mid, ts, orgs, addressee="医師"):
     """A later post by the addressed profession (a physician by default)
     anywhere in the room (own organization included), or in the same
     thread by another sender of a known organization outside the own ones."""
+    where, params = inquiry_reply_filter(pid, mid, ts, orgs, addressee)
+    return db.execute("SELECT 1 FROM messages reply, messages m WHERE " + where + " LIMIT 1", params).fetchone() is not None
+
+
+def inquiry_reply_filter(pid, mid, ts, orgs, addressee="医師"):
+    """Candidates for the existing signal. Binding a reply to a ledger inquiry needs further checks."""
     other, other_params = _self_author_pred(orgs, "reply")
-    return db.execute(
-        "SELECT 1 FROM messages reply, messages m WHERE m.message_id=? "
-        "AND reply.project_id=? AND reply.posted_at_ts>? "
+    return (
+        "m.message_id=? AND reply.project_id=? AND reply.posted_at_ts>? "
         "AND reply.body_state IS NOT 'deleted' "
         # one profession element, so 歯科医師 is not a physician
         f"AND ({_member_sql('reply.profession')}>0 "
         "OR (reply.parent_id=COALESCE(m.parent_id,m.message_id) "
         "AND reply.sender_id IS NOT m.sender_id "
-        "AND TRIM(COALESCE(reply.organization,''))<>''" + other + ")) LIMIT 1",
-        (mid, pid, ts, addressee, *other_params)).fetchone() is not None
+        "AND TRIM(COALESCE(reply.organization,''))<>''" + other + "))",
+        (mid, pid, ts, addressee, *other_params))
 
 
 def _unanswered_inquiry(db, now, th, sig_cfg, reads, *, signal_type, sender, addressee,

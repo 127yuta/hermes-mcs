@@ -1,15 +1,17 @@
 """薬の言及と処方の候補。人が選んだ結果だけを既存の候補履歴に残す。"""
 from __future__ import annotations
 
+from datetime import date
 import sqlite3
 
 import homecare_links
 import homecare_registry
 import homecare_suggestions as suggestions
 import homecare_visits
-from homecare_records import InvalidFields, get, record_id, unknown_fields
+from homecare_records import InvalidFields, get, record_id, require_actor, unknown_fields
 from homecare_store import Conflict, audit, transaction
-from mcs_util import payload_hash, valid_hash
+from mcs_util import loads_dict, payload_hash, valid_hash
+import inquiry_reply_view
 import patient_post_matching as matching
 import pharmacy_directions
 import pharmacy_expected
@@ -88,6 +90,17 @@ def _medications(db, patient, ctx):
 def _read(db, params, ctx):
     patient = record_id(params.get("patient"))
     get(db, "patient", patient)
+    if "inquiry" in params:
+        inquiry, version = record_id(params["inquiry"]), record_id(params.get("version"))
+        actor = (ctx.actor_context or {}).get("staff_id")
+        if params.get("saved") == "1":
+            return {"patient_id": patient, "inquiry_id": inquiry, "version": version,
+                    **_inquiry_posts(db, patient, inquiry, version, actor, ctx, saved=True)}
+        result = _inquiry_posts(db, patient, inquiry, version, actor, ctx)
+        if "key" in params:
+            item = _selected(result, params["key"])
+            return {"patient_id": patient, "inquiry_id": inquiry, "item": item}
+        return {"patient_id": patient, "inquiry_id": inquiry, "version": version, **result}
     result = _medications(db, patient, ctx)
     if "key" in params:
         item = _selected(result, params["key"])
@@ -138,5 +151,113 @@ def _review(db, body, op, ctx):
         return {"record": record}
 
 
+def _latest_link(db, patient, inquiry):
+    row = db.execute(
+        "SELECT suggestion_id,json_extract(evidence_json,'$.origin') FROM suggestions "
+        "WHERE patient_id=? AND kind='pharmacy.inquiry_link' AND status='adopted' AND mechanism='pharmacy.matching' "
+        "AND json_extract(evidence_json,'$.inquiry_id')=? ORDER BY suggestion_id DESC LIMIT 1",
+        (patient, inquiry)).fetchone()
+    return tuple(row) if row else (None, None)
+
+
+def _saved_source(db, patient, inquiry):
+    stored = db.execute(
+        "SELECT evidence_json FROM suggestions WHERE patient_id=? AND kind='pharmacy.inquiry_reply' "
+        "AND status='adopted' AND mechanism='pharmacy.matching' AND json_extract(evidence_json,'$.inquiry_id')=? "
+        "ORDER BY suggestion_id DESC LIMIT 1", (patient, inquiry)).fetchone()
+    return loads_dict(stored[0]) if stored else None
+
+
+def _saved_reply(result, source):
+    if not result or not result.get("origin") or result["origin"]["key"] != source["origin"]:
+        return {"state": "changed"}
+    for item in result["items"]:
+        if item["kind"] == "answer" and all(item[k] == source[k] for k in ("project_id", "post_id", "binding", "artifact")):
+            return {"state": "ok", "item": item}
+    return {"state": "changed"}
+
+
+def _inquiry_posts(db, patient, inquiry, version, actor, ctx, *, saved=False):
+    """Reject another patient's id, a different sender or team, and a concurrent manual answer."""
+    require_actor(db, actor)
+    row = db.execute(
+        "SELECT inquiry_id,version,sent_at,sent_by,target_drug,to_whom,status,answered_at FROM pharmacy_inquiries "
+        "WHERE patient_id=? AND inquiry_id=? AND version=? AND channel='ict'",
+        (patient, inquiry, version)).fetchone()
+    if row is None or bool(row["answered_at"]) != saved or (not saved and row["status"] != "sent"):
+        raise Conflict("version_conflict")
+    assignment = db.execute("SELECT max(assignment_id) FROM care_team WHERE patient_id=? AND staff_id=? "
+                            "AND ended_at IS NULL", (patient, actor)).fetchone()[0]
+    if row["sent_by"] != actor and not assignment:
+        raise ValueError("project_not_allowed")
+    if saved:
+        source = _saved_source(db, patient, inquiry)
+        if not source:
+            return {"state": "manual"}
+        # Resolution or withdrawal adds one transition. Any other new version corrected the recorded answer.
+        if version != source["version"] + 1 + int(row["status"] != "sent"):
+            return {"state": "changed"}
+        version = source["version"]
+    history = homecare_links.history_heads(db, patient_id=patient).get(patient)
+    link_id, link = _latest_link(db, patient, inquiry)
+    result = _publication(ctx, patient, inquiry_reply_view.inquiry_posts,
+                          inquiry={**dict(row), "version": version, "link_version": history}, link=link)
+    if saved:
+        return _saved_reply(result, source)
+    if not result:
+        return {"state": "missing", "items": [], "choices": []}
+    revision = [patient, actor, assignment, inquiry, version, history, link_id]
+    for choice in result["choices"]:
+        choice["selection"] = payload_hash([revision, choice["key"]])
+    for item in result["items"]:
+        item["key"] = payload_hash([revision, link, item])
+    result["days"] = (date.fromisoformat(homecare_visits.site_today()) - date.fromisoformat(row["sent_at"][:10])).days
+    return result
+
+
+def _link(db, body, op, ctx):
+    if unknown_fields(body, ("patient_id", "actor", "id", "expected_version", "selection")):
+        raise InvalidFields(["values"])
+    patient, inquiry = record_id(body.get("patient_id")), record_id(body.get("id"))
+    with transaction(db):
+        if ctx.actor != ctx.staff_id:
+            raise ValueError("auth_required")
+        result = _inquiry_posts(db, patient, inquiry, record_id(body.get("expected_version")), ctx.staff_id, ctx)
+        choice = next((row for row in result["choices"] if row["selection"] == body.get("selection")), None)
+        if not choice or choice == result.get("origin"):
+            raise Conflict("version_conflict")
+        evidence = {"inquiry_id": inquiry, "origin": choice["key"],
+                    **{field: choice[field] for field in ("project_id", "post_id", "binding")}}
+        record = {"patient_id": patient, "inquiry_id": inquiry, "selection": choice["selection"]}
+        _save_choice(db, patient, ctx.actor, "pharmacy.inquiry_link", choice["selection"], evidence, "linked", record)
+        return {"record": record}
+
+
+def verified_answer(db, fields, ctx):
+    """Called inside inquiry.answer's transaction. Only a completed save retains the source reference."""
+    if not db.in_transaction:
+        raise RuntimeError("reply outside transaction")
+    if ctx.actor != ctx.staff_id:
+        raise ValueError("auth_required")
+    evidence = fields["reply_evidence"]
+    if not isinstance(evidence, dict) or set(evidence) != {"patient_id", "key"} or not valid_hash(evidence.get("key")):
+        raise InvalidFields(["reply_evidence"])
+    patient, inquiry = record_id(evidence["patient_id"]), record_id(fields.get("id"))
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    version = record_id(fields.get("expected_version"))
+    result = _inquiry_posts(db, patient, inquiry, version, ctx.staff_id, ctx)
+    item = _selected(result, evidence["key"])
+    if item["kind"] != "answer" or any(fields.get(k) != item[k] for k in ("answered_at", "answer_source")):
+        raise Conflict("version_conflict")
+    source = {key: item[key] for key in ("project_id", "post_id", "binding", "artifact")}
+    source.update(inquiry_id=inquiry, version=version, origin=result["origin"]["key"], origin_post_id=result["origin"]["post_id"])
+    _save_choice(db, patient, ctx.actor, "pharmacy.inquiry_reply", item["key"], source, "answered",
+                 {"patient_id": patient, "inquiry_id": inquiry, "version": version + 1})
+    return {k: v for k, v in fields.items() if k != "reply_evidence"}
+
+
 READS = {"matching": homecare_registry.read(_read, subject="patient")}
-WRITES = {"matching.review": homecare_registry.write(_review, level="clinical_confirm")}
+WRITES = {
+    "matching.review": homecare_registry.write(_review, level="clinical_confirm"),
+    "matching.link": homecare_registry.write(_link, level="nonclinical_write"),
+}

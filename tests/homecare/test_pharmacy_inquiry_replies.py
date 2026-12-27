@@ -1,0 +1,164 @@
+"""合成のMCS投稿から、提案済みの照会の回答欄へ日時と出所だけを渡す。"""
+from dataclasses import replace
+import json
+from types import SimpleNamespace
+
+import pytest
+
+import drug_timeline
+import homecare_api
+import homecare_links
+import homecare_organizations as organizations
+from homecare_store import transaction
+import homecare_testkit as kit
+import ledger
+from mcs_contract import Message
+import patient_post_matching
+import signal_detectors
+
+
+def message(mid, body, *, parent=10, own=False, stamp="10:01", sender=2, project=11):
+    return Message(mid, project, parent, 1 if own else sender, "合成薬局" if own else "合成医師", "user",
+                   "薬剤師" if own else "医師", "合成薬局" if own else "合成病院",
+                   f"2026-02-03T{stamp}:00+09:00", body, "full", False, 0)
+
+
+@pytest.fixture
+def room(tmp_path, monkeypatch):
+    store = ledger.Ledger(str(tmp_path / "posts.db"))
+    store.ensure_patient(11)
+    store.ensure_patient(12)
+    store.save_messages([
+        message(10, "合成薬Aの照会です。", parent=None, own=True, stamp="10:00"),
+        message(11, "承知しました。"), message(12, "合成薬Aを減量します。"),
+        message(13, "別件です。", parent=99), message(14, "同じ事業所で確認しました。", own=True),
+        message(15, "時刻が同じです。", stamp="10:00"), message(16, "同報です。", parent=None),
+        message(17, "別の部屋です。", project=12), message(18, "確認します。"),
+        message(19, "未解析の投稿です。"), message(20, "合成薬Aを変更しました。", parent=None),
+    ])
+    store.db.execute("UPDATE patients SET fetch_state='complete',history_floor=-1")
+    store.db.commit()
+    kinds = {11: "ack", 18: "intent"}
+
+    def extract(reader, mid, **kwargs):
+        if mid == 19:
+            return None
+        text = reader.db.execute("SELECT body_text FROM messages WHERE message_id=?", (mid,)).fetchone()[0]
+        return ((mid + 100, "extract_llm", json.dumps({"reply": {"kind": kinds.get(mid, "answer"), "evidence": text}})), [])
+
+    monkeypatch.setattr(drug_timeline, "mentions", extract)
+    view = SimpleNamespace(meta={}, db=store.db, reader=store, _identity=lambda: (1, {1}))
+    yield store, view
+    store.close()
+
+
+@pytest.fixture
+def case(tmp_path, room):
+    db = kit.connect(tmp_path / "ledger.db")
+    actor, patient = kit.staff_and_patient(db)
+    homecare_links.link(db, patient, 11, actor=actor)
+    store, view = room
+
+    def read(selected, reader, **options):
+        assert selected == patient
+        return reader(view, (11,), cfg={"signals": {"self_organizations": ["合成薬局"]}}, **options)
+
+    options = {"registry": kit.REGISTRY, "allowed": {11}, "care_events": SimpleNamespace(patient_read=read),
+               "actor_context": {"resident": True, "auth_method": "session", "staff_id": actor}}
+
+    def write(op, **body):
+        return homecare_api.write(db, "pharmacy/" + op, {"actor": actor, **body}, **options)["record"]
+
+    draft = write("inquiry.save", values={"patient_id": patient, "kind": "inquiry", "category": "other",
+                  "content": "合成薬の照会", "target_drug": "合成薬A", "rationale": "合成の根拠",
+                  "channel": "ict", "to_whom": "合成医師"})
+    office = organizations.create(db, {"name": "合成の機関", "kind": "medical"}, actor=actor)["organization_id"]
+    with transaction(db):
+        contact = organizations.add_contact_tx(db, {"organization_id": office, "name": "合成医師", "role": "外来"}, actor=actor)
+        organizations.link_tx(db, {"patient_id": patient, "organization_id": office, "started_on": "2026-01-01",
+                                   "relation": "physician"}, actor=actor)
+    row = write("inquiry.send", id=draft["inquiry_id"], expected_version=draft["version"], sent_at="2026-02-03T10:00",
+                contact={"recipient_kind": "organization", "recipient_id": contact["contact_id"]})
+    base = {"id": row["inquiry_id"], "expected_version": row["version"]}
+
+    def fetch(**params):
+        return homecare_api.read(db, "pharmacy/matching",
+                                 {"patient": patient, "inquiry": base["id"], "version": base["expected_version"], **params},
+                                 **options)
+
+    def link():
+        first = fetch()
+        assert first["items"] == [] and len(first["choices"]) == 1
+        write("matching.link", **base, patient_id=patient, selection=first["choices"][0]["selection"])
+        return fetch()
+
+    yield db, store, patient, options, write, base, fetch, link
+    db.close()
+
+
+def test_no_implicit_link_or_save_and_nonanswer_does_not_prefill(case):
+    db, store, patient, _, write, base, fetch, link = case
+    found = link()
+    assert found["state"] == "partial"
+    by_id = {item["post_id"]: item for item in found["items"]}
+    assert {mid: row["kind"] for mid, row in by_id.items()} == {
+        11: "receipt", 12: "answer", 18: "receipt", 19: "unknown", 20: "answer"}
+    assert all("answered_at" not in by_id[mid] and "answer_source" not in by_id[mid] for mid in (11, 18, 19))
+    assert signal_detectors._inquiry_replied(store.db, 11, 10, 0, ["合成薬局"])
+    before = db.total_changes
+    item = fetch(key=by_id[12]["key"])["item"]
+    assert db.total_changes == before and "answer" not in item
+    values = {"answered_at": item["answered_at"], "answer_source": item["answer_source"]}
+    with pytest.raises(ValueError, match="version_conflict"):
+        write("inquiry.answer", **base, **values, answer="合成の要点",
+              reply_evidence={"patient_id": patient, "key": by_id[11]["key"]})
+    values["reply_evidence"] = {"patient_id": patient, "key": item["key"]}
+    with pytest.raises(ValueError, match="invalid_fields"):
+        write("inquiry.answer", **base, **values)
+    assert db.execute("SELECT count(*) FROM suggestions WHERE kind='pharmacy.inquiry_reply'").fetchone()[0] == 0
+    assert [r[0] for r in db.execute("SELECT result FROM contact_logs")] == ["waiting"]
+    saved = write("inquiry.answer", **base, **values, answer="合成の要点")
+    assert [r[0] for r in db.execute("SELECT result FROM contact_logs ORDER BY contact_id")] == ["waiting", "replied"]
+    assert saved["status"] == "sent" and saved["reflected_prescription_id"] is None
+    assert saved["answered_at"] == "2026-02-03T10:01" and saved["answer"] == "合成の要点"
+    with pytest.raises(ValueError, match="version_conflict"):
+        write("inquiry.answer", **base, **values, answer="合成の要点")
+    assert db.execute("SELECT count(*) FROM suggestions WHERE kind='pharmacy.inquiry_reply'").fetchone()[0] == 1
+    assert fetch(saved="1", version=saved["version"])["item"]["post_id"] == 12
+    store.save_messages([message(12, "合成の訂正。")])
+    assert fetch(saved="1", version=saved["version"])["state"] == "changed"
+
+
+@pytest.mark.parametrize("change", ["delete", "edit", "origin", "manual", "operator"])
+def test_revoked_or_corrected_evidence_and_manual_race(case, change):
+    db, store, patient, options, write, base, fetch, link = case
+    item = next(r for r in link()["items"] if r["post_id"] == 12)
+    if change == "delete":
+        store.save_messages([replace(message(12, ""), body_state="deleted")])
+    elif change == "edit":
+        store.save_messages([message(12, "訂正した合成の回答。")])
+    elif change == "origin":
+        store.save_messages([message(10, "訂正した提案。", own=True, parent=None, stamp="10:00")])
+        assert fetch()["state"] == "changed"
+    elif change == "operator":
+        options["actor_context"]["staff_id"] = kit.staff(db, options["actor_context"]["staff_id"])["staff_id"]
+        with pytest.raises(ValueError, match="project_not_allowed"):
+            fetch()
+    else:
+        write("inquiry.answer", **base, answer="合成の電話回答", answered_at="2026-02-03T10:15", answer_source="電話")
+    with pytest.raises(ValueError, match="version_conflict|auth_required"):
+        write("inquiry.answer", **base, answered_at=item["answered_at"], answer_source=item["answer_source"],
+              answer="合成の要点", reply_evidence={"patient_id": patient, "key": item["key"]})
+    assert db.execute("SELECT count(*) FROM suggestions WHERE kind='pharmacy.inquiry_reply'").fetchone()[0] == 0
+
+
+def test_bounded_posts_keep_room_and_revision_paired(room):
+    store, view = room
+    old = patient_post_matching.posts(view, (11,), pairs=[(11, 12), (11, 17), (12, 17)])
+    assert old["state"] == "partial" and [post["message_id"] for post in old["posts"]] == [12]
+    store.save_messages([message(12, "合成の訂正。")])
+    new = patient_post_matching.posts(view, (11,), pairs=[(11, 12)], full=True)
+    assert new["posts"][0]["binding"] != old["posts"][0]["binding"]
+    assert new["posts"][0]["text"] == "合成の訂正。"
+    with pytest.raises(ValueError, match="bad_request"):
+        patient_post_matching.posts(view, (11,), full=True)
