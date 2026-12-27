@@ -86,11 +86,20 @@ def _received(reading, receipts, names):
 
 
 def _state(reading, today, grace, receipts, names):
-    """Where one source's next prescription stands: ``waiting``, ``overdue``, ``stopped`` or ``received``."""
+    """Positive receipt evidence takes precedence. Missing provenance cannot establish a late arrival."""
     if _received(reading, receipts, names):
         return "received"
     past = (today - datetime.date.fromisoformat(expected.leading_date(reading))).days
-    return "waiting" if past <= grace else "overdue" if past <= grace + STOPPED_AFTER_DAYS else "stopped"
+    if past > grace + STOPPED_AFTER_DAYS:
+        return "stopped"
+    source = reading["source"]
+    if source["effective_source_id"] is None and not search_fold(source["institution"]):
+        return "no_source"
+    # The prescription carries how it was entered, not whether the office feed still runs.
+    # There is no live import-health provider. Neither silence nor accounting proves non-receipt.
+    if source.get("imported"):
+        return "import_unknown"
+    return "waiting" if past <= grace else "overdue"
 
 
 def _forecasts(db, today, only=None):
@@ -185,15 +194,19 @@ def rows(db, today):
     return out
 
 
-def _arrivals(cycles, day, grace):
+def _arrivals(cycles, states, day, grace):
     """The sources whose date is near — inside the grace, today or tomorrow — each with whether it was renewed."""
     def near(reading):
         return -1 <= (day - datetime.date.fromisoformat(expected.leading_date(reading))).days <= grace
 
     out = []
-    for patient, (current, previous) in cycles.items():
-        waiting = {expected.source_key(reading) for reading in current if near(reading)}
-        renewed = {expected.source_key(reading) for reading in previous if near(reading)} - waiting
+    for patient, (_current, previous) in cycles.items():
+        comparable = {expected.source_key(reading) for reading, state in states[patient]
+                      if state in ("waiting", "overdue")}
+        waiting = {expected.source_key(reading) for reading, state in states[patient]
+                   if state == "waiting" and near(reading)}
+        renewed = {expected.source_key(reading) for reading in previous
+                   if near(reading) and expected.source_key(reading) in comparable} - waiting
         out += [{"patient_id": patient, "recorded": False}] * len(waiting)
         out += [{"patient_id": patient, "recorded": True}] * len(renewed)
     return out
@@ -211,12 +224,16 @@ def tallies(db, today):
     def people(found):
         return [{"patient_id": patient} for patient in sorted(found)]
 
+    def having(state):
+        return people(patient for patient, found in states.items() if any(s == state for _reading, s in found))
+
     return [
-        {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, day, grace)},
+        {"label": "明日までに見込み日が来る処方の記録", "patients": _arrivals(cycles, states, day, grace)},
         {"label": "処方箋を受け取り、処方が未入力", "patients": people(patients & receipts.keys())},
-        {"label": "処方の記録が止まっている", "patients": people(
-            patient for patient, found in states.items() if any(state == "stopped" for _reading, state in found))},
-        {"label": "処方の記録がない", "patients": people(patients - recorded)},
+        {"label": "処方元を確認できない", "patients": having("no_source")},
+        {"label": "処方の取込状況を確認できない", "patients": having("import_unknown")},
+        {"label": "処方の記録が止まっている", "patients": having("stopped")},
+        {"label": "処方の記録がない", "patients": people(patients - recorded - receipts.keys())},
         {"label": "見込み日を計算できない", "patients": people(
             patient for patient in patients & recorded if not states[patient])},
         {"label": "施設の入居者（お知らせの対象外）", "patients": people(residents)}]

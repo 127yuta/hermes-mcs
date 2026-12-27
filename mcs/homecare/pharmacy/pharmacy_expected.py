@@ -118,7 +118,7 @@ def _forecast_rows(db, scope, args):
     """Read the same effective prescriptions and directions for a whole history or one issue day."""
     where = f"{scope} AND {FORECAST}"
     prescriptions = [dict(row, lines=[]) for row in db.execute(
-        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version "
+        "SELECT prescription_id,patient_id,issued_on,institution,department,source_id,period_confirmed_by,version,entry_method "
         f"FROM pharmacy_prescriptions p WHERE {where} "
         "ORDER BY patient_id, issued_on, prescription_id", args)]
     lines = {row["prescription_id"]: row["lines"] for row in prescriptions}
@@ -436,7 +436,7 @@ def source_key(reading):
     return sources.group_key(source["effective_source_id"], source["institution"], source["department"])
 
 
-def _source_readings(prescriptions, adjustments):
+def _source_readings(prescriptions, adjustments, *, for_arrivals=False):
     """Calculate each source with only its own trend and corrections; a source without a date is absent.
 
     ``expected`` is None where a corrected runout is the only date of the source."""
@@ -457,6 +457,8 @@ def _source_readings(prescriptions, adjustments):
         reading["source"] = {field: owner[field] for field in
                              ("prescription_id", "version", "issued_on", "institution", "department")}
         reading["source"]["effective_source_id"] = owner["_source_key"]
+        if for_arrivals and owner["entry_method"] == "import":
+            reading["source"]["imported"] = True
         readings.append(reading)
     return readings
 
@@ -500,7 +502,7 @@ def _cycles(prescriptions, adjustments):
     """Each source's reading now, and as it stood before that source's newest issue day."""
     newest = {_source_group_key(row): row["issued_on"] for row in prescriptions}  # ordered by issue day
     earlier = [row for row in prescriptions if row["issued_on"] < newest[_source_group_key(row)]]
-    return tuple([reading for reading in _source_readings(rows, adjustments) if reading["expected"]]
+    return tuple([reading for reading in _source_readings(rows, adjustments, for_arrivals=True) if reading["expected"]]
                  for rows in (prescriptions, earlier))
 
 
