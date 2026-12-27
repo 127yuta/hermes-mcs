@@ -147,7 +147,7 @@ async function checkRefusedAndLostSaves() {
     assert.equal(h.posts.length, 2);
     assert.match(h.status(), /下書き保存済み/);
   });
-  for (const [code, text] of [["outcome_unknown", /保存できたか確認できません/], ["version_conflict", /記録がほかで変わったため保存していません/]]) {
+  for (const [code, text] of [["version_conflict", /記録がほかで変わったため保存していません/]]) {
     await withChecklist(async h => {
       h.answer = async () => {throw Object.assign(new Error("合成"), {code, fields: []});};
       h.type("support", "合成の支援", "change");
@@ -200,6 +200,40 @@ async function checkChangeDuringAWrite() {
     release();
     assert.equal(await settled, "moved on");
     assert.ok(!sandbox.hasEditors(h.host));
+
+    // A sentence that is being converted when a write ends is left alone until the conversion ends.
+    const area = h.field("guidance");
+    h.type("guidance", "合成の文。", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 3);
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("guidance", "合成の文。つぎのb");
+    assert.equal(h.list.getAttribute("aria-busy"), "true", "a write under way is marked for the screen's own leave question");
+    // A write that gets no answer does not hold the screen for ever.
+    const waiting = sandbox.settleDrafts(h.host, () => "asked");
+    release();
+    await runTimers();
+    assert.equal(await waiting, "asked");
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。つぎのb", "leaving sends what is on the screen");
+    release();
+    await settle();
+    area.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    h.type("points", "合成の留意点", "change");
+    await runTimers();
+    const sent = h.posts.length;
+    h.type("guidance", "合成の文。つぎのぶ");
+    release();
+    await runTimers();
+    release();
+    await settle();
+    assert.equal(h.posts.length, sent, "a save by the clock never carries on into a conversion");
+    h.field("guidance").value = "合成の文。次の文";
+    area.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await runTimers();
+    release();
+    await settle();
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の文。次の文");
+    assert.equal(h.list.getAttribute("aria-busy"), null);
   });
 }
 
@@ -225,6 +259,25 @@ async function checkCandidatesAreSavedWithTheirRequest() {
 // After a lost answer the ledger is read before anything is sent again.
 async function checkLostAnswerIsReadBack() {
   const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown", fields: []});};
+  // Out of reach neither the write nor the read answers. The fields stay open and nothing is sent blind.
+  await withChecklist(async h => {
+    h.answer = lost;
+    h.type("support", "合成の支援", "change");
+    await runTimers();
+    assert.match(h.status(), /保存できたか確認できていません。入力は残しています。/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => !set.disabled), "the visit goes on without a signal");
+    h.answer = null;
+    h.type("support", "合成の支援 2", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 1, "nothing more is sent until the ledger has been read");
+    assert.ok(sandbox.hasEditors(h.host));
+    h.ledger = null;
+    await button(h.list, "保存できたか確かめる").onclick();
+    assert.deepEqual(h.posts.map(([op, body]) => [op, body.values.support]),
+      [["pharmacy/visit-record.create", "合成の支援"], ["pharmacy/visit-record.create", "合成の支援 2"]]);
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+  });
   await withChecklist(async h => {
     // Nothing arrived: the same draft can be sent again, guarded by the ledger's version.
     h.answer = lost;
@@ -253,7 +306,7 @@ async function checkLostAnswerIsReadBack() {
     h.type("support", "合成の支援 4", "change");
     h.ledger = {...h.ledger, version: 4, support: "合成の別の人の文"};
     await runTimers();
-    assert.match(h.status(), /保存できたか確認できません/);
+    assert.match(h.status(), /保存した内容が台帳の記録と一致しません/);
     assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled));
   });
 }

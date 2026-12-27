@@ -1017,6 +1017,7 @@
   {
    "name": "record_forms.js",
    "provides": [
+    "DRAFT_SETTLE_WAIT",
     "RECORD_CHECKS",
     "RECORD_NAMES",
     "RESEND_WINDOW_MS",

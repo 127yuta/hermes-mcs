@@ -115,9 +115,14 @@ function restrictToActor(control, allowed) {
 
 // Parts that save by themselves finish their pending save before a screen asks about unsaved input.
 // With nothing pending the screen moves on in the same turn, as it does without such a part.
+// A save that gets no answer does not hold the screen: after the wait, the part is still marked as saving and the
+// usual question about unsaved input takes over.
+const DRAFT_SETTLE_WAIT = 3000;
 function settleDrafts(root, proceed) {
   const pending = [...(root?.querySelectorAll?.('[data-autosave="true"]') || [])].filter(part => part.needsSave?.());
-  return pending.length ? Promise.all(pending.map(part => part.saveNow())).then(proceed) : proceed();
+  if (!pending.length) return proceed();
+  const waited = new Promise(resolve => setTimeout(resolve, DRAFT_SETTLE_WAIT));
+  return Promise.race([Promise.all(pending.map(part => part.saveNow())), waited]).then(proceed);
 }
 // Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 

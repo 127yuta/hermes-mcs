@@ -62,7 +62,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     sets.push(set);
     if (extras[id]) row.append(extras[id]);
     // Closing a row is the end of that question.
-    row.addEventListener("toggle", () => {if (!row.open) save();});
+    row.addEventListener("toggle", () => {if (!row.open) save(true);});
     return {id, keys, row, state, brief};
   });
 
@@ -91,7 +91,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   const decisions = () => [memoDraft.decision(), conversation.decision()].filter(Boolean);
   const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, choices, decisions()]);
   const actor = hc.actor;
-  let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null;
+  // ``doubt`` is a write whose answer was lost and whose result the ledger has not told yet.
+  let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null, doubt = null;
   const unsent = () => snapshot() !== saved;
   const refusal = () => fields.get("leftover").value.trim() && none.checked ?
     "残薬を記入する場合は「残薬なしを確認」を外してください。" : "";
@@ -120,7 +121,7 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
   }
   function refused(text) {
     say(text, true);
-    status.append(el("button", "もう一度保存", "text-button", {type: "button", onclick: () => save()}));
+    status.append(el("button", "もう一度保存", "text-button", {type: "button", onclick: () => save(true)}));
   }
   // The draft of this visit as the ledger holds it now: null when there is none, undefined when that cannot be told.
   async function held() {
@@ -129,6 +130,26 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       const rows = records.filter(row => row.visit_id === visit.visit_id);
       return rows.length > 1 || rows.some(row => row.patient_id !== patientId) ? undefined : rows[0] || null;
     } catch {return undefined;}
+  }
+  // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first. Answers true
+  // when it holds the write, null when the write never arrived, false when that is unknown or it holds something else.
+  async function resolveDoubt() {
+    const {values, before, matches, kept} = doubt;
+    const found = await held();
+    if (!root.isConnected) return false;
+    if (found === undefined) {
+      // Out of reach, the fields stay open. Nothing more is sent until the ledger has been read.
+      say("保存できたか確認できていません。入力は残しています。通信が戻ったら確かめてください。", true);
+      status.append(el("button", "保存できたか確かめる", "text-button", {type: "button", onclick: () => save(true)}));
+      return false;
+    }
+    doubt = null;
+    if (found && matches(found) && Number(Boolean(found.leftover_none)) === values.leftover_none &&
+        [...fields.keys()].every(key => String(found[key] ?? "").trim() === values[key].trim())) return kept(found);
+    // The version did not move, so the write never arrived; the ledger's version check guards the next attempt.
+    if (before ? found?.record_id === before.record_id && found.version === before.version : found === null) return null;
+    stop("保存した内容が台帳の記録と一致しません。入力は残しています。画面を読み直して確かめてください。");
+    return false;
   }
   // Answers whether the ledger now holds what the screen showed when the write began.
   async function write() {
@@ -157,16 +178,10 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     } catch (error) {
       if (!root.isConnected) return false;
       if (error.code === "outcome_unknown") {
-        // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first.
-        const found = await held();
-        if (!root.isConnected) return false;
-        const same = found && matches(found) && Number(Boolean(found.leftover_none)) === values.leftover_none &&
-          [...fields.keys()].every(key => String(found[key] ?? "").trim() === values[key].trim());
-        if (same) return kept(found);
-        // The version did not move, so the write never arrived; the ledger's version check guards the next attempt.
-        const untouched = found !== undefined && (before ? found?.record_id === before.record_id && found.version === before.version : found === null);
-        if (untouched) refused("保存できていません（応答がありませんでした）。入力は残しています。");
-        else stop("保存できたか確認できません。入力は残しています。画面を読み直して確かめてください。");
+        doubt = {values, before, matches, kept};
+        const told = await resolveDoubt();
+        if (told === null && root.isConnected) refused("保存できていません（応答がありませんでした）。入力は残しています。");
+        return told === true;
       } else if (RECORD_WRITE_STALE.includes(error.code)) {
         stop("記録がほかで変わったため保存していません。入力は残しています。画面を読み直してください。");
       } else refused(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`);
@@ -174,7 +189,9 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     }
   }
   // One write at a time. A change made while one is under way, even back to what was held before, is sent by the next.
-  async function save() {
+  // ``now`` is a writer who leaves or asks: everything on the screen is sent before it answers. A save by the clock
+  // hands what changed meanwhile back to the clock, so a sentence being typed or converted is left alone.
+  async function save(now = false) {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
@@ -186,15 +203,20 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
       stop("操作者が変わったため保存していません。入力は残しています。画面を読み直してください。");
       return;
     }
-    sending = write();
+    sending = doubt ? resolveDoubt().then(told => told === null ? write() : told === true) : write();
+    // The screen's own question about leaving already knows a write under way by this mark.
+    root.setAttribute("aria-busy", "true");
     let stored = false;
     try {stored = await sending;} finally {
       sending = null;
+      root.removeAttribute("aria-busy");
       mark();
     }
-    if (stored && unsent()) return save();
+    if (!stored || stopped || !unsent()) return;
+    if (now) return save(true);
+    if (!composing) timer = setTimeout(save, own(document.activeElement) ? RECORD_SAVE_DELAY : 0);
   }
-  root.saveNow = save;
+  root.saveNow = () => save(true);
 
   const own = target => target === none || [...fields.values()].includes(target);
   function changed(event) {
