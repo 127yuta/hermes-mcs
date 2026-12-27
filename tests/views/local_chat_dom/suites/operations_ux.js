@@ -821,6 +821,10 @@ async function checkEditorDraftTransport() {
 }
 
 async function checkEditorDraftComposition() {
+  for (const inPanel of [false, true]) await draftCompositionInTabs(inPanel);
+}
+
+async function draftCompositionInTabs(inPanel) {
   const hc = vm.runInContext("hc", sandbox), before = {...hc}, focus = document.activeElement;
   const initialConnect = globalThis.connectByParent;
   const previous = {crypto: sandbox.crypto, AbortController: sandbox.AbortController,
@@ -831,7 +835,12 @@ async function checkEditorDraftComposition() {
   field.hasAttribute = name => field.getAttribute(name) !== null;
   form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) :
     Element.prototype.matches.call(form, selector);
-  form.append(field);
+  const panel = document.createElement("div");
+  panel.setAttribute("role", "tabpanel");
+  panel.matches = selector => selector === '[role="tabpanel"]' ? panel.getAttribute("role") === "tabpanel" :
+    Element.prototype.matches.call(panel, selector);
+  panel.append(field);
+  form.append(panel);
   document.body.append(form);
   const emit = type => field.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
   try {
@@ -854,11 +863,12 @@ async function checkEditorDraftComposition() {
     strip.setAttribute("role", "tablist");
     strip.append(tab);
     form.append(strip);
-    document.activeElement = tab;
+    document.activeElement = inPanel ? field : tab;
     emit("compositionstart");
     await settle();
     assert.equal(strip.children.length, 1, "a delayed recovery notice must not become a tab");
     const restore = button(form, "下書きを復元");
+    assert.ok(!panel.contains(restore), "the notice stays outside panels when focus changes");
     restore.click();
     assert.equal(field.value, "", "an active composition must not be overwritten");
     emit("compositionend");

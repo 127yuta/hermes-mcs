@@ -245,7 +245,10 @@ function bindEditorDraft(form, identity, permitted = () => true) {
     // A tab list must contain only tabs, even if focus moved while the read was pending.
     const anchor = form.querySelector("[data-draft-anchor]") ||
       (target?.matches?.("input, textarea, select") && (target.closest("label") || target));
-    if (anchor && anchor !== form && form.contains(anchor) && !anchor.closest('[role="tablist"], [hidden]')) anchor.after(note);
+    // Moving a hidden notice on focus can shift the pressed button between pointerdown and click.
+    const panel = anchor && anchor.closest('[role="tabpanel"]');
+    if (panel && form.contains(panel)) form.prepend(note);
+    else if (anchor && anchor !== form && form.contains(anchor) && !anchor.closest('[role="tablist"], [hidden]')) anchor.after(note);
     else form.prepend(note);
   }
   const display = (text, ...controls) => {
