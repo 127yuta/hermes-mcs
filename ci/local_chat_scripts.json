@@ -354,6 +354,7 @@
     "signalBadge",
     "snapshotEditing",
     "snapshotNote",
+    "snapshotPollPaused",
     "staleBand",
     "stampDetail",
     "stampIncomplete",
@@ -4407,6 +4408,7 @@
     "documentSaving",
     "documentSourceLink",
     "documentSourceRow",
+    "documentSuggestionReader",
     "holdDocumentConfirmations",
     "refreshDocumentConfirmation"
    ],
@@ -4415,6 +4417,7 @@
      "el",
      "fail",
      "kv",
+     "panelReads",
      "readProblem",
      "sectionRuntime",
      "watchActionFocus"
