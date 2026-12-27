@@ -16,6 +16,7 @@ function matchingPanel(patient, label, render) {
 const MENTION_REASON = {
   not_listed: "台帳の処方に見当たらない薬の言及があります", stop: "中止の記載があります",
   surface: "規格・剤形の記載が異なります", dose: "用量の記載が異なります", route: "投与経路の記載が異なります",
+  route_unknown: "処方に投与経路の記載がありません",
   strength_unknown: "投稿と処方の規格を照合できません", unreadable_direction: "処方の用法を読み取れません",
   days: "処方日数の記載が異なります", days_unknown: "処方日数を確認できません",
   before_issued: "変更日が交付日より前のため、この処方とは照合しません",
@@ -39,7 +40,7 @@ function rxMentionReview(patient) {
     if (!data.items.length && !held.length) result.append(el("p", "確認できた投稿には照合の候補が見つかりません。"));
     for (const item of [...data.items, ...held]) {
       const onHold = held.includes(item);
-      const title = [item.date, item.name, item.dose, item.days, item.reason !== "stop" && item.action, item.event_day && "変更日 " + item.event_day].filter(Boolean).join("　");
+      const title = [item.date && "投稿日 " + item.date, item.name, item.dose, item.days, item.reason !== "stop" && item.action, item.event_day && "変更日 " + item.event_day].filter(Boolean).join("　");
       result.append(el("strong", title));
       if (item.recheck) result.append(el("p", item.recheck === "source" ?
         "投稿の根拠が更新されました。前回の確認結果は保留です。" : "処方が更新されました。前回の確認結果は保留です。"));

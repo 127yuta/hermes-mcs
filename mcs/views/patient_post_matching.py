@@ -68,8 +68,11 @@ def _reason(med, matches, date):
         return "period_unknown"
     if match["comparison"]["reasons"]:
         return "surface"
-    if med.get("route") and line["route"] and med["route"] != line["route"]:
-        return "route"
+    if med.get("route"):
+        if not line.get("route"):
+            return "route_unknown"
+        if med["route"] != line["route"]:
+            return "route"
     comparison = match["comparison"]
     strength_unknown = (match["match_basis"] == "textual_base_only" and
                         (comparison["observed"]["strength"] is None) != (comparison["reference"]["strength"] is None))
@@ -106,19 +109,19 @@ def mentions(view, projects, *, cfg, since_day, lines):
                 continue
             med, change = item["mention"], item["change"]
             day = datetime.fromtimestamp(item["posted_at_ts"], JST).date().isoformat()
-            event = absolute_date(change.get("event_time")) or day
-            if event > day:
+            event = absolute_date(change.get("event_time"))
+            if event and event > day:
                 partial = True
                 continue
             matches = drug_reconciliation.compare_medicine(dictionary, med["name"], refs)
-            live = [r for r in matches if r["structured"]["mark"] == "period"
-                    and r["structured"]["start"] <= event <= r["structured"]["end"]]
-            if live:
-                matches = live
-            # A report received after issue may describe an older change. Show why it is excluded, never an adoption.
-            reason = "before_issued" if event < since_day else _reason(med, matches, event)
-            if change.get("event_time") and not absolute_date(change["event_time"]):
+            # The posting date bounds retrieval only. Never pick a prescription period from it.
+            if not event:
                 reason = "time_unknown"
+            else:
+                live = [r for r in matches if r["structured"]["mark"] == "period"
+                        and r["structured"]["start"] <= event <= r["structured"]["end"]]
+                matches = live or matches
+                reason = "before_issued" if event < since_day else _reason(med, matches, event)
             if not reason:
                 continue
             codes = sorted({r["structured"]["drug_code"] for r in matches if r["structured"]["drug_code"]})
@@ -126,7 +129,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
             found[key] = {"project_id": project, "post_id": item["message_id"], "date": day,
                           **({"days": med["days"]} if med.get("days") else {}),
                           "artifact": item["source_artifact_id"], "name": med["name"], "dose": med.get("dose"),
-                          "action": change["description"], "reason": reason, "event_day": absolute_date(change.get("event_time")),
+                          "action": change["description"], "reason": reason, "event_day": event,
                           "dictionary": getattr(dictionary, "sha256", None),
                           "name_only": state != "active" or not codes or not any(
                               r["match_basis"] == "single_identity_candidate" for r in matches),
@@ -139,7 +142,7 @@ def mentions(view, projects, *, cfg, since_day, lines):
             row["binding"] = binding
             partial |= not binding
     held_reasons = {"before_issued", "days_unknown", "time_unknown", "period_unknown", "ambiguous",
-                    "no_reference", "details_unknown", "strength_unknown", "unreadable_direction"}
+                    "no_reference", "details_unknown", "strength_unknown", "route_unknown", "unreadable_direction"}
     return {"state": "partial" if partial else "ok",
             "items": [r for r in results if r["binding"] and r["reason"] not in held_reasons],
             "held": [r for r in results if r["binding"] and r["reason"] in held_reasons]}

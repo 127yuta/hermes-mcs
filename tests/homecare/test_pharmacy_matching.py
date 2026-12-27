@@ -223,3 +223,27 @@ def test_a_missing_strength_is_not_a_confirmed_match_or_a_different_strength(act
     refs = drug_reconciliation.medicine_references(None, [line])
     pair = drug_reconciliation.compare_medicine(None, "合成薬A錠", refs)
     assert source._reason({"action": action}, pair, "2026-01-02") == "strength_unknown"
+
+
+def test_unknown_date_does_not_select_the_course_on_the_posting_day(monkeypatch):
+    medicine = dict(name="合成薬Ａ錠5mg", mark="period", route="", dose="", drug_code="",
+                    start="2026-01-01", end="2026-01-07")
+    earlier = dict(medicine, start="2025-12-01", end="2025-12-07")
+    posts = [dict(mention(**args), message_id=mid, posted_at_ts=1767337200, source_artifact_id=mid + 50)
+             for mid, args in enumerate([dict(action="stop"), dict(action="start", event_time="先週"),
+                                         dict(action="start", route="内服", event_time="2026-01-02")], 1)]
+    monkeypatch.setattr(drug_map, "active_dictionary", lambda *_: (None, "inactive"))
+    monkeypatch.setattr(source, "source_bindings", lambda db, pairs: ["bound"] * len(pairs))
+    monkeypatch.setattr(drug_timeline, "timeline", lambda *a, **kw: {
+        "items": posts, "next_cursor": None, "coverage": {"history_complete": True}})
+    data = source.mentions(SimpleNamespace(db=None), [11], cfg={}, since_day="2026-01-01", lines=[earlier, medicine])
+    assert not data["items"]
+    unknown, relative, missing_route = data["held"]
+    for item in (unknown, relative):
+        assert item["reason"] == "time_unknown" and item["event_day"] is None
+        assert item["matches"] == [earlier, medicine]
+    assert missing_route["reason"] == "route_unknown" and missing_route["matches"] == [medicine]
+    for route, expected in (("内服", None), ("外用", "route")):
+        refs = drug_reconciliation.medicine_references(None, [dict(medicine, route=route)])
+        matches = drug_reconciliation.compare_medicine(None, medicine["name"], refs)
+        assert source._reason(posts[-1]["mention"], matches, "2026-01-02") == expected
