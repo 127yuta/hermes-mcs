@@ -720,17 +720,18 @@ function noticeRow(card, row, undo) {
     card.noticeReads?.cancel();
     card.removeAttribute("aria-busy");
     card.saving = true;
-    const refresh = card.querySelector(".draft-refresh")?.querySelector("button");
-    if (refresh) refresh.disabled = true;
+    syncContactRefresh(card);
     act.recordOwner = sameReader;
     act.disabled = true;
-    act.dataset.keepSnapshot = "notice";
     outcome.classList.add("actor-restricted");
     outcome.refreshActor = () => {
       outcome.hidden = !sameReader();
+      // Only the current operator's receipt should keep the screen from refreshing automatically.
+      if (!outcome.hidden && act.recordOwner) act.dataset.keepSnapshot = "notice";
+      else delete act.dataset.keepSnapshot;
       card.closest(".hc-today")?.refreshRecordGuard?.();
     };
-    outcome.hidden = false;
+    outcome.refreshActor();
     outcome.textContent = "記録しています…";
     // Keep a neutral place to resume from while the submit button is disabled.
     outcome.tabIndex = -1;
@@ -756,15 +757,15 @@ function noticeRow(card, row, undo) {
       return;
     } finally {
       card.saving = false;
-      if (refresh) refresh.disabled = false;
-      if (!act.disabled || !line.isConnected) delete act.dataset.keepSnapshot;
+      syncContactRefresh(card);
+      if (!act.disabled || !line.isConnected) delete act.recordOwner;
       outcome.refreshActor();
     }
     const message = undo ? `${patient}の確認を取り消しました。` : `${patient}の確認を記録しました。`;
     if (line.isConnected && sameReader()) await loadNotices(card, {showAcked: undo, message, from: line});
     // A draft in a different row can keep this confirmed row on screen.
     if (card.contains(line)) outcome.textContent = undo ? "確認を取り消しました。" : "確認を記録しました。";
-    delete act.dataset.keepSnapshot;
+    delete act.recordOwner;
     outcome.refreshActor();
   };
   return line;
@@ -1438,8 +1439,8 @@ async function showToday({focusRound = false, focusFilter = false, focusNotices 
   // A retry must keep both a pending write and the control for checking an uncertain outcome.
   function pendingRecord() {
     // A local operator can be chosen after Today has already been displayed.
-    const marked = notices?.querySelectorAll('[data-keep-snapshot="notice"]');
-    if (marked?.length ? [...marked].some(act => act.recordOwner()) : notices?.saving && scope()) {
+    const pending = [...(notices?.querySelectorAll(".notice-action") || [])].filter(act => act.recordOwner);
+    if (pending.length ? pending.some(act => act.recordOwner()) : notices?.saving && scope()) {
       return "「台帳のお知らせ」で記録の結果を確認してください。";
     }
     if (scope() && host.querySelector('[data-keep-snapshot="record"]')) return "記録の結果を確認してください。";

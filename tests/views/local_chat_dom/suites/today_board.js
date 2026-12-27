@@ -645,14 +645,30 @@ async function checkNoticeDraft() {
         const type = () => {memo.value = "合成のメモ"; form.listeners.input({target: memo}); memo.focus();};
         let posted = 0;
         sandbox.noticeReview = async () => ({notice_id: "test:2", until: "", note: "合成"});
-        sandbox.hcPost = async () => {posted++; throw Object.assign(new Error(), {code: "outcome_unknown"});};
+        const action = second.querySelector(".notice-action"), receipt = second.querySelector(".notice-outcome");
+        sandbox.hcPost = async () => {
+          posted++;
+          if (failed) {
+            h.home.actor = 2;
+            receipt.refreshActor();
+          }
+          throw Object.assign(new Error(), {code: "outcome_unknown"});
+        };
         try {
           if (!failed) type();
-          await second.querySelector(".notice-action").onclick();
-          assert.ok(page.querySelector(".hc-today").holdForRecord(), "the operator was chosen after opening Today");
-          h.home.actor = 2;
+          await action.onclick();
+          if (!failed) {
+            assert.ok(page.querySelector(".hc-today").holdForRecord(), "the operator was chosen after opening Today");
+            h.home.actor = 2;
+            receipt.refreshActor();
+          }
           assert.equal(page.querySelector(".hc-today").holdForRecord(), false);
+          assert.equal(action.dataset.keepSnapshot, undefined, "a previous operator's result cannot block refresh");
+          assert.ok(receipt.hidden);
           h.home.actor = 1;
+          receipt.refreshActor();
+          assert.equal(action.dataset.keepSnapshot, "notice");
+          assert.ok(page.querySelector(".hc-today").holdForRecord());
           const before = h.reads("hc/notices").length;
           if (failed) h.answers["hc/notices"] = () => {type(); throw new Error("合成の取得失敗");};
           await button(second, "お知らせを更新する").onclick();
@@ -663,18 +679,25 @@ async function checkNoticeDraft() {
           const refresh = card.querySelector(".draft-refresh").querySelector("button");
           if (failed) assert.equal(document.activeElement, memo);
           assert.equal(posted, 1);
-          let blocked;
-          sandbox.hcPost = async () => {blocked = refresh.disabled; throw new Error("合成の記録失敗");};
+          let blocked, replacement;
+          sandbox.hcPost = async () => {
+            blocked = refresh.disabled;
+            await sandbox.rereadVisitContacts();
+            replacement = card.querySelector(".draft-refresh").querySelector("button");
+            blocked = blocked && replacement.disabled;
+            throw new Error("合成の記録失敗");
+          };
           await first.querySelector(".notice-action").onclick();
-          assert.ok(blocked, "a list refresh cannot release a draft guard during a write");
-          assert.equal(refresh.disabled, false);
+          assert.notEqual(refresh, replacement);
+          assert.ok(blocked, "a retry in another list cannot release a draft guard during a write");
+          assert.equal(replacement.disabled, false);
           let closedBeforeRead;
           h.answers["hc/notices"] = () => {
             closedBeforeRead = !add.area.firstChild && add.area.hidden && add.button.getAttribute("aria-expanded") === "false";
             return {items: [row(1), row(2)], acked_items: []};
           };
           sandbox.reviewAction = async () => true;
-          await refresh.onclick();
+          await replacement.onclick();
           assert.ok(closedBeforeRead, "discarded fields cannot be submitted under a new operator while the read waits");
         } finally {sandbox.trackEditor(form, false);}
       }

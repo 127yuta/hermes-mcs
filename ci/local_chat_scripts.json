@@ -974,6 +974,7 @@
      "contactFollowups",
      "contactsEnabled",
      "noticeContact",
+     "syncContactRefresh",
      "visitContactPanel"
     ],
     "office_status.js": [
@@ -1832,6 +1833,7 @@
     "rereadVisitContacts",
     "roundContactVisit",
     "roundLastContact",
+    "syncContactRefresh",
     "visitContactAdder",
     "visitContactForm",
     "visitContactPanel",

@@ -327,6 +327,12 @@ function visitContactAdder({visit = null, round = null}, {label = "連絡を記�
   return add;
 }
 
+// A retry in a different list can replace the refresh control while a notice is being recorded.
+function syncContactRefresh(box) {
+  const read = box.querySelector(".draft-refresh")?.querySelector("button");
+  if (read) read.disabled = Boolean(box.saving);
+}
+
 // 「今日」 shows one visit's contact in several lists: saved in one of them, it is read again in all of them.
 // A list with an unsaved form keeps it and says that it is not the latest. What it lists is then unknown to the notices,
 // and reading it again reads them all, so that a visit it no longer names is not missing from both.
@@ -334,6 +340,7 @@ function rereadVisitContacts() {
   const lists = hc.page?.querySelectorAll(".contact-followups, .hc-notices, .today-visit-line") || [];
   return Promise.all([...lists].map(box => {
     if (!preserveEditors(box, rereadVisitContacts, box.readName)) return box.reread();
+    syncContactRefresh(box);
     box.listed = null;
   }));
 }
