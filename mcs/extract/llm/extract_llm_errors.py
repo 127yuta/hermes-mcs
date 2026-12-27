@@ -252,6 +252,9 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
     """Bound both the raw walk and sibling lookups before assigning candidate slots."""
     encoding = db.execute("PRAGMA encoding").fetchone()[0]
     _check_revival_time(deadline)
+    # On resume, try the checkpoint's immediate successor before singletons.
+    # Otherwise a later singleton can time out and defer an untried head.
+    resume = after + 1 if highwater else None
     if not highwater:
         highwater = db.execute(
             f"SELECT COALESCE(MAX(artifact_id),0) FROM artifacts WHERE kind='{KIND}'").fetchone()[0]
@@ -303,7 +306,7 @@ def _revival_window(db, now, after, highwater, *, deadline=math.inf, limit=32768
             if capped:
                 skipped += 1
                 continue
-            candidates.setdefault(mid, (count > 1, aid, mid, needed, read_cost))
+            candidates.setdefault(mid, (count > 1 and aid != resume, aid, mid, needed, read_cost))
             if len(candidates) >= REVIVE_MAX * 4:
                 break
     # The captured high-water row might have been removed since the previous visit.

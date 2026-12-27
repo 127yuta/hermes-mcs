@@ -402,6 +402,43 @@ def test_revival_deadline_preserves_unfinished_work_and_borrowed_connection(db, 
     assert [row[0] for row in db.db.execute("SELECT json_extract(meta,'$.auto_retry') FROM artifacts")] == [1] * 4
 
 
+@pytest.mark.parametrize("copies", [2, 30])
+def test_resume_tries_the_pending_body_before_a_later_slow_singleton(db, monkeypatch, copies):
+    db.save_messages([_message(mid=i) for i in (1, 2, 3)])
+    for mid, count in ((1, 1), (2, copies), (3, 1)):
+        _revival_seed(db, mid, copies=count)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    clock = SimpleNamespace(value=0.0)
+    write = extract_llm_errors._revive_body
+    attempts = []
+    slow = "SELECT meta FROM artifacts WHERE message_id IN (1,3) ORDER BY artifact_id"
+    before = db.db.execute(slow).fetchall()
+
+    def record(con, mid, *args):
+        attempts.append(mid)
+        return write(con, mid, *args)
+
+    def delay_singletons(sql):
+        if sql.startswith("UPDATE artifacts SET meta=") and attempts[-1] in (1, 3):
+            clock.value = 1.9
+
+    with monkeypatch.context() as patch:
+        patch.setattr(extract_llm_errors, "time", SimpleNamespace(monotonic=lambda: clock.value))
+        patch.setattr(extract_llm_errors, "_revive_body", record)
+        db.db.set_trace_callback(delay_singletons)
+        try:
+            for expected in (0, 0, copies, 0):
+                clock.value = 0
+                assert extract_llm.revive_failed(db, now)["revived"] == expected
+                assert db.db.execute(slow).fetchall() == before
+                assert not db.db.in_transaction
+        finally:
+            db.db.set_trace_callback(None)
+        assert attempts[:3] == [1, 1, 2] and attempts.count(2) == 1
+        assert _worker_retries(db, now) == {2: 4}
+    assert extract_llm.revive_failed(db, now)["revived"] == 2
+
+
 @pytest.mark.parametrize("phase", ["scan", "estimate", "write"])
 def test_stalled_revival_head_yields_to_later_posts_until_next_sweep(db, monkeypatch, phase):
     db.save_messages([_message(mid=i) for i in (1, 2, 3)])
