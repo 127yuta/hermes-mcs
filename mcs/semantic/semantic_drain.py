@@ -1272,7 +1272,9 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
     (``selectable_version_sql``) would get no attempt: it stays failed with
     its reason, and is counted in neither result. skipped_cap counts
     exhausted inputs in the inspected window. scan_pending indicates
-    the read budget ran out; the next pass resumes from the saved key."""
+    the read budget ran out; the next pass resumes from the saved key.
+    skipped_scheduler_invalid means that a damaged scheduler stopped
+    the pass; revived still counts the attempts already committed."""
     now = time.time() if now is None else now
     out = {"revived": 0, "skipped_cap": 0}
     kinds, execution = (JOB_KIND,), None
@@ -1285,8 +1287,14 @@ def revive_failed(ledger, now: float | None = None, *, cfg=None) -> dict:
         if not kinds:
             return out
         execution = runtime.execution_generation(scfg)
-    for kind in kinds:
-        _revive_kind(ledger, kind, now, execution if kind == JOB_KIND else None, out)
+    try:
+        for kind in kinds:
+            _revive_kind(ledger, kind, now, execution if kind == JOB_KIND else None, out)
+    except ValueError as exc:
+        if exc.args != ("semantic_scheduler_invalid",):
+            raise
+        # The drain itself cannot start without its defer and hold records.
+        out["skipped_scheduler_invalid"] = True
     return out
 
 
@@ -1349,22 +1357,18 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
     """Keep the scan bounded even when no failed input can be revived."""
     import semantic_intake_hold
     key = "revival_cursor_" + kind
-    expected = _sched_state(ledger).get(key)
+    expected = _reservation_sched(ledger)[0].get(key)
     scan_limit = 1024
     remaining = 8 * _REPROCESS_JOB_MAX_BYTES
-    keys, cutoff = _revival_keys(ledger.db, kind, now - REVIVE_COOLDOWN_S, expected, scan_limit + 1)
+    keys, cutoff, position = _revival_keys(ledger.db, kind, now - REVIVE_COOLDOWN_S, expected, scan_limit + 1)
     query, params = _revival_input(kind, now)
     codec = semantic_intake_hold._codec(ledger.db)
-    revived = 0
-    position = None
+    quota = out["revived"] + REVIVE_MAX
     for index, (updated_at, job_id) in enumerate(keys):
-        if revived >= REVIVE_MAX or index >= scan_limit or remaining < _REPROCESS_JOB_MAX_BYTES:
+        if out["revived"] >= quota or index >= scan_limit or remaining < _REPROCESS_JOB_MAX_BYTES:
             # Freeze the cutoff until the end of this sweep: new failures
             # cannot indefinitely postpone a second look at an earlier hold.
-            if revived < REVIVE_MAX:
-                out["scan_pending"] = True
-            if revived < REVIVE_MAX or expected is not None:
-                position = [*keys[index - 1], cutoff]
+            position = [*keys[index - 1], cutoff]
             break
         row = ledger.db.execute(query, (job_id, updated_at, *params)).fetchone()
         if row is None:
@@ -1373,9 +1377,13 @@ def _revive_kind(ledger, kind, now, execution, out) -> None:
         payload = _revival_payload(ledger.db, row, codec, execution, now, out)
         if payload is not None:
             with ledger.db:
-                revived += runtime.revive_failed_tx(ledger, row, payload, now)
-    out["revived"] += revived
+                changed = runtime.revive_failed_tx(ledger, row, payload, now)
+            out["revived"] += changed
+    if out["revived"] >= quota and expected is None:
+        return  # A full batch leaves the oldest remaining failures first.
     _save_revival_cursor(ledger, key, expected, position)
+    if position and out["revived"] < quota:
+        out["scan_pending"] = True
 
 
 def main() -> int:

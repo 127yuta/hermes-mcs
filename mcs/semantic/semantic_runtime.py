@@ -347,6 +347,10 @@ def revive_failed_tx(ledger, row, payload, now) -> bool:
          row['attempts'], row['updated_at'], row['payload'], row['reason'])).rowcount
     if changed:
         from ledger import bump_semantic_job_state_epoch_tx
+        from semantic_scheduler_state import _reservation_sched
+        # Recheck after obtaining the write lock. An unreadable scheduler
+        # cannot run this job, so roll back its extra attempt as well.
+        _reservation_sched(ledger)
         bump_semantic_job_state_epoch_tx(ledger.db)
     return changed == 1
 

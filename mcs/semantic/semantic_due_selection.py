@@ -6,6 +6,7 @@ import mcs_util
 import semantic_store
 import semantic_transport
 import patient_priority
+from patient_read_scope import read_snapshot
 from functools import wraps, partial
 import json
 from contextlib import contextmanager
@@ -414,28 +415,61 @@ def selectable_version_sql() -> str:
             + ' OR ' + _MALFORMED_JOB_SQL + ')')
 
 
+# Bound comparisons against unrelated failed jobs without making their
+# payloads count against the independent semantic and QC input budgets.
+_REVIVAL_INDEX_WINDOW = 131072
+_FAILED_INDEX = " FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent WHERE state='failed' "
+
+
+def _revival_ties(db, kind, stamp, job_id, limit):
+    # Equality on both index columns seeks directly to the rowid, even
+    # when unrelated failures share this timestamp.
+    return db.execute(
+        "SELECT updated_at,job_id" + _FAILED_INDEX +
+        "AND updated_at=? AND kind=? AND job_id>? ORDER BY job_id LIMIT ?",
+        (stamp, kind, job_id, limit)).fetchall()
+
+
 def _revival_keys(db, kind, cutoff, cursor, limit):
-    """Read only a bounded set of failure keys, with no cursor open during validation or writes."""
-    keys = []
-    after = -1
-    if (isinstance(cursor, list) and len(cursor) == 3
-            and all(type(x) in (float, int) and 0 <= x < 2**63 for x in cursor)
-            and type(cursor[1]) is int and 0 < cursor[1] and cursor[0] <= cursor[2] <= cutoff):
-        after, job_id, cutoff = cursor
-        # A single tuple comparison restarts at the first row of a tied
-        # timestamp. Equality on both index columns seeks straight to the rowid.
-        keys = db.execute(
-            "SELECT updated_at,job_id FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent "
-            "WHERE state='failed' AND updated_at=? AND kind=? AND job_id>? ORDER BY job_id LIMIT ?",
-            (after, kind, job_id, limit)).fetchall()
-    if len(keys) < limit:
-        # Unary + leaves kind in the index order. Without it SQLite can
-        # re-sort every equal timestamp before applying even a small LIMIT.
+    """Read a bounded key window and its continuation in one short snapshot."""
+    with read_snapshot(db, "revival_keys", "semantic_revival_read_changed"):
+        if (isinstance(cursor, list) and len(cursor) == 3
+                and all(type(x) in (float, int) and 0 <= x < 2**63 for x in cursor)
+                and type(cursor[1]) is int and 0 < cursor[1] and cursor[0] <= cursor[2] <= cutoff):
+            after, job_id, cutoff = cursor
+        else:
+            first = db.execute(
+                "SELECT updated_at" + _FAILED_INDEX +
+                "AND updated_at>=0 AND updated_at<=? ORDER BY updated_at LIMIT 1", (cutoff,)).fetchone()
+            if not first:
+                return [], cutoff, None
+            after, job_id = first[0], 0
+        keys = _revival_ties(db, kind, after, job_id, limit)
+        if len(keys) == limit or after == cutoff:
+            return keys, cutoff, None
+
+        # LIMIT on matching rows alone would still walk every other kind.
+        # Find a time boundary in the unfiltered index, then seek its ties
+        # separately so a whole batch at one timestamp cannot consume it.
+        fence = db.execute(
+            "SELECT updated_at" + _FAILED_INDEX +
+            "AND updated_at>? AND updated_at<=? ORDER BY updated_at LIMIT 1 OFFSET ?",
+            (after, cutoff, _REVIVAL_INDEX_WINDOW - 1)).fetchone()
+        stop = fence[0] if fence else cutoff
+        # Unary + leaves kind in the index order, avoiding a sort of all ties.
         keys.extend(db.execute(
-            "SELECT updated_at,job_id FROM fetch_jobs INDEXED BY idx_fetch_jobs_failed_recent "
-            "WHERE state='failed' AND updated_at>? AND updated_at<=? AND +kind=? "
-            "ORDER BY updated_at,kind,job_id LIMIT ?", (after, cutoff, kind, limit - len(keys))).fetchall())
-    return keys, cutoff
+            "SELECT updated_at,job_id" + _FAILED_INDEX +
+            "AND updated_at>? AND updated_at<? AND +kind=? AND job_id>0 "
+            "ORDER BY updated_at,kind,job_id LIMIT ?", (after, stop, kind, limit - len(keys))).fetchall())
+        if len(keys) < limit:
+            keys.extend(_revival_ties(db, kind, stop, 0, limit - len(keys)))
+        position = None
+        if fence and len(keys) < limit and db.execute(
+                "SELECT 1" + _FAILED_INDEX + "AND updated_at>? AND updated_at<=? LIMIT 1",
+                (stop, cutoff)).fetchone():
+            # No target may be present. Record the end of the entire timestamp.
+            position = [stop, runtime.MAX_SQL_INTEGER, cutoff]
+        return keys, cutoff, position
 
 
 def _save_revival_cursor(ledger, key, expected, position):

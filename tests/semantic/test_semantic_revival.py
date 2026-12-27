@@ -10,6 +10,7 @@ from unittest.mock import patch
 from inference_version import CURRENT_VERSION, VERSION_KEY
 from ledger import Ledger
 import semantic_drain as drain
+import semantic_due_selection as selection
 import semantic_intake_hold as intake
 import semantic_intake_unstored as unstored
 import semantic_runtime as runtime
@@ -193,7 +194,7 @@ class SemanticRevival(unittest.TestCase):
             steps = []
             self.db.set_progress_handler(lambda: steps.append(True) or 0, 100)
             try:
-                keys, _ = drain._revival_keys(self.db, drain.JOB_KIND, 100, cursor, 20)
+                keys, _, _ = drain._revival_keys(self.db, drain.JOB_KIND, 100, cursor, 20)
             finally:
                 self.db.set_progress_handler(None, 0)
             self.assertEqual(len(keys), 20)
@@ -204,6 +205,127 @@ class SemanticRevival(unittest.TestCase):
         self.assertEqual(later, first + 9901)
         # A full traversal of the 10,000 tied keys takes far more than 10,000 VM steps.
         self.assertLess(max(initial, continued), 100)
+
+    def test_negative_timestamps_do_not_poison_resumption_or_exclude_zero(self):
+        drain._sched_write(self.ledger, {"revival_cursor_semantic": [-0.5, 1024, 100]})
+        with self.db:
+            for mid in range(1, 1025):
+                self.fail_job(mid)
+            self.db.execute("UPDATE fetch_jobs SET updated_at=-0.5 WHERE kind='semantic'")
+            self.fail_job(1025)
+            self.db.execute("UPDATE fetch_jobs SET updated_at=0 WHERE message_id=1025")
+            self.fail_job(1026)
+        before = self.rows()
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 2)
+        after = self.rows()
+        for mid in range(1, 1025):
+            self.assertEqual(after[mid], before[mid])
+        self.assertEqual([after[mid]["state"] for mid in (1025, 1026)], ["pending", "pending"])
+        self.assertNotIn("revival_cursor_semantic", drain._sched_state(self.ledger))
+
+    def test_other_kinds_advance_a_bounded_window_and_do_not_consume_target_ties(self):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO fetch_jobs(kind,project_id,message_id,state,updated_at) "
+                "VALUES('attachment',1,?,'failed',?)", ((mid, mid) for mid in range(1, 11)))
+            for mid in (11, 12):
+                self.fail_job(mid)
+            self.db.execute("UPDATE fetch_jobs SET updated_at=9 WHERE kind='semantic'")
+            self.fail_job(13)
+        with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 4):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 0, "skipped_cap": 0, "scan_pending": True})
+            self.assertFalse(self.db.in_transaction)
+            self.assertEqual(drain._sched_state(self.ledger)["revival_cursor_semantic"],
+                             [5, runtime.MAX_SQL_INTEGER, 100])
+            with closing(Ledger(self.path)) as reopened:
+                self.assertEqual(drain.revive_failed(reopened, self.now),
+                                 {"revived": 2, "skipped_cap": 0, "scan_pending": True})
+            self.assertEqual(self.rows()[13]["state"], "failed")
+            self.assertEqual(drain.revive_failed(self.ledger, self.now), {"revived": 1, "skipped_cap": 0})
+            self.assertNotIn("revival_cursor_semantic", drain._sched_state(self.ledger))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM fetch_jobs WHERE kind='attachment' AND state='failed'").fetchone()[0], 10)
+
+    def test_index_comparisons_do_not_grow_with_an_unrelated_tail(self):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO fetch_jobs(kind,project_id,message_id,state,updated_at) "
+                "VALUES('attachment',1,?,'failed',?)", ((mid, mid) for mid in range(1, 10001)))
+        steps = []
+        self.db.set_progress_handler(lambda: steps.append(True) or 0, 100)
+        try:
+            with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 128):
+                keys, _, position = drain._revival_keys(self.db, drain.JOB_KIND, 10000, None, 1025)
+        finally:
+            self.db.set_progress_handler(None, 0)
+        self.assertFalse(keys)
+        self.assertEqual(position[0], 129)
+        self.assertLess(len(steps), 100)
+
+    def test_bad_scheduler_never_consumes_an_attempt_or_overwrites_state(self):
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        for raw in (bytes([255]), b'{', b'{"input_holds":false}'):
+            with self.subTest(raw=raw):
+                with self.db:
+                    self.db.execute("UPDATE fetch_jobs SET payload=CAST(? AS TEXT) WHERE kind='semantic_sched'", (raw,))
+                self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                                 {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+                self.assertEqual(self.rows(), before)
+                self.assertEqual(self.db.execute(
+                    "SELECT CAST(payload AS BLOB) FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0], raw)
+
+    def test_changed_scheduler_rolls_back_only_the_uncommitted_revival(self):
+        with self.db:
+            self.fail_job(1)
+            self.fail_job(2)
+        before = self.rows()
+        prepare = drain._revival_payload
+
+        def concurrent(db, row, *args):
+            if row["message_id"] == 2:
+                with closing(sqlite3.connect(self.path, timeout=0.1)) as other, other:
+                    other.execute("UPDATE fetch_jobs SET payload=CAST(x'ff' AS TEXT) WHERE kind='semantic_sched'")
+            return prepare(db, row, *args)
+
+        with patch.object(drain, "_revival_payload", side_effect=concurrent):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 1, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+        self.assertEqual(self.rows()[1]["state"], "pending")
+        self.assertEqual(self.rows()[2], before[2])
+        self.assertEqual(self.db.execute(
+            "SELECT hex(payload) FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0], "FF")
+
+    def test_bad_scheduler_at_cursor_save_is_reported_without_false_resumption(self):
+        with self.db:
+            self.db.executemany(
+                "INSERT INTO fetch_jobs(kind,project_id,message_id,state,updated_at) "
+                "VALUES('attachment',1,?,'failed',?)", ((mid, mid) for mid in range(1, 6)))
+        save = drain._save_revival_cursor
+
+        def concurrent(*args):
+            with self.db:
+                self.db.execute("UPDATE fetch_jobs SET payload=CAST(x'ff' AS TEXT) WHERE kind='semantic_sched'")
+            return save(*args)
+
+        with patch.object(selection, "_REVIVAL_INDEX_WINDOW", 2), patch.object(
+                drain, "_save_revival_cursor", side_effect=concurrent):
+            self.assertEqual(drain.revive_failed(self.ledger, self.now),
+                             {"revived": 0, "skipped_cap": 0, "skipped_scheduler_invalid": True})
+        self.assertEqual(self.db.execute(
+            "SELECT hex(payload) FROM fetch_jobs WHERE kind='semantic_sched'").fetchone()[0], "FF")
+
+    def test_only_scheduler_damage_is_skipped(self):
+        with self.db:
+            self.fail_job(1)
+        before = self.rows()
+        for error in (sqlite3.OperationalError("synthetic_io"), ValueError("synthetic_other")):
+            with patch("ledger.bump_semantic_job_state_epoch_tx", side_effect=error):
+                with self.assertRaisesRegex(type(error), str(error)):
+                    drain.revive_failed(self.ledger, self.now)
+            self.assertEqual(self.rows(), before)
 
     def test_progress_and_revival_roll_back_together(self):
         with self.db:
