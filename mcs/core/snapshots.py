@@ -66,6 +66,11 @@ def snapshot_verify_timeout_s(path: str) -> float:
         size = os.path.getsize(path)
     except OSError:
         size = 0
+    return verify_timeout_for_size(size)
+
+
+def verify_timeout_for_size(size: int) -> float:
+    """Verify budget for a candidate of ``size`` bytes, also before it is on disk at that size."""
     return SNAPSHOT_VERIFY_TIMEOUT_S + min(
         SNAPSHOT_VERIFY_EXTRA_MAX_S, size / SNAPSHOT_VERIFY_RATE_BPS)
 
