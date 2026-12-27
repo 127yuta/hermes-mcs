@@ -28,9 +28,21 @@ function pharmacyReportOutputs(month, target = null) {
     else if (printing && writable !== canWriteNonclinical()) return load();
   };
   root.append(el("div", null, "output-filters", monthly, daily, day),
-    el("p", "確定した訪問記録と作成済みの書類を確認しています。宛先の不足は判定しません。", "hc-quiet"), status, body);
+    el("p", "月の確認では、訪問日の保険と訪問の種類から、報告書が見つからない宛先も示します。", "hc-quiet"), status, body);
 
   function line(row) {
+    if (row.check) {
+      const {reason, missing} = row.check;
+      const roles = missing.map(role => role === "physician" ? "主治医" : "ケアマネジャー").join("・");
+      const note = roles ? `${roles}宛ての報告書が見つかりません。必要な宛先を確認してください。` :
+        (reason === "emergency_visit" ? "緊急の訪問です。依頼した医師と報告先を確認してください。" :
+          "訪問日の保険が未登録です。必要な宛先を確認してください。");
+      const open = el("button", "訪問記録を開く", "text-button", {type: "button", onclick: () =>
+        openRegisterSearchHit({source: "records", patient_id: row.patient_id, record_id: row.record_id}, "records")});
+      return el("div", null, "month-visit",
+        el("b", row.visit_date + "　" + row.patient_name + "（患者ID " + row.patient_id + "）"),
+        el("p", note, "hc-caution"), open);
+    }
     const copy = row.chart_copied == null ? "薬歴への写しを確認できません" :
       row.chart_copied ? "薬歴へ写した日 " + row.chart_copied_on : "薬歴への写しの印なし";
     const recipient = row.recipient || ({physician: "医師", caremanager: "ケアマネジャー"}[row.recipient_kind] || "宛先未定");
@@ -44,16 +56,24 @@ function pharmacyReportOutputs(month, target = null) {
   }
 
   function drawMonth(items, count) {
+    // Keep guidance separate from the documents. A gap cannot borrow a sibling's print link or receipt.
+    const review = items.flatMap(row => {
+      if (!row.recipient_check) return [row];
+      const {patient_id, patient_name, visit_id, visit_date, record_id} = row;
+      const hint = {patient_id, patient_name, visit_id, visit_date, record_id, check: row.recipient_check};
+      return row.document_id || row.report_id || !hint.check.missing.length ? [hint, row] : [hint];
+    });
     const all = el("input", null, "", {type: "checkbox"});
     const list = el("div");
     all.checked = Boolean(target?.showAll);
     const draw = () => {
       showAll = all.checked;
-      const rows = showAll ? items : items.filter(row => row.message);
+      const rows = showAll ? review : review.filter(row => row.message || row.check);
       list.replaceChildren(outputList(rows, line, "記録が見つからない訪問はありません。", "行", target ? rows.findIndex(sameRow) : -1));
     };
     all.onchange = draw;
-    status.textContent = "確認が必要な訪問 " + count + "件";
+    const attention = new Set(review.filter(row => row.message || row.check).map(row => row.visit_id));
+    status.textContent = "確認が必要な訪問 " + Math.max(count, attention.size) + "件";
     body.append(el("label", null, "hc-check", all, "出力・提供の記録がある報告も表示"), list);
     draw();
   }

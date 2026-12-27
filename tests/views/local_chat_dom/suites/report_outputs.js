@@ -48,6 +48,21 @@ async function reportOutputs() {
       previews.push({title, trigger: trigger.textContent, papers: papers.map(content)});
       prints++;
     };
+    const dayRows = rows;
+    rows = ["care_insurance", "emergency_visit", "no_coverage"].map((reason, i) => ({
+      ...row(i + 1), message: "", record_id: i + 20, output_version: 2, provided_on: "2026-12-02",
+      recipient_check: {reason, missing: i ? [] : ["caremanager"]}}));
+    const gapPanel = sandbox.pharmacyReportOutputs("2026-12");
+    host.append(gapPanel);
+    await settle();
+    assert.match(content(gapPanel), /ケアマネジャー宛ての報告書が見つかりません/);
+    assert.match(content(gapPanel), /緊急の訪問です/);
+    assert.match(content(gapPanel), /訪問日の保険が未登録です/);
+    assert.equal(gapPanel.querySelectorAll(".month-visit").length, 3);
+    assert.doesNotMatch(content(gapPanel), /文書 1 を開く|出力の記録あり|報告書 第2版の転記記録/);
+    assert.ok(button(gapPanel, "訪問記録を開く"));
+    gapPanel.remove();
+    rows = dayRows;
     const panel = sandbox.pharmacyReportOutputs("2026-12");
     host.append(panel);
     await settle();

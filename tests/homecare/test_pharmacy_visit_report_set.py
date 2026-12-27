@@ -660,3 +660,34 @@ def test_each_recipient_confirms_the_current_period_and_exclusions_before_the_re
     assert world.confirm(world.generate(manager))["status"] == "confirmed"
     assert world.get(approved)["header"] == approved["header"]
     assert "evidence_corrected" in world.get(approved)["problems"]
+
+
+def test_a_quote_for_a_former_contact_must_be_removed_before_retargeting(db, monkeypatch):
+    from test_pharmacy_reuse import choice, reports, save
+
+    world, args, drafts = reports(db, monkeypatch)
+    actor, _, visit, _ = args
+    record = db.execute("SELECT record_id,visit_id FROM pharmacy_visit_records WHERE visit_id=?", (visit,)).fetchone()
+    selected = save(db, choice(db, args, "care_manager"))
+    current = world.get(drafts[1])
+    key = current["document_id"]
+    successor = succeed(world, world.manager)
+
+    def manager():
+        shown = report_set.materials(db, REGISTRY, record["record_id"], today=TODAY)
+        return next(entry for entry in shown["recipients"] if entry["relation"] == "caremanager")
+
+    old = manager()
+    assert old["document"]["remove_references_first"] and not old["selected"]
+    assert not old["document"].get("retarget") and not old["document"]["key_message"]
+    with pytest.raises(Conflict, match="version_conflict"):
+        prepare(world, record)
+    assert documents.row(db, key)["recipient_contact_id"] != successor
+    assert states(prepare(world, record, recipients=both(world)[:1])) == {"physician": "kept"}
+    with homecare_store.transaction(db):
+        documents.save_draft_tx(db, REGISTRY, key, {"key_message": ""}, expected_version=current["version"],
+                                actor=actor, removed_hearing_uses=[selected["use_id"]])
+    assert manager()["document"]["retarget"]
+    assert states(prepare(world, record, recipients=both(world)[1:])) == {"caremanager": "regenerated"}
+    assert documents.row(db, key)["recipient_contact_id"] == successor
+    assert not world.get(current)["values"].get("key_message")

@@ -272,7 +272,7 @@ function visitReportPrescriptions(chosen) {
 
 // One recipient: its check box with the first choice, an existing document (its text stays as it is) and any old-form
 // report that has to be seen first.
-function visitReportRecipient(entry, index) {
+function visitReportRecipient(entry, index, openFormer) {
   const id = `visit-report-recipient-${index}-${++recordControlId}`;
   const box = el("input", null, "", {type: "checkbox", id, name: "recipient", value: entry.relation});
   box.checked = Boolean(entry.selected);
@@ -281,6 +281,15 @@ function visitReportRecipient(entry, index) {
     el("label", null, "hc-field hc-check", {htmlFor: id}, box,
       el("span", `${VISIT_REPORT_RELATIONS[entry.relation]}　${entry.organization}${contact}`)));
   const held = entry.document;
+  if (held?.remove_references_first) {
+    box.checked = false;
+    box.disabled = true;
+    const open = el("button", "前の担当者宛ての下書きを開く", "text-button", {type: "button",
+      onclick: () => openFormer(held.document_id)});
+    item.append(el("p", `前の担当者宛ての文書 ${held.document_id} に引用があります。宛先を替える前に、薬剤師が引用を外し、残す文を確認して保存してください。`,
+      "hc-caution"), open);
+    return {item, box, entry, open};
+  }
   if (held) {
     item.append(el("p", `${visitReportStage(held)}の文書が既にあります（文書 ${held.document_id}）。` + (held.retarget ?
       "選ぶと、前の担当あての下書きの宛先を今の担当者に替えて使います。人が書いた欄は残り、記録から作る欄は作り直します。" : held.status === "draft" ?
@@ -417,9 +426,17 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
     el("small", "ここに書いた文は、選んだ宛先の新しい下書きすべての先頭に入ります。後から宛先ごとに直せます。", "hc-quiet"),
     writerNote));
 
-  const recipients = (materials.recipients || []).map(visitReportRecipient);
+  const permit = patientWriteGuard(patientId);
+  const openFormer = id => {
+    const pending = documentIntent(patientId);
+    return leaveEditors(form, () => done(id), {closing: true,
+      current: () => form.isConnected && !finished && !form.inert && permit() && pending() && canDraftClinical()}).catch(fail);
+  };
+  const recipients = (materials.recipients || []).map((entry, index) => visitReportRecipient(entry, index, openFormer));
+  const available = recipients.filter(row => !row.open);
   const set = el("fieldset", null, "hc-group visit-report-recipients", el("legend", "宛先"));
   const reason = kept ? "事業所・担当者・関係が同じ宛先だけ、前回の選択を引き継ぎました。宛先を確認してください。" :
+    recipients.some(row => row.open) ? (available.length ? "ほかの宛先は先に作成できます。" : "") :
     VISIT_REPORT_REASONS[materials.selection_reason];
   if (reason) set.append(el("p", reason, "hc-quiet"));
   if (recipients.length) set.append(el("ul", null, "", ...recipients.map(row => row.item)));
@@ -437,22 +454,21 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
   const make = el("button", "下書きを作る", "button button-primary", {type: "submit"});
   const result = el("div", null, "visit-report-outcome");
   if (!canDraft) form.append(el("p", "この起動方法では下書きを作れません。サインインしてから作ってください。", "hc-quiet"));
-  else if (!blockers.length && recipients.length) form.append(make);
+  else if (!blockers.length && available.length) form.append(make);
   form.append(status);
   const label = "報告書の作成";
   const reset = guardForm(form, label);
   if (canDraft && materials.record) bindEditorDraft(form, ["visitReport", patientId, visit.visit_id, visit.version, visit.visit_date,
-    materials.record.record_id, materials.record.version, recipients.map(({entry}) => documentRecipientKey(entry))]);
+    materials.record.record_id, materials.record.version, available.map(({entry}) => documentRecipientKey(entry))]);
   if (kept) {
     key.value = kept.message;
-    for (const {entry, box} of recipients) box.checked = kept.selected.has(documentRecipientKey(entry));
+    for (const {entry, box} of available) box.checked = kept.selected.has(documentRecipientKey(entry));
     reset.compare();
   }
-  const selected = () => recipients.filter(row => row.box.checked);
+  const selected = () => available.filter(row => row.box.checked);
   const retry = (notice, failed) => reread({notice, kept: {message: key.value,
     selected: new Set(selected().filter(({entry}) => !failed || failed.some(row =>
       row.relation === entry.relation && row.organization_id === entry.organization_id)).map(({entry}) => documentRecipientKey(entry)))}});
-  const permit = patientWriteGuard(patientId);
   form.onsubmit = async event => {
     event.preventDefault();
     if (!form.isConnected || make.disabled || !form.contains(make)) return;
@@ -466,7 +482,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
     const chosen = selected();
     const issues = chosen.length ? chosen.filter(row => row.seen && !row.seen.checked)
       .map(row => ({input: row.seen, text: "旧い様式の報告を確かめてから、印を付けてください。"})) :
-      [{input: recipients[0].box, text: "宛先を1つ以上選んでください。"}];
+      [{input: available[0].box, text: "宛先を1つ以上選んでください。"}];
     if (problems.show(issues)) return;
     const text = rxProfession() ? key.value : "";
     const body = {record_id: materials.record.record_id, expected_record_version: materials.record.version,
@@ -534,7 +550,7 @@ function visitReportForm(patientId, materials, {reread, done, kept, onChanged}) 
   // The results, the editors they open and the set's own forms live beside this form, never inside it: a submit in
   // them must not reach this form and send prepare again, and their input must not count as this form's.
   const part = el("div", null, "visit-report-make", form, result);
-  part.focusEntry = () => (recipients[0]?.box || key).focus();
+  part.focusEntry = () => (available[0]?.box || recipients[0]?.open || key).focus();
   return part;
 }
 

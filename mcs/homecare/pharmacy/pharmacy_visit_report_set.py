@@ -64,15 +64,15 @@ def current_recipients(db, patient_id, today):
             for link in _links(db, patient_id, today) if link["relation"] in RELATIONS}
 
 
-def _initial(registry, visit, coverage):
+def initial_recipients(registry, visit_kind, coverage_kind):
     """初期に選ぶ宛先とその理由の符号。緊急の訪問と保険が未登録のときは選ばない。"""
-    if visit["kind"] in registry.urgent_kinds:
+    if visit_kind in registry.urgent_kinds:
         return (), "emergency_visit"
-    if visit["kind"] == TRANSITION_INITIAL:
+    if visit_kind == TRANSITION_INITIAL:
         return RELATIONS, "transition_initial"
-    if coverage is None:
+    if coverage_kind is None:
         return (), "no_coverage"
-    if coverage["kind"] == "care":
+    if coverage_kind == "care":
         return RELATIONS, "care_insurance"
     return ("physician",), "medical_insurance"
 
@@ -127,7 +127,7 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
     record, visit = _record_and_visit(db, record_id, allowed)
     today = today or visits.site_today()
     coverage = coverages.on_day(db, record["patient_id"], visit["visit_date"])
-    selected, reason = _initial(registry, visit, coverage)
+    selected, reason = initial_recipients(registry, visit["kind"], coverage["kind"] if coverage else None)
     chosen = visit_report.visit_prescriptions(db, record["patient_id"], visit["visit_date"])
     prep = _prep_changes(db, record["patient_id"], chosen["previous_visit_on"], visit["visit_date"])
     office = documents.office(db)
@@ -145,11 +145,18 @@ def materials(db, registry, record_id, *, allowed=None, today=None):
                                            link["contact_id"])
         held = current or draft
         document = _shown(db, registry, held["document_id"], allowed=allowed, today=today) if held else None
+        blocked = False
         if draft is not None:
-            document["retarget"] = True
+            binding = documents.row(db, draft["document_id"])["binding_json"]
+            blocked = bool(documents.manual_references(binding))
+            if blocked:
+                # Do not preview a quotation selected for the former contact under the successor's name.
+                document.update(remove_references_first=True, key_message=None)
+            else:
+                document["retarget"] = True
         # 前の担当あての確定版があるときは、初期には選ばない（選べば今の担当者あてに新しく作る）。
         candidates.append({**link, "contact": link["contact"] or "",
-                           "selected": link["relation"] in selected and not former, "former": former,
+                           "selected": link["relation"] in selected and not former and not blocked, "former": former,
                            "document": document,
                            "old_reports": _old_reports(db, record, (link["relation"],))})
     chosen["items"] = _prescription_rows(db, chosen.pop("prescription_ids"))

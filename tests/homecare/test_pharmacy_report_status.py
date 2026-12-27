@@ -201,3 +201,42 @@ def test_worklist_preserves_both_recipients_of_one_changed_prescription(world, m
         (physician["document_id"], world.physician, "提供先の再確認"),
         (manager["document_id"], world.manager, "文書の処方を再確認")]
     assert read(world) == before
+
+
+def test_provided_physician_report_does_not_hide_the_missing_care_manager(world, monkeypatch):
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: TODAY)
+    world.coverage()
+    visit, _, draft = drafted(world)
+    doc = world.confirm(draft)
+    did = doc["document_id"]
+    scope = {"document_id": did, "patient_id": world.pid, "confirmed_version": 1,
+             "kind": pharmacy_visit_report.KIND, "digest": doc["digest"]}
+    with homecare_store.transaction(world.db):
+        homecare_outputs.record_output(world.db, world.clerk, "document", scope, "print", "document", 1)
+        delivery.provide_tx(world.db, REGISTRY, did, 1, {"method": "hand", "provided_on": TODAY},
+                            expected_version=doc["version"], actor=world.clerk)
+    month = read(world, "2026-12-01", "2026-12-31")
+    physician, = month["items"]
+    assert not physician["message"] and physician["provided_on"] == TODAY and physician["output_version"] == 1
+    assert physician["recipient_check"] == {"reason": "care_insurance", "missing": ["caremanager"]}
+    assert month["missing_visit_count"] == 1
+    world.open(visit, "caremanager")
+    day = read(world)
+    assert day["missing_visit_count"] == 1  # the new draft still needs attention
+    assert all("recipient_check" not in row for row in day["items"])
+
+
+@pytest.mark.parametrize("kind, insurance, reason, missing", [
+    ("pharmacy.home_visit", "medical", "medical_insurance", ["physician"]),
+    ("pharmacy.home_visit", None, "no_coverage", []),
+    ("pharmacy.emergency_visit", "care", "emergency_visit", []),
+    ("pharmacy.transition_initial", None, "transition_initial", ["physician", "caremanager"]),
+])
+def test_missing_roles_follow_the_visit_date_and_never_guess_an_emergency_recipient(
+        world, kind, insurance, reason, missing):
+    if insurance:
+        world.coverage(insurance, "")
+    world.record(world.visit(kind=kind))
+    row, = read(world)["items"]
+    assert row["recipient_check"] == {"reason": reason, "missing": missing}
+    assert not row["document_id"] and not row["report_id"]

@@ -1966,6 +1966,18 @@ async function checkDocumentPrintRecordsThenOpens() {
 // Confirmed documents print together: one request carries every version seen, and each gets its own paper.
 async function checkDocumentBundlePrint() {
   await withDelivery(async h => {
+    const rows = [12, 13].map(document_id => summary({document_id, status: "confirmed", confirmed_version: 1, version: 3}));
+    h.routes["hc/document-version"] = params => ({record: h.version({document_id: params.id, confirmed_version: 1,
+      version: 3, status: params.id === 13 ? "correcting" : "confirmed"})});
+    const box = run("documentBundlePrint")(rows, {load: () => {}});
+    document.body.append(box);
+    await button(box, "確定した2件をまとめて印刷").onclick();
+    assert.match(content(box), /表示の後に文書が変わりました/);
+    assert.deepEqual(h.posts, []);
+    assert.deepEqual(h.printed, []);
+    box.remove();
+  });
+  await withDelivery(async h => {
     const rows = [summary({status: "confirmed", confirmed_version: 1, version: 3}),
       summary({document_id: 13, status: "confirmed", confirmed_version: 2, version: 5})];
     // Each document keeps the heading it was confirmed with; one paper never shows the other's office or address.
@@ -2769,6 +2781,18 @@ async function checkDocumentListLeavesCoveredPrinting() {
   await withList(async h => {
     h.rows = [12, 13].map(document_id => summary({document_id, status: "confirmed", confirmed_version: 1}));
     const covered = item => item.document_id < 14;
+    h.rows[1].status = "correcting";
+    const correcting = await list();
+    assert.equal(button(correcting, "確定した2件をまとめて印刷"), null);
+    assert.match(content(correcting), /訂正中/);
+    correcting.remove();
+    h.rows.push(summary({document_id: 14, status: "confirmed", confirmed_version: 1}));
+    const two = await list();
+    assert.ok(button(two, "確定した2件をまとめて印刷"));
+    assert.equal(button(two, "確定した3件をまとめて印刷"), null);
+    two.remove();
+    h.rows.pop();
+    h.rows[1].status = "confirmed";
     const alone = await list();
     assert.ok(button(alone, "確定した2件をまとめて印刷"));
     alone.remove();
@@ -3614,6 +3638,26 @@ async function checkVisitReportExcludedPrescriptionsAreChosen() {
 }
 
 async function checkVisitReportLinkedContextAndRetarget() {
+  await withReportMaker(async h => {
+    const [doctor, manager] = h.materials.recipients;
+    doctor.old_reports = [];
+    manager.former = [];
+    manager.document.remove_references_first = true;
+    manager.selected = true; // even a restored selection must not copy quotations to the successor
+    const box = await maker(h);
+    const [, blocked] = boxes(box);
+    assert.ok(blocked.disabled && !blocked.checked);
+    assert.match(content(box), /前の担当者宛ての文書 15 に引用があります/);
+    assert.doesNotMatch(content(box), /合成の先頭の文|宛先を今の担当者に替えて使います/);
+    await button(box, "前の担当者宛ての下書きを開く").onclick();
+    assert.deepEqual(h.opened, [15]);
+    assert.equal(h.posts.length, 0);
+    blocked.checked = true;
+    h.write = async (_, body) => madeAnswer(body);
+    await reportForm(box).onsubmit({preventDefault() {}});
+    assert.deepEqual(h.posts[0][1].recipients.map(row => row.relation), ["physician"]);
+    box.remove();
+  });
   await withReportMaker(async h => {
     const manager = h.materials.recipients[1];
     manager.former = [];

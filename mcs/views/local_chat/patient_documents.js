@@ -165,7 +165,7 @@ function patientDocuments(patientId, {visitId = null, period = null, read = api,
     }
     status.textContent = rows.length ? `${rows.length}件` : "";
     // Two or more confirmed documents print together, one output record each (up to 30, the route's limit).
-    const printable = rows.filter(item => item.confirmed_version > 0 && ["confirmed", "correcting"].includes(item.status));
+    const printable = rows.filter(item => item.confirmed_version > 0 && item.status === "confirmed");
     bundle.replaceChildren(...(canWriteNonclinical() && printable.length >= 2 && printable.length <= 30 && !printable.every(covered) ?
       [documentBundlePrint(printable, {load: () => refresh()})] : []));
     // The reader may have returned to a different row while a save was refreshing this list.
