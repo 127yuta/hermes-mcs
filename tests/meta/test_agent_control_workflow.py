@@ -162,3 +162,11 @@ def test_gate_runs_scheduled_full_sweeps_and_narrows_head_events():
     assert '--cancel-obsolete-ci-only --head "$RUN_SHA"' in cleanup
     reconcile = steps["Reconcile current PR heads"]
     assert "TARGET_HEAD: ${{ github.event.workflow_run.head_sha || inputs.sha }}" in reconcile
+
+
+def test_controllers_share_rate_limit_deferral_without_changing_gate_rules():
+    for module in ("ci/merge_gate.py", "ci/pr_branch_sync.py", "ci/auto_merge.py"):
+        text = (ROOT / module).read_text()
+        assert "is_rate_limit_error" in text, module
+        assert "log_deferred" in text, module
+    assert "RATE_LIMIT_DEFERRED" in (ROOT / "ci/rate_limit.py").read_text()

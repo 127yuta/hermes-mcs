@@ -1,0 +1,19 @@
+{
+  "category": "added",
+  "title": "体験版の認証付きPRプレビュー検証と終了後の自動片付け経路を追加",
+  "summary": "通常のPRには自動配備を行わず、main 上の手動起動で PR・head/merge SHA・fork除外・Cloudflare Access 保護を再照合した対象だけを認証付きプレビューとして検証できるようにしました。PRのclose/mergeや期限切れでは管理台帳の対象IDだけを自動失効・削除します（初期はドライラン）。",
+  "upgrade": "追加操作は不要です。既定の公開設定（cloudflare.config.ts の previewUrls: false）や本番配信経路は変更せず、認証保護を確認できないプレビューは配備を拒否します。",
+  "details": [
+    "scripts/development/careboard_demo/cloudflare/preview.py を追加し、head/merge候補SHAと外部forkの拒否、Cloudflare Access 保護前提検証、private/no-store + noindex のプレビュー生成、上限付き管理台帳、close/merge/期限切れの自動削除を実装した。",
+    "site_layout.py と asset_store.js・worker.js・demo.js にプレビュー専用の Cache-Control: private, no-store、Cache Storage無効化、同一origin資格情報（認証失効・ログインHTMLの拒否を含む）を追加した。",
+    ".github/workflows/careboard-demo.yml に手動起動の preview・preview-cleanup ジョブと、同一repo PR close 時の main 向けリレーおよび schedule 掃除ジョブを追加した（本番シークレットは分離）。"
+  ],
+  "refs": [
+    "#1470",
+    ".github/workflows/careboard-demo.yml",
+    "scripts/development/careboard_demo/cloudflare/preview.py",
+    "scripts/development/careboard_demo/cloudflare/deploy.py",
+    "scripts/development/careboard_demo/site_layout.py",
+    "scripts/development/careboard_demo/asset_store.js"
+  ]
+}

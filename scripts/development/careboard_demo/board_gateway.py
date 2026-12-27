@@ -125,6 +125,12 @@ class Gateway:
                 self.example["conversation_unavailable"] = reason
             else:
                 self.example["conversation"] = dict(conversation_practice.SAMPLE)
+            self._qr_practice, qr_reason = scenarios.prepare_qr_practice(
+                db, self._server.homecare_registry, self.actor, self.example)
+            if self._qr_practice is None:
+                self.example["qr_practice_unavailable"] = qr_reason
+            else:
+                self.example["qr_practice"] = dict(scenarios.QR_SAMPLE)
 
     def _ledger(self):
         return homecare_store.connect(self.homecare, self._server.homecare_registry.modules, migrate=False)
@@ -184,6 +190,22 @@ class Gateway:
         try:
             with closing(homecare_store.connect_readonly(self.homecare)) as db:
                 return _json(*self._conversation.respond(db, body))
+        except (ValueError, RecursionError):
+            return _refused(400, "bad_request")
+        except Exception:
+            return _refused(500, "demo_request_failed")
+
+    def qr_practice(self, headers, body):
+        """A worker-only synthetic QR review and demo document draft handoff exercise."""
+        refused = self._refusal("POST", "api/demo/qr-practice", headers, body, allowed={"POST api/demo/qr-practice"})
+        if refused:
+            return refused
+        if (not self._qr_practice or not self._server.csrf
+                or not hmac.compare_digest(headers.get("x-mcs-csrf", ""), self._server.csrf)):
+            return _refused(403, "demo_unavailable")
+        try:
+            with closing(homecare_store.connect_readonly(self.homecare)) as db:
+                return _json(*self._qr_practice.respond(db, body))
         except (ValueError, RecursionError):
             return _refused(400, "bad_request")
         except Exception:

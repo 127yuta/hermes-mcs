@@ -28,7 +28,17 @@ class CheckBoundaryTest(unittest.TestCase):
         for token in ("pull_request_target", "workflow_run:", ": write", "secrets.", "environment:", "id-token:", "repository_dispatch"):
             for source in (CHECK, *ACTIONS):
                 self.assertNotIn(token, source)
-        self.assertNotIn("pull_request", DEMO)
+        self.assertNotIn("pull_request_target", DEMO)
+        demo_jobs = jobs(DEMO)
+        # Only previewclose reacts to pull_request closed, for same-repo PRs, with no checkout or secrets.
+        close_job = demo_jobs["previewclose"]
+        self.assertIn("github.event_name == 'pull_request' && github.event.action == 'closed'", close_job)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", close_job)
+        self.assertNotIn("uses:", close_job)
+        self.assertNotIn("secrets.", close_job)
+        self.assertNotIn("environment:", close_job)
+        for name in ("resolve", "build", "deploy", "report"):
+            self.assertIn("github.event_name != 'pull_request'", demo_jobs[name], name)
 
     def test_head_builds_the_manual_before_release_without_publishing_it(self):
         job = jobs(CHECK)["check"]
@@ -58,13 +68,16 @@ class CheckBoundaryTest(unittest.TestCase):
 class DeliveryBoundaryTest(unittest.TestCase):
     def setUp(self):
         self.jobs = jobs(DEMO)
-        self.assertEqual(list(self.jobs), ["request", "resolve", "build", "deploy", "report"])
+        self.assertEqual(list(self.jobs), ["request", "previewclose", "resolve", "build", "deploy", "report", "preview", "cleanup"])
 
     def test_every_job_has_only_the_permissions_it_needs(self):
         self.assertIn("\npermissions: {}\n", DEMO)
-        expected = {"request": ["actions: write"], "build": ["contents: read"], "report": ["issues: write"],
+        expected = {"request": ["actions: write"], "previewclose": ["actions: write"],
+                    "build": ["contents: read"], "report": ["issues: write"],
                     "resolve": ["actions: read", "contents: read", "issues: read"],
-                    "deploy": ["actions: read", "contents: read", "issues: read"]}
+                    "deploy": ["actions: read", "contents: read", "issues: read"],
+                    "preview": ["contents: read", "pull-requests: read"],
+                    "cleanup": ["contents: read", "pull-requests: read"]}
         for name, job in self.jobs.items():
             block = re.search(r"^    permissions:\n((?:      .+\n)+)", job, re.M)[1]
             self.assertEqual([line.strip() for line in block.splitlines()], expected[name], name)
@@ -79,13 +92,24 @@ class DeliveryBoundaryTest(unittest.TestCase):
 
     def test_delivery_needs_main_and_the_owners_switch(self):
         condition = self.jobs["deploy"].split("    runs-on:", 1)[0]
-        self.assertIn("!cancelled() && github.ref == 'refs/heads/main' &&\n", condition)
+        self.assertIn("!cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&\n", condition)
         self.assertIn("inputs.action == 'rollback' && needs.resolve.result == 'success' && (vars.CAREBOARD_PUBLIC == 'on' || vars.CAREBOARD_PUBLIC == 'frozen')", condition)
         self.assertIn("vars.CAREBOARD_PUBLIC == 'on' && needs.build.result == 'success' && needs.resolve.outputs.needed == 'true'", condition)
         self.assertIn("inputs.action == 'rollback' && vars.CAREBOARD_PUBLIC != 'on' && vars.CAREBOARD_PUBLIC != 'frozen'", self.jobs["resolve"])
 
+    def test_preview_and_cleanup_jobs_stay_on_main_without_production_secrets(self):
+        for name in ("preview", "cleanup"):
+            job = self.jobs[name]
+            self.assertIn("github.ref == 'refs/heads/main'", job, name)
+            self.assertNotIn("environment: careboard-public", job, name)
+            self.assertNotIn("secrets.", job, name)
+        self.assertIn("preview.py plan", self.jobs["preview"])
+        self.assertIn("preview.py cleanup", self.jobs["cleanup"])
+        self.assertIn("github.event_name == 'schedule'", self.jobs["cleanup"])
+
     def test_jobs_that_may_write_run_no_code_of_the_repository(self):
         self.assertNotIn("uses:", self.jobs["request"])
+        self.assertNotIn("uses:", self.jobs["previewclose"])
         report_uses = re.findall(r"uses: (\S+)", self.jobs["report"])
         self.assertEqual(len(report_uses), 1)
         self.assertRegex(report_uses[0], r"^actions/download-artifact@[a-f0-9]{40}$")

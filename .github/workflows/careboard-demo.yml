@@ -7,6 +7,8 @@ name: careboard-demo
 on:
   release:
     types: [released]
+  pull_request:
+    types: [closed]
   workflow_run:
     workflows: [release-publish]
     types: [completed]
@@ -19,14 +21,35 @@ on:
       action:
         description: build only leaves a verified site as an artifact, on any branch. The others need main.
         type: choice
-        options: [reconcile, build, check, rollback]
+        options: [reconcile, build, check, rollback, preview, preview-cleanup]
         default: reconcile
+      pr_number:
+        description: PR number for authenticated preview or preview cleanup (main only).
+        required: false
+        type: string
+      head_sha:
+        description: Expected 40-hex PR head SHA for authenticated preview (re-verified against GitHub).
+        required: false
+        type: string
+      merge_sha:
+        description: Optional expected 40-hex merge candidate SHA for authenticated preview.
+        required: false
+        type: string
+      apply:
+        description: Apply preview changes instead of dry-run (requires verified preview Access protection).
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
 concurrency:
-  # A release event runs on its tag and only passes the request on, so it must not wait for a delivery.
-  group: ${{ github.event_name == 'release' && format('careboard-request-{0}', github.run_id) || format('careboard-public-{0}', github.ref) }}
+  # Release and pull_request close events only forward requests to main, never holding delivery locks.
+  group: >-
+    ${{ github.event_name == 'release' && format('careboard-request-{0}', github.run_id) ||
+        github.event_name == 'pull_request' && format('careboard-preview-close-{0}', github.run_id) ||
+        (inputs.action == 'preview' || inputs.action == 'preview-cleanup') && format('careboard-preview-{0}', inputs.pr_number || 'sweep') ||
+        format('careboard-public-{0}', github.ref) }}
   cancel-in-progress: false
   queue: max   # a waiting rollback must not be replaced by the next scheduled run
 
@@ -49,9 +72,28 @@ jobs:
           if [[ "$RELEASE_TAG" == v1.5.2 ]]; then action=build; fi
           gh workflow run careboard-demo.yml --ref main -f "action=$action"
 
+  previewclose:
+    # A closed same-repo PR never runs with delivery credentials or PR checkout; it only asks main to clean up.
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'closed' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Ask main to revoke any active preview for this closed PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh workflow run careboard-demo.yml --repo "$GH_REPO" --ref main -f action=preview-cleanup -f "pr_number=$PR_NUMBER"
+
   resolve:
     if: >-
-      github.ref == 'refs/heads/main' && github.event_name != 'release' && inputs.action != 'build' &&
+      github.ref == 'refs/heads/main' && github.event_name != 'release' && github.event_name != 'pull_request' &&
+      inputs.action != 'build' && inputs.action != 'preview' && inputs.action != 'preview-cleanup' &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -126,7 +168,8 @@ jobs:
   build:
     needs: resolve
     if: >-
-      !cancelled() && github.event_name != 'release' &&
+      !cancelled() && github.event_name != 'release' && github.event_name != 'pull_request' &&
+      inputs.action != 'preview' && inputs.action != 'preview-cleanup' &&
       (inputs.action == 'build' || needs.resolve.outputs.needed == 'true' && inputs.action != 'check')
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -180,7 +223,8 @@ jobs:
   deploy:
     needs: [resolve, build]
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' &&
+      inputs.action != 'preview' && inputs.action != 'preview-cleanup' &&
       (inputs.action == 'rollback' && needs.resolve.result == 'success' && (vars.CAREBOARD_PUBLIC == 'on' || vars.CAREBOARD_PUBLIC == 'frozen') ||
        vars.CAREBOARD_PUBLIC == 'on' && needs.build.result == 'success' && needs.resolve.outputs.needed == 'true')
     runs-on: ubuntu-latest
@@ -261,7 +305,8 @@ jobs:
     # write. Notices travel as artifacts so a failed job still delivers its decision and hold list.
     needs: [resolve, build, deploy]
     if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'release' && inputs.action != 'build'
+      !cancelled() && github.ref == 'refs/heads/main' && github.event_name != 'release' && github.event_name != 'pull_request' &&
+      inputs.action != 'build' && inputs.action != 'preview' && inputs.action != 'preview-cleanup'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -299,3 +344,87 @@ jobs:
             close) gh issue close "$number" --reason completed --comment "$(jq -r .body <<< "$notice")" ;;
             *) echo "Nothing to report." ;;
           esac
+
+  preview:
+    # Trusted manual PR preview verification on main only. Never runs with careboard-public credentials.
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.action == 'preview'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Verify PR target, fork isolation, and Access protection
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          MERGE_SHA: ${{ inputs.merge_sha }}
+          ACTOR: ${{ github.actor }}
+          PREVIEW_URL: ${{ vars.CAREBOARD_PREVIEW_URL }}
+          ACCESS_APP_ID: ${{ vars.CAREBOARD_PREVIEW_ACCESS_APP_ID }}
+          ACCESS_ENABLED: ${{ vars.CAREBOARD_PREVIEW_ACCESS_ENABLED }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GH_REPO" --pr "$PR_NUMBER" --head-sha "$HEAD_SHA" --actor "$ACTOR"
+                --preview-url "${PREVIEW_URL:-}" --access-app-id "${ACCESS_APP_ID:-}"
+                --ledger "$RUNNER_TEMP/preview-ledger.json")
+          [[ -z "${MERGE_SHA:-}" ]] || args+=(--merge-sha "$MERGE_SHA")
+          [[ "${ACCESS_ENABLED:-}" != "true" ]] || args+=(--access-enabled)
+          [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py plan "${args[@]}" > "$RUNNER_TEMP/preview-plan.json"
+      - name: Keep the preview verification record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-preview-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-*.json
+          retention-days: 30
+          if-no-files-found: ignore
+
+  cleanup:
+    # Periodic or close-triggered revocation of expired/closed preview entries on main only (dry-run by default).
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.action == 'preview-cleanup'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14.11"
+      - name: Reconcile and revoke expired or closed PR previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GH_REPO" --ledger "$RUNNER_TEMP/preview-ledger.json")
+          [[ -z "${PR_NUMBER:-}" ]] || args+=(--pr "$PR_NUMBER")
+          [[ "${APPLY:-}" != "true" ]] || args+=(--apply)
+          python3 -IB scripts/development/careboard_demo/cloudflare/preview.py cleanup "${args[@]}" > "$RUNNER_TEMP/preview-cleanup.json"
+      - name: Keep the preview cleanup record
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: careboard-preview-cleanup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/preview-cleanup.json
+          retention-days: 30
+          if-no-files-found: ignore

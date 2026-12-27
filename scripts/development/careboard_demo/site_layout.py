@@ -35,6 +35,8 @@ WARNING_BYTES = 20 * 1024 * 1024
 LIMIT_BYTES = 25 * 1024 * 1024
 MAX_RULES, MAX_LINE = 100, 2000  # Cloudflare ignores rules and lines beyond these.
 _KEEP = "Cache-Control: public, max-age=31536000, immutable"
+_PREVIEW_CACHE = "Cache-Control: private, no-store"
+_NOINDEX = "X-Robots-Tag: noindex, nofollow"
 _EVERYWHERE = (
     "Content-Security-Policy: frame-ancestors 'none'",
     "Cross-Origin-Opener-Policy: same-origin",
@@ -118,13 +120,22 @@ def _hex(value, size):
     return isinstance(value, str) and re.fullmatch(f"[0-9a-f]{{{size}}}", value) is not None
 
 
-def headers(paths) -> bytes:
+def headers(paths, *, preview: bool = False) -> bytes:
     """One rule per existing digest. A wide rule would also keep a 404 for a year."""
-    rules = {"/*": _EVERYWHERE, "/": ("Cache-Control: public, max-age=0, must-revalidate, no-transform",)}
+    if preview:
+        rules = {
+            "/*": (*_EVERYWHERE, _PREVIEW_CACHE, _NOINDEX),
+            "/": (_PREVIEW_CACHE, _NOINDEX),
+        }
+    else:
+        rules = {"/*": _EVERYWHERE, "/": ("Cache-Control: public, max-age=0, must-revalidate, no-transform",)}
     for path in paths:
         role, address = path.split("/")[1:3]
         rule = f"/assets/{role}/{address}" + ("/*" if role in FOLDERS else "")
-        rules[rule] = (_KEEP, *(_WORKER_POLICY if role == "worker" else ()))
+        if preview:
+            rules[rule] = (_PREVIEW_CACHE, _NOINDEX, *(_WORKER_POLICY if role == "worker" else ()))
+        else:
+            rules[rule] = (_KEEP, *(_WORKER_POLICY if role == "worker" else ()))
     lines = [line for rule, values in rules.items() for line in (rule, *("  " + value for value in values))]
     if len(rules) > MAX_RULES or any(len(line) > MAX_LINE for line in lines):
         raise LayoutError("headers_limit")
@@ -137,7 +148,7 @@ def _places(parts):
     return digests
 
 
-def render(parts: Parts) -> dict[str, bytes]:
+def render(parts: Parts, *, preview: bool = False) -> dict[str, bytes]:
     """Derive every published path and byte. Equal parts always give an equal site."""
     _check(parts)
     places = _places(parts)
@@ -154,15 +165,15 @@ def render(parts: Parts) -> dict[str, bytes]:
     page = parts.page.replace(MANIFEST.encode(), address.encode())
     for folder, role in ((UI, "ui"), (SHELL, "shell"), (WORKER, "worker")):
         page = page.replace(folder.encode(), f"assets/{role}/{places[role]}/".encode())
-    top = {**parts.top, "index.html": page, "_headers": headers(site)}
+    top = {**parts.top, "index.html": page, "_headers": headers(site, preview=preview)}
     version = {"format": FORMAT, **parts.release, "manifest": address, "map": parts.region,
                "files": {name: digest(data) for name, data in top.items()}}
     return {**site, **top, "version.json": canonical(version) + b"\n"}
 
 
-def assemble(parts: Parts, output: Path) -> None:
+def assemble(parts: Parts, output: Path, *, preview: bool = False) -> None:
     """Write a new site. Never add to or overwrite an existing one."""
-    site = render(parts)
+    site = render(parts, preview=preview)
     output.mkdir(parents=True)
     for name, data in site.items():
         path = output / name
