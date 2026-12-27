@@ -786,8 +786,14 @@ async function checkMemoEditor() {
   sandbox.window = {addEventListener: (type, handler) => added.add(handler), removeEventListener: (type, handler) => added.delete(handler)};
   let reloaded = 0;
   sandbox.reload = async () => {reloaded++;};
-  const open = id => run(`memoEditor({visit_id: ${id}, status: "planned", memo: {latest: {body: "既存"}}}, reload)`);
-  const first = open(1), second = open(2);
+  const open = (id, versions = []) => run("memoEditor")({
+    visit_id: id, status: "planned", memo: {latest: {body: "既存"}, versions},
+  }, sandbox.reload);
+  let reads = 0;
+  const history = ["初版", "前の版の本文"].map(text => ({get body() {reads++; return text;}}));
+  const first = open(1, history), second = open(2);
+  assert.equal(reads, 2, "opening a memo renders each prior version once");
+  assert.match(content(first), /前の版の本文.*初版/s);
   // The save button and its state line are in the editor (they were built into an ignored argument once).
   assert.ok(button(first, "メモを保存"), "save button is present");
   const [area1, area2] = [first, second].map(box => box.querySelector("textarea"));
@@ -802,6 +808,7 @@ async function checkMemoEditor() {
   assert.ok(!button(first, "メモを保存").disabled, "the save can be pressed again");
   assert.equal(errors.hidden, false);
   assert.equal(reloaded, 0);
+  assert.equal(reads, 2, "drafts and rejected writes leave history intact");
   errors.hidden = true; errors.textContent = "";
   // One save does not drop the guard while the other editor is still dirty; the last save does.
   sandbox.fetch = async (_url, init) => {
@@ -810,6 +817,8 @@ async function checkMemoEditor() {
   };
   await button(first, "メモを保存").onclick();
   assert.match(content(first), /保存済み/);
+  assert.equal(reads, 4, "a successful write refreshes history once");
+  assert.match(content(first), /既存.*前の版の本文.*初版/s);
   assert.equal(added.size, 1, "the other editor is still dirty");
   await button(second, "メモを保存").onclick();
   assert.deepEqual(dirtyEditors(), [], "both memos are saved and nothing else became dirty meanwhile");

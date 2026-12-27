@@ -159,6 +159,6 @@ function memoEditor(visit, onSaved, changed = () => {}) {
     if (area.value !== savedText) status.append(el("p", "送信後の入力が残っています。追記を保存してください。", "hc-caution"));
     if (onSaved) await refreshAfterWrite(onSaved);
   };
-  display(); versions();
+  display();
   return box;
 }
