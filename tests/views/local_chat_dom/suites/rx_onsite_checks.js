@@ -121,7 +121,11 @@ async function fallbackRefresh() {
       assert.equal(original.hidden, true);
       sandbox.api = async () => ({...good, items: []});
       await panel.resumeChecks();
-      assert.equal(original.hidden, false);
+      assert.equal(original.hidden, true, "a completed item must not return as an open checkbox");
+      assert.equal(fallback.hidden, true);
+      sandbox.api = async () => {throw new Error("offline");};
+      await panel.resumeChecks();
+      assert.equal(original.hidden, true, "a later failure cannot undo a known completion");
       sandbox.api = async () => ({...good, items: [{...item, action: "checked", previous_day: "2026-11-30",
         recorded_by: "合成 担当", recorded_at: 1796000000, revision: "v2", note: "朝だけ確認"}]});
       await panel.resumeChecks();
@@ -182,7 +186,76 @@ async function movedVisit() {
   });
 }
 
+async function accessAfterReview() {
+  await withVisit(async ({node, patient, visit, calls}) => {
+    const saved = {csrfPost: sandbox.csrfPost, reviewAction: sandbox.reviewAction, newRequestKey: sandbox.newRequestKey};
+    const posts = [], receipts = [];
+    const second = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {onSaved: (item, record) =>
+      receipts.push([item.key, record.visit_id])});
+    document.body.append(second);
+    try {
+      await settle();
+      sandbox.newRequestKey = () => "synthetic";
+      sandbox.reviewAction = async () => true;
+      sandbox.csrfPost = async (route, body) => {
+        posts.push(route);
+        if (posts.length === 1) return {ok: false, status: 403, data: {error: "project_not_allowed"}};
+        return {ok: true, data: {record: {visit_id: visit.visit_id, patient_id: patient.patient_id,
+          version: 1, action: body.values.action}}};
+      };
+      const save = async panel => {
+        const first = panel.querySelector("details");
+        first.open = true;
+        first.ontoggle();
+        await first.querySelector("form").onsubmit({preventDefault() {}});
+      };
+      const before = calls.length;
+      await save(node);
+      assert.equal(calls.length, before + 1, "the last read before the POST succeeded");
+      assert.deepEqual(posts, ["api/hc/pharmacy/onsite.save"]);
+      assert.match(content(node), /この患者を見る権限がありません/);
+      assert.doesNotMatch(content(node), /寝室の予備袋|同席できる日/);
+      assert.equal(node.querySelector("form"), null);
+      assert.deepEqual(receipts, []);
+      await save(second);
+      assert.deepEqual(receipts, [["a", visit.visit_id]]);
+    } finally {second.remove(); Object.assign(sandbox, saved);}
+  });
+}
+async function previsitCount() {
+  await withVisit(async ({patient, visit, data}) => {
+    const source = {patient_id: 5, from_visit_id: 3, from_visit_date: "2026-11-30", body: "合成の元の用件",
+      target_id: 4, target_version: 1, order: "earlier", state: "open", carryover_id: 11};
+    const item = {...data.items[0], source: "carryover", id: "11", revision: "open"};
+    let reads = 0;
+    sandbox.api = async route => {
+      if (route === "hc/visit-carryovers") {reads++; return {items: [{...source}]};}
+      return {...data, items: source.state === "open" ? [item] : [], missing: []};
+    };
+    const {box, ready} = sandbox.previsitCarryovers(5, visit, () => true, error => {throw error;});
+    const panel = sandbox.pharmacyOnsiteChecks(patient, visit, () => true, {fallback: box});
+    document.body.append(panel, box);
+    try {
+      await ready;
+      await settle();
+      assert.match(content(box), /合成の元の用件/);
+      await panel.resumeChecks();
+      assert.equal(reads, 1, "unchanged list does not trigger another request");
+      source.state = "checked";
+      await panel.resumeChecks();
+      await settle();
+      assert.equal(reads, 2);
+      assert.match(content(box), /未確認の申し送りはありません/);
+      assert.doesNotMatch(content(box), /合成の元の用件/);
+      assert.equal((await sandbox.readCarryovers(5, visit)).length, 0);
+      assert.equal((await sandbox.readCarryovers(5, visit, {includeClosed: true}))[0].state, "checked");
+    } finally {box.remove(); panel.remove();}
+  });
+}
+
 module.exports = [
+  whenPharmacy(collected("completed carryovers also refresh the previsit count when membership changes", previsitCount)),
+  whenPharmacy(collected("onsite POST access failure after a successful read clears the panel", accessAfterReview)),
   whenPharmacy(collected("moved visit keeps the original observation date and reads only the same visit", movedVisit)),
   whenPharmacy(collected("onsite partial reads restore unresolved carryovers and protect split checks", fallbackRefresh)),
   whenPharmacy(collected("onsite reply reversal wins over old response", reverseOrder)),

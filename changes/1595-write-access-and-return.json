@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "訪問での確認を保存する際や画面に戻った際に、権限と申し送りの状態を反映",
+  "summary": "保存直前に担当が変わって閲覧権限を失った場合は、確認内容と入力欄を閉じて理由を示します。別の端末で確認を終えた申し送りは、画面に戻っても未確認の欄に再表示しません。",
+  "upgrade": "設定の変更は不要です。",
+  "details": ["訪問前の確認で未解決の申し送りが増減した場合は、元の一覧を読み直して件数を更新します。取得できない場合は、確認が終わったとは判断しません。"],
+  "refs": ["#1595", "mcs/views/local_chat/pharmacy_onsite_checks.js", "mcs/views/local_chat/patient_sheet.js", "tests/views/local_chat_dom/suites/rx_onsite_checks.js"]
+}

@@ -73,7 +73,7 @@ function onsiteReferences(row, {params, patient, valid, reload}) {
   return nodes;
 }
 
-function onsiteEditor(row, {params, valid, reload, latest}) {
+function onsiteEditor(row, {params, valid, reload, latest, retireIfLost, onSaved}) {
   const actions = recordActions("確認方法を保存", reload);
   const form = el("form", null, "problem-edit", {autocomplete: "off"}, actions.box);
   const choices = el("fieldset", null, "hc-checks", el("legend", "必要な確認方法（複数可）"));
@@ -150,10 +150,16 @@ function onsiteEditor(row, {params, valid, reload, latest}) {
         values, request_key: Date.now() + "-" + key},
       review: {title: label, fields: [rxPatient(params.patient), ["確認すること", onsiteSubject(row)],
         ["方法", onsiteMethods(methods)], ["理由・条件", explain], ["記録", values.note || ""]], accept: "保存"},
+      failure: error => {retireIfLost(error, HC_ERRORS[error.code]); return error.message;},
       onReviewChanged: async () => await latest(row) || "内容が変わりました。画面を更新してください。",
       verify: ({record}) => record?.visit_id === params.visit && record.patient_id === params.patient &&
         record.version === row.version + 1 && record.action === values.action,
-      onResult: () => {reset(); actions.controls.disabled = true; return reload(row.key);}};
+      onResult: ({record}) => {
+        reset();
+        actions.controls.disabled = true;
+        onSaved?.(row, record);
+        return reload(row.key);
+      }};
     }, {guard: permitted});
   };
   return form;
@@ -239,14 +245,15 @@ function onsiteAssigned(id, visit) {
     visit.patient_id === id && visit.staff_id === hc.actor && visit.version && visit.status !== "cancelled";
 }
 
-function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff = false, profile = null} = {}) {
+function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff = false, profile = null, onSaved = null} = {}) {
   const id = patient.patient_id, actor = hc.actor, selected = hc.patient, same = careScopeGuard();
   if (!onsiteAssigned(id, visit)) return null;
   const params = {patient: id, visit: visit.visit_id, version: visit.version, actor, scope: hc.scope || "all"};
   if (profile) params.handoff = "1";
   const panel = el("section", null, "onsite-checks actor-restricted previsit-lines", {"aria-label": "訪問で確かめること"});
   let turn = 0, last = "", retired = false;
-  const shown = new Set();
+  const shown = new Set(), removed = new Set();
+  let openIds = null;
   const displayed = new Map();
   const valid = () => !retired && panel.isConnected && current() && same() && onsiteAssigned(id, visit) && hc.patient === selected &&
     visit.patient_id === id && visit.visit_id === params.visit && visit.version === params.version && visit.staff_id === actor;
@@ -254,7 +261,8 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     if (!fallback || retired) return;
     const lines = [...fallback.querySelectorAll("[data-onsite-carryover]")];
     for (const line of lines) {
-      line.hidden = shown.has(line.dataset.onsiteCarryover) && (handoff || !line.querySelector("form, input, textarea, select"));
+      const key = line.dataset.onsiteCarryover;
+      line.hidden = removed.has(key) || shown.has(key) && (handoff || !line.querySelector("form, input, textarea, select"));
     }
     if (handoff) {
       fallback.hidden = lines.length > 0 && lines.every(line => line.hidden);
@@ -264,8 +272,19 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
   };
   const reconcile = data => {
     shown.clear();
-    if (data && canConfirmClinical() && !data.missing.some(k => ["carryover", "methods", "outcome"].includes(k))) {
-      for (const row of data.items) if (row.source === "carryover" && displayed.has(row.key)) shown.add(String(row.id));
+    if (data && !data.missing.includes("carryover")) {
+      // A failed refresh may reveal an unconfirmed original, never one retired by a complete read.
+      const rows = data.items.filter(row => row.source === "carryover");
+      const next = new Set(rows.map(row => String(row.id)));
+      if (openIds) {
+        for (const key of openIds) if (!next.has(key)) removed.add(key);
+        if (openIds.size !== next.size || [...openIds].some(key => !next.has(key))) fallback?.refreshCarryovers?.();
+      }
+      openIds = next;
+      for (const key of next) removed.delete(key);
+      if (canConfirmClinical() && !data.missing.some(k => ["methods", "outcome"].includes(k))) {
+        for (const row of rows) if (displayed.has(row.key)) shown.add(String(row.id));
+      }
     }
     dedupe();
   };
@@ -273,10 +292,10 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     turn++; last = ""; displayed.clear(); reconcile(); panel.replaceChildren();
   };
   // Only an incomplete read within the same access scope may reveal the original rows again.
-  const retireIfLost = error => {
+  const retireIfLost = (error, reason) => {
     const active = valid();
     if (!active || visitAccessLost(error) || [401, 403].includes(error?.status) ||
-        ["actor_required", "version_conflict", "not_found"].includes(error?.code)) {
+        ["actor_required", "pharmacist_required", "not_qualified", "version_conflict", "not_found"].includes(error?.code)) {
       retired = true;
       clear();
       if (fallback) {
@@ -286,7 +305,8 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         fallback.replaceChildren();
         fallback.remove();
       }
-      if (active) panel.append(el("p", "担当や訪問の内容を確認できません。画面を更新してください。", "state-note", {role: "status"}));
+      if (active) panel.append(el("p", reason || "担当や訪問の内容を確認できません。画面を更新してください。",
+        "state-note", {role: "status"}));
       return true;
     }
     return false;
@@ -339,7 +359,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
       const revision = JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
       if (last === revision && !focus) return reconcile(data);
       if (preserveEditors(panel, () => load(true), "確認すること")) {
-        reconcile();
+        reconcile(data);
         holdProfile();
         const updates = new Map(data.items.map(row => [row.key, row]));
         for (const [key, line] of displayed) line.updateAnswer(updates.get(key));
@@ -365,7 +385,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
           row.answered ? "電話で回答済み" :
           row.methods.length === 1 && row.methods[0] === "self" ? "本人に確認（場所未定）" :
           remote ? "電話・薬局で可" : row.methods.includes("undecided") ? "方法未定" : "現地で確認";
-        const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost,
+        const line = onsiteDetail(row, {params, patient, valid, latest, fallback, reload: load, handoff, retireIfLost, onSaved,
           writable: !data.missing.includes("methods")});
         displayed.set(row.key, line);
         if (focus === row.key) target = line.querySelector("summary");

@@ -646,13 +646,13 @@ function previsitBaseline({since, since_visit: visit, guidance_missing: missing}
     ` ・ ${kindLabel(visit.kind)}`].filter(Boolean).join("");
 }
 // Keep the read and the mark on the same visit revision. Only the ledger can establish actual order.
-async function readCarryovers(patientId, visit) {
+async function readCarryovers(patientId, visit, {includeClosed = false} = {}) {
   const target = visit?.visit_id;
   const {items} = await api("hc/visit-carryovers", {patient: patientId, ...target ? {target} : {}});
   if (!Array.isArray(items) || items.some(item => item.patient_id !== patientId ||
     target && (item.target_id !== target || visit.version != null && item.target_version !== visit.version ||
       !["earlier", "unknown", "exclude"].includes(item.order)))) throw new Error("訪問が変わりました。画面を更新してください。");
-  return items.filter(item => item.state === "open" && item.from_visit_id !== target);
+  return items.filter(item => (includeClosed || item.state === "open") && item.from_visit_id !== target);
 }
 function carryoverOrder(item, visit) {
   if (!visit?.visit_date) return "earlier";
@@ -711,11 +711,13 @@ function previsitCarryovers(patientId, visit, current, onError) {
     item.carried ? chip(`持越し ${item.carried}回・未確認`, "warn") : null,
     ...(item.marks || []).filter(mark => !mark.recheck && mark.action === "carried" && mark.note)
       .map(mark => el("p", `${postTime(mark.at)}　${mark.note}`, "hc-quiet")));
+  let turn = 0;
   const load = async () => {
+    const request = ++turn;
     box.replaceChildren(el("p", "申し送りを読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {earlier, unknown} = await openCarryovers(patientId, visit);
-      if (!current()) return;
+      if (!current() || request !== turn) return;
       const items = [...earlier, ...unknown];
       box.replaceChildren(el("h4", "未確認の申し送り（比較期間より前も含む）"),
         el("p", items.length ? `申し送り　${shownCount(items.length, items.length)}` :
@@ -725,9 +727,13 @@ function previsitCarryovers(patientId, visit, current, onError) {
       if (hc.meta?.modules?.some(module => module.name === "pharmacy"))
         box.append(proposalOutcomeList(patientId, current, items.map(item => item.carryover_id)));
     } catch (error) {
+      if (request !== turn) return;
       onError(error);
       if (current()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
     }
+  };
+  box.refreshCarryovers = () => {
+    if (current() && !preserveEditors(box, load, "申し送り")) return load();
   };
   return {box, ready: load()};
 }
