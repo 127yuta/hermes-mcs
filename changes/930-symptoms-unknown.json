@@ -1,0 +1,6 @@
+{
+  "category": "fixed",
+  "title": "頓用の使用記録がない日を未確認と表示",
+  "summary": "使用記録がない日や前日の引用しかない日は、頓用の実使用を未確認と表示します。日付のある頓用の未使用を直接確認した記録と、記録を取得できない場合も区別します。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_symptoms.py", "mcs/views/local_chat/pharmacy_symptoms.js"]
+}

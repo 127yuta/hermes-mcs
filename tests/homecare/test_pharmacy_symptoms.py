@@ -57,6 +57,8 @@ def test_p01_p02_medicine_order_and_next_day_quotes_are_not_administrations(db, 
     append(3, observed_at=NEXT + "T01:10", result="unused")
     append(4, observed_at=NEXT + "T01:15", source_kind="reported")
     answer = _read(db, pid)
+    unused, = [r for r in answer["items"] if r["excluded"] == "unused"]
+    assert unused["line_kind"] == "prn" and unused["source_kind"] == "direct"
     assert answer["summary"] == {"confirmed": 1, "days": {DAY: 1}, "precision": {"minute": 1},
                                  "reposted": 2, "review_needed": 1,
                                  "excluded": {"instruction": 1, "quote": 2, "unused": 1, "reported": 1}}

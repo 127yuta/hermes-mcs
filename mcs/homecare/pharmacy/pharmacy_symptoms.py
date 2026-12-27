@@ -54,7 +54,7 @@ def _interventions(db, patient, start, end):
     for row in pharmacy_outcomes.live_history(db, patient, start, end):
         yield {key: row[key] for key in (
             "kind", "result", "source_kind", "observed_at", "precision", "day", "version", "outcome_id",
-            "patient_id", "inquiry_id", "inquiry_version", "informant", "item", "scale", "value", "unit", "drug_name", "route", "prescription_id",
+            "patient_id", "inquiry_id", "inquiry_version", "informant", "item", "scale", "value", "unit", "drug_name", "route", "line_kind", "prescription_id",
             "position", "use_observed_at", "use_precision", "use_version")} | dict(
                 source="outcome", recorded_at=row["created_at"], text=row["evidence"],
                 drug_key=pharmacy_drug_timeline.drug_key(row) if row["prescription_id"] else None,

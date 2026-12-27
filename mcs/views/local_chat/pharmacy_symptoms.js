@@ -31,7 +31,13 @@ function symptomSummary(data, rows, day) {
   const excluded = [...reasons].map(([key, n]) => SYMPTOM_REASON[key] + " " + n + "件");
   const timed = actual.filter(r => r.precision === "minute").length;
   const datesOnly = actual.filter(r => r.precision === "day").length;
-  const total = !data.uses_available ? "実使用の記録は未取得" : "確認した頓用の実使用 " + actual.length + "回";
+  // A prescription or a quote about an earlier dose cannot establish zero administrations.
+  const uses = rows.filter(r => r.kind === "use");
+  const unused = uses.length && uses.every(r => r.excluded === "unused" && r.source_kind === "direct" &&
+    r.line_kind === "prn" && r.observed_at) && !rows.some(r => r.review_needed);
+  const total = !data.uses_available ? "実使用の記録は未取得" :
+    actual.length ? "確認した頓用の実使用 " + actual.length + "回" :
+      unused ? "頓用の未使用を確認（実使用 0回）" : "頓用の実使用は未確認";
   const heading = (day ? day + "　" : "期間全体　") + total;
   return el("div", null, "previsit-lines", {role: "status"}, el("strong", heading),
     datesOnly ? el("p", "時刻まで確認 " + timed + "回 ・ 日付のみ " + datesOnly + "回") : null,

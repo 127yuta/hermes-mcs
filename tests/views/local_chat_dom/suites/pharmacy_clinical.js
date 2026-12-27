@@ -122,19 +122,34 @@ async function checkAcrossMidnight() {
     assert.match(content(panel), /指示のみ・実使用未確認 1件.*引用 1件.*要確認 1件.*引用元の使用回を未特定/s);
     const [, day] = findAll(panel, n => n.tagName === "select");
     day.value = to; day.onchange();
-    assert.match(content(panel), /実使用 0回.*NRS 0.*対象の使用 2026-12-26 23:55/s);
+    assert.doesNotMatch(content(panel), /実使用 [0-9]+回/);
+    assert.match(content(panel), /頓用の実使用は未確認.*NRS 0.*対象の使用 2026-12-26 23:55/s);
     assert.equal(h.reads.length, 1);
     day.value = ""; day.onchange();
     assert.match(content(panel), /実使用 3回/);
     find(panel, n => n.type === "date").value = to;
     find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
     await settle();
-    assert.match(content(panel), /実使用 0回.*対象の使用 2026-12-26 23:55（使用記録 1 ・ 第1版 ・ 期間外・回数外）/s);
+    assert.doesNotMatch(content(panel), /実使用 [0-9]+回/);
+    assert.match(content(panel), /頓用の実使用は未確認.*対象の使用 2026-12-26 23:55（使用記録 1 ・ 第1版 ・ 期間外・回数外）/s);
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
 
+function checkUseGaps() {
+  const render = (rows, available = true) => content(run("symptomSummary")({uses_available: available}, rows, ""));
+  const unused = {kind: "use", excluded: "unused", observed_at: "2026-12-26", source_kind: "direct", line_kind: "prn"};
+  assert.match(render([], false), /実使用の記録は未取得/);
+  assert.match(render([unused]), /未使用を確認（実使用 0回）/);
+  for (const rows of [[], [{kind: "instruction", excluded: "instruction"}], [{...unused, line_kind: "regular"}],
+    [{...unused, observed_at: ""}], [{...unused, source_kind: "unknown"}], [unused, {kind: "mention", review_needed: true}]]) {
+    assert.match(render(rows), /実使用は未確認/);
+    assert.doesNotMatch(render(rows), /実使用 0回/);
+  }
+}
+
 module.exports = [
+  whenPharmacy(collected("930 distinguishes unavailable, unknown and direct nonuse", checkUseGaps)),
   whenPharmacy(collected("930 separates daily counts, ambiguous reposts and earlier use references", checkAcrossMidnight)),
   whenPharmacy(collected("930 symptoms preserve evidence and reject stale responses", checkSymptoms)),
   whenPharmacy(collected("929 discharge releases old records", checkDischargeRead)),
