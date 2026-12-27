@@ -466,9 +466,14 @@ def _ledger_staged_copy(db_path: str) -> tuple[str, str, os.stat_result] | None:
     return keep
 
 
+def _backup_paths(pattern: str) -> list[str]:
+    """Match file names only. The installation path can itself contain glob characters."""
+    return [os.path.join(BACKUP_DIR, name) for name in glob.glob(pattern, root_dir=BACKUP_DIR)]
+
+
 def _discard_incomplete_ledger_copy_staging() -> None:
     """Interrupted pre-rename copies are disposable; completed staged copies are not."""
-    for path in glob.glob(os.path.join(BACKUP_DIR, "ledger-*.db.tmp")):
+    for path in _backup_paths("ledger-*.db.tmp"):
         if path.endswith(LEDGER_STAGED_SUFFIX):
             continue
         _unlink_family(path)
@@ -1171,7 +1176,7 @@ def _daily_copy(db_path: str, prefix: str, valid, deadline: float | None):
 
 def _daily_backups() -> list[str]:
     """The ledger's daily copies, one path per rotation day."""
-    return _one_path_per_day(glob.glob(os.path.join(BACKUP_DIR, "ledger-*.db*")), "ledger")
+    return _one_path_per_day(_backup_paths("ledger-*.db*"), "ledger")
 
 
 def _rotation_copies(prefix: str) -> tuple[list[str], bool]:
@@ -1692,7 +1697,7 @@ def prune_preupdate_backups(state_path: str | None = None) -> int:
     removed = 0
     now = time.time()
     candidates = []
-    for path in glob.glob(os.path.join(BACKUP_DIR, "preupdate-*.db")):
+    for path in _backup_paths("preupdate-*.db"):
         if os.path.abspath(path) in referenced:
             continue
         with suppress(OSError):
