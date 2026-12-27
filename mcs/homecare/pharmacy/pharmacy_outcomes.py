@@ -137,6 +137,14 @@ def _attach(db, patient, proposals):
                 event["stale"] = True
 
 
+def for_prescription(db, patient, key):
+    """閲覧範囲を確認済みの患者について、処方を明示した提案と観察を一括で返す。"""
+    items = [dict(row) for row in db.execute(
+        _PROPOSALS + " AND (i.prescription_id=? OR i.reflected_prescription_id=?)", (patient, key, key))]
+    _attach(db, patient, items)
+    return items
+
+
 def read(db, params, ctx):
     """Filter whole proposals before paging. Only explicitly selected lines participate in evaluation."""
     patient = record_id(params.get("patient"))

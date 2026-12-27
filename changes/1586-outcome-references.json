@@ -1,0 +1,6 @@
+{
+  "category": "changed",
+  "title": "処方に結んだ提案と再評価を照合",
+  "summary": "処方の変更を確認する際に、対象または反映先として同じ患者の処方を指定した提案と観察をたどれます。元の版が変わった記録を区別します。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_outcomes.py"]
+}

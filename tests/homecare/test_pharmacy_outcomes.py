@@ -59,6 +59,15 @@ def append(db, case, version, values, **extra):
         "expected_version": version, "values": dict(values, prescription_id=rid), **extra})
 
 
+def test_explicit_prescription_and_patient_only(db, case):
+    _, pid, rid, ident = case
+    append(db, case, 0, USE)
+    row, = pharmacy_outcomes.for_prescription(db, pid, rid)
+    assert row["inquiry_id"] == ident and row["history"][0]["result"] == "used"
+    assert not pharmacy_outcomes.for_prescription(db, pid + 1, rid)
+    assert not pharmacy_outcomes.for_prescription(db, pid, rid + 1)
+
+
 def test_partial_reflection_and_answers_do_not_create_use_or_assessments(db, case):
     actor, pid, rid, ident = case
     assert read(db, pid)["items"][0]["history"] == []
