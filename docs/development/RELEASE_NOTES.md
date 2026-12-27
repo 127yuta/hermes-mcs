@@ -244,6 +244,10 @@ API応答と再取得の両方で識別・公開状態を検査し、同期エ�
 GitHubの通常のActions利用条件は適用される。repo権限やbranch保護は変更しない。
 旧tagのコードにはこの生成器がないため、過去版の変更はmainからの同期を使う。
 
+### 正式公開後の最新版表示
+
+公開処理は `make_latest=false` を指定します。正式公開と中央登録を確認したら、GitHubの `releases/latest` が指すタグとRelease IDを確認してください。最新版にする承認がある場合だけ、より新しい正式版がないことを確認し、対象のRelease IDに対して `make_latest` を文字列の `true` に変更します。変更後はAPIの応答と公開URLの移動先を確認します。タグや本文、添付を作り直す必要はありません。
+
 ### 自動公開のActions設定
 
 `.github/workflows/release-publish.yml`による公開は、environment `mcs-release-publish`（Selected branchesはmainのみ）と、中央API・受入方針・検証closureのActions設定が揃っているときだけ開始する。次の値はrepositoryまたはenvironmentのvariableに設定する。secretへ設定した場合も同じ名前で読むが、これらは秘密値ではない。

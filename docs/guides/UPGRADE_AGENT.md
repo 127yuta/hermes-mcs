@@ -1,5 +1,7 @@
 # MCS 更新実行手順書（AIエージェント用）
 
+**v1.5.3へ更新する場合**は、[現在の版に合う手順](#v153-へ更新するとき)と§0・§1を確認します。正式公開前の候補を扱うときは、[§2-A](#2-a-公開前の固定候補をこのmacへ適用する場合)の承認条件に従ってください。
+
 **v1.5.1からv1.5.2へ更新する場合**は、Macのターミナルで移行先の更新ツールを使います。
 [更新時の注意](#v152-へ更新するとき)と§0・§1を読み、[§2の更新計画](#update-plan)へ進んでください。
 更新が途中で止まった場合は、もう一度適用する前に[§7で状態を確認](#7-失敗時巻戻し)します。
@@ -46,6 +48,25 @@ Hermesの固定版はMCS companionのcommit `2c08ca7ade8f867d07e4bff6581be54405b
 - 更新後に、使っている Hermes gateway（standalone では常駐処理）、LINE WORKS を使う場合は LINE WORKS アダプター、まちそいの常駐処理（`ai.mcs.local-chat`）を再起動します。再起動までは旧版のコードが通知の経路・まとめのカード・担当振分を処理します。
 - まちそいは新しい版で在宅台帳（`data/homecare.db`）を初めて開いたときに、台帳の構造を新しい形（core migration 0005〜0013）へ移行します。移行した台帳は旧版では開けません。旧版へ戻すときは、更新前に取った在宅台帳のバックアップ（日次のローカルバックアップか更新前のコピー）から戻す必要があります。移行前の台帳のままでも通知は止まらず、施設まとめ・担当振分は台帳を読めないときと同じ扱い（患者ごと・共有経路）になります。
 - 台帳（ledger）を 1.3.6 へ戻すときは、1.4.0 が追加したトリガー `patient_signal_stats_artifacts_insert`・`patient_signal_stats_artifacts_update`・`patient_signal_stats_artifacts_delete` の3つを削除してから旧版で開きます。削除は§7の巻戻し・復元の手順の中で、承認を得て行ってください。
+
+### v1.5.3 へ更新するとき
+
+正式公開を確認し、現在の版と導入形態に応じて計画を確認します。更新を予約済みの場合や復旧が保留中の場合は、別の経路から重ねて適用しないでください。
+
+- **v1.5.2から**は、更新ボタンが表示された場合に限り、登録した開発者が導入先の了承を得て[画面から予約](LOCAL_CHAT.md#画面から更新する)できます。Macで更新する場合、対応するMCS単独の導入先では§1-Aを、Hermes連携では[§2](#update-plan)を使います。
+- **v1.2.0〜v1.5.1から**は、[v1.5.2で変わった設定と再解析の条件](#v152-へ更新するとき)を確認し、§2で移行先のv1.5.3の更新ツールを使って計画します。MCS単独では `plan` と `apply` の前に `--target-standalone` を付け、Hermes連携では付けません。
+- **v1.1.2以前から**は直接更新できません。v1.0.3以降なら[§3の経由手順](#settings-upgrade-route)、v1.0.2以前なら§8を確認します。
+
+<a id="recovery-tool-153"></a>
+
+#### 独立復旧ツールを使っている場合
+
+v1.5.2からv1.5.3への更新では独立復旧ツールも変わります。画面から予約した場合も、管理担当者が更新後に本体と復旧ツールの版を照合してください。
+
+- 計画が `recovery_tool_changed=true` で `route=apply` のときは、本体の更新だけでは独立復旧ツールに修正が反映されません。更新が正常に終わったことを確認し、承認を得て、更新済みの導入先で `./install.sh` に前回の導入形態と除外設定を指定し、`--no-services` を付けて再実行します。以前の引数が分からないときは推測せずに止めます。
+- `route=reinstall` で復旧ツールも再導入した場合は繰り返しません。`--no-recovery` で導入を省いている場合は、今回の更新を理由に有効にしません。
+
+[§3-A](#3-a-提供元設定の保存形式が変わるときの復旧監視)の照合コマンドで、入口のハッシュ、補助ファイルの読込み、復旧監視の状態を確認します。更新の完了と復旧監視の稼働を分けて記録し、[§6](#6-後処理と検証)で収集と通知も確認してください。
 
 ### v1.5.2 へ更新するとき
 
@@ -157,7 +178,7 @@ git -C "$REPO" show "refs/tags/${TAG}:scripts/mcs_upgrade.py" > "$WORK/mcs_upgra
 
 取得に失敗したら、ここで止めます。成功したら、§1で確認した導入形態に合うコマンドを1つだけ実行します。
 
-**MCS単独でv1.5.2へ更新する場合**
+**MCS単独でv1.5.2またはv1.5.3の更新ツールを使う場合**
 
 ```bash
 "$PY" "$WORK/mcs_upgrade.py" --repo "$REPO" --no-fetch --target-standalone plan --to "$TAG"
@@ -257,14 +278,14 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | `not_fast_forward: …` | checkout が移行先の祖先でない（ローカルコミットや新しすぎる版）。**【ユーザー確認】** |
 | `untracked_collision: …` | 未追跡ファイルが移行先の追跡ファイルと衝突。内容を示し **【ユーザー確認】** |
 | `schema_downgrade:…` | 移行先が古い。対象タグを見直す |
-| `standalone_external_apply` | v1.5.2への更新で `--target-standalone` を付け忘れた場合は§2へ。指定済みの場合や途中の版で止まった場合は、[経由手順](#settings-upgrade-route)で導入済みの版と移行先を確認する |
+| `standalone_external_apply` | v1.5.2またはv1.5.3への更新で `--target-standalone` を付け忘れた場合は§2へ。指定済みの場合や途中の版で止まった場合は、[経由手順](#settings-upgrade-route)で導入済みの版と移行先を確認する |
 | `provider_update_bridge_required` | 提供元の設定を引き継げるか確認できない。適用を止め、[経由手順](#settings-upgrade-route)と§3-Aを確認する。設定や移行の記録はそのまま残す |
 | `legacy_source_manual` | v1.0.0〜1.0.2 からの更新。§8 の手動経路へ |
 | `reinstall_incomplete` | 前回の再導入が install.sh の途中で中断した。Python実行環境の移行を伴わない場合は `status` を示し **【ユーザー確認】** の上で `cd "$REPO" && ./install.sh <前回と同じ opt-out（plan の install_args）> --no-services` → `"$PY" mcs/ops/mcs_setup.py services` → `"$PY" mcs/ops/mcs_update.py reinstall-done`（HEAD が再導入した版のときだけ完了を記録し、残りの後処理を復旧処理で完了）→ `check`。Python実行環境の移行を伴う場合はこの再導入手順を使わず、`runtime_migration_pending` の案内に従う。復旧処理は install.sh を無人で再実行しない |
 | `reinstall_requires_upgrade_tool` | 1.0.29 以前の `mcs/ops/mcs_update.py` を直接実行して再導入を指定したため、更新の排他制御を引き継げず、再導入を始める前に止めて元の版への復元を試みた。`status` と復旧の結果を確認し、復元できていれば §7 の移行先版の更新ツール（`scripts/mcs_upgrade.py apply --reinstall`）で再実行する |
 | `install_options_unverified` | 承認後の変更か、古い更新記録に照合の根拠がないため、再導入を開始していない。記録を削除せず、現在の状態と導入内容を担当者に確認してもらう |
-| `recovery_incomplete`（復旧レポート） | 抽出処理の起動確認が未完了。中断記録を保持するため、起動失敗の原因を修復して `recover` を再実行する。同じ復旧の再試行では起動済み処理を停止し直さない |
-| `update_state_corrupt` | `data/update_state.json` が読めない。内容を変えずに報告し、ユーザー判断を待つ |
+| `recovery_incomplete`（復旧レポート） | 抽出処理の起動確認が未完了。中断記録を保持するため、起動失敗の原因を修復して `recover` を再実行する。通常の再開では起動済みの処理を停止し直さない。実行環境の移行を巻き戻す場合は、復元前に再び停止することがある |
+| `update_state_corrupt`（更新判定）、`corrupt_state`（復旧レポート） | `data/update_state.json` が読めない。内容を変えずに報告し、ユーザー判断を待つ |
 | `tag_not_fetched` | `git fetch --tags origin` が失敗している。ネットワーク・タグ名を確認 |
 | `validate_config_failed` / `preflight_failed: …` | 現在 / 移行先コードで設定検証が実行できない。出力を報告 |
 | `standalone_runtime_missing_in_target` | 移行先が独立モード非対応。対象タグを見直す |
@@ -273,7 +294,9 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 
 <a id="settings-upgrade-route"></a>
 
-### v1.5.2へ直接更新できない場合の経由手順
+<a id="v152へ直接更新できない場合の経由手順"></a>
+
+### v1.5.2またはv1.5.3へ直接更新できない場合の経由手順
 
 現在の版と導入形態に合う行で、次の更新先を確認します。途中の版への更新にもユーザーの承認が必要です。設定や移行の記録は消さず、提供元の設定ファイルを手でまとめないでください。
 
@@ -284,7 +307,7 @@ release owner を使わない通常更新で橋渡し版を経由する場合は
 | v1.0.3〜v1.0.29のHermes連携 | §2-Aの手順で、橋渡し版 `efd6df5a8870fc15aaf9ce749759f1b02a5f67ff` を候補に指定して確認します。 |
 | v1.0.10〜v1.1.1のMCS単独 | 上記の途中の版への更新は `standalone_external_apply` で止まります。導入済みの版と停止理由を担当者に伝え、更新を中止します。導入形態を変更したり、同じ指定を繰り返したりしないでください。 |
 
-計画に問題がなければ、途中の版の手順に従って承認を得て更新し、§6で動作を確認します。新しいHEAD・更新記録・導入形態を読み直した後、**移行先をv1.5.2に戻し**、§2から計画し直してください。途中の版の起動役や計画は流用できません。提供元の設定の保存形式が変わる場合は、適用前に§3-Aも確認します。
+計画に問題がなければ、途中の版の手順に従って承認を得て更新し、§6で動作を確認します。新しいHEAD・更新記録・導入形態を読み直した後、**移行先を当初の対象版（v1.5.2またはv1.5.3）に戻し**、§2から計画し直してください。途中の版の起動役や計画は流用できません。提供元の設定の保存形式が変わる場合は、適用前に§3-Aも確認します。
 
 上記のどれにも当てはまらない場合や、途中の版でも `provider_update_bridge_required` が残る場合は、移行元を確認できるまで停止します。
 
@@ -364,7 +387,7 @@ C の適用がコード切替前に失敗した場合は、HEAD が B で、未�
 
 ## 5. 適用
 
-§4で承認した計画の `route` に合うコマンドを1つだけ実行します。以下はMCS単独でv1.5.2へ更新する例です。
+§4で承認した計画の `route` に合うコマンドを1つだけ実行します。以下はMCS単独でv1.5.2またはv1.5.3へ更新する例です。
 Hermes連携では `--target-standalone` を外します。`blocked` や `noop` の場合は適用しません。
 
 **`route=reinstall` の場合**（再導入あり）
@@ -426,7 +449,7 @@ mcs setup slack-channels --discard-hold --request-id REQUEST_ID --confirm-human 
 1. `restarts` に `gateway` があり Hermes モードなら、apply は再起動を依頼します。`data/gateway_restart.json` が `supervisor_restart_verified` になるまでは再起動未完了として扱い、`hermes gateway status` で稼働も確認してください。`requested`・`failed`・`unknown` は反映の証拠ではありません。Hermes の版によっては、実行中の処理を理由に再起動を拒否しません。再起動を確認できない間は、旧 worker が新しい通知形式を処理する可能性があります。処理状況を確認し、安全に再起動できる時点で管理担当者が対応してください。
 2. `lineworks_adapter` があれば、[LINEWORKS.md](LINEWORKS.md) の手順で独立アダプターを再起動し `python -m lineworks_adapter check`。1.0.15では自動更新・巻戻し・復旧後の再起動を追加しましたが、この版への初回更新後も明示的な再起動と反映確認を行います。
 3. `local_chat` があれば、他の端末から使うまちそい（`ai.mcs.local-chat`）のプログラムが変わっています。apply の services 段階が読み込み直します。`launchctl print gui/$(id -u)/ai.mcs.local-chat` で更新後に起動したプロセスであることを確かめ、services が「読み込み直しを待っています」と出した場合は以前の処理の終了後に読み込み直されたことを確認します。
-4. `notes` にある追加操作（承認済みのもの）を実行する。`apply` 経路で `recovery_tool_changed` が true なら §2 の表のとおり install.sh を再実行する。
+4. `notes` にある承認済みの追加操作を実行します。独立復旧ツールを使っていて、`apply` 経路で `recovery_tool_changed` が true なら、[再導入の条件](#recovery-tool-153)と§2の表を確認します。すでに同じ版の復旧ツールを再導入していれば、再実行は不要です。
 5. 使用中のgatewayまたは独立host・通知アダプターと抽出ワーカー3本について、更新後に起動したプロセスであることと稼働状態を確認します。古いworkerが新しい通知形式を保留している場合、保存ファイルを削除して再送させず、更新したworkerで通常の配送を再開します。
    Hermes の Slack では、カードを送るのは plugin settings の `slack_profile` の profile だけです。複数 profile の gateway で他の profile の接続が見送られた場合は、イベントログ `hermes.plugin.mcs_slack` に `worker_disabled`（`reason=profile_mismatch`）が出ます。これは正常な動作です。`channel_not_found` だけを根拠に再送しません。成否不明（`unknown`）や再送上限（`resend_exhausted`）の配送を、保存データの書換えや強制再送で解除しません。
 6. 検証:
@@ -515,7 +538,7 @@ Hermesのコードが更新開始時・移行先のどちらとも違う場合�
 
 この3版には更新機能・サービス同期が無く、自動の巻戻しが成立しない。各手順をユーザーに確認しながら行う。
 
-**v1.5.2へ更新する場合は、作業を始める前に提供元の設定の移行先を確認します。** `legacy_source_manual` と `provider_update_bridge_required` が同時に出た場合は、設定を引き継げるか確認できていません。担当者と経由する版と復旧方法を決めるまで、サービスを止めたり、v1.5.2に直接切り替えたりしないでください。
+**v1.5.2またはv1.5.3へ更新する場合は、作業を始める前に提供元の設定の移行先を確認します。** `legacy_source_manual` と `provider_update_bridge_required` が同時に出た場合は、設定を引き継げるか確認できていません。担当者と経由する版と復旧方法を決めるまで、サービスを止めたり、対象版に直接切り替えたりしないでください。
 
 1. 停止: `launchctl list | grep -E 'ai\.mcs|local\.mcs'` で MCS のジョブを示し、承認後に
    `launchctl bootout gui/$(id -u)/<label>` で止める。`pgrep -fl 'run_check|extract_llm|semantic_drain'` が空になるのを確認。

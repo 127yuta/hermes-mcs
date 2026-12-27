@@ -12,11 +12,11 @@
 
 <a name="demo"></a>
 
-**v1.5.2の正式リリース時に公開**　[ブラウザでまちそいを試す](https://machisoi-demo.phcs.workers.dev/) · [マニュアルを検索する](https://machisoi-manual.phcs.workers.dev/)
+[ブラウザでまちそいを試す](https://machisoi-demo.phcs.workers.dev/) · [マニュアルを検索する](https://machisoi-manual.phcs.workers.dev/)
 
 体験版はインストールもログインも不要です。北九州市の全7区に架空の患者100人がいる薬局で、患者登録、処方入力、訪問マップ、メモの保存を試せます。再読み込みすると初期状態に戻ります。実際の個人情報は入力しないでください。
 
-公開までは[従来の体験版（v1.5.1「ケアボード」）](https://careboard-demo.phcs.workers.dev/)と[画面付きの練習手順](docs/guides/manual/practice.md)をお使いください。このREADMEでは `main` の機能を紹介します。[画面例](docs/screenshots/careboard/README.md)はすべて架空のデータで作成しました。
+[使い方ダイジェスト](docs/guides/manual/digest.md)で一日の流れを確認し、[画面付きの練習手順](docs/guides/manual/practice.md)に沿って操作を試せます。困ったときは[エラーコード集](docs/guides/manual/errors.md)を開いてください。[画面例](docs/screenshots/careboard/README.md)はすべて架空のデータで作成しました。公開サイトと手元の版が違う場合は、お使いの版の手順を確認してください。
 
 Claude CodeやCodexを使う方は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」を開いてください。Macの状況を選ぶと、そのまま貼り付けられる依頼文ができます。
 
@@ -365,15 +365,15 @@ LINE WORKSでは共有トークルームへ連続投稿し、入力や確認は�
 
 **Claude CodeやCodexに任せる場合**は「[インストールするためのプロンプトを作る](docs/guides/manual/README.md#インストールするためのプロンプトを作る)」でMacの状況を選び、依頼文をコピーしてください。パスワードや患者情報は入力しないでください。
 
-**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.2の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
+**自分で導入する場合**は、[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)で職場が指定した版の正式公開を確認します。以下はv1.5.3の例です。導入済みの場合は[更新手順](#upgrade)へ進んでください。
 
 ```sh
-git clone --branch v1.5.2 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
+git clone --branch v1.5.3 https://github.com/127yuta/hermes-mcs.git ~/hermes-mcs &&
   cd ~/hermes-mcs &&
   git tag --list --points-at HEAD
 ```
 
-`v1.5.2` が表示されたら、同じターミナルで導入前の点検をします。取得に失敗した場合や版が違う場合は、ここで止めてください。
+`v1.5.3` が表示されたら、同じターミナルで導入前の点検をします。取得に失敗した場合や版が違う場合は、ここで止めてください。
 
 ```sh
 sh scripts/mcs install --mode standalone --preflight
@@ -396,19 +396,21 @@ sh scripts/mcs install --mode standalone
 
 <a name="upgrade"></a>
 
-## v1.5.1からv1.5.2へ更新する
+<a id="v151からv152へ更新する"></a>
 
-v1.5.2の公開後に、**配信元のMacで移行先の更新ツールを使います。** v1.5.1の `mcs update` では、新たに管理対象になるファイルの確認で止まります。該当ファイルは削除しないでください。
+## v1.5.3へ更新する
 
-v1.5.0以前をお使いの場合は、[現在の版と導入形態に合う手順](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)を先に確認してください。**v1.1.2以前からは直接更新できません。**
+[GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)でv1.5.3の正式公開を確認し、[現在の版に合う更新手順](docs/guides/UPGRADE_AGENT.md#v153-へ更新するとき)を開きます。
 
-1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。外部AIを使っている場合は、保存済みの投稿を再解析するときの送信範囲と費用上限も確かめてください。
-2. [移行先の更新ツールを取り出し、計画を確認](docs/guides/UPGRADE_AGENT.md#update-plan)します。MCS単独では `plan` と `apply` の直前に `--target-standalone` を付けます。Hermes連携では付けません。
-3. 今回はインストーラーが変わります。計画が `reinstall` なら、前回の導入で省いた機能を確認して再導入します。更新後は[稼働状況を確認](docs/guides/UPGRADE_AGENT.md#6-後処理と検証)してください。
+1. [更新前の設定](docs/guides/UPGRADE_AGENT.md#更新前に確認する設定)と[バックアップ](docs/guides/BACKUP.md)を確認します。手動で起動したまちそいは終了してください。
+2. v1.5.2で更新ボタンが表示された場合、登録した開発者は導入先の了承を得て[画面から更新を予約](docs/guides/LOCAL_CHAT.md#画面から更新する)できます。予約済みならMacで重ねて更新しないでください。
+3. Macから更新する場合は、現在の導入形態と更新計画を確認します。適用前に、停止する処理と再導入の有無を確認し、担当者の承認を得てください。
+4. 独立復旧ツールを使っていて、通常の更新で古い版が残る場合は、管理担当者が承認を得て[復旧ツールを再導入](docs/guides/UPGRADE_AGENT.md#recovery-tool-153)します。前回の除外設定を維持し、`--no-services` を付けます。更新時に復旧ツールも再導入した場合は繰り返しません。
+5. [更新後の稼働](docs/guides/UPGRADE_AGENT.md#6-後処理と検証)を確かめます。直近7日の緊急の印は、最初の集計で根拠を確認できたものだけが残ります。印がなくても、必要な連絡は原文で確認してください。
 
-v1.5.2では、投稿と添付を通常の処理枠で順に解析し直します。以前の結果は保存します。意味解析に `fact_source=canonical` を使っている場合は、[候補を再評価して承認する](docs/specs/SEALED_CANDIDATE_EVALUATION.md)まで意味解析が止まります。
+v1.5.1以前から更新する場合は、[v1.5.2で変わった設定や再解析の条件](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)も確認します。v1.1.2以前からは直接更新できません。
 
-**画面からの更新予約は、v1.5.2の導入後、次の対応版から使えます。** 直前の更新を戻せるかどうかは、台帳の形式やバックアップの状態によります。台帳を更新前のコピーに戻すと、更新後の入力は失われます。[元に戻す前に確認すること](docs/guides/LOCAL_CHAT.md#画面から更新を元に戻す)
+直前の更新を戻せるかどうかは、台帳の形式やバックアップの状態によります。台帳を更新前のコピーに戻すと、更新後の入力は失われます。[元に戻す前に確認すること](docs/guides/LOCAL_CHAT.md#画面から更新を元に戻す)
 
 <a name="data"></a>
 
@@ -425,7 +427,7 @@ v1.5.2では、投稿と添付を通常の処理枠で順に解析し直しま�
 
 - **外部通知**　有効にすると、指定したSlack・Discord・LINE WORKSに患者名、本文、要約、対象の添付が届きます。端末のロック画面にも患者名や本文が出ることがあります。通知のプレビュー設定と閲覧権限を確認してください。
 - **訪問地図**　管理者が取得を確定したときだけ、公開の道路データをGeofabrikからダウンロードします。患者情報、住所や位置、訪問予定、薬局の座標は送りません。訪問順はMacで計算します。
-- **新しい版の確認**　v1.5.2では、標準で毎朝GitHubに接続して公開版を調べます。患者情報は送りません。自動では更新しません。旧設定の `auto` もお知らせだけになります。v1.5.1以前の初回設定で確認を断った場合も、停止するには [`update.mode` を `off` に設定](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)してください。
+- **新しい版の確認**　v1.5.2以降は標準で毎朝GitHubに接続して公開版を調べます。患者情報は送りません。自動では更新しません。旧設定の `auto` もお知らせだけになります。v1.5.1以前の初回設定で確認を断った場合も、停止するには [`update.mode` を `off` に設定](docs/guides/UPGRADE_AGENT.md#v152-へ更新するとき)してください。
 - **Tailscale**　直接接続では端末と職員の両方を確認します。共用PCには管理者の承認と本人のパスキーが必要です。台帳への書き込みではOriginとCSRFトークンも確認します。証明書の発行時に端末名とtailnetのDNS名が公開の証明書台帳に載るため、端末名に患者名や秘密情報を入れないでください。
 
 ### 外部AIを使う場合
@@ -454,7 +456,7 @@ v1.5.2では、投稿と添付を通常の処理枠で順に解析し直しま�
 
 <!-- BEGIN GENERATED:release -->
 
-対象版 **v1.5.2**。[今回の変更と更新時の注意](docs/releases/v1.5.2/changelog-1.5.2.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)
+対象版 **v1.5.3**。[今回の変更と更新時の注意](docs/releases/v1.5.3/changelog-1.5.3.md) · [全変更履歴](CHANGELOG.md) · [GitHub Releases](https://github.com/127yuta/hermes-mcs/releases)
 
 <!-- END GENERATED:release -->
 

@@ -240,7 +240,7 @@ supervised（discord/slack 時）→ wrapper drift の順に検証し、末尾�
   `reset --hard prev_sha`（両ロック・処理停止下で追跡済みファイルを復旧し、未追跡ファイルは追加削除しない）→
   （schema_bump 時のみ）損失報告と対象backupに束縛した `ops.restore_approve` の人承認後に `preupdate-*` DB 復元 → manifest スナップ
   ショット駆動のサービス復元（membership=recover.py、コンテンツ=
-  旧コード services）→ drainer/gateway 再起動 → 通知。
+  旧コード services）→ 収集の再開 → 巻戻し結果の保存 → 通知 → サービスの再起動要求。巻戻しの開始記録や復元の保留状態を照合できない場合は、結果を確定せず復旧に引き継ぐ。
   **中断復旧はジャーナル+実測（HEAD/porcelain/stale .git lock）で判定**
   （HEAD 単独では混在ツリーと区別不能 — 再現指摘済み）。
   失敗 tag は自動再試行しない。ただし、変更を始める前の段階（local_checks・remote_verify・fetch）で origin に接続できなかった場合（git_timeout・git_spawn_failed・ls-remote の失敗）は失敗に数えず、承認を保留したまま次の確認で再試行する
@@ -377,6 +377,6 @@ ops コマンド経由の apply/rollback 指示、破壊的 DB 復元
 
 ## 中断復旧の完了条件
 
-復旧時に抽出処理の起動確認が失敗した場合、`recovery_incomplete` と非0を返し、中断journalと未完の承認receiptを保持する。起動確認に成功した場合だけ完了記録・通知を保存する。同じjournal・HEADの再試行は起動済み処理を停止し直さない。独立watchdogの鮮度判定はロック取得後の最新journalを使う。更新の本体は完了前に post-merge の事後検証（postcheck）を行い、独立の復旧ツールはこの検証を行わない。復旧ツールが中断後の後処理を完了した分には `postcheck: pending` を残し、本体の日次の保守が適用から4時間以上たってから同じ検証を1回だけ行い、結果を `data/recovery_postcheck.json` に記録する。中断した適用そのものを再開して収束させた分には pending を残さず、この検証の対象にならない。失敗は health の `recovery_postcheck_failed` として出る。検証を起動できないときは記録せず次回へ持ち越す。
+復旧時に抽出処理の起動確認が失敗した場合、`recovery_incomplete` と非0を返し、中断journalと未完の承認receiptを保持する。起動確認に成功した場合だけ完了記録・通知を保存する。通常の再開では、同じjournal・HEADで起動済みの処理を停止し直さない。実行環境の移行を巻き戻す場合は、復元前に処理を再び停止することがある。独立watchdogの鮮度判定はロック取得後の最新journalを使う。更新の本体は完了前に post-merge の事後検証（postcheck）を行い、独立の復旧ツールはこの検証を行わない。復旧ツールが中断後の後処理を完了した分には `postcheck: pending` を残し、本体の日次の保守が適用から4時間以上たってから同じ検証を1回だけ行い、結果を `data/recovery_postcheck.json` に記録する。中断した適用そのものを再開して収束させた分には pending を残さず、この検証の対象にならない。失敗は health の `recovery_postcheck_failed` として出る。検証を起動できないときは記録せず次回へ持ち越す。
 
 DB復元は既存の人承認を維持し、承認済みでも置換前に停止状態を永続化する。置換失敗時は送信と処理の停止を保持し、復旧で同じ復元を再検証する。更新起動役は明示した `refs/tags/<tag>` のblobだけを展開し、symlink・gitlinkを拒否する。

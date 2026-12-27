@@ -109,7 +109,7 @@ python3 -IB "$demo/cloudflare/deploy.py" deploy --route local --site "$site/site
   --plan "$work/plan.json" --digest "$digest" --evidence "$work/deploy.json" --dry-run
 ```
 
-`--dry-run` を外すと公開します。作業ツリーは、成果物を作ったコミットのままにしてください。違うときは公開の前に止まります。
+`--dry-run` を外すと公開します。公開前に、作業ツリーのコミットが成果物の生成に使ったコミットと一致することを確認してください。`deploy.py` 単体ではこの一致を検査しません。違う場合は公開せず、生成元を確認してください。
 
 ## 費用と第三者スクリプトの禁止
 
