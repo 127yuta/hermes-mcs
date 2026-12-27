@@ -737,6 +737,7 @@ function rxEntryActions(section, patientId, allowed, openEntry) {
     scan?.classList.toggle("button-primary", ready && !!scanReady && !receipt);
     copy.hidden = !ready || !previous.length;
     if (copy.hidden) menu.close(false);
+    activeScan()?.refreshAlternatives?.();
   };
   const allow = item => {
     if (!allowed()) return false;
