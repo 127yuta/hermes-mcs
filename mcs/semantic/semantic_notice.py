@@ -90,8 +90,12 @@ def _origin_progress(row, for_revival, codec):
         progress = {} if raw in (None, "", b"") else strict_json(raw)
     except (ValueError, TypeError, RecursionError):
         return None
-    if (not isinstance(progress, dict) or "invalid_progress" in progress or "hold_reason" in progress
-            or (for_revival and progress.get("sending") is not None)
+    if not isinstance(progress, dict):
+        return None
+    if "hold_reason" in progress:
+        reason = progress["hold_reason"]
+        return progress if row["held_notice"] and isinstance(reason, str) and reason.strip() else None
+    if ("invalid_progress" in progress or (for_revival and progress.get("sending") is not None)
             or not isinstance(progress.get("sent", []), list) or type(progress.get("next", 0)) is not int
             or progress.get("next", 0) != len(progress.get("sent", []))):
         return None
@@ -129,17 +133,18 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
     is what lets a crash-lost intent heal."""
     if not message_ids:
         return None
-    from semantic_intake_hold import _codec
+    from semantic_intake_hold import _arrival_targets, _codec
     codec = _codec(db)
     want = set(message_ids)
     # A delivery attempt consumes its arrival event, not every future arrival
     # for the same message. A correction can have a separately recorded origin.
-    attempted = set()
+    unavailable = set()
     # SQLite decodes TEXT eagerly. Project invalid scalars to NULL and
     # defer decoding the receipt until its message IDs prove it relevant.
     fields = ("CASE WHEN octet_length(payload)<=1048576 THEN payload END AS payload,"
               "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
               "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
+              "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
               "typeof(progress)='text' AS progress_text,"
               "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
     for row in db.execute(
@@ -152,13 +157,25 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
         if want.isdisjoint(ids):
             continue
         progress = _origin_progress(row, for_revival, codec)
-        if progress is None or not positive(payload.get("src_event_id")):
+        event_id = payload.get("src_event_id")
+        if progress is None or not positive(event_id):
             return None
+        if "hold_reason" in progress:
+            # A frozen delivery blocks only its own source/target pairs.
+            # Do not infer a distinct arrival from an unverified reference.
+            try:
+                original = _arrival_targets(db, project_id, event_id, strict=True)
+            except ValueError:
+                return None
+            if not original.issuperset(ids):
+                return None
+            unavailable.update((event_id, mid) for mid in ids if mid in want)
+            continue
         if payload.get("degraded"):
             continue
         if (row["state"] in ("accepted", "in_flight")
                 or row["attempts"] > 0 or progress.get("sent") or progress.get("sending") is not None):
-            attempted.add((payload["src_event_id"], payload["target_message_id"]))
+            unavailable.add((event_id, payload["target_message_id"]))
     # A later reply may have a different origin. Verify the saved event
     # itself without replacing it with the newest event for a sibling.
     match, params = "", (project_id,)
@@ -183,7 +200,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
             if (not arrival_source(source) or payload.get("notification_free", False) is not False
                     or (recorded_origin is not None and source != recorded_origin["source"])):
                 return None
-        if any((r["event_id"], mid) not in attempted for mid in covered):
+        if any((r["event_id"], mid) not in unavailable for mid in covered):
             return {"event_id": r["event_id"], "source": payload.get("source")}
         want.difference_update(covered)
         if not want:

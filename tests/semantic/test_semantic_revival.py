@@ -709,6 +709,64 @@ class SemanticRevival(unittest.TestCase):
             with self.db:
                 self.db.execute("DELETE FROM notify_outbox WHERE event_id=?", (event,))
 
+    def test_delivery_hold_blocks_only_verified_source_and_target_pairs(self):
+        first = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
+        notice = self.ledger.outbox_add("semantic_notice", 1, {"src_event_id": first, "target_message_id": 1})
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET progress=? WHERE event_id=?",
+                            (json.dumps({"next": 1, "sent": ["12"]}), notice))
+        self.ledger.outbox_hold(notice, "policy_changed")
+        query = "SELECT * FROM notify_outbox WHERE event_id=?"
+        held = self.db.execute(query, (notice,)).fetchone()
+        for strict in (False, True):
+            self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict))
+            self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [2], for_revival=strict), first)
+        second = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        for strict in (False, True):
+            self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict), second)
+        with self.db:
+            self.db.execute("INSERT INTO messages(message_id,project_id) VALUES(1,1)")
+            self.fail_job(1, json.dumps(self.legacy(1, origin={"source": "unread", "event_id": second})))
+        self.assertEqual(drain.revive_failed(self.ledger, self.now)["revived"], 1)
+        self.assertEqual(self.db.execute(query, (notice,)).fetchone(), held)
+        self.ledger.outbox_hold(second, "send_outcome_unknown")
+        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+
+    def test_delivery_hold_requires_a_proven_reference_and_propagates_io_errors(self):
+        foreign = self.ledger.outbox_add("new_messages", 2, {"source": "unread", "message_ids": [1]})
+        unrelated = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [2]})
+        damaged = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET payload=CAST(x'ff' AS TEXT) WHERE event_id=?", (damaged,))
+        self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1]})
+        notice = self.ledger.outbox_add("semantic_notice", 1, {})
+        self.ledger.outbox_hold(notice, "send_outcome_unknown")
+        for event in (False, "1", 99999, foreign, unrelated, damaged):
+            with self.subTest(event=event), self.db:
+                self.db.execute("UPDATE notify_outbox SET payload=? WHERE event_id=?",
+                                (json.dumps({"src_event_id": event, "target_message_id": 1}), notice))
+                for strict in (False, True):
+                    self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1], for_revival=strict))
+        error = sqlite3.OperationalError("synthetic I/O")
+        error.sqlite_errorcode = sqlite3.SQLITE_IOERR
+        with patch.object(intake, "_arrival_targets", side_effect=error):
+            with self.assertRaises(sqlite3.OperationalError) as raised:
+                semantic_notice.origin_event_id(self.db, 1, [1])
+        self.assertIs(raised.exception, error)
+
+    def test_held_degraded_notice_must_cover_all_declared_targets(self):
+        first = self.ledger.outbox_add("new_messages", 1, {"source": "unread", "message_ids": [1, 2]})
+        notice = self.ledger.outbox_add("semantic_notice", 1, {
+            "src_event_id": first, "target_message_ids": [1, 2], "degraded": True})
+        self.ledger.outbox_hold(notice, "policy_changed")
+        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [1]))
+        second = self.ledger.outbox_add("new_messages", 1, {"source": "reply_job", "message_ids": [2]})
+        self.assertEqual(semantic_notice.origin_event_id(self.db, 1, [2]), second)
+        with self.db:
+            self.db.execute("UPDATE notify_outbox SET payload=json_set(payload,'$.target_message_ids',"
+                            "json_array(2,3)) WHERE event_id=?", (notice,))
+        self.assertIsNone(semantic_notice.origin_event_id(self.db, 1, [2]))
+
     def test_legacy_revival_keeps_unverifiable_origins_and_history_failed(self):
         blocked = [{"source_generation": "b" * 64}, {"source_generation": None},
                    {"execution_contract": 1, "execution_generation": "a" * 64},
