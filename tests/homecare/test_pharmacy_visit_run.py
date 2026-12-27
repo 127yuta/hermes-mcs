@@ -1,6 +1,8 @@
 """訪問の進みの契約、時刻の省略、後工程、患者・職員の境界。"""
 import json
+import sqlite3
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -12,6 +14,7 @@ import homecare_store as store
 import homecare_visits as visits
 import pharmacy_episodes as episodes
 import pharmacy_receipts as receipts
+import pharmacy_visit_run as visit_run
 from test_pharmacy_episode_transitions import REGISTRY, World
 
 
@@ -95,6 +98,32 @@ def test_finish_without_departure_leaves_unobserved_times_empty(desk, kind):
     assert result["run"]["followup"][2] == {"kind": "delivery", "state": "none", "ids": []}
     with pytest.raises(store.Conflict):
         write(w, saved, "finish", values={})
+
+
+def test_followup_is_read_once_after_each_change_and_failure_rolls_back(desk):
+    run = start(desk)
+    vid = run["visit"]["visit_id"]
+    with patch.object(visit_run, "_followup", wraps=visit_run._followup) as followup:
+        with pytest.raises(records.InvalidFields):
+            write(desk, run, "finish", values={})
+        followup.assert_not_called()
+        for action, values in (("progress", {"to": "departed"}), ("block", {"reason": "合成の中断"}),
+                               ("progress", {"to": "departed"}), ("progress", {"to": "onsite"}),
+                               ("save", {"receipt": "no", "accompany": {"state": "no", "absence": "schedule"}})):
+            run = write(desk, run, action, **values)["run"]
+            followup.assert_called_once()
+            followup.reset_mock()
+
+    before = list(desk.db.iterdump())
+    with patch.object(visit_run, "_followup", side_effect=sqlite3.OperationalError("synthetic")):
+        with pytest.raises(sqlite3.OperationalError, match="synthetic"):
+            write(desk, run, "finish", values={})
+    assert list(desk.db.iterdump()) == before
+    assert read(desk, vid) == run
+    with patch.object(visit_run, "_followup", wraps=visit_run._followup) as followup:
+        finished = write(desk, run, "finish", values={})["run"]
+        followup.assert_called_once()
+    assert read(desk, vid) == finished
 
 
 def test_block_resume_and_cancel_untouched_entry(desk):

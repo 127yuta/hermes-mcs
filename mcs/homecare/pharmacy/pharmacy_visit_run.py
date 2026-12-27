@@ -68,7 +68,7 @@ def _followup(db, ctx, patient, visit, episode_id, receipts):
           for kind, rows in (("drug_history", history), ("report", reports)))]
 
 
-def _run(db, visit, ctx):
+def _run(db, visit, ctx, *, include_followup=True):
     vid, patient = visit["visit_id"], visit["patient_id"]
     result = {"visit": {k: visit[k] for k in ("visit_id", "patient_id", "created_at", "version", "status", "kind")},
               "supported": visit["kind"] in episodes.EPISODE_KINDS}
@@ -83,10 +83,13 @@ def _run(db, visit, ctx):
                           "AND visit_id=? AND cancelled_at IS NULL ORDER BY receipt_id", (patient, vid)).fetchall()
     state = "yes" if receipts else "no" if details and details["no_receipt"] else "unknown"
     keys = ("episode_id", "version", "phase", "departed_at", "onsite_at", "visit_finished_at", "blocked_reason")
-    return dict(result, episode={key: episode[key] for key in keys} if episode else None, accompany=accompany,
-                planned_calls=_calls(db, patient, visit["visit_date"]),
-                receipt=dict(state=state, count=len(receipts), waiting=sum(rx is None for _, rx in receipts)),
-                missing=_missing(accompany, state), followup=_followup(db, ctx, patient, vid, eid, receipts))
+    result.update(episode={key: episode[key] for key in keys} if episode else None, accompany=accompany,
+                  planned_calls=_calls(db, patient, visit["visit_date"]),
+                  receipt=dict(state=state, count=len(receipts), waiting=sum(rx is None for _, rx in receipts)),
+                  missing=_missing(accompany, state))
+    if include_followup:
+        result["followup"] = _followup(db, ctx, patient, vid, eid, receipts)
+    return result
 
 
 def _visit(db, params, ctx):
@@ -184,7 +187,8 @@ def write(db, body, op, ctx):
         raise InvalidFields(["values"])
     with transaction(db):
         visit = _visit(db, body, ctx)
-        run = _run(db, visit, ctx)
+        # 後工程は表示用。保存後の状態を同じ取引内で一度だけ集計する。
+        run = _run(db, visit, ctx, include_followup=False)
         if not run["supported"]:
             raise ValueError("invalid_visit_kind")
         episode = run["episode"]
