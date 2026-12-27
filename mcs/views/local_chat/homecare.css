@@ -4725,7 +4725,8 @@ div.visit-run-work { padding-inline: var(--space-12); }
 /* The record of a visit as a list of questions. A closed row already says what is written in it. */
 .record-check-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-4) var(--space-12); }
 .record-check-head h4 { margin: 0; }
-.record-check-status { margin: 0; }
+/* What was not saved stays in sight while the rows below it are filled in. */
+.record-check-status { position: sticky; top: 0; z-index: 1; margin: 0; background: var(--bg); }
 .record-check-status:empty { display: none; }
 .record-check > summary { align-items: center; min-height: var(--size-44); }
 .record-check > summary .chip { flex: none; }

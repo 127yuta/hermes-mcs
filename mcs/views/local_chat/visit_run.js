@@ -129,8 +129,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       // A confirmed early close detached the normal receipt. Read only after the write has settled.
       if (!pending && root.hidden) return readBack();
     };
-    // A draft that saves by itself is sent before the question about unsaved input.
-    const close = switching => Promise.resolve(settleDrafts(root, () => leaveEditors(root, () => {
+    const close = switching => leaveEditors(root, () => {
       // Stop before returning controls to a row that may still be open.
       root.hidden = true;
       settling?.disconnect();
@@ -159,7 +158,7 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
       if (row.version !== startVersion) return reload();
       // Reading again now would remove the visit that is being opened. It reads the rows when it closes.
       if (root.outdated && !switching) return reload(true);
-    }, {current: () => root.isConnected}))).catch(fail);
+    }, {current: () => root.isConnected}).catch(fail);
     root.closeRun = () => close(true);
     const place = row.manual_destination ? "訪問先は個別に確認" :
       row.current_residency?.label || [row.address || person.address, row.residence || person.residence].filter(Boolean).join(" ");

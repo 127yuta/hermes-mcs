@@ -86,17 +86,19 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     count.textContent = `${filled} / ${rows.length} 項目に記入`;
   }
 
-  // What the ledger holds, and what the two draft panels have decided so far. The decisions are sent only when the
-  // writer leaves, so a candidate that is still being read is not counted as accepted.
-  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, choices]);
+  // What the ledger holds: the fields, the taps and what became of the draft panels' candidates. A candidate's text
+  // and the request it came from go in the same write, so text taken from a conversation is never stored unmarked.
   const decisions = () => [memoDraft.decision(), conversation.decision()].filter(Boolean);
-  let saved = snapshot(), decided = "[]", timer = null, sending = null, stopped = false, composing = false, last = null;
+  const snapshot = () => JSON.stringify([[...fields].map(([key, input]) => [key, input.value]), none.checked, choices, decisions()]);
+  const actor = hc.actor;
+  let saved = snapshot(), timer = null, sending = null, stopped = false, composing = false, last = null;
   const unsent = () => snapshot() !== saved;
-  const undecided = () => JSON.stringify(decisions()) !== decided;
   const refusal = () => fields.get("leftover").value.trim() && none.checked ?
     "残薬を記入する場合は「残薬なしを確認」を外してください。" : "";
+  // A write under way still counts: what it carries may no longer be what the screen shows.
+  root.needsSave = () => !stopped && (Boolean(sending) || unsent());
   function mark() {
-    const dirty = unsent() || undecided();
+    const dirty = Boolean(sending) || unsent();
     trackEditor(root, dirty, title);
     if (dirty) {
       root.dataset.unsaved = "true";
@@ -110,63 +112,98 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     stopped = true;
     clearTimeout(timer);
     for (const set of sets) set.disabled = true;
+    drafts.inert = true;
     say(text, true);
     status.append(el("button", "画面を読み直す", "text-button", {type: "button",
       onclick: () => refreshAfterWrite(() => leaveEditors(root, reload), false)}));
     status.focus();
   }
-  // ``leaving`` also sends the decisions on the draft panels' candidates.
-  async function write(leaving) {
-    const sent = snapshot(), chosen = leaving ? decisions() : [];
+  function refused(text) {
+    say(text, true);
+    status.append(el("button", "もう一度保存", "text-button", {type: "button", onclick: () => save()}));
+  }
+  // The draft of this visit as the ledger holds it now: null when there is none, undefined when that cannot be told.
+  async function held() {
+    try {
+      const {records} = await api("hc/pharmacy/visit-records", {patient_id: patientId});
+      const rows = records.filter(row => row.visit_id === visit.visit_id);
+      return rows.length > 1 || rows.some(row => row.patient_id !== patientId) ? undefined : rows[0] || null;
+    } catch {return undefined;}
+  }
+  // Answers whether the ledger now holds what the screen showed when the write began.
+  async function write() {
+    const sent = snapshot(), chosen = decisions(), before = record;
     const values = {leftover_none: Number(none.checked)};
     for (const [key, input] of fields) values[key] = input.value;
     const body = {values, expected_visit_version: visitVersion};
     if (choiceData) body.choices = JSON.parse(JSON.stringify(choices));
     if (chosen.length) body.inference_request = chosen;
-    if (record) {body.id = record.record_id; body.expected_version = record.version;}
+    if (before) {body.id = before.record_id; body.expected_version = before.version;}
     else {values.visit_id = visit.visit_id; values.patient_id = patientId;}
-    const expected = record ? record.version + 1 : 1;
+    const expected = before ? before.version + 1 : 1;
+    const matches = row => row?.record_id > 0 && row.visit_id === visit.visit_id && row.patient_id === patientId &&
+      row.status === "draft" && row.version === expected && (!before || row.record_id === before.record_id);
+    const kept = row => {
+      record = {...row, visit_version: visitVersion};
+      saved = sent;
+      if (root.isConnected) say("下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));
+      return true;
+    };
     say("保存しています…");
     try {
-      const data = await hcPost(`pharmacy/visit-record.${record ? "update" : "create"}`, body, {quiet: true,
-        verify: ({record: row}) => row?.record_id > 0 && row.visit_id === visit.visit_id && row.patient_id === patientId &&
-          row.status === "draft" && row.version === expected && (!record || row.record_id === record.record_id)});
-      record = {...data.record, visit_version: visitVersion};
-      saved = sent;
-      if (leaving) decided = JSON.stringify(chosen);
-      if (root.isConnected) say("下書き保存済み " + fmt(Date.now() / 1000, {hour: "2-digit", minute: "2-digit"}));
+      const data = await hcPost(`pharmacy/visit-record.${before ? "update" : "create"}`, body,
+        {quiet: true, verify: ({record: row}) => matches(row)});
+      return kept(data.record);
     } catch (error) {
-      if (!root.isConnected) return;
-      // A record that may be stored, or that changed meanwhile, is never sent again from here: only read back.
-      if (error.code === "outcome_unknown") stop("保存できたか確認できません。入力は残しています。画面を読み直して確かめてください。");
-      else if (RECORD_WRITE_STALE.includes(error.code)) stop("記録がほかで変わったため保存していません。入力は残しています。画面を読み直してください。");
-      else {
-        say(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`, true);
-        status.append(el("button", "もう一度保存", "text-button", {type: "button", onclick: () => save()}));
-      }
+      if (!root.isConnected) return false;
+      if (error.code === "outcome_unknown") {
+        // A lost answer is common on a weak signal. Never send again blind: read what the ledger holds first.
+        const found = await held();
+        if (!root.isConnected) return false;
+        const same = found && matches(found) && Number(Boolean(found.leftover_none)) === values.leftover_none &&
+          [...fields.keys()].every(key => String(found[key] ?? "").trim() === values[key].trim());
+        if (same) return kept(found);
+        // The version did not move, so the write never arrived; the ledger's version check guards the next attempt.
+        const untouched = found !== undefined && (before ? found?.record_id === before.record_id && found.version === before.version : found === null);
+        if (untouched) refused("保存できていません（応答がありませんでした）。入力は残しています。");
+        else stop("保存できたか確認できません。入力は残しています。画面を読み直して確かめてください。");
+      } else if (RECORD_WRITE_STALE.includes(error.code)) {
+        stop("記録がほかで変わったため保存していません。入力は残しています。画面を読み直してください。");
+      } else refused(`保存できていません（${error.message || "理由不明"}）。入力は残しています。`);
+      return false;
     }
   }
-  // One write at a time. A change made while one is under way is sent by the next.
-  async function save(leaving = false) {
+  // One write at a time. A change made while one is under way, even back to what was held before, is sent by the next.
+  async function save() {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (stopped || !root.isConnected || !(unsent() || leaving && undecided())) return;
+    if (stopped || !root.isConnected || !unsent()) {mark(); return;}
     const problem = refusal();
     if (problem) {say("保存できていません。" + problem, true); return;}
     if (!hc.actor) {say(HC_ERRORS.actor_required, true); return;}
-    sending = write(leaving);
-    try {await sending;} finally {
+    if (hc.actor !== actor) {
+      stop("操作者が変わったため保存していません。入力は残しています。画面を読み直してください。");
+      return;
+    }
+    sending = write();
+    let stored = false;
+    try {stored = await sending;} finally {
       sending = null;
       mark();
     }
+    if (stored && unsent()) return save();
   }
-  root.saveNow = () => save(true);
+  root.saveNow = save;
 
   const own = target => target === none || [...fields.values()].includes(target);
   function changed(event) {
     if (!own(event.target)) return;
     last = event.target;
+    // A tap, a candidate and a ticked change of the prescription fill a field from outside it: show where it went.
+    const typed = document.activeElement === event.target;
+    const row = rows.find(item => item.keys.some(key => fields.get(key) === event.target));
+    if (!typed && row) row.row.open = true;
     describe();
     mark();
     if (stopped) return;
@@ -180,8 +217,8 @@ function visitRecordChecklist(patientId, visit, record, limits, reload, choiceDa
     // A sentence being converted is not text yet.
     if (composing) return;
     clearTimeout(timer);
-    // Leaving a field, a choice and a tick are finished answers; typing waits for a pause.
-    timer = setTimeout(save, event.type === "change" ? 0 : RECORD_SAVE_DELAY);
+    // Leaving a field, a tap and a tick are finished answers; typing waits for a pause.
+    timer = setTimeout(save, typed && event.type !== "change" ? RECORD_SAVE_DELAY : 0);
   }
   root.addEventListener("compositionstart", () => {composing = true; clearTimeout(timer);});
   root.addEventListener("compositionend", event => {composing = false; changed(event);});

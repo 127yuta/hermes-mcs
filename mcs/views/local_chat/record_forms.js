@@ -63,6 +63,9 @@ function focusChangedEditor(controls) {
   target.focus();
 }
 async function leaveEditors(root, proceed, {closing = false, reloading = false, current = () => true, also = null} = {}) {
+  // A draft that saves by itself is in the ledger before anything is called unsaved.
+  const settling = settleDrafts(root, () => null);
+  if (settling) await settling;
   const controls = editingControls(root);
   if (also) controls.push(...editingControls(also));
   // Refreshing one record keeps drafts owned by other screens.
@@ -110,14 +113,13 @@ function restrictToActor(control, allowed) {
   return control;
 }
 
-// Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 // Parts that save by themselves finish their pending save before a screen asks about unsaved input.
 // With nothing pending the screen moves on in the same turn, as it does without such a part.
 function settleDrafts(root, proceed) {
-  const pending = [...(root?.querySelectorAll?.('[data-autosave="true"]') || [])]
-    .filter(part => part.dataset.unsaved === "true" && part.saveNow);
+  const pending = [...(root?.querySelectorAll?.('[data-autosave="true"]') || [])].filter(part => part.needsSave?.());
   return pending.length ? Promise.all(pending.map(part => part.saveNow())).then(proceed) : proceed();
 }
+// Compare with this form's own starting values. Adding and removing an empty contact is not an edit.
 
 function guardForm(form, label, onChange = null) {
   const inputs = () => [...form.querySelectorAll("input, select, textarea")];

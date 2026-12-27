@@ -11,14 +11,23 @@ const VISIT = {visit_id: 3, patient_id: 4, kind: "pharmacy.home_visit", status: 
 async function withChecklist(test, {record = null, choiceData = null, extras = {}} = {}) {
   const run = code => vm.runInContext(code, sandbox), hc = run("hc");
   const old = {actor: hc.actor, meta: hc.meta};
-  const saved = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const saved = {api: sandbox.api, hcPost: sandbox.hcPost, visitRecordDraft: sandbox.visitRecordDraft, setTimeout: sandbox.setTimeout};
   const host = document.createElement("div"), parts = visitParts(), posts = [];
   document.body.append(host);
-  const h = {host, posts, reads: 0, answer: null};
+  const h = {host, posts, reads: 0, answer: null, ledger: undefined, decision: null, delays: []};
   try {
     hc.actor = 1;
     hc.meta = {visit_kinds: {"pharmacy.home_visit": "合成訪問"}};
-    sandbox.api = async () => ({});
+    // ``ledger`` is what a read after a lost answer finds: undefined fails the read.
+    sandbox.api = async () => {
+      if (h.ledger === undefined) throw new Error("合成の読取り失敗");
+      return {records: h.ledger ? [h.ledger] : []};
+    };
+    // The draft panels are checked in their own suite. Here they only report what became of a candidate.
+    sandbox.visitRecordDraft = (visit, patient, fields, none, limits, conversation) => ({box: document.createElement("div"),
+      related: document.createElement("div"), decision: () => conversation ? null : h.decision});
+    const schedule = sandbox.setTimeout;
+    sandbox.setTimeout = (step, delay) => {h.delays.push(delay); return schedule(step, delay);};
     let version = record?.version || 0;
     sandbox.hcPost = async (op, body, options) => {
       posts.push([op, JSON.parse(JSON.stringify(body))]);
@@ -170,9 +179,124 @@ async function checkTapsAreSavedWithTheirCodes() {
   }, {choiceData});
 }
 
+// What changed while a write was under way is sent next, even when it went back to what the ledger held before.
+async function checkChangeDuringAWrite() {
+  await withChecklist(async h => {
+    let release;
+    h.answer = (op, body) => new Promise(resolve => {
+      release = () => resolve({record: {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: h.posts.length, ...body.values}});
+    });
+    h.type("adherence", "合成の誤入力", "change");
+    await runTimers();
+    assert.equal(h.posts.length, 1);
+    h.type("adherence", "", "change");
+    assert.ok(sandbox.hasEditors(h.host), "a write under way is not yet a saved draft");
+    const settled = sandbox.settleDrafts(h.host, () => "moved on");
+    assert.equal(typeof settled?.then, "function", "leaving waits for the write");
+    release();
+    await settle();
+    assert.equal(h.posts.length, 2, "the field emptied meanwhile is sent, not left as the mistaken text");
+    assert.deepEqual([h.posts[1][1].values.adherence, h.posts[1][1].expected_version], ["", 1]);
+    release();
+    assert.equal(await settled, "moved on");
+    assert.ok(!sandbox.hasEditors(h.host));
+  });
+}
+
+// A candidate's text never reaches the ledger without the request it came from.
+async function checkCandidatesAreSavedWithTheirRequest() {
+  await withChecklist(async h => {
+    h.decision = {request: 2, fields: {storage: "accepted"}};
+    h.type("storage", "合成の候補", "input");
+    await runTimers();
+    assert.deepEqual(h.posts[0][1].inference_request, [{request: 2, fields: {storage: "accepted"}}]);
+    assert.equal(h.posts[0][1].values.storage, "合成の候補");
+    // A candidate turned down leaves no text behind; leaving still records it.
+    h.decision = {request: 2, fields: {storage: "accepted", guidance: "rejected"}};
+    await sandbox.settleDrafts(h.host, () => {});
+    assert.equal(h.posts.length, 2);
+    assert.equal(h.posts[1][1].inference_request[0].fields.guidance, "rejected");
+    // Filling a closed row from outside the field opens it: the writer sees where the text went.
+    assert.ok(h.list.querySelectorAll(".record-check")[3].open);
+    assert.ok(!h.list.querySelectorAll(".record-check")[0].open);
+  });
+}
+
+// After a lost answer the ledger is read before anything is sent again.
+async function checkLostAnswerIsReadBack() {
+  const lost = async () => {throw Object.assign(new Error("合成"), {code: "outcome_unknown", fields: []});};
+  await withChecklist(async h => {
+    // Nothing arrived: the same draft can be sent again, guarded by the ledger's version.
+    h.answer = lost;
+    h.ledger = null;
+    h.type("support", "合成の支援", "change");
+    await runTimers();
+    assert.match(h.status(), /保存できていません（応答がありませんでした）。入力は残しています。/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => !set.disabled));
+    h.answer = null;
+    await button(h.list, "もう一度保存").onclick();
+    assert.deepEqual(h.posts.map(([op]) => op), ["pharmacy/visit-record.create", "pharmacy/visit-record.create"]);
+    assert.match(h.status(), /下書き保存済み/);
+    // It did arrive: go on from the version the ledger holds, without a second copy.
+    h.answer = lost;
+    h.type("support", "合成の支援 2", "change");
+    h.ledger = {record_id: 9, visit_id: 3, patient_id: 4, status: "draft", version: 2, leftover_none: 0, support: "合成の支援 2"};
+    await runTimers();
+    assert.match(h.status(), /下書き保存済み/);
+    assert.ok(!sandbox.hasEditors(h.host));
+    h.answer = null;
+    h.type("support", "合成の支援 3", "change");
+    await runTimers();
+    assert.deepEqual([h.posts.length, h.posts.at(-1)[1].expected_version], [4, 2]);
+    // Another writer's text at that version is not taken for ours.
+    h.answer = lost;
+    h.type("support", "合成の支援 4", "change");
+    h.ledger = {...h.ledger, version: 4, support: "合成の別の人の文"};
+    await runTimers();
+    assert.match(h.status(), /保存できたか確認できません/);
+    assert.ok(h.list.querySelectorAll("fieldset").every(set => set.disabled));
+  });
+}
+
+// Typing waits for a pause; a finished answer is saved at once. Another operator's hands never send this draft.
+async function checkWhenADraftIsSent() {
+  await withChecklist(async h => {
+    const area = h.field("guidance");
+    document.activeElement = area;
+    h.type("guidance", "合成の指導");
+    assert.equal(h.delays.at(-1), 1500);
+    h.type("guidance", "合成の指導。", "change");
+    assert.equal(h.delays.at(-1), 0, "leaving the field");
+    document.activeElement = null;
+    h.type("guidance", "合成の指導。\n合成の選択肢");
+    assert.equal(h.delays.at(-1), 0, "a tap fills the field from outside it");
+    await runTimers();
+    const sent = h.posts.length;
+    // Closing a row ends that question.
+    const row = h.list.querySelectorAll(".record-check")[6];
+    document.activeElement = area;
+    h.type("guidance", "合成の指導 2");
+    row.open = false;
+    row.dispatchEvent(new sandbox.Event("toggle"));
+    await settle();
+    assert.equal(h.posts.length, sent + 1);
+    assert.equal(h.posts.at(-1)[1].values.guidance, "合成の指導 2");
+    vm.runInContext("hc", sandbox).actor = 2;
+    h.type("guidance", "合成の指導 3", "change");
+    await runTimers();
+    assert.equal(h.posts.length, sent + 1);
+    assert.match(h.status(), /操作者が変わったため保存していません/);
+    document.activeElement = null;
+  });
+}
+
 module.exports = [
   whenPharmacy(collected("RC-1 checkRowsSayWhatIsWritten", checkRowsSayWhatIsWritten)),
   whenPharmacy(collected("RC-2 checkChangesSaveByThemselves", checkChangesSaveByThemselves)),
   whenPharmacy(collected("RC-3 checkRefusedAndLostSaves", checkRefusedAndLostSaves)),
   whenPharmacy(collected("RC-4 checkTapsAreSavedWithTheirCodes", checkTapsAreSavedWithTheirCodes)),
+  whenPharmacy(collected("RC-5 checkChangeDuringAWrite", checkChangeDuringAWrite)),
+  whenPharmacy(collected("RC-6 checkCandidatesAreSavedWithTheirRequest", checkCandidatesAreSavedWithTheirRequest)),
+  whenPharmacy(collected("RC-7 checkLostAnswerIsReadBack", checkLostAnswerIsReadBack)),
+  whenPharmacy(collected("RC-8 checkWhenADraftIsSent", checkWhenADraftIsSent)),
 ];
