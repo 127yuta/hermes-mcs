@@ -138,7 +138,10 @@ def write_tx(db, op, body, *, actor):
         raise RuntimeError("residual outside transaction")
     require_actor(db, actor)
     values = body.get("values", {})
-    if not isinstance(values, dict) or unknown_fields(body, ("actor", "values", "item_key", "expected_version", "reason")):
+    allowed = ("actor", "values", "item_key", "expected_version", "reason")
+    if op == "residual.save":
+        allowed += ("expected_visit_version",)
+    if not isinstance(values, dict) or unknown_fields(body, allowed):
         raise InvalidFields(["values"])
     if op == "residual.check":
         if unknown_fields(values, ("patient_id", "visit_id", "state")) or "item_key" in body:
@@ -165,6 +168,11 @@ def write_tx(db, op, body, *, actor):
         visit = _visit(db, patient, values.get("visit_id", before and before["visit_id"]))
         if before and (patient != before["patient_id"] or visit != before["visit_id"]):
             raise InvalidFields(["patient_id", "visit_id"])
+        if "expected_visit_version" in body:
+            if visit is None:
+                raise InvalidFields(["visit_id"])
+            target = db.execute("SELECT version FROM visits WHERE visit_id=? AND patient_id=?", (visit, patient)).fetchone()
+            require_same_version(target, body["expected_visit_version"])
         if before is None:
             active_visit(db, patient, visit)
         fields = _clean(db, values, before, patient, visit)

@@ -120,18 +120,19 @@ function residualCount(patient, visit, row, current, counted) {
       const rows = [];
       for (;;) {
         const page = await api("hc/pharmacy/residuals", {patient, visit: visit.visit_id, offset: rows.length});
-        if (!active() || page.check?.patient_id !== patient || page.check.visit_id !== visit.visit_id) return undefined;
+        if (!active() || page.check?.patient_id !== patient || page.check.visit_id !== visit.visit_id ||
+            page.items.some(item => item.patient_id !== patient || item.visit_id !== visit.visit_id)) return undefined;
         rows.push(...page.items);
         if (!page.more) break;
         if (!page.items.length) return undefined;
       }
-      const found = rows.filter(line => line.patient_id === patient && line.visit_id === visit.visit_id && !line.removed && same(line));
+      const found = rows.filter(line => !line.removed && same(line));
       return found.length > 1 ? undefined : found[0] || null;
     } catch (error) {active(error); return undefined;}
   };
   const keep = record => {
     saved = record;
-    if (root.isConnected) say("保存しました。");
+    if (root.isConnected) say(unsent() ? "変更した残薬の数や単位は未保存です。" : "保存しました。");
     counted?.();
     return true;
   };
@@ -156,7 +157,7 @@ function residualCount(patient, visit, row, current, counted) {
     const sent = shown(), before = saved;
     const values = {patient_id: patient, visit_id: visit.visit_id, quantity: sent.quantity, unit: sent.unit, drug_name: name,
       drug_code: row.drug_code || "", code_system: row.code_system || ""};
-    const body = {...(before.item_key ? residualBase(before) : {}), values};
+    const body = {...(before.item_key ? residualBase(before) : {}), expected_visit_version: visit.version, values};
     say("保存しています…");
     try {
       const data = await hcPost("pharmacy/residual.save", body, {quiet: true, verify: ({record}) =>
@@ -184,7 +185,8 @@ function residualCount(patient, visit, row, current, counted) {
     clearTimeout(timer);
     timer = null;
     while (sending) await sending;
-    if (!active()) return;
+    // A timer can have started before composition and then waited for an older write.
+    if (!active() || composing && !now) return;
     if (stopped || !doubt && !unsent()) {mark(); return;}
     const problem = doubt ? "" : refusal();
     if (problem) {say(problem); mark(); return;}

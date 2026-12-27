@@ -29,6 +29,22 @@ def write(db, actor, op, row=None, allowed=None, **fields):
     return pharmacy_api.write(db, "residual." + op, fields, actor=actor, allowed=allowed, registry=kit.REGISTRY)["record"]
 
 
+def test_autosave_does_not_follow_a_visit_to_another_staff_member(world):
+    db, actor, pid, _, visit, admin = world
+    values = {"patient_id": pid, "visit_id": visit, "drug_name": "合成薬A", "quantity": 0, "unit": "錠"}
+    row = write(db, actor, "save", values=values, expected_visit_version=1)
+    replacement = kit.staff(db, admin, name="合成 交代", codes=("pharmacy.pharmacist",))["staff_id"]
+    homecare_visits.update(db, kit.REGISTRY, visit, {"staff_id": replacement}, actor=actor, expected_version=1)
+    for before in (None, row):
+        for stale in (1, True, None):
+            with pytest.raises(ValueError, match="version_conflict"):
+                write(db, actor, "save", before, values=values | {"quantity": 4}, expected_visit_version=stale)
+    saved, = pharmacy_api.read(db, "residuals", {"patient": pid, "visit": visit})["items"]
+    assert (saved["quantity"], saved["version"]) == (0, 1)
+    updated = write(db, replacement, "save", row, values={"quantity": 4}, expected_visit_version=2)
+    assert updated["quantity"] == 4 and updated["version"] == 2
+
+
 def test_explicit_none_zero_and_conflict(world):
     db, actor, pid, _, visit, _ = world
     ids = {"patient_id": pid, "visit_id": visit}

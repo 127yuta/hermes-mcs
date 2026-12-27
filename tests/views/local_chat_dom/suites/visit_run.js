@@ -2,7 +2,7 @@
 const vm = require("node:vm"), assert = require("node:assert/strict");
 const {document, sandbox, content, button, settle, realApi, reply, listeners, withoutTags, runTimers} = require("../runtime");
 const {collected, whenPharmacy} = require("../registry");
-const {visitParts} = require("./visit_parts");
+const {visitParts, assertPendingVisitDraft} = require("./visit_parts");
 
 // The synthetic DOM does not mark descendants disconnected when their container is removed.
 function discardRunEditors(host, parts = visitParts()) {
@@ -817,6 +817,7 @@ module.exports = [
   whenPharmacy(collected("conversation candidates keep references and require insertion", checkConversationDraft)),
   whenPharmacy(collected("visit residual counts, identity and explicit none", checkRunResiduals)),
   whenPharmacy(collected("residual counts inside the draft save by themselves", checkRunResidualsInDraft)),
+  whenPharmacy(collected("blank, counted zero and delayed autosave during a visit", checkRunResidualDelay)),
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
@@ -1027,6 +1028,58 @@ async function checkRunResiduals() {
 }
 
 // Inside the visit record's draft a count has no button and no review: it is kept like the rest of the draft.
+async function checkRunResidualDelay() {
+  const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
+  const old = {api: sandbox.api, hcPost: sandbox.hcPost};
+  const visit = {patient_id: 3, visit_id: 5, version: 4};
+  const counter = sandbox.residualCount;
+  const host = document.createElement("div"), writes = [];
+  let release;
+  try {
+    hc.actor = 1;
+    const row = counter(3, visit, {drug_name: "合成薬A錠 5mg", unit: "錠"}, () => true);
+    const other = counter(3, visit, {drug_name: "合成薬B錠 5mg", unit: "錠"}, () => true);
+    host.append(row, other);
+    document.body.append(host);
+    const input = row.querySelector('[name="quantity"]'), unit = row.querySelector('[name="unit"]');
+    sandbox.hcPost = async (op, body) => {
+      writes.push(body);
+      if (writes.length === 1) await new Promise(resolve => {release = resolve;});
+      return {record: {...body.values, item_key: 9, version: writes.length}};
+    };
+    button(row, "−").click();
+    await runTimers();
+    assert.deepEqual([input.value, writes.length], ["", 0]);
+    button(row, "＋").click();
+    button(row, "−").click();
+    await runTimers();
+    assert.equal(writes[0].expected_visit_version, 4);
+    assert.equal(writes[0].values.quantity, 0);
+    unit.dispatchEvent(new sandbox.Event("compositionstart", {bubbles: true}));
+    input.value = "3";
+    input.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    release();
+    await settle();
+    assertPendingVisitDraft(row, input, "3");
+    assert.equal(other.querySelector('[name="quantity"]').value, "");
+    unit.dispatchEvent(new sandbox.Event("compositionend", {bubbles: true}));
+    await sandbox.settleDrafts(host, () => {});
+    await runTimers();
+    assert.deepEqual(writes.map(body => [body.values.quantity, body.expected_version]), [[0, undefined], [3, 1]]);
+    assert.ok(!sandbox.hasEditors(host));
+    assert.match(content(row), /保存しました/);
+    sandbox.hcPost = async () => {writes.push(null); throw Object.assign(new Error("合成の通信断"), {code: "outcome_unknown"});};
+    sandbox.api = async () => ({check: visit, items: [{...visit, visit_id: 6, drug_name: "合成薬B錠 5mg"}]});
+    button(other, "＋").click();
+    await other.saveNow();
+    await other.saveNow();
+    assert.equal(writes.length, 3, "a response containing another visit is not evidence of an absent save");
+    assert.match(content(other), /保存できたか確認できていません/);
+  } finally {
+    finishRun(host, () => {hc.actor = actor; Object.assign(sandbox, old);});
+  }
+}
+
 async function checkRunResidualsInDraft() {
   const hc = vm.runInContext("hc", sandbox), actor = hc.actor;
   const old = {api: sandbox.api, hcPost: sandbox.hcPost, reviewAction: sandbox.reviewAction};
@@ -1796,6 +1849,9 @@ async function checkPharmacyRun() {
     assert.doesNotMatch(content(begun.closest("form")), /到着の記録から入れました/);
     begun.value = "";
     begun.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+    await tap("戻る");
+    await tap("訪問を終える");
+    assert.equal(begun.value, "", "an intentionally cleared start is not repopulated from arrival");
     await tap("閉じる");
     // A different staff assignment or a second visit on the same day may not take this editor over.
     for (const change of [{staff_id: 2}, {visit_id: 42}, {patient_id: 8}]) {
