@@ -290,6 +290,45 @@ for (const denied of [false, true]) {
     () => decisionBesideOriginal(denied))));
 }
 
+async function twoRejectedOriginals(mode) {
+  await problemDecision(async ({h, box, form, byLabel}) => {
+    const reject = [];
+    h.answers["hc/pharmacy/problem-sources"] = p => new Promise((_, refuse) => {reject[p.link] = refuse;});
+    const [first, second] = box.querySelectorAll("button").filter(b => b.textContent === "原文を開く");
+    const a = first.onclick(), b = second.onclick();
+    const decision = h.type(form, "hold", form.querySelector("select"));
+    decision.focus();
+    const denied = Object.assign(new Error(), {status: 403});
+    const changed = Object.assign(new Error(), {status: 409, code: "version_conflict"});
+    reject[2](mode === "denied-first" ? denied : changed);
+    await b;
+    if (mode !== "denied-first") {
+      assert.equal(decision.value, "hold");
+      assert.ok(sandbox.hasEditors(box));
+      assert.doesNotMatch(content(box), /合成の原文/);
+      if (mode === "left") {
+        h.review(() => true);
+        await byLabel("課題の表示を更新する").onclick();
+      }
+    }
+    reject[1](mode === "denied-first" ? changed : denied);
+    await a;
+    if (mode === "left") {
+      assert.match(content(box), /追跡中の課題/);
+      assert.equal(byLabel("もう一度読み込む"), undefined);
+    } else {
+      assert.doesNotMatch(content(box), /合成の原文|合成の食事量|朝食は3割|入力を残し/);
+      assert.equal(box.querySelector("form"), null);
+      assert.equal(document.activeElement, byLabel("もう一度読み込む"));
+    }
+    assert.deepEqual(h.posts, []);
+  });
+}
+for (const mode of ["changed-first", "denied-first", "left"]) {
+  module.exports.push(whenPharmacy(collected("1580 版変更と閲覧拒否の順が異なっても同じ課題だけを保護 " + mode,
+    () => twoRejectedOriginals(mode))));
+}
+
 async function collapsedDecision(mode) {
   await problemDecision(async ({h, box, view, form, byLabel}) => {
     let dropped, drops = 0;

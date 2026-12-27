@@ -1,0 +1,13 @@
+{
+  "category": "fixed",
+  "title": "原文の閲覧を拒否されたら入力中の課題も閉じる",
+  "summary": "原文を続けて開き、一方の記録が変わって経過が閉じた場合にも、もう一方の閲覧を拒否されたら課題名や候補、入力欄を閉じます。",
+  "upgrade": "画面を更新してください。",
+  "details": [
+    "他の課題や一覧へ移った後は、前の画面に対する返答で新しい画面を閉じません。"
+  ],
+  "refs": [
+    "mcs/views/local_chat/pharmacy_problems.js",
+    "tests/views/local_chat_dom/suites/rx_problem_candidates.js"
+  ]
+}

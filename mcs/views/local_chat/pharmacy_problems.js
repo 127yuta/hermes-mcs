@@ -62,18 +62,19 @@ function pharmacyProblems(patientId, current) {
     body.querySelector("h4")?.focus();
   }
   // A new page replaces the old one immediately, even when the new read fails.
-  async function load(target, request, render, retry, owner = target) {
+  async function load(target, request, render, retry) {
     if (!active()) return;
     if (target === body) generation++;
     const valid = guard();
+    // A detail keeps its heading while previews and outdated rows close.
+    // A different page (including a local edit) replaces that heading.
+    const page = target === body ? body : body.querySelector("h4");
     target.replaceChildren(el("p", "読み込んでいます…", "state-note", {role: "status"}));
     try {
       const data = await request();
       if (valid() && body.contains(target)) render(data);
     } catch (error) {
-      // Another original can replace its preview while the quoted row is
-      // still visible. A rejection applies to that row, never to a new page.
-      if (!valid() || !body.contains(owner)) return;
+      if (!valid() || !body.contains(page)) return;
       if (patientScopeDenied(error)) return invalidatePatient();
       const denied = pharmacyReferenceDenied(error) || error.status === 404 || error.code === "not_found";
       const changed = error.status === 409 || error.code === "version_conflict";
@@ -82,8 +83,7 @@ function pharmacyProblems(patientId, current) {
         if (!denied && target !== body && hasEditors(body)) {
           // A changed original invalidates the timeline and its counts. Keep
           // unrelated inputs mounted with their exact versions and owners.
-          const subject = body.querySelector("h4");
-          for (const block of [...body.children]) if (block !== subject && !hasEditors(block)) block.remove();
+          for (const block of [...body.children]) if (block !== page && !hasEditors(block)) block.remove();
           preserveEditors(body, () => valid() && list(), "課題", false,
             "記録が変わったため、入力を残して経過を閉じました。保存するか、破棄して表示を更新してください。");
           if (focused && !body.contains(document.activeElement)) {
@@ -341,7 +341,7 @@ function pharmacyProblems(patientId, current) {
             answer => {
               original.replaceChildren(heading(type + "の原文"), back, problemOriginal(answer.source, patientId));
               if (document.activeElement === open) back.focus();
-            }, readOriginal, row);
+            }, readOriginal);
           open.focus({preventScroll: true});
           return readOriginal();
         }, "text-button");
