@@ -147,3 +147,18 @@ def test_agent_review_skips_new_head_opened_and_synchronize_control_runs():
     workflow_branch = plan_if.split("github.event_name == 'issue_comment'", 1)[0]
     assert "!endsWith(github.event.workflow_run.display_title, ' opened')" in workflow_branch
     assert "!endsWith(github.event.workflow_run.display_title, ' synchronize')" in workflow_branch
+
+
+def test_gate_runs_scheduled_full_sweeps_and_narrows_head_events():
+    control = (ROOT / ".github/workflows/agent-control.yml").read_text()
+    gate = control.split("\n  gate:\n", 1)[1].split("\n  full-ci:\n", 1)[0]
+    condition = " ".join(gate.split("if: >-", 1)[1].split("runs-on:", 1)[0].split())
+    assert "github.event_name != 'schedule'" not in condition
+    assert "github.event_name != 'issues'" in condition
+    assert gate.count("DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}") == 4
+    steps = dict(step.split("\n", 1) for step in gate.split("      - name: ")[1:])
+    cleanup = steps["Cancel obsolete branch-dispatched CI"]
+    assert "RUN_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}" in cleanup
+    assert '--cancel-obsolete-ci-only --head "$RUN_SHA"' in cleanup
+    reconcile = steps["Reconcile current PR heads"]
+    assert "TARGET_HEAD: ${{ github.event.workflow_run.head_sha || inputs.sha }}" in reconcile

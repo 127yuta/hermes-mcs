@@ -338,11 +338,12 @@ def test_labels_and_workflows_agree_with_the_module():
     assert {"担当:claude", "担当:copilot", "担当:dots", ac.OWNER_LABEL} <= names
     assert {f"{ac.ATTEMPT_PREFIX}{n}" for n in range(1, ac.ATTEMPT_LIMIT + 1)} <= names
     control = (ROOT / ".github/workflows/agent-control.yml").read_text()
-    # never check out PR code in a privileged workflow: the one checkout ref is the default branch's full ref
-    assert re.findall(r"^\s+ref: (.*)$", control, re.M) == [
-        "refs/heads/${{ github.event.repository.default_branch }}",
+    # never check out PR code in a privileged workflow: both checkout refs resolve to the default branch's full ref
+    default_ref = (
         "${{ github.event.repository.default_branch && format('refs/heads/{0}', github.event.repository.default_branch)"
-        " || github.ref }}"]
+        " || github.ref }}"
+    )
+    assert re.findall(r"^\s+ref: (.*)$", control, re.M) == [default_ref, default_ref]
     assert "workflow_run" in control and "pull_request_target" in control
     # GITHUB_TOKEN-triggered CI has a terminal hook; only its CI run id can enable retry.
     request = (ROOT / ".github/workflows/ci.yml").read_text().split("\n  merge-gate-request:\n")[1]
@@ -857,7 +858,7 @@ def test_merge_ready_runs_only_on_default_branch_events_and_dots_may_assign():
     assert "\n    needs: gate\n" in ready and "${{ !cancelled() && (" in ready
     # one group per head for a ci run or dispatch; the schedule's sweeps share one
     assert "group: merge-ready-${{ github.event.workflow_run.head_sha || inputs.sha || 'sweep' }}" in ready
-    assert "github.event_name != 'schedule'" in _jobs(control)["gate"]
+    assert "github.event_name != 'schedule'" not in _jobs(control)["gate"]
     assert sorted(re.findall(r"^      ([a-z-]+): (read|write)", ready, re.M)) == [
         ("checks", "read"), ("contents", "read"), ("issues", "read"), ("pull-requests", "read"), ("statuses", "write")]
     assert "sparse-checkout: ci" in ready and "'.write // false' \"$d/ready.json\")\" != \"true\"" in ready
