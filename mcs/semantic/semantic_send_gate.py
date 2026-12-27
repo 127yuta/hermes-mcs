@@ -987,6 +987,14 @@ def _semantic_gate(db, ev, payload: dict, cfg: dict, in_progress: bool = False):
             raise _deferred("summary_unverified", in_progress)
 
 
+def inline_summary_allowed(db, ev, targets):
+    """Apply the same arrival hold to rendering and its pre-send snapshot."""
+    if "event_id" not in ev.keys():
+        return True  # Formatting preview, not a queued delivery.
+    from semantic_notice import delivery_hold_clear
+    return delivery_hold_clear(db, ev["project_id"], ev["event_id"], targets)
+
+
 def semantic_render_state(db, ev, cfg: dict) -> tuple:
     """Current identities of publishable summaries attached to a raw notice."""
     with semantic_transport.config_model_scope(cfg):
@@ -1003,17 +1011,21 @@ def _render_state(db, ev, cfg: dict) -> tuple:
         ids = payload.get("message_ids") or []
     except Exception:
         return ()
-    state = []
+    from notify_render import live_notification_rows, standalone_notification_rows
+    rows = []
     for mid in ids if isinstance(ids, list) else []:
         if type(mid) is not int:
             continue
         row = db.execute(
-            "SELECT project_id,message_id,parent_id,content_hash "
-            "FROM messages WHERE project_id=? AND message_id=?",
+            "SELECT project_id,message_id,parent_id FROM messages "
+            "WHERE project_id=? AND message_id=? AND body_state IS NOT 'deleted'",
             (project_id, mid)).fetchone()
-        if row is None:
-            continue
-        root = row["parent_id"] or row["message_id"]
+        if row is not None:
+            rows.append(row)
+    state = []
+    for row in standalone_notification_rows(live_notification_rows(db, project_id, rows)):
+        mid = row["message_id"]
+        root = row["parent_id"] or mid
         if intake_root_held(db, project_id, root):
             continue
         cur = current_summary(
@@ -1021,7 +1033,7 @@ def _render_state(db, ev, cfg: dict) -> tuple:
             lambda r=root, m=mid: semantic_store.thread_bundle(
                 db, project_id, r, [m]),
             semantic_policy.policy_fingerprint(scfg))
-        if cur is None:
+        if cur is None or not inline_summary_allowed(db, ev, [mid]):
             continue
         state.append((mid, cur["artifact_id"], cur["meta"]["fingerprint"]))
     return tuple(state)
