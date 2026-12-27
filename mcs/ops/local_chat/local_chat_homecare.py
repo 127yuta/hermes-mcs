@@ -620,7 +620,7 @@ _CARE_EVENT_WORDS = ("入院", "退院", "出院", "退去", "転居")
 _CARE_EVENT_ERRORS = (OSError, sqlite3.Error, LookupError, ValueError, OverflowError, TypeError)
 
 
-def care_event_reader(db, snapshot, allowed, *, record_access=None):
+def care_event_reader(db, snapshot, allowed, *, record_access=None, pin_publication=None):
     """The MCS-side reader for #568: verified care events of the patients' own rooms, from the published snapshot.
 
     ``read(rooms, since, until)`` answers every patient of ``rooms`` with a state and the posts naming a stay; a room
@@ -720,6 +720,8 @@ def care_event_reader(db, snapshot, allowed, *, record_access=None):
         from mcs_util import load_config
 
         signature = _snapshot_signature(snapshot, allowed)
+        if pin_publication:
+            pin_publication(signature)
         with closing(View(snapshot)) as view:
             rooms = local_chat_view.patient_names(view, allowed)
             requested = set(homecare_links.projects_of(db, patient))
@@ -1425,24 +1427,32 @@ def _read_params(route, query):
 
 
 @contextmanager
-def _team_publication(server, db, route, body=None):
-    """Keep decisions that refer to a post on one snapshot until commit."""
-    linked_answer = route == "pharmacy/inquiry.answer" and isinstance(body, dict) and "reply_evidence" in body
-    post_link = (route == "pharmacy/problem.link" and isinstance(body, dict) and isinstance(body.get("source"), dict)
-                 and body["source"].get("kind") == "post")
-    if not linked_answer and not post_link and route not in {
-            "patient-professional.review", "patient-professional.link", "patient-professional.end",
-            "pharmacy/matching.review", "pharmacy/matching.link"}:
-        yield
+def _team_publication(server, db, route):
+    """Pin the edition actually read by a writer, through its outermost commit."""
+    professional = route in {"patient-professional.review", "patient-professional.link", "patient-professional.end"}
+    if not professional and route not in {
+            "pharmacy/matching.review", "pharmacy/matching.link", "pharmacy/inquiry.answer",
+            "pharmacy/problem.link", "pharmacy/discharge.save"}:
+        yield None
         return
-    with homecare_store.transaction(db):
-        signature = _snapshot_signature(server.snapshot, server.allowed)
+
+    signature = None
+
+    def pin(current):
+        nonlocal signature
         importer = getattr(server, "patient_import", None)
-        if importer is not None and importer.signature != signature:
+        if ((signature is not None and signature != current)
+                or (importer is not None and importer.signature != current)):
             raise homecare_store.Conflict("version_conflict")
-        yield
-        if signature != _snapshot_signature(server.snapshot, server.allowed):
-            raise homecare_store.Conflict("version_conflict")
+        signature = current
+
+    with homecare_store.transaction(db):
+        if professional:
+            pin(_snapshot_signature(server.snapshot, server.allowed))
+        # Manual entries remain possible without a snapshot. A referenced post pins it on first read.
+        yield pin
+        if signature is not None:
+            pin(_snapshot_signature(server.snapshot, server.allowed))
 
 
 def answer(server, method, route, query=None, body=None, *, actor=None, session_member=None, record_access=None,
@@ -1499,7 +1509,7 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                     if route == "link-candidates" else result)
         if resident and route == "patient-professional.review":
             body = {**body, "actor": session_member}
-        with _team_publication(server, db, route, body):
+        with _team_publication(server, db, route) as pin_publication:
             result = homecare_api.write(
                 db, route, body, registry=registry, allowed=server.allowed,
                 sheet_reader=sheet_reader(server.snapshot, server.allowed, record_access=record_access),
@@ -1511,7 +1521,8 @@ def answer(server, method, route, query=None, body=None, *, actor=None, session_
                 map_downloads=getattr(server, "map_downloads", None),
                 actor_context=actor_context,
                 room_posts=room_posts_reader(db, server.snapshot, server.allowed, record_access=record_access),
-                care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access))
+                care_events=care_event_reader(db, server.snapshot, server.allowed, record_access=record_access,
+                                              pin_publication=pin_publication))
         if route in ("link", "link.bulk", "unlink", "patient.update") and hasattr(server, "patient_import"):
             # A pending chart can now be resolved without waiting for another MCS publication.
             server.patient_import.recheck.set()
