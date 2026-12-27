@@ -50,6 +50,21 @@ _PENDING = _LIVE + """,
             OVER (PARTITION BY x.inquiry_id,x.prescription_id,x.position) AS direct_count
         FROM live x WHERE x.use_id IS NULL OR EXISTS (
             SELECT 1 FROM live u WHERE u.outcome_id=x.use_id AND u.result='used' AND u.source_kind='direct')),
+    -- A round is one reminder. All uses must still be valid, and any included assessment resolves it.
+    round_plans AS (
+        SELECT r.inquiry_id,r.review_on,r.use_ids,json_extract(r.use_ids,'$[0]') AS anchor
+        FROM proposals p JOIN pharmacy_intervention_rounds r ON r.patient_id=p.patient_id
+        AND r.inquiry_id=p.inquiry_id AND r.inquiry_version=p.inquiry_version
+        WHERE r.state IN ('done','partial') AND r.review_on!='' AND r.closed_on=''
+        AND NOT EXISTS (SELECT 1 FROM pharmacy_intervention_rounds n WHERE n.supersedes=r.round_id)
+        AND NOT EXISTS (
+            SELECT 1 FROM json_each(r.use_ids) id WHERE NOT EXISTS (
+                SELECT 1 FROM reviewable u WHERE u.inquiry_id=r.inquiry_id AND u.outcome_id=id.value
+                AND u.kind='use' AND u.result='used' AND u.source_kind='direct'))
+        AND NOT EXISTS (
+            SELECT 1 FROM reviewable a WHERE a.inquiry_id=r.inquiry_id AND a.kind='assessment'
+            AND a.use_id IN (SELECT value FROM json_each(r.use_ids))
+            AND a.outcome_id NOT IN (SELECT value FROM json_each(r.excluded_assessments)))),
     pending AS (
         SELECT x.* FROM reviewable x LEFT JOIN pharmacy_prescription_lines l
         ON l.prescription_id=x.prescription_id AND l.position=x.position
@@ -66,10 +81,13 @@ def pending_reviews(db, patients):
     """Dated items for the caller's patient scope, without loading each patient's proposal history."""
     clause, args = homecare_links.patients_clause(patients, "i.patient_id")
     return [dict(row) for row in db.execute(f"""
-        WITH proposals AS ({_PROPOSAL_ROWS}{clause} AND i.status!='rejected'), {_PENDING}
-        SELECT patient_id,outcome_id,version,inquiry_id,inquiry_version,review_on,prescription_id,position,
-               kind='use' AND result='used' AND source_kind='direct' AS direct_use,observed_at
-        FROM pending WHERE review_on!='' ORDER BY review_on,outcome_id""", args)]
+        WITH proposals AS ({_PROPOSAL_ROWS}{clause} AND i.status!='rejected'), {_PENDING},
+        dates AS (
+            SELECT outcome_id,review_on FROM pending WHERE review_on!=''
+            UNION ALL SELECT anchor,review_on FROM round_plans)
+        SELECT x.patient_id,x.outcome_id,x.version,x.inquiry_id,x.inquiry_version,min(d.review_on) AS review_on,
+               x.prescription_id,x.position,x.kind='use' AND x.result='used' AND x.source_kind='direct' AS direct_use,x.observed_at
+        FROM reviewable x JOIN dates d USING(outcome_id) GROUP BY x.outcome_id ORDER BY min(d.review_on),x.outcome_id""", args)]
 
 
 def direct_uses(db, patient):
@@ -163,7 +181,8 @@ def read(db, params, ctx):
         homecare_links.require_row_patient_scope(db, "pharmacy_inquiries", "inquiry_id", ident, ctx.allowed)
         where = " AND i.inquiry_id=?"
         args.append(ident)
-    dated = "EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='')"
+    planned_round = "EXISTS (SELECT 1 FROM round_plans r WHERE r.inquiry_id=p.inquiry_id)"
+    dated = f"(EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.review_on!='') OR {planned_round})"
     conditions = {
         "all": "1",
         "withdrawn": "p.cancelled",
@@ -173,9 +192,9 @@ def read(db, params, ctx):
         "worse": "NOT p.cancelled AND EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id AND x.result='worse')",
         # A line-level assessment cannot stand in for a particular repeated or PRN use.
         # A quote or second-hand account does not create another use awaiting assessment.
-        "pending": """NOT p.cancelled AND p.status!='rejected' AND
+        "pending": f"""NOT p.cancelled AND p.status!='rejected' AND
             (NOT EXISTS (SELECT 1 FROM reviewable x WHERE x.inquiry_id=p.inquiry_id) OR
-             EXISTS (SELECT 1 FROM pending x WHERE x.inquiry_id=p.inquiry_id))""",
+             EXISTS (SELECT 1 FROM pending x WHERE x.inquiry_id=p.inquiry_id) OR {planned_round})""",
     }
     selected = params.get("filter", "all")
     condition = conditions.get(selected) if isinstance(selected, str) else None
@@ -205,10 +224,18 @@ def read(db, params, ctx):
     offset = page_offset(params)
     items = [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}{where}), {_PENDING}
-        SELECT p.*,count(*) OVER () AS total FROM proposals p WHERE {condition}
+        SELECT p.*,count(*) OVER () AS total,
+            (SELECT json_group_object(id.value,r.review_on) FROM round_plans r,json_each(r.use_ids) id
+             WHERE r.inquiry_id=p.inquiry_id) AS round_dates
+        FROM proposals p WHERE {condition}
         ORDER BY p.inquiry_id DESC LIMIT ? OFFSET ?""", (*args, PAGE, offset))]
     count = items[0]["total"] if items else 0
     _attach(db, patient, items)
+    for proposal in items:
+        dates = json.loads(proposal.pop("round_dates"))
+        for event in proposal["history"]:
+            if day := dates.get(str(event["outcome_id"])):
+                event["round_review_on"] = day
     by_id = {p["inquiry_id"]: p for p in items if not p["cancelled"]}
     if by_id:
         for ref in db.execute(
