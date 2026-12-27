@@ -62,7 +62,7 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 向け先を main に変えただけでは判定は始まりません。その PR への push・レビュー・ラベルなどで `gate` が次に動いたときに、`merge-gate` が付きます。
 どの job も main 側の定義と `ci/` だけを使い、PR のコードは checkout も実行もしません。
 
-- `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues`・`schedule` では動きません。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
+- `gate`: `merge-gate` の判定と公開、人が付けた自動マージ予約の整理、`AUTO_MERGE_ENABLED` が `true` のときの直接マージ、古くなったブランチ起動 CI の取り消しを行います。`issues` では動きません。15分おきの定期実行（`schedule`）では main 向けの開いた PR をすべて見直し、取りこぼした判定や整理を補います。`workflow_dispatch` は既定ブランチの定義からの起動だけを受け付けます。
   同じ head へのレビューが続いたときは、先の判定が終わるのを待っている判定を最新の1件に置き換えます。CI の完了による判定は自動再実行も受け持つため、置き換えの対象にしません。
 - `full-ci`: 開いた PR に `full-ci` ラベルが付いたとき、そのブランチで full mode の CI を `workflow_dispatch` で起動します（`ci.yml` はラベルのイベントでは起動しないため）。fork のブランチは起動できないので、ラベルを付けてから PR を開き直すか push し直します。
 - `lock`: `担当:` ラベルが付いたとき、担当が1件だけであることと、付けたのが所有者か Dots（`DOTS_ACTOR`）であることを確かめ、条件を外れたラベルを外して理由をコメントします。
@@ -72,8 +72,8 @@ CI とレビュー通知の完了（`workflow_run`）に関わる PR が、す�
 ## マージ判定ゲート（`merge-gate`）
 
 `agent-control.yml` の `gate` job が CI 完了のたびに、PR の現在の head に `merge-gate` の commit status を出します。
-CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを判定します。PR の作成・push・ラベルなどのイベントでは、main 向けの開いた PR をすべて判定し直し、取りこぼした判定もここで補います。
-`gate` が API エラーなどで失敗した head の `merge-gate` は、次に PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
+CI・レビュー通知の完了と `workflow_dispatch` では、その head の PR だけを対象に古い CI の整理・`merge-gate` の判定・自動マージ／再実行の照合を行います。PR の作成・push・ラベルなどのイベントと15分おきの定期実行（`schedule`）では、main 向けの開いた PR をすべて見直し、取りこぼした判定もここで補います。
+`gate` が API エラーなどで失敗した head の `merge-gate` は、次の定期実行か PR のイベントが起きるまで前の結果のままです。急ぐときは `workflow_dispatch` にその head を指定して判定し直します。
 古い CI の整理に失敗しても判定と自動再実行は続け、失敗は最後の手順で job の失敗として残します。
 判定は `ci/agent_control.py` が行い、main 側の定義だけを使います。
 
@@ -467,7 +467,7 @@ gh secret set OPENAI_API_KEY --repo $R
 - Claude GitHub App をこのリポジトリにインストールします（https://github.com/apps/claude）。
 - `merge-gate` を main-protect の必須チェックに足すのは、合成の試験 PR でゲートの不合格を確かめてからにします。
 - Settings → General の Allow auto-merge は、所有者が GitHub の画面で自動マージの予約を付けるときだけオンにします。コントローラーの直接マージには要りません。
-- Actions event policy（14520）で起動イベントを絞っている場合は、`schedule`（`agent-review-fix.yml` と `agent-control.yml` の `merge-ready`）と
+- Actions event policy（14520）で起動イベントを絞っている場合は、`schedule`（`agent-review-fix.yml` と `agent-control.yml` の `gate`・`merge-ready`）と
   `issue_comment`（`agent-review.yml` の `/claude-review`）を許可します（`workflow_dispatch` は許可済み）。許可が無いと、これらは起動しません。
   `agent-review.yml` の自動の起動には `workflow_run` も要ります（`agent-control.yml` がすでに使っています）。
 - GitHub は 2026-12-02 から、公開リポジトリの `pull_request_target` で起動するワークフローを既定で止めます。

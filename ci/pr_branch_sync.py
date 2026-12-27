@@ -282,10 +282,12 @@ class Sync:
         self.comment(number, success_body(self.base, base_sha), only_if_exists=True)
         return f"merged {base_sha[:7]} -> {updated['head']['sha'][:7]}, CI dispatched"
 
-    def run(self, *, cancel_only: bool = False) -> int:
+    def run(self, *, cancel_only: bool = False, head: str = "") -> int:
         base_sha = None if cancel_only else self.api(f"repos/{self.repo}/branches/{self.base}")["commit"]["sha"]
         errors = 0
         candidates = self.open_prs()
+        if cancel_only and head:
+            candidates = [pr for pr in candidates if (pr.get("head") or {}).get("sha") == head]
         if not cancel_only:
             candidates, needs_label = _priority_selection(candidates)
             if needs_label:
@@ -321,9 +323,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", required=True)
     ap.add_argument("--base", required=True)
     ap.add_argument("--cancel-obsolete-ci-only", action="store_true")
+    ap.add_argument("--head", default="")
     args = ap.parse_args(argv)
     return Sync(args.repo, args.base, push_api=token_api(os.environ.get("SYNC_PUSH_TOKEN"))
-                ).run(cancel_only=args.cancel_obsolete_ci_only)
+                ).run(cancel_only=args.cancel_obsolete_ci_only, head=args.head)
 
 
 def token_api(token: str | None):
