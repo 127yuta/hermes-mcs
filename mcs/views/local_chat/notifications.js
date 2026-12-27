@@ -602,6 +602,12 @@ function showAggregateBrowserNotification(extraCount) {
   } catch {}
 }
 
+function removeNotifToast(toast) {
+  const restore = toast.contains(document.activeElement) && $("notif-drawer")?.contains(toast);
+  toast.remove();
+  if (restore) $("notif-drawer-title")?.focus({preventScroll: true});
+}
+
 function showNotifToast(item, extra = 0) {
   const stack = $("notif-toasts");
   if (!stack) return;
@@ -631,7 +637,7 @@ function showNotifToast(item, extra = 0) {
     closed = true;
     if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
     toast.classList.add("leaving");
-    setTimeout(() => toast.remove(), 180);
+    setTimeout(() => removeNotifToast(toast), 180);
   };
   const startTimer = (ms = duration) => {
     if (closed) return;
@@ -649,7 +655,7 @@ function showNotifToast(item, extra = 0) {
     if (!toast.contains(event.relatedTarget)) startTimer(3500);
   });
   close.onclick = dismissToast;
-  body.onclick = () => {dismissToast(); openNotificationTarget(item);};
+  body.onclick = () => {dismissToast(); openNotificationTarget(item, body);};
   head.append(close);
   toast.append(head, body);
   if (extra > 0) {
@@ -664,7 +670,7 @@ function showNotifToast(item, extra = 0) {
     }}));
   }
   stack.prepend(toast);
-  while (stack.children.length > 3) stack.lastElementChild.remove();
+  while (stack.children.length > 3) removeNotifToast(stack.lastElementChild);
   startTimer();
 }
 
@@ -1133,7 +1139,7 @@ function replaceNotifications(list, nodes) {
   const replacements = new Map([...list.querySelectorAll(".notif-item")].map(node => [node.dataset.notificationId, node]));
   const replacement = card => replacements.get(card.dataset.notificationId);
   if (anchor) {
-    const drawer = list.closest(".notif-drawer");
+    const drawer = list.closest(".notif-drawer-page");
     anchor.restore(replacement(anchor.row), drawer ? scroller(list, drawer) : scroller());
   }
   if (focused) {
@@ -1193,7 +1199,7 @@ function showActionToast(text, label, act, {expires = 7000} = {}) {
     closed = true;
     if (timerId != null && globalThis.clearTimeout) clearTimeout(timerId);
     toast.classList.add("leaving");
-    setTimeout(() => toast.remove(), 180);
+    setTimeout(() => removeNotifToast(toast), 180);
   };
   action.onclick = async () => {
     if (action.disabled || hc.actor !== actor) return;
@@ -1208,7 +1214,7 @@ function showActionToast(text, label, act, {expires = 7000} = {}) {
     el("div", null, "notif-toast-head", el("span", text), action, closeBtn),
   );
   stack.prepend(toast);
-  while (stack.children.length > 3) stack.lastElementChild.remove();
+  while (stack.children.length > 3) removeNotifToast(stack.lastElementChild);
   if (expires && globalThis.setTimeout) timerId = setTimeout(dismissToast, expires);
 }
 
@@ -2070,6 +2076,9 @@ async function loadNotifDrawer({append = false, moreBtn = null} = {}) {
 function renderNotifDrawer() {
   const drawer = $("notif-drawer");
   if (!drawer) return;
+  // The list and settings redraw independently of live alerts and their dismissal timers.
+  const page = drawer.querySelector(".notif-drawer-page") || el("div", null, "notif-drawer-page");
+  if (!page.parentNode) drawer.prepend(page);
   const closeBtn = el("button", null, "text-button notif-close", icon("close"), el("span", "閉じる"), {type: "button"});
   closeBtn.onclick = () => closeNotifDrawer(true);
   const headTitle = el("div", null, "notif-drawer-title-group",
@@ -2096,7 +2105,7 @@ function renderNotifDrawer() {
     notifState.items = [];
     notifState.nextBefore = null;
     const body = el("div", null, "notif-drawer-body", buildNotificationPrefsForm({signal}));
-    drawer.replaceChildren(head, body);
+    page.replaceChildren(head, body);
     return;
   }
 
@@ -2203,7 +2212,7 @@ function renderNotifDrawer() {
       onclick: () => {closeNotifDrawer(true); openQuickTaskDialog();},
     }),
   );
-  drawer.replaceChildren(head, bar, pin, list, foot);
+  page.replaceChildren(head, bar, pin, list, foot);
   loadNotifDrawer();
 }
 
@@ -2215,6 +2224,8 @@ function openNotifDrawer(opener = null) {
   notifState.nextBefore = null;
   notifState.opener = opener || document.activeElement;
   drawer.hidden = false;
+  const stack = $("notif-toasts");
+  if (stack && !drawer.contains(stack)) drawer.append(stack);
   setModal(drawer, true);
   $("notif-bell")?.setAttribute("aria-expanded", "true");
   renderNotifDrawer();
@@ -2231,6 +2242,8 @@ function dismissNotifDrawer(restoreFocus = false) {
   notifState.open = false;
   clearNotifDrawerPage();
   setModal(drawer, false);
+  const stack = $("notif-toasts");
+  if (stack && drawer.contains(stack)) document.body.append(stack);
   drawer.hidden = true;
   drawer.replaceChildren();
   $("notif-bell")?.setAttribute("aria-expanded", "false");
