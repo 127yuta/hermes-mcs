@@ -506,6 +506,13 @@ def _directory_walk(ledger, client, pid, binding, guard, account_id=None, remain
         stop = "rate_limited"
     elif result["http_status"] in (401, 403) or result["reason"] == "session_expired":
         stop = "session_expired"
+    if result["http_status"] == 403 or result["reason"] == "forbidden":
+        # A cached-only 403 might reflect revoked room access. A changed session
+        # or elapsed deadline must not roll back this invalidation.
+        result["reason"] = "forbidden"
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            member_observations.revoke_tx(db, pid, claim, payload["attempt_finished_at"])
     try:
         with db:
             db.execute("BEGIN IMMEDIATE")
@@ -548,9 +555,9 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
     tick = time.monotonic()
     rooms = {}
     remaining = set()
+    due = []
     try:
         guard()
-        due = []
         attempts = _directory_attempts(ledger.db)
         rooms = _directory_rooms(ledger.db)
         for pid, binding in rooms.items():
@@ -576,9 +583,17 @@ def _sync_directory(ledger, adapter, checked_session, current, until, cap, accou
         stats["held"] = str(hold)
     finally:
         adapter._rate_limited = max(adapter._rate_limited, client._rate_limited)
-    if stats["held"] in (None, "budget", "deadline", "rate_limited", "session_expired"):
-        member_observations.record_round(ledger.db, account_id, started, rooms, remaining, stats["held"],
-                                         time.monotonic() - tick)
+    if (due and account_id and not ledger.db.in_transaction
+            and stats["held"] in (None, "budget", "deadline", "rate_limited", "session_expired")):
+        from notify_card_state import mark_snapshot_dirty
+        with ledger.db:
+            ledger.db.execute("BEGIN IMMEDIATE")
+            changed = member_observations.record_round_tx(
+                ledger.db, account_id, started, rooms, remaining, stats["held"], time.monotonic() - tick,
+                attempted=bool(stats["requests"]))
+            if changed and not stats["requests"]:
+                # An appended attempt normally changes the publication signature.
+                mark_snapshot_dirty(ledger.db)
     return stats
 
 

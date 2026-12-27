@@ -164,7 +164,7 @@ def test_profile_change_rebinding_and_scope_loss(tmp_path):
         with db:
             for uid in (100, 99):
                 record_self_profile(db, dict(sender_id=uid))
-        assert read()["state"] == "unknown"
+        assert read()["state"] == "unknown" and read()["reason"] == "unverified_head"
         assert run([_person(2)])["state"] == "baseline"
         clock.account = None
         assert run([_person(1)])["state"] == "unknown"
@@ -205,7 +205,7 @@ def test_interrupted_and_unverified_history(tmp_path):
         assert run([_person(1)])["state"] == "baseline"
         with store.db:
             store.db.execute("UPDATE member_directory_state SET content=x'FF' WHERE project_id=1")
-        assert read()["state"] == "unknown"
+        assert read()["state"] == "unknown" and read()["reason"] == "unverified_head"
         assert run([_person(2)])["state"] == "baseline"
 
 
@@ -269,6 +269,10 @@ def test_round_budget_then_rotation(tmp_path):
         assert all(row["carryover"] is False for row in results.values())
         assert all(row["state"] == "baseline" for row in results.values())
         assert results[2]["attempted_at"] > results[1]["attempted_at"]
+        writes = store.db.total_changes
+        stats, idle = poll()
+        assert stats["requests"] == 0 and store.db.total_changes == writes
+        assert results == idle
         assert read_team(store, _ROOMS, now=clock.now + _DAY)[1]["carryover"] is None
 
 
@@ -302,10 +306,15 @@ def test_field_gaps_preserve_distinct_evidence_until_resolved(tmp_path):
         for gap in (_person(1, None, ("two", None)), _person(1, " ", None)):
             held = run([gap])
             assert not held["changes"] and not held["historical_changes"]
+            assert held["basis_id"] == baseline["attempt_id"]
+            assert {c["episode"] for c in held["suspended_changes"]} == {c["episode"] for c in changed.values()}
             assert held["rows"][0]["facility"] == gap["station"]["name"]
             assert not read()["changes"]
-        assert not run(None)["historical_changes"]
+        failed = run(None)
+        assert not failed["historical_changes"] and len(failed["suspended_changes"]) == 2
+        assert failed["basis_id"] == baseline["attempt_id"]
         resumed = _changes(run([_person(1, "B", ("two",))], days=31))
+        assert not read()["suspended_changes"]
         for key, item in changed.items():
             assert resumed[key]["episode"] == item["episode"] and resumed[key]["continued"]
             assert resumed[key]["occurred_at"] == item["occurred_at"]
@@ -335,3 +344,69 @@ def test_field_gaps_do_not_combine_rows_or_survive_absence(tmp_path):
         run([_person(1, None, None), _person(2)])
         assert set(_changes(run([_person(2)]))) == {(1, "missing")}
         assert set(_changes(run([_person(1, "B", ("three",)), _person(2)]))) == {(1, "returned")}
+
+
+def test_room_denial_resets_basis_even_when_save_deadline_passed(tmp_path):
+    with _source(tmp_path) as (store, clock, run, read):
+        for late in (False, True):
+            first = run([_person(1), _person(2)])
+            run([_person(1, "B")])
+            before = run([_person(1, None)])
+            assert before["suspended_changes"] and (2, "missing") in _changes(before)
+            clock.now += _DAY
+            denied = []
+
+            def get(*args, **kwargs):
+                denied.append(True)
+                raise MCSError("session_expired", status=403)
+
+            def guard():
+                if denied and late:
+                    raise metadata._ClinicalHold("deadline")
+
+            result = metadata._directory_walk(store, SimpleNamespace(_get=get), 1,
+                                              (101, "medical"), guard, account_id=99)
+            assert result == (False, "session_expired")
+            failed = read()
+            assert failed["state"] == "failed" and failed["reason"] == "forbidden"
+            assert failed["last_failed_at"] == clock.now and failed["basis_id"] is None
+            assert not failed["changes"] and not failed["historical_changes"] and not failed["suspended_changes"]
+            assert not store.db.execute("SELECT 1 FROM member_directory_missing").fetchone()
+            assert run([_person(3)], days=0) == failed
+            after = run([_person(3)])
+            assert after["state"] == "baseline" and not after["changes"]
+            assert after["basis_id"] == after["attempt_id"] != first["basis_id"]
+
+
+def test_changed_deferred_round_marks_publication_once_without_get(tmp_path):
+    from notify_card_state import snapshot_dirty
+
+    with _source(tmp_path) as (store, clock, run, read):
+        client = SimpleNamespace(_token="stub", _rate_limited=0, _read_cache=lambda: "stub")
+        elapsed = [0]
+        original = metadata._directory_rooms
+
+        def rooms(db):
+            elapsed[0] = 31
+            return original(db)
+
+        def defer():
+            elapsed[0] = 0
+            with patch.object(metadata, "_scheduled_client", return_value=client), patch.object(
+                    metadata, "_directory_rooms", rooms), patch.object(
+                    metadata, "time", SimpleNamespace(time=lambda: clock.now, monotonic=lambda: elapsed[0])):
+                stats = metadata._sync_directory(store, client, "stub", lambda: True, 30, 5, 99)
+            assert stats["requests"] == 0 and stats["held"] == "deadline"
+
+        assert not snapshot_dirty(store)
+        defer()
+        assert snapshot_dirty(store) == 1
+        assert read()["carryover"] and read()["round_at"] == clock.now
+        assert not store.artifacts(CARE_TEAM_DIRECTORY_KIND)
+        writes = store.db.total_changes
+        clock.now += 600
+        defer()
+        assert snapshot_dirty(store) == 1 and store.db.total_changes == writes
+        clock.now += _DAY
+        defer()
+        assert snapshot_dirty(store) == 2 and read()["round_at"] == clock.now

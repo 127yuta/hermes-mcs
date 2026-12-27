@@ -173,6 +173,17 @@ def start_tx(db, payload, account_id, prior_id, append):
     return claim
 
 
+def revoke_tx(db, pid, claim, finished):
+    """Forget this room's basis even if a late refusal cannot be appended to the ledger."""
+    data = _state(db, pid, claim)
+    if not data:
+        return
+    db.execute("DELETE FROM member_directory_state WHERE project_id=? AND artifact_id=?", (pid, claim))
+    data.update(basis=None, gap=False, pending_zero=False, prior_gap=False, reason="forbidden",
+                attempt_finished_at=finished, previous_at=None, last_complete_at=None)
+    _put(db, pid, claim, data)
+
+
 def finish_tx(db, payload, claim, aid):
     """Record a completed attempt only when no scope transition intervened."""
     pid = payload["entity_id"]
@@ -196,24 +207,28 @@ def finish_tx(db, payload, claim, aid):
                         and payload["explicit_zero"])
         else:
             changes, paused = _advance(db, pid, previous, payload) if previous else ([], [])
+            basis_id = (basis or {}).get("basis_id") or payload["attempt_id"]
             data.update(state="compared" if basis else "baseline", gap=bool(basis and gap),
                         previous_at=basis["last_success_at"] if basis else None,
                         basis=dict(rows=payload["rows"], last_success_at=payload["attempted_at"],
-                                   changes=changes, paused=paused))
+                                   basis_id=basis_id, changes=changes, paused=paused))
     _put(db, pid, aid, data)
 
 
-def record_round(db, account_id, started, rooms, remaining, held, seconds):
-    """Save one compact last-round summary, distinguishing deferrals from attempted failures."""
+def record_round_tx(db, account_id, started, rooms, remaining, held, seconds, *, attempted):
+    """Record a changed deferral even without a GET, without rewriting an idle round."""
     generation = account_generation(account_id)
-    if not generation or not rooms or db.in_transaction:
-        return
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        if _current(db) == generation:
-            bindings = {str(pid): [kind, kid, (held in ("budget", "deadline") or None)
-                                   if pid in remaining else False] for pid, (kid, kind) in rooms.items()}
-            _put(db, 0, None, dict(generation=generation, started=started, rooms=bindings, seconds=seconds))
+    if not generation or not rooms or _current(db) != generation:
+        return False
+    bindings = {str(pid): [kind, kid, (held in ("budget", "deadline") or None)
+                           if pid in remaining else False] for pid, (kid, kind) in rooms.items()}
+    if not attempted:
+        previous = _state(db, 0, None)
+        if (previous.get("generation") == generation and previous.get("rooms") == bindings
+                and 0 <= started - previous["started"] < _DAY):
+            return False
+    _put(db, 0, None, dict(generation=generation, started=started, rooms=bindings, seconds=seconds))
+    return True
 
 
 def _read_heads(db, ids):
@@ -263,11 +278,12 @@ def read_team(db, rooms, *, now, generation=None):
     result = {pid: dict(state="unknown", reason=None, attempt_id=None, attempted_at=None, previous_at=None,
                         last_success_at=None, gap=False, changes=[], rows=[], carryover=None, round_at=None,
                         round_seconds=None, attempt_finished_at=None, last_failed_at=None, last_complete_at=None,
-                        historical_changes=[])
+                        basis_id=None, historical_changes=[], suspended_changes=[])
               for pid in rooms}
     with_history = []
     for pid, data, _ in verified_heads(db, rooms, generation=generation, now=now, round_info=result):
         if not data:
+            result[pid]["reason"] = "unverified_head"
             continue
         row = result[pid]
         age = now - data["attempted_at"]
@@ -283,6 +299,8 @@ def read_team(db, rooms, *, now, generation=None):
         basis = data["basis"]
         if basis:
             row["last_success_at"] = basis["last_success_at"]
+            row["basis_id"] = basis.get("basis_id")
+            row["suspended_changes"] = [item["change"] for item in basis.get("paused", ()) if item["change"]]
         if data["state"] in ("baseline", "compared"):
             if age >= _DAY:
                 row.update(state="stale", reason="stale")
