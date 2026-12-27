@@ -25,7 +25,7 @@ function showUrgentStaffing() {
   const next = el("button", "翌日", "button", {type: "button"});
   const today = el("button", "今から", "button", {type: "button"});
   const actions = el("div", null, "urgent-actions", find, today, next);
-  const summary = el("p", null, "urgent-summary", {role: "status"});
+  const summary = el("p", null, "urgent-summary", {role: "status", tabIndex: -1});
   const results = el("div", null, "urgent-slots");
   const slotCard = card("職員の空き時間", [fields, actions, summary, results]);
   const planner = visitPlanner({day, time, kind, minutes, save, form, current, reload});
@@ -35,37 +35,49 @@ function showUrgentStaffing() {
   const valid = () => [day, time, minutes].every(input => input.reportValidity());
   const reads = panelReads(current.signal);
   async function load() {
+    if (!current()) return;
     const read = reads.begin(current);
+    const follow = document.activeElement === find || results.contains(document.activeElement);
     results.replaceChildren();
-    if (!current() || !valid()) {summary.textContent = "日付・時刻と1〜600分の所要時間を入力してください。"; return;}
+    if (!valid()) {summary.textContent = "日付・時刻と1〜600分の所要時間を入力してください。"; return;}
     const params = {day: day.value, not_before: time.value, minutes: String(minutes.valueAsNumber), kind: kind.value};
-    find.disabled = true;
     summary.textContent = "職員の予定を確認しています…";
+    if (follow) summary.focus();
+    find.disabled = true;
     try {
       const data = await api("hc/urgent-staffing", params, {signal: read.signal});
       if (!read.current()) return;
       if (data.day !== params.day || String(data.minutes) !== params.minutes || !Array.isArray(data.proposals)) throw new Error();
       const label = `${dayLabel(data.day)} ${params.not_before}以降・${data.minutes}分以上`;
-      summary.textContent = data.proposals.length ?
-        `${label}　${data.proposals.length}人の最初の空き` : `${label}の空きはありません。日時や必要な時間を変えてください。`;
+      if (!data.proposals.length) {
+        summary.textContent = `${label}の空きはありません。日時や必要な時間を変えてください。`;
+        return;
+      }
+      summary.textContent = `${data.proposals.length}人の最初の空き`;
+      const conditions = el("p", label + "。移動時間は含みません。", "hc-quiet");
       const people = el("ul", null, "urgent-people");
       for (const row of data.proposals) {
+        const start = slotMinute(row?.free_from), end = slotMinute(row?.free_until);
+        if (!row || (row.date != null && row.date !== params.day) || !Number.isSafeInteger(row.visits_that_day) ||
+            row.visits_that_day < 0 || !(start >= slotMinute(params.not_before) && end - start >= data.minutes)) {
+          throw new Error("検索条件と職員の予定を照合できませんでした。");
+        }
         const person = hc.staff.find(s => s.staff_id === row.staff_id && s.active);
         // The staff ID is shown only to tell two people of the same name apart.
         const same = [...data.proposals, ...hc.staff].some(other => other.staff_id !== row.staff_id && other.name === row.name);
         const name = same ? `${row.name}（職員ID ${row.staff_id}）` : row.name;
-        const use = el("button", "予定案を作る", "button", {type: "button",
-          "aria-label": `${name}で予定案を作る`,
-          onclick: () => planner.select(row.staff_id)});
+        const use = el("button", "予定案に選ぶ", "button", {type: "button",
+          "aria-label": `${name}を予定案に選ぶ、空き ${row.free_from}〜${row.free_until}`,
+          onclick: () => {if (read.current() && use.isConnected) planner.select(row.staff_id);}});
         const who = el("div", null, "urgent-person", el("strong", name),
           el("span", `当日の訪問 ${row.visits_that_day}件`, "hc-quiet"));
         people.append(el("li", null, "urgent-window", el("strong", `${row.free_from}〜${row.free_until}`, "urgent-time"),
           who, person && person.name === row.name ? use : el("span", "職員情報の表示を更新してください。", "state-note")));
       }
-      results.append(people, el("p", "登録済みの予定から算出しています。移動時間は含みません。連絡と担当の決定は職員が行います。", "hc-quiet"));
+      results.append(conditions, people, el("p", "登録済みの予定から算出しています。連絡と担当の決定は職員が行います。", "hc-quiet"));
     } catch (error) {
       if (read.current()) {
-        summary.textContent = "";
+        summary.textContent = "空き時間は未取得です。";
         results.replaceChildren(readProblem("職員の空き時間を取得できませんでした。", error, load));
       }
     } finally {
