@@ -79,7 +79,28 @@ def _notice_targets(payload):
     return [mid] if positive(mid) and "target_message_ids" not in payload else None
 
 
-def _origin_progress(row, for_revival, codec):
+def _card_dispatch_unsent(db, event_id):
+    """Outbox progress alone cannot prove that a card worker never sent."""
+    from notify_card_state import _restore_hold_active, unsettled_attempt
+    for row in db.execute(
+            """SELECT ic.card_id,ic.delivery_id,ic.state AS intent_state,r.state AS render_state,
+                      r.card_id AS render_card,
+                      EXISTS(SELECT 1 FROM notification_delivery_attempts a
+                             WHERE a.delivery_id=ic.delivery_id AND a.state='delivered') AS delivered,
+                      EXISTS(SELECT 1 FROM notification_render_parts p
+                             WHERE p.delivery_id=ic.delivery_id AND p.state NOT IN ('pending','not_sent')) AS started
+               FROM notification_intent_cards ic LEFT JOIN notification_renders r USING(delivery_id)
+               WHERE ic.event_id=?""", (event_id,)):
+        if (row["intent_state"] == "delivered" or row["delivered"] or row["started"]
+                or row["render_state"] in ("sending", "unknown", "delivered", "held")
+                or (row["delivery_id"] is not None and row["render_card"] != row["card_id"])
+                or unsettled_attempt(db, row["card_id"])
+                or _restore_hold_active(db, card_id=row["card_id"], delivery_id=row["delivery_id"])):
+            return False
+    return True
+
+
+def _origin_progress(db, row, for_revival, codec, *, rescued=False):
     """Validate the delivery record only after establishing the target overlap."""
     if row["attempts"] is None or row["state"] is None:
         return None
@@ -92,16 +113,16 @@ def _origin_progress(row, for_revival, codec):
         return None
     if not isinstance(progress, dict):
         return None
-    if "hold_reason" in progress:
-        reason = progress["hold_reason"]
+    if "hold_reason" in progress or row["held_arrival"]:
+        reason = progress.get("hold_reason")
         if row["held_notice"]:
             return progress if isinstance(reason, str) and reason.strip() else None
-        # Exhausted card preparation never committed a send. It does not
-        # invalidate the arrival that authorizes a separate summary.
         from notify_flush_errors import PRE_SEND_MAX_ATTEMPTS
-        if (not row["held_dispatch"] or row["attempts"] < PRE_SEND_MAX_ATTEMPTS
-                or reason not in ("dispatch_failed", "internal_failure")
-                or progress.get("sent") or progress.get("sending") is not None):
+        preparation_failed = (row["interactive"] and row["attempts"] >= PRE_SEND_MAX_ATTEMPTS
+                              and reason in ("dispatch_failed", "internal_failure"))
+        if (not row["held_arrival"] or not isinstance(reason, str) or not reason.strip()
+                or not (rescued or preparation_failed) or progress.get("sent")
+                or progress.get("sending") is not None or not _card_dispatch_unsent(db, row["event_id"])):
             return None
     if ("invalid_progress" in progress or (for_revival and progress.get("sending") is not None)
             or not isinstance(progress.get("sent", []), list) or type(progress.get("next", 0)) is not int
@@ -132,7 +153,8 @@ def _origin_fields():
             "CASE WHEN state IN ('pending','failed','in_flight','accepted','suppressed') THEN state END AS state,"
             "CASE WHEN typeof(attempts)='integer' AND attempts>=0 THEN attempts END AS attempts,"
             "kind='semantic_notice' AND state='failed' AND next_try IS NULL AS held_notice,"
-            "kind='new_messages' AND state='failed' AND next_try IS NULL AND route='interactive' AS held_dispatch,"
+            "kind='new_messages' AND state='failed' AND next_try IS NULL AS held_arrival,"
+            "route='interactive' AS interactive,"
             "typeof(progress)='text' AS progress_text,"
             "CASE WHEN octet_length(progress)>65536 THEN 0 ELSE CAST(progress AS BLOB) END AS progress")
 
@@ -143,7 +165,22 @@ def _arrival_row(db, project_id, event_id):
         "WHERE kind='new_messages' AND project_id=? AND event_id=?", (project_id, event_id)).fetchone()
 
 
-def _arrival_key_matches(db, project_id, event_id, ids, rescue):
+def _merged_batch(db, project_id, event_id, ids, payload):
+    """The migration backfills a snapshot key, then merge_messages can extend this batch."""
+    from notify_batch import MARKER, payload_groups
+    if (payload.get(MARKER) is not True or "source" in payload or "rescue_of" in payload
+            or not isinstance(payload.get("groups"), dict) or not payload["groups"]
+            or type(payload.get("batch_window_end")) not in (int, float)):
+        return False
+    groups = payload_groups(payload, project_id)
+    return (project_id in groups and payload["groups"] == {str(k): v for k, v in groups.items()}
+            and all(type(mid) is int for group in payload["groups"].values() for mid in group)
+            and sorted(mid for group in groups.values() for mid in group) == ids
+            and db.execute("SELECT 1 FROM notify_outbox WHERE event_id=? AND route='interactive'",
+                           (event_id,)).fetchone() is not None)
+
+
+def _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
     """Capture and rescue use durable keys. Older direct arrivals can lack one."""
     from notify_outbox_contract import new_messages_key
     keys = db.execute(
@@ -151,7 +188,7 @@ def _arrival_key_matches(db, project_id, event_id, ids, rescue):
         (new_messages_key(project_id, ids, rescue), event_id)).fetchall()
     if not keys:
         return rescue is None
-    return len(keys) == 1 and keys[0][0] == 1
+    return len(keys) == 1 and (keys[0][0] == 1 or _merged_batch(db, project_id, event_id, ids, payload))
 
 
 def _arrival_identity(db, project_id, event_id, targets, payload=None):
@@ -165,7 +202,7 @@ def _arrival_identity(db, project_id, event_id, targets, payload=None):
     rescue = payload.get("rescue_of")
     if "rescue_of" in payload and (not positive(rescue) or rescue >= event_id):
         return None
-    if not _arrival_key_matches(db, project_id, event_id, ids, rescue):
+    if not _arrival_key_matches(db, project_id, event_id, ids, rescue, payload):
         return None
     if rescue is None:
         return event_id
@@ -178,8 +215,12 @@ def _arrival_identity(db, project_id, event_id, targets, payload=None):
             or original.get("source") != payload.get("source")
             or payload.get("notification_free", False) is not False
             or original.get("notification_free", False) is not False
-            or not _arrival_key_matches(db, project_id, rescue, ids, None)):
+            or not _arrival_key_matches(db, project_id, rescue, ids, None, original)):
         return None
+    if parent["held_arrival"]:
+        from semantic_intake_hold import _codec
+        if _origin_progress(db, parent, False, _codec(db), rescued=True) is None:
+            return None
     return rescue
 
 
@@ -247,7 +288,7 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
             return None
         if want.isdisjoint(ids):
             continue
-        progress = _origin_progress(row, for_revival, codec)
+        progress = _origin_progress(db, row, for_revival, codec)
         event_id = payload.get("src_event_id")
         if progress is None or not positive(event_id):
             return None
@@ -272,13 +313,34 @@ def _unavailable_pairs(db, project_id, want, codec, *, for_revival=False, held_o
     return unavailable
 
 
-def delivery_hold_clear(db, project_id, event_id, targets):
+def _active_rescue(db, project_id, event_id, payload, targets, codec, degraded):
+    """A pending notice keeps its original receipt when only its arrival was rescued."""
+    from notify_outbox_contract import new_messages_key
+    key = new_messages_key(project_id, _arrival_ids(payload), event_id)
+    found = db.execute("SELECT event_id FROM notification_outbox_idempotency WHERE dedupe_key=?", (key,)).fetchone()
+    if found is None:
+        return False
+    rescue = _arrival_row(db, project_id, found[0])
+    if (rescue is None or rescue["state"] == "suppressed" or rescue["held_arrival"]
+            or _origin_progress(db, rescue, False, codec) is None
+            or _arrival_identity(db, project_id, found[0], targets, _origin_payload(rescue)) != event_id):
+        return False
+    if degraded:
+        from semantic_send_gate import DeferredSend, FreezeSend, StaleSend, _degraded_source_gate
+        try:
+            _degraded_source_gate(rescue, False)
+        except (DeferredSend, FreezeSend, StaleSend):
+            return False
+    return True
+
+
+def delivery_hold_clear(db, project_id, event_id, targets, *, degraded=False):
     """A batch must remain intact. A single held target blocks the whole notice."""
     from semantic_intake_hold import _codec
     try:
         codec = _codec(db)
         row = _arrival_row(db, project_id, event_id)
-        if row is None or row["state"] == "suppressed" or _origin_progress(row, False, codec) is None:
+        if row is None or row["state"] == "suppressed":
             return False
         payload = _origin_payload(row)
         if payload is None:
@@ -286,6 +348,10 @@ def delivery_hold_clear(db, project_id, event_id, targets):
         identity = _arrival_identity(db, project_id, event_id, targets, payload)
         if identity is None:
             return False
+        if _origin_progress(db, row, False, codec) is None:
+            if (identity != event_id or not row["held_arrival"]
+                    or not _active_rescue(db, project_id, event_id, payload, targets, codec, degraded)):
+                return False
         blocked = _unavailable_pairs(db, project_id, set(targets), codec, held_only=True)
     except sqlite3.OperationalError as error:
         if unreadable_text(error):
@@ -332,7 +398,7 @@ def _unconsumed_arrival(db, project_id, message_ids, for_revival, recorded_origi
         covered = want.intersection(ids)
         if not covered:
             continue
-        if not positive(r["event_id"]) or _origin_progress(r, for_revival, codec) is None:
+        if not positive(r["event_id"]) or _origin_progress(db, r, for_revival, codec) is None:
             return None
         if for_revival:
             source = payload.get("source")
@@ -437,7 +503,7 @@ def emit_degraded(ledger, scfg: dict) -> int:
                 current_ids = set(current_ids) - initial_history_ids(ledger.db, pid, current_ids)
                 member_ids = {m["message_id"] for m in current_bundle["members"]}
                 if (set(arrivals) != current_ids.intersection(member_ids)
-                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals)
+                        or not delivery_hold_clear(ledger.db, pid, ev["event_id"], arrivals, degraded=True)
                         or _degraded_summaries_ready(ledger.db, pid, current_bundle, arrivals, scfg)):
                     continue
                 from inference_version import CURRENT_VERSION, VERSION_KEY
