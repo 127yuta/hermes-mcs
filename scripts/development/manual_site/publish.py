@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -19,8 +18,12 @@ sys.path.insert(0, str(ROOT / "mcs"))
 import _mcs_path  # noqa: E402,F401 — shared flat import roots in the trusted checkout
 from adapters.sdc.release_auto_contract import parse_document  # noqa: E402
 from mcs_util import strict_json as load  # noqa: E402
-import owned_process  # noqa: E402
-from update_policy import version_key  # noqa: E402
+from scripts.development.careboard_demo.cloudflare import cf_cli  # noqa: E402
+sys.path.insert(0, str(ROOT / "ci"))
+try:
+    from published_release import Unverified, site_release, site_version
+finally:
+    sys.path.pop(0)
 
 PUBLISHER = ".github/workflows/release-publish.yml"
 WORKER = "machisoi-manual"
@@ -29,18 +32,29 @@ HOST = f"{WORKER}.{SUBDOMAIN}.workers.dev"
 DEMO = "scripts/development/careboard_demo/cloudflare/site.json"
 GUIDES = "EASY_SETUP LOCAL_CHAT SETTINGS COLLECTION_DIAGNOSTICS BACKUP"
 CHAPTERS = "practice prepare install access today chat patients handoff visits map prescriptions reports settings maintenance help"
-SCREENS = "chat checks drug-search facilities history message patient patients prescription search source timeline today-phone today visit-record visits"
+SCREENS = load((HERE / "screens.json").read_bytes())
+if not SCREENS or not all(re.fullmatch("[a-z][a-z0-9-]*", name) for name in SCREENS):
+    raise ValueError("invalid screen name")
 SOURCES = {
     "CHANGELOG.md", DEMO,
     *(f"docs/guides/{name}.md" for name in GUIDES.split()),
     *(f"docs/guides/manual/{name}.md" for name in CHAPTERS.split()),
-    *(f"docs/screenshots/careboard/{name}.png" for name in SCREENS.split()),
+    *(f"docs/screenshots/careboard/{name}.png" for name in SCREENS),
 }
+# Only the reviewed catalog in the trusted generator can add paths to the distribution.
+PAST = [entry["tag"] for entry in load((HERE / "editions.json").read_bytes())]
+if not PAST or PAST != sorted(set(PAST), key=site_version):
+    raise ValueError("invalid manual editions")
+ARTWORK = {entry["file"] for entry in load((HERE / "artwork.json").read_bytes())}
+if not all(re.fullmatch(r"[0-9a-f]{64}\.(?:png|svg)", name) for name in ARTWORK):
+    raise ValueError("invalid manual artwork")
 SITE_FILES = {
     "index.html", "404.html", "_headers", "main.js", "styles.css", "index-data.js", "mark.svg", "version.json",
     "setup/index.html", "prompt.js",
-    *(f"{name}/index.html" for name in (*CHAPTERS.split(), "screens", "updates", "references")),
-    *(f"images/{name}.png" for name in SCREENS.split()),
+    *(f"{name}/index.html" for name in (*CHAPTERS.split(), "screens", "archive", "updates", "references")),
+    *(f"{folder}/{tag}/index.html" for tag in PAST for folder in ("archive", "updates")),
+    *(f"images/{name}.png" for name in SCREENS),
+    *(f"archive/images/{name}" for name in ARTWORK),
 }
 SHA = re.compile(r"[a-f0-9]{40}")
 UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -157,54 +171,24 @@ def identify(env, api, now):
 
 
 def version(tag):
-    key = version_key(tag)
-    require(key and key[3] and max(key[:3]) <= 2**31 - 1
-            and tag == "v" + ".".join(map(str, key[:3])), "noncanonical version")
-    return key
+    try:
+        return site_version(tag)
+    except Unverified as exc:
+        raise Refused(str(exc)) from None
+
+
+def resolve_public_release(api, expected=None):
+    """Only automated updates bind the selected release to a verified registration."""
+    try:
+        return site_release(api, expected)
+    except Unverified as exc:
+        raise Refused(str(exc)) from None
 
 
 def confirm_release(api, expected):
-    """Follow update_discovery's order. The publisher explicitly sets make_latest=false."""
-    candidate = (version(expected["tag"]), expected["tag"])
-    tags = {}
-    page = 1
-    while True:
-        rows = api(f"tags?per_page=100&page={page}")
-        require(isinstance(rows, list) and len(rows) <= 100, "invalid tag page")
-        for row in rows:
-            name = row["name"]
-            require(isinstance(name, str) and name and name not in tags and SHA.fullmatch(row["commit"]["sha"]),
-                    "unstable tag list")
-            tags[name] = row["commit"]["sha"]
-        if len(rows) < 100:
-            break
-        page += 1
-    ordered = sorted(((key, name) for name in tags if (key := version_key(name)) and key[3]), reverse=True)[:10]
-    require(candidate in ordered, "registered tag missing from the first ten stable tags")
-    for _, name in ordered[:ordered.index(candidate) + 1]:
-        release = api(f"releases/tags/{name}", allow_missing=True)
-        if release is None:
-            continue
-        require(release["tag_name"] == name and type(release["draft"]) is bool
-                and type(release["prerelease"]) is bool, "unconfirmed release")
-        if release["draft"] or release["prerelease"]:
-            continue
-        # A higher public release without matching evidence must block this run, never fall back.
-        require(name == expected["tag"] and _positive(release["id"]) and release["id"] == expected["release_id"]
-                and release["immutable"] is True, "different or unverified public release")
-        ref = api(f"git/ref/tags/{name}")
-        target = ref["object"]
-        oid = target["sha"]
-        require(ref["ref"] == f"refs/tags/{name}" and SHA.fullmatch(oid) and oid == expected["tag_object"],
-                "wrong tag reference")
-        if target["type"] == "tag":
-            annotated = api(f"git/tags/{oid}")
-            require(annotated["tag"] == name and annotated["sha"] == oid, "wrong tag object")
-            target = annotated["object"]
-        require(target["type"] == "commit" and tags[name] == target["sha"] == expected["commit"],
-                "wrong tag commit")
-        return
-    raise Refused("registered tag is not publicly released")
+    """Every automated update requires a verified registration and an immutable public release."""
+    _, release = resolve_public_release(api, expected)
+    require(release.get("immutable") is True, "different or unverified public release")
 
 
 def verify_record(raw, publisher):
@@ -307,13 +291,8 @@ def prepare(work, publisher, generator):
 
 
 def config():
-    expected = {
-        "name": WORKER, "compatibility_date": "2026-12-07", "workers_dev": True, "preview_urls": False,
-        "observability": {"enabled": False}, "send_metrics": False,
-        "assets": {"directory": "./site", "html_handling": "auto-trailing-slash", "not_found_handling": "404-page"},
-    }
-    raw = (HERE / "wrangler.jsonc").read_bytes()
-    require(encode(load(raw)) == encode(expected), "unexpected manual Worker configuration")
+    raw = (HERE / cf_cli.CONFIG).read_bytes()
+    require(raw == cf_cli.config(WORKER, "404-page"), "unexpected manual Worker configuration")
     return raw
 
 
@@ -345,7 +324,7 @@ def subdomain(path):
 
 
 def only_version_missing(reply):
-    """Wrangler records only the first error code. Require the single error in the original response."""
+    """Require the single error and Retry-After semantics of the original HTTP response."""
     if not (isinstance(reply, dict) and reply.keys() <= {"success", "errors", "result", "messages"}
             and reply.get("success") is False and reply.get("result") is None and reply.get("messages", []) == []):
         return False
@@ -375,44 +354,12 @@ def uploaded_version(script, version_id):
     raise Refused("new Worker version unavailable")
 
 
-def wrangler_record(log, kind):
-    entries = [load(line) for line in log.read_bytes().splitlines() if line.strip()]
-    require(all(isinstance(entry, dict) for entry in entries), "invalid Wrangler output")
-    if entries and entries[0].get("type") == "wrangler-session":
-        entries = entries[1:]
-    require(len(entries) == 1, "missing or ambiguous Wrangler result")
-    entry = entries[0]
-    require(entry.get("type") == kind and type(entry.get("version")) is int and entry["version"] == 1
-            and entry.get("worker_name") == WORKER and "preview_url" not in entry and "preview_alias_url" not in entry,
-            "unconfirmed manual Worker target")
-    return entry
-
-
-def wrangler(stage, *args):
-    """Reuse the locked CLI only. Never use the demo's config, source tree, log directory or environment."""
-    cli = (ROOT / DEMO).parent
-    package = cli / "node_modules/wrangler"
-    pinned = load((cli / "package-lock.json").read_bytes())["packages"]["node_modules/wrangler"]["version"]
-    require(load((package / "package.json").read_bytes())["version"] == pinned, "wrong Wrangler version")
-    with tempfile.TemporaryDirectory(dir=stage.parent) as private:
-        log = Path(private, "wrangler.ndjson")
-        env = {key: os.environ[key] for key in ("PATH", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN")}
-        env.update(HOME=private, WRANGLER_OUTPUT_FILE_PATH=str(log), WRANGLER_SEND_METRICS="false",
-                   WRANGLER_LOG_PATH=str(Path(private, "logs")), WRANGLER_HIDE_BANNER="true")
-        command = ["node", str(package / "bin/wrangler.js"), *args, "--config", str(stage / "wrangler.jsonc")]
-        result = owned_process.run_owned(command, 300, env, stdin=subprocess.DEVNULL, cwd=stage)
-        result.check_returncode()
-        if "--json" in args:
-            return load(result.stdout)
-        if args[:2] == ("versions", "upload"):
-            entry = wrangler_record(log, "version-upload")
-            version_id = entry.get("version_id")
-            require(entry.get("worker_name_overridden") is False and isinstance(version_id, str)
-                    and UUID.fullmatch(version_id), "unconfirmed version upload")
-            return version_id
-        if args[:2] == ("versions", "deploy"):
-            # The CLI serializes its traffic Map as {}. Confirm 100% through live() after the switch.
-            wrangler_record(log, "version-deploy")
+def cf(stage, action, *args):
+    """Pin this job to the manual. Cloudflare writes use only the shared CLI."""
+    require((stage / cf_cli.CONFIG).read_bytes() == config(), "different manual configuration")
+    reply = cf_cli.run(stage, action, *args)
+    require(reply.code == 0, "unconfirmed Cloudflare CLI result")
+    return reply.data
 
 
 def check_worker_version(details, version_id, expected):
@@ -421,11 +368,11 @@ def check_worker_version(details, version_id, expected):
 
 
 def live(stage, expected):
-    versions = wrangler(stage, "deployments", "status", "--json")["versions"]
+    versions = cf(stage, "status")["versions"]
     require(len(versions) == 1 and versions[0]["percentage"] == 100, "missing or split deployment")
     active = versions[0]["version_id"]
     require(UUID.fullmatch(active), "invalid Worker version")
-    check_worker_version(wrangler(stage, "versions", "view", active, "--json"), active, expected)
+    check_worker_version(cf(stage, "version", active), active, expected)
     return active
 
 
@@ -439,7 +386,7 @@ def deploy(stage, plan, digest):
     require(re.fullmatch("[0-9a-f]{32}", account), "missing manual account")
     workers = f"/client/v4/accounts/{account}/workers"
     script = f"{workers}/scripts/{WORKER}"
-    settings = stage / "wrangler.jsonc"
+    settings = stage / cf_cli.CONFIG
     with settings.open("xb") as output:
         output.write(config())
 
@@ -458,12 +405,12 @@ def deploy(stage, plan, digest):
 
     before = recheck()
     print(f"Previous manual version {before}", flush=True)
-    uploaded = wrangler(stage, "versions", "upload", "--tag", marker(candidate), "--message", release["tag"])
+    uploaded = cf(stage, "upload", marker(candidate), release["tag"])
     require(uploaded != before, "upload did not produce a new version")
     check_worker_version(uploaded_version(script, uploaded), uploaded, candidate)
     require(recheck() == before, "deployment changed during upload")
     print(f"Switching to manual version {uploaded}", flush=True)
-    wrangler(stage, "versions", "deploy", f"{uploaded}@100", "-y", "--message", release["tag"])
+    cf(stage, "switch", uploaded)
     require(live(stage, candidate) == uploaded, "switch not confirmed")
     # Propagation can take time. Repeat only the public read, never the write.
     for delay in (0, 5, 15, 30, 60):

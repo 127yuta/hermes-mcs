@@ -5,11 +5,17 @@ const STAFF_FORM = [
   ["tailscale_login", "Tailscale のログイン名"], ["admin", "管理者（職員の登録・変更ができる）", "checkbox", false],
   ["active", "在籍（外すと退職扱い）", "checkbox", true]];
 
+// Native selects can truncate the end of a long option even after the menu is opened.
+function operatorLabel(person) {
+  return hasSameStaffName(person) ? `職員ID ${person.staff_id}　${person.name}` : person.name;
+}
 function installStaff(rows) {
   hc.staff = rows;
   const select = $("hc-actor"); select.replaceChildren(el("option", "操作者を選択"));
   select.firstChild.value = "";
-  for (const person of hc.staff.filter(s => s.active)) {const option = el("option", staffOptionLabel(person)); option.value = String(person.staff_id); select.append(option);}
+  for (const person of hc.staff.filter(s => s.active)) {
+    select.append(el("option", operatorLabel(person), "", {value: String(person.staff_id)}));
+  }
   if (hc.actor && hc.staff.some(s => s.staff_id === hc.actor && s.active)) select.value = String(hc.actor); else hc.actor = null;
   if (hc.resident) {
     // On the tailnet the signed-in staff member is verified by the server; the choice is shown, not made.

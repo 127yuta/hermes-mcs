@@ -21,7 +21,7 @@ MCS の医療・介護チャットを収集・解析するローカルシステ�
 ## 絶対ルール
 
 - 外部操作はユーザーが明示した範囲に限る。この文書だけでは承認にならない。worktree の作成・読取り・ローカルの検証は確認なしで進めてよい。
-  版の実装を依頼されたら、その `release/<版>` の作成・そこへの合流・同ブランチの push・最後の通常 PR 1本の作成まで進めてよい。ローカル限定や commit・push・PR の禁止を優先する。
+  版の実装を依頼されたら、その `release/<版>` の作成、独立レビューと静的検査を通した変更の合流、静的検査後の push、最後の main 向け通常 PR 1本の作成まで進めてよい（所有者 2026-12-26）。ローカル限定や commit・push・PR の禁止を優先する。
   main へのマージ・自動マージの予約・tag・Release 公開・配備・常駐サービスの再起動・本番や実データの変更・force push は別に承認を得る。
 - 収集・解析コアは標準ライブラリのみ。新しい外部依存を足さない。例外の正確な許可リストは `ci/gates.py` が正本として
   持ち機械的に強制する（stdlib_only）。許可を通常の adapter へ広げない。Hermes モードでは Slack/Discord の独自 Bot・認証情報・REST 接続を作らない（no_direct_platform_api・plugin_sandbox）。
@@ -68,8 +68,8 @@ bash scripts/check.sh  # 本番から隔離した環境専用。静的検査と 
   ```bash
   # 新規作成の例。version に対象の版、name にグループ名を設定してから実行する
   git fetch origin
-  git worktree add --no-track -b "release/$version" ~/.mcs-wt/release-"$version" origin/main
-  git worktree add -b "group/$name" ~/.mcs-wt/group-"$name" "release/$version"
+  git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
+  git worktree add -b "group/${name:?}" "$HOME/.mcs-wt/group-$name" "release/${version:?}"
   # 既存ブランチに worktree がなければ git worktree add <保存先> <branch>
   # 合流済みで未コミット変更がない自分の worktree は、不要になったら git worktree remove <保存先> で片付ける
   # 手で消したフォルダの登録を整理するときは、対象を確かめてから git worktree prune を使う

@@ -1,7 +1,7 @@
-// Serve a staged site with the pinned wrangler on this machine. No account, no credentials, no upload.
-import {spawn} from "node:child_process";
+// Exercise the assets emitted by cf itself on an isolated, local Workers runtime.
+import {spawn, execFileSync} from "node:child_process";
 import {once} from "node:events";
-import {copyFileSync, existsSync, mkdtempSync, rmSync} from "node:fs";
+import {copyFileSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join, resolve} from "node:path";
 import {fileURLToPath} from "node:url";
@@ -9,28 +9,34 @@ import {fileURLToPath} from "node:url";
 const here = fileURLToPath(new URL(".", import.meta.url));
 const deadline = 60000;
 
-function program() {
-  const installed = join(here, "node_modules/wrangler/bin/wrangler.js");
-  const path = existsSync(installed) ? installed : process.env.CAREBOARD_WRANGLER;
-  if (!path) throw new Error("wrangler is not installed");
-  return resolve(path);
+async function local(site, config) {
+  const {Miniflare, Log, LogLevel} = await import("miniflare");
+  copyFileSync(config, "cloudflare.config.ts");
+  execFileSync(process.execPath, [join(here, "node_modules/cf/bin/cf"), "deploy", site, "--dry-run", "--no-provision"],
+    {stdio: ["ignore", "pipe", "pipe"], timeout: deadline});
+  const output = resolve(".cloudflare/output/v1/workers/default");
+  const {name, compatibilityDate, assets} = JSON.parse(readFileSync(join(output, "worker.config.json"), "utf8"));
+  // Miniflare 5 requires a module even for assets-only projects. It has no handler or route.
+  const manifest = {mainModule: "empty.mjs", modules: {"empty.mjs": {type: "esm", contents: "export default {};"}}};
+  const server = new Miniflare({host: "127.0.0.1", port: 0, cf: false, log: new Log(LogLevel.WARN),
+    workers: [{config: {name, compatibilityDate, manifest,
+      assets: {...assets, directory: join(output, "assets"), hasUserWorker: false}}}]});
+  process.once("SIGTERM", () => server.dispose().then(() => process.exit(0)));
+  console.log("Ready on", (await server.ready).origin);
 }
 
-export async function serve(site) {
-  const wrangler = program();
-  const home = mkdtempSync(join(tmpdir(), "careboard-wrangler-"));
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  await local(process.argv[2], process.argv[3]);
+}
+
+export async function serve(site, config = join(here, "cloudflare.config.ts")) {
+  const home = mkdtempSync(join(tmpdir(), "careboard-cf-"));
   const cleanup = () => rmSync(home, {recursive: true, force: true});
   let child;
   try {
-    // wrangler writes its state beside its configuration, so give it a private copy.
-    const config = join(home, "wrangler.jsonc");
-    copyFileSync(join(here, "wrangler.jsonc"), config);
-    // Never pass credentials on. Only this short list reaches the child process.
-    const env = {PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir(), CI: "1", WRANGLER_SEND_METRICS: "false",
-      WRANGLER_HIDE_BANNER: "true", CLOUDFLARE_CF_FETCH_ENABLED: "false"};
-    child = spawn(process.execPath, [wrangler, "dev", "--config", config, "--assets", resolve(site),
-      "--ip", "127.0.0.1", "--port", "0", "--inspector-port", "0", "--show-interactive-dev-session=false"],
-    {cwd: home, env, detached: true, stdio: ["ignore", "pipe", "pipe"]});
+    const env = {PATH: process.env.PATH, HOME: home, TMPDIR: tmpdir(), CI: "true", CF_SEND_TELEMETRY: "false"};
+    child = spawn(process.execPath, [fileURLToPath(import.meta.url), resolve(site), resolve(config)],
+      {cwd: home, env, detached: true, stdio: ["ignore", "pipe", "pipe"]});
   } catch (error) {
     cleanup();
     throw error;
@@ -66,7 +72,7 @@ export async function serve(site) {
   let log = "", timer;
   try {
     const url = await new Promise((done, fail) => {
-      timer = setTimeout(() => fail(new Error("wrangler dev did not start in time")), deadline);
+      timer = setTimeout(() => fail(new Error("Local Workers runtime did not start in time")), deadline);
       const read = chunk => {
         log += chunk;
         const ready = /Ready on (http:\/\/127\.0\.0\.1:\d+)/.exec(log);
@@ -75,10 +81,10 @@ export async function serve(site) {
       child.stdout.on("data", read);
       child.stderr.on("data", read);
       child.once("error", fail);
-      child.once("exit", code => fail(new Error(`wrangler dev stopped (${code})`)));
+      child.once("exit", code => fail(new Error(`Local Workers runtime stopped (${code})`)));
     });
-    // wrangler only warns about a bad rule and then serves without it.
-    if (/invalid header rule/i.test(log)) throw new Error("wrangler rejected a header rule");
+    // Miniflare only warns about a bad rule and then serves without it.
+    if (/invalid header rule/i.test(log)) throw new Error("Miniflare rejected a header rule");
     return {url, stop};
   } catch (error) {
     await stop();

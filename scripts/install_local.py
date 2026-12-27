@@ -120,12 +120,12 @@ def _roots(path):
 
 
 def _origin(path):
-    """The fetch remote, without the optional endings of one and the same URL and
-    under the current name of the GitHub account, which was renamed on 2026-12-24."""
+    """Compare shallow clones across the project's GitHub rename and HTTPS/SSH forms."""
     url = _git(path, "remote", "get-url", "origin", check=False).rstrip("/")
     url = url[:-4] if url.endswith(".git") else url
-    return re.sub(r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)yusuketakuma/",
-                  r"\g<1>127yuta/", url)
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+                         r"(?:yusuketakuma|127yuta)/([A-Za-z0-9_.-]+)", url)
+    return f"https://github.com/127yuta/{match[1]}" if match else url
 
 
 def _same_project(source, dest):

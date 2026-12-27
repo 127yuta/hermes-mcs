@@ -1388,7 +1388,9 @@ async function checkScreenRegistryAndHash() {
   assert.equal(byId("hc-scope-bar").parentElement, byId("hc-tools"), "the reading scope is one of the global controls");
   const globalControls = byId("hc-tools").children;
   assert.ok(globalControls.indexOf(byId("hc-modes")) < globalControls.indexOf(byId("hc-scope-bar")), "scope follows navigation");
-  assert.ok(globalControls.indexOf(byId("hc-scope-bar")) < globalControls.indexOf(byId("hc-account")), "operator and settings follow scope");
+  assert.ok(globalControls.indexOf(byId("hc-scope-bar")) < globalControls.indexOf(byId("hc-profile")), "operator and settings follow scope");
+  assert.equal(byId("hc-account").parentElement, byId("hc-profile"));
+  assert.equal(byId("hc-bar-help").nextElementSibling, byId("hc-account"), "the guide comes immediately before the operator");
   assert.equal(byId("hc-actor").closest("label").parentElement.className, "hc-account-menu", "operator choice lives in the account menu");
   run('hc.resident = true; hc.user = {staff_id: 2, name: "合成 看護師"}; hc.device = {mode: "personal"}; updateAccountMenu()');
   assert.equal(byId("hc-account-name").textContent, "合成 看護師");
@@ -1403,6 +1405,16 @@ async function checkScreenRegistryAndHash() {
   run('hc.resident = false; hc.user = null; hc.device = null; updateAccountMenu()');
   assert.equal(byId("hc-current-staff").hidden, true);
   assert.doesNotMatch(content(byId("hc-current-staff")), /合成 看護師/);
+  const previousActor = run("hc.actor");
+  const longName = "合成　訪問担当の同名職員";
+  run("hc.actor = 2");
+  sandbox.installStaff([1, 2].map(staff_id => ({staff_id, active: true, name: longName})));
+  assert.deepEqual(byId("hc-actor").options.slice(1).map(x => x.textContent),
+    [`職員ID 1　${longName}`, `職員ID 2　${longName}`], "put the distinction before a native select can ellipsize");
+  assert.equal(byId("hc-account-name").textContent, `職員ID 2　${longName}`);
+  assert.equal(run("staffLabel(2)"), `${longName}（職員ID 2）`, "other staff references retain their established label");
+  sandbox.installStaff([]);
+  run("hc").actor = previousActor;
   const disabledBefore = byId("hc-actor").disabled;
   byId("hc-actor").disabled = false;
   byId("board-expand").click();

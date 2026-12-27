@@ -76,6 +76,7 @@ function checkLimits(text, ceiling) {
   assert.match(text, /完了・未完了・未確認.*再開/);
   if (ceiling === "install") {
     assert.match(text, /既存環境.*複製・上書き・更新・再開はしないでください。/);
+    assert.match(text, /新規取得の承認があれば、職場の指定と正式公開を確認し、マニュアルの対象版のタグを指定/);
     assert.match(text, /マニュアルの例でソフトを取得.*タグがない場合や、職場の指定またはマニュアルと版が違う場合は止めてください。/);
     assert.match(text, /一時フォルダ.*LOCAL_AGENT_INSTALL\.md.*事前確認から導入まで/);
     assert.match(text, /設定保存.*MCSログイン.*薬局共有アカウントの登録.*初回収集.*別々に確認/);
@@ -146,6 +147,10 @@ test("120 answer sets produce 31 distinct prompts, only 8 new installs and 1 res
       covered.add(answers);
       const text = composePrompt(Object.freeze(answers));
       assert.equal(classic(answers), text);
+      const tagged = composePrompt(answers, "v3.2.1");
+      assert.equal(classic(answers, "v3.2.1"), tagged);
+      assert.equal(tagged.includes("v3.2.1"), ceiling === "install");
+      assert.equal(tagged.replace("（v3.2.1）", ""), text);
       checkReferences(text, "prompt");
       assert.match(text.split("\n")[0], lead);
       checkLimits(text, ceiling);
@@ -198,6 +203,19 @@ test("the example is never an implicit fallback and unused answers are not read"
     composePrompt(minimal));
 });
 
+test("new installations use the release tag even after the default branch has moved", () => {
+  const read = file => readFileSync(new URL("../../../" + file, import.meta.url), "utf8");
+  const version = /^## \[(\d+\.\d+\.\d+)\]/m.exec(read("CHANGELOG.md"))[1];
+  const expected = "git clone --branch v" + version + " https://github.com/127yuta/hermes-mcs.git";
+  for (const file of ["README.md", "docs/guides/EASY_SETUP.md", "docs/guides/manual/install.md",
+    "docs/guides/INSTALLATION.md", "docs/guides/SETUP_AGENT.md"]) {
+    const guide = read(file);
+    const copies = guide.match(/git clone [^\n]*?https:\/\/github\.com\/127yuta\/hermes-mcs\.git/g);
+    assert.deepEqual(copies, Array(file.endsWith("/INSTALLATION.md") ? 2 : 1).fill(expected), file);
+    assert.ok(guide.includes("git tag --list --points-at HEAD"), file);
+  }
+});
+
 test("the trusted guides and runtime still document the same choices, version and authorization boundaries", () => {
   /** @type {Array<[string, ...RegExp[]]>} */
   const sources = [
@@ -211,7 +229,7 @@ test("the trusted guides and runtime still document the same choices, version an
     ["docs/guides/LOCAL_CHAT.md", /パスキーと共用PCを使えるのは、.*直接接続です。/, /転送方式.*登録リンク.*本人専用の端末で開いてください。/],
     ["docs/guides/UPGRADE_AGENT.md", /移行先.*版/, /applying.*null/, /保留.*削除/],
     ["docs/guides/manual/install.md",
-      /職場で案内された配布元とバージョン.*バージョンを指定せずに取得.*既定のブランチから取得してよい場合だけ使います。/,
+      /職場で案内された配布元とバージョン.*正式に公開.*タグ .* を指定して取得.*職場の指定が違う場合は、その版のマニュアルを使います。/,
       /取得したバージョンを示すタグ.*職場の指定とマニュアルのバージョンに合っているか確かめてください。一致しない場合やタグが表示されない場合は、ここで止めます。/,
       /git tag --list --points-at HEAD/, /--mode standalone --without-tailscale --preflight/,
       /専用Chromeを開く前に、薬局共有のMCSアカウントと施設を照合します。.*収集対象全体で投稿・返信・添付の保存と自動既読化が許可されているか、もう一度確認してください。/,

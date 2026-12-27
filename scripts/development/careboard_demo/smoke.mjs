@@ -19,9 +19,9 @@ function options() {
   const {url, server, browser, measure} = values;
   assert(["chrome", "webkit"].includes(browser), "--browser must be chrome or webkit");
   assert(positionals.length === 1 || (url && !positionals.length), "expected one SITE, or --url");
-  assert(!server || ["intercept", "node", "wrangler"].includes(server), "--server must be intercept, node or wrangler");
+  assert(!server || ["intercept", "node", "cf"].includes(server), "--server must be intercept, node or cf");
   assert(!url || !(server || values["base-path"]), "--url cannot be combined with --server or --base-path");
-  assert(server !== "wrangler" || siteBase(values["base-path"]) === "/", "wrangler serves only /");
+  assert(server !== "cf" || siteBase(values["base-path"]) === "/", "cf serves only /");
   assert(measure ? browser === "chrome" && !server && !url
     : !["trials", "keep-profile", "next-day"].some(key => values[key]), "measurement options need --measure FILE, Chrome and SITE");
   return {...values, site: positionals[0]};
@@ -38,7 +38,7 @@ async function transport({site: path, server = "intercept", url, "base-path": ba
     const {home, close} = await startServer(site, {basePath});
     return {home, site, stop: close};
   }
-  if (server === "wrangler") {
+  if (server === "cf") {
     const {url: home, stop} = await (await import("./cloudflare/local.mjs")).serve(path);
     return {home, site, stop};
   }

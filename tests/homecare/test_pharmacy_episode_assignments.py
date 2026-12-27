@@ -22,7 +22,7 @@ class EpisodeAssignments(unittest.TestCase):
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys=ON")
-        homecare_store._migrate(db, registry.modules)
+        homecare_store._migrate(db, homecare_store._migration_plan(registry.modules))
         return db
 
     def setUp(self):

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="680" height="734" viewBox="0 0 680 734" font-family="Menlo, Consolas, monospace" font-weight="400" role="img" aria-labelledby="status-title status-desc">
+  <title id="status-title">取込状況と元投稿（合成の出力例）</title>
+  <desc id="status-desc">取込処理は完了していますが、返信の取得が終わっていない元投稿が2件あり、欠落がないかは未確認です。元投稿は新しい順に表示します。</desc>
+  <rect width="680" height="734" rx="8" fill="#16202A"/>
+  <text x="24" y="35" font-size="20" fill="#E3EAF0" font-weight="600">取込状況と元投稿</text>
+  <text x="656" y="34" font-size="15" fill="#B6C6D4" text-anchor="end">合成データの抜粋</text>
+  <rect y="54" width="680" height="47" fill="#213746"/>
+  <text x="24" y="83" font-size="16" fill="#B5F3D9"><tspan fill="#B6C6D4">$ </tspan>"$PY" mcs/views/mcs_view.py status --project 123</text>
+  <text x="24" y="130" font-size="15" fill="#B6C6D4">items[0]</text>
+  <g aria-label="items[0]" xml:space="preserve">
+  <text x="24" y="157" font-size="16" fill="#E3EAF0">{</text>
+  <text x="43.2" y="180" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"project_id"</tspan>: <tspan fill="#F8D8A0">123</tspan>,</text>
+  <text x="43.2" y="203" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"fetch_state"</tspan>: <tspan fill="#F8D8A0">"complete"</tspan>,</text>
+  <text x="43.2" y="226" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"last_successful_unread_fetch"</tspan>: <tspan fill="#F8D8A0">1790900100</tspan>,</text>
+  <text x="43.2" y="249" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"incomplete_reply_roots"</tspan>: <tspan fill="#F8D8A0">2</tspan>,</text>
+  <text x="43.2" y="272" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"history_record"</tspan>: <tspan fill="#F8D8A0">"cutoff_recorded"</tspan>,</text>
+  <text x="43.2" y="295" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"gapless_verified"</tspan>: <tspan fill="#F8D8A0">false</tspan>,</text>
+  <text x="43.2" y="318" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"exact_missing_ranges"</tspan>: <tspan fill="#F8D8A0">null</tspan>,</text>
+  <text x="43.2" y="341" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"attachment_states"</tspan>: [{<tspan fill="#9FCFF6">"state"</tspan>: <tspan fill="#F8D8A0">"pending"</tspan>, <tspan fill="#9FCFF6">"count"</tspan>: <tspan fill="#F8D8A0">1</tspan>}]</text>
+  <text x="24" y="364" font-size="16" fill="#E3EAF0">}</text>
+  </g>
+  <rect y="394" width="680" height="47" fill="#213746"/>
+  <text x="24" y="423" font-size="16" fill="#B5F3D9"><tspan fill="#B6C6D4">$ </tspan>"$PY" mcs/views/mcs_view.py timeline --project 123 --limit 3</text>
+  <text x="24" y="470" font-size="15" fill="#B6C6D4">items</text>
+  <g aria-label="items" xml:space="preserve">
+  <text x="24" y="497" font-size="16" fill="#E3EAF0">[</text>
+  <text x="43.2" y="520" font-size="16" fill="#E3EAF0">{ <tspan fill="#9FCFF6">"message_id"</tspan>: <tspan fill="#F8D8A0">9021</tspan>,</text>
+  <text x="62.4" y="543" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"posted_at"</tspan>: <tspan fill="#F8D8A0">"2026-10-02T09:12:00+09:00"</tspan>,</text>
+  <text x="62.4" y="566" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"sender_name"</tspan>: <tspan fill="#F8D8A0">"架空 太郎"</tspan>,</text>
+  <text x="62.4" y="589" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"body_text"</tspan>: <tspan fill="#F8D8A0">"本日の訪問日程を確認しました。"</tspan> },</text>
+  <text x="43.2" y="612" font-size="16" fill="#E3EAF0">{ <tspan fill="#9FCFF6">"message_id"</tspan>: <tspan fill="#F8D8A0">9014</tspan>,</text>
+  <text x="62.4" y="635" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"posted_at"</tspan>: <tspan fill="#F8D8A0">"2026-10-01T17:40:00+09:00"</tspan>,</text>
+  <text x="62.4" y="658" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"sender_name"</tspan>: <tspan fill="#F8D8A0">"架空 太郎"</tspan>,</text>
+  <text x="62.4" y="681" font-size="16" fill="#E3EAF0"><tspan fill="#9FCFF6">"body_text"</tspan>: <tspan fill="#F8D8A0">"訪問時に確認します。"</tspan> }</text>
+  <text x="24" y="704" font-size="16" fill="#E3EAF0">]</text>
+  </g>
+</svg>

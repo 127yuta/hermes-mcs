@@ -832,13 +832,18 @@ function installQuickCreate() {
   if (controls.dataset.bound) return;
   controls.dataset.bound = "1";
   let afterChoice = null;
-  function begin(button, compose) {
-    const start = () => compose({opener: button});
+  const opener = controls.querySelector("summary");
+  function begin(compose) {
+    if (controls.hidden || hc.readOnly) return;
+    controls.open = false;
+    const start = () => {
+      opener.focus({preventScroll: true});
+      compose({opener});
+    };
     if (notifEnabled()) return start();
-    if (hc.actor || hc.resident || hc.readOnly || controls.hidden) return;
+    if (hc.actor || hc.resident) return;
     afterChoice = () => {
       account.open = false;
-      button.focus({preventScroll: true});
       start();
     };
     chooseOperator();
@@ -849,9 +854,8 @@ function installQuickCreate() {
     afterChoice = null;
     if (account.open && notifEnabled() && String(hc.actor) === actor.value) start?.();
   });
-  const message = $("create-message"), task = $("create-task");
-  message.onclick = () => begin(message, openQuickMessageDialog);
-  task.onclick = () => begin(task, openQuickTaskDialog);
+  $("create-message").onclick = () => begin(openQuickMessageDialog);
+  $("create-task").onclick = () => begin(openQuickTaskDialog);
 }
 
 function taskVisitLabel(visit, compact = false) {

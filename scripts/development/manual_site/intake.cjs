@@ -1,5 +1,5 @@
 // The build and the browser share this function. Read only the answers used for this purpose.
-function composePrompt(answers) {
+function composePrompt(answers, releaseTag = null) {
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
     throw new TypeError("回答が必要です");
   }
@@ -68,9 +68,11 @@ function composePrompt(answers) {
     "判別不能・依頼との不一致・記録の破損・保留があれば現状と次の候補だけを示してください。" +
     "既存の方式・設定・通知先・権限・接続と保留中の通知は維持してください。";
 
+  const manualTag = releaseTag ? "（" + releaseTag + "）" : "";
   const details = {
     new: support && "まちそいの既存環境や途中の作業があれば複製・上書き・更新・再開はしないでください。" +
-      "マニュアルの例でソフトを取得したら、タグを確認してください。タグがない場合や、職場の指定またはマニュアルと版が違う場合は止めてください。" +
+      "新規取得の承認があれば、職場の指定と正式公開を確認し、マニュアルの対象版" + manualTag + "のタグを指定してください。" +
+      "マニュアルの例でソフトを取得したら、実際のタグを確認してください。タグがない場合や、職場の指定またはマニュアルと版が違う場合は止めてください。" +
       "一時フォルダからの導入は LOCAL_AGENT_INSTALL.md に従い、事前確認から導入まで「--mode " +
       mode + (access === "fixed" ? " --with-tailscale" : " --without-tailscale") + "」で統一してください。",
     resume: support
