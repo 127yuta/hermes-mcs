@@ -1,0 +1,141 @@
+"""Resolve open visit questions from the original, already authorized sources. No inferred matches."""
+import sqlite3
+
+import homecare_carryovers
+from mcs_util import payload_hash
+import pharmacy_home_observations
+import pharmacy_outcomes
+import pharmacy_state_review
+from pharmacy_usage import TIMING_WORDS
+
+METHODS = ("physical", "self", "present", "remote", "undecided")
+
+
+def _question(kind, ident, version, title, text, day, *, scope=None, physical=False, **extra):
+    # Use only stable references, never an abbreviation, display order, drug name or patient name.
+    methods = ["physical"] if physical else ["undecided"]
+    key = payload_hash([kind, ident, version, scope, methods])
+    return dict(key=key, source=kind, id=str(ident), source_version=str(version), title=title, text=text,
+                day=day or "", methods=methods, physical=physical, scope=scope, **extra)
+
+
+def _carryovers(db, patient, visit):
+    rows = homecare_carryovers.for_patient(db, patient, target_id=visit["visit_id"])
+    for row in rows:
+        if row["state"] != "open" or row["order"] == "exclude" or row["from_visit_status"] == "cancelled":
+            continue
+        last = row["marks"][-1]["mark_id"] if row["marks"] else 0
+        version = payload_hash([row["from_visit_version"], row["target_version"], last, row["version"],
+                                row["order"], row["recheck"]])
+        yield _question("carryover", row["carryover_id"], version, row["body"], row["body"],
+                        row["from_visit_date"], origin=row["from_visit_id"], actor_name=row["actor_name"],
+                        order=row["order"], order_reason=row["order_reason"], mark_version=row["version"],
+                        from_version=row["from_visit_version"],
+                        latest_mark=last, recheck=bool(row.get("recheck")))
+
+
+def _observations(db, patient, day):
+    for row in pharmacy_home_observations.history(db, patient):
+        if row["witnessed"] or row["visit_cancelled"] or row["visit_date"] > day:
+            continue
+        if row["starts_on"] and row["starts_on"] > day:
+            continue
+        when = TIMING_WORDS.get(row["timing"], "頓用" if row["timing"] == "prn" else "時点未確認")
+        for target in row["targets"] or [None]:
+            scope = {k: row[k] for k in ("place", "place_kind", "starts_on", "ends_on", "timing")}
+            scope["target"] = {key: target.get(key) for key in (
+                "digest", "prescription_id", "prescription_version", "position", "item_key", "item_version")} if target else None
+            label = "　".join(filter(None, (row["place"], when, target and target["drug_name"])))
+            yield _question("observation", row["observation_id"], row["version"], label, row["note"],
+                            row["observed_at"], scope=scope, physical=True, actor_name=row["actor_name"],
+                            origin=row["visit_id"], origin_day=row["visit_date"], stale=row["stale"],
+                            reported_by=row["source"], result=row["result"])
+
+
+def _reviews(db, patient, day, carryovers, ctx):
+    params = {"patient": patient, "planned": "previsit"}
+    if carryovers:
+        params["carryovers"] = ",".join(carryovers)
+    offset = 0
+    while True:
+        page = pharmacy_outcomes.read(db, {**params, "offset": offset}, ctx)
+        for proposal in page["items"]:
+            for event in proposal["history"]:
+                if event["stale"] or event["replaced_by"] or proposal.get("status") == "rejected":
+                    continue
+                linked = carryovers.get(str(event["carryover_id"]))
+                if linked:
+                    # The same handover, reached through a second route, is still one question.
+                    linked.setdefault("reviews", []).append({
+                        k: event[k] for k in ("inquiry_id", "outcome_id", "version", "prescription_id", "position",
+                                              "kind", "use_id", "review_on", "drug_name", "evidence")})
+                elif event["review_on"] and event["review_on"] <= day:
+                    scope = {k: event[k] for k in ("inquiry_id", "inquiry_version", "prescription_id",
+                                                   "position", "use_id", "review_on")}
+                    if event["kind"] == "use":
+                        scope["use_id"] = event["outcome_id"]
+                    yield _question("outcome", event["outcome_id"], event["version"],
+                                    event["drug_name"] or proposal["target_drug"] or "提案後の再評価",
+                                    event["evidence"], event["review_on"], scope=scope, actor_name=event["evaluator"])
+        if not page["more"]:
+            return
+        offset += len(page["items"])
+
+
+def _split_scopes(questions, carryovers):
+    """Keep independent uses/lines separate even when they reference the same handover."""
+    for row in carryovers.values():
+        groups = {}
+        for event in row.get("reviews", []):
+            use = event["outcome_id"] if event["kind"] == "use" else event["use_id"]
+            scope = (event["inquiry_id"], event["prescription_id"], event["position"], use, event["review_on"])
+            groups.setdefault(scope, []).append(event)
+        if not groups:
+            continue
+        del questions[row["key"]]
+        for scope, evidence in groups.items():
+            key = payload_hash([row["key"], scope, [(e["outcome_id"], e["version"]) for e in evidence]])
+            questions[key] = dict(row, key=key, reviews=evidence, multiple=len(groups) > 1, scope={
+                "inquiry_id": scope[0], "prescription_id": scope[1], "position": scope[2],
+                "use_id": scope[3], "review_on": scope[4]})
+
+
+def _support(data, day):
+    for group in ("conflicts", "reviews", "changes"):
+        for row in data[group]:
+            if group == "changes" and row.get("comparison") != "changed":
+                continue
+            if row.get("day") and row["day"] > day:
+                continue
+            yield _question("state", row["key"], row["version"], row["label"], row["reason"], row["day"],
+                            scope={"item": row["item"]})
+
+
+def material(db, patient, visit, ctx):
+    """A missing provider leaves a visible gap. Authorization errors still stop the entire read."""
+    missing = []
+    questions = {}
+
+    def collect(name, rows):
+        try:
+            found = list(rows)
+        except (sqlite3.OperationalError, OSError):
+            missing.append(name)
+            return
+        for row in found:
+            questions.setdefault(row["key"], row)
+
+    day = visit["visit_date"]
+    collect("carryover", _carryovers(db, patient, visit))
+    carryovers = {row["id"]: row for row in questions.values()}
+    collect("outcome", _reviews(db, patient, day, carryovers, ctx))
+    _split_scopes(questions, carryovers)
+    collect("observation", _observations(db, patient, day))
+    try:
+        support = pharmacy_state_review.summary(db, patient, ctx)
+    except (sqlite3.OperationalError, OSError):
+        support = {"status": "unavailable", "changes": [], "conflicts": [], "reviews": []}
+    if support["status"] in ("unavailable", "missing", "partial"):
+        missing.append("state")
+    collect("state", _support(support, day))
+    return questions, missing, support

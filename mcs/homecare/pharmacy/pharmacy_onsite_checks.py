@@ -1,0 +1,133 @@
+"""Visit-scoped, pharmacist-selected checking methods. Re-read every source before recording a decision."""
+import json
+import sqlite3
+import time
+
+import homecare_links
+import homecare_records as records
+import homecare_scope
+from homecare_store import Conflict, audit, transaction
+import homecare_visits
+import homecare_write_requests
+from mcs_util import payload_hash
+from pharmacy_episodes import EPISODE_KINDS
+import pharmacy_onsite_sources as sources
+from pharmacy_staff import require_pharmacist
+
+
+def _visit(db, params, ctx, *, writing=False):
+    if writing:
+        actor = ctx.staff_id
+        if type(actor) is not int or type(params.get("actor")) is not int or actor != ctx.actor or actor != params["actor"]:
+            raise ValueError("actor_required")
+    else:
+        session = ctx.actor_context or {}
+        actor = session.get("staff_id")
+        if session.get("auth_method") != "session" or type(actor) is not int:
+            raise ValueError("auth_required")
+        if records.record_id(params.get("actor")) != actor:
+            raise ValueError("actor_required")
+    require_pharmacist(db, actor, ctx.registry)
+    patient = records.record_id(params.get("patient"))
+    homecare_links.require_patient_scope(db, patient, ctx.allowed)
+    visit = homecare_visits.visit(db, records.record_id(params.get("visit")))
+    if (visit["patient_id"] != patient or visit["staff_id"] != actor or visit["status"] == "cancelled"
+            or visit["kind"] not in (*EPISODE_KINDS, "pharmacy.delivery")):
+        raise ValueError("project_not_allowed")
+    scope = homecare_scope.visit_filter(db, params.get("scope", "all"), actor=actor, day=visit["visit_date"])
+    if scope is not None and patient not in scope:
+        raise ValueError("bad_scope")
+    expected = params.get("expected_visit_version") if writing else records.record_id(params.get("version"))
+    records.require_same_version(visit, expected)
+    return {key: visit[key] for key in ("patient_id", "visit_id", "visit_date", "kind", "staff_id", "status", "version")}
+
+
+def _decisions(db, visit):
+    rows = db.execute("""
+        SELECT c.*,s.name AS actor_name FROM pharmacy_onsite_checks c JOIN staff s ON s.staff_id=c.actor
+        WHERE c.patient_id=? AND c.visit_id=? AND NOT EXISTS (
+            SELECT 1 FROM pharmacy_onsite_checks n WHERE n.visit_id=c.visit_id
+                AND n.scope_key=c.scope_key AND n.version>c.version)
+        """, (visit["patient_id"], visit["visit_id"]))
+    return {row["scope_key"]: dict(row) for row in rows}
+
+
+def _material(db, visit, ctx):
+    patient = visit["patient_id"]
+    questions, missing, support = sources.material(db, patient, visit, ctx)
+    try:
+        selected = _decisions(db, visit)
+    except sqlite3.OperationalError:
+        missing.append("methods")
+        selected = {}
+    for key, row in questions.items():
+        previous = selected.get(key)
+        row["version"] = previous["version"] if previous else 0
+        row["reason"] = "現物の場所と状態を確認するため" if row["physical"] else ""
+        if previous:
+            if previous["visit_version"] == visit["version"] and previous["actor"] == visit["staff_id"]:
+                row.update(methods=json.loads(previous["methods"]), reason=previous["reason"])
+            else:
+                row["recheck"] = True
+        row["revision"] = payload_hash([visit, row])
+    return questions, missing, support
+
+
+def read(db, params, ctx):
+    """Read a single authorized appointment. Return neither another worker's drafts nor unrelated contacts."""
+    visit = _visit(db, params, ctx)
+    questions, missing, _ = _material(db, visit, ctx)
+    return {"visit": visit, "items": list(questions.values()), "missing": missing}
+
+
+def _methods(values, field="methods"):
+    chosen = values.get(field)
+    if (not isinstance(chosen, list) or not chosen or any(key not in sources.METHODS for key in chosen)
+            or len(set(chosen)) != len(chosen) or ("undecided" in chosen and len(chosen) != 1)):
+        raise records.InvalidFields([field])
+    return [method for method in sources.METHODS if method in chosen]
+
+
+def _choice(row, values):
+    if not isinstance(values, dict) or records.unknown_fields(values, ("action", "methods", "reason")):
+        raise records.InvalidFields(["values"])
+    methods = _methods(values)
+    if values.get("action") != "plan" or row["physical"] and "physical" not in methods:
+        raise records.InvalidFields(["methods"])
+    bad = []
+    reason = records.text_field(values, bad, "reason", 200, required=bool({"physical", "present"} & set(methods)))
+    if bad:
+        raise records.InvalidFields(bad)
+    return dict(action="plan", methods=methods, reason=reason, completed=[], note="", carryover_id=None)
+
+
+def _append(db, body, ctx, visit):
+    current, missing, _ = _material(db, visit, ctx)
+    key = body.get("key")
+    row = current.get(key) if isinstance(key, str) else None
+    if not row or "methods" in missing or body.get("revision") != row["revision"]:
+        raise Conflict("version_conflict")
+    records.require_same_version(row, body.get("expected_version"))
+    decision = _choice(row, body.get("values"))
+    fields = dict(patient_id=visit["patient_id"], visit_id=visit["visit_id"], visit_version=visit["version"],
+                  actor=ctx.actor, scope_key=key, source_kind=row["source"], source_id=row["id"],
+                  source_version=row["source_version"], version=row["version"] + 1, created_at=time.time(), **decision)
+    for name in ("methods", "completed"):
+        fields[name] = json.dumps(fields[name])
+    ident = db.execute(f"INSERT INTO pharmacy_onsite_checks({','.join(fields)}) VALUES({','.join('?' * len(fields))})",
+                       tuple(fields.values())).lastrowid
+    result = dict(check_id=ident, patient_id=visit["patient_id"], visit_id=visit["visit_id"], version=fields["version"],
+                  action=fields["action"], carryover_id=fields["carryover_id"])
+    audit(db, ctx.actor, "pharmacy.onsite.save", ident, None, result)
+    return {"record": result}
+
+
+def write(db, body, op, ctx):
+    """The receipt protects retries. Scope, operator and visit are checked even on replay."""
+    if records.unknown_fields(body, ("patient", "visit", "actor", "scope", "expected_visit_version", "key",
+                                     "revision", "expected_version", "values", "request_key")):
+        raise records.InvalidFields(["values"])
+    with transaction(db):
+        visit = _visit(db, body, ctx, writing=True)
+        return homecare_write_requests.once(db, "pharmacy/" + op, body, lambda clean: _append(db, clean, ctx, visit),
+                                            staff_id=ctx.staff_id, allowed=ctx.allowed, registry=ctx.registry)

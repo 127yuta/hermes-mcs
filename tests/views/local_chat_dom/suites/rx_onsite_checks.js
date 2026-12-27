@@ -1,0 +1,56 @@
+"use strict";
+const vm = require("node:vm"), assert = require("node:assert/strict");
+const {sandbox, document, content, settle} = require("../runtime");
+const {whenPharmacy, collected} = require("../registry");
+
+async function withVisit(check) {
+  const hc = vm.runInContext("hc", sandbox), previous = {...hc}, api = sandbox.api;
+  const patient = {patient_id: 5, name: "合成 患者"};
+  const visit = {patient_id: 5, staff_id: 3, visit_id: 4, visit_date: "2026-12-01", kind: "pharmacy.home_visit",
+    status: "planned", version: 1};
+  const item = {source: "observation", day: "2026-11-05", title: "寝室の予備袋", methods: ["physical"],
+    physical: true, key: "a", version: 0, revision: "a", reason: "場所の確認"};
+  const data = {visit, items: [item, {...item, key: "b", physical: false, title: "同席できる日", methods: ["undecided"]},
+    {...item, key: "c", physical: false, title: "電話で聞く", methods: ["remote"]}], missing: ["state"]};
+  Object.assign(hc, {user: {staff_id: 3}, actor: 3, patient: 5, enabled: true, scope: "all", resident: true,
+    readOnly: false, staff: [{staff_id: 3, active: true, qualifications: ["pharmacy.pharmacist"]}],
+    meta: {write_level: "clinical_confirm"}});
+  const calls = [];
+  sandbox.api = async (route, args) => {calls.push([route, args]); return data;};
+  const node = sandbox.pharmacyOnsiteChecks(patient, visit, () => true);
+  document.body.append(node);
+  try {await settle(); await check({hc, patient, visit, node, data, calls});}
+  finally {node.remove(); sandbox.api = api; Object.assign(hc, previous);}
+}
+
+async function group() {
+  await withVisit(async ({node, calls}) => {
+    assert.equal(calls.length, 1);
+    assert.match(content(node), /支援状況を取得できません/);
+    assert.match(content(node), /現地で確認.*寝室の予備袋.*方法未定.*同席できる日.*電話・薬局で可/s);
+    assert.equal(node.querySelector("form"), null);
+    const first = node.querySelector("details");
+    first.open = true;
+    first.ontoggle();
+    assert.equal(first.querySelector("input").disabled, true);
+    assert.equal(calls.length, 1);
+  });
+}
+
+async function late() {
+  await withVisit(async ({node, data, hc, patient, visit}) => {
+    let resolve;
+    sandbox.api = () => new Promise(done => {resolve = done;});
+    const pending = node.resumeChecks();
+    hc.actor = 6;
+    node.refreshActorRead();
+    resolve(data);
+    await pending;
+    assert.equal(content(node), "");
+    assert.equal(sandbox.pharmacyOnsiteChecks(patient, visit, () => true), null);
+  });
+}
+module.exports = [
+  whenPharmacy(collected("onsite grouped questions and single scoped read", group)),
+  whenPharmacy(collected("onsite discards a reply after operator change", late)),
+];
