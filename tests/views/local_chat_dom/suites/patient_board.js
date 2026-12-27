@@ -1030,7 +1030,32 @@ async function checkLedgerTimeline() {
   assert.match(content(timeline), /合成投稿 1[\s\S]*合成投稿 2[\s\S]*合成投稿 3[\s\S]*合成投稿 4/);
   assert.equal(timeline.children.filter(n => n.className === "date-divider").length, 1);
   assert.match(content(document.activeElement), /合成投稿 2/);
-  const valid = sandbox.api;
+  const valid = sandbox.api, generation = run("state.generation");
+  // Only the local snapshot check rejects an otherwise successful response without an HTTP status.
+  run('state.generation = "synthetic-current"');
+  const mismatch = "cursor_scope_or_generation_changed";
+  for (const [code, status, changed] of [[mismatch, undefined, true], [mismatch, 409, false], ["unavailable", 503, false], ["offline", undefined, false]]) {
+    sandbox.api = async () => {throw Object.assign(new Error(), {code, status});};
+    await run('showHcPatient(1, "timeline")');
+    const failure = byId("panel-view").querySelector(".read-problem");
+    assert.match(content(failure), /MCSの投稿を読み込めませんでした/);
+    assert.equal(!!failure.querySelector("button"), !changed);
+    if (changed) {
+      assert.match(content(failure), /画面上部.*更新.*同じ患者.*MCS投稿/);
+      assert.equal(failure.firstElementChild.getAttribute("role"), "alert");
+    }
+    assert.equal(run("state.generation"), "synthetic-current");
+    assert.equal(run("hc.patient"), 1);
+  }
+  // An earlier reply can still arrive after another screen has adopted the next snapshot.
+  let rejectOld;
+  sandbox.api = () => new Promise((resolve, reject) => {rejectOld = reject;});
+  const prior = run('showHcPatient(1, "timeline")');
+  run('state.generation = "synthetic-replaced"');
+  rejectOld(Object.assign(new Error(), {code: mismatch}));
+  await prior;
+  assert.ok(byId("panel-view").querySelector(".read-problem").querySelector("button"));
+  run("state").generation = generation;
   for (const failure of ["bad_scope", "project_not_allowed", "missing"]) {
     for (const more of [true, false]) {
       sandbox.api = valid;

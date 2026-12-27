@@ -1061,6 +1061,7 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
   shell.heading(name, keep ? $("patient-meta").textContent : "患者情報", [], keep ? [strip] : [], `患者ID ${patientId}`);
   hcMain(el("p", "読込中…", "empty is-loading", {role: "status"}));
   const follow = section && (tab === "edit" || tab === "sheet") && watchActionFocus(document.activeElement, {reading: true});
+  const requested = state.generation;
   return drawPatient(patientId, tab, current, section, listed, Boolean(answer), answer).catch(error => {
     if (!current()) return;
     if (patientScopeDenied(error)) return invalidatePatient();
@@ -1068,6 +1069,12 @@ function showHcPatient(patientId, tab = defaultPatientTab(), section = "", onSho
       const retained = patientTabs(patientId, tab);
       retained.patientTurn = current;
       shell.heading(listed?.name || "患者", "患者情報", [], [retained], `患者ID ${patientId}`);
+    }
+    // Retrying just this tab would reject the same snapshot again. A server refusal or a late reply can still be retried.
+    if (tab === "timeline" && requested && requested === state.generation &&
+        error?.code === "cursor_scope_or_generation_changed" && error.status == null) {
+      hcMain(readProblem("MCSの投稿を読み込めませんでした。画面上部の丸い矢印（「更新」または「更新あり」）を押し、同じ患者の「MCS投稿」を開き直してください。"));
+      return;
     }
     const subject = tab === "timeline" ? "MCSの投稿" : "患者情報";
     hcMain(readProblem(`${subject}を読み込めませんでした。`, null,
