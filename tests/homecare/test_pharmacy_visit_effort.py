@@ -125,6 +125,7 @@ def test_schedule_read_is_batched_and_failure_does_not_hide_appointments(db):
             pharmacy_preparation.attach_preparation(db, items)
         finally:
             db.set_trace_callback(None)
+        assert sum("pharmacy_visit_episodes" in sql for sql in trace) == 1
         queries.append(len(trace))
         sizes.append(len(json.dumps(items).encode()))
         assert all(row["visit_history"]["status"] == "empty" for row in items)
@@ -136,6 +137,41 @@ def test_schedule_read_is_batched_and_failure_does_not_hide_appointments(db):
     with patch.object(effort, "reference", side_effect=sqlite3.OperationalError):
         rows = homecare_api.read(db, "schedule", {"date": DAY}, registry=kit.REGISTRY)["visits"]
     assert len(rows) == 200 and all(r["visit_history"]["status"] == "unavailable" for r in rows)
+
+
+def test_progress_of_visible_visits_survives_history_failure_and_excludes_unlisted_history(db):
+    actor, patient = kit.staff_and_patient(db)
+    other = kit.patient(db, actor)["patient_id"]
+    planned = _appointment(db, actor, patient)
+    kit.old_row(db, "pharmacy_visit_episodes", patient_id=patient, visit_id=planned["visit_id"], phase="departed",
+                departed_at=_at(DAY, "09:45"), version=7)
+    delivery = _appointment(db, actor, patient, kind="pharmacy.delivery")
+    unrelated = _appointment(db, actor, patient, kind="core.other")
+    done = _appointment(db, actor, other, status="done")
+    kit.old_row(db, "pharmacy_visit_episodes", patient_id=other, visit_id=done["visit_id"], phase="visit_finished")
+    previous = _past(db, planned, "2026-09-28", episode=(_at("2026-09-28", "11:00"), _at("2026-09-28", "11:32")))
+    visible = [planned, delivery, unrelated, done]
+    expected = kit.episodes.visit_progress(db, [v["visit_id"] for v in visible])
+    assert set(expected) == {planned["visit_id"], done["visit_id"]} and previous not in expected
+    assert expected[planned["visit_id"]]["version"] == 7
+    queries = []
+    db.set_trace_callback(queries.append)
+    try:
+        with patch.object(homecare_visits, "site_now", return_value=datetime.fromtimestamp(_at(DAY, "18:00"), JST)):
+            assert pharmacy_preparation.attach_preparation(db, visible) == expected
+    finally:
+        db.set_trace_callback(None)
+    assert sum("pharmacy_visit_episodes" in sql for sql in queries) == 1
+    assert planned["visit_history"]["count"] == 1 and planned["visit_history"]["median"] == 32
+    assert planned["visit_history"]["excluded"] == {"planned": 1}
+    assert delivery["visit_history"]["status"] == "empty"
+    assert "visit_history" not in unrelated and "visit_history" not in done
+    for stage in ("episode_rows", "reference"):
+        with patch.object(effort, stage, side_effect=sqlite3.OperationalError):
+            assert pharmacy_preparation.attach_preparation(db, visible) == expected
+        assert planned["visit_history"]["status"] == delivery["visit_history"]["status"] == "unavailable"
+        assert planned["preparation"]["stage"] == "no_record"
+    assert pharmacy_preparation.attach_preparation(db, [unrelated, done]) == {done["visit_id"]: expected[done["visit_id"]]}
 
 
 def test_first_visit_lists_work_even_when_history_unavailable(db):

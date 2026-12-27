@@ -4,6 +4,7 @@ import json
 import sqlite3
 
 from homecare_store import in_values
+import homecare_visits
 import pharmacy_dispensing as dispensing
 import pharmacy_visit_effort
 from pharmacy_episodes import EPISODE_KINDS, progress_index
@@ -99,19 +100,24 @@ def _read(db, ids, progress, episodes):
 
 def attach_preparation(db, items, *, ctx=None):
     """Read the selected day only. Unavailable evidence must not look like a missing prescription."""
-    progress, episodes = progress_index(db, [v["visit_id"] for v in items])
+    visible = [v["visit_id"] for v in items]
     rows = {v["visit_id"]: v for v in items
             if v["status"] == "planned" and v["kind"] in (*EPISODE_KINDS, "pharmacy.delivery")}
     if not rows:
-        return progress
+        return progress_index(db, visible)[0]
+    as_of = int(homecare_visits.site_now().timestamp())
+    sample = None
+    try:
+        sample = list(pharmacy_visit_effort.episode_rows(db, rows, as_of, visible=visible))
+        durations = pharmacy_visit_effort.reference(db, rows.values(), as_of=as_of, rows=sample)
+    except sqlite3.OperationalError:
+        durations = {}
+    # The narrow progress read remains available if the history query itself failed.
+    progress, episodes = progress_index(db, visible, rows=sample)
     try:
         result = _read(db, rows, progress, episodes)
     except sqlite3.OperationalError:
         result = {}
-    try:
-        durations = pharmacy_visit_effort.reference(db, rows.values())
-    except sqlite3.OperationalError:
-        durations = {}
     work = pharmacy_visit_effort.work(db, rows, ctx=ctx)
     for key, row in rows.items():
         row["visit_history"] = durations.get(key, {"status": "unavailable"})

@@ -110,7 +110,37 @@ def _summary(target, history, as_of, minimum):
     return result
 
 
-def reference(db, items, *, as_of=None, minimum=None):
+def episode_rows(db, requested, as_of, *, visible=()):
+    """Read history and any extra day-board rows together. Only historical rows enter the comparison."""
+    marks, args = in_values(requested)
+    progress_marks, extra = in_values(visible)
+    return db.execute(f"""
+        WITH bounds AS (
+          SELECT patient_id,date(min(min(visit_date),?),'-{HISTORY_DAYS} days') AS lo,max(visit_date) AS hi
+          FROM visits WHERE visit_id IN ({marks}) GROUP BY patient_id
+        ), history AS (
+          SELECT v.visit_id FROM bounds b CROSS JOIN visits v
+          ON v.patient_id=b.patient_id AND v.visit_date BETWEEN b.lo AND b.hi
+          WHERE v.kind LIKE 'pharmacy.%' AND v.{homecare_visits.CARE_KIND}
+        ), selected AS (
+          SELECT visit_id,1 AS historical FROM history
+          UNION ALL
+          SELECT visit_id,0 FROM visits WHERE visit_id IN ({progress_marks})
+              AND visit_id NOT IN (SELECT visit_id FROM history)
+        )
+        SELECT selected.historical,v.visit_id,v.patient_id,v.visit_date,v.start_time,v.version,v.kind,v.status,v.round_id,
+               v.actual_start_time,v.actual_end_time,v.actual_end_next_day,
+               e.episode_id,e.version AS episode_version,e.phase,e.departed_at,e.onsite_at,e.visit_finished_at,
+               (e.accompanying IS 'yes' OR v.kind IN ('pharmacy.physician_joint','pharmacy.emergency_joint')) AS physician,
+               EXISTS(SELECT 1 FROM visit_staff c WHERE c.visit_id=v.visit_id) AS joined,
+               EXISTS(SELECT 1 FROM patient_residencies r WHERE r.patient_id=v.patient_id
+                 AND r.started_on<=v.visit_date AND (r.ended_on IS NULL OR r.ended_on>=v.visit_date)) AS facility
+        FROM selected CROSS JOIN visits v ON v.visit_id=selected.visit_id
+        LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id""",
+        (datetime.fromtimestamp(as_of, JST).date().isoformat(), *args, *extra))
+
+
+def reference(db, items, *, as_of=None, minimum=None, rows=None):
     """Summarize in a single data read. The optional minimum is for evaluating synthetic cohorts."""
     if not items:
         return {}
@@ -118,26 +148,13 @@ def reference(db, items, *, as_of=None, minimum=None):
         as_of = homecare_visits.site_now().timestamp()
     as_of = int(as_of)
     requested = {row["visit_id"]: row for row in items}
-    marks, args = in_values(requested)
-    rows = db.execute(f"""
-        WITH bounds AS (
-          SELECT patient_id,date(min(min(visit_date),?),'-{HISTORY_DAYS} days') AS lo,max(visit_date) AS hi
-          FROM visits WHERE visit_id IN ({marks}) GROUP BY patient_id
-        )
-        SELECT v.visit_id,v.patient_id,v.visit_date,v.start_time,v.version,v.kind,v.status,v.round_id,
-               v.actual_start_time,v.actual_end_time,v.actual_end_next_day,
-               e.phase,e.onsite_at,e.visit_finished_at,
-               (e.accompanying IS 'yes' OR v.kind IN ('pharmacy.physician_joint','pharmacy.emergency_joint')) AS physician,
-               EXISTS(SELECT 1 FROM visit_staff c WHERE c.visit_id=v.visit_id) AS joined,
-               EXISTS(SELECT 1 FROM patient_residencies r WHERE r.patient_id=v.patient_id
-                 AND r.started_on<=v.visit_date AND (r.ended_on IS NULL OR r.ended_on>=v.visit_date)) AS facility
-        FROM bounds b CROSS JOIN visits v ON v.patient_id=b.patient_id AND v.visit_date BETWEEN b.lo AND b.hi
-        LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id
-        WHERE v.kind LIKE 'pharmacy.%' AND v.{homecare_visits.CARE_KIND}""",
-                      (datetime.fromtimestamp(as_of, JST).date().isoformat(), *args))
+    if rows is None:
+        rows = episode_rows(db, requested, as_of)
     history = defaultdict(list)
     targets = {}
     for row in rows:
+        if not row["historical"]:
+            continue
         history[row["patient_id"]].append(row)
         item = requested.get(row["visit_id"])
         if (item and row["status"] == "planned" and row["patient_id"] == item["patient_id"]

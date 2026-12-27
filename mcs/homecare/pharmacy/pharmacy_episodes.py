@@ -102,24 +102,28 @@ def visit_progress(db, visit_ids):
     return progress_index(db, visit_ids)[0]
 
 
-def progress_index(db, visit_ids):
-    """Read public progress and its private episode references together, once per visible set."""
+def progress_index(db, visit_ids, *, rows=None):
+    """Expose progress only for visible visits, even if the read also covered historical episodes."""
     if not visit_ids:
         return {}, {}
-    marks, params = in_values(visit_ids)
-    kinds = ",".join("?" * len(EPISODE_KINDS))
+    visible = set(visit_ids)
+    if rows is None:
+        marks, params = in_values(visible)
+        rows = db.execute(
+            "SELECT v.visit_id,v.kind,e.episode_id,e.phase,e.departed_at,e.onsite_at,e.version AS episode_version "
+            "FROM visits v LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
+            f"WHERE v.visit_id IN ({marks})", params)
     progress, episodes = {}, {}
-    for row in db.execute(
-        "SELECT v.visit_id,e.episode_id,e.phase,e.departed_at,e.onsite_at,e.version FROM visits v "
-        "LEFT JOIN pharmacy_visit_episodes e ON e.visit_id=v.visit_id AND e.patient_id=v.patient_id "
-        f"WHERE v.visit_id IN ({marks}) AND (e.episode_id IS NOT NULL OR v.kind IN ({kinds}))",
-        (*params, *EPISODE_KINDS)):
+    for row in rows:
         vid = row["visit_id"]
-        if row["episode_id"] is None:
-            progress[vid] = None
-        else:
-            progress[vid] = {key: row[key] for key in ("phase", "departed_at", "onsite_at", "version")}
+        if vid not in visible:
+            continue
+        if row["episode_id"] is not None:
+            progress[vid] = dict(phase=row["phase"], departed_at=row["departed_at"], onsite_at=row["onsite_at"],
+                                 version=row["episode_version"])
             episodes[vid] = row["episode_id"]
+        elif row["kind"] in EPISODE_KINDS:
+            progress[vid] = None
     return progress, episodes
 
 
