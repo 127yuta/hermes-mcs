@@ -1,0 +1,6 @@
+{
+  "category": "changed",
+  "title": "処方の影響を調べるときに計画の版を照合",
+  "summary": "使用回や課題の訂正後も、目標を結んだときの計画の版を確認できます。撤回・差し替えた目標や閲覧できない希望は対象外です。",
+  "refs": ["mcs/homecare/pharmacy/pharmacy_goals.py"]
+}

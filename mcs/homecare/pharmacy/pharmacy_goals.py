@@ -66,6 +66,13 @@ def _rows(db, patient, choices, *, where="", args=(), old=False):
     return list(goals.values())
 
 
+def history_for_impact(db, patient, ctx):
+    """訂正で再確認が必要な目標も、閲覧可能な元の計画版に限って照合する。"""
+    wishes.reader(db, patient, ctx)
+    return [row for row in _rows(db, patient, _choices(db, patient), old=True)
+            if not row.get("unavailable") and not row["withdrawn"] and not row["replaced_by"]]
+
+
 def current(db, patient, ctx):
     """Open goals only. No statement or report becomes a plan field."""
     wishes.reader(db, patient, ctx)

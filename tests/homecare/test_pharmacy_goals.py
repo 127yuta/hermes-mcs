@@ -1,5 +1,9 @@
 """確定計画の改変なしに本人の希望・課題・使用回を行き来する。"""
+from types import SimpleNamespace
+
 import pytest
+
+import pharmacy_goals
 
 from wish_testkit import GoalWorld
 
@@ -28,9 +32,12 @@ def test_original_plan_survives_withdrawal_and_loss_of_permission(db):
     first = w.goal()
     second = w.goal(old=first, goal="自分で服用後に記録する")
     assert w.goals()["items"][-1]["replaced_by"] == second
+    ctx = SimpleNamespace(**w._context(None))
+    assert [r["goal_id"] for r in pharmacy_goals.history_for_impact(db, w.patient, ctx)] == [second]
     with pytest.raises(ValueError, match="version_conflict"):
         w.report(first, 0, "patient", "旧版には追記できない")
     w.wish(None, w.wish_id, response="withdrawn")
+    assert not pharmacy_goals.history_for_impact(db, w.patient, ctx)
     rows = w.goals()["items"]
     assert all(r["unavailable"] and "goal" not in r and "wish" not in r for r in rows)
     with pytest.raises(ValueError, match="version_conflict"):
