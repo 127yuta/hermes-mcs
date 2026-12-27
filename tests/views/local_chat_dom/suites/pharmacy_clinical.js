@@ -156,7 +156,16 @@ function checkUseGaps() {
   const render = (rows, available = true) => content(run("symptomSummary")({uses_available: available}, rows, ""));
   const unused = {kind: "use", excluded: "unused", observed_at: "2026-12-26", source_kind: "direct", line_kind: "prn"};
   assert.match(render([], false), /実使用の記録は未取得/);
-  assert.match(render([unused]), /未使用を確認（実使用 0回）/);
+  const a = {...unused, drug_name: "合成薬A", day: "2026-12-26", observed_at: "2026-12-26T23:55", precision: "minute"};
+  const b = {kind: "instruction", excluded: "instruction", drug_name: "合成薬B", day: "2026-12-27"};
+  for (const rows of [[unused], [a], [a, b], [a, {...b, day: a.day}], [a, {...b, drug_name: a.drug_name}]]) {
+    assert.match(render(rows), /頓用の実使用は未確認.*未使用 1件/s);
+    assert.doesNotMatch(render(rows), /実使用 0回/);
+  }
+  assert.match(render([a, b]), /指示のみ・実使用未確認 1件/);
+  const detail = row => content(run("symptomEvents")({items: [row]}, [row], {}));
+  assert.match(detail(a), /23:55.*この記録で未使用を確認.*合成薬A/s);
+  assert.doesNotMatch(detail({...a, source_kind: "reported"}), /未使用を確認/);
   for (const rows of [[], [{kind: "instruction", excluded: "instruction"}], [{...unused, line_kind: "regular"}],
     [{...unused, observed_at: ""}], [{...unused, source_kind: "unknown"}], [unused, {kind: "mention", review_needed: true}]]) {
     assert.match(render(rows), /実使用は未確認/);

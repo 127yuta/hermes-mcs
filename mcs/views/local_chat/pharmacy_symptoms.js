@@ -31,13 +31,9 @@ function symptomSummary(data, rows, day) {
   const excluded = [...reasons].map(([key, n]) => SYMPTOM_REASON[key] + " " + n + "件");
   const timed = actual.filter(r => r.precision === "minute").length;
   const datesOnly = actual.filter(r => r.precision === "day").length;
-  // A prescription or a quote about an earlier dose cannot establish zero administrations.
-  const uses = rows.filter(r => r.kind === "use");
-  const unused = uses.length && uses.every(r => r.excluded === "unused" && r.source_kind === "direct" &&
-    r.line_kind === "prn" && r.observed_at) && !rows.some(r => r.review_needed);
+  // A direct non-use is evidence for that observation only, never the entire day or period.
   const total = !data.uses_available ? "実使用の記録は未取得" :
-    actual.length ? "確認した頓用の実使用 " + actual.length + "回" :
-      unused ? "頓用の未使用を確認（実使用 0回）" : "頓用の実使用は未確認";
+    actual.length ? "確認した頓用の実使用 " + actual.length + "回" : "頓用の実使用は未確認";
   const heading = (day ? day + "　" : "期間全体　") + total;
   return el("div", null, "previsit-lines", {role: "status"}, el("strong", heading),
     datesOnly ? el("p", "時刻まで確認 " + timed + "回 ・ 日付のみ " + datesOnly + "回") : null,
@@ -77,8 +73,11 @@ function symptomEvents(data, rows, read) {
       detail.append(proposalOutcomes({patient_id: data.patient_id, inquiry_id: row.inquiry_id, version: row.inquiry_version}, row));
     }
     const reason = row.review_needed && row.excluded === "quote" ? "引用元の使用回を未特定" : SYMPTOM_REASON[row.excluded];
-    const title = el("div", null, "previsit-lines", el("span", symptomWhen(row)), el("strong", symptomKind(row)),
-      row.excluded ? el("span", reason + "・回数外", "hc-quiet") : null);
+    const nonuse = row.kind === "use" && row.excluded === "unused" && row.source_kind === "direct" &&
+      row.line_kind === "prn" && row.observed_at && row.drug_name && !row.review_needed;
+    const title = el("div", null, "previsit-lines", el("span", symptomWhen(row)),
+      el("strong", nonuse ? "この記録で未使用を確認" : symptomKind(row)),
+      row.excluded ? el("span", nonuse ? "回数外" : reason + "・回数外", "hc-quiet") : null);
     body.append(plainRow([title, detail], {rowHeader: true}));
   }
   return rows.length ? table : el("p", "この範囲で表示できる記録はありません。", "hc-quiet");
