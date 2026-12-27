@@ -594,3 +594,20 @@ def test_zero_pain_and_units_survive_a_change_of_day():
     assert [(rows[mid]["observed_day"], rows[mid]["values"]) for mid in (1, 2)] == [
         ("2026-10-14", [{"key": "value", "value": "0", "unit": "点"}]),
         ("2026-10-15", [{"key": "value", "value": "3", "unit": "mm"}])]
+
+
+def test_state_history_is_scoped_to_an_item_and_traces_the_post_revision(ledger_db, monkeypatch):
+    _publish(ledger_db, monkeypatch)
+    overview = _panel(ledger_db, state_item="overview")
+    assert all(row["history_count"] == 2 and "版）" in row["source"] for row in overview["states"])
+    assert any("公開した資料の時点" in line for line in overview["notes"])
+    history = _panel(ledger_db, state_item="nutrition")
+    assert [row["message_id"] for row in history["states"]] == [2, 1]
+    assert all(row["item"] == "nutrition" for row in history["states"])
+    assert not _panel(ledger_db, state_item="pain")["states"]
+    for key in ("", "missing"):
+        with pytest.raises(ValueError, match="bad_arguments"):
+            _panel(ledger_db, state_item=key)
+    ev = views.evidence(ledger_db.db, 1, cfg={})
+    with pytest.raises(ValueError, match="bad_arguments"):
+        _panel(ledger_db, evidence={**ev, "project_id": 2})

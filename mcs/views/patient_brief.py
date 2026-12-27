@@ -31,13 +31,13 @@ def prepare_reader():
 
 
 def section(db, project_id, key, *, cfg, now, since=None, role="", page=0, reply_statuses=None,
-            evidence=None, talk=None, care=None) -> dict:
+            evidence=None, talk=None, care=None, state_item=None) -> dict:
     """One card view (notify_views projection) reduced to plain, patient-scoped fields; ``evidence``,
     ``talk`` (replies) and ``care`` (care events) are the patient's readings already made from the same
     snapshot."""
     if key in BOARD_SECTIONS:
         _check_page(role, page)
-        return _state_card(db, project_id, key, cfg=cfg, now=now, page=page, evidence=evidence)
+        return _state_card(db, project_id, key, cfg=cfg, now=now, page=page, evidence=evidence, state_item=state_item)
     if evidence is not None or talk is not None or care is not None:
         from patient_context_view import first_changes_baseline
         _check_section(key, role, page)
@@ -97,6 +97,8 @@ def _state_source(row, now):
     else:   # a source record without a published reading has no observation day to state
         observed = "日付不明" if row["state"] else ""
     where = f"#{row['message_id']}" if row["message_id"] else "連携サマリー"
+    if row.get("source_revision"):
+        where += f"（第{row['source_revision']}版）"
     if row["source"] == "attachment_ocr":
         where = f"添付 #{row['attachment_id']} · {row['page']}ページ" if row.get("page") else "添付資料"
     return " · ".join(part for part in (
@@ -105,24 +107,51 @@ def _state_source(row, now):
         "推定を含む記載" if row["certainty"] == "inferred" else None, where) if part)
 
 
-def _state_card(db, project_id, key, *, cfg, now, page, evidence=None):
+def _state_overview(rows):
+    """Keep conflicting sources side by side, with a separate entry for each subject and state."""
+    counts, selected = {}, {}
+    for row in rows:
+        item = row["item"]
+        counts[item] = counts.get(item, 0) + 1
+        identity = (item, row["subject"], row["state"])
+        if row["state"] not in ("history", None):
+            identity += (row["fact_id"],)
+        selected.setdefault(identity, row)
+    return [dict(row, history_count=counts[row["item"]]) for row in selected.values()]
+
+
+def _state_card(db, project_id, key, *, cfg, now, page, evidence=None, state_item=None):
     """患者の状態: each item's records with their own time, person and state."""
     import patient_context_view
     from patient_state_items import EXPECTED
 
+    if state_item not in (None, "overview") and state_item not in STATE_ITEMS:
+        raise ValueError("bad_arguments")
     ev = patient_context_view.evidence(db, project_id, cfg=cfg) if evidence is None else evidence
+    if ev["project_id"] != project_id:
+        raise ValueError("bad_arguments")
     view = patient_context_view.state_items(db, ev)
     rows, incomplete = view["rows"], notify_views.analysis_incomplete(ev)
     head, notes = [], []
     if not view["published"]:
         head.append("状態のまとめを表示できないため、元の記録を新しい順に表示しています。")
     absent = "、".join(STATE_ITEMS[item] for item in EXPECTED if all(row["item"] != item for row in rows))
-    if rows and absent:
+    if state_item == "overview":
+        rows = _state_overview(rows)
+    elif state_item:
+        rows = sorted((row for row in rows if row["item"] == state_item),
+                      key=lambda row: (row["observed_day"] or "", row["recorded_at"] or 0), reverse=True)
+        head.append(f"{STATE_ITEMS[state_item]}の経過（観察日の新しい順、日付不明は末尾）")
+    if rows and absent and state_item in (None, "overview"):
         head.append(("記載の有無が未確認の項目: " if incomplete else "記載が見つからない項目: ") + absent)
     if view["replaced"]:
         notes.append(f"訂正・撤回された記録 {view['replaced']}件は除いています。")
     if view["outdated"]:
         notes.append(f"編集・削除された投稿の記録 {view['outdated']}件は除いています。")
+    if state_item:
+        notes.append("公開した資料の時点: " + datetime.fromtimestamp(now, JST).strftime("%Y/%m/%d %H:%M"))
+        if not ev.get("as_of"):
+            notes.append("状態の反映時点は未確認です。各項目の原資料を確認してください。")
     size = notify_views.CONTEXT_PAGE_SIZE
     pages = max(1, -(-len(rows) // size))
     page = min(page, pages - 1)

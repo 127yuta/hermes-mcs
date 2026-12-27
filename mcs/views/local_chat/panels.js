@@ -156,7 +156,7 @@ function renderMeasurementsTable(title, rows) {
 // Which rows of a card are on screen, in the same words for every heading of the visit check.
 const shownCount = (total, shown) => shown ? `1〜${shown}件目 / ${total}件` : `${total}件`;
 // ``openRow`` opens a row's post where no room is selected, as on the patient sheet; the chat opens it in its own room.
-function renderPanel(view, onPage, openRow = null) {
+function renderPanel(view, onPage, openRow = null, onHistory = null) {
   // Panels are built detached and inserted by the caller; sweep only observers orphaned by an
   // earlier replacement, before construction begins.
   disconnectRegisteredObservers(true);
@@ -179,7 +179,13 @@ function renderPanel(view, onPage, openRow = null) {
   } else {
     let group;
     for (const item of view.states?.length ? view.states : view.items || []) {
-      if (item.group && item.group !== group) {group = item.group; box.append(el("h3", group, "panel-group-head"));}
+      if (item.group && item.group !== group) {
+        group = item.group;
+        box.append(el("h3", group, "panel-group-head"));
+        if (onHistory && item.history_count > 1)
+          box.append(el("button", `${group}の経過を見る`, "text-button", {type: "button", "data-history": item.item,
+            onclick: () => onHistory(item.item)}));
+      }
       box.append(panelItem(item, openRow));
     }
   }
@@ -208,6 +214,7 @@ function panelItem(item, openRow = null) {
   const meta = el("div", null, "panel-item-meta");
   if (item.source) meta.append(el("small", item.source));
   if (item.message_id) meta.append(openPostButton(item.message_id, item, "", openRow));
+  else if (item.item) meta.append(el("small", "投稿との対応がないため、ここから原文は開けません。"));
   row.append(meta);
   return row;
 }
@@ -243,6 +250,10 @@ async function openPost(project, message, hit = null, opener = null, step = fals
   try {
     const source = await readEvidence(sourceId, message, (kind, values) => patientApi(kind, values, controller?.signal));
     if (!current()) return;
+    if (hit?.source_revision && (source.source_hash !== hit.content_hash || source.body_state === "deleted")) {
+      if (state.panel === "states") await loadPanel(true);
+      throw new Error("投稿が変わりました。患者の状態を読み直してください。");
+    }
     if (step && !$("detail").getAttribute("aria-modal")) opener.scrollIntoView({block: "nearest", inline: "nearest"});
     return openDetail(source, {fromEvidence: true, hit, opener, expandOriginal});
   } catch (error) {
@@ -347,18 +358,25 @@ function startRecordPage(target, label, follow) {
     entry.scrollIntoView({block: match ? "center" : heading ? "start" : "nearest", inline: "nearest"});
   };
 }
-async function loadPanel(follow = false, registeredAt = null) {
+async function loadPanel(follow = false, registeredAt = null, history = null, returnItem = null) {
   if (!state.project) return;
   const project = state.project, section = state.panel;
   const registered = section === "registered";
-  const {signal, current} = sectionReads.main.begin(() => project === state.project);
+  const range = section === "states" ? careScopeGuard() : null;
+  const {signal, current} = sectionReads.main.begin(() => project === state.project && (!range || range()));
   clearPageError();
   const show = startRecordPage($("panel-view"), "読込中…", follow);
   try {
     const params = {project};
     if (registered && registeredAt) params.registered_at = registeredAt.index + "." + registeredAt.row;
+    const stateItem = section === "states" ? history?.item || "overview" : null;
+    const query = {project, section, page: state.panelPage || null};
+    if (stateItem) query.state_item = stateItem;
     const data = registered ? await patientApi("registered", params, signal)
-      : await patientApi("panel", {project, section, page: state.panelPage || null}, signal);
+      : await patientApi("panel", query, signal, stateItem ? answer => {
+        if (!current() || answer.state_item !== stateItem || answer.project_id !== project) throw new Error();
+        checkPatientRead(project, answer);
+      } : null);
     if (!current()) return;
     if (registered) {
       if (registeredAt && !sameRegisteredRow(registeredAt, data, project)) {
@@ -373,14 +391,29 @@ async function loadPanel(follow = false, registeredAt = null) {
     // What a partial count in the heading covers, for readers who cannot hover over the chip.
     const covers = state.countNotes?.project === project ? state.countNotes[section] : null;
     const view = covers ? {...data.panel, head: [covers, ...(data.panel.head || [])]} : data.panel;
-    show(renderPanel(view, page => {
+    const openHistory = item => {
+      if (!current()) return;
+      const page = state.panelPage;
+      state.panelPage = 0;
+      return loadPanel(true, null, {item, page});
+    };
+    const panel = renderPanel(view, page => {
+      if (!current()) return;
       state.panelPage = page;
-      return loadPanel(true);
-    }));
+      return loadPanel(true, null, history);
+    }, null, stateItem === "overview" ? openHistory : null);
+    if (history) panel.prepend(el("button", "患者の状態に戻る", "text-button", {type: "button", onclick: () => {
+      if (!current()) return;
+      state.panelPage = history.page;
+      return loadPanel(true, null, null, history.item);
+    }}));
+    show(panel);
+    if (returnItem && document.activeElement === panel.querySelector("h2"))
+      panel.querySelector(`[data-history="${returnItem}"]`)?.focus();
   } catch (error) {
     const label = registered ? "MCS登録データを取得できませんでした。" : "記録を表示できませんでした。";
     if (current()) show(readProblem(label, error, () => loadPanel(true,
-      error?.code === "cursor_scope_or_generation_changed" ? null : registeredAt)));
+      error?.code === "cursor_scope_or_generation_changed" ? null : registeredAt, history, returnItem)));
   }
 }
 function searchResults(query) {
