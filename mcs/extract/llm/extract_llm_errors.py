@@ -41,6 +41,7 @@ from extract_llm_provider import (
     _resolved_llm,
 )
 from extract_llm_qc import (
+    _AUTO_RETRY_SQL,
     _retry_budget_sql,
     _prior_extract,
 )
@@ -196,12 +197,7 @@ def _revival_source_sql() -> str:
 
 # Scan at most one bounded span of the kind/artifact_id index per six-hour turn.
 # The high-water mark prevents new arrivals from keeping a sweep open forever.
-_REVIVE_SCAN_ROWS = 32768
-_REVIVE_CURSOR = "extract_retry_scan"
-_REVIVE_HISTORY_ROWS = 256
-
-
-def _revival_window(db, now, after, highwater):
+def _revival_window(db, now, after, highwater, *, limit=32768):
     """Collect only integer IDs. Unreadable history counts against the scan, not retry slots."""
     if not highwater:
         highwater = db.execute(
@@ -219,7 +215,7 @@ def _revival_window(db, now, after, highwater):
             f"AND {inference.current_meta_pred('meta', target=_INFERENCE_VERSION)} "
             f"AND {_revival_source_sql()} THEN message_id END FROM artifacts WHERE kind='{KIND}' "
             "AND artifact_id>? AND artifact_id<=? ORDER BY artifact_id LIMIT ?",
-            (now - REVIVE_COOLDOWN_S, after, highwater, _REVIVE_SCAN_ROWS))) as cursor:
+            (now - REVIVE_COOLDOWN_S, after, highwater, limit))) as cursor:
         for after, mid in cursor:
             if mid is not None:
                 ids.setdefault(mid, after)
@@ -241,6 +237,7 @@ def _revival_snapshot(db, mid):
         "THEN CAST(content AS BLOB) END, "
         "CASE WHEN typeof(model)='text' AND length(CAST(model AS BLOB))<=131072 THEN CAST(model AS BLOB) END, "
         "CASE WHEN typeof(meta)='text' AND length(CAST(meta AS BLOB))<=131072 "
+        f"AND {_AUTO_RETRY_SQL}>=0 "
         "AND (model IS NULL OR (typeof(model)='text' AND length(CAST(model AS BLOB))<=131072)) "
         "THEN CAST(meta AS BLOB) END "
         "FROM artifacts WHERE kind=? AND message_id=? "
@@ -271,7 +268,7 @@ def _plan_revival(rows, now):
                 return {}, 0
             meta = mcs_util.strict_json(raw)
             count, attempts = meta.get("auto_retry", 0), meta.get("attempts", 0)
-            if type(count) is not int or count < 0 or type(attempts) is not int or attempts < 0:
+            if type(count) is not int or type(attempts) is not int or attempts < 0:
                 return {}, 0
             spent = max(spent, count)
             if attempts >= 5:
@@ -335,7 +332,9 @@ def revive_failed(ledger, now: float | None = None) -> dict:
     db = ledger.db
     if not _writer_current() or db.in_transaction:
         return out
-    exists, old, after, highwater = _read_artifact_cursor(db, _REVIVE_CURSOR)
+    # The retry walk has its own checkpoint and never advances stale-artifact cleanup.
+    cursor_kind, history_limit = "extract_retry_scan", 256
+    exists, old, after, highwater = _read_artifact_cursor(db, cursor_kind)
     ids, after, highwater = _revival_window(db, now, after, highwater)
     # Prefer single records over duplicate sets. Bound each sibling probe before
     # applying source filters, including a history made up of superseded rows.
@@ -344,8 +343,8 @@ def revive_failed(ledger, now: float | None = None) -> dict:
         count = db.execute(
             "SELECT COUNT(*) FROM artifacts WHERE artifact_id IN "
             "(SELECT artifact_id FROM artifacts WHERE kind=? AND message_id=? LIMIT ?)",
-            (KIND, mid, _REVIVE_HISTORY_ROWS + 1)).fetchone()[0]
-        if count <= _REVIVE_HISTORY_ROWS:
+            (KIND, mid, history_limit + 1)).fetchone()[0]
+        if count <= history_limit:
             groups.append((count, first, mid))
     for _count, first, mid in sorted(groups):
         if not _writer_current(full=True):
@@ -365,7 +364,7 @@ def revive_failed(ledger, now: float | None = None) -> dict:
         with db:
             if _writer_current(full=True):
                 payload = json.dumps({"version": 1, "cursor": after, "highwater": highwater})
-                _write_artifact_cursor(db, _REVIVE_CURSOR, exists, old, payload)
+                _write_artifact_cursor(db, cursor_kind, exists, old, payload)
                 if not _writer_current(full=True):
                     db.rollback()
     return out

@@ -4,6 +4,7 @@ import extract_llm_resident
 import extract_llm_runner
 import extract_validation
 
+from functools import partial
 import json
 import os
 import sqlite3
@@ -93,11 +94,11 @@ def _worker_retries(db, now):
     return {r["message_id"]: r["attempts"] for r in db.db.execute(sql, (None, 1, 0, now, now, 30))}
 
 
-@pytest.mark.parametrize("fault", ["meta", "content", "model", "poison", "cap", "deferred", "overflow"])
+@pytest.mark.parametrize("fault", ["meta", "content", "model", "poison", "cap", "negative", "deferred", "overflow"])
 def test_revival_does_not_count_a_blocked_body_or_stop_its_sibling(db, fault):
     db.save_messages([_message(mid=1), _message(mid=2)])
     now = extract_llm.REVIVE_COOLDOWN_S + 1
-    _revival_seed(db, 1, copies=extract_llm_errors._REVIVE_HISTORY_ROWS + 1 if fault == "overflow" else 1)
+    _revival_seed(db, 1, copies=257 if fault == "overflow" else 1)
     with db.db:
         if fault == "meta":
             db.db.execute("UPDATE artifacts SET meta=CAST(substr(meta,1,length(meta)-1) "
@@ -108,9 +109,9 @@ def test_revival_does_not_count_a_blocked_body_or_stop_its_sibling(db, fault):
         elif fault == "poison":
             db.db.execute("UPDATE artifacts SET meta=substr(meta,1,length(meta)-1) || ?",
                           (',"unused":' + '9' * 5000 + '}',))
-        elif fault == "cap":
+        elif fault in {"cap", "negative"}:
             db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.auto_retry',?)",
-                          (extract_llm.REVIVE_PER_INPUT,))
+                          (extract_llm.REVIVE_PER_INPUT if fault == "cap" else -1,))
         elif fault == "deferred":
             db.db.execute("UPDATE artifacts SET meta=json_set(meta,'$.attempts',2,'$.next_try',?)", (now + 1,))
     _revival_seed(db, 1)
@@ -139,7 +140,8 @@ def test_revival_uses_highest_body_count_and_preserves_room_for_other_posts(db):
 
 
 def test_revival_resumes_after_a_full_clean_page_without_chasing_arrivals(db, monkeypatch):
-    monkeypatch.setattr(extract_llm_errors, "_REVIVE_SCAN_ROWS", 4)
+    monkeypatch.setattr(extract_llm_errors, "_revival_window",
+                        partial(extract_llm_errors._revival_window, limit=4))
     db.save_messages([_message(mid=i) for i in (1, 2, 3)])
     _revival_seed(db, 1, copies=4, attempts=0, error=False)
     _revival_seed(db, 2)
