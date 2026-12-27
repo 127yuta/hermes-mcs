@@ -1,4 +1,5 @@
 """Synthetic contracts for the seven-day patient board and its ingestion-time marks."""
+import sqlite3
 import time
 
 import ledger
@@ -35,7 +36,19 @@ def test_board_reads_ingestion_marks_and_distinguishes_incomplete_patients(tmp_p
         snap = ledger.publish_snapshot(str(tmp_path / "ledger.db"), str(tmp_path / "snapshots"))
         view = mcs_view.View(snap)
         try:
+            # The ledger keeps post histories, but this board does not need their source references.
+            assert view.db.execute("SELECT count FROM patient_day_marks WHERE kind='post'").fetchone()[0] == 1
+            fetched = []
+
+            def observe(cursor, values):
+                row = sqlite3.Row(cursor, values)
+                if "source_refs" in row.keys():
+                    fetched.append(row["kind"])
+                return row
+
+            view.db.row_factory = observe
             found = patient_board.board(view, None, now=JST_DAY + 7200)
+            assert fetched == ["urgent"]
             assert found["computed"] is True and len(found["days"]) == 7
             first, second = found["items"]
             marks = first["days"][-1]["marks"]
@@ -293,7 +306,8 @@ def test_sync_rebuilds_only_the_day_of_a_reextracted_post(tmp_path, monkeypatch)
         rebuilt = []
         real = patient_day_marks._rebuild_day
 
-        def watched(db, day, *, now):
+        def watched(db, day, *, now, urgency_refresh=False):
+            assert not urgency_refresh
             rebuilt.append(day)
             return real(db, day, now=now)
 

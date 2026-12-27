@@ -96,7 +96,7 @@ def _refs(item):
     return [item["refs"][key] for key in sorted(item["refs"])]
 
 
-def _rebuild_day(db, day, *, now):
+def _rebuild_day(db, day, *, now, urgency_refresh=False):
     start, end = _day_start(day), _day_start(day) + 86400
     grouped = {}
     rows = db.execute(
@@ -127,7 +127,11 @@ def _rebuild_day(db, day, *, now):
     existing = db.execute("SELECT project_id,kind,count,source_refs FROM patient_day_marks WHERE day=?", (day,)).fetchall()
     for row in existing:
         key = (row["project_id"], day, row["kind"])
-        if key not in wanted:
+        # An urgency refresh can fill gaps, but a closed follow-up may have expired
+        # before its daily mark. Only the original sync triggers can replace that history.
+        if urgency_refresh and row["kind"] != "urgent":
+            wanted.pop(key, None)
+        elif key not in wanted:
             db.execute("DELETE FROM patient_day_marks WHERE project_id=? AND day=? AND kind=?", key)
     for key, (count, refs) in sorted(wanted.items()):
         db.execute(
@@ -161,7 +165,9 @@ def _touched_days(db, state, floor_wall):
             days.add(_day(row["posted_at_ts"]))
     advanced = {"message_scan": max_message, "revision_scan": max_revision}
     # Rule results have their own cursor, so the fact cursor keeps its meaning.
-    for key, kinds in (("artifact_scan", FACT_KINDS_SQL), ("rule_artifact_scan", "'extract_v1'")):
+    urgent_days = set()
+    for key, kinds, touched in (("artifact_scan", FACT_KINDS_SQL, days),
+                                ("rule_artifact_scan", "'extract_v1'", urgent_days)):
         advanced[key] = state[key]
         rows = db.execute(
             f"""SELECT a.artifact_id,m.posted_at_ts FROM artifacts a
@@ -171,8 +177,8 @@ def _touched_days(db, state, floor_wall):
         for row in rows:
             advanced[key] = max(advanced[key], row["artifact_id"])
             if row["posted_at_ts"] is not None:
-                days.add(_day(row["posted_at_ts"]))
-    return days, {key: float(value) for key, value in advanced.items()}
+                touched.add(_day(row["posted_at_ts"]))
+    return days, urgent_days, {key: float(value) for key, value in advanced.items()}
 
 
 def sync(db, *, now=None):
@@ -193,15 +199,16 @@ def sync(db, *, now=None):
     patients = [tuple(row) for row in db.execute(
         "SELECT project_id,patient_name,project_type FROM patients ORDER BY project_id")]
     followup_rows = _followup_rows(db, floor_day)
-    days, advanced = _touched_days(db, state, floor_wall)
+    days, urgent_days, advanced = _touched_days(db, state, floor_wall)
     # Fewer rows means retention removed closed ones; the recorded history of that day stays.
-    days.update(day for day, count in followup_rows.items()
-                if count > float(stored.get(FOLLOWUP_ROWS_PREFIX + day, 0)))
+    urgent_days.update(day for day, count in followup_rows.items()
+                       if count > float(stored.get(FOLLOWUP_ROWS_PREFIX + day, 0)))
     if stored.get(INPUTS_KEY) != _inputs_digest(patients, state):
-        days |= _kept_days(db, floor_day)
+        urgent_days |= _kept_days(db, floor_day)
+    touched = days | urgent_days
     written = 0
-    for day in sorted(day for day in days if day >= floor_day):
-        written += _rebuild_day(db, day, now=now)
+    for day in sorted(day for day in touched if day >= floor_day):
+        written += _rebuild_day(db, day, now=now, urgency_refresh=day not in days)
     current = {key: str(value) for key, value in advanced.items() if value != state[key]}
     current.update({FOLLOWUP_ROWS_PREFIX + day: str(count) for day, count in followup_rows.items()})
     current[INPUTS_KEY] = _inputs_digest(patients, advanced)
@@ -210,4 +217,4 @@ def sync(db, *, now=None):
         if key.startswith(FOLLOWUP_ROWS_PREFIX) and key.removeprefix(FOLLOWUP_ROWS_PREFIX) not in followup_rows:
             db.execute("DELETE FROM patient_day_marks_state WHERE key=?", (key,))
     db.execute("DELETE FROM patient_day_marks WHERE day<?", (floor_day,))
-    return {"days": len(days), "rows": written}
+    return {"days": len(touched), "rows": written}

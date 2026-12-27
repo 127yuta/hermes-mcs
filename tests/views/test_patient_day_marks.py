@@ -314,3 +314,38 @@ def test_a_rebuild_reads_the_source_only_for_posts_that_may_be_urgent(tmp_path):
         assert cost(6, rule=10) - empty <= 10 * (facts + 14)
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("trigger", ["upgrade", "room", "followup", "rule"])
+def test_urgency_refresh_keeps_unrelated_history_after_retention(tmp_path, trigger):
+    store = _store(tmp_path)
+    try:
+        db = store.db
+        past = DAY - 3 * 86400
+        with db:
+            _patient(db, 2)
+            _post(db, 1, FAMILY, ts=past + 30)
+            _followup(db, 1, ts=past, kind="mention", closed_at=past + 60)
+            _followup(db, 1, ts=past, closed_at=past + 60)
+            _followup(db, 2, pid=2, ts=past)
+        _sync(store)
+        history = _marks(db, "mention")
+        assert history == {(1, "2026-10-31"): (1, [{"message_id": 1}])}
+        with db:
+            db.execute("DELETE FROM followup_items WHERE closed_at IS NOT NULL")
+            if trigger == "upgrade":
+                db.execute("DELETE FROM patient_day_marks_state WHERE key LIKE 'followup_rows:%' OR key='inputs_digest'")
+            elif trigger == "room":
+                _patient(db, 3)
+            elif trigger == "followup":
+                _followup(db, 3, pid=2, ts=past)
+            else:
+                _artifact(db, 1, "extract_v1", "routine", body=FAMILY)
+        _sync(store, NOW + 60)
+        assert _marks(db, "mention") == history
+        assert db.execute("SELECT updated_at FROM patient_day_marks WHERE kind='mention'").fetchone()[0] == NOW
+        assert (1, "2026-10-31") not in _marks(db)
+        assert (2, "2026-10-31") in _marks(db)
+        assert _sync(store, NOW + 120)["days"] == 0
+    finally:
+        store.close()
