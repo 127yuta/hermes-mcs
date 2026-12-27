@@ -445,8 +445,31 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
   }
   const list = el("div", null, "rx-read-queue");
   const summary = el("p", "", "hc-caution", {role: "status", tabIndex: -1});
+  const dispensingHost = el("div", null, "rx-read-dispensing-host", {hidden: true});
+  let dispensingPanel = null;
+  const dispensingToggle = el("button", "調剤資料履歴を開く", "text-button rx-dispensing-history-toggle", {
+    type: "button", "aria-expanded": "false",
+    onclick: () => {
+      if (!active() || document.hidden) return;
+      const opening = dispensingHost.hidden;
+      dispensingHost.hidden = !opening;
+      dispensingToggle.setAttribute("aria-expanded", String(opening));
+      dispensingToggle.textContent = opening ? "調剤資料履歴を閉じる" : "調剤資料履歴を開く";
+      if (opening) {
+        dispensingPanel = rxDispensingSourcesPanel({
+          patientId,
+          isCurrent: () => active() && !document.hidden && !dispensingHost.hidden,
+          onChanged: () => reload?.(),
+        });
+        dispensingHost.replaceChildren(dispensingPanel);
+      } else {
+        dispensingPanel = null;
+        dispensingHost.replaceChildren();
+      }
+    },
+  });
   const choices = el("ol", null, "rx-read-choices");
-  list.append(summary, choices);
+  list.append(summary, el("div", null, "rx-scan-actions", dispensingToggle), dispensingHost, choices);
   const parked = el("div", null, "", {hidden: true});
   const editor = el("div");
   area.replaceChildren(list, editor, parked);
@@ -570,6 +593,26 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
       actions.append(el("button", "破棄", "text-button rx-read-discard", {type: "button",
         "aria-label": "下書きを破棄　" + title, onclick: () => discard(entry)}));
       row.append(actions);
+      if (available(entry) && book(entry.draft)) {
+        row.append(rxReconcileActions({
+          patientId,
+          readId: entry.id,
+          patientUnknown: entry.draft.patient === "unknown",
+          matches: Array.isArray(entry.draft.matches) ? entry.draft.matches : [],
+          isCurrent: () => live(entry) && !current && !deciding && available(entry) && !entry.uncertain,
+          owner: row,
+          onDone: (saved, action) => {
+            if (!live(entry)) return;
+            drop(entry);
+            dispensingPanel?.reload?.();
+            const doneText = action === "hold"
+              ? entry.source + "を調剤資料として保留しました。"
+              : entry.source + "を既存処方へ関連付けました。";
+            showList(doneText);
+            reload?.();
+          },
+        }));
+      }
       choices.append(row);
       if (!form) trackEditor(row, true, "処方の下書き　" + source);
     }
@@ -610,7 +653,10 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
         await reload?.(rx);
       };
       const origin = {kind: "read", label: book(draft) ? "お薬手帳" : "処方箋のコード"};
-      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft,
+      const dispensingLink = book(draft)
+        ? {read_id: draft.read_id, patient_confirmed: draft.patient === "unknown"}
+        : null;
+      const form = entry.form = rxForm(patientId, draft.record, saved, {origin, read: draft, dispensingLink,
         canEnterRead: () => current === entry && live(entry) && !document.hidden && (entry.uncertain || available(entry)),
         onReadState: state => update(entry, state)});
       if (entry.row) trackEditor(entry.row, false);
@@ -635,6 +681,27 @@ function rxReadQueue(area, drafts, close, active, patientId, reload) {
 }
 
 function rxScanEntry(section, patientId, current, onDraft) {
+  const dispensingToggle = el("button", "調剤資料履歴", "text-button rx-open-dispensing-sources", {
+    type: "button", "aria-expanded": "false",
+  });
+  const dispensingHost = el("div", null, "rx-dispensing-entry", {hidden: true});
+  section.querySelector(".card-actions").append(dispensingToggle);
+  section.insertBefore(dispensingHost, section.firstChild.nextElementSibling);
+  dispensingToggle.onclick = () => {
+    if (!current() || !hc.actor) return;
+    const opening = dispensingHost.hidden;
+    dispensingHost.hidden = !opening;
+    dispensingToggle.setAttribute("aria-expanded", String(opening));
+    dispensingToggle.textContent = opening ? "調剤資料履歴を閉じる" : "調剤資料履歴";
+    if (opening) {
+      dispensingHost.replaceChildren(rxDispensingSourcesPanel({
+        patientId,
+        isCurrent: () => current() && !document.hidden && !dispensingHost.hidden,
+      }));
+    } else {
+      dispensingHost.replaceChildren();
+    }
+  };
   if (!hc.resident || hc.readOnly) return;
   const open = el("button", "QRを読む", "button rx-open-scan", {type: "button", hidden: true});
   const host = el("div", null, "rx-scan-entry");

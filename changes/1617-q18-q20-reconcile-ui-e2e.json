@@ -1,15 +1,18 @@
 {
   "category": "added",
-  "title": "調剤資料の履歴・保留・照合APIの正式登録と1画面選択UI",
-  "summary": "調剤資料の履歴取得・保留・既存処方照合APIを正式ルートとして登録し、1画面から権限別に保留・照合・解除・取消・復元を実行できるUI部品と、手帳全経路の通し検証（二重登録・競合・権限・読取停止後の継続）を追加しました。",
+  "title": "調剤資料の履歴・1画面選択UIと手帳全経路の通し検証",
+  "summary": "お薬手帳QRの読み取り画面から、既存処方の閲覧・調剤資料の保留・多対多の行対応確認を伴う既存処方照合・新規処方受付・調剤資料履歴の確認と解除/取消/復元を1画面で操作できます。確認ダイアログと結果不明時の同一受付番号再送を必須とし、読取停止中も既存履歴の参照と訂正を継続できます。",
   "upgrade": "追加設定は不要です。既存の通知・既読化・モデル・利用上限と既定値は変わりません。",
   "details": [
-    "dispensing-sources、prescription.reconcile-preview、prescription.reconcile を正式ルートと体験版 operations.json へ登録しました。",
-    "読取停止後も保存済み調剤資料の履歴閲覧と通常の手入力・訂正を継続できることを通し試験で確認しました。"
+    "rxReconcileActions に最終確認ダイアログ（目的と増える件数の明示）、crypto.randomUUID() ベースの同一 request_key 保持と再送保護、左右比較・多対多行対応エディタ、および解除/取消/復元の理由選択 UI を実装し、pharmacy_scan.js へ配線しました。",
+    "GET api/hc/pharmacy/dispensing-sources を使った調剤資料履歴パネル（rxDispensingSourcesPanel）を追加し、読取停止中でも既存履歴の閲覧・解除・取消・復元を行えます。",
+    "完全合成バイナリ POST からの通し試験・全経路件数検証・応答喪失・職員無効化・再起動検証と、Q21 実機試験手順書（docs/guides/PHARMACY_QR_FIELD_TRIAL.md）を整備しました。"
   ],
   "refs": [
-    "mcs/homecare/pharmacy/pharmacy_api.py",
     "mcs/views/local_chat/pharmacy_read_matches.js",
-    "scripts/development/careboard_demo/operations.json"
+    "mcs/views/local_chat/pharmacy_scan.js",
+    "mcs/views/local_chat/pharmacy_registration.js",
+    "tests/homecare/test_pharmacy_q20_e2e.py",
+    "docs/guides/PHARMACY_QR_FIELD_TRIAL.md"
   ]
 }

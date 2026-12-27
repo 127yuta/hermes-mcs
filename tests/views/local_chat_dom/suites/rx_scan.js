@@ -787,6 +787,74 @@ async function checkScanQueueOrigins() {
   } finally {restore();}
 }
 
+async function checkScanTechoOneScreenSelectionAndHistory() {
+  const book = scanDraft("A", "techo");
+  book.matches = [{kind: "prescription", id: 7, version: 3, reason: "recent_source", conflict: false,
+    date_basis: "issued", issued_on: "2026-12-15", dispensed_on: null, institution: "合成A医院", department: "見本科",
+    differences: {drug: "same", usage: "unknown", days: "same"}}];
+  await withReads([book], async ({h, card, panel}) => {
+    h.model.staff = [{staff_id: 1, name: "合成 薬剤師", active: true, qualifications: ["pharmacy.pharmacist"]}];
+    // 手帳の初期状態では新規フォームを開かず、1画面で既存確認・保留・照合・新規・調剤資料履歴を選べる。
+    assert.equal(panel.querySelector("form"), null);
+    assert.ok(button(panel, "既存の処方を確認する"));
+    assert.ok(button(panel, "調剤資料として保留"));
+    assert.ok(button(panel, "新しい処方として入力する"));
+    assert.ok(button(panel, "調剤資料履歴を開く"));
+
+    // 調剤資料履歴を開くと GET hc/pharmacy/dispensing-sources が呼ばれる。
+    h.answers["hc/pharmacy/dispensing-sources"] = {
+      items: [{read_source_id: 88, patient_id: 1, dispensed_on: "2026-12-16",
+        source_institution: "合成A医院", source_department: "見本科", state: "pending", version: 1}],
+      revision: "1", more: false,
+    };
+    button(panel, "調剤資料履歴を開く").onclick();
+    await settle();
+    assert.match(content(panel), /調剤資料ID 88・第1版/);
+
+    // 調剤資料として保留は確認ダイアログをキャンセルすると送信 0 回、承認で action:"hold" が確定しキューから完了する。
+    h.writes["pharmacy/prescription.reconcile-preview"] = () => ({
+      ok: true, data: {action: "hold", digest: "f".repeat(64),
+        source: {dispensed_on: "2026-12-16", source_institution: "合成A医院", source_department: "見本科", lines: []}},
+    });
+    h.writes["pharmacy/prescription.reconcile"] = () => ({
+      ok: true, data: {record: {read_source_id: 89, patient_id: 1, version: 1, state: "pending"}},
+    });
+    h.review(() => false);
+    await button(panel, "調剤資料として保留").onclick();
+    await settle();
+    assert.equal(h.posts.filter(([p]) => p.endsWith("prescription.reconcile")).length, 0);
+    h.review(() => true);
+    await button(panel, "調剤資料として保留").onclick();
+    await settle();
+    const writes = h.posts.filter(([p]) => p.endsWith("prescription.reconcile"));
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0][1].action, "hold");
+    assert.equal(card.querySelector(".rx-scan"), null);
+  });
+
+  // 読取設定が OFF でもカード上の「調剤資料履歴」から既存履歴を開ける。
+  const h = rxWorkspaceHarness({pharmacist: true});
+  try {
+    h.answers["hc/settings"] = {settings: {"pharmacy.read.enabled": {value: false}}};
+    h.answers["hc/pharmacy/dispensing-sources"] = {
+      items: [{read_source_id: 90, patient_id: 1, dispensed_on: "2026-12-16",
+        source_institution: "合成停止後医院", source_department: "", state: "stale", version: 2}],
+      revision: "2", more: false,
+    };
+    const card = h.run("rxHistory")(1, () => true);
+    document.body.append(card);
+    try {
+      await settle();
+      assert.ok(button(card, "QRを読む").hidden);
+      const historyBtn = card.querySelector(".rx-open-dispensing-sources");
+      assert.ok(historyBtn);
+      historyBtn.onclick();
+      await settle();
+      assert.match(content(card), /要再照合[\s\S]*合成停止後医院[\s\S]*調剤資料ID 90・第2版/);
+    } finally {card.remove();}
+  } finally {h.restore();}
+}
+
 module.exports = [whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1603 checkScanStart", checkScanStart)),
   whenPharmacy(collected("1603 checkScanReset", checkScanReset)),
@@ -798,4 +866,5 @@ module.exports = [whenPharmacy(collected("1429 checkScan", checkScan)),
   whenPharmacy(collected("1611 checkScanQueueUnknownResult", checkScanQueueUnknownResult)),
   whenPharmacy(collected("1604 checkScanQueueHistory", checkScanQueueHistory)),
   whenPharmacy(collected("1604 checkScanQueueLifetime", checkScanQueueLifetime)),
-  whenPharmacy(collected("1604 checkScanQueueOrigins", checkScanQueueOrigins))];
+  whenPharmacy(collected("1604 checkScanQueueOrigins", checkScanQueueOrigins)),
+  whenPharmacy(collected("1617 checkScanTechoOneScreenSelectionAndHistory", checkScanTechoOneScreenSelectionAndHistory))];
