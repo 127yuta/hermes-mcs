@@ -101,9 +101,10 @@ main へのマージ、自動マージの予約、tag、Release 公開、配備�
 # version は対象版、group_name は作業名。既存のブランチや worktree は再利用する。
 git fetch origin
 git worktree add --no-track -b "release/${version:?}" "$HOME/.mcs-wt/release-$version" origin/main
-git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/$group_name" "release/$version"
-git worktree remove "$HOME/.mcs-wt/$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
-git worktree prune  # 手で消したフォルダの登録を掃除
+git worktree add -b "group/${group_name:?}" "$HOME/.mcs-wt/group-$group_name" "release/$version"
+# 既存のブランチに worktree がなければ: git worktree add <保存先> <branch>
+git worktree remove "$HOME/.mcs-wt/group-$group_name"  # merge 後。未commit変更があれば止まるので確かめてから
+git worktree prune  # 手で消したフォルダの登録を掃除。対象を確かめてから使う
 ```
 
 ## ローカルとリモートの定期統合（consolidation）

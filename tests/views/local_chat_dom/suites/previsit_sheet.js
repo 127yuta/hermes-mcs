@@ -276,8 +276,24 @@ const checkPrevisitPlaceEndsElsewhere = () => withCheck(async ({run, hc, answers
   }
 });
 
+// The read names its patient and room before its answer may set the time the screen is shown at.
+const checkPrevisitAnswerIsChecked = () => withCheck(async ({show}) => {
+  const read = sandbox.readSheetBrief;
+  let check;
+  sandbox.readSheetBrief = (patient, project, options) => {check = options.checkSnapshot; return read(patient, project, options);};
+  try {
+    await show();
+    const answer = brief();
+    check(answer);
+    assert.throws(() => check({...answer, patient_id: 8}), /投稿の対象が変わりました/);
+    assert.throws(() => check({...answer, mcs: {...answer.mcs, project_id: 12}}), /投稿の対象が変わりました/);
+    assert.throws(() => check(null), /投稿の対象が変わりました/);
+  } finally {sandbox.readSheetBrief = read;}
+});
+
 module.exports = [
   collected("previsit check order and counts", checkPrevisitOrder),
+  collected("previsit check answer is checked", checkPrevisitAnswerIsChecked),
   collected("previsit check first and unlinked", checkPrevisitFirstAndUnlinked),
   collected("previsit check failures stay apart", checkPrevisitFailuresStayApart),
   collected("previsit check unconfirmed is not zero", checkPrevisitUnconfirmedIsNotZero),

@@ -1776,6 +1776,21 @@ def test_week_keeps_python_membership_for_nonstandard_patient_scopes(db):
         assert first["planned"] == int(pid in scope)
 
 
+def test_week_applies_each_days_own_patient_scope(db):
+    """A scope that differs by day, or is absent on one of them, never counts a visit outside that day's scope."""
+    actor = first_staff(db)["staff_id"]
+    first, second = (patient(db, actor, name=name)["patient_id"] for name in ("合成 一", "合成 二"))
+    days = ["2028-02-28", "2028-02-29", "2028-03-01"]
+    for day in days:
+        for pid in (first, second):
+            visits.create(db, REGISTRY, visit_values(pid, visit_date=day, status="planned", staff_id=actor), actor=actor)
+    scopes = {days[0]: {first}, days[1]: None, days[2]: {first, second}}
+    counted = visits.week(db, days[0], days=3, patients_on=scopes.get)
+    assert [row["planned"] for row in counted] == [1, 2, 2]
+    scopes = {days[0]: {first}, days[1]: {second}, days[2]: set()}
+    assert [row["planned"] for row in visits.week(db, days[0], days=3, patients_on=scopes.get)] == [1, 1, 0]
+
+
 def test_patient_list_shows_each_patients_next_planned_visit_from_today(db, monkeypatch):
     me = first_staff(db)
     busy, idle, lapsed = (patient(db, me["staff_id"], name=name, kana=kana)

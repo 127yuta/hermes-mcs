@@ -640,7 +640,11 @@ function previsitCheck(patient, visit, project, current, label = "訪問前の�
       }
       if (project === null || !scopeAllowsProject(project))
         return unread("未連携または閲覧範囲外", el("p", "MCS の部屋を確認できないため、変化と連絡は確認していません。", "state-note"));
-      const result = await readSheetBrief(id, project);
+      // A late answer, or one for another patient or room, must not become the time the whole screen is shown at.
+      const result = await readSheetBrief(id, project, {checkSnapshot: answer => {
+        if (!active() || answer?.patient_id !== id || answer.mcs?.project_id !== project ||
+            answer.data && !sheetBriefMatches(answer, id, answer.mcs)) throw new Error("投稿の対象が変わりました。");
+      }});
       if (!active()) return;
       const data = result?.data, link = result?.patient_id === id && result.mcs?.project_id === project ? result.mcs : null;
       heading(link, "未確認", link && data?.snapshot?.generated_at);
