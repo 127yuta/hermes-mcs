@@ -129,10 +129,17 @@ class TeamScenarios(unittest.TestCase):
 
     def test_06_null_professions_are_unknown(self):
         self.collect(person())
+        last_known = self.now
         self.collect(person(jobs=None))
         self.check()
         self.collect(person(jobs=("薬剤師",)))
-        self.check()
+        item, = [r for r in self.check("professions")["items"] if r["pending"]]
+        self.assertEqual(item["previous_at"], last_known)
+        with patch.object(team, "_patients", wraps=team._patients) as people:
+            records = people(self.db, {self.pid}, self.now)
+            records[self.pid]["linked_at"] = last_known + 1
+            people.return_value = records
+            self.check()
 
     def test_07_same_change_three_days_one_decision(self):
         self.collect(person())

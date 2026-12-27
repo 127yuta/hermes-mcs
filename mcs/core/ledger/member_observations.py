@@ -126,7 +126,7 @@ def _absences(db, pid, rows):
 
 
 def _advance(db, pid, basis, payload):
-    changes = compare(basis, payload)
+    changes, paused = compare(basis, payload)
     present = []
     for change in changes:
         uid = change["id"]
@@ -137,7 +137,7 @@ def _advance(db, pid, basis, payload):
             if change["kind"] == "returned" and not change["continued"]:
                 db.execute("DELETE FROM member_directory_missing WHERE project_id=? AND member_id=?", (pid, uid))
             present.append(change)
-    return present
+    return present, paused
 
 
 def _scope(payload):
@@ -195,10 +195,11 @@ def finish_tx(db, payload, claim, aid):
             data.update(state="held", reason=reason, pending_zero=reason == "empty_unconfirmed"
                         and payload["explicit_zero"])
         else:
+            changes, paused = _advance(db, pid, previous, payload) if previous else ([], [])
             data.update(state="compared" if basis else "baseline", gap=bool(basis and gap),
                         previous_at=basis["last_success_at"] if basis else None,
                         basis=dict(rows=payload["rows"], last_success_at=payload["attempted_at"],
-                                   changes=_advance(db, pid, previous, payload) if previous else []))
+                                   changes=changes, paused=paused))
     _put(db, pid, aid, data)
 
 

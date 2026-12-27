@@ -94,7 +94,10 @@ def test_identity_unknown_and_independent_fields(tmp_path):
         run([_person(1)])
         changed = run([_person(1, "T", ("a", None))])
         assert set(_changes(changed)) == {(1, "facility")}
-        assert (1, "professions") not in _changes(run([_person(1, "S", ("a",))]))
+        resumed = _changes(run([_person(1, "S", ("a",))]))
+        assert set(resumed) == {(1, "professions")}
+        assert resumed[1, "professions"]["before"]["professions"] == ["a", "b"]
+        assert resumed[1, "professions"]["after"]["professions"] == ["a"]
         assert (1, "professions") in _changes(run([_person(1, "S", ("a", "c"))]))
         for bad in ([_person(1, kind=None)], [_person(1, kind="patient")]):
             held = run(bad)
@@ -289,3 +292,46 @@ def test_disabling_preserves_acquisition_and_requires_new_baseline(tmp_path):
         assert read()["state"] == "unknown"
         assert run([_person(1)], days=0)["state"] == "unknown"
         assert run([_person(1)])["state"] == "baseline"
+
+
+def test_field_gaps_preserve_distinct_evidence_until_resolved(tmp_path):
+    with _source(tmp_path) as (_, clock, run, read):
+        baseline = run([_person(1, "A", ("one",))])
+        changed = _changes(run([_person(1, "B", ("two",))]))
+        assert set(changed) == {(1, "facility"), (1, "professions")}
+        for gap in (_person(1, None, ("two", None)), _person(1, " ", None)):
+            held = run([gap])
+            assert not held["changes"] and not held["historical_changes"]
+            assert held["rows"][0]["facility"] == gap["station"]["name"]
+            assert not read()["changes"]
+        assert not run(None)["historical_changes"]
+        resumed = _changes(run([_person(1, "B", ("two",))], days=31))
+        for key, item in changed.items():
+            assert resumed[key]["episode"] == item["episode"] and resumed[key]["continued"]
+            assert resumed[key]["occurred_at"] == item["occurred_at"]
+            assert resumed[key]["previous_at"] == baseline["attempted_at"]
+        assert not run([_person(1, None, None)])["changes"]
+        assert not run([_person(1, "A", ("one",))])["changes"]
+        again = _changes(run([_person(1, "B", ("two",))]))
+        for key, item in changed.items():
+            assert again[key]["episode"] != item["episode"] and not again[key]["continued"]
+
+
+def test_field_gaps_do_not_combine_rows_or_survive_absence(tmp_path):
+    with _source(tmp_path) as (_, clock, run, read):
+        first = run([_person(1, "A", ("one",)), _person(2)])
+        later = run([_person(1, None, ("two",)), _person(2)])
+        assert set(_changes(later)) == {(1, "professions")}
+        other = run([_person(1, "B", None), _person(2)])
+        assert set(_changes(other)) == {(1, "facility")}
+        facility = _changes(other)[1, "facility"]
+        assert facility["previous_at"] == first["attempted_at"]
+        assert facility["before"]["professions"] == ["one"] and facility["after"]["professions"] is None
+        final = _changes(run([_person(1, "B", ("three",)), _person(2)]))
+        assert final[1, "facility"]["episode"] == facility["episode"]
+        assert final[1, "professions"]["before"]["facility"] is None
+        assert final[1, "professions"]["before"]["professions"] == ["two"]
+        assert final[1, "professions"]["previous_at"] == later["attempted_at"]
+        run([_person(1, None, None), _person(2)])
+        assert set(_changes(run([_person(2)]))) == {(1, "missing")}
+        assert set(_changes(run([_person(1, "B", ("three",)), _person(2)]))) == {(1, "returned")}

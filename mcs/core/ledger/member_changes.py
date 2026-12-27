@@ -36,16 +36,20 @@ def compare(previous, current):
     then = {p["id"]: p for p in previous["rows"]}
     now = {p["id"]: p for p in current["rows"]}
     prior = {(c["id"], c["kind"]): c for c in previous["changes"]}
-    changes = []
+    paused = {(v["member"]["id"], v["field"]): v for v in previous.get("paused", ())}
+    changes, pending = [], []
 
-    def record(kind, before, after, old=None):
+    def record(kind, before, after, old=None, previous_at=None):
         person = after or before
         uid = person["id"]
         stamp = current["attempted_at"]
         last_seen = stamp if after else previous["last_success_at"]
+        if previous_at is None:
+            previous_at = previous["last_success_at"]
         episode = old["episode"] if old else payload_hash([current["attempt_id"], uid, person["type"], kind])
         changes.append(dict(kind=kind, id=uid, type=person["type"], before=before, after=after,
                             episode=episode, continued=bool(old), last_seen_at=last_seen,
+                            previous_at=old.get("previous_at", previous_at) if old else previous_at,
                             occurred_at=old["occurred_at"] if old else stamp))
 
     for uid in sorted(then.keys() | now.keys()):
@@ -60,14 +64,21 @@ def compare(previous, current):
                 if old := prior.get((uid, kind)):
                     record(kind, None, after, old)
             for field in ("facility", "professions"):
-                old = prior.get((uid, field))
+                # Preserve the original row and its date, never a synthetic
+                # combination of a current station and an older profession.
+                held = paused.get((uid, field))
+                reference = held["member"] if held else before
+                observed = held["observed_at"] if held else previous["last_success_at"]
+                old = held["change"] if held else prior.get((uid, field))
+                past = _value(reference, field)
                 new = _value(after, field)
-                past = _value(before, field)
-                if new is None or past is None:
+                if past is None:
                     continue
-                if new == past:
+                if new is None:
+                    pending.append(dict(field=field, member=reference, observed_at=observed, change=old))
+                elif new == past:
                     if old:
-                        record(field, old["before"], after, old)
+                        record(field, old["before"], after, old, observed)
                 elif not old or _value(old["before"], field) != new:
-                    record(field, before, after)
-    return changes
+                    record(field, reference, after, previous_at=observed)
+    return changes, pending

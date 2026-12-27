@@ -129,7 +129,8 @@ def _roster_item(patient, project, registration, observation, change):
     item.update(kind=kind, source="roster", before=_member(change["before"]), after=_member(change["after"]),
                 fields=_CHANGE_FIELDS.get(kind, []), gap=observation["gap"], continued=change["continued"],
                 occurred_at=change["occurred_at"], last_seen_at=change["last_seen_at"],
-                previous_at=observation["previous_at"], observed_at=observation["attempted_at"])
+                previous_at=change.get("previous_at", observation["previous_at"]),
+                observed_at=observation["attempted_at"])
     if registration:
         item["actions"] = ["keep", "hold", "later", "end"]
     return item
@@ -230,7 +231,7 @@ def _observations(patients, owners, rooms, registrations, posts, excluded, profi
         if (observation["previous_at"] or 0) < patient["linked_at"]:
             continue
         for change in changes:
-            if change["occurred_at"] < patient["linked_at"]:
+            if min(change["occurred_at"], change.get("previous_at", change["occurred_at"])) < patient["linked_at"]:
                 continue
             if any(row and not _external(row, excluded, stations)
                    for row in (change["before"], change["after"])):
