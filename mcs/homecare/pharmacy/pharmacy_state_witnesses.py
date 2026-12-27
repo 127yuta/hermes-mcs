@@ -40,40 +40,40 @@ def original(db, patient, source):
     return {"body_text": "\n".join(filter(None, details))}
 
 
-def _cancelled(db, patient, events):
-    used = {source["source_id"] for e in events for source in e["sources"] if source["kind"] == "observation"}
-    if not used or not table_exists(db, "pharmacy_home_observations"):
-        return set()
-    children = {r["supersedes"]: r for r in db.execute(
-        "SELECT observation_id,supersedes,cancelled FROM pharmacy_home_observations "
-        "WHERE patient_id=? AND supersedes IS NOT NULL", (patient,))}
-    cancelled = set()
-    for ident in used:
-        current = ident
-        while current in children:
-            child = children[current]
-            if child["cancelled"]:
-                cancelled.add(ident)
-                break
-            current = child["observation_id"]
-    return cancelled
+def _successors(db, patient, events):
+    """Fold each patient's correction chain newest version first. None denotes a cancellation."""
+    if not any(s["kind"] == "observation" for e in events for s in e["sources"]):
+        return {}
+    if not table_exists(db, "pharmacy_home_observations"):
+        return {}
+    latest = {}
+    for row in db.execute(
+            "SELECT observation_id,supersedes,cancelled FROM pharmacy_home_observations "
+            "WHERE patient_id=? AND supersedes IS NOT NULL ORDER BY version DESC", (patient,)):
+        ident = row["observation_id"]
+        latest[row["supersedes"]] = None if row["cancelled"] else latest.get(ident, ident)
+    return latest
 
 
 def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
-    """A missing post in a complete authorized publication is not proof of cancellation."""
+    """Mark visible counterparts and return only replacements present in the authorized view."""
     events = [event for event in events if event["kind"] == "resolve"]
     if not events:
-        return
-    cancelled = _cancelled(db, patient, events)
+        return {}
+    latest = _successors(db, patient, events)
+    current = {row["source"]["source_id"]: row for row in items if "witness" in row}
+    successors = {old: current[new] for old, new in latest.items() if new in current}
     by_key = {row["key"]: row for row in items}
     posts = comparisons.post_replacements(items)
     for event in events:
         sources = event["sources"]
-        missing = [s for key, s in zip(event["scope"]["rows"], sources, strict=True) if key not in by_key]
+        found = [by_key.get(key) or (successors.get(s["source_id"]) if s["kind"] == "observation" else None)
+                 for key, s in zip(event["scope"]["rows"], sources, strict=True)]
+        missing = [s for row, s in zip(found, sources, strict=True) if not row]
         if len(missing) != 1:
             continue
         source, = missing
-        if source["kind"] == "observation" and source["source_id"] in cancelled:
+        if source["kind"] == "observation" and latest.get(source["source_id"], 0) is None:
             flag = "counterpart_cancelled"
         elif (source["kind"] == "post" and status in ("ok", "empty")
               and rooms.get(source["row_key"], {}).get("analysis") in ("complete", "empty")
@@ -84,9 +84,10 @@ def cancelled_pairs(db, patient, items, events, *, rooms, links, status):
             flag = "counterpart_missing"
         else:
             continue
-        for key in event["scope"]["rows"]:
-            if key in by_key:
-                by_key[key][flag] = True
+        for row in found:
+            if row:
+                row[flag] = True
+    return successors
 
 
 def observations(db, patient, rows=None):

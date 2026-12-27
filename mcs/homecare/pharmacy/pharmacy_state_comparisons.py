@@ -169,9 +169,10 @@ def post_replacements(items):
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 
 
-def _with_previous(items, decisions):
+def _with_previous(items, decisions, successors):
     by_key = {row["key"]: row for row in items}
-    replaced = {row["replaces"]: row for row in items if row.get("replaces")}
+    replaced = successors if successors is not None else {
+        row["replaces"]: row for row in items if row.get("replaces")}
     posts = post_replacements(items) if decisions else {}
     for event in decisions.values():
         found = [by_key.get(key) or (replaced.get(src["source_id"]) if src["kind"] == "observation"
@@ -183,10 +184,10 @@ def _with_previous(items, decisions):
         yield first, second, False
 
 
-def comparisons(items, events=(), *, visible=None):
+def comparisons(items, events=(), *, visible=None, successors=None):
     decisions = {e["subject_key"]: e for e in events if e["kind"] == "resolve"}
     result = {}
-    for a, b, reopened in _with_previous(items, decisions):
+    for a, b, reopened in _with_previous(items, decisions, successors):
         if visible is not None and (a["key"] not in visible or b["key"] not in visible):
             continue
         first, second = sorted((a, b), key=lambda row: (moment(row), row["key"]))

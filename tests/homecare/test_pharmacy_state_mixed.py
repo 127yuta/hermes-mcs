@@ -4,16 +4,16 @@ import pharmacy_state_comparisons as comparisons
 from state_review_testkit import World, home_case, home_save, observation
 
 
-def _mixed(db):
+def _mixed(db, *, with_record=False):
     world = World(db)
     values = home_case(world)
     values.update(observed_at="2026-12-23T18:00", timing="evening", result="empty")
     world.posts = [observation(3, "2026-12-23", "合成の家族の報告。夕の区画に設置済み", item="medication")]
-    home_save(world, values)
+    record = home_save(world, values)
     world.confirm(3, values["observed_at"], "設置済み", "family", target="合成錠 1錠 合成用法", scene="dinner",
                   role="check", place=values["place"], informant="家族", condition="カレンダー",
                   starts_on=values["starts_on"], ends_on=values["ends_on"], scale="", unit="", denominator="")
-    return world
+    return (world, values, record) if with_record else world
 
 
 def test_report_and_physical_observation_require_the_same_drug_slot_and_minute(db):
@@ -93,3 +93,23 @@ def test_post_only_pair_does_not_infer_absence_from_partial_publication(db):
     assert world.read()["items"][0]["counterpart_missing"]
     world.state = "partial"
     assert not world.read()["items"][0].get("counterpart_missing")
+
+
+def test_two_corrections_before_recheck_keep_only_the_current_witness(db):
+    world, values, record = _mixed(db, with_record=True)
+    pair, = world.read()["pairs"]
+    world.write(pair, "resolve", "corrected", {}, "合成の照合")
+    fixed = home_save(world, values, previous=record, result="set")
+    again = home_save(world, values, previous=fixed, result="set", note="合成の備考")
+    before = db.total_changes
+    data = world.read()
+    reopened, = data["pairs"]
+    assert reopened["pending"] and reopened["relation"] == "agree" and "再確認" in reopened["reason"]
+    assert "resolution" not in reopened and db.total_changes == before
+    witness, = [r for r in data["items"] if "witness" in r]
+    assert witness["source"]["source_id"] == again["observation_id"] and witness["key"] in reopened["rows"]
+    world.write(reopened, "resolve", "corrected", {}, "再確認済み")
+    assert not world.read()["pairs"][0]["pending"]
+    home_save(world, values, previous=again, cancel=True)
+    remaining, = world.read()["items"]
+    assert remaining["counterpart_cancelled"]
