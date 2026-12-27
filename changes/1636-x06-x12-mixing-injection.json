@@ -1,0 +1,27 @@
+{
+  "category": "added",
+  "title": "追加指示に混合・軟膏・散液・注射・混注・持続注射・麻薬PCAの詳細検証を追加",
+  "summary": "処方の追加指示（mixing / topical_mix / powder_liquid_mix / injection / injection_mix / continuous_infusion / narcotic_pca）で、混合の構成薬・配合量・仕上がり、軟膏の基剤・塗布部位・容器数、散剤・液剤の製剤量と原薬量・賦形・分包数、注射の交付本数と投与指示、混注バッグ組成、持続注射の流量・濃度・時間単位の厳密照合（暗黙の単位換算禁止）、麻薬PCAの追加量・ロックアウト・時間上限・交付形態と薬剤師確認の区別を検証・保存できるようになりました。",
+  "upgrade": "追加操作は不要です。既存のDB構造（0078 pharmacy_instructions の kind と details JSON）のまま利用でき、既存の追加指示データへの影響はありません。",
+  "details": [
+    "X06 (#1636): kind='mixing' を拡張し、同一RP内混合の構成薬（components）・配合比・仕上がり量（finish_quantity）・混合範囲（same_rp / explicit_split / single_agent）の整合検証と質量比/容量比混算の拒否を追加した。",
+    "X07 (#1637): kind='topical_mix' を追加し、軟膏・クリーム混合の成分別量・規格・市販チューブ本数、基剤（base）、塗布部位・左右（site）、容器数と1容器量（containers）の照合を実装した。",
+    "X08 (#1638): kind='powder_liquid_mix' を追加し、散剤・顆粒・ドライシロップ・液剤の製剤量（product）と原薬量（ingredient/potency）の区別、賦形（excipient）、溶解前後、不均等分包を含む分包数・計量単位（packets）を分離検証した。",
+    "X09 (#1639): kind='injection' を追加し、注射製剤の交付本数（dispensed_units）と1回投与量（dose）・9経路（route）・手技（technique）・間隔（interval）の分離および非注射剤形・経路矛盾の拒否を実装した。",
+    "X10 (#1640): kind='injection_mix' を追加し、混注・溶解後一部採取・希釈・単剤充填の1バッグ組成（components）・希釈液（diluent）・バッグ数（bags）・最終液量（total_volume）の照合を実装した。",
+    "X11 (#1641): kind='continuous_infusion' を追加し、持続皮下注・持続静注の流量（rate）・濃度（concentration）・総量・時間単位（duration）の厳密照合と暗黙の単位換算（mg/μg・時/日等）禁止を実装した。",
+    "X12 (#1642): kind='narcotic_pca' を追加し、麻薬持続注射の基礎流量・PCA追加量（bolus）・ロックアウト間隔（lockout_minutes）・時間上限（hourly_limit）・交付形態（delivery_form）と薬剤師資格確認（confirmation）の区別およびアンプル直接交付の自動承認禁止を実装した。"
+  ],
+  "refs": [
+    "#1636",
+    "#1637",
+    "#1638",
+    "#1639",
+    "#1640",
+    "#1641",
+    "#1642",
+    "mcs/homecare/pharmacy/pharmacy_instruction_complex.py",
+    "mcs/homecare/pharmacy/pharmacy_instructions.py",
+    "mcs/homecare/pharmacy/pharmacy_instruction_fields.py"
+  ]
+}
