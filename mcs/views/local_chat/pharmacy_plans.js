@@ -23,13 +23,15 @@ function planDiff(from, to, before, after) {
 function planQuery(plan) {
   return {id: plan.plan_id, version: plan.version, patient_id: plan.patient_id};
 }
-function planHistory(plan) {
+function planHistory(plan, proposal = null) {
   const box = el("div", null, "plan-history");
   const read = async () => {
+    const current = careScopeGuard();
     box.replaceChildren(el("p", "確定した版を読み込んでいます…", "hc-quiet", {role: "status"}));
     try {
       const {revisions} = await api("hc/pharmacy/care-plan-revisions", planQuery(plan));
       if (!box.isConnected) return;
+      if (!current()) throw new Error("閲覧範囲か操作する職員が変わりました。");
       box.replaceChildren();
       if (!revisions.length) box.append(el("p", "まだ確定した版はありません。", "hc-quiet"));
       for (const revision of revisions.slice().reverse()) {
@@ -38,17 +40,29 @@ function planHistory(plan) {
         const same = plan.version === revision.version;
         const title = `第${revision.version}版`;
         const label = `${title}　${postTime(revision.created_at)}　${by}`;
-        if (same) {
-          box.append(el("p", label + "（表示中の版）", "hc-quiet"));
-          continue;
-        }
-        box.append(pharmacyEvidence(label, async () => {
-          const result = await api("hc/pharmacy/care-plan-revisions", {...planQuery(plan), revision_id: revision.revision_id});
-          const prior = result.revision;
-          if (prior.revision_id !== revision.revision_id || prior.version !== revision.version) throw new Error("確定した版を確認できません。");
-          return el("div", null, "plan-compare", el("h4", `${title}から第${plan.version}版への変更`),
-            planDiff(prior.fields, plan, title, `第${plan.version}版`),
-            el("details", null, "review-evidence", el("summary", `${title}の記載内容`), planInfo(prior.fields)));
+        box.append(pharmacyEvidence(label + (same ? "（表示中の版）" : ""), async () => {
+          if (!current()) return null;
+          const {revision: prior, outputs} = await api("hc/pharmacy/care-plan-revisions",
+            {...planQuery(plan), revision_id: revision.revision_id});
+          if (!current() || prior.revision_id !== revision.revision_id || prior.version !== revision.version ||
+              prior.patient_id !== plan.patient_id || prior.plan_id !== plan.plan_id) return null;
+          const target = proposal ? "入力中の案" : `第${plan.version}版（${plan.status === "draft" ? "下書き" : "確定"}）`;
+          const view = el("div", null, "plan-compare");
+          if (proposal || !same) {
+            const comparison = el("div", null, "plan-comparison");
+            comparison.updateProposal = () => comparison.replaceChildren(
+              planDiff(prior.fields, proposal ? proposal() : plan, title, target));
+            comparison.updateProposal();
+            view.append(el("h4", `${title}から${target}への変更`), comparison);
+          }
+          view.append(el("details", null, "review-evidence", {open: same && !proposal},
+            el("summary", `${title}の記載内容`), planInfo(prior.fields)));
+          const paper = el("div", null, "hc-quiet", el("p", "当時の書面を再現できません。発行記録は印刷や提供の完了を示しません。"));
+          for (const output of outputs) paper.append(el("p",
+            `発行記録 ${output.output_id} ・ ${postTime(output.at)} ・ 職員ID ${output.actor_staff_id}`));
+          view.append(paper);
+          if (!proposal) view.append(planCurrentMaterials(plan.patient_id));
+          return view;
         }));
       }
     } catch (error) {
@@ -58,20 +72,43 @@ function planHistory(plan) {
   read();
   return box;
 }
+function planCurrentMaterials(patientId) {
+  return pharmacyEvidence("現在の資料と訪問日を確認", async () => {
+    const current = careScopeGuard();
+    const {materials: data} = await api("hc/pharmacy/care-plan-materials", {patient: patientId, summary: "review"});
+    if (!current() || data?.patient_id !== patientId || !isDayValue(data.as_of)) return null;
+    const {dates, conditions, prescriptions, pharmacists, coverage_label: coverage, plan_id: currentId} = data;
+    const illness = conditions.map(row => row.name + (row.ended_on ? "（終了）" : ""));
+    const view = el("div", null, "plan-compare", el("h4", `台帳の情報 ・ 基準日 ${data.as_of}`),
+      kv([["依頼受付日", dates.received || "未登録"], ["初回訪問日", dates.first_visit || "記録なし"],
+        [currentId ? `見直し期限（計画 ${currentId}）` : "見直し期限", dates.review || "確定した計画なし"],
+        ["次回訪問日", dates.next_visit || "予定なし"], ["病歴", illness.join("、") || "未登録"],
+        ["保険", coverage || "未登録"], ["担当の薬剤師", pharmacists.map(row => row.name).join("、") || "未登録"]]),
+      el("h4", "直近の処方（最大5件）"));
+    if (!prescriptions.length) view.append(el("p", "未登録", "hc-quiet"));
+    for (const rx of prescriptions) {
+      view.append(el("b", rxComparisonLabel(rx) || `処方 ${rx.prescription_id}`),
+        el("p", rx.lines.map(line => line.drug_name).join("、") || "未登録", "hc-note"));
+    }
+    return view;
+  });
+}
 function planSources(plan) {
   return pharmacyEvidence("処方の違いと訪問記録を参照", async () => {
+    const current = careScopeGuard();
     const data = await api("hc/pharmacy/care-plan-review", planQuery(plan));
-    if (data.base.plan_id !== plan.plan_id || data.base.version !== plan.version || data.base.patient_id !== plan.patient_id)
+    if (!current() || data.base.plan_id !== plan.plan_id || data.base.version !== plan.version || data.base.patient_id !== plan.patient_id)
       throw new Error("計画が変わりました。画面を更新してください。");
-    const view = el("div", null, "plan-compare", el("h4", "直近の処方と前回の処方"),
-      data.prescription && kv([["直近", rxComparisonLabel(data.prescription)],
-        ["比較元", rxComparisonLabel(data.previous)]]),
-      el("p", data.prescription_diff, "hc-note"), el("h4", "計画の更新後に作成した訪問記録"),
-      el("p", `${postTime(plan.updated_at)} より後に入力した服薬・体調・残薬・指導の要点です。`, "hc-quiet"));
+    const view = el("div", null, "plan-compare", el("h4", "直近の処方と前回の処方"));
+    if (data.prescription) view.append(kv([["直近", rxComparisonLabel(data.prescription)],
+      ["比較元", rxComparisonLabel(data.previous)]]));
+    view.append(el("p", data.prescription_diff, "hc-note"), el("h4", "計画の更新後に作成した訪問記録"),
+      el("p", `${postTime(plan.updated_at)} より後に新しく作成した記録です。以前の訪問の後日入力を含み、訂正だけの記録は含みません。`, "hc-quiet"));
     if (!data.record_highlights.length) view.append(el("p", "該当する訪問記録はありません。", "hc-quiet"));
     for (const record of data.record_highlights) {
-      view.append(el("b", `${visitWhen(record)} ・ 記録ID ${record.record_id} ・ ${record.status === "draft" ? "下書き" : "確定"}`),
-        el("p", record.summary, "hc-note"));
+      view.append(el("b", `${visitWhen(record)} ・ 記録ID ${record.record_id} ・ ${record.status === "draft" ? "下書き" : "確定"}`));
+      if (record.created_at) view.append(el("p", `作成　${postTime(record.created_at)}`, "hc-quiet"));
+      view.append(el("p", record.summary, "hc-note"));
     }
     return view;
   });
@@ -114,6 +151,10 @@ function planPrepChanges(patientId, input) {
       if (!input) {box.append(el("p", line)); continue;}
       const copy = el("button", "管理方法に追記", "button", {type: "button"});
       copy.onclick = () => {
+        if (input.readOnly) {
+          message.textContent = "先に比較欄で残す管理方法を選んでください。";
+          return;
+        }
         if (input.value.split("\n").includes(line)) {
           message.textContent = "同じ内容がすでにあります。";
           return;
@@ -134,17 +175,72 @@ function planPrepChanges(patientId, input) {
     return box;
   });
 }
+// Refresh the baseline separately from the proposal. Omitted fields follow the latest checked row.
+function planConflicts(area, inputs, original, latest) {
+  const unresolved = new Map();
+  area.replaceChildren(el("h4", `台帳の最新の計画 ・ ${planRef(latest)}`));
+  for (const [key, title] of PLAN_FIELDS) {
+    const input = inputs.get(key), from = original[key] || "", saved = latest[key] || "";
+    if (from === saved || input.value === saved) continue;
+    if (input.value === from) {
+      input.value = saved;
+      continue;
+    }
+    const row = el("div", null, "plan-change", el("b", title),
+      kv([["台帳の最新の内容", saved || "未入力"], ["入力した内容", input.value || "未入力"]]));
+    const use = (label, replace) => {
+      const button = el("button", label, "button", {type: "button", "aria-label": title + "　" + label});
+      button.onclick = () => {
+        if (replace) input.value = saved;
+        input.readOnly = false;
+        unresolved.delete(key);
+        row.replaceChildren(el("p", `${title}　${label}を選択しました。`, "hc-quiet"));
+        input.dispatchEvent(new Event("input", {bubbles: true}));
+        if (unresolved.size) unresolved.values().next().value.focus();
+        else input.focus();
+      };
+      return button;
+    };
+    input.readOnly = true;
+    const keep = use("入力を残す", false);
+    unresolved.set(key, keep);
+    row.append(el("div", null, "hc-inline", keep, use("台帳の内容を使う", true)));
+    area.append(row);
+  }
+  area.append(el("details", null, "review-evidence", el("summary", "編集を始めてから台帳で変わった項目"),
+    planDiff(original, latest, "編集開始時", "台帳の最新の内容")));
+  return unresolved;
+}
 function carePlanForm(patientId, plan, limits, reload) {
   const revise = plan?.status === "confirmed";
   const title = revise ? "確定した計画を見直す" : plan ? "計画の下書きを編集" : "計画の新規作成";
   const form = el("form", null, "pharmacy-note-form plan-form", {noValidate: true});
   const issues = formProblems(form);
-  const actions = recordActions(title, () => leaveEditors(form, reload));
+  let savedId = plan?.plan_id;
+  const actions = recordActions(title, () => leaveEditors(form, () => reload(savedId)));
   form.append(el("h4", title), rxPatientHeading(patientId));
-  if (plan) form.append(el("p", planRef(plan), "visit-context"), planSources(plan));
-  if (revise) form.append(el("p", "見直しを保存すると、この計画は下書きに戻ります。確定した内容は履歴に残ります。", "hc-caution"));
+  const inputs = new Map(), here = hc.actor ? careScopeGuard() : careRangeGuard();
+  const reference = el("div", null, "plan-reference");
+  const proposal = () => Object.fromEntries([...inputs].map(([key, input]) => [key, input.value]));
+  const references = () => {
+    reference.replaceChildren();
+    if (plan) {
+      const history = el("details", null, "review-evidence", el("summary", "確定履歴と入力中の案を比較"));
+      history.ontoggle = () => {
+        if (history.open && history.childElementCount === 1) history.append(planHistory(plan, proposal));
+      };
+      reference.append(el("p", planRef(plan), "visit-context"), history, planSources(plan));
+    }
+    reference.append(planCurrentMaterials(patientId));
+    if (plan?.status === "confirmed") reference.append(el("p",
+      "見直しを保存すると、この計画は下書きに戻ります。確定した内容は履歴に残ります。", "hc-caution"));
+  };
+  references();
+  form.append(reference);
+  form.addEventListener("input", () => {
+    for (const view of reference.querySelectorAll(".plan-comparison")) view.updateProposal();
+  });
   form.append(el("p", PLAN_PRINT_HINT, "hc-quiet"), issues.summary);
-  const inputs = new Map();
   for (const [heading, items] of PLAN_GROUPS) {
     const group = el("fieldset", null, "note-group", el("legend", heading));
     for (const [key, title] of items) {
@@ -164,11 +260,40 @@ function carePlanForm(patientId, plan, limits, reload) {
     }
     actions.controls.append(group);
   }
-  actions.controls.append(el("button", plan ? "変更内容を確認" : "下書きを確認", "button button-primary", {type: "submit"}));
+  const conflicts = el("div", null, "plan-conflicts");
+  let unresolved = new Map();
+  actions.controls.append(conflicts, el("button", plan ? "変更内容を確認" : "下書きを確認", "button button-primary", {type: "submit"}));
   form.append(actions.box);
   const reset = guardForm(form, title);
+  const latestPlan = async current => {
+    const failed = "最新の計画を確認できませんでした。入力は残っています。もう一度、変更内容を確認してください。";
+    try {
+      const {plans} = await api("hc/pharmacy/care-plans", {patient_id: patientId});
+      const latest = plans.find(row => row.patient_id === patientId && row.plan_id === plan.plan_id);
+      if (!current() || !form.isConnected || !latest || latest.version <= plan.version ||
+          !(latest.status === "draft" ? canDraftClinical() : latest.status === "confirmed" && canConfirmClinical()))
+        return failed;
+      const values = proposal(), original = plan;
+      plan = latest;
+      form.querySelector("h4").textContent = plan.status === "confirmed" ? "確定した計画を見直す" : "計画の下書きを編集";
+      // Capture the server values for the leave guard before restoring local edits.
+      for (const [key, input] of inputs) input.value = latest[key] || "";
+      reset();
+      for (const [key, input] of inputs) input.value = values[key];
+      unresolved = planConflicts(conflicts, inputs, original, latest);
+      reset.compare();
+      references();
+      if (unresolved.size) requestAnimationFrame(() => {
+        if (current() && document.activeElement === actions.message) unresolved.values().next().value?.focus();
+      });
+      return unresolved.size ? "同じ項目が台帳でも変わりました。比較欄で残す内容を選んでください。" :
+        "ほかの変更を反映しました。入力を確認してから、もう一度保存してください。";
+    } catch {return failed;}
+  };
   form.onsubmit = event => {
     event.preventDefault();
+    if (!here()) {actions.message.textContent = WRITE_GUARD_MOVED; return;}
+    if (unresolved.size) {unresolved.values().next().value.focus(); return;}
     const values = {}, problems = [];
     for (const [key, title] of PLAN_FIELDS) {
       const input = inputs.get(key);
@@ -183,20 +308,33 @@ function carePlanForm(patientId, plan, limits, reload) {
     const fields = [rxPatient(patientId)];
     if (plan) fields.push(["変更する計画", planRef(plan)]);
     const next = plan ? planDiff(plan, values, "保存済み", "変更後") : planInfo(values);
-    const body = plan ? {id: plan.plan_id, expected_version: plan.version, values} : {values: {...values, patient_id: patientId}};
-    return actions.submit({op: `pharmacy/care-plan.${revise ? "revise" : plan ? "update" : "create"}`, body,
-      review: {title: revise ? "見直した計画を下書きに戻しますか？" : "計画の下書きを保存しますか？",
+    const current = patientWriteGuard(patientId);
+    const revising = plan?.status === "confirmed";
+    // Older releases replace every value. Keep a complete row on the wire when switching back.
+    const body = plan ? {id: plan.plan_id, patient: patientId, expected_version: plan.version, values,
+      reviewed_fields: Object.keys(values).filter(key => values[key] !== (plan[key] || ""))} :
+      {values: {...values, patient_id: patientId}};
+    return actions.submit({op: `pharmacy/care-plan.${revising ? "revise" : plan ? "update" : "create"}`, body,
+      review: {title: revising ? "見直した計画を下書きに戻しますか？" : "計画の下書きを保存しますか？",
         fields, controls: [next],
-        description: revise ? "変更した項目を表示しています。この計画は再確定まで下書きです。元の確定版は履歴で確認できます。" :
+        description: revising ? "変更した項目を表示しています。この計画は再確定まで下書きです。元の確定版は履歴で確認できます。" :
           plan ? "変更した項目だけを表示しています。下書きのまま保存します。" : "この操作では計画を確定しません。",
         accept: "下書きを保存"},
-      saved: "計画の下書きを保存しました。", clearDraft: reset});
+      verify: ({record}) => {
+        if (record?.patient_id !== patientId || !record.plan_id || record.status !== "draft" ||
+            (plan && record.plan_id !== plan.plan_id) || record.version !== (plan ? plan.version + 1 : 1)) return false;
+        savedId = record.plan_id;
+        return true;
+      },
+      onReviewChanged: plan ? () => latestPlan(current) : null,
+      saved: "計画の下書きを保存しました。", clearDraft: reset}, {guard: current});
   };
   return form;
 }
 function planReading(plan, reload, editable) {
   const box = el("div", null, "note-confirm", planInfo(plan), el("p", PLAN_PRINT_HINT, "hc-quiet"));
   // When the edit tab is unavailable, keep its read-only references with the saved plan.
+  box.append(planCurrentMaterials(plan.patient_id));
   if (!editable) box.append(planSources(plan), planPrepChanges(plan.patient_id));
   const draft = plan.status === "draft";
   const movable = canChange("pharmacy.care_plan", plan.status, draft ? "confirmed" : "draft");
@@ -205,10 +343,10 @@ function planReading(plan, reload, editable) {
     const confirm = el("button", "計画を確定する", "button", {type: "button"});
     confirm.onclick = () => {
       if (!canConfirmClinical() || !rxProfession()) return;
-      return decide.submit({op: "pharmacy/care-plan.confirm", body: {id: plan.plan_id, expected_version: plan.version},
+      return decide.submit({op: "pharmacy/care-plan.confirm", body: {id: plan.plan_id, patient: plan.patient_id, expected_version: plan.version},
         review: {title: "計画を確定しますか？", fields: [rxPatient(plan.patient_id), ["対象", planRef(plan)]],
           controls: [planInfo(plan)], description: "この内容を確定履歴に残します。書面の発行は別の操作です。",
-          accept: "計画を確定"}, saved: "計画を確定しました。"});
+          accept: "計画を確定"}, saved: "計画を確定しました。"}, {guard: patientWriteGuard(plan.patient_id)});
     };
     decide.controls.append(restrictToActor(confirm, rxProfession));
     box.append(restrictToActor(el("p", "計画の確定は薬剤師が行います。", "hc-quiet"), () => !rxProfession()), decide.box);
@@ -247,13 +385,20 @@ function planEntry(plan, latest, limits, reload) {
 }
 function pharmacyPlans(patientId, current, readPart = api) {
   const title = "薬学的管理指導計画";
+  let selected = null;
   const read = () => readPart("hc/pharmacy/care-plans", {patient_id: patientId});
   const part = pharmacyPart(title, current, read, (data, reload) => {
     const review = data.review;
     const latest = data.current;
+    const selectedId = selected?.current() ? selected.id : null;
+    selected = null;
+    const reopen = id => {
+      if (id) selected = {id, current: patientWriteGuard(patientId)};
+      return reload();
+    };
     const region = el("div", null, "pharmacy-notes-wrap");
     if (canDraftClinical()) {
-      const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reload));
+      const add = adder("＋ 計画を作る", () => carePlanForm(patientId, null, data.limits, reopen));
       region.append(add.button, add.area);
     } else {
       region.append(el("p", canWriteNonclinical() ? "計画の下書きを作成・編集するには、常駐モードでログインしてください。" :
@@ -267,7 +412,13 @@ function pharmacyPlans(patientId, current, readPart = api) {
       region.append(el("p", `計画 ${latest.plan_id} の見直し期限　${review.deadline}（${timing}）`, due ? "hc-caution" : "hc-quiet"));
     } else if (data.plans.length) region.append(el("p", "現在の計画はすべて下書きです。", "hc-quiet"));
     region.append(planMaterials(patientId, readPart), list);
-    for (const plan of data.plans) list.append(planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, reload));
+    for (const plan of data.plans) {
+      const entry = planEntry(plan, plan.plan_id === latest?.plan_id, data.limits, () => reopen(plan.plan_id));
+      if (plan.plan_id === selectedId && plan.patient_id === patientId) {
+        entry.open = true;
+        list.append(el("div", null, "pharmacy-selected", el("strong", "選択中の計画"), entry));
+      } else list.append(entry);
+    }
     return region;
   });
   return registerCard(title, [part.box], part.ready);

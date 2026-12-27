@@ -97,7 +97,11 @@ def test_selected_confirmation_contents_and_version_are_bound(world):
         read(selected)
     with pytest.raises(homecare_store.Conflict):
         pharmacy_api.read(db, "care-plan-review", query, registry=REGISTRY)
+    assert draft["consent_on"] == "2028-02-29"  # 見直しで省いた欄は元の値を保つ。
+    before = db.total_changes
     past = read({**selected, "version": str(draft["version"])})["revision"]
+    assert db.total_changes == before
+    assert (past["patient_id"], past["plan_id"]) == (pid, plan["plan_id"])
     assert past["version"] == 2 and past["fields"]["consent_on"] == "2028-02-29"
     assert past["fields"]["management"] == "合成の原文"
     assert len(care_plans.revisions(db, plan["plan_id"])) == 1
