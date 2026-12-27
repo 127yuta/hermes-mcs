@@ -129,7 +129,7 @@ def _overdue_row(patient, reading):
 
 
 def _runout_row(patient, reading, visit_date):
-    source, first = reading["source"], reading["first_runout"]
+    source, first = reading["runout_source"], reading["first_runout"]
     origin = _origin(first.get("human_adjustment"), False, first.get("derivation"))
     # An acknowledgement covers this prescription version and the dates compared, not later rescheduling.
     key = f"patient:{patient}/prescription:{source['prescription_id']}/{source['version']}/{first['date']}/{visit_date}"

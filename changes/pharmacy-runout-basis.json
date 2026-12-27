@@ -1,0 +1,8 @@
+{
+  "category": "fixed",
+  "title": "薬切れのお知らせを確認した処方の版と照合します",
+  "summary": "同じ医療機関から同じ日に複数の処方が出た場合、薬切れの見込みを決めた処方を取り消して復元すると、以前に確認したお知らせも再び要対応になります。",
+  "upgrade": "以前の確認が別の処方の版に結び付いていた場合は、更新後に再度確認してください。",
+  "details": ["別の処方の版だけが変わっても、薬切れの根拠と比較する日付が同じなら再確認は求めません。お知らせの設定と初期無効は変わりません。"],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_expected.py", "mcs/homecare/pharmacy/pharmacy_notices.py", "tests/homecare/test_pharmacy_notices.py"]
+}

@@ -399,3 +399,28 @@ def test_voided_link_suppresses_overdue_until_the_paper_is_reconciled(world):
     prescriptions.restore(db, newer, "合成の復元", expected_version=3, actor=actor)
     assert _rules(db, today).count(OVERDUE) == 1
     assert "受取あり・処方元未照合" not in _tallies(db, today)
+
+
+def test_runout_ack_follows_the_short_course_and_not_the_later_refill_on_the_same_day(world):
+    db, actor, pid = world
+    long, short = (_issue(db, actor, pid, "2026-12-01", days) for days in (14, 10))
+    _visit(db, actor, pid, "2026-12-12")
+    _enable(db, RUNOUT)
+    today = "2026-12-05"
+
+    def active():
+        return [row["notice_id"] for row in notices.listing(db, REGISTRY, today)["items"] if row["rule"] == RUNOUT]
+
+    original, = active()
+    notices.ack(db, {"notice_id": original, "note": "合成の理由", "_registry": REGISTRY, "today": today}, actor=actor)
+    assert not active()
+    for key in (long, short):
+        prescriptions.void(db, key, "duplicate", "", expected_version=1, actor=actor)
+        assert not active()
+        prescriptions.restore(db, key, "合成の復元", expected_version=2, actor=actor)
+        if key == long:
+            assert not active(), "最長の処方の版が変わっても、薬切れの根拠は変わらない"
+    restored, = active()
+    assert original != restored
+    with pytest.raises(ValueError, match="not_found"):
+        notices.ack(db, {"notice_id": original, "note": "合成の遅着", "_registry": REGISTRY, "today": today}, actor=actor)
