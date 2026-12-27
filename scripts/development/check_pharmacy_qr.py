@@ -22,7 +22,8 @@
   --scale-percent 100 --ruler-mm 99.5 --widths-mm 18.25 --quiet-zone intact を追加。余白が欠けたら cropped。
   実測欄の空白は未測定。倍率や寸法のずれは読取成否と分けて記録し、寸法を自動補正しない。
 - --expect を付けると、個数とバイト列、分割、解析、件数、明細を checks で個別に示す。不一致は終了値1。
-  旧版の期待ファイルも読める。独立した正解を特定できない項目は null とし、明細の合格には使わない。
+  旧版の期待ファイルにバイト数の指定もあれば照合する。未検出で確認できない項目や、独立した正解を
+  特定できない項目は null とし、明細の合格には使わない。
 - この道具では QR の符号化モードを指定できない。レセコンで架空の患者の薬剤情報提供書を印刷して撮り、
   版の行が読め、レコードの件数がレセコンの画面と合い、``error`` が出ないことを確かめる。
 - 分割されたデータを撮った時、``split`` がそろい、``structured_append`` が ``unknown`` でないかを書き留める。
@@ -128,58 +129,62 @@ def samples(codes: int) -> list[bytes]:
     return [_encode(small), *_split(many, [4, 8], "90000000000001"), *_split(second, [3], "90000000000002")]
 
 
-class _Prescription(NamedTuple):
-    """照合の間だけ保持する正解と解析結果。患者と処方元、RP内の薬の順も比較する。"""
-    source: tuple
-    patient: tuple
-    provider: tuple
-    rps: tuple
-
-
 def _answer(kind, codes):
-    """合成原本とは独立した正解。生成器や解析器で正解を作り直さない。"""
-    # RP番号、用法（名称・数量・単位・剤形・回数）、薬品行（名称・種別・コード・用量・単位）。
+    """合成原本とは独立した解析直後の正解。未記載の指示を補った場合も検出する。"""
     if kind == "rx":
-        paper = (1, ("１日２回朝夕食後　服用", 8, "日分", "1", "2"),
-                 (("", "receipt", "690000001", "2", "錠"),))
-        return [_Prescription(("rx", "11", "2026-12-17"), ("合成 空", "1998-08-17", ""),
-                              ("合成診療所", "合成 医師", "合成科", None), (paper,))]
-    first = (1, ("【分２ 朝夕食後服用】", 14, "日分", "1", None),
-             (("合成薬A錠5mg", "receipt", "690000001", "2", "錠"),))
-    small = _Prescription(("techo", "08", "2024-12-01"), ("合成 花子", "1955-01-01", "ゴウセイ ハナコ"),
-                          ("合成医療法人 合成病院", "合成 医師", "内科", "合成薬局 本店"), (first,))
-    many = small._replace(rps=(
-        first,
-        (2, ("【分３ 毎食後服用】", 14, "日分", "1", None), (("ｺﾞｳｾｲﾔｸB ｻﾝ", "receipt", "690000002", "1.5", "g"),)),
-        (3, ("【患部に塗布】", 1, "調剤", "5", None), (("合成薬C軟膏", "receipt", "690000003", "10", "g"),)),
-        (4, ("【疼痛時】", 10, "回分", "3", None), (("合成薬D錠", "receipt", "690000004", "1", "錠"),))))
-    second = _Prescription(("techo", "08", "2024-12-10"), (None, None, None),
-                           ("合成クリニック", "合成 皮膚科医", "内科", "合成薬局 本店"),
-                           ((1, ("【１日２回 塗布】", 1, "調剤", "5", None),
-                             (("合成薬E外用液", "receipt", "690000005", "20", "mL"),)),))
+        drug = {"name": "", "code_type": "receipt", "code": "690000001", "amount": "2", "unit": "錠",
+                "potency": False, "supplements": [], "instructions": [], "prep": []}
+        usage = {"name": "１日２回朝夕食後　服用", "quantity": 8, "unit": "日分", "form": "1", "frequency": "2"}
+        block = {"drugs": [drug], "usage": usage, "instructions": [], "prep": []}
+        order = {"institution": {"name": "合成診療所"}, "prescriber": "合成 医師", "department": "合成科",
+                 "issued_on": "2026-12-17", "rps": [block], "instructions": [], "prep": []}
+        return [{"format": "rx", "version": "11", "prescriptions": [order],
+                 "patient": {"name": "合成 空", "birth_date": "1998-08-17", "kana": ""}}]
+
+    def book(date, hospital, doctor, rps, *, patient=True):
+        order = {"dispensed_on": date, "department": "内科", "prescriber": doctor, "rps": rps,
+                 "pharmacy": {"name": "合成薬局 本店", "prefecture": "13", "table": "4", "code": "9000001"},
+                 "institution": {"name": hospital, "prefecture": "13", "table": "1", "code": "9100001"}}
+        person = {"name": "合成 花子", "birth_date": "1955-01-01", "kana": "ゴウセイ ハナコ"}
+        return {"version": "08", "output_class": "1", "patient": person if patient else None,
+                "prescriptions": [order], "dispensing_count": 1, "skipped": 0, "unknown": 0}
+
+    def rp(number, name, code, amount, unit, usage, count, dose_unit, form):
+        return {"rp_no": number,
+                "drugs": [{"name": name, "code_type": "receipt", "code": code, "amount": amount, "unit": unit,
+                           "supplements": []}],
+                "usage": {"name": usage, "quantity": count, "unit": dose_unit, "form": form,
+                          "code_type": "1", "code": None, "supplements": []}}
+
+    def first():
+        return rp(1, "合成薬A錠5mg", "690000001", "2", "錠", "【分２ 朝夕食後服用】", 14, "日分", "1")
+
+    small = book("2024-12-01", "合成医療法人 合成病院", "合成 医師", [first()])
+    many = book("2024-12-01", "合成医療法人 合成病院", "合成 医師", [
+        first(),
+        rp(2, "ｺﾞｳｾｲﾔｸB ｻﾝ", "690000002", "1.5", "g", "【分３ 毎食後服用】", 14, "日分", "1"),
+        rp(3, "合成薬C軟膏", "690000003", "10", "g", "【患部に塗布】", 1, "調剤", "5"),
+        rp(4, "合成薬D錠", "690000004", "1", "錠", "【疼痛時】", 10, "回分", "3")])
+    second = book("2024-12-10", "合成クリニック", "合成 皮膚科医", [
+        rp(1, "合成薬E外用液", "690000005", "20", "mL", "【１日２回 塗布】", 1, "調剤", "5")], patient=False)
     return {1: [small], 3: [small, many], 6: [small, many, second]}[codes]
 
 
-def _details(kind, parsed):
-    def values(row, *keys):
-        return tuple((row or {}).get(key) for key in keys)
-
-    patient = values(parsed["patient"], "name", "birth_date", "kana")
-    for rx in parsed["prescriptions"]:
-        source = (kind, parsed["version"], rx.get("issued_on" if kind == "rx" else "dispensed_on"))
-        provider = ((rx.get("institution") or {}).get("name"), rx.get("prescriber"),
-                    rx.get("department"), (rx.get("pharmacy") or {}).get("name"))
-        rps = []
-        for index, block in enumerate(rx["rps"], 1):
-            usage = values(block["usage"], "name", "quantity", "unit", "form", "frequency")
-            drugs = tuple(values(d, "name", "code_type", "code", "amount", "unit") for d in block["drugs"])
-            rps.append((block.get("rp_no", index), usage, drugs))
-        yield _Prescription(source, patient, provider, tuple(rps))
+def _counts(documents):
+    """明細の配列自体が欠けている場合、観測した0件に変えない。"""
+    counts = {}
+    rows = documents
+    for key in ("prescriptions", "rps", "drugs"):
+        if any(not isinstance(row, dict) or not isinstance(row.get(key), list) for row in rows):
+            return None
+        rows = [child for row in rows for child in row[key]]
+        counts[key] = len(rows)
+    return counts
 
 
-def _counts(orders):
-    rps = [rp for order in orders for rp in order.rps]
-    return {"prescriptions": len(orders), "rps": len(rps), "drugs": sum(len(drugs) for _, _, drugs in rps)}
+def _canonical(value):
+    """辞書のキー順だけを揃える。真偽値と数値、欠落と空欄、明細の並びを区別する。"""
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
 
 
 def _sample_codes(kind, codes):
@@ -278,7 +283,7 @@ def _failure(error):
 
 def _documents(payloads, appends):
     """受付と同じ部品で読む。外に出せる集計と、比較にだけ使う明細を分けて返す。"""
-    results, parts, pieces, orders = [], [], [], []
+    results, parts, pieces, details = [], [], [], []
     unrelated = 0
     for payload, append in zip(payloads, appends, strict=True):
         try:
@@ -320,10 +325,14 @@ def _documents(payloads, appends):
         for document in documents:
             try:
                 parsed = read(document)
-                if parsed["digest"] in seen:
+                digest = parsed.get("digest")
+                if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+                    raise pharmacy_jahis.JahisError("malformed", rule="document_digest")
+                if digest in seen:
                     continue
-                seen.add(parsed["digest"])
-                orders.extend(_details(name, parsed))
+                seen.add(digest)
+                # 識別値は重複の判定にだけ使う。解析結果を下書きへ変換する前の全欄を比較する。
+                details.append({key: value for key, value in parsed.items() if key != "digest"})
                 results.append({"format": name, "read": True})
             except pharmacy_jahis.JahisError as error:
                 results.append({"format": name, **_failure(error)})
@@ -336,8 +345,8 @@ def _documents(payloads, appends):
     results.extend({"format": "techo", "error": "split", "rule": "split_conflict"} for _ in assembled["rejected_ids"])
     large = len(assembled["rejected_digests"]) + assembled["rejected_too_large"]
     results.extend({"format": "techo", "error": "too_large", "rule": "size"} for _ in range(large))
-    return {"documents": results, "counts": _counts(orders), "needs_head": collected["needs_head"],
-            "other_codes": unrelated, "split_911": sorted(sorted(group) for group in groups.values())}, orders
+    return {"documents": results, "counts": _counts(details), "needs_head": collected["needs_head"],
+            "other_codes": unrelated, "split_911": sorted(sorted(group) for group in groups.values())}, details
 
 
 def _hashes(payloads):
@@ -346,9 +355,10 @@ def _hashes(payloads):
 
 class _Expected(NamedTuple):
     hashes: list
+    lengths: list
     appends: list | None
     groups: list | None
-    orders: list | None
+    documents: list | None
     layout: dict | None
 
 
@@ -366,6 +376,9 @@ def _expected(value):
         hashes = [item["sha256"] for item in value]
         if not all(re.fullmatch("[0-9a-f]{64}", digest) for digest in hashes):
             raise ValueError("digest")
+        lengths = [item.get("bytes") for item in value]
+        if any("bytes" in item and (type(n) is not int or n <= 0) for item, n in zip(value, lengths, strict=True)):
+            raise ValueError("bytes")
         # CIQRCodeGenerator で作れない連接は、合成片の位置と総数を独立に指定できる。
         if any("structured_append" in item for item in value):
             positions = [item["structured_append"] for item in value]
@@ -378,18 +391,19 @@ def _expected(value):
             kind = "rx"
         else:
             # 旧版にない明細・分割の正解を読取結果から補わない。
-            return _Expected(hashes, positions, None, None, None)
+            return _Expected(hashes, lengths, positions, None, None, None)
     else:
         kind, codes = value["format"], value["codes"]
-        hashes = _hashes(_sample_codes(kind, codes))
+        payloads = _sample_codes(kind, codes)
+        hashes, lengths = _hashes(payloads), [len(p) for p in payloads]
         spec = value["print"]
         manifest = _manifest(kind, codes, spec["cell_mm"], [s["modules"] for s in spec["symbols"]])
-        if value != manifest:
+        if _canonical(value) != _canonical(manifest):
             raise ValueError("manifest")
         layout = manifest["print"]
     totals = {1: (), 3: (2,), 6: (2, 3)}[codes]
     groups = [[[n, i] for i in range(1, n + 1)] for n in totals]
-    return _Expected(hashes, positions or ["none"] * codes, groups, _answer(kind, codes), layout)
+    return _Expected(hashes, lengths, positions or ["none"] * codes, groups, _answer(kind, codes), layout)
 
 
 def _append_position(append):
@@ -401,13 +415,14 @@ def _append_position(append):
     return "unknown"
 
 
-def _compare(report, orders, hashes, expected):
+def _compare(report, details, hashes, expected):
     remaining = defaultdict(deque)
-    for index, key in enumerate(expected.hashes, 1):
+    for index, key in enumerate(zip(expected.hashes, expected.lengths, strict=True), 1):
         remaining[key].append(index)
     unexpected = []
     for index, (item, key) in enumerate(zip(report["items"], hashes, strict=True), 1):
-        matches = remaining.get(key)
+        # 旧版のバイト数なしの行は、同じ内容で長さも指定された行の後に使う。
+        matches = remaining.get((key, item["bytes"])) or remaining.get((key, None))
         item["matches_expected"] = bool(matches)
         if matches:
             matches.popleft()
@@ -417,30 +432,34 @@ def _compare(report, orders, hashes, expected):
     report.update(expected_codes=len(expected.hashes), expected_not_read=missing, unexpected=unexpected)
     docs = report["documents"]
     checks = {"raw_bytes": not (missing or unexpected or report["without_raw_bytes"]),
-              "parsed": bool(docs) and all(d.get("read") is True for d in docs),
+              "parsed": all(d.get("read") is True for d in docs) if docs else None,
               "structured_append": None, "split_911": None, "counts": None, "details": None}
-    if expected.appends is not None:
+    all_observed = len(hashes) == len(expected.hashes) and not report["without_raw_bytes"]
+    if expected.appends is not None and hashes and "unknown" not in report["structured_append"]:
         # 同じ個数でも片を別の位置へ付け替えたら不一致。単独QRの過不足は raw_bytes の判定。
         def linked(keys, positions):
             return Counter((k, tuple(pos)) for k, pos in zip(keys, positions, strict=True) if pos != "none")
 
-        checks["structured_append"] = (linked(hashes, report["structured_append"])
-                                       == linked(expected.hashes, expected.appends))
-    if expected.groups is not None:
+        actual = linked(hashes, report["structured_append"])
+        if actual or all_observed:
+            checks["structured_append"] = actual == linked(expected.hashes, expected.appends)
+    if expected.groups is not None and (report["split_911"] or (all_observed and checks["parsed"])):
         checks["split_911"] = report["split_911"] == expected.groups
-    if expected.orders is not None:
-        report["expected_counts"] = _counts(expected.orders)
-        checks.update(counts=report["counts"] == report["expected_counts"],
-                      details=Counter(orders) == Counter(expected.orders))
+    if expected.documents is not None:
+        report["expected_counts"] = _counts(expected.documents)
+        if details:
+            if report["counts"] is not None:
+                checks["counts"] = report["counts"] == report["expected_counts"]
+            checks["details"] = Counter(map(_canonical, details)) == Counter(map(_canonical, expected.documents))
     report["checks"] = checks
-    report["matches_expected"] = (all(result is not False for result in checks.values())
+    report["matches_expected"] = (checks["parsed"] is True and all(result is not False for result in checks.values())
                                   and not report["other_codes"] and "unknown" not in report["structured_append"])
 
 
 def describe(payloads, unreadable, expected=None, appends=None):
     """読んだコードの形だけを並べる。中身の文字・コードの値は載せない。``appends`` は構造的連接（無ければ None）。"""
     appends = [None] * len(payloads) if appends is None else appends
-    report, orders = _documents(payloads, appends)
+    report, details = _documents(payloads, appends)
     hashes = _hashes(payloads)
     report.update(codes=len(payloads) + unreadable, no_codes=not payloads and not unreadable,
                   without_raw_bytes=unreadable, items=[],
@@ -457,7 +476,7 @@ def describe(payloads, unreadable, expected=None, appends=None):
                 item = {"techo": True, "bytes": len(payload), **_failure(error)}
         report["items"].append(item)
     if expected is not None:
-        _compare(report, orders, hashes, expected if isinstance(expected, _Expected) else _expected(expected))
+        _compare(report, details, hashes, expected if isinstance(expected, _Expected) else _expected(expected))
     return report
 
 

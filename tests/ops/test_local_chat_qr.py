@@ -430,6 +430,44 @@ def test_cli_counts_all_physical_copies_and_logical_orders(child, tmp_path, caps
     assert report["checks"]["details"] is None  # 旧形式の任意の組合せには明細の正解がない。
 
 
+def test_cli_checks_declared_byte_count_and_potency_independently(child, tmp_path, capsys, monkeypatch):
+    _, answer = child
+    paper = paper_raw()
+    answer["stdout"] = lines(paper, head=words(0x40, 0, 0))
+    image = tmp_path / "stub.png"
+    image.write_bytes(PNG)
+    expected = tmp_path / "expected.json"
+
+    def read(value, status):
+        expected.write_text(json.dumps(value), encoding="utf-8")
+        assert tool.main(["read", str(image), "--expect", str(expected)]) == status
+        return json.loads(capsys.readouterr().out)
+
+    legacy, = _expect([paper])
+    assert read([legacy], 0)["matches_expected"]
+    assert read([{"sha256": legacy["sha256"]}], 0)["matches_expected"]
+    result = read([{**legacy, "bytes": len(paper) + 100}], 1)
+    assert not result["checks"]["raw_bytes"] and not result["items"][0]["matches_expected"]
+    assert result["checks"]["details"] and result["expected_not_read"] == [1]
+    assert result["unexpected"] == [1] and legacy["sha256"] not in repr(result)
+    for invalid in (False, 0, None, str(len(paper))):
+        assert read([{**legacy, "bytes": invalid}], 1) == {"error": "invalid_expectation"}
+    original = tool.pharmacy_jahis_rx.parse_lines
+
+    def wrong_potency(doc):
+        parsed = original(doc)
+        drug = parsed["prescriptions"][0]["rps"][0]["drugs"][0]
+        drug["potency"] = not drug["potency"]
+        return parsed
+
+    monkeypatch.setattr(tool.pharmacy_jahis_rx, "parse_lines", wrong_potency)
+    for value in ([legacy], tool._manifest("rx", 1, 0.25, [73])):
+        result = read(value, 1)
+        assert result["checks"]["raw_bytes"] and result["checks"]["counts"]
+        assert not result["checks"]["details"] and not result["matches_expected"]
+        assert "potency" not in repr(result)
+
+
 @pytest.mark.parametrize("unreadable", [0, 1])
 def test_cli_distinguishes_no_detection_from_missing_raw_bytes(child, tmp_path, capsys, unreadable):
     _, answer = child
@@ -443,6 +481,8 @@ def test_cli_distinguishes_no_detection_from_missing_raw_bytes(child, tmp_path, 
     assert report["codes"] == report["without_raw_bytes"] == unreadable
     assert report["no_codes"] is (unreadable == 0)
     assert report["expected_not_read"] == [1] and not report["matches_expected"]
+    assert report["checks"] == {"raw_bytes": False, "parsed": None, "structured_append": None,
+                                "split_911": None, "counts": None, "details": None}
     assert report["print"]["symbols"][0]["measured_body_mm"] is None
     assert report["print"]["measured_scale_percent"] is report["print"]["ruler_delta_mm"] is None
 
@@ -481,8 +521,10 @@ def test_print_refuses_invalid_dimensions_and_incomplete_measurements(child, tmp
     for options in (["--widths-mm", "18"], ["--ruler-mm", "nan"], ["--scale-percent", "0"]):
         assert tool.main(read + options) == 1
         assert json.loads(capsys.readouterr().out) == {"error": "invalid_print_measurement"}
+    wrong_count = tool._manifest("techo", 1, None, [73])
+    wrong_count["counts"]["drugs"] = True  # JSONの真偽値を数値の1とみなさない。
     manifest["codes"] = 1
-    for invalid in (manifest, [], [{"sha256": "INVALID"}]):
+    for invalid in (manifest, wrong_count, [], [{"sha256": "INVALID"}]):
         expect.write_text(json.dumps(invalid), encoding="utf-8")
         assert tool.main(read) == 1
         assert json.loads(capsys.readouterr().out) == {"error": "invalid_expectation"}
@@ -514,6 +556,74 @@ def test_correct_bytes_do_not_mask_a_parser_mistake(monkeypatch, kind, change):
     assert checks["raw_bytes"] and checks["parsed"] and checks["counts"] == (change != "row")
     assert not checks["details"] and not report["matches_expected"]
     assert "合成" not in repr(report) and "690000001" not in repr(report)
+
+
+@pytest.mark.parametrize("kind,edit", [
+    pytest.param("rx", lambda block: block["drugs"][0].pop("potency"), id="no-potency"),
+    pytest.param("rx", lambda block: block["drugs"][0].update(potency=0), id="integer-instead-of-false"),
+    pytest.param("rx", lambda block: block["prep"].append("crush"), id="extra-prep"),
+    pytest.param("rx", lambda block: block["drugs"][0]["instructions"].append("合成指示"), id="extra-instruction"),
+    pytest.param("techo", lambda block: block.pop("rp_no"), id="no-rp-number"),
+    pytest.param("techo", lambda block: block["usage"].pop("code"), id="absent-instead-of-null"),
+    pytest.param("techo", lambda block: block["usage"].pop("code_type"), id="no-code-type"),
+    pytest.param("techo", lambda block: block["usage"]["supplements"].append("合成補足"), id="extra-supplement"),
+])
+def test_omissions_types_and_unexpected_instructions_are_not_normalized(monkeypatch, kind, edit):
+    module, name = (techo, "parse") if kind == "techo" else (tool.pharmacy_jahis_rx, "parse_lines")
+    parse = getattr(module, name)
+
+    def altered(document):
+        result = parse(document)
+        edit(result["prescriptions"][0]["rps"][0])
+        return result
+
+    monkeypatch.setattr(module, name, altered)
+    report = tool.describe(tool._sample_codes(kind, 1), 0, tool._manifest(kind, 1, None, [73]))
+    assert report["checks"]["raw_bytes"] and report["checks"]["counts"]
+    assert not report["checks"]["details"] and not report["matches_expected"]
+    assert "合成" not in repr(report)
+
+
+def test_only_document_and_dictionary_order_are_irrelevant(monkeypatch):
+    payloads = tool.samples(6)
+    manifest = tool._manifest("techo", 6, 0.25, [73] * 6)
+    before = json.dumps(manifest)
+    initial = tool.describe(payloads, 0, manifest)
+    parse = techo.parse
+
+    def reordered(document):
+        # 辞書のすべての階層でキー順だけを逆にする。
+        return json.loads(json.dumps(parse(document)), object_pairs_hook=lambda pairs: dict(reversed(pairs)))
+
+    monkeypatch.setattr(techo, "parse", reordered)
+    assert tool.describe(payloads, 0, manifest) == initial
+    assert tool.describe(payloads[::-1], 0, manifest)["matches_expected"]
+    assert tool.describe(payloads, 0, manifest) == initial
+    assert json.dumps(manifest) == before
+
+    def reversed_rps(document):
+        result = parse(document)
+        result["prescriptions"][0]["rps"].reverse()
+        return result
+
+    monkeypatch.setattr(techo, "parse", reversed_rps)
+    changed = tool.describe(payloads, 0, manifest)
+    assert changed["checks"]["counts"] and not changed["checks"]["details"]
+    assert not changed["matches_expected"]
+
+
+def test_missing_drug_list_is_not_an_observed_zero(monkeypatch):
+    parse = techo.parse
+
+    def missing(document):
+        result = parse(document)
+        result["prescriptions"][0]["rps"][0].pop("drugs")
+        return result
+
+    monkeypatch.setattr(techo, "parse", missing)
+    report = tool.describe(tool.samples(1), 0, tool._manifest("techo", 1, None, [73]))
+    assert report["counts"] is report["checks"]["counts"] is None
+    assert report["checks"]["details"] is False and not report["matches_expected"]
 
 
 @pytest.mark.parametrize("name", [
