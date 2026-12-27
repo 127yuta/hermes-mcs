@@ -4,7 +4,7 @@ import {refused} from "./http_check.mjs";
 
 // The first release whose screen has each of these. A check of HEAD always includes them.
 const since = {search: "v1.5.2", weekday: "v1.5.2", narrowNavigation: "v1.5.2", narrowLayout: "v1.5.2", mcsChat: "v1.5.3",
-  practice: "v1.5.3"};
+  practice: "v1.5.3", conversation: "v1.5.2"};
 const number = tag => tag.slice(1).split(".").reduce((total, part) => total * 1000 + Number(part), 0);
 export const shows = (feature, tag) => tag === "HEAD" || number(tag) >= number(since[feature]);
 
@@ -89,6 +89,13 @@ export function board(page, version, release = version.tag) {
     } else if (await admission.count()) {
       assert(await admission.isHidden(), "the older release cannot decide on stays");
       await page.locator("#demo-omitted").filter({hasText: "入院の候補を確認する"}).waitFor();
+    }
+    const conversation = page.locator("[data-path=conversation]");
+    if (shows("conversation", release) && (shows("practice", release) || await conversation.count())) {
+      assert(await conversation.isVisible(), "the visit conversation practice is missing");
+    } else if (await conversation.count()) {
+      assert(await conversation.isHidden(), "the older release has no conversation review");
+      await page.locator("#demo-omitted").filter({hasText: /訪問の会話を文字で読む機能|会話から訪問記録の下書きを作る機能/}).waitFor();
     }
   }
   async function openPrescriptions(count) {
@@ -280,6 +287,89 @@ export function board(page, version, release = version.tag) {
     await page.getByText(entered.clinic, {exact: false}).first().waitFor();
     assert.equal(await page.getByRole("button", {name: "受取を取り消す", exact: true}).count(), 1);
     await page.setViewportSize(contextOptions.viewport);
+  }
+  // Enter and leave with the start screen open. Each action stays in this tab's synthetic visit.
+  async function reviewConversation(mode) {
+    if (!shows("conversation", release) || !await page.locator("[data-path=conversation]").count()) return;
+    const panel = page.locator("#demo-conversation[open]");
+    const open = async () => {
+      await page.locator("[data-path=conversation]").click();
+      await panel.waitFor();
+    };
+    const close = async () => {
+      await panel.getByRole("button", {name: "閉じる", exact: true}).click();
+      await panel.waitFor({state: "detached"});
+      await help();
+    };
+    const item = key => panel.locator(`[data-field="${key}"]`);
+    const saved = key => panel.locator(`[data-saved="${key}"]`);
+    const choose = (key, name) => item(key).getByRole("button", {name, exact: true}).click();
+    const add = key => choose(key, "この欄に入れる");
+    const revoke = async () => {
+      await panel.locator(".demo-consent summary").click();
+      await panel.getByRole("button", {name: "見本の同意を取り消す"}).click();
+      await panel.getByText(/同意を取り消しました/).waitFor();
+    };
+    await open();
+    if (mode === "changed") {
+      await panel.getByText(/訪問や処方などが見本と変わりました/).waitFor();
+      assert.equal(await panel.locator(".visit-transcript, [data-field], [data-saved]").count(), 0);
+      return close();
+    }
+    await item("leftover").waitFor();
+    await panel.getByText("文字起こしの見本（音声なし）", {exact: true}).waitFor();
+    await panel.getByText(/デモ 花子（患者ID 1）/).waitFor();
+    await panel.getByText(/録音やAI処理は行いません/).waitFor();
+    assert.equal(await panel.locator("[data-field]").count(), 11);
+    assert.equal(await panel.locator("[data-field]").filter({hasText: "4錠"}).count(), 0);
+    const submit = panel.getByRole("button", {name: "選んだ内容を確認済みにする"});
+    assert(await submit.isDisabled(), "the review must start without a decision");
+    await choose("leftover", "元の発言");
+    await panel.locator(".transcript-segment:focus .transcript-focus").filter({hasText: "5錠"}).waitFor();
+    await panel.locator(".transcript-segment").filter({hasText: "4錠"}).waitFor();
+    await panel.locator(".transcript-mark.is-drug").filter({hasText: "見本錠"}).first().waitFor();
+    assert.equal(await panel.locator(".transcript-play").count(), 0);
+    await panel.getByRole("button", {name: "欄に戻る"}).click();
+    await add("leftover");
+    await item("leftover").locator("textarea").fill("閉じたら破棄する合成の文");
+    await page.keyboard.press("Escape");
+    await panel.waitFor({state: "detached"});
+    await help();
+    await open();
+    await item("leftover").waitFor();
+    assert(await submit.isDisabled() && !await item("leftover").locator("textarea").inputValue());
+    await add("adherence");
+    if (mode === "revoke") {
+      await revoke();
+    } else {
+      await item("storage").getByRole("button", {name: "この候補を見送る"}).press("Enter");
+      await item("storage").locator('[role="status"]:focus').filter({hasText: "見送り"}).waitFor();
+      await add("leftover");
+      await item("leftover").locator("textarea").fill("朝の薬が5錠残っています。");
+      // A complete original line plus another line is still an edit.
+      await add("condition_change");
+      const condition = item("condition_change").locator("textarea");
+      await condition.fill(await condition.inputValue() + "\n今週の様子を確認しました。");
+      await item("condition_change").getByText("訂正して採用", {exact: true}).waitFor();
+      await submit.click();
+      await saved("adherence").filter({hasText: "朝の薬は毎日飲んでいます。"}).waitFor();
+      await saved("condition_change").filter({hasText: "訂正して採用"}).waitFor();
+      await saved("leftover").filter({hasText: "朝の薬が5錠残っています。"}).waitFor();
+      await saved("storage").filter({hasText: "見送り"}).waitFor();
+      assert.equal(await saved("storage").locator("p").count(), 0);
+      assert.equal(await panel.locator("[data-saved]").count(), 4);
+      await revoke();
+    }
+    await close();
+    await open();
+    await panel.getByText(/同意を取り消しました/).waitFor();
+    await panel.locator(".transcript-segment").nth(11).waitFor();
+    assert.equal(await panel.locator("[data-field], textarea, .transcript-play").count(), 0);
+    assert(await submit.isHidden());
+    assert.equal(await panel.locator("[data-saved]").count(), mode === "revoke" ? 0 : 4);
+    if (mode !== "revoke") await saved("leftover").filter({hasText: "朝の薬が5錠残っています。"}).waitFor();
+    assert(await fits() && await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+    await close();
   }
   async function reviewAdmission(adopt) {
     if (!shows("practice", release)) return;
@@ -502,7 +592,7 @@ export function board(page, version, release = version.tag) {
     await page.locator("#demo-notice[data-kind=unavailable]").waitFor();
     await page.locator("#demo-notice-close").click();
   }
-  const actions = {ready, help, practice, reviewAdmission, movedSource, prescriptions, openPrescriptions, registerPatient, searchPatient,
+  const actions = {ready, help, practice, reviewAdmission, reviewConversation, movedSource, prescriptions, openPrescriptions, registerPatient, searchPatient,
     addPrescription, saveMemo,
     showMap, reset, resetWhileWaiting, isInitial, narrowLayout, narrowNavigation, refusal, cancelReset: async () => {
       await page.locator("#demo-reset").click();
@@ -565,9 +655,15 @@ export async function exercise(page, {site, home, reset = work => work(), reques
   await demo.registerPatient();
   if (shows("search", version.tag)) await demo.searchPatient();
   await demo.help();
+  await demo.reviewConversation("revoke");
   await demo.addPrescription();
   await demo.cancelReset();
   await demo.prescriptions(4);
+  if (shows("conversation", version.tag)) {
+    await demo.help();
+    await demo.reviewConversation("changed");
+    await page.locator("#demo-open").click();
+  }
   await demo.refusal();
   await demo.saveMemo();
   await demo.reviewAdmission(false);
@@ -578,6 +674,9 @@ export async function exercise(page, {site, home, reset = work => work(), reques
     await other.goto(home, {timeout: startup});
     await second.ready();
     await second.isInitial();
+    await other.setViewportSize(narrow);
+    await second.reviewConversation("save");
+    await other.setViewportSize(contextOptions.viewport);
     await second.practice();
     await second.reviewAdmission(true);
     await second.movedSource();

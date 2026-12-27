@@ -9,6 +9,8 @@ const assets = assetStore(root, {
   fetch: self.fetch.bind(self), caches: self.caches, locks: navigator.locks, subtle: crypto.subtle,
 });
 const gate = createGate(operations);
+// This message has its own destination. Never make a clinical route available through the exercise.
+const conversationGate = createGate({...operations, allow: ["POST api/demo/conversation"]});
 const MANIFEST = /^assets\/manifest\/([0-9a-f]{64})\.json$/;
 const ASSET = /^assets\/(?:(?:ui|shell|worker|runtime)\/[0-9a-f]{64}\/[A-Za-z0-9_][A-Za-z0-9._/-]*|(office|seed|map)\/([0-9a-f]{64})\.(?:zip|sqlite\.gz))$/;
 const NETWORK = [
@@ -141,12 +143,16 @@ const refusal = (status, error) =>
 
 function serve(py, loadMap) {
   const request = py.runPython("browser.request");
+  const conversation = py.runPython("browser.conversation");
   let waiting = 0;
   return async ({data}) => {
     if (data?.type === "ping") return void postMessage({type: "pong"});
     if (data?.type === "map") return void loadMap(true);
-    if (data?.type !== "request") return;
-    const checked = gate.check(data, waiting);
+    const practice = data?.type === "conversation";
+    if (!practice && data?.type !== "request") return;
+    const checked = practice
+      ? conversationGate.check({...data, method: "POST", target: "api/demo/conversation"}, waiting)
+      : gate.check(data, waiting);
     if (!checked) return;
     const {id, method, target, headers, body} = checked;
     if (!checked.ok) return postMessage({type: "response", id, result: refusal(checked.status, checked.error)});
@@ -154,7 +160,8 @@ function serve(py, loadMap) {
     let result;
     try {
       if (checked.needsMap) await loadMap(false);
-      result = JSON.parse(request(method, target, JSON.stringify(headers), body));
+      const encoded = JSON.stringify(headers);
+      result = JSON.parse(practice ? conversation(encoded, body) : request(method, target, encoded, body));
     } catch {
       result = refusal(500, "demo_request_failed");
     }

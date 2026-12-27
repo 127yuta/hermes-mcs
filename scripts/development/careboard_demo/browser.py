@@ -23,5 +23,9 @@ def request(method, target, headers, body):
     return json.dumps(_gateway.request(method, target, json.loads(headers), body), ensure_ascii=False)
 
 
+def conversation(headers, body):
+    return json.dumps(_gateway.conversation(json.loads(headers), body), ensure_ascii=False)
+
+
 def install_map(region):
     _gateway.install_map(json.loads(region), ROOT / "map.sqlite")

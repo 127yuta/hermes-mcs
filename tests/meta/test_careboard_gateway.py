@@ -26,6 +26,12 @@ sys.addaudithook(lambda event, args: event.startswith(("socket.", "_thread.start
 import board_gateway
 
 job = json.load(sys.stdin)
+if job["missing"] == "transcription":
+    import homecare_api
+    homecare_api.READS.pop("transcript-segments")
+elif job["missing"] == "summary":
+    import pharmacy_conversation
+    pharmacy_conversation.PURPOSE.schema["properties"]["fields"]["items"]["properties"]["field"]["enum"].pop()
 gateway = board_gateway.Gateway(folder / job["root"], folder / "fictional.db", job["operations"])
 if job["broken"]:
     def fail(*args):
@@ -44,19 +50,24 @@ if not job["broken"]:
 replies = []
 for method, target, headers, body in job["requests"]:
     if headers is None:
-        headers = {"content-type": "application/json", "x-mcs-csrf": csrf} if method == "POST" else {}
-    replies.append(gateway.request(method, target, headers, body))
+        headers = {"content-type": "application/json", "x-mcs-csrf": csrf} if method in ("POST", "conversation") else {}
+    if method == "conversation":
+        replies.append(gateway.conversation(headers, body))
+    else:
+        replies.append(gateway.request(method, target, headers, body))
 gateway.close()
-print(json.dumps({"replies": replies, "dispatched": dispatched, "opened": opened}))
+print(json.dumps({"replies": replies, "dispatched": dispatched, "opened": opened, "example": gateway.example}))
 """
 MARKER = "synthetic-marker"
+OPEN = json.dumps({"sample": "visit-conversation", "version": 1, "actor": 1, "patient": 1, "visit": 1,
+                   "action": "open"})
 
 
 class GatewayTest(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
 
-    def start(self, requests, *, root="demo", broken=""):
+    def start(self, requests, *, root="demo", broken="", missing=""):
         (self.folder / "demo").mkdir(mode=0o700)
         (self.folder / "other").mkdir(mode=0o700)
         snapshot = self.folder / "fictional.db"
@@ -64,7 +75,7 @@ class GatewayTest(unittest.TestCase):
         snapshot.chmod(0o600)
         table = fixture.operations.load()
         known = {row for name in ("read", "write", "simulate", "replay", "deny") for row in table[name]}
-        job = {"root": root, "broken": broken, "requests": requests,
+        job = {"root": root, "broken": broken, "missing": missing, "requests": requests,
                "operations": fixture.operations.select(known, table)[0]}
         env = {"PATH": os.environ["PATH"], "HOME": str(self.folder), "TMPDIR": str(self.folder),
                "MCS_ROOT": str(self.folder / "demo")}
@@ -85,6 +96,34 @@ class GatewayTest(unittest.TestCase):
         self.assertIs(json.loads(session["body"])["editor_drafts"], False)
         self.assertEqual(found["dispatched"], ["GET api/session"])
         self.assertEqual([reply["status"] for reply in private], [403, 403, 403])
+
+    def test_the_conversation_never_dispatches_a_board_operation(self):
+        found = self.answers(
+            ["conversation", "", None, OPEN],
+            ["conversation", "", {"content-type": "application/json"}, OPEN],
+            ["conversation", "", None, OPEN[:-1] + ', "patient": 1}'],
+            ["conversation", "", None, "あ" * 21846],
+            ["POST", "api/demo/conversation", None, OPEN],
+            ["POST", "api/hc/inference.start", None, OPEN],
+            ["POST", "api/hc/audio.transcribe", None, OPEN],
+            ["GET", "api/hc/transcript-segments?visit=1&audio=1&version=1", None, ""],
+        )
+        self.assertEqual([r["status"] for r in found["replies"]], [200, 403, 400, 413, 403, 403, 403, 403])
+        self.assertEqual(found["opened"], [])
+        self.assertEqual(found["dispatched"], [])
+
+    def _unsupported(self, feature):
+        found = self.answers(["conversation", "", None, OPEN], missing=feature)
+        self.assertNotIn("conversation", found["example"])
+        self.assertEqual(found["example"]["conversation_unavailable"], feature)
+        self.assertEqual(found["replies"][0]["status"], 403)
+        self.assertEqual(found["dispatched"], [])
+
+    def test_missing_segments_route_disables_the_example(self):
+        self._unsupported("transcription")
+
+    def test_a_changed_record_schema_disables_the_example(self):
+        self._unsupported("summary")
 
     def test_the_board_answers_and_keeps_its_own_checks_without_a_listener(self):
         memo = json.dumps({"actor": 1, "visit": 1, "body": "見本のメモ", "expected_memo_id": 0})

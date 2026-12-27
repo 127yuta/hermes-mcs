@@ -22,6 +22,8 @@ class PythonAssetsTest(unittest.TestCase):
         self.entry.write_text("import scenarios, app\n")
         self.gateway = self.entry.with_name("board_gateway.py")
         self.gateway.write_text("import scenarios\n")
+        self.conversation = self.entry.with_name("conversation_practice.py")
+        self.conversation.write_text("import scenarios\n")
         self.scenarios = self.entry.with_name("scenarios.py")
         self.scenarios.write_text("from pharmacy_usage_master import data\n")
         self.write("mcs/app.py", "from pharmacy_rx_exclusions import check\n")
@@ -47,7 +49,8 @@ class PythonAssetsTest(unittest.TestCase):
         return path
 
     def collect(self, **updates):
-        options = dict(entries=(self.entry, self.gateway, self.scenarios), resources=self.resources, loaded=iter([self.hashed]))
+        options = dict(entries=(self.entry, self.gateway, self.scenarios, self.conversation),
+                       resources=self.resources, loaded=iter([self.hashed]))
         options.update(updates)
         return list(assets.runtime_files(self.root, **options))
 
@@ -168,9 +171,10 @@ class PythonAssetsTest(unittest.TestCase):
         for options in (dict(loaded=[]), dict(loaded=[outside]), dict(loaded=[self.root / "mcs/lost.py"]),
                         dict(loaded=[self.root / "mcs/contract/../app.py"]), dict(loaded=[self.entry]),
                         dict(resources=("resources/hidden.json", *self.resources)), dict(resources=()),
-                        dict(entries=(outside, self.gateway, self.scenarios)),
-                        dict(entries=(self.entry, self.scenarios)),
-                        dict(entries=(self.entry, self.entry, self.scenarios))):
+                        dict(entries=(outside, self.gateway, self.scenarios, self.conversation)),
+                        dict(entries=(self.entry, self.scenarios, self.conversation)),
+                        dict(entries=(self.entry, self.gateway, self.scenarios)),
+                        dict(entries=(self.entry, self.entry, self.scenarios, self.conversation))):
             with self.subTest(keys=tuple(options)):
                 with self.assertRaises(ValueError) as error:
                     self.collect(**options)

@@ -24,6 +24,7 @@ const fetch = (() => {
   const size = bytes => `約${Math.ceil(bytes / 1e6)} MB`;
   let worker, example, mapBytes, sequence = 0, loaded = false, resetting = false, complete;
   const ready = new Promise(resolve => { complete = resolve; });
+  let conversation = null;
   const slow = setTimeout(() => {
     status.querySelector("span").textContent = "時間がかかっています。このまま待つか、再読み込みしてください。";
     byId("demo-retry").hidden = false;
@@ -60,6 +61,7 @@ const fetch = (() => {
     clearInterval(watch);
     watch = asked = 0;
     loaded = false;
+    conversation?.close();
     worker?.terminate();
     worker = null;
     complete(false);
@@ -91,6 +93,9 @@ const fetch = (() => {
       medicine: typeof drugTimeline === "function",
       residual: typeof pharmacyResiduals === "function",
       inquiry: typeof pharmacyInquiries === "function",
+      conversation: example.conversation?.sample === "visit-conversation" && example.conversation.version === 1 &&
+        typeof visitRecordDraft === "function" && typeof visitTranscript === "function" &&
+        typeof patientVisitTarget === "function" && typeof PHARMACY_RECORD_FIELDS !== "undefined",
     };
     for (const button of choices) {
       button.hidden = supported[button.dataset.path] === false;
@@ -103,6 +108,10 @@ const fetch = (() => {
     const versionNote = byId("demo-omitted");
     versionNote.hidden = omitted.length === 0;
     versionNote.textContent = omitted.length ? "この版では次の操作を試せません。「" + omitted.join("」「") + "」" : "";
+    if (!supported.conversation) {
+      versionNote.textContent += example.conversation_unavailable === "transcription" || typeof visitTranscript !== "function"
+        ? "　訪問の会話を文字で読む機能がありません。" : "　会話から訪問記録の下書きを作る機能が見本に対応していません。";
+    }
     byId("demo-map").textContent = `「訪問マップ・ルート」で地図を表示（${size(mapBytes)}）`;
     byId("demo-retry").hidden = true;
     byId("demo-close").hidden = false;
@@ -275,6 +284,7 @@ const fetch = (() => {
         const title = toggle.closest("tr")?.nextElementSibling?.querySelector(".hc-memo .memo-heading");
         if (!title || !hc.page?.contains(title)) return;
         if (landing) {
+          landing.visit = row;
           landing.memo = title.closest(".hc-memo").querySelector(".hc-memo-text");
           landing.toggle = toggle;
         }
@@ -287,6 +297,250 @@ const fetch = (() => {
     if (opened !== false && landing) await hc.page?.querySelector(".card")?.registerReady;
     return opened;
   }
+  // The ordinary visit must never receive a sample response. Only the components in the
+  // practice dialog use this non-ledger visit/run handle. No inference or audio job is started.
+  function sampleReader(token, base, data, current) {
+    const refused = () => Response.json({error: "stale"}, {status: 409});
+    const recording = data.transcript.recordings[0];
+    return (path, params, method, headers, body) => {
+      if (method === "POST" && (path === "api/hc/inference.start" || path === "api/hc/inference.cancel")) {
+        let input;
+        try { input = JSON.parse(body); } catch { return; }
+        if (input?.id !== token && input?.run !== token) return;
+        if (!current() || !data.consent || !data.result || input.patient !== base.patient || params.size ||
+            input.actor !== base.actor || headers["x-mcs-csrf"] !== hc.csrf) return refused();
+        if (path === "api/hc/inference.cancel") {
+          return input.run === token && Object.keys(input).length === 3 ? Response.json({ok: true}) : refused();
+        }
+        if (input.purpose !== "pharmacy.visit_conversation" || input.id !== token || Object.keys(input).length !== 4) return refused();
+        return Response.json({state: "running", run: token, request: data.request});
+      }
+      if (method !== "GET" || (params.get("visit") !== token && params.get("run") !== token)) return;
+      if (!current() || params.get("patient") !== String(base.patient)) return refused();
+      if (path === "api/hc/inference-run" && params.size === 3 && params.get("run") === token && data.consent && data.result &&
+          params.get("actor") === String(base.actor)) return Response.json({state: "done", run: token, ...data.result});
+      if (params.get("visit") !== token) return refused();
+      if (path === "api/hc/transcript" && params.size === 2) return Response.json(data.transcript);
+      if (params.size !== 4 || params.get("audio") !== String(recording.audio_id) ||
+          params.get("version") !== String(recording.version)) return refused();
+      if (path === "api/hc/transcript-segments") return Response.json(data.segments);
+      if (path === "api/hc/pharmacy/conversation-marks") return Response.json({marks: data.marks});
+      return refused();
+    };
+  }
+
+  const decisionNames = {accepted: "採用", edited: "訂正して採用", rejected: "見送り"};
+  function reviewConversation(area, visit, data, save, counter) {
+    const fields = new Map(), labels = new Map(), originals = new Map();
+    for (const [name, label] of PHARMACY_RECORD_FIELDS) {
+      const part = data.result.value.fields.find(item => item.field === name);
+      if (!part) continue;
+      originals.set(name, part.text);
+      labels.set(name, label);
+      fields.set(name, el("textarea", null, "", {name, rows: 2, maxLength: data.limits[name], autocomplete: "off", spellcheck: false}));
+    }
+    const draft = visitRecordDraft(visit, visit.patient_id, fields, {checked: false}, data.limits, true, true);
+    const list = draft.box.querySelector(".note-memo-options");
+    const editors = new Map();
+    function selection() {
+      const decision = draft.decision();
+      if (decision?.request !== data.request) return null;
+      const outcomes = {...decision.fields}, values = {};
+      for (const [name, state] of Object.entries(outcomes)) {
+        if (state === "rejected") continue;
+        const value = fields.get(name).value;
+        // The real editor can append to an existing line. Here a single candidate owns the whole field.
+        outcomes[name] = value === originals.get(name) ? "accepted" : "edited";
+        values[name] = value;
+      }
+      return {fields: outcomes, values};
+    }
+    function refresh() {
+      const picked = selection()?.fields || {};
+      for (const [name, note] of editors) {
+        const label = decisionNames[picked[name]] || "未選択";
+        if (note.textContent !== label) note.textContent = label;
+      }
+      const count = Object.keys(picked).length;
+      counter.textContent = `選択済み ${count} / ${fields.size} 欄`;
+      save.disabled = !count;
+    }
+    // Keep the original statement and the proposed text next to the field it actually inserts into.
+    const added = new MutationObserver(() => {
+      if (!list.childElementCount) return;
+      added.disconnect();
+      draft.box.querySelector(":scope > [role=status]").textContent =
+        "「元の発言」で前後を確認できます。「この欄に入れる」で採用し、文を直せます。";
+      for (const [name, input] of fields) {
+        const label = labels.get(name);
+        const item = [...list.children].find(node => node.querySelector("strong")?.textContent === label);
+        if (!item) continue;
+        item.dataset.field = name;
+        item.setAttribute("role", "group");
+        item.setAttribute("aria-label", label);
+        const note = item.querySelector('[role="status"]');
+        note.tabIndex = -1;
+        editors.set(name, note);
+        const editor = reviewField(label + "の採用内容", input, "直すときはここに入力します。空欄にすると見送ります。");
+        editor.hidden = true;
+        editor.classList.add("hc-field");
+        item.append(editor);
+        input.addEventListener("input", () => { editor.hidden = false; queueMicrotask(refresh); });
+        item.addEventListener("click", event => {
+          // Some touch browsers leave focus on the last field. Return to this candidate's source button.
+          if (editor.hidden && event.target.matches("button")) event.target.focus({preventScroll: true});
+        }, true);
+        item.addEventListener("click", event => {
+          refresh();
+          if (editor.hidden && event.target.disabled) note.focus({preventScroll: true});
+        });
+      }
+      refresh();
+    });
+    added.observe(list, {childList: true});
+    area.append(draft.box);
+    const start = draft.box.querySelector("button");
+    start.textContent = "要約の見本を開く";
+    draft.box.setAttribute("aria-label", "会話の要約の見本");
+    start.click();
+    return selection;
+  }
+
+  async function openConversation() {
+    const actor = await ready, scope = careScopeGuard(), landing = {};
+    if (hc.actor !== actor || hc.readOnly) {
+      announce("unavailable", "unavailable", "この見本は最初の担当薬剤師で開いてください。");
+      return false;
+    }
+    if (await openMemo(landing) === false) return false;
+    const {patient, visit, date} = example, row = landing.visit, visitVersion = row?.version;
+    const base = {actor, patient, visit, ...example.conversation};
+    const sameVisit = hcViewReads.follow(() => loaded && !resetting && scope() && scopeAllowsPatient(patient) &&
+      hc.mode === "patients" && hc.patient === patient && row?.visit_id === visit && row.patient_id === patient &&
+      row.visit_date === date && row.version === visitVersion && row.staff_id === actor && landing.toggle?.matches('[aria-expanded="true"]') &&
+      hc.page?.contains(landing.memo) && !landing.memo.closest("[hidden]"));
+    if (!sameVisit()) {
+      announce("unavailable", "unavailable", "見本の訪問日と担当を確認できません。初期化すると最初の予定に戻ります。");
+      return false;
+    }
+    announce("unavailable", null);
+    const title = el("h2", "会話と要約の見本", "", {id: "demo-conversation-title", tabIndex: -1, autofocus: true});
+    const close = el("button", "閉じる", "text-button", {type: "button"});
+    const area = el("div", null, "demo-conversation-content");
+    const save = el("button", "選んだ内容を確認済みにする", "button button-primary", {type: "button", hidden: true});
+    const counter = el("span", "会話の見本を開いています…", "hc-quiet", {role: "status"});
+    const panel = el("dialog", null, "demo-panel", {id: "demo-conversation", "aria-labelledby": title.id},
+      el("header", null, "", el("div", null, "demo-top", title, close), rxPatientHeading(patient)),
+      area, el("footer", null, "", counter, save));
+    const current = () => conversation?.panel === panel && panel.open && sameVisit();
+    const request = async payload => {
+      const reply = await workerReply({type: "conversation", headers: {"content-type": "application/json", "x-mcs-csrf": hc.csrf},
+        body: JSON.stringify({...base, ...payload})});
+      if (reply.status !== 200) throw Object.assign(new Error("practice"), {status: reply.status});
+      return JSON.parse(reply.body);
+    };
+    let active = null, saving = false;
+    const guard = new MutationObserver(() => {
+      if (!current()) return panel.close();
+      // The shared transcript reports unavailable recordings. This example never had any audio.
+      const recording = area.querySelector(".transcript-recording");
+      if (recording && !recording.dataset.sample) {
+        recording.dataset.sample = "true";
+        recording.setAttribute("aria-label", "訪問の会話の見本");
+        recording.querySelector(".transcript-recording-head").textContent = "文字起こしの見本（音声なし）";
+        recording.querySelector(".state-note")?.remove();
+      }
+    });
+    const discard = key => {
+      if (key && worker && loaded) request({action: "discard", request: key}).catch(() => {});
+    };
+    const review = {panel, close: () => panel.close(), read: () => null};
+    conversation = review;
+    panel.onclose = () => {
+      guard.disconnect();
+      if (conversation === review) conversation = null;
+      discard(active);
+      panel.remove();
+    };
+    close.onclick = () => panel.close();
+    panel.oncancel = event => { if (saving) event.preventDefault(); };
+    const check = event => {
+      if (current()) return;
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      panel.close();
+    };
+    panel.addEventListener("click", check, true);
+    panel.addEventListener("input", check, true);
+    document.body.append(panel);
+    panel.showModal();
+    guard.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "aria-expanded"]});
+    async function apply(action, changes) {
+      if (!current() || saving) return;
+      saving = action !== "open";
+      area.inert = close.disabled = saving;
+      save.disabled = true;
+      if (saving) counter.textContent = "見本を更新しています…";
+      try {
+        const data = await request({action, ...(active && {request: active}), ...changes});
+        if (!current()) return discard(data.request);
+        const [recording] = data.transcript.recordings;
+        if (data.transcript.patient_id !== patient || data.transcript.visit_id !== visit ||
+            !Number.isSafeInteger(data.request) || data.request <= 0 || recording.version !== base.version ||
+            recording.playable !== false || recording.retryable !== false || data.transcript.recordings.length !== 1 ||
+            (data.result && (data.result.request !== data.request || !data.consent || data.saved))) throw new Error("practice");
+        active = data.request;
+        const token = "demo-conversation-" + ++sequence;
+        review.read = sampleReader(token, base, data, current);
+        const local = {visit_id: token, patient_id: patient};
+        area.replaceChildren(el("p", recordVisitLabel(row), "visit-context"),
+          el("p", "体験版の見本です。録音やAI処理は行いません。確認結果はこのタブだけに残り、訪問記録や文書には反映されません。"));
+        if (data.consent) {
+          area.append(el("details", null, "demo-consent",
+            el("summary", "会話の利用に同意済み（見本）"),
+            el("p", "取り消すと初期化か再読み込みまで要約を使えません。会話の文字と確認済みの内容は残ります。"),
+            el("button", "見本の同意を取り消す", "button", {type: "button", onclick: () => apply("revoke")})));
+        } else area.append(el("p", "同意を取り消しました。会話からの要約と採用はできません。", "state-note"));
+        save.hidden = !data.result;
+        if (data.result) {
+          area.append(el("p", "個人情報は入力しないでください。確認前に閉じると選択と入力は消えます。"));
+          counter.textContent = "採用または見送りを選んでください。";
+          const selection = reviewConversation(area, local, data, save, counter);
+          save.onclick = () => {
+            const chosen = selection();
+            if (chosen && active === data.request) apply("save", chosen);
+          };
+        } else {
+          save.onclick = null;
+          counter.textContent = data.saved ? "このタブで確認済みです。" : "会話の文字を確認できます。";
+          if (data.saved) {
+            area.append(el("h3", "確認済みの内容"));
+            for (const [name, label] of PHARMACY_RECORD_FIELDS) {
+              const state = data.saved.fields[name];
+              if (state) area.append(el("div", null, "note-memo-item", {"data-saved": name},
+                el("strong", label + "　" + decisionNames[state]),
+                state !== "rejected" ? el("p", data.saved.values[name], "hc-memo-old") : null));
+            }
+          }
+          area.append(visitTranscript(local, {patient_id: patient}).box);
+        }
+        area.scrollTop = 0;
+        title.focus({preventScroll: true});
+      } catch (error) {
+        if (!current()) return;
+        review.read = () => null;
+        save.hidden = true;
+        area.replaceChildren(el("p", error.status === 409 ?
+          "訪問や処方などが見本と変わりました。初期化すると最初の見本を試せます。" :
+          "見本を確認できませんでした。閉じて「試し方」から開き直してください。", "state-note", {role: "alert"}));
+        counter.textContent = "";
+      } finally {
+        saving = area.inert = close.disabled = false;
+      }
+    }
+    await apply("open");
+  }
+
   function navigate(path, landing) {
     const {patient, project, message, date} = example;
     const subject = path === "admission" ? example.admission : patient;
@@ -307,6 +561,7 @@ const fetch = (() => {
       case "visit": return setScreen("visits", landing ?
         {date, focusHeading: true, todayTarget: {date, current: careScopeGuard(), allStaff: true}} : {date: siteToday()});
       case "memo": return openMemo(landing);
+      case "conversation": return openConversation();
       case "request": return openLinkedMessage(project, message,
         {patient, room: {project_id: project, kind: "patient_room"}});
       case "messages": case "tasks": return feed(path);
@@ -525,6 +780,28 @@ const fetch = (() => {
   if (document.readyState === "complete") checkStyles();
   else addEventListener("load", checkStyles, {once: true});
 
+  async function workerReply(message, signal) {
+    const id = ++sequence;
+    const abort = () => {
+      waiting.get(id)?.reject(signal.reason);
+      waiting.delete(id);
+    };
+    try {
+      return await new Promise((resolve, reject) => {
+        waiting.set(id, {resolve, reject});
+        signal?.addEventListener("abort", abort, {once: true});
+        worker.postMessage({...message, id});
+        if (!watch) {
+          ticked = performance.now();
+          watch = setInterval(watchdog, PROBE);
+        }
+      });
+    } finally {
+      waiting.delete(id);
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+
   return async function localRequest(input, options = {}) {
     const url = new URL(input, base);
     const method = options.method || "GET";
@@ -541,27 +818,10 @@ const fetch = (() => {
     if (!loaded && target.split("?")[0] === "api/session") hc.actor = actor;
     const {signal} = options;
     signal?.throwIfAborted();
-    const id = ++sequence;
-    const abort = () => {
-      waiting.get(id)?.reject(signal.reason);
-      waiting.delete(id);
-    };
-    let reply;
-    try {
-      reply = await new Promise((resolve, reject) => {
-        waiting.set(id, {resolve, reject});
-        signal?.addEventListener("abort", abort, {once: true});
-        worker.postMessage({type: "request", id, method, target,
-          headers: Object.fromEntries(new Headers(options.headers)), body: options.body || ""});
-        if (!watch) {
-          ticked = performance.now();
-          watch = setInterval(watchdog, PROBE);
-        }
-      });
-    } finally {
-      waiting.delete(id);
-      signal?.removeEventListener("abort", abort);
-    }
+    const headers = Object.fromEntries(new Headers(options.headers));
+    const sample = conversation?.read(target.split("?")[0], url.searchParams, method, headers, options.body);
+    if (sample) return sample;
+    const reply = await workerReply({type: "request", method, target, headers, body: options.body || ""}, signal);
     if (reply.status === 403 && !reply.binary && typeof reply.body === "string") {
       let body;
       try { body = JSON.parse(reply.body); } catch {}

@@ -21,6 +21,7 @@ test("a screen is expected from the release that introduced it", () => {
   assert.deepEqual(["v1.5.1", "v1.5.2", "v1.10.0", "HEAD"].map(tag => shows("search", tag)), [false, true, true, true]);
   assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("narrowLayout", tag)), [false, true, true]);
   assert.deepEqual(["v1.5.2", "v1.5.3", "v1.10.0", "HEAD"].map(tag => shows("mcsChat", tag)), [false, true, true, true]);
+  assert.deepEqual(["v1.5.1", "v1.5.2", "HEAD"].map(tag => shows("conversation", tag)), [false, true, true]);
 });
 
 test("only plain requests for published files have a name", () => {
