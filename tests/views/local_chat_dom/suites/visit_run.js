@@ -826,6 +826,7 @@ module.exports = [
   whenPharmacy(collected("visit handovers save separately from selected prescription changes", checkVisitTodo)),
   whenPharmacy(collected("saved memo fills empty fields and preserves existing input", checkMemoDraft)),
   collected("visit stages and qualification", checkVisitRun),
+  whenPharmacy(collected("the visible stage refreshes handovers through a single reader", checkReturningCarryovers)),
   whenPharmacy(collected("explicit visit choices and previous selection", checkVisitChoices)),
   whenPharmacy(collected("draft survives a failed double tap", checkChoiceDraft)),
   whenPharmacy(collected("register draft choices on demand", checkRegisterDraftChoices)),
@@ -884,6 +885,86 @@ async function checkRunAccess() {
   } finally {host.remove(); Object.assign(hc, old); sandbox.api = api;}
 }
 
+async function checkReturningCarryovers() {
+  const hc = vm.runInContext("hc", sandbox), before = {...hc}, query = document.querySelectorAll;
+  const previous = {api: sandbox.api, visitWork: sandbox.visitWork, visitVoiceBorrow: sandbox.visitVoiceBorrow,
+    previsitCheck: sandbox.previsitCheck, visitTagLine: sandbox.visitTagLine, hcPost: sandbox.hcPost};
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    Object.assign(hc, {actor: 1, user: {staff_id: 1}, patient: 7, enabled: true, scope: "all", readOnly: false,
+      staff: [{staff_id: 1, active: true, qualifications: ["pharmacy.pharmacist"]}],
+      modules: {pharmacy: {onsiteChecks: sandbox.pharmacyOnsiteChecks}}, meta: {modules: [], visit_purposes: {},
+        visit_kinds: {"pharmacy.home_visit": "訪問", "pharmacy.delivery": "配達"}, done_requires: {}, write_level: "clinical_confirm"}});
+    sandbox.visitVoiceBorrow = () => ({node: document.createElement("div"), giveBack() {}});
+    sandbox.previsitCheck = sandbox.visitTagLine = () => document.createElement("div");
+    sandbox.visitWork = () => null;
+    document.querySelectorAll = selector => host.querySelectorAll(selector);
+    const tap = async text => {await button(host.querySelector(".visit-run-foot"), text).onclick(); await settle();};
+    for (const staff of [2, 1]) for (const kind of ["pharmacy.home_visit", "pharmacy.delivery"]) {
+      const row = {visit_id: 5, patient_id: 7, staff_id: staff, version: 3, kind, status: "planned", visit_date: "2026-12-23"};
+      const item = {patient_id: 7, from_visit_id: 4, from_visit_date: "2026-12-22", from_visit_version: 2, version: 1,
+        carryover_id: 8, state: "open", target_id: 5, target_version: 3, order: "earlier", body: "合成の申し送り"};
+      let done = false, writes = 0;
+      const reads = [];
+      sandbox.hcPost = async () => {writes++;};
+      sandbox.api = async route => {
+        reads.push(route);
+        if (route === "hc/pharmacy/onsite-checks") return {visit: row, items: [], missing: []};
+        return {items: [{...item, state: done ? "checked" : "open"}]};
+      };
+      const start = sandbox.visitRunButton(row, () => {}, {name: "合成 花子"});
+      host.append(start);
+      await start.onclick(); await settle();
+      await tap("訪問中へ");
+      const stage = host.querySelectorAll(".visit-run-stage")[1], box = stage.querySelector(".visit-carryovers");
+      assert.ok(box.querySelector("input"));
+      await tap("訪問を終える");
+      const form = host.querySelectorAll(".visit-run-stage")[2].querySelector("form");
+      const time = form.querySelector('[name="actual_start_time"]');
+      time.value = "10:05"; time.dispatchEvent(new sandbox.Event("input", {bubbles: true}));
+      done = true;
+      reads.length = 0;
+      sandbox.resumeVisitCarryovers();
+      assert.equal(reads.length, 0, "a hidden stage does not read its handovers");
+      await tap("戻る");
+      assert.deepEqual(reads, [staff === 1 ? "hc/pharmacy/onsite-checks" : "hc/visit-carryovers"]);
+      assert.equal(time.value, "10:05");
+      assert.ok(sandbox.hasEditors(form));
+      if (staff !== 1) {
+        assert.equal(box.querySelector("input"), null);
+        assert.match(content(box), /未確認の申し送りはありません/);
+        sandbox.api = async () => {throw new Error("合成の通信断");};
+        sandbox.resumeVisitCarryovers(); await settle();
+        assert.match(content(box), /読み込めませんでした/);
+        assert.doesNotMatch(content(box), /未確認の申し送りはありません/);
+        sandbox.api = async () => ({items: [item]});
+        await button(box, "もう一度読み込む").onclick();
+        assert.ok(box.querySelector("input"));
+        const waiting = [];
+        sandbox.api = () => new Promise(resolve => waiting.push(resolve));
+        sandbox.resumeVisitCarryovers();
+        sandbox.resumeVisitCarryovers();
+        waiting[1]({items: []}); await settle();
+        waiting[0]({items: [item]}); await settle();
+        assert.equal(box.querySelector("input"), null);
+        sandbox.resumeVisitCarryovers();
+        hc.actor = 3;
+        waiting[2]({items: [item]}); await settle();
+        assert.doesNotMatch(content(box), /合成の申し送り/);
+        hc.actor = 1;
+      }
+      assert.equal(writes, 0);
+      discardRunEditors(host);
+      host.replaceChildren();
+    }
+  } finally {
+    document.querySelectorAll = query;
+    if (!Object.hasOwn(before, "readOnly")) delete hc.readOnly;
+    finishRun(host, () => {Object.assign(hc, before); Object.assign(sandbox, previous);});
+  }
+}
+
 async function checkVisitTodo() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost}, writes = [];
   const hc = vm.runInContext("hc", sandbox), prior = {actor: hc.actor, readOnly: hc.readOnly};
@@ -925,7 +1006,7 @@ async function checkVisitTodo() {
     assert.equal(input.value, "");
     const mark = carry.querySelector("input");
     mark.checked = true;
-    await Promise.all([mark.onchange(), mark.onchange()]);
+    await Promise.all([mark.onchange(), mark.onchange(), carry.resumeCarryovers()]);
     assert.equal(carry.querySelectorAll("input").length, 1);
     assert.equal(document.activeElement, carry.querySelector("input"));
     assert.equal(writes[0].body.expected_source_version, 3);

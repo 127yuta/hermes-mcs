@@ -308,6 +308,8 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           const checks = hc.modules.pharmacy?.onsiteChecks?.(
             {patient_id: row.patient_id, name: row.patient_name}, row, active, {handoff: true, fallback: previous});
           if (checks) side.append(checks);
+          // The assigned pharmacist's panel reconciles this list itself.
+          section.resumeCarryovers = checks ? null : previous.resumeCarryovers;
           side.append(el("h4", "今日確かめること"), previous);
         }
         for (const module of modules) {
@@ -347,7 +349,10 @@ function visitRunButton(visit, reload, patient = null, recorded = null) {
           completion = visitRunCompletion(row, root, reload, flow, active, finished, setCompleting);
           section.append(completion);
         }
-      } else if (slot === "onsite") section.querySelector(".onsite-checks")?.resumeChecks?.();
+      } else if (slot === "onsite") {
+        if (section.resumeCarryovers) section.resumeCarryovers();
+        else section.querySelector(".onsite-checks")?.resumeChecks?.();
+      }
       if (slot === "followup") completion?.arrived?.();
       // Returning from the site may have closed a handover.
       if (!index && handovers) handovers.replaceChildren(visitRunCarryovers(row, active, true));
@@ -567,12 +572,21 @@ function visitRunCarryovers(visit, current, preview = false) {
   const valid = () => current() && box.isConnected && allowed() && selected === hc.patient &&
     version === visit.version && level === hc.meta?.write_level;
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  let turn = 0;
   const load = async () => {
+    if (turn && !valid()) {
+      turn++;
+      box.replaceChildren();
+      return;
+    }
+    if (box.querySelector("label[aria-busy]")) return;
+    const request = ++turn;
+    const latest = () => request === turn && valid();
     box.replaceChildren(status);
     status.textContent = "申し送りを読み込んでいます…";
     try {
       const {earlier: open, unknown} = await openCarryovers(visit.patient_id, visit);
-      if (!valid()) return;
+      if (!latest()) return;
       const unresolved = unknown.length ? el("div", null, "hc-quiet",
         el("h4", carryoverOrderHeading(unknown, visit)),
         ...unknown.map(item => el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
@@ -598,19 +612,19 @@ function visitRunCarryovers(visit, current, preview = false) {
         const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
           input, el("span", item.from_visit_date + "　" + item.body), carryoverReview(item));
         input.onchange = async () => {
-          if (!input.checked || input.disabled || !valid() || !label.isConnected || hc.readOnly) return;
+          if (!input.checked || input.disabled || !latest() || !label.isConnected || hc.readOnly) return;
           input.disabled = true;
           label.setAttribute("aria-busy", "true");
           try {
             await markCarryover(item, visit, "checked", true);
-            if (!valid() || !label.isConnected) return;
+            if (!latest() || !label.isConnected) return;
             const checks = [...box.querySelectorAll("input")];
             const next = checks.slice(checks.indexOf(input) + 1).find(check => !check.disabled);
             label.remove();
             status.textContent = "申し送りを「確かめた」と記録しました。";
             (next || status).focus();
           } catch (error) {
-            if (!valid() || !label.isConnected) return;
+            if (!latest() || !label.isConnected) return;
             input.checked = false;
             if (["outcome_unknown", "version_conflict"].includes(error.code)) {
               status.textContent = "保存結果を確認できません。「申し送りの表示を更新する」を押して確かめてください。";
@@ -625,9 +639,19 @@ function visitRunCarryovers(visit, current, preview = false) {
       }
       if (unresolved) box.append(unresolved);
     } catch (error) {
-      if (valid()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load));
+      if (latest()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load, latest));
     }
   };
+  box.resumeCarryovers = load;
   load();
   return box;
 }
+
+function resumeVisitCarryovers() {
+  if (document.hidden) return;
+  for (const stage of document.querySelectorAll(".visit-run-stage")) {
+    if (stage.resumeCarryovers && !stage.hidden && !stage.closest("[hidden]")) stage.resumeCarryovers();
+  }
+}
+document.addEventListener?.("visibilitychange", resumeVisitCarryovers);
+globalThis.addEventListener?.("online", resumeVisitCarryovers);
