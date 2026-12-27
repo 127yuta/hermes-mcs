@@ -3,7 +3,18 @@ from copy import deepcopy
 
 import pytest
 
-from pharmacy_instruction_fields import clean_quantity, clean_targets
+from pharmacy_instruction_fields import (
+    FieldValueError,
+    calendar_span,
+    clean_choice,
+    clean_dates,
+    clean_positive_int,
+    clean_quantity,
+    clean_targets,
+    clean_text,
+    clean_weekdays,
+    count_weekdays,
+)
 import pharmacy_rp as rp
 
 
@@ -121,3 +132,41 @@ def test_all_quantity_fields_are_required_and_choices_belong_to_their_own_domain
         for invalid in ("", None, True, [], {}):
             with pytest.raises(ValueError):
                 clean_quantity({**_QUANTITY, field: invalid}, **_ALLOWED)
+
+
+def test_positive_int_choice_and_text_helpers_enforce_strict_types_and_bounds():
+    assert clean_positive_int(1, "days") == 1
+    assert clean_positive_int(3650, "days") == 3650
+    for bad in (True, False, 0, -1, 1.0, "1", None, 3651):
+        with pytest.raises(FieldValueError):
+            clean_positive_int(bad, "days")
+
+    assert clean_choice("daily", "pattern", ("daily", "weekdays")) == "daily"
+    for bad in ("", "unknown", None, 1, ["daily"]):
+        with pytest.raises(FieldValueError):
+            clean_choice(bad, "pattern", ("daily", "weekdays"))
+
+    assert clean_text("  吸湿防止  ", "note", max_length=10) == "吸湿防止"
+    for bad in ("", "   ", None, 123, "a\x00b", "あ" * 11):
+        with pytest.raises(FieldValueError):
+            clean_text(bad, "note", max_length=10)
+
+
+def test_dates_weekdays_and_calendar_helpers_handle_leap_year_and_reject_invalid():
+    assert clean_dates(["2028-03-01", "2028-02-29", "2028-02-28"], "dates") == [
+        "2028-02-28", "2028-02-29", "2028-03-01",
+    ]
+    for bad in ([], None, ["2026-02-29"], ["2026-04-31"], ["2026-12-20", "2026-12-20"], ["not-a-date"]):
+        with pytest.raises(FieldValueError):
+            clean_dates(bad, "dates")
+
+    assert clean_weekdays(["fri", "mon", "wed"], "weekdays") == ["mon", "wed", "fri"]
+    for bad in ([], None, ["mon", "mon"], ["monday"], [0]):
+        with pytest.raises(FieldValueError):
+            clean_weekdays(bad, "weekdays")
+
+    assert calendar_span("2028-02-28", "2028-03-01") == 3
+    assert calendar_span("2026-12-20", "2026-12-20") == 1
+    # 2026-12-21(Mon) .. 2026-12-27(Sun): Mon/Wed/Fri occurs 3 times.
+    assert count_weekdays("2026-12-21", "2026-12-27", ["mon", "wed", "fri"]) == 3
+    assert count_weekdays("2026-12-22", "2026-12-22", ["mon", "wed", "fri"]) == 0
