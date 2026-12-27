@@ -167,10 +167,11 @@ function onsiteDetail(row, context) {
   more.append(answer);
   if (row.text && row.text !== row.title) more.append(el("p", row.text, "post-body"));
   for (const ref of row.reviews || []) more.append(el("p", ref.evidence, "post-body"));
-  if (row.source === "state" && typeof pharmacyStateReview === "function") {
-    const state = pharmacyStateReview(params.patient, valid);
-    if (state) more.append(state);
-  }
+  if (row.source === "state") more.append(pharmacyReadPanel(params.patient, "支援状況の原文を確認",
+    async (_reload, current, _summary, original) => {
+      const data = await original("hc/pharmacy/state-review", {});
+      return pharmacyStateBrief(params.patient, data, current);
+    }, {current: valid}));
   if (row.origin) more.append(carryoverSource(params.patient, {from_visit_id: row.origin, from_visit_date: row.origin_day || row.day}, valid));
   if (row.source === "carryover" && fallback && !context.handoff) {
     const original = el("button", "元の申し送りと履歴", "text-button", {type: "button"});
@@ -206,18 +207,23 @@ function onsiteDetail(row, context) {
   return line;
 }
 
-function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff = false} = {}) {
+function onsiteAssigned(id, visit) {
+  return hc.actor && hc.user?.staff_id === hc.actor && rxProfession() && scopeAllowsPatient(id) &&
+    ["home_visit", "emergency_visit", "physician_joint", "emergency_joint", "multi_staff", "transition_initial",
+      "leftover_check", "delivery"].some(kind => visit.kind === "pharmacy." + kind) &&
+    visit.patient_id === id && visit.staff_id === hc.actor && visit.version && visit.status !== "cancelled";
+}
+
+function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff = false, profile = null} = {}) {
   const id = patient.patient_id, actor = hc.actor, selected = hc.patient, same = careScopeGuard();
-  const signed = () => actor && hc.user?.staff_id === actor && rxProfession() && scopeAllowsPatient(id);
-  if (!["home_visit", "emergency_visit", "physician_joint", "emergency_joint", "multi_staff", "transition_initial",
-      "leftover_check", "delivery"].some(kind => visit.kind === "pharmacy." + kind)) return null;
-  if (!signed() || visit.patient_id !== id || visit.staff_id !== actor || !visit.version || visit.status === "cancelled") return null;
+  if (!onsiteAssigned(id, visit)) return null;
   const params = {patient: id, visit: visit.visit_id, version: visit.version, actor, scope: hc.scope || "all"};
+  if (profile) params.handoff = "1";
   const panel = el("section", null, "onsite-checks actor-restricted previsit-lines", {"aria-label": "訪問で確かめること"});
   let turn = 0, last = "";
   const shown = new Set();
   const displayed = new Map();
-  const valid = () => panel.isConnected && current() && same() && signed() && hc.patient === selected &&
+  const valid = () => panel.isConnected && current() && same() && onsiteAssigned(id, visit) && hc.patient === selected &&
     visit.patient_id === id && visit.visit_id === params.visit && visit.version === params.version && visit.staff_id === actor;
   const dedupe = () => {
     if (!fallback) return;
@@ -238,7 +244,16 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     const data = await api("hc/pharmacy/onsite-checks", params);
     if (!valid() || data?.visit?.patient_id !== id || data.visit.staff_id !== actor || data.visit.visit_id !== params.visit ||
         data.visit.version !== params.version || !Array.isArray(data.items)) throw new Error(WRITE_GUARD_MOVED);
+    if (profile && (data.handoff?.patient_id !== id || !data.handoff.revision || !data.handoff.name ||
+        patient.name && data.handoff.name !== patient.name))
+      throw Object.assign(new Error(WRITE_GUARD_MOVED), {code: "version_conflict"});
     return data;
+  };
+  const holdProfile = () => {
+    // The timeline editor remains usable while old read-only excerpts are retired.
+    if (!profile) return;
+    last = "";
+    for (const info of panel.querySelectorAll(":scope > .previsit-parts")) info.remove();
   };
   const latest = async row => {
     const request = ++turn;
@@ -268,16 +283,22 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
     try {
       const data = await read();
       if (request !== turn || !valid()) return;
-      const revision = JSON.stringify([data.missing, data.items.map(row => row.revision)]);
+      const revision = JSON.stringify([data.handoff?.revision, data.missing, data.items.map(row => row.revision)]);
       if (last === revision && !focus) return;
       if (preserveEditors(panel, () => load(true), "確認すること")) {
+        holdProfile();
         const updates = new Map(data.items.map(row => [row.key, row]));
         for (const [key, line] of displayed) line.updateAnswer(updates.get(key));
         return;
       }
       displayed.clear();
+      const intro = profile?.(data.handoff, data.visit, valid, async () => {
+        await load();
+        return valid() && last === revision && !panel.querySelector(".draft-refresh");
+      });
       const title = el("h4", "訪問で確かめること", "", {tabIndex: -1});
       panel.replaceChildren(title);
+      if (intro) panel.prepend(intro.before);
       if (data.missing.length) panel.append(el("p", data.missing.map(key => ONSITE_SOURCES[key]).join("・") +
         "を取得できませんでした。", "state-note", {role: "status"}));
       if (!data.items.length) panel.append(el("p", data.missing.length ? "取得できた範囲に用件はありません。" :
@@ -301,6 +322,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
           el("summary", count), ...lines));
         else panel.append(el("strong", count), ...lines);
       }
+      if (intro) panel.append(intro.after, intro.timeline);
       last = revision;
       for (const row of data.items) if (row.source === "carryover" && canConfirmClinical()) shown.add(row.id);
       dedupe();
@@ -314,7 +336,7 @@ function pharmacyOnsiteChecks(patient, visit, current, {fallback = null, handoff
         panel.append(el("p", "担当や訪問の内容を確認できません。画面を更新してください。", "state-note", {role: "status"}));
         return;
       }
-      if (preserveEditors(panel, () => load(true), "確認すること", true)) return;
+      if (preserveEditors(panel, () => load(true), "確認すること", true)) return holdProfile();
       clear();
       panel.append(readProblem("訪問で確かめることを読み込めませんでした。", error, () => load(true)));
     }

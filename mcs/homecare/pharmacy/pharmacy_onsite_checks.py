@@ -14,6 +14,7 @@ from pharmacy_episodes import EPISODE_KINDS
 import pharmacy_onsite_answers as answers
 import pharmacy_onsite_sources as sources
 from pharmacy_staff import require_pharmacist
+import pharmacy_visit_handoff
 
 
 def _visit(db, params, ctx, *, writing=False):
@@ -40,7 +41,7 @@ def _visit(db, params, ctx, *, writing=False):
         raise ValueError("bad_scope")
     expected = params.get("expected_visit_version") if writing else records.record_id(params.get("version"))
     records.require_same_version(visit, expected)
-    return {key: visit[key] for key in ("patient_id", "visit_id", "visit_date", "kind", "staff_id", "status", "version")}
+    return {key: visit[key] for key in ("patient_id", "visit_id", "visit_date", "start_time", "kind", "staff_id", "status", "version")}
 
 
 def _decisions(db, visit):
@@ -85,8 +86,11 @@ def _material(db, visit, ctx):
 def read(db, params, ctx):
     """Read a single authorized appointment. Return neither another worker's drafts nor unrelated contacts."""
     visit = _visit(db, params, ctx)
-    questions, missing, _ = _material(db, visit, ctx)
-    return {"visit": visit, "items": list(questions.values()), "missing": missing}
+    questions, missing, support = _material(db, visit, ctx)
+    data = {"visit": visit, "items": list(questions.values()), "missing": missing}
+    if params.get("handoff") == "1":
+        data["handoff"] = pharmacy_visit_handoff.read(db, visit, ctx, support)
+    return data
 
 
 def _methods(values, field="methods"):
