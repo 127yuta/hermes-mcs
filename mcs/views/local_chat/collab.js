@@ -759,7 +759,8 @@ function collabDraftAudience() {
       return "";
     };
   }
-  return {bind, checkTarget};
+  const stamp = () => draftDigest(JSON.stringify(seen)).catch(() => null);
+  return {bind, checkTarget, stamp};
 }
 
 function collabDraftTarget(row) {
@@ -822,12 +823,14 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
     status.textContent = "";
     setButtonBusy(submit, true, task ? "追加中…" : "送信中…");
     sync();
+    if (retrying?.directory) body.draft_directory = retrying.directory;
     if (!retrying && form.dataset.draftBound) {
       const check = audience.checkTarget(() => current() && input.value.trim() === text);
-      const retired = await retireEditorDraft(form).catch(() => false);
+      const [retired, stamp] = await Promise.all([retireEditorDraft(form).catch(() => false), audience.stamp()]);
+      body.draft_directory = stamp;
       if (retired) bound = false;
       if (pending.get(slot) !== attempt) return;
-      const problem = check(retired);
+      const problem = check(retired && stamp);
       if (problem) {
         pending.delete(slot);
         setButtonBusy(submit, false);
@@ -845,7 +848,7 @@ function bindCollabReply({form, input, submit, retry, kind, parent, onSaved}) {
         const retryKey = key && !err.requestKeyUnused ? key : null;
         notice = (task ? "メモの保存結果" : "返信の送信結果") + "が不明です。" +
           (retryKey ? "最初の内容で再送できます。" : "");
-        pending.set(slot, retryKey ? {text, key: retryKey, at, notice} : {notice});
+        pending.set(slot, retryKey ? {text, key: retryKey, at, notice, directory: body.draft_directory} : {notice});
       }
       setButtonBusy(submit, false);
       attempt.finish(null, notice);
@@ -1134,15 +1137,15 @@ function buildMessageCard(msg, handlers) {
       const check = audience.checkTarget(() => form.isConnected && item.version === version &&
         msg.version === parentVersion && JSON.stringify(read()) === JSON.stringify(values), "保存");
       const unlock = lockCollabEdit(form, button);
-      let saved, retired = false;
+      let saved, stamp, retired = false;
       try {
         if (form.dataset.draftBound) {
-          retired = await retireEditorDraft(form).catch(() => false);
-          const problem = check(retired);
+          [retired, stamp] = await Promise.all([retireEditorDraft(form).catch(() => false), audience.stamp()]);
+          const problem = check(retired && stamp);
           if (problem) throw new Error(problem);
         }
         const res = await hcPost("message.update", {
-          message_id: item.message_id, values: {...values, version: item.version},
+          ...(stamp && {draft_directory: stamp}), message_id: item.message_id, values: {...values, version: item.version},
         }, {quiet: true, verify: data => {
           const record = data?.record;
           return record?.message_id === item.message_id && Number.isSafeInteger(record.version) &&
@@ -1566,7 +1569,8 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     el("div", null, "card-actions", saveBtn, cancelBtn),
   );
   resetEdit = guardForm(editForm, "タスクの編集");
-  collabDraftAudience().bind(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
+  const audience = collabDraftAudience();
+  audience.bind(editForm, ["taskEdit", task.task_id, task.version, ...collabDraftTarget(task)]);
   bindCtrlEnterSubmit(detailIn, editForm);
 
   editForm.onsubmit = async ev => {
@@ -1587,6 +1591,13 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
     errNote.textContent = "";
     const unlock = lockCollabEdit(editForm, saveBtn);
     try {
+      let stamp;
+      if (editForm.dataset.draftBound) {
+        const check = audience.checkTarget(() => editForm.isConnected, "保存");
+        stamp = await audience.stamp();
+        const problem = check(stamp);
+        if (problem) throw new Error(problem);
+      }
       const res = await updateCollabTask(task, {
         title: nextTitle,
         detail: detailIn.value.trim(),
@@ -1594,7 +1605,7 @@ function buildTaskEditForm(task, statusLine, onSaved, onCancel) {
         due_date: dueDateIn.value || null,
         due_time: dueTimeIn.value || "",
         ...(stepsReadable ? {checklist: cleanedChecklist} : {}),
-      });
+      }, undefined, stamp);
       resetEdit();
       collabChanged();
       await onSaved(res?.record || null);
@@ -1901,8 +1912,9 @@ function acknowledgeCollab(messageId, notificationId) {
       && Number.isFinite(data.record.acked_at) && data.record.acked_at > 0});
 }
 
-function updateCollabTask(task, changes, notificationId) {
+function updateCollabTask(task, changes, notificationId, stamp) {
   const body = {task_id: task.task_id, values: {...changes, version: task.version}, notification_id: notificationId};
+  if (stamp) body.draft_directory = stamp;
   return hcPost("task.update", body, {quiet: true,
     verify: data => data?.record?.task_id === task.task_id && data.record.version === task.version + 1
       && (!changes.status || data.record.status === changes.status)

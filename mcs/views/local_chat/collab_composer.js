@@ -612,11 +612,13 @@ function buildComposer(kind, {onCreated, preset = null}) {
 
   async function send(current, values, reuseKey = null) {
     // Only the original request key can settle a lost response. Retire its recoverable copy before posting.
+    let stamp = reuseKey ? draft.uncertainDirectory : null;
     if (!reuseKey && form.dataset.draftBound) {
       const check = audience.checkTarget(() => active() && notifEnabled() && same(current, raw()));
-      const retired = await retireEditorDraft(form).catch(() => false);
+      let retired;
+      [retired, stamp] = await Promise.all([retireEditorDraft(form).catch(() => false), audience.stamp()]);
       if (retired) boundTarget = null;
-      const problem = check(retired);
+      const problem = check(retired && stamp);
       if (problem) {
         draft.pending = null;
         draft.error = problem;
@@ -627,6 +629,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
     const op = kind + ".create";
     const key = reuseKey || (hc.meta?.request_key_ops?.includes?.(op) ? newRequestKey() : null);
     const body = key ? {values, request_key: key} : {values};
+    if (stamp) body.draft_directory = stamp;
     try {
       const data = await hcPost(op, body, {quiet: true,
         verify: result => Number.isSafeInteger(result?.record?.[kind + "_id"]) && result.record[kind + "_id"] > 0});
@@ -647,6 +650,7 @@ function buildComposer(kind, {onCreated, preset = null}) {
       return {saved: true, record: data?.record, edited};
     } catch (err) {
       if (err.code === "outcome_unknown" || (reuseKey && !err.requestKeyUnused)) {
+        draft.uncertainDirectory = stamp;
         draft.uncertain = values;
         draft.uncertainKey = key && !err.requestKeyUnused ? key : null;
         draft.uncertainAt = draft.uncertainKey ? (draft.uncertainAt ?? startedAt) : null;

@@ -233,6 +233,13 @@ async function checkPatientProfile() {
     const extra = {name: "合成の新規病名", source: "other", note: "", primary: false, confirmed_on: "", started_on: "", ended_on: ""};
     const savedRows = JSON.parse(rows.value);
     assert.deepEqual(savedRows, [[5, 3, null]], "do not include unchanged clinical values in a draft");
+    const incomplete = run("patientConditionsEditor")(null);
+    const pending = incomplete.node.querySelector('[name="condition-rows"]');
+    const unfinished = JSON.stringify([[null, null, {...extra, primary: true, ended_on: "2026-02-01"}]]);
+    assert.equal(pending.draftAccept(unfinished), true, "allow a temporary conflict in the draft only");
+    pending.value = unfinished;
+    pending.dispatchEvent(Object.assign(new StubEvent("input", {bubbles: true}), {draftRestored: true}));
+    assert.equal(incomplete.collect(null, {}).length, 1, "saving still requires correcting the ended primary");
     const combined = JSON.stringify([...savedRows, [null, null, extra]]);
     assert.equal(rows.draftAccept(combined), true);
     assert.equal(rows.draftAccept(JSON.stringify([[5, 4, null]])), false);

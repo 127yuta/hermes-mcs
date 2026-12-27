@@ -222,7 +222,7 @@ function patientConditionsEditor(patient = null) {
       if (!entry || typeof entry !== "object" || Object.keys(entry).length !== spec.length ||
           spec.some(([key]) => typeof entry[key] !== (key === "primary" ? "boolean" : "string")) ||
           (entry.source && !Object.hasOwn(CONDITION_SOURCES, entry.source)) ||
-          entry.name.length > 100 || entry.note.length > 200 || (entry.primary && (primary || entry.ended_on))) return null;
+          entry.name.length > 100 || entry.note.length > 200 || (entry.primary && primary)) return null;
       for (const key of ["started_on", "confirmed_on", "ended_on"]) {
         if (!entry[key]) continue;
         const date = dayOf(entry[key]);

@@ -474,7 +474,8 @@ async function checkCollabWriteSafety(run) {
 
     // A restored @name cannot silently follow a replacement. A post must wait for its draft to retire.
     {
-      const {bindEditorDraft, retireEditorDraft, hcPost} = sandbox;
+      const {bindEditorDraft, retireEditorDraft, hcPost, draftDigest} = sandbox;
+      sandbox.draftDigest = async value => require("node:crypto").createHash("sha256").update(value).digest("hex");
       const staff = run("hc.staff"), bindings = [], posted = [];
       let release;
       sandbox.bindEditorDraft = (form, key, permitted) => {
@@ -535,6 +536,7 @@ async function checkCollabWriteSafety(run) {
         await composer.querySelectorAll("button").find(b => content(b).trim() === "同じ内容で再送").onclick();
         assert.equal(posted.length, 2);
         assert.ok(posted[0].request_key);
+        assert.match(posted[0].draft_directory, /^[a-f0-9]{64}$/);
         assert.deepEqual(posted[1], posted[0]);
         composer.remove();
 
@@ -595,7 +597,7 @@ async function checkCollabWriteSafety(run) {
           }
         }
       } finally {
-        Object.assign(sandbox, {bindEditorDraft, retireEditorDraft, hcPost});
+        Object.assign(sandbox, {bindEditorDraft, retireEditorDraft, hcPost, draftDigest});
         run("hc").staff = staff;
         run("pageDrafts.clear(); collabState.msgDraftsByActor.clear(); getActorMessageDraft()");
       }

@@ -52,7 +52,7 @@ import homecare_visits as visits
 from homecare_document_contract import ContractError
 from homecare_records import record_id as _id
 from homecare_store import read_snapshot, transaction
-from mcs_util import positive
+from mcs_util import payload_hash, positive
 
 # Route handlers' dependencies, hoisted to module level; none of these modules imports this api.
 import datetime
@@ -2941,8 +2941,19 @@ def _write_notification_prefs_update(db, body, op, ctx):
         return {"prefs": homecare_notifications.update_prefs_tx(db, body.get("values"), actor=body.get("actor"))}
 
 
+def _check_draft_directory(db, body):
+    # Compare inside the write transaction, after request-key replay handling.
+    if "draft_directory" not in body:
+        return
+    directory = [(sid, name.strip()) for sid, name in db.execute(
+        "SELECT staff_id,name FROM staff WHERE active=1 ORDER BY staff_id")]
+    if body["draft_directory"] != payload_hash(directory):
+        raise records.InvalidFields(["mention_target"])
+
+
 def _write_message_create(db, body, op, ctx):
     with transaction(db):
+        _check_draft_directory(db, body)
         record = homecare_messages.create_tx(
             db, body.get("values"), actor=body.get("actor"), allowed_projects=ctx.allowed)
     return {"record": record}
@@ -2950,6 +2961,7 @@ def _write_message_create(db, body, op, ctx):
 
 def _write_message_update(db, body, op, ctx):
     with transaction(db):
+        _check_draft_directory(db, body)
         record = homecare_messages.update_tx(
             db, body.get("message_id"), body.get("values"),
             actor=body.get("actor"), allowed_projects=ctx.allowed)
@@ -3001,6 +3013,7 @@ def _write_message_archive(db, body, op, ctx):
 
 def _write_task_create(db, body, op, ctx):
     with transaction(db):
+        _check_draft_directory(db, body)
         record = homecare_tasks.create_tx(
             db, body.get("values"), actor=body.get("actor"), allowed_projects=ctx.allowed)
     return {"record": record}
@@ -3008,6 +3021,7 @@ def _write_task_create(db, body, op, ctx):
 
 def _write_task_update(db, body, op, ctx):
     with transaction(db):
+        _check_draft_directory(db, body)
         record = homecare_tasks.update_tx(
             db, body.get("task_id"), body.get("values"), notification_id=body.get("notification_id"),
             actor=body.get("actor"), allowed_projects=ctx.allowed)
@@ -3025,6 +3039,7 @@ def _write_task_toggle_check(db, body, op, ctx):
 
 def _write_task_comment(db, body, op, ctx):
     with transaction(db):
+        _check_draft_directory(db, body)
         record = homecare_tasks.comment_tx(
             db, body.get("task_id"), body.get("body"),
             actor=body.get("actor"), allowed_projects=ctx.allowed)
