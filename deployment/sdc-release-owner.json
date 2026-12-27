@@ -442,7 +442,7 @@
 {"mode":"100644","path":"mcs/homecare/core/homecare_messages.py","sha256":"53940354211da772f0cbf85381720946094ec4ed9f1827a82cfb373a90c6a7bc"},
 {"mode":"100644","path":"mcs/homecare/core/homecare_modules.py","sha256":"a2510bf31b4899342776cc87460bbd838b76d9f412a88f99abec06ccb145e064"},
 {"mode":"100644","path":"mcs/homecare/core/homecare_monthly.py","sha256":"80f4d2675ed92b3f6ef1b7f10691fb4ab89ee62a26955730bdd06f90126128ce"},
-{"mode":"100644","path":"mcs/homecare/core/homecare_notices.py","sha256":"771497c508cdc7480ba5df9553677e0258cc551121e79d25fc9d1be3df6f0d62"},
+{"mode":"100644","path":"mcs/homecare/core/homecare_notices.py","sha256":"bd5c7444f2f2d23d02a1d1f45fa6679b5273bd8f6fcd304d631f80aa05102e7a"},
 {"mode":"100644","path":"mcs/homecare/core/homecare_notifications.py","sha256":"d85f0229e8a4c5af7ca52ef642bc2e5dc65c3b27ecc8eb1a3712eff4c9664536"},
 {"mode":"100644","path":"mcs/homecare/core/homecare_orders.py","sha256":"8c8f94851a3fa8f561a86c6e1cc648a3f69568effbd7b52b9071d63950630168"},
 {"mode":"100644","path":"mcs/homecare/core/homecare_organizations.py","sha256":"ec8f8fa96d11f2b838a3724a076ec90fc4b8512ae78eb4a7292796443fee1b11"},
