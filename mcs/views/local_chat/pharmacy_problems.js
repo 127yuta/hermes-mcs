@@ -75,9 +75,22 @@ function pharmacyProblems(patientId, current) {
       // still visible. A rejection applies to that row, never to a new page.
       if (!valid() || !body.contains(owner)) return;
       if (patientScopeDenied(error)) return invalidatePatient();
-      if (pharmacyReferenceDenied(error) || [404, 409].includes(error.status) ||
-          ["version_conflict", "not_found"].includes(error.code)) {
+      const denied = pharmacyReferenceDenied(error) || error.status === 404 || error.code === "not_found";
+      const changed = error.status === 409 || error.code === "version_conflict";
+      if (denied || changed) {
         const focused = body.contains(document.activeElement);
+        if (!denied && target !== body && hasEditors(body)) {
+          // A changed original invalidates the timeline and its counts. Keep
+          // unrelated inputs mounted with their exact versions and owners.
+          const subject = body.querySelector("h4");
+          for (const block of [...body.children]) if (block !== subject && !hasEditors(block)) block.remove();
+          preserveEditors(body, () => valid() && list(), "課題", false,
+            "記録が変わったため、入力を残して経過を閉じました。保存するか、破棄して表示を更新してください。");
+          if (focused && !body.contains(document.activeElement)) {
+            body.querySelector(".draft-refresh").querySelector("button").focus();
+          }
+          return;
+        }
         generation++;
         const notice = readProblem("最新の課題と閲覧範囲を確認してください。", error, list);
         body.replaceChildren(notice);

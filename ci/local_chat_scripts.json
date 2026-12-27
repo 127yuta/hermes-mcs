@@ -8284,6 +8284,7 @@
      "field",
      "formValues",
      "guardForm",
+     "hasEditors",
      "leaveEditors",
      "preserveEditors",
      "staffOptionLabel"

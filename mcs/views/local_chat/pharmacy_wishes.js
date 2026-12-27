@@ -21,7 +21,15 @@ function clinicalReferenceForm(patient, {op, label, spec, defaults = {}, prepare
   actions.controls.append(...fields, el("div", null, "card-actions", submit));
   for (const input of form.querySelectorAll('[aria-required="true"]')) input.required = true;
   const reset = guardForm(form, label);
-  if (draftKey) bindEditorDraft(form, ["clinicalReference", op, patient, ...draftKey], () => valid() && wishAccess());
+  if (draftKey) {
+    const editable = () => valid() && wishAccess();
+    // A collapsed panel keeps a dirty form. Its owner may still receive a
+    // draft receipt or confirm a discard, but cannot start a new edit.
+    const panel = reload.readBackRoot;
+    const owner = panel && reload.ownsPanel ?
+      () => reload.ownsPanel() && panel.contains(form) && form.isConnected && wishAccess() : editable;
+    bindEditorDraft(form, ["clinicalReference", op, patient, ...draftKey], owner, editable);
+  }
   form.onsubmit = event => {
     event.preventDefault();
     if (!valid() || !wishAccess()) return;

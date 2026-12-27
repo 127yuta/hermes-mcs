@@ -191,15 +191,17 @@ async function decisionReadback() {
 module.exports.push(whenPharmacy(collected("1580 原文を閉じた後の拒否と変更は元の患者・職員の候補にだけ反映する", lateRejection)),
   whenPharmacy(collected("1580 判断の拒否で表示を閉じ、競合と応答不明は再送せず読み直す", decisionReadback)));
 
-async function leaveDecision() {
+async function problemDecision(run, drafts = false) {
   const h = rxWorkspaceHarness({pharmacist: true});
   const problem = {problem_id: 6, title: "合成の食事量", version: 3, status: "tracking"};
   const box = sandbox.pharmacyProblems(1, () => true);
   const byLabel = label => box.querySelectorAll("button").find(b => b.textContent === label);
-  const originalRead = sandbox.patientApi;
+  const originalRead = sandbox.patientApi, crypto = sandbox.crypto;
+  if (drafts) sandbox.crypto = {subtle: {digest: async () => new Uint8Array(32)}};
   h.answers["hc/pharmacy/problems"] = {items: [problem], closed_count: 0};
   h.answers["hc/pharmacy/problem"] = {problem, more: true, outstanding: 1, confirmed_at: 1795018702,
-    items: [{kind: "post", relation: "action", link_id: 1, recorded: "2026-02-02", situation: "合成の原文"}]};
+    items: [1, 2].map(link_id => ({kind: "post", relation: "action", link_id,
+      recorded: "2026-02-02", situation: "合成の原文" + link_id}))};
   h.answers[route] = sample;
   sandbox.patientApi = sandbox.api;
   document.body.append(box);
@@ -210,6 +212,17 @@ async function leaveDecision() {
     view.open = true;
     await view.ontoggle();
     const form = view.querySelector("form");
+    await run({h, box, view, form, byLabel});
+  } finally {
+    sandbox.crypto = crypto;
+    sandbox.patientApi = originalRead;
+    box.remove();
+    h.restore();
+  }
+}
+
+async function leaveDecision() {
+  await problemDecision(async ({h, box, form, byLabel}) => {
     const decision = h.type(form, "hold", form.querySelector("select"));
     const reads = h.reads.length;
     h.review(() => false);
@@ -233,10 +246,103 @@ async function leaveDecision() {
     assert.ok(!box.querySelectorAll("form").includes(form));
     assert.match(content(box), /追跡中の課題/);
     assert.deepEqual(h.posts, []);
-  } finally {
-    sandbox.patientApi = originalRead;
-    box.remove();
-    h.restore();
-  }
+  });
 }
 module.exports.push(whenPharmacy(collected("1580 根拠の判断を残したまま課題の表示変更を取り消せる", leaveDecision)));
+
+async function decisionBesideOriginal(denied) {
+  await problemDecision(async ({h, box, form, byLabel}) => {
+    let refuse;
+    h.answers["hc/pharmacy/problem-sources"] = p => p.link === 1 ? new Promise((_, reject) => {refuse = reject;}) :
+      {source: {...source, situation: "後から開いた内容"}};
+    const [first, second] = box.querySelectorAll("button").filter(b => b.textContent === "原文を開く");
+    const pending = first.onclick();
+    await second.onclick();
+    const decision = h.type(form, "hold", form.querySelector("select"));
+    decision.focus();
+    refuse(Object.assign(new Error(), denied ? {status: 403} : {status: 409, code: "version_conflict"}));
+    await pending;
+    assert.doesNotMatch(content(box), /合成の原文|後から開いた内容/);
+    if (denied) {
+      assert.doesNotMatch(content(box), /朝食は3割/);
+      assert.equal(box.querySelector("form"), null);
+    } else {
+      assert.ok(box.querySelectorAll("form").includes(form) && sandbox.hasEditors(box));
+      assert.match(content(box), /合成の食事量/);
+      assert.doesNotMatch(content(box), /申し送りを表示|絞り込む/);
+      assert.equal(decision.value, "hold");
+      assert.ok(document.activeElement === decision);
+      assert.match(content(box), /入力を残し/);
+      const refresh = byLabel("課題の表示を更新する");
+      h.review(() => false);
+      await refresh.onclick();
+      assert.equal(decision.value, "hold");
+      assert.ok(sandbox.hasEditors(box));
+      h.review(() => true);
+      await refresh.onclick();
+      assert.match(content(box), /追跡中の課題/);
+    }
+    assert.deepEqual(h.posts, []);
+  });
+}
+for (const denied of [false, true]) {
+  module.exports.push(whenPharmacy(collected("1580 原文の " + (denied ? "閲覧拒否で判断も閉じる" : "版変更では別の判断を残す"),
+    () => decisionBesideOriginal(denied))));
+}
+
+async function collapsedDecision(mode) {
+  await problemDecision(async ({h, box, view, form, byLabel}) => {
+    let dropped, drops = 0;
+    h.writes["editor-draft"] = body => {
+      const result = {ok: true, data: {value: body.value ?? null, version: "a".repeat(64)}};
+      if (body.op === "drop" && ++drops === 1 && mode === "failure") return {ok: false, status: 503};
+      return body.op === "drop" ? new Promise(resolve => {dropped = () => resolve(result);}) : result;
+    };
+    const select = form.querySelector("select"), matches = form.matches.bind(form), query = form.querySelectorAll.bind(form);
+    // The synthetic selector parser has no :not([multiple]) or attribute-presence selector.
+    form.matches = selector => selector === "[data-draft-bound]" ? Boolean(form.dataset.draftBound) : matches(selector);
+    form.querySelectorAll = selector => selector.includes("select:not([multiple])") ? [select] : query(selector);
+    select.hasAttribute = name => select.getAttribute(name) !== null;
+    const emit = type => select.dispatchEvent(new sandbox.Event(type, {bubbles: true}));
+    emit("focusin");
+    select.value = "hold";
+    emit("input"); emit("focusout");
+    await settle();
+    const ops = () => h.posts.map(([, body]) => body.op);
+    assert.deepEqual(ops(), ["read", "save"]);
+    view.open = false;
+    await view.ontoggle();
+    if (mode === "operator") {
+      h.review(() => {h.model.actor = 2; return true;});
+      await byLabel("課題の一覧").onclick();
+      assert.deepEqual(ops(), ["read", "save"]);
+      assert.doesNotMatch(content(box), /追跡中の課題/);
+      return;
+    }
+    h.review(() => true);
+    if (mode === "failure") {
+      await byLabel("課題の一覧").onclick();
+      assert.deepEqual(ops(), ["read", "save", "drop"]);
+      assert.ok(sandbox.hasEditors(box));
+      assert.equal(select.value, "hold");
+      assert.doesNotMatch(content(box), /追跡中の課題/);
+      await view.ontoggle();
+      assert.equal(drops, 1);
+    }
+    const expected = ["read", "save", "drop"];
+    if (mode === "failure") expected.push("drop");
+    const leaving = byLabel("課題の一覧").onclick();
+    await settle();
+    assert.deepEqual(ops(), expected);
+    assert.ok(sandbox.hasEditors(box));
+    assert.doesNotMatch(content(box), /追跡中の課題/);
+    dropped();
+    await leaving;
+    assert.match(content(box), /追跡中の課題/);
+    assert.deepEqual(ops(), expected);
+  }, true);
+}
+for (const mode of ["success", "failure", "operator"]) {
+  module.exports.push(whenPharmacy(collected("1580 閉じた候補欄も同じ下書きの破棄を確認してから移動する " + mode,
+    () => collapsedDecision(mode))));
+}

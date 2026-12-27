@@ -359,7 +359,10 @@ function pharmacyReadPanel(patient, label, render, {current = () => true, initia
     panel.open = false;
   };
   const reload = async () => {
-    if (hasEditors(panel)) return;
+    if (hasEditors(panel)) {
+      for (const form of panel.querySelectorAll("form")) form.refreshDraftAvailability?.();
+      return;
+    }
     clear();
     if (!panel.open) return;
     const request = turn, same = careScopeGuard(), selected = hc.patient;
