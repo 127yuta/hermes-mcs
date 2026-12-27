@@ -42,7 +42,11 @@ def read_review(db, params, ctx):
         # A preview is already recorded. Recheck the exact editions in one read snapshot,
         # without returning any document text or creating another output event.
         raw = params["bundle"]
-        if set(params) != {"bundle"} or not isinstance(raw, str) or len(raw) > 40 * delivery.BUNDLE_LIMIT:
+        # The signed-in GET handler adds the session's operator, even to a read-only check.
+        # A client-supplied actor is never an independent grant to read another patient's paper.
+        if params.keys() - {"bundle", "actor"} or not isinstance(raw, str) or len(raw) > 40 * delivery.BUNDLE_LIMIT:
+            raise ValueError("bad_request")
+        if "actor" in params and _id(params["actor"]) != (ctx.actor_context or {}).get("staff_id"):
             raise ValueError("bad_request")
         editions = {}
         for item in raw.split(","):

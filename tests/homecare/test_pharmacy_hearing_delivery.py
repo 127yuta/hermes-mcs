@@ -1,10 +1,14 @@
 """合成の共有許可を確定後に撤回し、宛先別の再出力と履歴の境界を確認する。"""
+from types import SimpleNamespace
+from urllib.parse import urlencode
+
 import pytest
 
 import homecare_api
 import homecare_document_review as review
 import homecare_memos
 from homecare_store import Conflict, transaction
+import local_chat_homecare
 from pharmacy_records_reports import confirm_tx
 from test_pharmacy_report_copy import state, submit
 from test_pharmacy_reuse import BODY, choice, kit, post, save, select, session, sources
@@ -47,6 +51,14 @@ def print_checks(w, bundle, *, allowed=None, **params):
                              allowed=allowed, actor_context=session(w.pharmacist))
 
 
+def signed_print(w, bundle, *, allowed=None):
+    path = w.db.execute("PRAGMA database_list").fetchone()["file"]
+    server = SimpleNamespace(homecare=path, homecare_registry=kit.REGISTRY, allowed=allowed,
+                             tailnet_host="synthetic", snapshot=None)
+    return local_chat_homecare.answer(server, "GET", "document-review", urlencode({"bundle": bundle}),
+                                       session_member=w.pharmacist)
+
+
 def test_print_preview_checks_exactly_the_selected_editions_in_order(world, monkeypatch):
     import homecare_visits
 
@@ -58,6 +70,15 @@ def test_print_preview_checks_exactly_the_selected_editions_in_order(world, monk
     total = world.db.total_changes
     assert print_checks(world, f"{first}.1") == {"digests": [a]}
     assert print_checks(world, f"{second}.1,{first}.1") == {"digests": [b, a]}
+    assert signed_print(world, f"{first}.1") == {"digests": [a]}
+    assert signed_print(world, f"{second}.1,{first}.1") == {"digests": [b, a]}
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        signed_print(world, f"{first}.1", allowed=set())
+    with pytest.raises(ValueError, match="bad_request"):
+        print_checks(world, f"{first}.1", actor=str(world.clerk))
+    with pytest.raises(ValueError, match="bad_request"):
+        homecare_api.read(world.db, "document-review", {"bundle": f"{first}.1", "actor": str(world.pharmacist)},
+                          registry=kit.REGISTRY)
     with pytest.raises(ValueError, match="bad_request"):
         print_checks(world, f"{first}.1", id=first)
     for bad in ("", None, 1, "1", ".1", "0.1", "1.1.1", "1.1,1.2", "1.1,", "01.1", "1.-1",
@@ -90,6 +111,10 @@ def test_withdrawal_blocks_output_provision_and_copy_even_after_checking(world, 
         print_checks(world, f"{key}.1")
     with pytest.raises(Conflict, match="evidence_missing"):
         print_checks(world, f"{manager['document_id']}.1,{key}.1")
+    with pytest.raises(Conflict, match="evidence_missing"):
+        signed_print(world, f"{key}.1")
+    with pytest.raises(Conflict, match="evidence_missing"):
+        signed_print(world, f"{manager['document_id']}.1,{key}.1")
     with pytest.raises(Conflict, match="evidence_missing"):
         write(world, "document.output", **output_entry(doctor), expected_check=before["digest"],
               checked={"kinds": ["source_changed"]})
