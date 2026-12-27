@@ -381,6 +381,23 @@ def room_history_heads(db, *, projects=None):
                            " GROUP BY project_id", args))
 
 
+def channel_history_heads(db, projects):
+    """For each visible room, include link decisions made on the other side of its chart."""
+    projects = tuple(projects)
+    if not projects:
+        return {}
+    peers = _channels(db, projects=projects) if _has_channels(db) else {}
+    rooms = set(projects).union(*peers.values())
+    heads = room_history_heads(db, projects=rooms)
+    # The action IDs increase across rooms. Never return a hidden peer's room ID.
+    result = {}
+    for project in projects:
+        latest = max((heads.get(room, 0) for room in peers.get(project, (project,))), default=0)
+        if latest:
+            result[project] = latest
+    return result
+
+
 def history_heads(db, *, patient_id=None):
     """Latest link or unlink (including initial imports) for each patient with a decision."""
     where = "" if patient_id is None else " WHERE patient_id=?"

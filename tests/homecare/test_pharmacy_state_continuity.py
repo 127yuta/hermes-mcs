@@ -116,6 +116,35 @@ def _two_rooms(db):
     return world
 
 
+def test_relinking_either_side_of_one_chart_retires_both_rooms_observations(db):
+    world = World(db)
+    db.execute("INSERT INTO mcs_patient_channels(project_id,karte_id,project_type,created_at) "
+               "VALUES(11,80,'medical',1),(12,80,'patient',1)")
+    world.allowed.add(12)
+
+    def scoped(*args, **kwargs):
+        result = world._read(*args, **kwargs)
+        result["rooms"][12] = world.fresh
+        return result
+
+    world.reader.patient_read = scoped
+    world.posts[0]["source"].update(project_id=12, row_key=12)
+    world.confirm(1, "2026-01-03", "8", method="self")
+    _reported(world)
+    before = world.read()
+    assert before["baselines"][0]["active"]
+    assert len(world.read(history="nutrition")["history"]) == 2
+    assert set(homecare_links.channel_history_heads(db, (12,))) == {12}
+    homecare_links.unlink(db, world.patient, 12, actor=world.actor)
+    homecare_links.link(db, world.patient, 11, actor=world.actor)
+    current = world.read()
+    assert current["items"][0]["key"] != before["items"][0]["key"]
+    assert current["items"][0]["confirmation"] is None and not current["baselines"]
+    assert not world.read(history="nutrition")["history"]
+    with pytest.raises(homecare_store.Conflict):
+        world.read(detail=before["items"][0]["key"])
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_ignoring_an_unused_room_preserves_only_visible_evidence(db, monkeypatch, legacy):
     world = _two_rooms(db)

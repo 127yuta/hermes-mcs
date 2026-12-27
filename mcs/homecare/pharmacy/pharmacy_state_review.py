@@ -54,7 +54,7 @@ def _publication(db, patient, ctx, *, limit=None, detail=None):
     if read:
         try:
             found = read(patient, patient_state_sources.reports, ledger_patient=patient, limit=limit, detail=detail,
-                         link_heads=lambda projects: homecare_links.room_history_heads(db, projects=projects))
+                         link_heads=lambda projects: homecare_links.channel_history_heads(db, projects))
         except (OSError, sqlite3.Error):
             found = None
         if found is not None:
@@ -113,7 +113,7 @@ def _sources(db, patient, ctx, *, observations=None, reference=False, first=Fals
     data = _publication(db, patient, ctx, limit=limit, detail=detail)
     links = data.pop("links", None)
     if links is None:
-        links = homecare_links.room_history_heads(db, projects=data["rooms"])
+        links = homecare_links.channel_history_heads(db, data["rooms"])
     editions = data.pop("editions", {})
     if "total" in data:
         data["total"] += len(physical)
