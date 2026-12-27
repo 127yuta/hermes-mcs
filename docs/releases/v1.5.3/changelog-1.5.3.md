@@ -80,6 +80,37 @@
 <details>
 <summary>技術詳細・根拠を表示</summary>
 
+#### 協力薬局への依頼に届いた返信が別の代行案件に反映される問題を修正
+
+- 初回の取り込み時と職員が患者の部屋を確認した後の両方で、返信先の投稿と案件の対応を照合します。
+- 根拠: mcs/homecare/pharmacy/pharmacy_cooperation_import.py
+
+#### 入居中の患者の画面に施設の窓口を表示
+
+- 当日の入居先と台帳で結んだ利用中の関係機関に代表電話があり、施設の入居者全員が閲覧範囲内のときに表示します。
+- 施設または関係機関の連絡先のうち、氏名が空欄で、職種と時間帯があり、電話番号が代表電話と一致する窓口だけが対象です。同じ番号が個人の連絡先にもある場合は表示しません。
+- 根拠: #571、mcs/homecare/core/homecare_facilities.py、mcs/homecare/core/homecare_api.py、mcs/views/local_chat/patient_sheet.js
+
+#### MCSの部屋を受け入れる途中で操作者が変わったら、残りの保存を中止
+
+- 対応付け、担当の登録、通知レベルの変更の前に、操作者と閲覧範囲を確認します。
+- 根拠: mcs/views/local_chat/link_intake.js
+
+#### クラウドAIの再試行で指定時刻より早い送信を防止
+
+- Anthropicの429応答は、これまでどおり日時の指定だけでは再送しません。
+- 根拠: mcs/llm/transport/llm_retry.py、mcs/llm/transport/cloud_client.py、mcs/semantic/semantic_jev.py
+
+#### 薬局の訪問間隔と回数の目安を訪問日ごとに確認
+
+- 検討中の制度変更は適用しません。目安を超えた場合も、訪問の登録や変更を止めません。
+- 根拠: mcs/homecare/pharmacy/pharmacy_visit_limits.py、mcs/homecare/pharmacy/pharmacy_checks.py、mcs/homecare/pharmacy/pharmacy_requirements.py
+
+#### 訪問記録で同じ文を手入力しても残し、保存結果が不明なときは案内
+
+- 応答が途切れた後に別の端末で同じ本文を保存した場合も、自動で再送しません。
+- 根拠: mcs/views/local_chat/pharmacy_record_checklist.js、mcs/views/local_chat/pharmacy_visit_choices.js
+
 #### クラウド解析の待機中も設定の変更を確認
 
 - 対象を選んだときの設定や履歴と照合できない場合は、通常の待ち時間に戻します。最長5分の待ち時間には、待機中に設定や履歴を確認する時間も含めます。
