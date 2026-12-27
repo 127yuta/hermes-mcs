@@ -161,10 +161,10 @@ def source_identity(source):
 
 
 def post_replacements(items):
-    """A revised post can contain several observations. Never choose one by publication order."""
+    """A revised post or OCR page can contain several observations. Never choose one by publication order."""
     grouped = defaultdict(list)
     for row in items:
-        if row["source"]["kind"] == "post":
+        if row["source"]["kind"] in ("post", "attachment_ocr"):
             grouped[(source_identity(row["source"]), row["item"])].append(row)
     return {key: rows[0] for key, rows in grouped.items() if len(rows) == 1}
 

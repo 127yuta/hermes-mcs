@@ -63,3 +63,29 @@ def test_opening_old_evidence_cannot_hide_a_conflict_below_the_first_page(db, mo
     assert world.read(detail=row["key"])["view_key"] == first["view_key"]
     world.write(row, "confirm", "direct", conditions("2026-01-03T08:00", "4"))
     assert world.read(detail=row["key"])["view_key"] != first["view_key"]
+
+
+def test_current_ocr_correction_reopens_only_the_identifiable_comparison(db):
+    world = World(db)
+
+    def page(revision, *, page=1, fact="value"):
+        row = observation(1, revision=revision, text="合成の添付資料")
+        row["source"].update(kind="attachment_ocr", attachment_id=9, page=page, source_id=f"9:{page}",
+                             source_key=f"attachment_ocr:{revision}:{page}", fact_id=fact)
+        return row
+
+    world.posts = [page(1), observation(2)]
+    pair, = world.read()["pairs"]
+    world.write(pair, "resolve", "different_scope", {}, "異なる食事を確認")
+    world.posts[0] = page(2)
+    revised, = world.read()["pairs"]
+    assert revised["pending"] and revised["key"] != pair["key"] and "再確認" in revised["reason"]
+    assert "resolution" not in revised
+    assert not world.read(history="nutrition")["history"]
+    world.posts[0] = page(2, page=2)
+    assert not any(p["pending"] for p in world.read()["pairs"])
+    world.posts = [page(2), page(2, fact="another"), observation(2)]
+    assert not any(p["pending"] for p in world.read()["pairs"])
+    world.posts = [observation(2)]
+    remaining, = world.read()["items"]
+    assert not remaining.get("counterpart_missing")
