@@ -193,6 +193,14 @@ class PublicationTest(unittest.TestCase):
         self.assertIn("github_checks", report["blockers"])
         self.assertTrue(report["publication_verified"])
 
+    def test_enabling_immutable_does_not_change_a_mutable_release(self):
+        facts = observations()
+        facts["github"]["releases/tags/" + TAG]["immutable"] = False
+        report = inspect(facts)
+        self.assertTrue(report["github_verified"])
+        self.assertFalse(report["publish_eligible"])
+        self.assertFalse(report["publication_verified"])
+
     def test_registration_limits_apply_to_manual_only(self):
         for field, change in (
             ("release", {"immutable": False}), ("run", {"head_branch": "other"}),

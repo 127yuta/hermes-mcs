@@ -241,7 +241,8 @@ def check_publication(version: str, release_sha: str, facts: dict, *, now: datet
     manual_verified = delivered and "manual" in refs and (first or registered)
     return {
         "tag_exists": _object(facts.get("github")).get(f"git/ref/tags/{tag}") is not None,
-        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs and immutable_ready,
+        "tag_checks": tag_checks, "publish_eligible": tag_checks and settings and inputs and immutable_ready
+        and (release is None or immutable),
         "github_verified": release is not None and verified, "publication_verified": registered,
         "demo_verified": demo_verified, "manual_verified": manual_verified,
         "first_delivery_verified": first and demo_verified and manual_verified and "first_delivery" not in blockers,

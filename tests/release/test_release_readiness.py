@@ -104,7 +104,8 @@ class PolicyTest(unittest.TestCase):
 
     def test_production_only(self):
         accepted = {"TECHNICAL_ACCEPTED": True, "PRODUCTION_VERIFIED": True}
-        steps = policy.next_steps("operate", accepted, PINS, {"production": "issue:1"}, {},
+        allowed = policy.permissions({"production": {"sha": FINAL, "ref": "issue:1"}}, PINS)
+        steps = policy.next_steps("operate", accepted, PINS, allowed, {},
                                   prepared=True, publication={"refs": {}, "blockers": []})
         self.assertEqual(steps, ["confirm_tag_scope"])
 
@@ -277,6 +278,18 @@ class StateTest(unittest.TestCase):
         pin = {"tag": "v1.5.2", "commit": OLD, "release_id": 1, "tag_object": OLD}
         prior["inventory"]["previous"] = pin
         prior["publication"]["tag_exists"] = True
+        prior["publication"]["refs"] = {"tag_object": FINAL, "release_id": 2}
+        disconnected = {"tag_exists": False, "refs": {}, "tag_checks": False}
+        ready._publication_history(disconnected, prior, False)
+        self.assertTrue(disconnected["tag_exists"])
+        self.assertEqual(disconnected["refs"], prior["publication"]["refs"])
+        self.assertFalse(disconnected["tag_checks"])
+        for key, changed in (("tag_object", OLD), ("release_id", 3)):
+            replacement = dict(disconnected, refs=disconnected["refs"] | {key: changed})
+            with self.assertRaisesRegex(ValueError, "historical_pin_changed"):
+                ready._publication_history(replacement, prior, True)
+        with self.assertRaisesRegex(ValueError, "tag_mismatch"):
+            ready._publication_history(dict(disconnected, tag_exists=False), prior, True)
         self.assertEqual(ready._previous_snapshot({"tag": pin["tag"], "commit": OLD}, prior, False), pin)
         with self.assertRaisesRegex(ValueError, "previous_release_changed"):
             ready._previous_snapshot(pin | {"release_id": 4}, prior, True)

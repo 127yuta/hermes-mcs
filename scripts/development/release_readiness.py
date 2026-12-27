@@ -166,6 +166,24 @@ def _previous_snapshot(previous, prior, online):
     return previous if online else old
 
 
+def _publication_history(result, prior, online):
+    """Retain identifiers through outages without carrying forward any passing verdict."""
+    if not prior:
+        return
+    previous = prior["publication"]
+    if previous.get("tag_exists"):
+        if online and not result["tag_exists"]:
+            raise ValueError("tag_mismatch")
+        result["tag_exists"] = True
+    for key in ("tag_object", "release_id"):
+        old = previous.get("refs", {}).get(key)
+        if old is None:
+            continue
+        if online and result["refs"].get(key) != old:
+            raise ValueError("historical_pin_changed")
+        result["refs"][key] = old
+
+
 def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=False, prior=None, now=None):
     now = now or datetime.now(UTC)
     if not git.VERSION.fullmatch(version) or len(version) > 32 or facts.keys() - FIELDS:
@@ -236,6 +254,7 @@ def assess(repo, version, candidate, facts, *, mode, previous_tag=None, online=F
         facts = facts | {"published_at": int(stamp.timestamp())}
     production = _production(facts, pins, target, checks, now, log=log, prior=prior, approvals=approvals)
     publication = check_publication(version, pins["release_sha"], observations, now=now)
+    _publication_history(publication, prior, online)
     publication["immutable_enabled"] = observations.get("immutable_enabled") if online else None
     publication["site_settings"] = {k: observations[k]["enabled"] if online else None for k in ("demo", "manual")}
     if not released or pins["published_sha"] != pins["release_sha"]:

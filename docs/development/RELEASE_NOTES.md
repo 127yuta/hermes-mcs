@@ -154,6 +154,50 @@ slice の shard 報告 artifact の保存・取得に失敗して gate が止ま
 
 受入票には、対象SHA、元の実行範囲と成功・失敗・中断、失敗項目の再実行結果、再利用した結果、未実行の項目を記録します。合格扱いはユーザーが承認した受入判断として記載し、未実行を実測成功にしたり、ローカル検証をGitHub CIの成功と記載したりしません。CIが開始できない場合、またはartifact保存などインフラ要因のみが失敗理由の場合は、理由と同等のローカル確認（`scripts/development/ci_local.sh` 等の既存経路）の結果を記録し、製品・test失敗を未修正のまま免除しません。認証、予算、人承認、独立レビュー、実機受入の条件は維持します。
 
+### 候補の確認と中断後の再開
+
+開発用の作業ディレクトリで[リリースの検査器](../../scripts/development/release_readiness.py)を使う。検査器は本番の更新、復元、タグ作成、公開を行わない。稼働中のMacでは別の作業ディレクトリでもpytestを実行しない。
+
+```sh
+tool=scripts/development/release_readiness.py
+version=1.5.3
+candidate=$(git rev-parse --verify 'HEAD^{commit}')
+python3 -IB "$tool" resume --version "$version"
+python3 -IB "$tool" assess --mode audit --version "$version" --candidate-sha "$candidate" --online
+```
+
+`assess` は保存済みの状態を読み、未実行の検査と保留理由を返す。`--online` はGitHub CLIで直近の正式版や指定した実行結果を読み取る。通信できないときは `--previous-tag v1.5.2` のように手元の更新元を指定する。オフラインでは正式版を確定できない。検査対象の履歴が別にある場合は、サブコマンドの前に `--repo` とそのディレクトリを指定する。
+
+検証結果は `--facts -` で標準入力から、または `--facts` と所有者専用のファイル名で渡す。以下は診断を始めるための最小のJSONで、未確認の項目は合格にならない。
+
+```json
+{"pins": {}, "approvals": {}, "operations": {}, "evidence": {}, "references": {}}
+```
+
+| 入力 | 確認する内容 |
+|---|---|
+| `pins` | 更新前の `production_before_sha`、稼働を確認した `production_verified_sha`、統合後の `merged_sha`、main-sync後の `release_sha`。引数の候補、正式版と公開先を含む7つのSHAを区別する |
+| `approvals`・`operations` | 操作ごとに対象の `sha` と承認または結果の参照 `ref` を渡す。操作には `status` も付ける。[操作の種類と参照ID](../../scripts/development/release_readiness_policy.py)を使う |
+| `evidence`・`references` | 検査名ごとに `result`、`kind`、`sha`、`ref` を記録する。CIは `run_id` と `attempt`、再検証は元の実行と試行、再利用は差分を確認した `reuse_review` も必要。正式な受入票と登録記録は参照IDで示す |
+| `official_confirmed`・`price_days` | 医薬品マスターの公式確認結果と料金表の最短残日数。残り21日以下は更新が必要 |
+| `scope`・`ddl_extraction` | [Issue・PR・文書と実装の対応](../../tests/release/test_release_readiness_scope.py)。生成元が変わり同じDB定義を使う場合は、[隔離環境で再抽出した定義の照合結果](../../tests/release/test_release_readiness_migrations.py)も渡す |
+| `recovery`・`after_update`・`after_publish` | [復旧方式と集計値](../../tests/release/test_release_readiness_health.py)。適用時刻は `production_at`、公開時刻は `published_at` にUnix秒で指定する。比較期間は同じ条件と長さで、各期間に収集周期を1回以上含める |
+| `runs`・`publication` | [タグのCI、新規導入、公開処理、初回ビルドの実行番号と公開先での確認結果](../../tests/release/test_release_readiness_publication.py)。設定値や認証情報は渡さない |
+
+準備、追補、承認済みの運用では、最新の証拠一式を渡して記録する。監査の `audit` と既存ノートの修正の `notes` では記録しない。
+
+```sh
+python3 -IB "$tool" record --mode prepare --version "$version" --candidate-sha "$candidate" \
+  --online --facts "${facts:?}" --revision "${revision:?}"
+python3 -IB "$tool" history --version "$version"
+```
+
+`facts` には入力ファイル名、`revision` には初回は0、以降は `resume` で読んだ記録番号を指定する。追補では `supplement`、運用では `operate` を使う。保存先は `~/.local/state/hermes-mcs/release-state/<版>/`。患者情報、認証情報、本番ログの本文は入力にも記録にも含めない。
+
+終了コードは0が処理完了、1が入力・取得・保存の異常、2が未確認または保留を示す。`record` は保留も保存する。通信が切れたら `resume` で状態を読み、`unknown` や `in_progress` の操作を実際の適用先と照合する。成功は `verified`、未実行を確認できた場合は `absent` と記録する。成功済みの操作は繰り返さない。原本が正常で出力だけが古い場合は `repair --version "$version"` で再生成する。
+
+技術的な受入、本番稼働、自動公開の条件、正式公開と中央登録を別々に判定する。技術的な受入で認めた再検証の合算は、タグのpushを起点とする同じ実行・試行・SHAから作る自動公開用の受入票には使えない。本番確認後にmainへ統合し、main-sync後のSHAが変わったら配布物と差分を確認して再適用する。生成した文書だけが変わった場合も、再適用を自動で省略しない。
+
 ## GitHubとの自動同期
 
 `.github/workflows/release-notes.yml`が次を行う。
