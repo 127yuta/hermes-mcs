@@ -572,8 +572,9 @@ function visitRunCarryovers(visit, current, preview = false) {
   const valid = () => current() && box.isConnected && allowed() && selected === hc.patient &&
     version === visit.version && level === hc.meta?.write_level;
   const status = el("p", "", "hc-quiet", {role: "status", tabIndex: -1});
+  const failures = new Map();
   let turn = 0, refreshPending = false;
-  const load = async () => {
+  const load = async (reviewed = null) => {
     if (turn && !valid()) {
       turn++;
       box.replaceChildren();
@@ -583,8 +584,8 @@ function visitRunCarryovers(visit, current, preview = false) {
       refreshPending = true;
       return;
     }
-    const focused = refreshPending && box.contains(document.activeElement);
-    const key = focused && document.activeElement.closest("label")?.dataset.onsiteCarryover;
+    const focused = (refreshPending || reviewed) && box.contains(document.activeElement);
+    const key = reviewed?.id || focused && document.activeElement.closest("label")?.dataset.onsiteCarryover;
     refreshPending = false;
     const request = ++turn;
     const latest = () => request === turn && valid();
@@ -605,9 +606,18 @@ function visitRunCarryovers(visit, current, preview = false) {
         if (unresolved) box.append(unresolved);
         return;
       }
-      status.textContent = open.some(item => !item.separate_checks) ?
+      const editable = new Set(open.filter(item => !item.separate_checks).map(item => item.carryover_id));
+      if (reviewed && failures.get(reviewed.id) === reviewed && editable.has(reviewed.id)) failures.delete(reviewed.id);
+      status.textContent = [...editable].some(id => !failures.get(id)?.locked) ?
         "申し送りに印を付けると、その場で「確かめた」と記録します。" : open.length ? "" :
         unresolved ? "元の訪問で時刻を確かめてください。" : "前回までの未確認の申し送りはありません。";
+      // A refreshed list tells us what is open, not whose write succeeded.
+      for (const [id, failure] of failures) {
+        if (editable.has(id)) continue;
+        const outcome = failure.locked ? "保存結果を確認できません。" : "申し送りを保存できていません。";
+        status.append(el("span", " " + outcome + "該当の項目は現在、ここでは確認できません。"));
+        failures.delete(id);
+      }
       for (const item of open) {
         if (item.separate_checks) {
           box.append(el("div", null, "", {"data-onsite-carryover": String(item.carryover_id)},
@@ -618,8 +628,21 @@ function visitRunCarryovers(visit, current, preview = false) {
         const input = el("input", null, "", {type: "checkbox", checked: false});
         const label = el("label", null, "hc-check", {"data-onsite-carryover": String(item.carryover_id)},
           input, el("span", item.from_visit_date + "　" + item.body), carryoverReview(item));
+        const id = item.carryover_id;
+        const showFailure = failure => {
+          input.disabled = failure.locked;
+          const note = el("p", failure.message, "hc-quiet", {role: "alert"});
+          if (failure.locked) note.append(el("button", "申し送りの表示を更新する", "text-button", {
+            type: "button", onclick: () => {if (latest() && label.isConnected) return load(failure);}
+          }));
+          label.after(note);
+          return note;
+        };
+        let notice;
         input.onchange = async () => {
           if (!input.checked || input.disabled || !latest() || !label.isConnected || hc.readOnly) return;
+          failures.delete(id);
+          notice?.remove();
           input.disabled = true;
           label.setAttribute("aria-busy", "true");
           try {
@@ -634,13 +657,13 @@ function visitRunCarryovers(visit, current, preview = false) {
           } catch (error) {
             if (!latest() || !label.isConnected) return;
             input.checked = false;
-            if (["outcome_unknown", "version_conflict"].includes(error.code)) {
-              status.textContent = "保存結果を確認できません。「申し送りの表示を更新する」を押して確かめてください。";
-              status.append(el("button", "申し送りの表示を更新する", "text-button", {type: "button", onclick: load}));
-            } else {
-              input.disabled = false;
-              status.textContent = "申し送りを保存できていません。" + error.message;
-            }
+            const locked = ["outcome_unknown", "version_conflict"].includes(error.code);
+            const message = error.code === "version_conflict" ? "記録が更新されました。内容を確認してください。" :
+              locked ? "保存結果を確認できません。表示を更新して確かめてください。" :
+              "申し送りを保存できていません。" + error.message;
+            const failure = {id, message, locked};
+            failures.set(id, failure);
+            notice = showFailure(failure);
           } finally {
             label.removeAttribute("aria-busy");
             if (refreshPending && latest() && !document.hidden && !box.hidden && !box.closest("[hidden]") &&
@@ -648,13 +671,18 @@ function visitRunCarryovers(visit, current, preview = false) {
           }
         };
         box.append(label);
+        if (failures.has(id)) notice = showFailure(failures.get(id));
       }
       if (unresolved) box.append(unresolved);
-      if (key && document.activeElement === status) {
-        box.querySelector('[data-onsite-carryover="' + key + '"]')?.querySelector("input")?.focus();
+      if (document.activeElement === status) {
+        const next = key && box.querySelector('[data-onsite-carryover="' + key + '"]')?.querySelector("input");
+        if (next && !next.disabled) next.focus();
+        else if (!status.textContent) box.querySelector("button")?.focus();
       }
     } catch (error) {
-      if (latest()) box.replaceChildren(readProblem("申し送りを読み込めませんでした。", error, load, latest));
+      if (!latest()) return;
+      const result = failures.size && !visitAccessLost(error) ? "保存できたか確認が必要な申し送りがあります。" : "";
+      box.replaceChildren(readProblem(result + "申し送りを読み込めませんでした。", error, load, latest));
     }
   };
   box.resumeCarryovers = load;

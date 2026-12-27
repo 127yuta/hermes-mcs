@@ -971,7 +971,8 @@ async function checkSavingCarryovers() {
   const old = {api: sandbox.api, hcPost: sandbox.hcPost};
   document.body.append(host);
   try {
-    for (const mode of ["resume", "normal", "actor", "patient", "version", "level", "closed", "hidden", "failed"]) {
+    for (const mode of ["resume", "normal", "actor", "patient", "version", "level", "closed", "hidden",
+      "failed", "outcome_unknown", "version_conflict", "already_checked"]) {
       Object.assign(hc, {actor: 1, readOnly: false, patient: 7, meta: {write_level: "clinical_confirm"}});
       const visit = {visit_id: 5, patient_id: 7, version: 3, kind: "pharmacy.delivery", visit_date: "2026-12-23"};
       const items = [8, 9, 10].map(id => ({patient_id: 7, from_visit_id: 4, from_visit_date: "2026-12-22",
@@ -988,6 +989,11 @@ async function checkSavingCarryovers() {
         assert.equal(op, "visit_carryover.mark");
         waiting.push(() => {
           if (mode === "failed") return reject(new Error("合成の通信断"));
+          if (data.carryover === 8 && ["outcome_unknown", "version_conflict", "already_checked"].includes(mode)) {
+            if (mode === "already_checked") items[0].state = "checked";
+            return reject(Object.assign(new Error("合成の保存結果"), {
+              code: mode === "already_checked" ? "outcome_unknown" : mode}));
+          }
           items.find(item => item.carryover_id === data.carryover).state = "checked";
           resolve();
         });
@@ -1014,13 +1020,34 @@ async function checkSavingCarryovers() {
       if (mode === "closed") current = false;
       if (mode === "hidden") box.hidden = true;
       waiting[0](); await first; await settle();
-      const refreshed = mode === "resume" || mode === "failed";
+      const locked = ["outcome_unknown", "version_conflict"].includes(mode);
+      const refreshed = locked || ["resume", "failed", "already_checked"].includes(mode);
       assert.equal(reads, refreshed ? 2 : 1, mode);
       assert.equal(waiting.length, 2);
       assert.equal(memo.value, "入力中");
       if (refreshed) {
         assert.equal(document.activeElement, memo);
-        assert.equal(box.querySelectorAll("input").length, mode === "failed" ? 2 : 0);
+        assert.equal(box.querySelectorAll("input").length, mode === "failed" ? 2 : locked ? 1 : 0);
+        if (mode === "failed") {
+          assert.match(content(box), /申し送りを保存できていません。合成の通信断/);
+          assert.ok(box.querySelectorAll("input").every(control => !control.disabled));
+        }
+        if (mode === "already_checked") {
+          assert.match(content(box), /保存結果を確認できません/);
+          assert.doesNotMatch(content(box), /合成の申し送り8/);
+        }
+        if (locked) {
+          assert.match(content(box), mode === "version_conflict" ? /更新され/ : /保存結果を確認できません/);
+          const retry = box.querySelector("input");
+          assert.equal(retry.disabled, true);
+          retry.checked = true;
+          await retry.onchange();
+          await box.resumeCarryovers();
+          assert.equal(box.querySelector("input").disabled, true);
+          await button(box, "申し送りの表示を更新する").onclick();
+          assert.ok(!box.querySelector("input").disabled);
+          assert.equal(waiting.length, 2);
+        }
         assert.doesNotMatch(content(box), /合成の申し送り9/);
       }
     }
