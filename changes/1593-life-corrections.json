@@ -1,0 +1,10 @@
+{
+  "category": "fixed",
+  "title": "服薬場所が複数ある日の分担と、日をまたぐ使用報告を区別",
+  "summary": "自宅と通所先などで同じ食事の場面が重なると、場所と担当の確認を促します。深夜の使用に結び付けた翌日以降の報告は、報告日を残して使用日にまとめます。",
+  "upgrade": "追加操作は不要です。",
+  "details": [
+    "処方の訂正後も、未確認の欄から持参などの記録を訂正・取消できます。新しい処方に付け替えず、元の版と訂正・取消の履歴を残します。"
+  ],
+  "refs": ["mcs/homecare/pharmacy/pharmacy_life_timeline.py", "mcs/homecare/pharmacy/pharmacy_outcomes.py", "mcs/views/local_chat/pharmacy_life_timeline.js"]
+}

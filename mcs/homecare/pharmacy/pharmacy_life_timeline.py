@@ -76,6 +76,9 @@ def compare(db, patient, day, ctx):
     items = list(_orders(db, patient, day))
     for row in items:
         matches = [r for r in rules if r["scene"] == row["scene"]]
+        if len({r["place"] for r in matches}) > 1:
+            row["reason"] = "同じ場面に複数の場所があります。服薬する場所と担当を確認してください。"
+            matches = []
         row.update(rules=matches, unconfirmed=not matches or any(r["unconfirmed"] for r in matches))
     result = dict(patient_id=patient, day=day, items=items, rules=rules, exceptions=schedule["exceptions"])
     _attach(db, result)
@@ -130,15 +133,18 @@ def _attach(db, result):
                 found.add(key)
         if not found or len(found) < len(observation["targets"]):
             unmatched.append(dict(kind="observation", record=observation))
-    history = pharmacy_outcomes.live_history(db, patient, day, day)
+    history = pharmacy_outcomes.live_history(db, patient, day, day, by_use=True)
     uses = {u["outcome_id"]: u for u in history if u["kind"] == "use"}
-    events = [dict(e) for e in db.execute("""SELECT e.*,s.name AS actor_name FROM pharmacy_life_events e
-        JOIN staff s ON e.actor_staff_id=s.staff_id WHERE e.patient_id=? AND e.day=?
-        AND NOT EXISTS(SELECT 1 FROM pharmacy_life_events n WHERE n.supersedes=e.event_id)
+    events = [dict(e) for e in db.execute("""SELECT e.*,s.name AS actor_name,n.event_id AS replaced_by
+        FROM pharmacy_life_events e JOIN staff s ON e.actor_staff_id=s.staff_id
+        LEFT JOIN pharmacy_life_events n ON n.supersedes=e.event_id
+        WHERE e.patient_id=? AND e.day=?
         ORDER BY e.event_id DESC""", (patient, day))]
     matched = {}
+    result["event_history"] = []
     for event in events:
-        if event["cancelled"]:
+        if event["cancelled"] or event["replaced_by"]:
+            result["event_history"].append(event)
             continue
         item = rows.get(_key(event))
         if not _valid(event, item, uses):
@@ -192,19 +198,26 @@ def _store(db, patient, body, ctx, op):
     previous = body.get("supersedes")
     if previous is not None:
         previous = records.record_id(previous)
-    events = [e for row in result["items"] for e in row["events"]]
+    events = item["events"] if item else []
     old = next((e for e in events if e["event_id"] == previous), None)
+    detached = previous is not None and old is None
+    if detached:
+        old = next((u["record"] for u in result["unmatched"]
+                    if u["kind"] == "event" and u["record"]["event_id"] == previous), None)
     if previous is not None and (not old or _key(old) != _key(data) or old["kind"] != data["kind"]):
-        raise Conflict("version_conflict")
-    if data["cancelled"] and (not old or any(old[k] != data[k] for k in _LINKS)):
         raise Conflict("version_conflict")
     version = old["version"] if old else 0
     records.require_same_version({"version": version}, body.get("expected_version"))
-    available = {u["record"]["outcome_id"]: u["record"] for u in result["unmatched"] if u["kind"] == "outcome"}
-    if old and old["kind"] == "use":
-        available.update({u["outcome_id"]: u for u in item["uses"] if u["outcome_id"] == old["outcome_id"]})
-    if not _valid(data, item, available):
-        raise Conflict("version_conflict")
+    if data["cancelled"] or detached:
+        # An obsolete target is retained for provenance only. Never rebind it to a new prescription or use.
+        if not old or any(old[k] != data[k] for k in _LINKS):
+            raise Conflict("version_conflict")
+    else:
+        available = {u["record"]["outcome_id"]: u["record"] for u in result["unmatched"] if u["kind"] == "outcome"}
+        if old and old["kind"] == "use":
+            available.update({u["outcome_id"]: u for u in item["uses"] if u["outcome_id"] == old["outcome_id"]})
+        if not _valid(data, item, available):
+            raise Conflict("version_conflict")
     return pharmacy_life._append(db, "pharmacy_life_events", "event_id", patient, data, previous, version, ctx.actor, op)
 
 

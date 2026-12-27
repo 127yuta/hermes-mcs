@@ -141,3 +141,87 @@ def test_carry_assist_and_use_are_separate_even_after_retry_and_correction(db, m
     changed = _daily(db, patient)
     assert not changed["items"][0]["events"]
     assert {u["record"]["kind"] for u in changed["unmatched"] if u["kind"] == "event"} == {"assist", "use"}
+
+
+def test_place_collision_keeps_both_sources_but_does_not_choose_a_role(db, monkeypatch):
+    from homecare_store import Conflict
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-27")
+    actor, patient, people, rule = _case(db)
+    lunch = dict(rule, scene="lunch", time_band="noon", role="carry", place="通所先")
+    first = _save(db, _body(db, actor, lunch))
+    _save(db, _body(db, actor, dict(lunch, **people[2], role="assist")))
+    _prescribe(db, actor, patient, days=7, started_on=DAY, timings=["noon"], usage="昼食後")
+    row, = _daily(db, patient)["items"]
+    assert len(row["rules"]) == 2 and not row["unconfirmed"]
+    _save(db, _body(db, actor, dict(lunch, place="自宅")))
+    data = _daily(db, patient)
+    row, = data["items"]
+    assert row["unconfirmed"] and not row["rules"] and "場所" in row["reason"]
+    assert {r["place"] for r in data["rules"]} == {"通所先", "自宅"}
+    with pytest.raises(Conflict):
+        _save(db, _event(db, actor, patient, row, rule_id=first["rule_id"], rule_version=1), "life-event.save")
+
+
+def test_explicit_reports_stay_with_previous_night_until_use_is_corrected(db, monkeypatch):
+    import homecare_visits
+    import pharmacy_outcomes
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-27")
+    actor, patient, _, _ = _case(db)
+    order = _prescribe(db, actor, patient, form="2", times=4)
+    take = _use(db, actor, patient, order)
+    use = take(0, observed_at=DAY + "T23:55")
+    days = ["2026-12-22", "2026-12-23"]
+    reports = [take(n, source_kind="quote", informant="家族", use_id=use, observed_at=d + "T00:10")
+               for n, d in enumerate(days, 1)]
+    row, = _daily(db, patient)["items"]
+    assert [r["outcome_id"] for r in row["uses"]] == [use]
+    assert [(r["day"], r["outcome_id"]) for r in row["reports"]] == list(zip(days, reports, strict=True))
+    for d in days:
+        assert not _daily(db, patient, d)["unmatched"]
+        assert pharmacy_outcomes.live_history(db, patient, d, d)[0]["use_id"] == use
+    take(3, supersedes=use, reason="合成の訂正", observed_at=DAY + "T23:45")
+    assert not _daily(db, patient)["items"][0]["reports"]
+    for d in days:
+        orphan, = _daily(db, patient, d)["unmatched"]
+        assert not orphan["record"]["use_valid"] and orphan["record"]["use_id"] == use
+
+
+def test_detached_carry_correction_preserves_original_target_and_history(db, monkeypatch):
+    import homecare_links
+    from homecare_store import Conflict
+    import homecare_visits
+
+    monkeypatch.setattr(homecare_visits, "site_today", lambda: "2026-12-27")
+    actor, patient, _, rule = _case(db)
+    homecare_links.link(db, patient, 11, actor=actor)
+    duty = _save(db, _body(db, actor, dict(rule, scene="lunch", time_band="noon", role="carry")))
+    order = _prescribe(db, actor, patient, days=7, started_on=DAY, timings=["noon"], usage="昼食後")
+    target = dict(rule_id=duty["rule_id"], rule_version=duty["version"])
+    old = _save(db, _event(db, actor, patient, order, **target), "life-event.save")
+    rx.update(db, order["prescription_id"], {"prescriber": "合成 乙"}, expected_version=1, actor=actor)
+
+    def edit(prior, **changes):
+        body = _event(db, actor, patient, order, **(target | changes))
+        return dict(body, supersedes=prior["event_id"], expected_version=prior["version"])
+
+    for change in (dict(prescription_version=2), dict(rule_id=None, rule_version=None), dict(timing="morning")):
+        with pytest.raises(Conflict):
+            _save(db, edit(old, **change), "life-event.save")
+    correction = edit(old, source="合成の確認先を訂正")
+    with pytest.raises(ValueError, match="project_not_allowed"):
+        _save(db, correction, "life-event.save", allowed={12})
+    late = edit(old, cancelled=True)
+    revised = _save(db, correction, "life-event.save", allowed={11})
+    assert revised == _save(db, correction, "life-event.save", allowed={11})
+    with pytest.raises(Conflict):
+        _save(db, late, "life-event.save")
+    current, = _daily(db, patient)["unmatched"]
+    assert current["record"]["source"] == correction["values"]["source"]
+    _save(db, edit(revised, cancelled=True, source="合成の取消"), "life-event.save")
+    result = _daily(db, patient)
+    assert not result["unmatched"] and not result["items"][0]["events"]
+    assert [(r["version"], r["prescription_version"], r["cancelled"]) for r in result["event_history"]] == [
+        (3, 1, 1), (2, 1, 0), (1, 1, 0)]

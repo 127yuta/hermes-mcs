@@ -46,4 +46,43 @@ async function daily() {
     assert.deepEqual(h.posts, []);
   } finally {h.restore();}
 }
-module.exports = [whenPharmacy(collected("1593 keeps scene across dates without assigning a clock", daily))];
+
+async function detached() {
+  const h = rxWorkspaceHarness({pharmacist: true}), key = sandbox.newRequestKey;
+  try {
+    sandbox.newRequestKey = () => "synthetic-life-only";
+    const event = {event_id: 17, version: 2, patient_id: 1, day: "2026-12-21", timing: "noon", kind: "carry",
+      source: "旧版の持参", prescription_id: 3, prescription_version: 4, position: 2, rule_id: 5, rule_version: 2,
+      actor_name: "合成 職員", created_at: 1700000000};
+    const route = "hc/pharmacy/life-timeline";
+    h.answers[route] = {patient_id: 1, day: event.day, revision: "original", rules: [], exceptions: [], items: [],
+      unmatched: [{kind: "event", record: event}], event_history: [{...event, event_id: 9, version: 1, source: "訂正前の出所"}]};
+    h.writes["pharmacy/life-event.save"] = () => ({ok: true, data: {record: {patient_id: 1, event_id: 18, version: 3}}});
+    const panel = run("pharmacyLifeTimeline")(1, () => true);
+    panel.open = true; await panel.ontoggle();
+    assert.match(content(panel), /旧版の持参.*この日の訂正・取消履歴.*訂正前の出所/s);
+    for (const cancel of [false, true]) {
+      find(panel, n => n.tagName === "button" && n.textContent === (cancel ? "記録を取り消す" : "記録を訂正")).onclick();
+      await settle();
+      const source = find(panel, n => n.name === "source");
+      assert.equal(source.value, cancel ? "" : event.source);
+      assert.ok(!find(panel, n => n.name === "action"));
+      source.value = cancel ? "取消理由" : "訂正した出所";
+      await find(panel, n => n.tagName === "form").onsubmit({preventDefault() {}});
+      await settle();
+      const sent = h.posts.at(-1)[1];
+      assert.equal(sent.supersedes, 17);
+      assert.equal(sent.expected_version, 2);
+      assert.equal(sent.revision, "original");
+      assert.equal(sent.values.cancelled, cancel);
+      for (const k of ["day", "kind", "timing", "prescription_id", "prescription_version", "position", "rule_id", "rule_version"])
+        assert.equal(sent.values[k], event[k]);
+    }
+    assert.equal(h.posts.length, 2);
+    h.model.patient = 2;
+    panel.refreshActorRead();
+    assert.doesNotMatch(content(panel), /旧版の持参|訂正前の出所/);
+  } finally {sandbox.newRequestKey = key; h.restore();}
+}
+module.exports = [whenPharmacy(collected("1593 keeps scene across dates without assigning a clock", daily)),
+  whenPharmacy(collected("1593 corrects a detached event without changing the original edition", detached))];

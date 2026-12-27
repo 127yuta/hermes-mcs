@@ -83,10 +83,12 @@ def direct_uses(db, patient):
         ORDER BY x.outcome_id DESC""", (record_id(patient),))]
 
 
-def live_history(db, patient, start, end):
+def live_history(db, patient, start, end, *, by_use=False):
     """Timeline for an already scoped patient. An unknown date stays unknown even on the recording day."""
     if not calendar_date(start) or not calendar_date(end) or end < start:
         raise InvalidFields(["from", "to"])
+    # Keep the actual report date. Only an explicit link to a live use moves it to that day's comparison.
+    anchor = "coalesce(substr(nullif(u.observed_at,''),1,10),day)" if by_use else "day"
     return [dict(row) for row in db.execute(f"""
         WITH proposals AS ({_PROPOSALS}), {_LIVE}
         SELECT x.*,l.line_kind,l.route,l.drug_code,l.code_system,u.outcome_id IS NOT NULL AS use_valid,
@@ -94,7 +96,7 @@ def live_history(db, patient, start, end):
                coalesce(substr(nullif(x.observed_at,''),1,10),date(x.created_at,'unixepoch','+9 hours')) AS day
         FROM live x LEFT JOIN live u ON u.outcome_id=x.use_id
         LEFT JOIN pharmacy_prescription_lines l ON l.prescription_id=x.prescription_id AND l.position=x.position
-        WHERE x.kind IN ('use','assessment') AND day BETWEEN ? AND ? ORDER BY day,x.observed_at,x.outcome_id""",
+        WHERE x.kind IN ('use','assessment') AND {anchor} BETWEEN ? AND ? ORDER BY day,x.observed_at,x.outcome_id""",
         (record_id(patient), start, end))]
 
 
