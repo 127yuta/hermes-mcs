@@ -272,7 +272,7 @@ function previsitForecast(patientId, sheet, current, readPart, refresh = null) {
 }
 function previsitDetails(patientId, current, sheet) {
   return el("div", null, "previsit-lines", rxMentionReview(patientId),
-    pharmacyDischarge(patientId, current, sheet.discharge));
+    pharmacyDischarge(patientId, current, sheet.discharge), pharmacySymptoms(patientId, current));
 }
 function previsitChange(patientId, diff, reload) {
   const change = el("div", null, "previsit-change", el("h4", "前回の処方との違い"));
@@ -355,7 +355,9 @@ function previsitReview(patientId, current, readPart = api) {
     el("div", null, "previsit-lines", el("div", null, "previsit-material", previsitChange(patientId, sheet.prescription_diff, reload),
       previsitForecast(patientId, sheet, current, readPart, reload), previsitCarry(patientId, sheet, reload)),
     previsitDetails(patientId, current, sheet)));
-  return {node: card(title, [part.box], {wide: true}), refresh: part.refresh};
+  const node = card(title, [part.box], {wide: true});
+  node.dataset.registerSection = "previsit";
+  return {node, refresh: part.refresh};
 }
 // The same material inside 訪問前の確認, for reading only: a day is corrected on 訪問前の1枚. The parts share the first
 // read; one that failed is read again by itself.
