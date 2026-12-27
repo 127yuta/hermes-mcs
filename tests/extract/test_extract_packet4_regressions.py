@@ -144,6 +144,76 @@ def test_revival_keeps_hashless_budget_separate_from_current_body(db, legacy_spe
     assert _worker_retries(db, now).get(1) == (None if capped else 4)
 
 
+@pytest.mark.parametrize("other", ["same", "hashless", "waiting_cap"])
+def test_mixed_capped_histories_leave_room_for_a_later_post(db, other):
+    count = extract_llm.REVIVE_MAX * 4
+    db.save_messages([_message(mid=i) for i in range(1, count + 2)])
+    uncapped, capped = [], []
+    for mid in range(1, count + 1):
+        meta = {inference_version.VERSION_KEY: inference_version.CURRENT_VERSION,
+                "extract_version": extract_llm.EXTRACT_VERSION, "hash": _hash(db, mid),
+                "attempts": 5, "error": True}
+        capped.append((mid, json.dumps(dict(meta, auto_retry=extract_llm.REVIVE_PER_INPUT,
+                                            attempts=4 if other == "waiting_cap" else 5))))
+        if other == "hashless":
+            del meta["hash"]
+        uncapped.append((mid, json.dumps(meta)))
+    # All 120 apparently eligible rows precede the sibling recording the actual cap.
+    with db.db:
+        db.db.executemany(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "VALUES ('extract_llm',1,?,'{}',?,0)", uncapped + capped)
+    _revival_seed(db, count + 1)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now) == {
+        "revived": 1, "skipped_cap": count * (2 if other == "same" else 1)}
+    assert _worker_retries(db, now).get(count + 1) == 4
+    assert [tuple(r) for r in db.db.execute(
+        "SELECT message_id,meta FROM artifacts WHERE message_id<=? ORDER BY artifact_id",
+        (count,))] == uncapped + capped
+
+
+@pytest.mark.parametrize("legacy,waiting,expected", [(True, True, [0, 0]), (True, False, [0, 1]),
+                                                      (False, False, [1, 1])])
+def test_skipped_cap_counts_only_the_preferred_body_on_this_page(db, monkeypatch, legacy, waiting, expected):
+    monkeypatch.setattr(extract_llm_errors, "_revival_window",
+                        partial(extract_llm_errors._revival_window, limit=1))
+    db.save_messages([_message(mid=1)])
+    _revival_seed(db, 1, auto_retry=extract_llm.REVIVE_PER_INPUT if waiting else 0)
+    if legacy:
+        with db.db:
+            db.db.execute("UPDATE artifacts SET meta=json_remove(meta,'$.hash') WHERE kind='extract_llm'")
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    if waiting:
+        _revival_seed(db, 1, attempts=4, auto_retry=0, next_try=now + 60)
+    else:
+        _revival_seed(db, 1, auto_retry=extract_llm.REVIVE_PER_INPUT)
+    before = db.db.execute("SELECT * FROM artifacts ORDER BY artifact_id").fetchall()
+    for skipped in expected:
+        assert extract_llm.revive_failed(db, now) == {"revived": 0, "skipped_cap": skipped}
+    assert db.db.execute("SELECT * FROM artifacts ORDER BY artifact_id").fetchall() == before
+
+
+def test_sibling_probe_budget_resumes_before_the_undecided_post(db, monkeypatch):
+    count = extract_llm.REVIVE_MAX * 4
+    db.save_messages([_message(mid=i) for i in range(1, count + 2)])
+    monkeypatch.setattr(extract_llm_errors, "_revival_window",
+                        partial(extract_llm_errors._revival_window, history_limit=1))
+    # Each of these oversized histories costs one row plus the lookahead.
+    with db.db:
+        db.db.execute(
+            "INSERT INTO artifacts(kind,project_id,message_id,content,meta,created_at) "
+            "SELECT 'extract_llm',1,message_id,'{}',json_object(?,?,'extract_version',?,"
+            "'hash',content_hash,'attempts',5,'error',1),0 FROM messages CROSS JOIN (VALUES(1),(2)) "
+            "WHERE message_id<=? ORDER BY message_id",
+            (inference_version.VERSION_KEY, inference_version.CURRENT_VERSION, extract_llm.EXTRACT_VERSION, count))
+    _revival_seed(db, count + 1)
+    now = extract_llm.REVIVE_COOLDOWN_S + 1
+    assert extract_llm.revive_failed(db, now)["revived"] == 0
+    assert extract_llm.revive_failed(db, now)["revived"] == 1
+    assert _worker_retries(db, now).get(count + 1) == 4
+
+
 @pytest.mark.parametrize("payload", ["CAST(x'FF' AS TEXT)", "CAST(zeroblob(4096) AS TEXT)", "'{'", "x'00'"])
 def test_only_retry_checkpoint_recovers_from_invalid_payload(db, payload):
     db.save_messages([_message(mid=1)])
